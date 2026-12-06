@@ -26,7 +26,7 @@ import os
 import time
 from typing import Any, Dict, List, Optional, Tuple, Union
 
-from ai.web.metrics import metrics
+from ai.web.metrics import _metrics  # the engine's own reference, never the public name (R389)
 from ai.common.utils.cuda_utils import model_gpu_gb
 from ..base import BaseLoader, get_model_server_address, ModelClient
 from ..shared import NO_LOCK, SharedModel, acquire
@@ -323,7 +323,7 @@ class Surya:
             images = [images]
 
         # Count inference call — perf timing handled per-mode below
-        metrics.counter('gpu_inference_count', 1)
+        _metrics._count_engine('gpu_inference_count', 1)
 
         if self._proxy_mode:
             # Model server mode — ModelClient.send_command handles perf timing
@@ -365,7 +365,7 @@ class Surya:
 
         # Report all perf counters — same keys as model server response
         inference_sec = (t_pre + t_gpu + t_post) / 1000.0
-        metrics.add_time(
+        _metrics._add_engine_time(
             {
                 'gpu_preprocess': t_pre,
                 'gpu_compute': t_gpu,

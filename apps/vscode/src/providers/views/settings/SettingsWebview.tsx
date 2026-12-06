@@ -34,7 +34,7 @@ import { commonStyles } from 'shell';
 import type { CheckoutPlan } from 'shell';
 import type { ServiceStatus, DockerStatus, VersionOption } from '../components/panels/shared';
 import { PIPE_BUILDER_APP_ID } from '../../../shared/types';
-import { TOOL_SETTINGS_CONTRIBUTIONS } from 'shared/tools/toolSettings';
+import { TOOL_SETTINGS_CONTRIBUTIONS } from 'shared/tools/toolSettingsContributions';
 import { INTEGRATIONS_SETTINGS, INTEGRATIONS_APP_ID } from '../../../shared/integrationsSettings';
 import { useMirroredWorkspaceSettings } from './settingsMirror';
 import { EnvironmentSection } from './EnvironmentSection';

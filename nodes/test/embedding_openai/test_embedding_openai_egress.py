@@ -223,21 +223,21 @@ def _iglobal(conn_config):
 
 def test_the_iglobal_builds_the_embedder_on_the_nodes_connection(monkeypatch):
     account = {'provider': 'openai', 'node': 'embed_1'}
-    monkeypatch.setattr(gateway, '_gateway', _Gateway('http://127.0.0.1:7480' + _BASE))
+    gateway._test_gateway(_Gateway('http://127.0.0.1:7480' + _BASE))
     glb = _iglobal({'credential': account})
 
     glb.beginGlobal()
     embedding = glb.embedding
     glb.endGlobal()
 
-    assert gateway._gateway.accounts == [account]
+    assert gateway._installed().accounts == [account]
     assert embedding._credential.url == 'http://127.0.0.1:7480' + _BASE
     assert embedding._http_client.is_closed and glb.embedding is None
 
 
 def test_a_node_with_no_connection_is_refused(monkeypatch):
     """No connection was chosen, so the control's config carries none: no embedder is built, with no key to fall back to."""
-    monkeypatch.setattr(gateway, '_gateway', _Gateway('http://127.0.0.1:7480' + _BASE))
+    gateway._test_gateway(_Gateway('http://127.0.0.1:7480' + _BASE))
     glb = _iglobal({})
 
     with pytest.raises(GatewayError, match='no credential'):

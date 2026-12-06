@@ -341,11 +341,25 @@ Error PipelineConfig::upgradeComponent(json::Value &component,
     const auto *params =
         config.isMember("parameters") ? &config["parameters"] : nullptr;
 
+    // The two test-only Outlook services were removed (and "outlook", the
+    // provider a version 0 pipeline upgraded to one of them): a pipeline that
+    // still names one is refused here, in words that say so, rather than
+    // as a provider this engine never had. A service type is found without
+    // regard to case, so the refusal is too ("Outlook-Enterprise")
+    if (provider == iTextView("outlook") ||
+        provider == iTextView("outlook-enterprise") ||
+        provider == iTextView("outlook-personal"))
+        return APERR(Ec::InvalidParam,
+                     _ts("Component ", id, " names provider ", provider,
+                         ": the Outlook Enterprise and Outlook Personal "
+                         "sources were removed; remove the component "
+                         "from the pipeline"));
+
     // Upgrade the component configuration based on its version
     if (version < 1) {
         if (params &&
             (provider == "gmail" || provider == "google-drive" ||
-             provider == "ms-onedrive" || provider == "outlook" ||
+             provider == "ms-onedrive" ||
              provider == "slack" || provider == "llm_vertex") &&
             params->isMember("authType")) {
             auto authType = params->lookup<Text>("authType");
@@ -443,7 +457,12 @@ Error PipelineConfig::decryptSection(json::Value &section,
     auto decryptedValues = crypto::paramTokenDecrypt(*encryptedValues);
     if (!decryptedValues) return decryptedValues.ccode();
 
-    auto secureValues = json::parse(decryptedValues->toTextView());
+    // Plain DATA, never the vars subsystem: a secure value is returned exactly
+    // as stored. Parsed with the vars-bootstrapping parse(), the decrypted
+    // content's %name% / $ENV[...] was expanded against this process's own
+    // environment, which parameter content must never reach. A secret that
+    // literally contains those sequences now comes back byte for byte.
+    auto secureValues = json::parseData(decryptedValues->toTextView());
     if (!secureValues) return secureValues.ccode();
 
     // Restore secure parameters into the config parameters

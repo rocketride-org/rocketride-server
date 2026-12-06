@@ -60,20 +60,24 @@ import json
 import uuid
 from typing import Any, Dict, List, Tuple
 
+from test.framework import NodeTestRunner
+from test.framework.discovery import get_node_test_config
+
 # `basic` keeps policy_mode at `warn`, so nothing is ever blocked and every
 # payload reaches the sink. A blocking profile would make a missing delivery
 # ambiguous: dropped on purpose, or lost?
 GUARDRAILS = {'id': 'guard_1', 'provider': 'guardrails', 'config': {'profile': 'basic'}}
 
-# Placeholder credentials only - the mock OpenAI SDK under RR_MOCK
-# answers without a network call. Mirrors _LLM_MOCK_CREDENTIALS in
-# framework/pipeline.py.
+# The mock OpenAI SDK under RR_MOCK answers without a network call. The node
+# is converted (an `openai_compatible` connection), so its config holds no
+# key: its server and key are the keyring connection `_deliveries` adds from
+# the node's own `test.connection` and chooses for it.
 LLM = {
     'id': 'llm_1',
     'provider': 'llm_openai_api',
     'config': {
         'profile': 'custom',
-        'custom': {'apikey': 'sk-mock-placeholder-for-tests', 'model': 'mock-model'},
+        'custom': {'model': 'mock-model'},
     },
 }
 
@@ -137,6 +141,13 @@ async def _deliveries(client, pipeline: Dict[str, Any], lane: str, mime_type: st
     The `response` node appends one entry per write it receives on the lane, so
     the length of that list is the number of times the payload was delivered.
 
+    A node whose service declares a credential (the LLM) runs on a keyring
+    connection, as in every framework-run test: the framework's runner adds
+    one from the node's `test.connection` and chooses it at the person's own
+    level under the key this run reads (`dev:<project_id>`; no `token`
+    override is passed), then deletes it after the run, also when the run
+    fails. It prints the connection's name and type, never its key.
+
     Args:
         client: Connected RocketRide client (fixture).
         pipeline: The pipeline to register and run.
@@ -148,23 +159,31 @@ async def _deliveries(client, pipeline: Dict[str, Any], lane: str, mime_type: st
     Returns:
         The number of entries the response sink captured on `lane`.
     """
-    result = await client.use(pipeline=pipeline)
-    token = result['token']
-
+    runner = NodeTestRunner(client, get_node_test_config(LLM['provider']))
     try:
-        pipe = await client.pipe(token, objinfo={'name': f'forward_once_{lane}'}, mime_type=mime_type)
-        await pipe.open()
-        await pipe.write(payload)
-        response = await pipe.close()
-    finally:
-        # Each test runs two pipelines back to back, and the suite runs under
-        # xdist. Leaving them registered piles up live tasks on the shared
-        # server, which showed up as a refused connection on a later
-        # `pipe.open()`. Same teardown as framework/runner.py.
+        await runner._connect_nodes(pipeline)
+        result = await client.use(pipeline=pipeline)
+        token = result['token']
+
         try:
-            await client.terminate(token)
-        except Exception:
-            pass
+            pipe = await client.pipe(token, objinfo={'name': f'forward_once_{lane}'}, mime_type=mime_type)
+            await pipe.open()
+            await pipe.write(payload)
+            response = await pipe.close()
+        finally:
+            # Each test runs two pipelines back to back, and the suite runs under
+            # xdist. Leaving them registered piles up live tasks on the shared
+            # server, which showed up as a refused connection on a later
+            # `pipe.open()`. Same teardown as framework/runner.py.
+            try:
+                await client.terminate(token)
+            except Exception:
+                pass
+    finally:
+        # The connections the runner added (none for a pipeline without a
+        # credentialed node); the runner never started the pipeline, so this
+        # only deletes them
+        await runner.teardown()
 
     return len(response.get(lane) or [])
 

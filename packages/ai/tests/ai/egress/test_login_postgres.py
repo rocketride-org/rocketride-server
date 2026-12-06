@@ -41,6 +41,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import dataclasses
 import datetime
 import gc
 import hashlib
@@ -81,6 +82,7 @@ from ai.egress.login.postgres import (
     CANCEL_REQUEST,
     GSSENC_REQUEST,
     LOGIN_FAILED,
+    LOGIN_FAILED_BY_SQLSTATE,
     MAX_CANCEL_FORWARDS,
     MAX_ENGINE_CANCEL_FORWARDS,
     MAX_DERIVATIONS,
@@ -88,6 +90,7 @@ from ai.egress.login.postgres import (
     PRE_PROOF_CUT,
     PROTOCOL_3_0,
     SCRAM_TOO_COSTLY,
+    login_failed_text,
     SSL_REQUEST,
     PostgresTerminator,
 )
@@ -204,6 +207,8 @@ class FakePostgres:
     ``refusal`` replaces the two refuse modes' ErrorResponse fields.
     ``cancel_hold``, when given, keeps a cancel request's connection open
     until it is set, as a database still processing the cancel does.
+    ``query_refusal``, when given, is the SQLSTATE the one query after the
+    login (a host list's check) fails with, in place of an answer.
     """
 
     def __init__(
@@ -218,8 +223,12 @@ class FakePostgres:
         iterations: int = 4096,
         scram_error: str = 'invalid-proof',
         cancel_hold: Optional[asyncio.Event] = None,
+        status: Optional[Dict[str, str]] = None,
+        answers: Optional[Dict[str, str]] = None,
+        query_refusal: Optional[str] = None,
     ) -> None:
         self.auth = auth
+        self.query_refusal = query_refusal
         self.iterations = iterations
         self.scram_error = scram_error
         self.cancel_hold = cancel_hold
@@ -232,12 +241,18 @@ class FakePostgres:
         self.cancels: List[Tuple[int, int]] = []
         self.passwords: List[str] = []
         self.gs2: List[str] = []
+        # Whether an MD5 proof came in: a flag only, never what it held
+        self.md5_proof = False
         self.after_switch: List[bytes] = []
         self.ssl_requests = 0
         self.tls_sessions = 0
         self.ended = 0
         self.port = 0
         self._server: Optional[asyncio.base_events.Server] = None
+        # Extra ParameterStatus after the login (in_hot_standby ...), and one-row answers to queries
+        self.status = status or {}
+        self.answers = answers or {}
+        self.queries: List[str] = []
 
     async def start(self) -> 'FakePostgres':
         self._server = await asyncio.start_server(self._handle, '127.0.0.1', 0)
@@ -303,9 +318,37 @@ class FakePostgres:
             return
         writer.write(message(b'S', b'server_version\x0016.4\x00'))
         writer.write(message(b'S', b'session_authorization\x00' + UPSTREAM_USER.encode() + b'\x00'))
+        for name, value in self.status.items():
+            writer.write(message(b'S', name.encode() + b'\x00' + value.encode() + b'\x00'))
         writer.write(message(b'K', struct.pack('!II', *self.key)))
         writer.write(message(b'Z', b'I'))
         await writer.drain()
+
+        # A query it was given an answer for (a host list's check): one row, then ReadyForQuery
+        if self.answers or self.query_refusal is not None:
+            kind = await reader.readexactly(1)
+            length = struct.unpack('!I', await reader.readexactly(4))[0]
+            body = await reader.readexactly(length - 4)
+            sql = body.rstrip(b'\x00').decode()
+            self.queries.append(sql)
+            assert kind == b'Q'
+            if self.query_refusal is not None:
+                # Refused in place of an answer, then ReadyForQuery, as a server does for a failed simple query
+                writer.write(
+                    error_from(
+                        [('S', 'ERROR'), ('C', self.query_refusal), ('M', f'permission denied for "{UPSTREAM_USER}"')]
+                    )
+                )
+                writer.write(message(b'Z', b'I'))
+                await writer.drain()
+                await reader.read()
+                return
+            value = self.answers[sql].encode()
+            writer.write(message(b'T', struct.pack('!h', 1) + b'v\x00' + struct.pack('!ihihih', 0, 0, 25, -1, -1, 0)))
+            writer.write(message(b'D', struct.pack('!hi', 1, len(value)) + value))
+            writer.write(message(b'C', b'SHOW\x00'))
+            writer.write(message(b'Z', b'I'))
+            await writer.drain()
 
         # ready: whatever arrives goes back as it came
         while True:
@@ -337,6 +380,7 @@ class FakePostgres:
             writer.write(message(b'R', struct.pack('!i', 5) + salt))
             await writer.drain()
             _, body = await read_message(reader)
+            self.md5_proof = True
             inner = hashlib.md5((self.password + UPSTREAM_USER).encode()).hexdigest()
             expected = b'md5' + hashlib.md5(inner.encode() + salt).hexdigest().encode() + b'\x00'
             return self._check(writer, body == expected)
@@ -430,6 +474,9 @@ class FakeLane(LoginLane):
         ports: Optional[Dict[str, int]] = None,
         tokens: Optional[Dict[str, str]] = None,
         on_authorize: Optional[Callable[['FakeLane', EngineRef], Awaitable[None]]] = None,
+        options: str = '',
+        alternates: Tuple[int, ...] = (),
+        attrs: str = 'any',
     ) -> None:
         super().__init__(None, None, allow_private=True, hosted=False, connect_timeout=2.0)  # type: ignore[arg-type]
         self.port = port
@@ -439,6 +486,10 @@ class FakeLane(LoginLane):
         self.ports = ports or {}
         self.tokens = tokens or {TOKEN: ENGINE}
         self.on_authorize = on_authorize
+        self.options = options
+        # A host list: the other hosts' ports, in order, and libpq's target_session_attrs
+        self.alternates = alternates
+        self.attrs = attrs
         self.logins: List[Tuple[str, str, str, str]] = []
         self.peers: List[Optional[str]] = []
         self.pending_taken = 0
@@ -479,8 +530,11 @@ class FakeLane(LoginLane):
             tls=self.tls,
             engine_id=engine.engine_id,
             control_id=CONTROL_ID,
+            options=self.options,
+            target_session_attrs=self.attrs,
         )
-        return grant, upstream
+        hosts = tuple(dataclasses.replace(upstream, port=other) for other in self.alternates)
+        return grant, dataclasses.replace(upstream, alternates=hosts)
 
 
 @contextlib.asynccontextmanager
@@ -593,6 +647,33 @@ def test_trust_upstream_logs_in_as_the_connections_user_and_relays():
             writer.close()
             await eventually(lambda: s.lane.open_sessions() == 0 and s.terminator.open_cancels() == 0)
             await eventually(lambda: s.server.ended == 1)
+
+    run(scenario())
+
+
+def test_the_connections_options_go_upstream_in_place_of_the_nodes():
+    # R121 store_postgres item 17: libpq's PGOPTIONS, from the connection's owner; the node pins its own empty
+    options = r'-c search_path=app -c app.label=a\ b'
+
+    async def scenario():
+        async with stack(options=options) as s:
+            _, writer, messages = await node_login(s.port, extra={'options': '', 'application_name': 'node-7'})
+            assert logged_in(messages)
+            assert s.server.startups == [
+                {'user': UPSTREAM_USER, 'database': 'appdb', 'options': options, 'application_name': 'node-7'}
+            ]
+            writer.close()
+
+    run(scenario())
+
+
+def test_a_connection_with_no_options_sends_the_nodes_parameters_as_before():
+    async def scenario():
+        async with stack() as s:
+            _, writer, messages = await node_login(s.port, extra={'options': ''})
+            assert logged_in(messages)
+            assert s.server.startups == [{'user': UPSTREAM_USER, 'database': 'appdb', 'options': ''}]
+            writer.close()
 
     run(scenario())
 
@@ -818,7 +899,7 @@ def test_a_database_refusal_keeps_its_sqlstate_with_the_fixed_message_and_its_te
     async def scenario():
         async with stack(FakePostgres('refuse')) as s:
             _, writer, messages = await node_login(s.port)
-            assert error_of(messages) == {'S': 'FATAL', 'V': 'FATAL', 'C': '28P01', 'M': LOGIN_FAILED}
+            assert error_of(messages) == {'S': 'FATAL', 'V': 'FATAL', 'C': '28P01', 'M': login_failed_text('28P01')}
             writer.close()
 
     run(scenario())
@@ -836,7 +917,7 @@ def test_3d000_arrives_as_3d000_with_only_the_fixed_message(auth, caplog):
     async def scenario():
         async with stack(FakePostgres(auth, refusal=refusal)) as s:
             _, writer, messages = await node_login(s.port)
-            assert error_of(messages) == {'S': 'FATAL', 'V': 'FATAL', 'C': '3D000', 'M': LOGIN_FAILED}
+            assert error_of(messages) == {'S': 'FATAL', 'V': 'FATAL', 'C': '3D000', 'M': login_failed_text('3D000')}
             assert (messages[0] == (b'R', struct.pack('!i', 0))) == (auth == 'refuse-after-ok')
             writer.close()
 
@@ -851,6 +932,7 @@ def test_a_refusal_without_a_usable_sqlstate_is_28p01(sqlstate):
     async def scenario():
         async with stack(FakePostgres('refuse', refusal=full_refusal(sqlstate, 'no'))) as s:
             _, writer, messages = await node_login(s.port)
+            # The code stands in for one the database did not send, so it names no cause
             assert error_of(messages) == {'S': 'FATAL', 'V': 'FATAL', 'C': '28P01', 'M': LOGIN_FAILED}
             writer.close()
 
@@ -865,6 +947,7 @@ def test_an_invalid_sqlstate_is_checked_before_it_is_logged(caplog):
     async def scenario():
         async with stack(FakePostgres('refuse', refusal=refusal)) as s:
             _, writer, messages = await node_login(s.port)
+            # 28P01 stands in for the unusable code, so it names no cause
             assert error_of(messages) == {'S': 'FATAL', 'V': 'FATAL', 'C': '28P01', 'M': LOGIN_FAILED}
             writer.close()
 
@@ -889,6 +972,7 @@ def test_a_scram_error_is_logged_only_when_rfc_5802_names_it(sent, logged, caplo
     async def scenario():
         async with stack(FakePostgres('scram-error', scram_error=sent)) as s:
             _, writer, messages = await node_login(s.port)
+            # A SCRAM error is no SQLSTATE of the database's: the general refusal
             assert error_of(messages) == {'S': 'FATAL', 'V': 'FATAL', 'C': '28P01', 'M': LOGIN_FAILED}
             writer.close()
 
@@ -915,7 +999,7 @@ def test_the_databases_severity_is_kept_when_it_is_one(fields, severity):
         async with stack(FakePostgres('refuse', refusal=fields)) as s:
             _, writer, messages = await node_login(s.port)
             error = error_of(messages)
-            assert (error['S'], error['V'], error['M']) == (severity, severity, LOGIN_FAILED)
+            assert (error['S'], error['V'], error['M']) == (severity, severity, login_failed_text(dict(fields)['C']))
             assert error['C'] == dict(fields)['C']
             writer.close()
 
@@ -928,7 +1012,52 @@ def test_a_wrong_upstream_password_is_28p01(auth):
         async with stack(FakePostgres(auth), password='not-the-password') as s:
             _, writer, messages = await node_login(s.port)
             assert error_of(messages)['C'] == '28P01'
-            assert error_of(messages)['M'] == LOGIN_FAILED
+            assert error_of(messages)['M'] == login_failed_text('28P01')
+            writer.close()
+
+    run(scenario())
+
+
+def test_a_login_refusal_names_its_cause_by_sqlstate_and_nothing_the_database_said():
+    # R121 A3: a fixed text per SQLSTATE that says why (D6: never the real user or the database's names)
+    assert login_failed_text('28P01') == "the database refused the connection's password for its user"
+    assert 'pg_hba.conf' in login_failed_text('28000')
+    assert login_failed_text('3D000') == 'the database the node names does not exist on the server'
+    assert 'too many connections' in login_failed_text('53300')
+    # Any other code, and the stand-in for one that was not usable, is the general refusal
+    for code in ('XX000', '08006', ''):
+        assert login_failed_text(code) == LOGIN_FAILED
+    # A fixed text quotes nothing
+    for text in LOGIN_FAILED_BY_SQLSTATE.values():
+        assert '"' not in text and UPSTREAM_USER not in text
+
+
+def test_a_connection_with_no_password_logs_in_to_a_database_that_trusts_its_user():
+    # R121 A3: database.password is optional again, as libpq logs in with none
+    async def scenario():
+        async with stack(FakePostgres('trust'), password='') as s:
+            _, writer, messages = await node_login(s.port)
+            assert logged_in(messages)
+            writer.close()
+
+    run(scenario())
+
+
+@pytest.mark.parametrize('auth', ['cleartext', 'md5', 'scram'])
+def test_a_connection_with_no_password_is_refused_by_the_lane_when_the_database_asks_for_one(auth):
+    # libpq's "no password supplied": refused here with nothing sent, never a 28P01 for a password never set
+    async def scenario():
+        async with stack(FakePostgres(auth), password='') as s:
+            _, writer, messages = await node_login(s.port)
+            assert error_of(messages)['C'] == '28000'
+            assert error_of(messages)['M'] == postgres.NO_PASSWORD
+            assert postgres.NO_PASSWORD == 'The connection has no password and the database asked for one'
+            # Nothing answered the database's request: no cleartext password, no SCRAM first message, no MD5 proof.
+            # The fake records what it reads in its own task: once it has seen the lane's EOF, nothing more comes
+            await eventually(lambda: s.server.ended == 1)
+            assert s.server.passwords == [] and s.server.gs2 == [] and not s.server.md5_proof
+            # A refusal of the lane's own: a host list does not go on to its next host for it
+            assert not postgres.try_next_host(LoginRefused('no_password', postgres.NO_PASSWORD))
             writer.close()
 
     run(scenario())
@@ -941,7 +1070,7 @@ def test_an_error_after_authentication_ok_is_still_a_failed_login():
             _, writer, messages = await node_login(s.port)
             assert messages[0] == (b'R', struct.pack('!i', 0))
             assert error_of(messages)['C'] == '28000'
-            assert error_of(messages)['M'] == LOGIN_FAILED
+            assert error_of(messages)['M'] == login_failed_text('28000')
             assert s.terminator.open_cancels() == 0
             writer.close()
 
@@ -1115,6 +1244,25 @@ def test_prefer_falls_back_to_plain_when_the_database_says_n():
             _, writer, messages = await node_login(s.port)
             assert logged_in(messages)
             assert s.server.ssl_requests == 1 and s.server.tls_sessions == 0
+            writer.close()
+
+    run(scenario())
+
+
+def test_prefer_with_a_client_certificate_refuses_a_database_that_says_n():
+    # E10: the certificate goes on TLS only; prefer never logs in plaintext with the password and no certificate
+    async def scenario():
+        policy = TlsPolicy('prefer', unverified('prefer').context, 'localhost', client_cert=True)
+        async with stack(FakePostgres('cleartext'), tls=policy) as s:
+            _, writer, messages = await node_login(s.port)
+            assert error_of(messages)['C'] == '28000'
+            assert error_of(messages)['M'] == (
+                'The connection has a client certificate, so the server must use TLS; it answered without TLS'
+            )
+            # Nothing past the SSLRequest: no startup, no password. The fake records what it reads in its own
+            # task: once it has seen the lane's EOF, nothing more comes
+            await eventually(lambda: s.server.ended == 1)
+            assert s.server.ssl_requests == 1 and s.server.startups == [] and s.server.passwords == []
             writer.close()
 
     run(scenario())
@@ -2190,7 +2338,7 @@ def test_real_missing_database_is_3d000_with_the_fixed_message(real):
 
     messages = asyncio.run(scenario())
     assert messages[0] == (b'R', struct.pack('!i', 0))
-    assert error_of(messages) == {'S': 'FATAL', 'V': 'FATAL', 'C': '3D000', 'M': LOGIN_FAILED}
+    assert error_of(messages) == {'S': 'FATAL', 'V': 'FATAL', 'C': '3D000', 'M': login_failed_text('3D000')}
 
 
 def test_real_wrong_token_is_refused(real):
@@ -2231,5 +2379,361 @@ def test_a_login_cut_from_the_pending_pool_while_proving_goes_no_further():
         finally:
             listener.close()
             db.close()
+
+    run(scenario())
+
+
+# ==== A host list (R121 store_postgres item 10: libpq's host list and target_session_attrs) ====
+
+#: What a PostgreSQL 14+ primary and standby report at startup
+PRIMARY = {'in_hot_standby': 'off', 'default_transaction_read_only': 'off'}
+STANDBY = {'in_hot_standby': 'on', 'default_transaction_read_only': 'off'}
+
+
+@contextlib.contextmanager
+def _dead_port():
+    """A port nothing listens on, held bound (never listening) until the block ends, so no listener can take it."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as held:
+        if hasattr(socket, 'SO_EXCLUSIVEADDRUSE'):
+            # Windows lets a socket that asks for SO_REUSEADDR bind a port another holds; this one refuses that
+            held.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        held.bind(('127.0.0.1', 0))
+        yield held.getsockname()[1]
+
+
+def test_a_host_that_does_not_answer_is_skipped_and_the_next_logs_in():
+    async def scenario():
+        second = await FakePostgres(key=(2, 2)).start()
+        try:
+            async with stack(FakePostgres(), alternates=(second.port,)) as s:
+                # The first host the lane names is the stack's own server: stop it, so it does not answer
+                s.server.close()
+                with _dead_port() as dead:
+                    s.lane.port = dead
+                    _, writer, messages = await node_login(s.port)
+                    assert logged_in(messages)
+                    assert second.startups and not s.server.startups
+                    writer.close()
+        finally:
+            second.close()
+
+    run(scenario())
+
+
+@pytest.mark.parametrize('first_answers', [{}, {'SHOW transaction_read_only': 'on'}], ids=['reported', 'asked'])
+def test_read_write_closes_a_standby_and_logs_in_on_the_primary(first_answers):
+    async def scenario():
+        first_status = {} if first_answers else STANDBY
+        second_status = {} if first_answers else PRIMARY
+        second_answers = {'SHOW transaction_read_only': 'off'} if first_answers else {}
+        second = await FakePostgres(key=(2, 2), status=second_status, answers=second_answers).start()
+        try:
+            first = FakePostgres(key=(1, 1), status=first_status, answers=first_answers)
+            async with stack(first, alternates=(second.port,), attrs='read-write') as s:
+                _, writer, messages = await node_login(s.port)
+                assert logged_in(messages)
+                # Both were logged in to; only the primary's session is the node's, its cancels routed there
+                assert s.server.startups and second.startups
+                assert s.terminator.open_cancels() == 1
+                route = next(iter(s.terminator._cancels.values()))
+                assert route.target.port == second.port
+                if first_answers:
+                    assert s.server.queries == ['SHOW transaction_read_only']
+                    assert second.queries == ['SHOW transaction_read_only']
+                # The node got nothing of the standby's session: one AuthenticationOk, one ReadyForQuery
+                assert [kind for kind, _ in messages].count(b'R') == 1
+                assert [kind for kind, _ in messages].count(b'Z') == 1
+                writer.close()
+        finally:
+            second.close()
+
+    run(scenario())
+
+
+def test_a_server_that_refuses_the_kind_of_server_query_is_reported_by_its_sqlstate_and_the_walk_goes_on():
+    # libpq's '"SHOW transaction_read_only" failed': the next host is tried, and the refusal is what
+    # the node is told when no host suits, never a mismatch that loses the database's SQLSTATE
+    async def scenario():
+        async with stack(FakePostgres(query_refusal='42501'), attrs='read-write') as s:
+            _, writer, messages = await node_login(s.port)
+            assert error_of(messages)['C'] == '42501'
+            assert error_of(messages)['M'] == login_failed_text('42501')
+            assert s.server.queries == ['SHOW transaction_read_only']
+            writer.close()
+
+        # A host list: the refusing host is passed over and the next, a primary, logs in
+        second = await FakePostgres(key=(2, 2), answers={'SHOW transaction_read_only': 'off'}).start()
+        try:
+            first = FakePostgres(key=(1, 1), query_refusal='42501')
+            async with stack(first, alternates=(second.port,), attrs='read-write') as s:
+                _, writer, messages = await node_login(s.port)
+                assert logged_in(messages)
+                assert s.server.queries == ['SHOW transaction_read_only']
+                assert second.queries == ['SHOW transaction_read_only']
+                writer.close()
+        finally:
+            second.close()
+
+    run(scenario())
+
+
+def test_a_host_list_every_host_of_which_refuses_the_session_is_told_that_refusal_not_that_none_answers():
+    # 3D000 sends the walk on (no such database on that host), but a host that answered and refused is
+    # what the node is told when no later host logs in: its SQLSTATE and the fixed words, never 28000
+    refusal = full_refusal('3D000', 'database "appdb" does not exist')
+
+    async def scenario():
+        second = await FakePostgres('refuse', refusal=refusal).start()
+        try:
+            async with stack(FakePostgres('refuse', refusal=refusal), alternates=(second.port,)) as s:
+                _, writer, messages = await node_login(s.port)
+                assert error_of(messages) == {'S': 'FATAL', 'V': 'FATAL', 'C': '3D000', 'M': login_failed_text('3D000')}
+                assert s.server.startups and second.startups
+                writer.close()
+        finally:
+            second.close()
+
+    run(scenario())
+
+
+def test_a_host_lists_other_hosts_and_their_password_are_kept_by_neither_the_session_nor_its_cancel_route():
+    async def scenario():
+        second = await FakePostgres(key=(2, 2)).start()
+        try:
+            async with stack(FakePostgres(), alternates=(second.port,)) as s:
+                _, writer, messages = await node_login(s.port)
+                assert logged_in(messages) and s.server.startups and not second.startups
+                # The cancel route holds the host logged in on, alone: no alternate's record, no password
+                route = next(iter(s.terminator._cancels.values()))
+                assert (route.target.port, route.target.alternates, route.target.password) == (s.server.port, (), '')
+                gc.collect()
+                sessions = [
+                    found
+                    for found in gc.get_objects()
+                    if isinstance(found, postgres._Session)
+                    and found.upstream is not None
+                    and found.upstream.port == s.server.port
+                ]
+                assert len(sessions) == 1 and sessions[0].upstream.alternates == ()
+                writer.close()
+        finally:
+            second.close()
+
+    run(scenario())
+
+
+def test_the_databases_messages_before_ready_for_query_are_held_within_a_bound(monkeypatch):
+    # Held back from the node until a server is chosen: a database that floods them is refused, never held without end.
+    # The fake's own startup comes to 87 bytes with headers (two ParameterStatus, BackendKeyData, ReadyForQuery);
+    # the flood's ParameterStatus adds 112, so the cap sits between the two
+    monkeypatch.setattr(postgres, 'MAX_LOGIN_HELD', 128)
+
+    async def scenario():
+        # The control: the same cap holds a startup with no flood, and the login goes through
+        async with stack(FakePostgres()) as s:
+            _, writer, messages = await node_login(s.port)
+            assert logged_in(messages)
+            writer.close()
+
+        async with stack(FakePostgres(status={'flood': 'x' * 100})) as s:
+            _, writer, messages = await node_login(s.port)
+            assert not logged_in(messages)
+            assert error_of(messages)['C'] == '08P01'
+            assert error_of(messages)['M'] == 'the database sent too much before ReadyForQuery'
+            writer.close()
+
+    run(scenario())
+
+
+def test_a_login_the_first_host_refuses_ends_the_try_as_libpq_does():
+    async def scenario():
+        second = await FakePostgres().start()
+        try:
+            async with stack(FakePostgres('refuse'), alternates=(second.port,)) as s:
+                _, writer, messages = await node_login(s.port)
+                assert error_of(messages)['C'] == '28P01'
+                assert second.startups == []
+                writer.close()
+        finally:
+            second.close()
+
+    run(scenario())
+
+
+@pytest.mark.parametrize('standby_second', [True, False], ids=['a standby answers', 'none does'])
+def test_prefer_standby_takes_a_standby_else_any(standby_second):
+    async def scenario():
+        second = await FakePostgres(key=(2, 2), status=STANDBY if standby_second else PRIMARY).start()
+        try:
+            async with stack(
+                FakePostgres(key=(1, 1), status=PRIMARY), alternates=(second.port,), attrs='prefer-standby'
+            ) as s:
+                _, writer, messages = await node_login(s.port)
+                assert logged_in(messages)
+                assert s.terminator.open_cancels() == 1
+                # A standby when one answers; else, on the second pass, the first host
+                route = next(iter(s.terminator._cancels.values()))
+                assert route.target.port == (second.port if standby_second else s.server.port)
+                writer.close()
+        finally:
+            second.close()
+
+    run(scenario())
+
+
+class _RefusesFirst(FakePostgres):
+    """A database whose first login it refuses with ``first`` (57P03: still starting up); every later one it takes."""
+
+    def __init__(self, first: str, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self.first = first
+
+    async def _authenticate(self, reader, writer) -> bool:
+        if len(self.startups) == 1:
+            writer.write(error_from(full_refusal(self.first, 'the database system is starting up')))
+            return False
+        return await super()._authenticate(reader, writer)
+
+
+@pytest.mark.parametrize('first', ['57P03', '28P01'], ids=['starting up', 'a refused password'])
+def test_prefer_standby_on_one_host_tries_it_again_for_any_server_after_a_failure_that_moves_on(first):
+    # One host (or one of a list resolved): libpq's second pass tries it for any server after the
+    # standby pass found none. A failure that moves a walk on (57P03) is no answer yet; a refused
+    # login (class 28) still ends the try at once
+    async def scenario():
+        async with stack(_RefusesFirst(first, status=PRIMARY), attrs='prefer-standby') as s:
+            _, writer, messages = await node_login(s.port)
+            if first == '57P03':
+                assert logged_in(messages) and len(s.server.startups) == 2
+            else:
+                assert error_of(messages)['C'] == '28P01' and len(s.server.startups) == 1
+            writer.close()
+
+    run(scenario())
+
+
+def _black_hole_dials(monkeypatch, *ports):
+    """The lane's dials to these ports never answer (a host whose packets are dropped); every dial is recorded."""
+    from ai.egress.login import lane as lane_module
+
+    real_open = asyncio.open_connection
+    dialled: List[int] = []
+
+    async def open_connection(host, port, *args, **kwargs):
+        dialled.append(port)
+        if port in ports:
+            await asyncio.sleep(3600)
+        return await real_open(host, port, *args, **kwargs)
+
+    monkeypatch.setattr(lane_module.asyncio, 'open_connection', open_connection)
+    return dialled
+
+
+async def _stalling_server() -> Tuple[Any, int]:
+    """A server that accepts and then never says a word: a host that stalls after its TCP connect."""
+
+    async def stall(reader, writer):
+        try:
+            await reader.read()
+        except (ConnectionError, OSError):
+            pass
+        finally:
+            writer.close()
+
+    server = await asyncio.start_server(stall, '127.0.0.1', 0)
+    return server, server.sockets[0].getsockname()[1]
+
+
+def test_prefer_standby_does_not_wait_on_a_dead_host_again_in_its_second_pass(monkeypatch):
+    # E12: [dead, primary]: the first pass spends the dead host's bound, the primary is no standby; the second
+    # pass goes straight to the primary. Waiting on the dead host again would spend what is left of the budget
+    async def scenario():
+        primary = await FakePostgres(key=(2, 2), status=PRIMARY).start()
+        # Held until the test ends: none of the stack's listeners can take the port the lane's dials black-hole
+        with _dead_port() as dead:
+            dialled = _black_hole_dials(monkeypatch, dead)
+            try:
+                async with stack(alternates=(primary.port,), attrs='prefer-standby', login_timeout=1.8) as s:
+                    s.server.close()
+                    s.lane.port = dead
+                    s.lane._connect_timeout = 1.0
+                    _, writer, messages = await node_login(s.port)
+                    assert logged_in(messages)
+                    # The dead host dialled once, the primary once per pass
+                    dials = [port for port in dialled if port in (dead, primary.port)]
+                    assert dials == [dead, primary.port, primary.port]
+                    writer.close()
+            finally:
+                primary.close()
+
+    run(scenario())
+
+
+def test_a_host_that_accepts_then_stalls_is_given_up_on_at_its_own_bound_and_the_next_logs_in():
+    # E12: a host that takes the TCP connection and never answers the SSLRequest holds the login for the
+    # host's own bound (libpq's per-host connect_timeout), never the whole login budget
+    async def scenario():
+        stalled, stalled_port = await _stalling_server()
+        second = await FakePostgres(key=(2, 2)).start()
+        try:
+            async with stack(alternates=(second.port,), tls=unverified('prefer'), login_timeout=30.0) as s:
+                s.server.close()
+                s.lane.port = stalled_port
+                s.lane._connect_timeout = 0.3
+                started = asyncio.get_running_loop().time()
+                _, writer, messages = await node_login(s.port)
+                assert logged_in(messages) and second.startups
+                assert asyncio.get_running_loop().time() - started < 5
+                writer.close()
+        finally:
+            stalled.close()
+            second.close()
+
+    run(scenario())
+
+
+def test_one_host_that_stalls_is_refused_at_its_own_bound_naming_the_host():
+    async def scenario():
+        stalled, stalled_port = await _stalling_server()
+        try:
+            async with stack(login_timeout=30.0) as s:
+                s.server.close()
+                s.lane.port = stalled_port
+                s.lane._connect_timeout = 0.3
+                started = asyncio.get_running_loop().time()
+                _, writer, messages = await node_login(s.port)
+                assert error_of(messages)['C'] == '28000'
+                assert (
+                    error_of(messages)['M']
+                    == f'The database at localhost:{stalled_port} did not finish the login in time'
+                )
+                assert asyncio.get_running_loop().time() - started < 5
+                writer.close()
+        finally:
+            stalled.close()
+
+    run(scenario())
+
+
+def test_a_stalled_host_is_one_a_host_list_moves_past_and_a_dead_one_in_a_later_pass_is_skipped():
+    assert postgres.try_next_host(LoginRefused('upstream_timeout', 'x'))
+    assert postgres._host_gone(LoginRefused('upstream_timeout', 'x'))
+    assert postgres._host_gone(LoginRefused('upstream_unreachable', 'x'))
+    # A TLS failure or a database's error is no proof the host is gone: a later pass tries it again
+    assert not postgres._host_gone(LoginRefused('tls_failed', 'x'))
+    assert not postgres._host_gone(OSError('reset'))
+
+
+def test_no_host_of_the_kind_asked_for_refuses_the_login():
+    async def scenario():
+        second = await FakePostgres(status=STANDBY).start()
+        try:
+            async with stack(FakePostgres(status=STANDBY), alternates=(second.port,), attrs='primary') as s:
+                _, writer, messages = await node_login(s.port)
+                assert not logged_in(messages) and error_of(messages)
+                assert 'primary' in error_of(messages)['M']
+                writer.close()
+        finally:
+            second.close()
 
     run(scenario())

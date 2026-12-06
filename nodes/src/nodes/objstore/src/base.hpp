@@ -51,6 +51,10 @@ _const auto Level = Lvl::ServiceObjectStore;
 _const auto CredentialType = "s3"_tv;
 _const auto BucketsField = "buckets"_tv;
 
+// The old endpoint key a converted node keeps (O14/A9): the server fills the
+// conversion's pin to it from the run's connection, or leaves the field out
+_const auto StateKeyField = "stateKey"_tv;
+
 //-------------------------------------------------------------------------
 ///  @details
 ///    The region every request is made for. The proxy signs each request
@@ -80,6 +84,10 @@ struct AWSConfig {
     /// S3 connection must grant. A target's is its store path's bucket
     std::vector<Text> buckets;
     bool deleted = false;
+    /// The old endpoint key a converted node keeps (O14/A9), as the server
+    /// filled it: the old url, "/", the access key ID. Empty when the node
+    /// was never converted, or its connection is for another store
+    Text stateKey;
 
     //---------------------------------------------------------------------
     /// @details
@@ -169,6 +177,16 @@ struct AWSConfig {
         if (res.hasCcode()) return res.ccode();
         awsConfig.deleted = res.value();
 
+        // The old endpoint key, when the server filled one: a string, or nothing
+        const auto &pinned = serviceConfig.serviceConfig[StateKeyField];
+        if (!pinned.isNull()) {
+            if (!pinned.isString())
+                return APERR(Ec::InvalidParam,
+                             "stateKey is not the endpoint key the server "
+                             "fills: remove it from the node's config");
+            awsConfig.stateKey = pinned.asString();
+        }
+
         if (!awsConfig.deleted && awsConfig.buckets.empty())
             return APERR(Ec::InvalidParam,
                          "No bucket is listed in buckets: list the buckets "
@@ -213,6 +231,40 @@ private:
 
     /// The engine's per-launch token. Never logged
     Text m_token;
+};
+
+//-------------------------------------------------------------------------
+///  @details
+///    The client's executor (R396): each task the SDK hands its own
+///    threads (an async call) runs with the binding that was current where
+///    it was submitted, read at submit, so the proxy signer names that
+///    request's binding on those threads too. The SDK's executor (the one
+///    the client configuration made, or a default one) runs the task
+//-------------------------------------------------------------------------
+class BindingExecutor : public Aws::Utils::Threading::Executor {
+public:
+    explicit BindingExecutor(
+        std::shared_ptr<Aws::Utils::Threading::Executor> inner) noexcept
+        : m_inner(inner ? _mv(inner)
+                        : Aws::MakeShared<
+                              Aws::Utils::Threading::DefaultExecutor>(
+                              "ObjectStoreClient")) {}
+
+    /// The client waits here, as it shuts down, for the tasks it submitted:
+    /// they run on the inner executor, so it is the one waited for
+    void WaitUntilStopped() override { m_inner->WaitUntilStopped(); }
+
+protected:
+    bool SubmitToThread(std::function<void()> &&task) override {
+        return m_inner->Submit(
+            [binding = egress::currentBinding(), task = _mv(task)]() mutable {
+                egress::BindingScope scope{_mv(binding)};
+                task();
+            });
+    }
+
+private:
+    std::shared_ptr<Aws::Utils::Threading::Executor> m_inner;
 };
 
 //-------------------------------------------------------------------------

@@ -79,21 +79,23 @@ const client2 = new RocketRideClient({ auth: 'your-api-key', uri: 'https://api.r
 
 // Fully self-contained environment (no process.env involvement)
 const client3 = new RocketRideClient({
-	env: { ROCKETRIDE_APIKEY: 'your-api-key', ROCKETRIDE_URI: 'https://api.rocketride.ai', ROCKETRIDE_OPENAI_KEY: 'sk-...' },
+	env: { ROCKETRIDE_APIKEY: 'your-api-key', ROCKETRIDE_URI: 'https://api.rocketride.ai', ROCKETRIDE_SUPPORT_PROMPT: 'You answer questions about our product.' },
 });
 ```
 
 ### Environment Variable Substitution in Pipelines
 
-Pipeline configurations may reference `${ROCKETRIDE_*}` placeholders. When you call `use()`, the client sends the pipeline **unresolved** together with its `ROCKETRIDE_*`-filtered environment map (plus any per-call `env` overrides); the **server** performs the substitution. Secrets never need to be baked into the pipeline JSON, and `getTaskPipeline()` returns the stored pipeline with placeholders intact.
+Pipeline configurations may reference `${ROCKETRIDE_*}` placeholders. When you call `use()`, the client sends the pipeline **unresolved** together with its `ROCKETRIDE_*`-filtered environment map (plus any per-call `env` overrides); the **server** performs the substitution, and `getTaskPipeline()` returns the stored pipeline with placeholders intact.
 
 **Example environment:**
 
 ```env
-ROCKETRIDE_OPENAI_KEY=sk-...
+ROCKETRIDE_SUPPORT_PROMPT=You answer questions about our product.
 ```
 
-**A field a credential scope reads is never a placeholder.** A node that reaches a service through a connection (Qdrant) is scoped by fields its `services.json` names, such as Qdrant's `collection`. Write the value in: the server refuses `${...}` there with `TASK_INVALID_ARGUMENT` ("a scope field must be a literal"), at start, restart and validate. The service's server and key are the connection's, chosen in Settings > Agent Connections; any other config value (an LLM node's `apikey`) may still be `${ROCKETRIDE_*}`.
+**A provider key is a connection, not a placeholder.** The LLM and embedding nodes, Qdrant and the other converted nodes reach their service through a connection, chosen in Settings > Agent Connections; their config has no key field, and an `apikey` written there is dropped on conversion with a warning. Only a node that still declares its own key field (its schema names one, e.g. `tool_masky`) takes it as `${ROCKETRIDE_*}`.
+
+**A field a credential scope reads is never a placeholder.** A node that reaches a service through a connection is scoped by fields its `services.json` names, such as Azure Blob Storage's `containers`. Write the value in: the server refuses `${...}` there with `TASK_INVALID_ARGUMENT` ("a scope field must be a literal"), at start, restart and validate. A scope chosen per call is the exception: Qdrant's `collection` is granted from the connection's whole list, so it may be a per-call parameter, and the proxy judges each request's collection. The service's server and key are the connection's, chosen in Settings > Agent Connections.
 
 **Example pipeline configuration (real providers):**
 
@@ -107,7 +109,7 @@ const pipeline = {
 		{
 			id: 'qdrant_1',
 			provider: 'qdrant',
-			// The collection is the node's credential scope: written in, never ${...}
+			// One of the collections the node's Qdrant connection lists (a call may choose another it lists)
 			config: { collection: 'my_documents' },
 			input: [{ lane: 'documents', from: 'parse_1' }],
 		},
@@ -127,9 +129,11 @@ const result = await client.use({ pipeline });
 
 ### Credentials and the two `.env` pairs
 
-The platform maintains the workspace `.env`; you never construct an auth
-flow. Two variable pairs may exist, one per editor-managed connection —
-build each client from the pair that matches the verb family:
+You never construct an auth flow. A client your host hands you already
+signed in is both the development and the deployment connection, so use it
+for every verb family. In a local checkout the platform maintains the
+workspace `.env`, and two variable pairs may exist, one per editor-managed
+connection — build each client from the pair that matches the verb family:
 
 ```typescript
 // Development server — run, validate, iterate (use/send/chat/monitors)
@@ -139,7 +143,7 @@ const dev = new RocketRideClient({
 });
 
 // Deployment target — deploy.*, schedules, publishApp/submitApp, build logs.
-// Its ABSENCE means no deploy target is configured: stop and ask the user;
+// Its ABSENCE means .env configures no deploy target: stop and ask the user;
 // never run lifecycle verbs against the development pair as a guess.
 if (!process.env.ROCKETRIDE_DEPLOY_URI) {
 	throw new Error('No deployment target configured - pick one in the editor.');
@@ -152,8 +156,8 @@ const deploy = new RocketRideClient({
 
 A cloud connection's credential is the same persistent key the editor
 connects with — usage is identical to a self-hosted key. On
-`AuthenticationException`: do not retry or invent a flow; the user
-reconnects (or signs in) in the editor, which rewrites `.env`. For headless
+`AuthenticationException`: do not retry or invent a flow; the user signs in
+again (in a local checkout, reconnecting in the editor rewrites `.env`). For headless
 automation (CI, external schedulers, daemons), mint a key in Account → Keys
 and store it in that system's secret store — never copy `.env` values into
 anything long-lived.
@@ -336,15 +340,21 @@ A spec call addresses your own `@spec` rung: the server reuses your live control
 `use({ app })`, `submit({ app })` and `validate({ app })` name one of the app's deployed `.pipe` files instead of sending a pipeline. The server loads it itself, so the run is verifiably the app's: it uses the connections your organization chose for the app (Agent Connections lists it under the agent key `app:<appId>/<project_id>`, the same on every version of the app), and a body-sent run of the same app never shares its control.
 
 ```typescript
-// In an app on the shell: pass only the pipe. The app's client fills appId and the
-// registry version the shell loaded, so the pipe always matches the UI that is running
+// In an app on the shell loaded from a deployed version: pass only the pipe. The app's
+// client fills appId and the registry version the shell loaded, so the pipe always
+// matches the UI that is running
 const { client } = useShellConnection();
 const started = await client!.use({ app: { pipe: 'pipelines/summarize.pipe' }, useExisting: true });
 const answer = await client!.submit({ app: { pipe: 'pipelines/summarize.pipe' }, data: 'Summarize this' });
 
+// In a dev preview (App Builder): the app names a deployed version itself
+await client!.use({ app: { pipe: 'pipelines/summarize.pipe', version: 7 } });
+
 // Anywhere else (a Node script, getClient()): pass all three
 await client.use({ app: { appId: 'acme.brandy', pipe: 'pipelines/summarize.pipe', version: 7 } });
 ```
+
+- **Dev previews.** The server serves an app's pipes by reference only from a deployed version, and holds no dev state: a dev preview's code (App Builder, an `rrdev` page) came from no registry version, so its client has no version to fill and refuses `app` without one, before any request. To run by reference from a preview, the app's code passes `app.version` itself: a deployed version the server serves you (its pipe is that version's, not your workspace's edits). A preview by an organization with no developer id loads as `local.<slug>`: it has no registry name (nothing it could have deployed), so it runs its pipes by body only (`use({ pipeline })`).
 
 - `pipe` is the file's path in the app's deployed source: from the app's own folder (`pipelines/summarize.pipe`), or, for a file an `appManifest.include` brings in from outside it, its path from the workspace root the app was packed from.
 - `version` must be a version the server serves you right now (the same check that decides whether the app's bundle loads for you; a subscription app's version needs the subscription). Anything else is refused with one message for a version that is not served to you and one that does not exist.
@@ -862,6 +872,25 @@ console.log(stream.position()); // epoch seconds; rides the wall clock when live
 stream.closeEventStream();      // dispose (stops playback, releases the monitor)
 ```
 
+**The one call: `show(pos, speed, cb)`.** "Show this time, and play forward": it does `seek`, the status seed and `play` for you. `cb` receives exactly one `{ snapshot: { position, status } }` first (the state at `pos`), then `{ event }` items in order, rolling into live. Use it for any view that follows a stream:
+
+```typescript
+await stream.show('live', 0, (item) => {       // or an epoch-seconds number
+	if (item.snapshot) render(item.snapshot.status);   // once, first; status is null when nothing is logged there
+	else append(item.event);                           // every later event, in order
+});
+```
+
+- It works whether or not a log exists at `pos`: a stream that never logged, or a position before the first run, gives a `null` status and then the first run's events when one starts.
+- Where `play()` pauses at the end of a finished recording, a shown stream goes live there, so the next run is delivered as it starts.
+- A server that cannot be reached yet is retried every second; nothing is delivered before the snapshot.
+- A read that fails after the snapshot (the connection dropped) is made again every second from the last event delivered; there is no second snapshot.
+- **The last transport call wins.** `seek`, `show`, `play` (with or without a position), `pause` and `closeEventStream` each take the session's one generation when called; whatever an earlier call still has in flight (a position being read, a show before its snapshot, a pending retry) stops, so a late server answer never positions, snapshots or starts anything. `seek(pos)`, `show(pos)` and `play(pos)` stop the current delivery at once and keep what arrives for the delivery that follows; after a bare `seek` nothing is delivered until the next `play()`/`show()`. `play(undefined, speed, cb)` keeps the position and restarts delivery with the new callback, so after a `pause()` it resumes a shown stream.
+- **Events arrive in order, once each.** A live event is handed to the callback as it lands only when delivery has caught up with the recording. While the session is still reading (a position, the history, a read being made again after a failure), a live event waits and is delivered in its turn, after everything recorded before it.
+- **The log is the record; the connection is a faster copy of part of it.** Once live, an event is handed over as it lands only when it is the very next one. When the connection skipped something (it dropped for a while; the server only records the run-begin and run-end markers and never sends them), the session reads the log first and delivers what was missed, then the arrival. A connection that comes back does the same without waiting for an event to reveal the gap, so the end of a run that finished while you were disconnected still arrives. When gaps keep coming, the session starts at most four such catch-ups a second (each reads the end of the log and, when it has to, the catalog) and holds the arrivals meanwhile; nothing is lost. A run's end is followed by one more read of the log about a second later, so the run-end marker (recorded after the last event sent) arrives on a live stream too.
+- **A callback that throws does not stop the stream.** The item counts as delivered, the failure is reported through the client's debug output (`onDebugMessage`), and delivery continues with the next event. The same holds for a callback that returns a promise that rejects.
+- The session takes its own stream's live events from the client, so you route nothing in. `ingestLive(event)` is only for a host whose transport cannot hand the session the client's events; duplicates are dropped, and so is an event whose stamps (project, source, run kind, audience, version) say it belongs to another stream. `closeEventStream()` may be called more than once.
+
 ---
 
 ## 8. Events & Monitoring
@@ -1045,7 +1074,7 @@ Only a source that drives itself takes a schedule or a run-now. A request source
 
 ## 10. Apps — Publish Automation
 
-The automation layer under the App Builder UI: the same scaffold, version rail, review flow, and audience bindings, scriptable. Scaffold a new app with `client.deploy.createApp(slug, { template, displayName, ... })` (Node.js) — the wizard's exact templates, written under `./apps/<slug>-ui`, platform packages vendored from this client's own server, workspace install included. The files carry the slug alone, exactly as the wizard and `rocketride app create` write them: the organization that deploys the app attaches its developer id. The `developerId` option of SDK 1.x is still accepted, deprecated and ignored. Deploy an app version with `client.deploy.addApp(appFolder, { comment, onProgress? })` (Node.js) — it packs the source exactly as the App Builder does (workspace-rooted layout, `appManifest.include` honored, gitignore + baseline filtering, the 50MB zipped / 512MB uncompressed caps) and ships it through the registry rail, narrating each step through `onProgress` when given; `client.deploy.add({ kind: 'app', data })` (section 9) remains the raw door when you packed the zip yourself. Pre-check everything first with `client.deploy.verifyApp(appFolder)` — a purely local dry run (no server call) returning `{ ok, checks: [{ id, ok, note }], fileCount, uncompressedBytes }` covering the manifest shape, id grammar, declared assets, include entries, and pack size. In CI the same ship is two commands: `rocketride app verify ./apps/reports-ui && rocketride app deploy ./apps/reports-ui --comment 'v1.4'` — both read the `ROCKETRIDE_DEPLOY_*` pair, and deploy refuses to run without a configured deployment target. The methods below manage the deployed versions. For building apps themselves, see ROCKETRIDE_APPS.md.
+The automation layer under the App Builder UI: the same scaffold, version rail, review flow, and audience bindings, scriptable. `createApp`, `addApp`, and `verifyApp` read and pack local files, so they run only in Node.js (a local checkout, a script, or CI); where your host provides its own scaffold and deploy tools, use those instead. Scaffold a new app with `client.deploy.createApp(slug, { template, displayName, ... })` (Node.js) — the wizard's exact templates, written under `./apps/<slug>-ui`, platform packages vendored from this client's own server, workspace install included. The files carry the slug alone, exactly as the wizard and `rocketride app create` write them: the organization that deploys the app attaches its developer id. The `developerId` option of SDK 1.x is still accepted, deprecated and ignored. Deploy an app version with `client.deploy.addApp(appFolder, { comment, onProgress? })` (Node.js) — it packs the source exactly as the App Builder does (workspace-rooted layout, `appManifest.include` honored, gitignore + baseline filtering, the 50MB zipped / 512MB uncompressed caps) and ships it through the registry rail, narrating each step through `onProgress` when given; `client.deploy.add({ kind: 'app', data })` (section 9) remains the raw door when you packed the zip yourself. Pre-check everything first with `client.deploy.verifyApp(appFolder)` — a purely local dry run (no server call) returning `{ ok, checks: [{ id, ok, note }], fileCount, uncompressedBytes }` covering the manifest shape, id grammar, declared assets, include entries, and pack size. In CI the same ship is two commands: `rocketride app verify ./apps/reports-ui && rocketride app deploy ./apps/reports-ui --comment 'v1.4'` — both read the `ROCKETRIDE_DEPLOY_*` pair, and deploy refuses to run without a configured deployment target. The methods below manage the deployed versions. For building apps themselves, see ROCKETRIDE_APPS.md.
 
 **Manifest check at deploy and publish.** The `appManifest` fields every caller's app entry carries (`name`, `description`, `icon`, `readme`, `categories`, `shells`, `mode`, `requiredPermissions`, `authenticated`, `public`, and `configuration`, read from `contributes.configuration` when the manifest has a `contributes` block) are held to their declared types, strictly: a list of strings is a JSON list of strings, a flag is `true` or `false`, and `mode` is `free`, `paywall` or `subscription`. A field set to `null` counts as left out. `deploy.addApp` / `deploy.add({ kind: 'app' })` is refused with `package.json appManifest cannot be deployed: appManifest.<field>: <why>; ...`, and `publishApp` of a version deployed before the check with `Version <n> of <appId> cannot be published: ...`, each naming every field that does not fit. A malformed entry already stored is left out of the sign-in of the users it reaches, with a server warning naming the app, instead of failing their sign-in: publish a corrected version.
 
@@ -1130,6 +1159,53 @@ Typed wrapper for subscriptions, Stripe checkout, credit wallets, and usage.
 **Publisher (earnings, payouts, shares):** `getEarnings(orgId, from, to): Promise<EarningsResult>` (`rows` per published name, `kind` `'usage' | 'subscription'` and month, with `requests`, `units` (what was used through the name, every resource added up), `state` `'accruing' | 'held' | 'payable' | 'paid'` and `payDate`; all-time `totals` `{ earnedCents, paidCents, owedCents }`; rows never name who paid) · `getPayouts(orgId): Promise<Payout[]>` (monthly payouts, newest first) · `getShares(appId): Promise<PublicationShares>` (`{ appId, usageSharePct, developerSharePct }`; any member of the publisher org)
 
 **Transactions & usage:** `getTransactions(orgId, options?): Promise<TransactionsResult>` (paginated ledger; options `{ scope?, scopeId?, page?, pageSize?, since?, sort?, filters?, search? }` per the list-API convention) · `getTransactionDistinct(orgId, field)` (distinct column values for filter checklists) · `getUsageByUser(orgId)` / `getUsageByTeam(orgId): Promise<UsageRollup[]>` (consumption rollups, highest first) · `getUsageByPublication(orgId, { since?, until? }): Promise<PublicationUsage[]>` (the org's OWN named-pipe usage per publication served: `pipe`, `rung`, `team`, `teamName`, `version`, `requestCount`, `credits`; never other orgs' calls)
+
+### `client.credentials` (Agent Connections)
+
+The person's keyring, as Settings > Agent Connections uses it; no call ever returns a secret. `types(): Promise<CredentialTypeInfo[]>` (each `{ type, label, description, fields, sendingFields? }`: `sendingFields` names the fields that decide where the type's key goes, `[]` for a fixed-origin type) · `list(filter?: { type?, scope?, status? }): Promise<CredentialRecord[]>` (each with `id`, `type`, `fields`, `canEdit`, ...) · `create(params: CreateCredentialParams)` · `update(credentialId, changes: UpdateCredentialParams): Promise<CredentialRecord>` (`{ name?, fields?, secretFields?, destination?, status?, scopesLoaded? }`) · `delete(credentialId)` · `allow(credentialId, scopes)` · `test(credentialId, scopes?)` · `choose(agentKey, nodeId, changes)` · `agents()` · `context()`. `create` needs no `destination`.
+
+#### Updating a connection's key
+
+An `update` that sends `secretFields` (a new key, or `{}` to clear one) must also send `destination`: the connection's sending fields as you read them, `{ field: value }`. The server refuses the key when the connection will send it anywhere else after this update, so a member who moved the connection after you read it never receives your key. When the same update writes `fields` (they replace the connection's fields whole), `destination` is where the connection will send the key after it: the sending fields among those new `fields`, and for one left blank what the connection reads there then: the URL, region or labels of the origin it was saved with, as `list()` shows them for a connection saved before its type had the field, otherwise the field's default. A type with no sending fields (`sendingFields` empty) needs none; `{}` is accepted there.
+
+An `update` whose `fields` change a sending field of a connection that holds a key, without a new key, is refused: `field` `'fields.url'` (the first such field; `fields` names every one) and `requires` `'secretFields'`, "Changing url needs the key entered again: a connection's key goes only where it was entered for". Nothing was written. Send the key again in `secretFields` (with `destination` stating the new place); `{}` does not satisfy it, since clearing the key would leave the new place for the next key to go to unseen. A connection that holds no key moves without one.
+
+A script must read the connection, take its sending fields (named by `types()`, valued by `list()`; one the row leaves blank is read as its declared default, the `default` of its entry in the type's `fields`, so take that), check they point where it means the key to go, and send them back as `destination`. Echoing them unchecked states whatever someone else last set: a script that reads the connection and sends its fields back unchecked gets no protection from this rule. Check the address before you send a key, as the example below does.
+
+```typescript
+import { CommandException } from 'rocketride';
+
+const row = (await client.credentials.list()).find((c) => c.id === connectionId)!;
+const kind = (await client.credentials.types()).find((t) => t.type === row.type)!;
+// Each sending field as the server reads it: the row's value, or its declared default when the row leaves it blank
+const blank = (v: unknown) => v == null || v === '';
+const defaults = new Map(kind.fields.map((f) => [f.path, f.default]));
+const destination: Record<string, unknown> = {};
+for (const n of kind.sendingFields ?? []) {
+	const value = blank(row.fields[n]) ? defaults.get(n) : row.fields[n];
+	if (!blank(value)) destination[n] = value;
+}
+// EVERY sending field must be what you approved, not only the URL, defaults included: an unexpected caCertificate
+// would let whoever holds that CA stand in for the server. Here the key goes to this URL, with no CA of its own.
+const approved: Record<string, unknown> = { url: 'https://qdrant.example.com' };
+const same = Object.keys({ ...approved, ...destination }).every((n) => destination[n] === approved[n]);
+if (!same) throw new Error(`connection points at ${JSON.stringify(destination)}`);
+try {
+	const updated = await client.credentials.update(connectionId, { secretFields: { apikey: newKey }, destination });
+	console.log('key goes to', updated.sendingTo);
+} catch (err) {
+	if (err instanceof CommandException && err.code === 'TASK_INVALID_ARGUMENT' && err.requires === 'destination') {
+		console.log(err.field, err.fields, err.message); // read the connection again; see below
+	}
+	throw err;
+}
+```
+
+The refusals (`CommandException`, `code` `'TASK_INVALID_ARGUMENT'`; the words name fields, never values). Only a missing `destination` and a connection that points elsewhere carry `requires` `'destination'`; a `destination` of the wrong shape carries `field` alone:
+
+- no `destination` (`requires` `'destination'`): `field` `'destination'`, "Say where this key goes: read the connection (credentials list) and send destination with its sending fields (credentials types names them as sendingFields), as you checked them";
+- not an object, or naming a field that is not a sending field (no `requires`: fix the call): `field` `'destination'`, "destination is an object of the connection's sending fields by name" / "destination names apikey: no field deciding where a qdrant connection's key goes, which are url, caCertificate";
+- not where the connection points (it was moved after you read it; `requires` `'destination'`): `field` `'destination.url'`, `fields` `['destination.url', ...]`, "This key would go elsewhere than you see: the connection's url is not what destination says. Read the connection again, check where it points, and send the key again with its sending fields as destination". Nothing was written: read the connection again, check it, and resend.
 
 ---
 

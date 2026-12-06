@@ -1,0 +1,44 @@
+// =============================================================================
+// MIT License
+// Copyright (c) 2026 Aparavi Software AG Inc.
+// =============================================================================
+
+/**
+ * What the developer-id gate draws: the claim form for an org admin, the
+ * admins' sentence (and no form) for a member, and a neutral loading state
+ * with no product UI. Static render under the shell stand-ins
+ * (scripts/stub-shell.cjs); the decision the hook follows is proven in
+ * developerGateWatch.test.ts. Run via `shared:test`.
+ */
+
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+
+import { DeveloperIdGateLoading, DeveloperIdGatePage } from './DeveloperIdGate';
+
+test('an org admin is offered the claim form: the id field and Register', () => {
+	const html = renderToStaticMarkup(<DeveloperIdGatePage gate={{ state: 'blocked', canRegister: true, organizationId: 'org-1', organizationName: 'Acme Labs' }} />);
+	assert.match(html, /Register your organization(&#x27;|')s developer id/);
+	assert.match(html, /Acme Labs has no developer id yet/);
+	assert.match(html, /nothing runs, deploys or publishes until it is set/);
+	assert.match(html, /cannot be changed afterwards/);
+	assert.match(html, /placeholder="developer id \(e\.g\. acme_labs\)"/);
+	assert.match(html, />Register</);
+});
+
+test('a member is told the org admin must set it, and is offered no form', () => {
+	const html = renderToStaticMarkup(<DeveloperIdGatePage gate={{ state: 'blocked', canRegister: false, organizationId: 'org-1' }} />);
+	assert.match(html, /admin must set it/);
+	assert.match(html, /Your organization has no developer id yet/);
+	assert.doesNotMatch(html, /<input/);
+	assert.doesNotMatch(html, />Register</);
+});
+
+test('the loading state draws a neutral message, and neither the form nor the product', () => {
+	const html = renderToStaticMarkup(<DeveloperIdGateLoading />);
+	assert.match(html, /Loading your account/);
+	assert.doesNotMatch(html, /<input/);
+	assert.doesNotMatch(html, /developer id/);
+});

@@ -25,19 +25,27 @@
 LlamaParse save-time validation.
 
 The engine imports this module alone in CONFIG mode: the schema check is the
-resolver (``self.config``: the API key is required, the mode selector typed),
-and the semantic check reads the advanced JSON block, which the schema can only
-see as text.
+resolver (``self.config``: the mode selector typed), and the semantic check
+reads the advanced JSON block, which the schema can only see as text, against
+the options the node passes to LlamaParse (``options``). Validation is local:
+the node holds no key (its service declares a ``llamaparse`` credential, and a
+connection's key is tested in Agent Connections), so nothing here imports the
+SDK, installs a package or calls LlamaParse.
 """
 
-import json
+from typing import List
 
 from rocketlib import IValidatorBase, warning
 
+from .options import option_problems, parse_advanced_block
 
-def advanced_config_problems(text: str) -> list:
+
+def advanced_config_problems(text: str) -> List[str]:
     """
-    Report what is wrong with an advanced configuration block.
+    Report what is wrong with an advanced configuration block: its JSON, or an option the node will not pass.
+
+    The same block is refused at the call's start (``parser.llama_parse_args``)
+    with the same sentences, so a pipe saved with a warning here does not run.
 
     Args:
         text: The JSON text of the block.
@@ -46,19 +54,11 @@ def advanced_config_problems(text: str) -> list:
         list: Human-readable problems; empty when the block is usable.
     """
     # A blank block is an empty object at run time, so it is no problem here
-    if not text or not text.strip():
-        return []
     try:
-        parsed = json.loads(text)
-    except json.JSONDecodeError as e:
-        return [f'Advanced configuration contains invalid JSON: {e}']
-    if not isinstance(parsed, dict):
-        return ['Advanced configuration must be a JSON object.']
-    # Every other key is passed to the LlamaParse constructor unchanged; only
-    # api_key is dropped, since the API key field owns it
-    if 'api_key' in parsed:
-        return ['Advanced configuration must not set api_key; it is ignored. Use the API key field.']
-    return []
+        parsed = parse_advanced_block(text)
+    except ValueError as e:
+        return [str(e)]
+    return option_problems(parsed)
 
 
 class IValidator(IValidatorBase):
@@ -67,6 +67,9 @@ class IValidator(IValidatorBase):
     def validateConfig(self, syntaxOnly: bool = False) -> None:
         """
         Validate the stored config and, unless ``syntaxOnly``, the advanced block.
+
+        Syntax only: nothing here leaves the process (no SDK client, no
+        install, no request); a refused key is named at the first parse.
 
         Args:
             syntaxOnly (bool): True checks the shape only.

@@ -60,7 +60,7 @@
 	//  Optional:
 	//      Rendering hints to the UI which indicate which fields of
 	//      the configuration should be used to display information
-	"tile": ["Host/Port: ${parameters.chroma.${profile}.host}:${parameters.chroma.${profile}.port}", "Collection: ${parameters.chroma.collection}"],
+	"tile": ["Database: ${parameters.chroma.tenant}/${parameters.chroma.database}", "Collection: ${parameters.chroma.collection}"],
 	//
 	// Optional:
 	//      As a pipe component, define what this pipe component takes
@@ -74,7 +74,15 @@
 	// Test configuration for automated node testing
 	//
 	"test": {
-		"profiles": ["local"],
+		//
+		// The connection the test adds to the keyring and chooses for the
+		// node (the node's config names none): the local test Chroma, which
+		// takes no token, so the connection holds none, and its one tenant
+		// and database, which the node's defaults name
+		//
+		"connection": {
+			"fields": { "url": "http://localhost:8000", "scopes": ["default_tenant", "default_database"] }
+		},
 		"cases": [
 			{
 				"name": "Add document to store",
@@ -129,39 +137,12 @@
 	},
 	//
 	// Optional:
-	//      Local property definitions. The host type is the selector: host,
-	//      port and the cloud-only key, tenant, database and TLS switch are
-	//      branch-specific; the score, collection, retrieval limit and tool
-	//      name are referenced by both branches, so they are shared and
-	//      stored flat.
+	//      Local property definitions. Where the server is, its token and
+	//      TLS are the connection's (see "credentials" below); the tenant
+	//      and the database stay the node's, since the connection's scopes
+	//      are read from them.
 	//
 	"propertyDefinitions": {
-		"chroma.cloud.host": {
-			"base": "vector.host",
-			"description": "Enter the server address e.g. api.trychroma.com",
-			"required": true
-		},
-		"chroma.cloud.port": {
-			"base": "vector.port",
-			"type": "integer",
-			"default": 443,
-			"description": "Port number. Enter a plain integer such as 443, or an env-var placeholder like ${ROCKETRIDE_CHROMA_PORT}."
-		},
-		"chroma.local.host": {
-			"base": "vector.host",
-			"default": "localhost"
-		},
-		"chroma.local.port": {
-			"base": "vector.port",
-			"type": "integer",
-			"default": 8000,
-			"description": "Port number. Enter a plain integer such as 8000, or an env-var placeholder like ${ROCKETRIDE_CHROMA_PORT}."
-		},
-		"chroma.apikey": {
-			"base": "vector.apikey",
-			"description": "Enter your API key. Leave it empty for a self-hosted TLS server without token authentication.",
-			"env": "ROCKETRIDE_CHROMA_APIKEY"
-		},
 		"chroma.score": {
 			"base": "vector.score",
 			"default": 0.5,
@@ -184,21 +165,17 @@
 		},
 		"chroma.tenant": {
 			"title": "Tenant",
-			"description": "Chroma Cloud tenant id (required for Chroma Cloud, optional for self-hosted multi-tenant servers)",
+			"description": "The Chroma tenant the collection is in: your Chroma Cloud tenant's ID, or default_tenant on your own server unless it has others. The node's connection must list it.",
 			"type": "string",
-			"default": ""
+			"default": "default_tenant",
+			"minLength": 1
 		},
 		"chroma.database": {
 			"title": "Database",
-			"description": "Chroma Cloud database name (required for Chroma Cloud, optional for self-hosted multi-tenant servers)",
+			"description": "The Chroma database the collection is in: your Chroma Cloud database's name, or default_database on your own server unless it has others. The node's connection must list it.",
 			"type": "string",
-			"default": ""
-		},
-		"chroma.ssl": {
-			"title": "Use TLS",
-			"description": "Connect over HTTPS. Required for Chroma Cloud, which serves HTTPS only. Turn it off for a self-hosted server reached over plain HTTP.",
-			"type": "boolean",
-			"default": true
+			"default": "default_database",
+			"minLength": 1
 		},
 		"chroma.serverName": {
 			"type": "string",
@@ -214,25 +191,27 @@
 	// Required:
 	//      Defines the properties shown in the node's config panel, in order
 	//
-	"properties": [
-		{
-			"name": "profile",
-			"title": "Type of chroma host",
-			"description": "Connect to...",
-			"type": "string",
-			"default": "local",
-			"enum": {
-				"local": {
-					"title": "Your own ChromaDB server",
-					"properties": ["chroma.local.host", "chroma.local.port", "chroma.score", { "base": "vector.collection", "param": true, "tool": false }, "chroma.top_k", "chroma.serverName"]
-				},
-				"cloud": {
-					"title": "ChromaDB Cloud Server",
-					"properties": ["chroma.cloud.host", "chroma.cloud.port", "chroma.apikey", "chroma.tenant", "chroma.database", "chroma.ssl", "chroma.score", { "base": "vector.collection", "param": true, "tool": false }, "chroma.top_k", "chroma.serverName"]
-				}
-			}
-		}
-	],
+	"properties": ["chroma.tenant", "chroma.database", "chroma.score", { "base": "vector.collection", "param": true, "tool": false }, "chroma.top_k", "chroma.serverName"],
+	//
+	// Optional:
+	//     The connection this node reaches Chroma with: a keyring connection
+	//     of the shared "chroma" type (core/services.credentials.json), which
+	//     holds the server's URL (Chroma Cloud, or your own server over http
+	//     or https), its token if it takes one, a private CA if its
+	//     certificate needs one, and the tenants and databases it may reach.
+	//     The node's config names none of it: each level (a person, a team,
+	//     the workspace) chooses a connection for the node. The node's tenant
+	//     and database are its scopes, so they are configuration, and the
+	//     connection must list both. The collection stays a per-call
+	//     parameter and is no scope: Chroma names a collection by its id in
+	//     every call that reads or writes it, so the proxy cannot judge one,
+	//     and every collection of a listed database is reachable (as before,
+	//     when the key reached every collection)
+	//
+	"credentials": {
+		"type": "chroma",
+		"scopes": [{ "field": "tenant" }, { "field": "database" }]
+	},
 	"legacy": {
 		"selector": "profile",
 		"default": "local",
@@ -257,9 +236,47 @@
 				"serverName": "chroma"
 			}
 		},
+		// The server, its key and its TLS switch are the connection's now. The key
+		// goes without a word; where the pipe connected, and how, is named, so the
+		// connection is made for that server: the host type too, since a local pipe
+		// that kept the defaults stored no host. The tenant and database stay
 		"dropped": [
 			"mode",
-			"provider"
+			"provider",
+			"host",
+			"port",
+			"apikey",
+			"ssl"
+		],
+		"warn": [
+			{
+				"key": "profile",
+				"message": "this pipe used the Chroma host type {value} (local: your own server, at http://localhost:8000 unless it named another; cloud: a server over TLS unless Use TLS was off, such as Chroma Cloud at https://api.trychroma.com): choose a Chroma connection to that server in Settings > Agent Connections"
+			},
+			{
+				"key": "host",
+				"message": "this pipe connected to the Chroma server {value}: choose a Chroma connection to that server in Settings > Agent Connections"
+			},
+			{
+				"key": "port",
+				"message": "this pipe connected to Chroma on port {value}: the Chroma connection's URL names that port"
+			},
+			{
+				"key": "ssl",
+				"message": "this pipe's Use TLS was {value}: the Chroma connection's URL starts with https:// for true, http:// for false"
+			},
+			// R121 entry 4, option (a): the variable the pipe's key may have come from
+			// (its field's env marker), named by the server it went with, a field no
+			// secret: a rule on the key itself would name a key stored as is. The host
+			// type stands in for a pipe that stored no host
+			{
+				"key": "host",
+				"message": "if this pipe's key for {value} was the variable ROCKETRIDE_CHROMA_APIKEY, give its value to that Chroma connection: the pipe no longer reads the variable"
+			},
+			{
+				"key": "profile",
+				"message": "if this pipe's key for its {value} Chroma server was the variable ROCKETRIDE_CHROMA_APIKEY, give its value to that Chroma connection: the pipe no longer reads the variable"
+			}
 		]
 	}
 }
