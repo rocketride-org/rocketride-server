@@ -163,7 +163,7 @@ def test_legacy_claude3_haiku_has_no_thinking():
 
 def test_reports_usage_even_when_stream_raises_midway():
     """A mid-stream failure must still record the usage already reported by the provider."""
-    metrics.reset()
+    metrics._reset()
 
     class _Usage:
         input_tokens = 50
@@ -191,7 +191,7 @@ def test_reports_usage_even_when_stream_raises_midway():
     with pytest.raises(RuntimeError):
         list(adapter.stream('q'))
 
-    counters = metrics.report()['counters']
+    counters = metrics._take_snapshot()['counters']
     assert counters.get('llm_input_tokens') == 50
     assert counters.get('llm_cache_creation_tokens') == 5
     assert counters.get('llm_cache_read_tokens') == 8

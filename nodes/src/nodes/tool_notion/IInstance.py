@@ -27,9 +27,10 @@
 Notion tool node instance.
 
 Exposes search, read, and write operations against a Notion workspace as
-@tool_function methods, using an internal integration secret (a single API
-key, no OAuth). See notion_client.py's module docstring for the verified API
-surface this targets.
+@tool_function methods. The node holds no key: each call goes through the
+control's client on its ``notion`` connection (an internal integration
+secret, no OAuth), which the egress proxy writes into the request. See
+notion_client.py's module docstring for the verified API surface this targets.
 """
 
 from __future__ import annotations
@@ -117,7 +118,7 @@ class IInstance(IInstanceBase):
                 body['page_size'] = max(1, min(100, page_size))
             if args.get('start_cursor'):
                 body['start_cursor'] = args['start_cursor']
-            resp = notion_client.request('POST', '/search', api_key=self.IGlobal.apikey, json_body=body)
+            resp = notion_client.request('POST', '/search', client=self.IGlobal.client, json_body=body)
             return {
                 'results': resp.get('results', []),
                 'has_more': resp.get('has_more', False),
@@ -160,7 +161,7 @@ class IInstance(IInstanceBase):
             return {'success': False, 'error': 'notion_get_database: "database_id" is required'}
 
         def op():
-            resp = notion_client.request('GET', f'/databases/{database_id}', api_key=self.IGlobal.apikey)
+            resp = notion_client.request('GET', f'/databases/{database_id}', client=self.IGlobal.client)
             title_parts = resp.get('title') or []
             title = ''.join(t.get('plain_text', '') for t in title_parts if isinstance(t, dict))
             return {'title': title, 'data_sources': resp.get('data_sources', [])}
@@ -226,7 +227,7 @@ class IInstance(IInstanceBase):
 
         def op():
             data_source_id = notion_client.resolve_data_source_id(
-                database_id, api_key=self.IGlobal.apikey, data_source_id=args.get('data_source_id')
+                database_id, client=self.IGlobal.client, data_source_id=args.get('data_source_id')
             )
             body: Dict[str, Any] = {}
             if args.get('filter'):
@@ -239,7 +240,7 @@ class IInstance(IInstanceBase):
             if args.get('start_cursor'):
                 body['start_cursor'] = args['start_cursor']
             resp = notion_client.request(
-                'POST', f'/data_sources/{data_source_id}/query', api_key=self.IGlobal.apikey, json_body=body
+                'POST', f'/data_sources/{data_source_id}/query', client=self.IGlobal.client, json_body=body
             )
             result = {
                 'results': resp.get('results', []),
@@ -285,7 +286,7 @@ class IInstance(IInstanceBase):
             return {'success': False, 'error': 'notion_get_page: "page_id" is required'}
 
         def op():
-            resp = notion_client.request('GET', f'/pages/{page_id}', api_key=self.IGlobal.apikey)
+            resp = notion_client.request('GET', f'/pages/{page_id}', client=self.IGlobal.client)
             return {
                 'properties': resp.get('properties', {}),
                 'url': resp.get('url', ''),
@@ -326,7 +327,7 @@ class IInstance(IInstanceBase):
             max_depth = 4
 
         def op():
-            text = notion_client.get_page_content(page_id, api_key=self.IGlobal.apikey, max_depth=max_depth)
+            text = notion_client.get_page_content(page_id, client=self.IGlobal.client, max_depth=max_depth)
             return {'text': text}
 
         return _run(op)
@@ -400,7 +401,7 @@ class IInstance(IInstanceBase):
                     else:
                         # A database's title property is per-schema (e.g. "Task"
                         # instead of "Name"), so look it up rather than guess.
-                        title_key = notion_client.get_title_property_name(parent_id, api_key=self.IGlobal.apikey)
+                        title_key = notion_client.get_title_property_name(parent_id, client=self.IGlobal.client)
                     properties[title_key] = notion_client.title_property(title)
             body['properties'] = properties
 
@@ -411,7 +412,7 @@ class IInstance(IInstanceBase):
             # Page creation is a non-idempotent mutation: a connection error or
             # 5xx of unknown outcome must not be blindly retried and risk
             # creating a duplicate page.
-            resp = notion_client.request('POST', '/pages', api_key=self.IGlobal.apikey, json_body=body, max_retries=0)
+            resp = notion_client.request('POST', '/pages', client=self.IGlobal.client, json_body=body, max_retries=0)
             return {'page_id': resp.get('id', ''), 'url': resp.get('url', '')}
 
         return _run(op)
@@ -454,7 +455,7 @@ class IInstance(IInstanceBase):
                 body['in_trash'] = in_trash
             # A page update is a non-idempotent mutation -- see notion_create_page.
             notion_client.request(
-                'PATCH', f'/pages/{page_id}', api_key=self.IGlobal.apikey, json_body=body, max_retries=0
+                'PATCH', f'/pages/{page_id}', client=self.IGlobal.client, json_body=body, max_retries=0
             )
             return {'page_id': page_id}
 
@@ -485,7 +486,7 @@ class IInstance(IInstanceBase):
 
         def op():
             blocks = notion_client.paragraph_blocks(text)
-            appended = notion_client.append_block_children(block_id, blocks, api_key=self.IGlobal.apikey)
+            appended = notion_client.append_block_children(block_id, blocks, client=self.IGlobal.client)
             return {'appended': appended}
 
         return _run(op)

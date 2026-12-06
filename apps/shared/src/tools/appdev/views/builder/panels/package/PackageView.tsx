@@ -423,10 +423,16 @@ export const PackageView: React.FC<IPackageViewProps> = ({ host, app, readOnly =
 	);
 
 	// "Write the README" writes the scaffold's own README; only its name
-	// varies, so the template vars beyond it are placeholders.
+	// varies, so the template vars beyond it are placeholders. The scaffold
+	// refuses a display name outside its safe set (checkDisplayName), which a
+	// manifest name being typed may be, so the README then starts as a title.
 	const appReadmeStub = useMemo(() => {
 		const appName = draft?.name || app.name;
-		return renderTemplate('Blank', { appId: app.id, appName, moduleId: app.moduleId, port: 0, previewUrl: '' }).find((file) => file.path === 'README.md')?.content ?? `# ${appName}\n`;
+		try {
+			return renderTemplate('Blank', { appId: app.id, appName, moduleId: app.moduleId, port: 0, previewUrl: '' }).find((file) => file.path === 'README.md')?.content ?? `# ${appName}\n`;
+		} catch {
+			return `# ${appName}\n`;
+		}
 	}, [draft?.name, app.id, app.name, app.moduleId]);
 
 	/** Browse for an include folder or file and stage the workspace-relative

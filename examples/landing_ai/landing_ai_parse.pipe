@@ -25,9 +25,7 @@
       "provider": "landing_ai_parse",
       "config": {
         "default": {
-          "model": "dpt-2-latest",
-          "region": "production",
-          "api_key": ""
+          "model": "dpt-2-latest"
         }
       },
       "ui": {

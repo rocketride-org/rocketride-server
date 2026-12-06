@@ -33,6 +33,34 @@ using namespace utility;
 
 //-------------------------------------------------------------------------
 /// @details
+///		A percent-encoded path, decoded: each %XX (two hex digits) its byte,
+///		so a UTF-8 name comes back whole; a "%" not followed by two hex
+///		digits is kept as it is
+///	@param[in]	encoded
+///		The path as Graph wrote it
+//-------------------------------------------------------------------------
+static Text percentDecoded(TextView encoded) noexcept {
+    const auto hex = [](char chr) -> int {
+        if (chr >= '0' && chr <= '9') return chr - '0';
+        if (chr >= 'a' && chr <= 'f') return chr - 'a' + 10;
+        if (chr >= 'A' && chr <= 'F') return chr - 'A' + 10;
+        return -1;
+    };
+    Text decoded;
+    for (size_t at = 0; at < encoded.size(); ++at) {
+        if (encoded[at] == '%' && at + 2 < encoded.size() &&
+            hex(encoded[at + 1]) >= 0 && hex(encoded[at + 2]) >= 0) {
+            decoded += (char)(hex(encoded[at + 1]) * 16 + hex(encoded[at + 2]));
+            at += 2;
+            continue;
+        }
+        decoded += encoded[at];
+    }
+    return decoded;
+}
+
+//-------------------------------------------------------------------------
+/// @details
 ///		Begins operations on this filter. Sets up commonly used members
 ///	@returns
 ///		Error
@@ -412,24 +440,71 @@ Error IFilterInstance::sendTagEndStream(ServicePipe &target) noexcept {
 ///		Error
 //-------------------------------------------------------------------------
 ErrorOr<bool> IFilterInstance::stat(Entry &object) noexcept {
+    // The object's unique URL names its site and drive by id; one with no
+    // unique URL (a scan sets it only for a sync endpoint, which SharePoint's
+    // services file does not declare) or one naming fewer cannot be looked
+    // up: it fails, never "deleted". Url::path() throws on an unset URL and
+    // Path::at past its end is undefined, both inside this noexcept
+    const auto noUniqueUrl = [&object] {
+        object.completionCode(APERR(Ec::InvalidFormat,
+                                    "The SharePoint object has no unique URL "
+                                    "naming its site and drive:",
+                                    object.name()));
+        return false;
+    };
+    if (!object.uniqueUrl) return noUniqueUrl();
     auto fullPath = object.uniqueUrl().path();
+    if (fullPath.count() <= DRIVE_POS) return noUniqueUrl();
     Text siteId = fullPath.at(0);
     Text driveId = fullPath.at(DRIVE_POS);
+
+    // The object's path is site/drive/folders/name as the scan named it. One
+    // whose path names no drive cannot be placed: it fails before any lookup,
+    // so it fails whatever Graph answers (it was "deleted" on a 404 and
+    // failed on a 200 before), never "deleted"
+    const auto &urlPath = object.url().path();
+    if (urlPath.count() <= DRIVE_POS) {
+        object.completionCode(APERR(Ec::InvalidFormat,
+                                    "The SharePoint object's path names no "
+                                    "drive:",
+                                    object.path()));
+        return false;
+    }
+
+    // No client, or a lookup that failed (a request refused, or its retries
+    // spent), says nothing of the item: this object fails and the task goes
+    // on with the next. Never "deleted", which would mark every object so
+    // when SharePoint cannot be reached
     if (auto ccode = getClient()) {
-        return true;
+        object.completionCode(ccode);
+        return false;
     }
 
     auto pathDetails =
         m_msSharepointNode->getItemPath(siteId, driveId, object.uniqueName());
+    if (pathDetails.hasCcode() && !(pathDetails.ccode() == Ec::NotFound)) {
+        object.completionCode(pathDetails.ccode());
+        return false;
+    }
+    // Graph's answer that the item is not there: deleted
     if (pathDetails.hasCcode() || !pathDetails.hasValue()) return true;
 
-    Text pathValue = pathDetails.value();
-    // get sitename
-    Text siteName = object.url().path().at(0);
-    Text actualPath = siteName + pathValue + "/" + object.name();
+    // Where Graph has the item: the object's site and drive (its unique URL
+    // named the drive the lookup went to), the folder path in the drive
+    // ("" at the drive's root), its name. The drive was missing here before,
+    // so no item ever matched and every one read as moved, i.e. deleted
+    Text objectPath;
+    for (size_t at = 0; at < urlPath.count(); ++at)
+        objectPath += at ? _ts("/", urlPath.at(at)) : Text{urlPath.at(at)};
+    // Graph's parentReference.path is percent-encoded ("/drive/root:/
+    // Documents/my%20file.docx"); the scan named the folders by their own
+    // names, so the path is decoded before the two are compared
+    Text actualPath =
+        _ts(urlPath.at(0), "/", urlPath.at(DRIVE_POS),
+            percentDecoded(pathDetails.value()), "/", object.name());
 
     // return false in case of match
-    return !(0 == Utf8icmp(object.path(), actualPath));
+    return !(0 == Utf8icmp(objectPath, actualPath));
 }
 
 }  // namespace engine::store::filter::sharepoint

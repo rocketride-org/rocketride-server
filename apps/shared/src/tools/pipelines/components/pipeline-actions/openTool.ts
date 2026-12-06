@@ -207,13 +207,68 @@ export function parseToolDocKey(docKey: string): { address: string; nodeId?: str
 }
 
 /**
- * The tab title for a tool document: the address alone when the node IS the
- * address's source (a chat or dropper source), else the address and the node.
+ * The tab title for a tool document: the pipeline's display name when the
+ * host knows it (its `name`, as an app's manifest names the app), else the
+ * address; alone when the node IS the address's source (a chat or dropper
+ * source), else with the node beside it.
  *
  * @param address - The running control's address.
  * @param nodeId - The bound node's component id.
+ * @param pipeName - The pipeline's display name, when the host has it.
  * @returns The title.
  */
-export function openToolTitle(address: string, nodeId: string): string {
-	return address.endsWith(`.${nodeId}`) ? address : `${address} · ${nodeId}`;
+export function openToolTitle(address: string, nodeId: string, pipeName?: string): string {
+	const name = pipeName?.trim() || address;
+	return address.endsWith(`.${nodeId}`) ? name : `${name} · ${nodeId}`;
+}
+
+/**
+ * A pipeline's display name as its document text carries it (`name`), for a
+ * host that holds the document as text (the extension's TextDocument).
+ *
+ * @param text - The pipeline document's text.
+ * @returns The name, or undefined when the text does not parse, is not an object, or carries no non-empty string `name`: the caller's title then falls back to the address.
+ */
+export function pipelineNameOfText(text: string): string | undefined {
+	try {
+		const parsed: unknown = JSON.parse(text);
+		const name = parsed !== null && typeof parsed === 'object' ? (parsed as { name?: unknown }).name : undefined;
+		return typeof name === 'string' && name.trim() ? name : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+/** What opening a tool document needs of the shell's Documents. */
+export interface IToolDocuments {
+	/** The open editors, each naming the document it shows. */
+	getState(): { editors: Record<string, { documentUri: string } | undefined> };
+	/** Opens a static document, or focuses it where it is when it is open already. */
+	openStaticDocument(uri: string, label: string, content?: unknown, groupId?: string): void;
+	/** Sets the tab label of every editor showing `uri`. A LATE verb of the shell's Documents: a host whose shell predates it has none. */
+	setLabel?(uri: string, label: string): void;
+}
+
+/**
+ * Open a node's tool document, or focus it when it is open already.
+ *
+ * A new document opens in the group `besideGroup` names (beside the canvas).
+ * A document open anywhere is focused where it is, with no split, and takes
+ * the title as it is NOW: opening only focuses an open document, so a tab
+ * opened before the pipeline was renamed would keep the old name. On a host
+ * whose shell cannot relabel a tab it is focused under the name it has.
+ *
+ * @param docs - The app's Documents.
+ * @param toolUri - The tool document's URI (`tool:<appId>/<key>`).
+ * @param title - The tab title (see {@link openToolTitle}).
+ * @param besideGroup - Names the group a NEW document opens in; called only then, since it may split the canvas's group.
+ */
+export function openToolDocument(docs: IToolDocuments, toolUri: string, title: string, besideGroup: () => string | undefined): void {
+	const open = Object.values(docs.getState().editors).some((editor) => editor?.documentUri === toolUri);
+	if (open) {
+		docs.setLabel?.(toolUri, title);
+		docs.openStaticDocument(toolUri, title);
+		return;
+	}
+	docs.openStaticDocument(toolUri, title, undefined, besideGroup());
 }

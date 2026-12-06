@@ -143,8 +143,27 @@ with _scoped_stubs():
 # ---------------------------------------------------------------------------
 
 
+class _StandInClient:
+    """
+    The control's client as the node sees it through ``http_retry``: a request built, then sent.
+
+    Each test patches ``request``, which receives each send exactly as
+    ``client.request(method, url, **kwargs)`` would.
+    """
+
+    def request(self, method, url, **kwargs):
+        raise AssertionError('each test patches request')
+
+    def build_request(self, method, url, **kwargs):
+        return method, url, kwargs
+
+    def send(self, built, **options):
+        method, url, kwargs = built
+        return self.request(method, url, **kwargs)
+
+
 #: The control's client as the node sees it: each test patches its ``request``.
-_CLIENT = Mock(spec=['request'])
+_CLIENT = _StandInClient()
 
 
 def _resp(status=200, *, json_data=None):

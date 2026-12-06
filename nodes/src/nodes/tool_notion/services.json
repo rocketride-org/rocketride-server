@@ -9,44 +9,69 @@
 	"prefix": "notion",
 	"icon": "notion.svg",
 	"documentation": "https://docs.rocketride.ai/nodes/tool_notion",
-	"description": ["Exposes a Notion workspace (search, pages, databases) as agent tools.", "Search, read, and write Notion pages and databases using an internal integration secret: search by title, query database rows, read a page's body as plain text, and create/update/append pages."],
+	"description": ["Exposes a Notion workspace (search, pages, databases) as agent tools.", "Search, read, and write Notion pages and databases: search by title, query database rows, read a page's body as plain text, and create/update/append pages.", "The integration secret is the node's Notion connection's (Agent Connections), which the egress proxy writes into each request."],
 	"tile": [],
 	"lanes": {},
 	//
-	// Optional:
-	//		Local property definitions. The integration secret is a required secret the
-	//		account variable supplies.
+	// Required:
+	//		No field of its own: the integration secret is the node's
+	//		connection's (see "credentials"), never its config's, and
+	//		everything an agent varies is a tool argument.
 	//
-	"propertyDefinitions": {
-		"tool_notion.apikey": {
-			"type": "string",
-			"title": "API Key",
-			"description": "Notion internal integration secret (from https://www.notion.so/my-integrations)",
-			"secret": true,
-			"env": "ROCKETRIDE_NOTION_APIKEY",
-			"required": true
-		}
-	},
-	"properties": ["type", "tool_notion.apikey"],
+	"properties": ["type"],
+	//
+	// Optional:
+	//		The connection this node reaches Notion with: a keyring connection
+	//		of the shared "notion" type (core/services.credentials.json), which
+	//		holds the internal integration secret. The node's config names none
+	//		and holds no key: each level (a person, a team, the workspace)
+	//		chooses a connection for the node, and the egress proxy writes its
+	//		secret into each request.
+	//
+	"credentials": { "type": "notion" },
+	//
+	// Optional:
+	//		Test configuration for automated node testing. "connection" is the
+	//		connection the test adds to the keyring and chooses for the node:
+	//		its secret fields, as rrext_credentials create takes them (${NAME}
+	//		reads the environment).
+	//
 	"test": {
 		"profiles": ["default"],
+		// A dummy secret: the case only starts the node, it sends no request
+		"connection": { "secretFields": { "apikey": "secret_mock-notion-placeholder-for-tests" } }, // gitleaks:allow
 		"outputs": [],
 		"cases": [
 			{
-				"name": "Config validation with placeholder key",
+				"name": "Notion smoke test (placeholder secret)",
 				"text": "test query"
 			}
 		]
 	},
+	//
+	// Optional:
+	//		A pipe saved with a key converts: the key is dropped with a warning
+	//		(a person chooses a connection for the node). Notion has one API
+	//		host, so there is no stored region or endpoint to name.
+	//
 	"legacy": {
 		"selector": "profile",
 		"default": "default",
 		"profiles": {
 			"default": {
-				"title": "Notion",
-				"apikey": ""
+				"title": "Notion"
 			}
 		},
-		"dropped": []
+		"dropped": ["apikey"],
+		"warn": [
+			// The secret is never named, but its loss is: a secret rule (no {value})
+			// tells every pipe that stored one, an old profile included, whose
+			// dropped keys otherwise go without a word
+			{
+				"key": "apikey",
+				"secret": true,
+				"message": "tool_notion no longer holds a Notion integration secret: the secret this pipe stored, its own or a variable's, is not read. Create a Notion connection with that secret and choose it for this node (Settings > Agent Connections)"
+			}
+		]
 	}
 }

@@ -42,16 +42,106 @@ timeout with it, as it did before the proxy.
   (Anthropic 2.x). ``httpx2`` is imported only when called.
 - :func:`chat_openai_kwargs`: the arguments that aim a LangChain
   ``ChatOpenAI`` at an OpenAI-compatible connection.
+- :func:`sdk_requests_session`: the ``requests`` session, for SDKs built on
+  it (google-cloud-storage). ``requests`` is imported only when called.
+- :func:`carry_context_into_threads`: an SDK that starts threads of its own
+  (apify-client) starts them in its caller's context, so their requests name
+  the caller's binding (R396).
 """
 
 from __future__ import annotations
 
+import contextvars
+import sys
+import threading
 from functools import lru_cache
+from types import SimpleNamespace
 from typing import Any, Dict, Tuple
 
 import httpx
 
-from .client import PLACEHOLDER_KEY, Credential, EgressAuth
+from .client import PLACEHOLDER_KEY, Credential, EgressAuth, EgressRequestsAuth, _origin, proxy_refusal
+
+
+# ==== An SDK's own threads carry the request (R396) ==============================
+#
+# An SDK that starts raw threads of its own (apify-client's run log and status
+# watcher) starts them in an empty context: the request its caller was made in
+# is not current there, and the proxy hook names no binding for their requests
+# (the explicit none). carry_context_into_threads gives the SDK's modules a
+# Thread that runs in a copy of its starter's context. It walks sys.modules for
+# the SDK's own package, which node code never does (the node contract's
+# introspection rule), so it lives here.
+
+
+class ContextThread(threading.Thread):  # noqa: TID251 - stands in for an SDK's own Thread, not a thread of a node's
+    """A thread that runs in a copy of the context it was made in: the request current where the SDK starts it."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        """Take the maker's context with the thread's arguments, as ``threading.Thread`` takes them."""
+        super().__init__(*args, **kwargs)
+        self._starter_context = contextvars.copy_context()
+
+    def run(self) -> None:
+        """Run the target (or a subclass's run) inside the maker's context."""
+        self._starter_context.run(super().run)
+
+
+#: ``threading`` as the SDK's modules see it: everything as it is, but ``Thread`` carries its starter's context.
+_THREADING = SimpleNamespace(**{**vars(threading), 'Thread': ContextThread})
+
+
+def carry_context_into_threads(prefix: str) -> int:
+    """
+    Make every loaded module of one SDK start its threads in the starter's context.
+
+    A module that imported ``threading`` gets :data:`_THREADING` in its
+    place; one that imported ``Thread`` itself gets :class:`ContextThread`.
+    Only the SDK's own package (``prefix`` and its submodules) is touched.
+    Idempotent, and cheap enough to call before each run: a module the SDK
+    imports late is covered by the next call.
+
+    Args:
+        prefix: The SDK's package name (``apify_client``).
+
+    Returns:
+        How many module attributes were replaced by this call.
+    """
+    replaced = 0
+    for name, module in list(sys.modules.items()):
+        if module is None or not (name == prefix or name.startswith(f'{prefix}.')):
+            continue
+        if getattr(module, 'threading', None) is threading:
+            module.threading = _THREADING
+            replaced += 1
+        if getattr(module, 'Thread', None) is threading.Thread:  # noqa: TID251 - finds the SDK's own Thread to replace
+            module.Thread = ContextThread
+            replaced += 1
+    return replaced
+
+
+class OffProxyRequest(PermissionError):
+    """
+    A request an SDK addressed to another origin than the egress proxy: never sent.
+
+    A ``PermissionError``, not a ``ConnectionError``: SDKs retry a connection
+    error (google-cloud-storage's ``_RETRYABLE_TYPES``), and this one fails
+    the same way every time.
+    """
+
+
+class ProxyRefused(PermissionError):
+    """
+    The egress proxy refused a request an SDK sent; the message is the proxy's own sentence (:func:`~ai.egress.client.proxy_refusal`).
+
+    Raised by :func:`sdk_requests_session` before the SDK reads the answer:
+    an SDK parses an error body as its provider writes one, and the proxy's
+    ``{"error": code, "message": sentence}`` is not that shape
+    (google-api-core then fails on it with an ``AttributeError`` that names
+    nothing). The sentence names the connection's type and what was refused,
+    never a key, a label or a value.
+    """
+
 
 #: No timeout given: the client keeps httpx's own default (and the SDK sends its own per request).
 UNSET: Any = object()
@@ -99,7 +189,8 @@ def sdk_http_clients(credential: Credential, *, timeout: Any = UNSET) -> Tuple[h
     request for the proxy, the request hook strips both from any request that
     leaves the proxy's origin (a redirect), ``verify`` is the hop's TLS
     setting and ``trust_env`` is off, so a request already addressed to the
-    proxy is not tunnelled through the engine's ``HTTPS_PROXY``.
+    proxy is not tunnelled through the engine's ``HTTPS_PROXY`` (whatever it
+    names: the server's own proxy today, the CONNECT listener after R77).
 
     The clients set no timeout of their own unless given one. An SDK that
     sends its timeout with each request (openai, anthropic) needs none; one
@@ -221,3 +312,79 @@ def chat_openai_kwargs(
         'stream_usage': True,
         'openai_proxy': None,
     }
+
+
+def sdk_requests_session(credential: Credential) -> Any:
+    """
+    Build the ``requests`` session that carries a ``requests``-based SDK's requests to the egress proxy, and nowhere else.
+
+    It is what :func:`sdk_http_clients` is for an httpx SDK, with one rule
+    more: the session sends only to the proxy's origin. A request for any
+    other origin (an absolute URL a reply handed back, such as Cloud
+    Storage's ``mediaLink``, or a redirect off the proxy) raises
+    :class:`OffProxyRequest` and is never sent, so nothing an SDK does goes
+    around the proxy. On the proxy's origin it carries
+    :class:`~ai.egress.client.EgressRequestsAuth` (the label and the
+    engine's token). An answer that is the proxy's own refusal raises
+    :class:`ProxyRefused` with the proxy's sentence, before the SDK parses
+    a body it was not written for.
+
+    ``trust_env`` is off, as for the httpx clients. TLS on the hop is the
+    connection's own context (``credential.verify``, the process's shared
+    one), given to every pool. requests' own CA bundle never reaches it:
+    urllib3 would load that bundle INTO the shared context, which every
+    client in the process uses, so the adapter sets no CA files and
+    certificates are always checked.
+
+    Args:
+        credential: The node's connection at the proxy (``self.server.credential()``).
+
+    Returns:
+        The session (a ``requests.Session``), for the SDK's ``_http`` or ``session`` argument.
+    """
+    import requests
+    from requests.adapters import HTTPAdapter
+
+    proxy = _origin(credential.url)
+    context = credential.verify
+
+    class _HopAdapter(HTTPAdapter):
+        """Every pool on the hop's TLS context, which is never changed."""
+
+        def init_poolmanager(self, connections: int, maxsize: int, block: bool = False, **pool_kwargs: Any) -> None:
+            pool_kwargs['ssl_context'] = context
+            super().init_poolmanager(connections, maxsize, block, **pool_kwargs)
+
+        def cert_verify(self, conn: Any, url: str, verify: Any, cert: Any) -> None:
+            # The context decides what is trusted: no CA file is loaded into it, and checking stays on
+            if url.lower().startswith('https'):
+                conn.cert_reqs = 'CERT_REQUIRED'
+                conn.ca_certs = None
+                conn.ca_cert_dir = None
+
+    class _ProxyOnlySession(requests.Session):
+        """A session that sends to the proxy's origin only (redirect hops included: each is a send)."""
+
+        def send(self, request: Any, **kwargs: Any) -> Any:
+            target = _origin(request.url)
+            if target is None or target != proxy:
+                # The origin only: a path or query may name data the SDK was given
+                where = f'{target[0]}://{target[1]}:{target[2]}' if target else 'an unparsable URL'
+                raise OffProxyRequest(f'A request to {where} was not sent: an SDK reaches only the egress proxy')
+            return super().send(request, **kwargs)
+
+    def _refused(response: Any, **kwargs: Any) -> Any:
+        # The proxy's refusal raised in its own words, before the SDK misreads its body
+        reason = proxy_refusal(response)
+        if reason is not None:
+            raise ProxyRefused(reason)
+        return response
+
+    session = _ProxyOnlySession()
+    session.trust_env = False
+    session.hooks['response'].append(_refused)
+    session.auth = EgressRequestsAuth(credential)
+    adapter = _HopAdapter()
+    session.mount('https://', adapter)
+    session.mount('http://', adapter)
+    return session

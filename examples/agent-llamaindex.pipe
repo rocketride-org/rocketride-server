@@ -22,7 +22,7 @@
 			"provider": "llm_anthropic",
 			"config": {
 				"profile": "claude-sonnet-4-6",
-				"claude-sonnet-4-6": { "apikey": "${ROCKETRIDE_ANTHROPIC_KEY}" },
+				"claude-sonnet-4-6": {},
 				"parameters": {}
 			},
 			"control": [{ "classType": "llm", "from": "agent_llamaindex_1" }],

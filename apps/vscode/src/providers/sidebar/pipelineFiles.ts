@@ -39,6 +39,8 @@ import { checkMissingEnvVars } from '../../shared/util/envVarCheck';
 import { offerRestartOnEnvChanged } from '../../shared/util/envChangedRestart';
 import { offerConnectionsOnAuthRequired } from '../../shared/util/authRequiredOffer';
 import { playedSource, restartSource } from 'shared/tools/pipelines/envChanged';
+import { controlIdOfRun } from 'shared/tools/pipelines/sidebar/taskFold';
+import type { TaskRunRef } from 'shared/tools/pipelines/sidebar/types';
 import type { PipelineConfig } from 'rocketride';
 import { getLogger } from '../../shared/util/output';
 import { decidePipeFile, emptyPipelineSkeleton, readPipeProjectId, starterReadme, withProjectId, withStoreBlock, EMPTY_FILE_SETTLE_MS } from '../../shared/util/pipeFileDecision';
@@ -474,12 +476,18 @@ export class PipelineFiles {
 		}
 	}
 
-	/** Terminates a running pipeline task by project + source. */
-	async stopPipeline(projectId: string, sourceId: string): Promise<void> {
+	/**
+	 * Terminates a running pipeline task.
+	 *
+	 * @param projectId - The run's project id.
+	 * @param sourceId - The run's source component id.
+	 * @param run - The run the row names (its control id, its address), when it knows it: that run is ended, never whichever run project and source would select for the caller (controlIdOfRun).
+	 */
+	async stopPipeline(projectId: string, sourceId: string, run?: TaskRunRef): Promise<void> {
 		try {
 			const client = this.connectionManager.getClient();
 			if (!client) return;
-			const token = await client.getTaskToken({ projectId, source: sourceId });
+			const token = await controlIdOfRun((pid, source) => client.getTaskToken({ projectId: pid, source }), projectId, sourceId, run);
 			if (token) await client.terminate(token);
 		} catch (err) {
 			this.logger.error(`[SidebarProvider] stopPipeline failed: ${String(err)}`);

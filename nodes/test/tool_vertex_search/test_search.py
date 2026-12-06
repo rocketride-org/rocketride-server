@@ -131,3 +131,51 @@ def test_search_disconnected_returns_error():
     results = inst.search({'query_vector': [0.1], 'top_k': 1})
 
     assert results == [{'error': 'Vertex AI Index Endpoint is not connected.'}]
+
+
+class NotFound(Exception):
+    """A stand-in with the name of google.api_core.exceptions.NotFound (exceptions.py:333)."""
+
+    code = 404
+
+
+class ServiceUnavailable(Exception):
+    """A stand-in with the name of google.api_core.exceptions.ServiceUnavailable (exceptions.py:442)."""
+
+    code = 503
+
+
+_SECRET = 'raw SDK text: https://us-central1-aiplatform.googleapis.com said no'
+
+
+def _failing_instance(failure):
+    def find_neighbors(**kw):
+        raise failure
+
+    endpoint = types.SimpleNamespace(find_neighbors=find_neighbors)
+    inst = IInstance()
+    inst.IGlobal = types.SimpleNamespace(index_endpoint=endpoint, deployed_index_id='deployed-1', auth_type='adc')
+    return inst
+
+
+def test_search_failure_is_one_sentence_naming_the_fields_not_the_sdk_text():
+    results = _failing_instance(NotFound(_SECRET)).search({'query_vector': [0.1], 'top_k': 1})
+
+    assert results == [
+        {
+            'error': 'Failed to search Vertex AI: Vertex AI Vector Search: the index endpoint does not exist: '
+            "check the node's Index Endpoint ID, Location and Project ID"
+        }
+    ]
+
+
+def test_search_unreachable_is_named_as_such():
+    results = _failing_instance(ServiceUnavailable(_SECRET)).search({'query_vector': [0.1], 'top_k': 1})
+
+    assert results == [
+        {
+            'error': 'Failed to search Vertex AI: Vertex AI Vector Search: could not reach Google (unreachable): '
+            "check this server's network access to Google Cloud"
+        }
+    ]
+    assert 'googleapis' not in results[0]['error']

@@ -355,6 +355,46 @@ public:
     static inline std::function<Error()> pipeGate;
     virtual Error putPipe(ServicePipe &pipe) noexcept;
 
+    // A test's hook (none in the engine): runs in putPipe() between its
+    // first wait for the calls in flight and its ending mark, the moment
+    // a call counted in after the wait reads no mark (R351 item 5)
+    static inline std::function<void(const ServicePipe &)> putPipeBeforeMark;
+
+    // Mark a pipe free for the next getPipe(): the end of putPipe(), or of
+    // the last late call into a pipe putPipe() quarantined (R351)
+    void releasePipe(const ServicePipe &pipe) noexcept;
+
+    // The last call out of a pipe (BoundCall's count-out): gives the pipe
+    // back if putPipe() quarantined it, counted on m_pipeOps throughout, so
+    // endPipeCalls() waits for it to finish (review of #3750)
+    void givePipeBack(const ServicePipe &pipe) noexcept;
+
+    // Refuse new calls into every pipe's instances and wait, a bounded time,
+    // for those in flight and the quarantines they give back; false if one
+    // is still running (endEndpoint() then leaves the endpoint whole, R351)
+    bool endPipeCalls() noexcept;
+
+    // Count a getPipe() (put false) or putPipe() (put true) in on
+    // m_pipeOps, or refuse it once the endpoint is ending (R351 item 2)
+    Error admitPipeOp(bool put) noexcept;
+
+    // endEndpoint(), as a task's owner ends an endpoint: an end left whole
+    // by a call still in flight is waited for and retried, bounded
+    // (endRetries), so the node's endEndpoint, endInstance and endGlobal run
+    // once the call counts out (review of 262, item 2)
+    Error endEndpointRetrying() noexcept;
+
+    // How many times endEndpointRetrying() ends again, and how long each end
+    // waits for the calls into the pipes (endPipeCalls); 5 and 5 s, so 30 s
+    // in all. A test may lower them
+    static inline int endRetries = 5;
+    static inline std::chrono::milliseconds endWait{5000};
+
+    // One filter of a pipe's stack, copied out under m_stackLock, none if
+    // there is no such filter: a getPipe() on another thread may push a
+    // stack meanwhile and move m_instanceStacks (review of 262, item 1)
+    ServiceInstance stackFilter(size_t pipeId, size_t index) noexcept;
+
     // Trace level names on the wire: none / metadata / summary / full
     static bool parseTraceLevel(TextView name,
                                 PIPELINE_TRACE_LEVEL &level) noexcept;
@@ -609,5 +649,30 @@ protected:
     ///		and the pipe filters
     //-------------------------------------------------------------
     keystore::KeyStorePtr m_keyStore;
+
+    //=================================================================
+    // Members added after the v3 layout, appended so every member
+    // before them keeps its offset (R394). A module built against an
+    // older layout is still refused at load (abi.hpp): appending does
+    // not keep a derived class's own members where they were
+    //=================================================================
+
+    //-----------------------------------------------------------------
+    /// @details
+    ///		The endpoint's teardown has begun: set by endPipeCalls()
+    ///		under m_stackLock, with the thread that set it, and cleared
+    ///		only by the next beginEndpoint(). From then on getPipe() is
+    ///		refused, and putPipe() too but on that thread (R351 item 2)
+    //-----------------------------------------------------------------
+    std::atomic<bool> m_ending{false};
+    std::atomic<std::thread::id> m_endingThread{};
+
+    //-----------------------------------------------------------------
+    /// @details
+    ///		getPipe() and putPipe() calls in progress, counted in by
+    ///		admitPipeOp() and out when they return; endPipeCalls() waits
+    ///		for them (R351 item 2)
+    //-----------------------------------------------------------------
+    std::atomic<int> m_pipeOps{0};
 };
 }  // namespace engine::store
