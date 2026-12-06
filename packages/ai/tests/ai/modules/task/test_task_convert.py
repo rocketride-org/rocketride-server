@@ -2459,6 +2459,31 @@ def test_a_listed_path_the_node_still_declares_secret_is_never_stripped():
         assert task_convert._strip_secure_paths(config, ['apikey'], set()) == (config, [])
 
 
+def test_a_formerly_secret_setting_the_node_still_declares_keeps_the_block_and_its_value():
+    """
+    A setting the node still declares but no longer marks secret keeps its encrypted value: the block stays.
+
+    Only the dropped key leaves the list; with no secret left, the block must still stay, or the
+    still-declared setting would lose its value silently.
+    """
+    config = {'secureParameters': {'secure': ['apikey', 'region'], 'token': 't'}}
+    out, stripped = task_convert._strip_secure_paths(config, ['apikey'], set(), {'region', 'host'})
+    assert stripped == ['apikey']
+    assert out['secureParameters'] == {'secure': ['region'], 'token': 't'}
+
+
+def test_a_listed_path_the_node_no_longer_declares_goes_and_is_named():
+    """A listed path neither declared nor dropped would be an unknown key at a run: it goes, named with the dropped."""
+    config = {'secureParameters': {'secure': ['apikey', 'ghost.key'], 'token': 't'}}
+    out, stripped = task_convert._strip_secure_paths(config, ['apikey'], set(), {'host'})
+    assert stripped == ['apikey', 'ghost.key']
+    assert 'secureParameters' not in out
+    # With a still-declared setting listed beside it, the block stays without the unknown path
+    config = {'secureParameters': {'secure': ['ghost.key', 'region'], 'token': 't'}}
+    out, stripped = task_convert._strip_secure_paths(config, [], set(), {'region'})
+    assert stripped == ['ghost.key'] and out['secureParameters'] == {'secure': ['region'], 'token': 't'}
+
+
 def test_every_shipped_dropped_key_held_encrypted_is_stripped():
     """
     Every key a shipped node drops may have been a secret before its conversion: none may stay listed.
