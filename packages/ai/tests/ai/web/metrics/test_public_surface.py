@@ -1099,6 +1099,8 @@ CONST_CLASS_ALLOWED = {
 CONST_GATEWAY_MODULE_ALLOWED = {
     # The error self.server raises when the engine has no egress proxy
     'GatewayError',
+    # Its subclass for a node with no connection of its own (a mode the server and the node read apart)
+    'NoConnectionError',
     # The gateway's interface type: its own bodies do nothing, and installing one is the engine's one call
     'NodeGatewayLike',
     # self.server's type: builds clients through the gateway the engine installed (CONST_NODE_SERVER_ALLOWED)

@@ -13,19 +13,33 @@ runtime modules ONLY if absent, import the modules under test, then drop the
 stubs so they never leak into a shared pytest session. The Slack SDK is never
 installed — the canonical mock package under nodes/test/mocks/slack_sdk is
 put on sys.path for the import, which also validates that the mock exposes
-exactly what the node imports.
+exactly what the node imports (webhook mode's WebhookClient).
+
+Bot mode runs the node's real httpx client on its connection at the egress
+proxy (``ai.egress.client.http_client``) against a stand-in for Slack's Web
+API on an ``httpx.MockTransport`` (``_FakeSlack``): one Mock per Web API
+method, called with what the node sent (the query of a GET, the JSON body of
+a POST), whose return value is the answer's JSON.
 """
 
 from __future__ import annotations
 
 import importlib
+import json
 import os
 import sys
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from unittest.mock import MagicMock, Mock, patch
 
+import httpx
 import pytest
+
+# The egress client is real (bot mode's transport): imported before the stubs below, so they never shadow it
+from ai.egress.client import http_client
+from ai.egress.label import CREDENTIAL_HEADER, ENGINE_HEADER
+
+from test._egress import ENGINE_TOKEN, LABEL, egress_credential
 
 _NODES_SRC = Path(__file__).resolve().parents[2] / 'src'
 if str(_NODES_SRC) not in sys.path:
@@ -55,6 +69,9 @@ def _build_import_stubs():
     rocketlib.IGlobalBase = IGlobalBase
     rocketlib.engine = importlib.import_module('rocketlib.engine')
     rocketlib.config = importlib.import_module('rocketlib.config')
+    # The real gateway errors: bot mode catches the no-connection refusal by its class
+    rocketlib.GatewayError = importlib.import_module('rocketlib.gateway').GatewayError
+    rocketlib.NoConnectionError = importlib.import_module('rocketlib.gateway').NoConnectionError
     rocketlib.tool_function = lambda **kwargs: lambda f: f
     rocketlib.OPEN_MODE = MagicMock()
     rocketlib.warning = lambda *a, **kw: None
@@ -112,18 +129,74 @@ SlackServerError = slack_client.SlackServerError
 # ---------------------------------------------------------------------------
 
 
-def _api_error(payload=None, status=200, headers=None, message='mock slack api failure'):
-    """Build a SlackApiError the way slack_sdk raises it (with .response)."""
-    response = SimpleNamespace(data=dict(payload or {}), status_code=status, headers=dict(headers or {}))
-    return slack_client.SlackApiError(message, response)
+#: The connection's path at the proxy: the type's name and its clientBase.
+_BASE = '/h/slack/api'
+
+#: The Web API methods the node calls, by the Mock that stands in for each.
+_METHODS = {
+    'auth.test': 'auth_test',
+    'chat.postMessage': 'chat_postMessage',
+    'conversations.list': 'conversations_list',
+    'conversations.history': 'conversations_history',
+}
 
 
-def _make_token_client():
-    """Return (SlackClient in token mode, Mock standing in for WebClient)."""
-    client = SlackClient('tool_slack', {'token': TEST_TOKEN}, {})
-    web = Mock()
-    client._web = web
-    return client, web
+class _SlackFailure(Exception):
+    """A Web API answer that is not a success: raised by a Mock, sent back by ``_FakeSlack`` as the answer."""
+
+    def __init__(self, payload=None, status=200, headers=None):
+        super().__init__('mock slack api failure')
+        self.payload = dict(payload or {})
+        self.status = status
+        self.headers = dict(headers or {})
+
+
+def _query_value(text):
+    """A query value as the node gave it: a count goes on the wire as text, so digits read back as an int."""
+    return int(text) if text.isdigit() else text
+
+
+class _FakeSlack:
+    """Slack's Web API behind the connection: one Mock per method, called with what the node sent."""
+
+    def __init__(self):
+        self.auth_test = Mock(
+            return_value={'ok': True, 'team': 'Mock Workspace', 'team_id': 'T-MOCK', 'user': 'bot', 'user_id': 'U-MOCK'}
+        )
+        self.chat_postMessage = Mock(return_value={'ok': True, 'channel': 'C-MOCK', 'ts': '1.0', 'message': {}})
+        self.conversations_list = Mock(return_value=_channels_page([]))
+        self.conversations_history = Mock(return_value=_history_page([]))
+        self.requests = []
+
+    def __call__(self, request):
+        self.requests.append(request)
+        method = getattr(self, _METHODS[request.url.path[len(_BASE) + 1 :]])
+        if request.method == 'GET':
+            kwargs = {key: _query_value(value) for key, value in request.url.params.multi_items()}
+        else:
+            kwargs = json.loads(request.content) if request.content else {}
+        try:
+            payload = method(**kwargs)
+        except _SlackFailure as failure:
+            return httpx.Response(failure.status, json=failure.payload, headers=failure.headers)
+        return httpx.Response(200, json=payload)
+
+
+def _api_error(payload=None, status=200, headers=None):
+    """A failed Web API answer, for a Mock's side_effect."""
+    return _SlackFailure(payload, status, headers)
+
+
+def _connection_client(handler):
+    """The control's client on its connection at the proxy, on a stand-in upstream."""
+    return http_client(egress_credential(f'http://127.0.0.1:7480{_BASE}'), transport=httpx.MockTransport(handler))
+
+
+def _make_bot_client():
+    """Return (SlackClient in bot mode on its connection, _FakeSlack standing in for the Web API)."""
+    fake = _FakeSlack()
+    client = SlackClient('tool_slack', {}, {}, web=_connection_client(fake))
+    return client, fake
 
 
 def _make_webhook_client(send_response=None):
@@ -170,9 +243,10 @@ def _channel(i):
 
 
 class TestSlackClientConfig:
-    def test_token_mode_selected(self):
-        client = SlackClient('tool_slack', {'token': TEST_TOKEN}, {})
-        assert client._web is not None
+    def test_bot_mode_selected(self):
+        web = _connection_client(_FakeSlack())
+        client = SlackClient('tool_slack', {}, {}, web=web)
+        assert client._web is web
         assert client._webhook is None
 
     def test_webhook_mode_selected(self):
@@ -180,14 +254,14 @@ class TestSlackClientConfig:
         assert client._web is None
         assert client._webhook is not None
 
-    def test_token_is_stripped_before_client_creation(self):
-        client = SlackClient('tool_slack', {'token': f'  {TEST_TOKEN}  '}, {})
-        # The mock WebClient stores the token it was constructed with.
-        assert client._web.token == TEST_TOKEN
+    def test_a_stored_token_is_not_read(self):
+        """The bot token is the connection's: a token in the config selects nothing."""
+        with pytest.raises(ValueError, match='connection or webhook URL is required'):
+            SlackClient('tool_slack', {'token': TEST_TOKEN}, {})
 
     def test_both_configured_raises(self):
         with pytest.raises(ValueError, match='not both'):
-            SlackClient('tool_slack', {'token': TEST_TOKEN, 'webhookUrl': TEST_WEBHOOK}, {})
+            SlackClient('tool_slack', {'webhookUrl': TEST_WEBHOOK}, {}, web=_connection_client(_FakeSlack()))
 
     def test_neither_configured_raises(self):
         with pytest.raises(ValueError, match='required'):
@@ -196,10 +270,6 @@ class TestSlackClientConfig:
     def test_whitespace_only_values_count_as_missing(self):
         with pytest.raises(ValueError, match='required'):
             SlackClient('tool_slack', {'token': '   ', 'webhookUrl': '  '}, {})
-
-    def test_non_string_token_raises(self):
-        with pytest.raises(ValueError, match='must be a string'):
-            SlackClient('tool_slack', {'token': 12345}, {})
 
     def test_non_string_webhook_raises(self):
         with pytest.raises(ValueError, match='must be a string'):
@@ -217,7 +287,7 @@ class TestSlackClientConfig:
 
 class TestCheckConnection:
     def test_happy_path(self):
-        client, web = _make_token_client()
+        client, web = _make_bot_client()
         web.auth_test.return_value = {
             'ok': True,
             'url': 'https://acme.slack.example/',
@@ -238,13 +308,20 @@ class TestCheckConnection:
             'bot_id': 'B-BOT',
         }
 
-    def test_happy_path_against_canonical_mock(self):
-        """End-to-end against nodes/test/mocks/slack_sdk (no Mock patching)."""
-        client = SlackClient('tool_slack', {'token': TEST_TOKEN}, {})
+    def test_auth_test_is_a_post_through_the_connection_with_no_token(self):
+        """slack_sdk's verb (POST), under the connection's URL, with the label and the engine's token only."""
+        client, web = _make_bot_client()
         result = client.check_connection()
         assert result['ok'] is True
         assert result['team'] == 'Mock Workspace'
         assert result['user_id'] == 'U-MOCK'
+        (request,) = web.requests
+        assert (request.method, request.url.path) == ('POST', f'{_BASE}/auth.test')
+        assert request.headers[CREDENTIAL_HEADER] == LABEL
+        assert request.headers[ENGINE_HEADER] == ENGINE_TOKEN
+        # No token of the node's in any slot: the proxy writes the connection's into authorization
+        assert 'authorization' not in request.headers
+        assert not request.content
 
     def test_webhook_mode_rejected(self):
         client, _ = _make_webhook_client()
@@ -252,7 +329,7 @@ class TestCheckConnection:
             client.check_connection()
 
     def test_invalid_auth_maps_to_authentication_error(self):
-        client, web = _make_token_client()
+        client, web = _make_bot_client()
         web.auth_test.side_effect = _api_error({'ok': False, 'error': 'invalid_auth'})
         with pytest.raises(SlackAuthenticationError, match='invalid_auth'):
             client.check_connection()
@@ -265,7 +342,7 @@ class TestCheckConnection:
 
 class TestMessagePost:
     def test_happy_path(self):
-        client, web = _make_token_client()
+        client, web = _make_bot_client()
         web.chat_postMessage.return_value = {
             'ok': True,
             'channel': 'C-GENERAL',
@@ -277,7 +354,7 @@ class TestMessagePost:
         assert result == {'ok': True, 'channel': 'C-GENERAL', 'ts': '12345.6789'}
 
     def test_thread_ts_passthrough(self):
-        client, web = _make_token_client()
+        client, web = _make_bot_client()
         web.chat_postMessage.return_value = {
             'ok': True,
             'channel': 'C-GENERAL',
@@ -289,26 +366,26 @@ class TestMessagePost:
         assert result['thread_ts'] == '12345.6789'
 
     def test_unfurl_links_false_passthrough(self):
-        client, web = _make_token_client()
+        client, web = _make_bot_client()
         web.chat_postMessage.return_value = {'ok': True, 'channel': 'C-1', 'ts': '1.2', 'message': {}}
         client.message_post(channel='C-1', text='hi', unfurl_links=False)
         assert web.chat_postMessage.call_args.kwargs['unfurl_links'] is False
 
     def test_empty_text_raises(self):
-        client, web = _make_token_client()
+        client, web = _make_bot_client()
         with pytest.raises(ValueError, match='text must not be empty'):
             client.message_post(channel='C-1', text='   ')
         web.chat_postMessage.assert_not_called()
 
     def test_text_over_limit_raises_token_mode(self):
-        client, web = _make_token_client()
+        client, web = _make_bot_client()
         too_long = 'x' * (slack_client.MAX_MESSAGE_TEXT_CHARS + 1)
         with pytest.raises(ValueError, match='exceeds Slack limit'):
             client.message_post(channel='C-1', text=too_long)
         web.chat_postMessage.assert_not_called()
 
     def test_text_at_limit_posts_token_mode(self):
-        client, web = _make_token_client()
+        client, web = _make_bot_client()
         web.chat_postMessage.return_value = {'ok': True, 'channel': 'C-1', 'ts': '1.2', 'message': {}}
         text = 'y' * slack_client.MAX_MESSAGE_TEXT_CHARS
         result = client.message_post(channel='C-1', text=text)
@@ -323,13 +400,13 @@ class TestMessagePost:
         hook.send.assert_not_called()
 
     def test_missing_channel_in_token_mode_raises(self):
-        client, web = _make_token_client()
+        client, web = _make_bot_client()
         with pytest.raises(ValueError, match='channel is required'):
             client.message_post(text='hi')
         web.chat_postMessage.assert_not_called()
 
     def test_channel_not_found_maps_to_bad_request(self):
-        client, web = _make_token_client()
+        client, web = _make_bot_client()
         web.chat_postMessage.side_effect = _api_error({'ok': False, 'error': 'channel_not_found'})
         with pytest.raises(SlackBadRequestError, match='channel_not_found'):
             client.message_post(channel='C-NOPE', text='hi')
@@ -399,7 +476,7 @@ class TestMessagePost:
 
 class TestChannelsList:
     def test_single_page(self):
-        client, web = _make_token_client()
+        client, web = _make_bot_client()
         web.conversations_list.return_value = _channels_page([_channel(1), _channel(2)])
         result = client.channels_list()
         web.conversations_list.assert_called_once_with(types='public_channel', limit=200)
@@ -409,7 +486,7 @@ class TestChannelsList:
         ]
 
     def test_pagination_follows_cursors(self):
-        client, web = _make_token_client()
+        client, web = _make_bot_client()
         web.conversations_list.side_effect = [
             _channels_page([_channel(i) for i in range(1, 201)], next_cursor='cursor-page-2'),
             _channels_page([_channel(i) for i in range(201, 251)]),
@@ -420,13 +497,13 @@ class TestChannelsList:
         assert web.conversations_list.call_args_list[1].kwargs['cursor'] == 'cursor-page-2'
 
     def test_limit_truncates_mid_page(self):
-        client, web = _make_token_client()
+        client, web = _make_bot_client()
         web.conversations_list.return_value = _channels_page([_channel(1), _channel(2), _channel(3)])
         result = client.channels_list(limit=2)
         assert [ch['id'] for ch in result] == ['C-MOCK-1', 'C-MOCK-2']
 
     def test_hard_cap_at_1000_channels(self):
-        client, web = _make_token_client()
+        client, web = _make_bot_client()
         web.conversations_list.side_effect = lambda **kwargs: _channels_page(
             [_channel(i) for i in range(kwargs['limit'])], next_cursor='more'
         )
@@ -435,13 +512,13 @@ class TestChannelsList:
         assert web.conversations_list.call_count == 5
 
     def test_empty_page_with_cursor_does_not_loop_forever(self):
-        client, web = _make_token_client()
+        client, web = _make_bot_client()
         web.conversations_list.return_value = _channels_page([], next_cursor='stuck-cursor')
         assert client.channels_list() == []
         assert web.conversations_list.call_count == 1
 
     def test_invalid_limit_raises(self):
-        client, web = _make_token_client()
+        client, web = _make_bot_client()
         for bad in (0, -5, 2.5, 'ten', '2.5', True, [10]):
             with pytest.raises(ValueError, match='limit must be an integer'):
                 client.channels_list(limit=bad)
@@ -449,13 +526,13 @@ class TestChannelsList:
 
     def test_numeric_string_limit_accepted(self):
         """LLMs often send integers as strings; mirror require_int's leniency."""
-        client, web = _make_token_client()
+        client, web = _make_bot_client()
         web.conversations_list.return_value = _channels_page([_channel(1), _channel(2), _channel(3)])
         result = client.channels_list(limit=' 2 ')
         assert [ch['id'] for ch in result] == ['C-MOCK-1', 'C-MOCK-2']
 
     def test_none_limit_uses_default(self):
-        client, web = _make_token_client()
+        client, web = _make_bot_client()
         web.conversations_list.return_value = _channels_page([_channel(1)])
         client.channels_list(limit=None)
         assert web.conversations_list.call_args.kwargs['limit'] == 200
@@ -473,7 +550,7 @@ class TestChannelsList:
 
 class TestChannelHistory:
     def test_happy_path(self):
-        client, web = _make_token_client()
+        client, web = _make_bot_client()
         web.conversations_history.return_value = _history_page(
             [
                 {'ts': '12345.0002', 'user': 'U-A', 'text': 'newest', 'team': 'noise'},
@@ -488,7 +565,7 @@ class TestChannelHistory:
         ]
 
     def test_thread_ts_included_when_present(self):
-        client, web = _make_token_client()
+        client, web = _make_bot_client()
         web.conversations_history.return_value = _history_page(
             [{'ts': '12345.0002', 'user': 'U-A', 'text': 'reply', 'thread_ts': '12345.0001'}]
         )
@@ -503,7 +580,7 @@ class TestChannelHistory:
         saying something -- and cannot recover the distinction either, since
         the field is discarded before the caller sees anything.
         """
-        client, web = _make_token_client()
+        client, web = _make_bot_client()
         web.conversations_history.return_value = _history_page(
             [
                 {'ts': '12345.0002', 'user': 'U-A', 'text': 'a real message'},
@@ -520,7 +597,7 @@ class TestChannelHistory:
         `check_connection` already returns the caller's own bot_id, so this is
         the other half of a comparison the node could not previously make.
         """
-        client, web = _make_token_client()
+        client, web = _make_bot_client()
         web.conversations_history.return_value = _history_page(
             [{'ts': '12345.0003', 'text': 'posted by the bot', 'bot_id': 'B-123', 'subtype': 'bot_message'}]
         )
@@ -535,7 +612,7 @@ class TestChannelHistory:
         entry with a user AND a bot_id and no subtype, so an agent filtering on
         `subtype == 'bot_message'` would miss exactly the posts it just made.
         """
-        client, web = _make_token_client()
+        client, web = _make_bot_client()
         web.conversations_history.return_value = _history_page(
             [{'ts': '12345.0004', 'user': 'U-BOT', 'text': 'posted by the app', 'bot_id': 'B-123'}]
         )
@@ -551,7 +628,7 @@ class TestChannelHistory:
         intact and is only distinguishable from a channel_join by which
         subtype it carries.
         """
-        client, web = _make_token_client()
+        client, web = _make_bot_client()
         web.conversations_history.return_value = _history_page(
             [{'ts': '12345.0005', 'user': 'U-A', 'text': 'here is the report', 'subtype': 'file_share'}]
         )
@@ -566,7 +643,7 @@ class TestChannelHistory:
         with exactly the keys it always had, and unrelated Slack fields are
         still dropped by the allowlist.
         """
-        client, web = _make_token_client()
+        client, web = _make_bot_client()
         web.conversations_history.return_value = _history_page(
             [{'ts': '12345.0002', 'user': 'U-A', 'text': 'hello', 'team': 'noise', 'blocks': ['noise']}]
         )
@@ -574,7 +651,7 @@ class TestChannelHistory:
         assert result == [{'ts': '12345.0002', 'user': 'U-A', 'text': 'hello'}]
 
     def test_oldest_and_latest_passthrough(self):
-        client, web = _make_token_client()
+        client, web = _make_bot_client()
         web.conversations_history.return_value = _history_page([])
         client.channel_history(channel='C-1', oldest='12345.0001', latest='12345.0009')
         kwargs = web.conversations_history.call_args.kwargs
@@ -582,13 +659,13 @@ class TestChannelHistory:
         assert kwargs['latest'] == '12345.0009'
 
     def test_limit_hard_capped_at_200(self):
-        client, web = _make_token_client()
+        client, web = _make_bot_client()
         web.conversations_history.return_value = _history_page([])
         client.channel_history(channel='C-1', limit=999)
         assert web.conversations_history.call_args.kwargs['limit'] == 200
 
     def test_pagination_follows_cursor_until_limit(self):
-        client, web = _make_token_client()
+        client, web = _make_bot_client()
         page_1 = [{'ts': f'1.{i:04d}', 'user': 'U-A', 'text': f'm{i}'} for i in range(50)]
         page_2 = [{'ts': f'2.{i:04d}', 'user': 'U-A', 'text': f'm{i}'} for i in range(50)]
         web.conversations_history.side_effect = [
@@ -601,7 +678,7 @@ class TestChannelHistory:
         assert web.conversations_history.call_args_list[1].kwargs['cursor'] == 'cursor-2'
 
     def test_stops_when_has_more_is_false(self):
-        client, web = _make_token_client()
+        client, web = _make_bot_client()
         web.conversations_history.return_value = _history_page(
             [{'ts': '1.0001', 'user': 'U-A', 'text': 'only'}], has_more=False
         )
@@ -610,13 +687,13 @@ class TestChannelHistory:
         assert web.conversations_history.call_count == 1
 
     def test_empty_channel_raises(self):
-        client, web = _make_token_client()
+        client, web = _make_bot_client()
         with pytest.raises(ValueError, match='channel must not be empty'):
             client.channel_history(channel='  ')
         web.conversations_history.assert_not_called()
 
     def test_not_in_channel_maps_to_bad_request_with_hint(self):
-        client, web = _make_token_client()
+        client, web = _make_bot_client()
         web.conversations_history.side_effect = _api_error({'ok': False, 'error': 'not_in_channel'})
         with pytest.raises(SlackBadRequestError, match='invite the bot'):
             client.channel_history(channel='C-1')
@@ -635,13 +712,13 @@ class TestChannelHistory:
 class TestErrorMapping:
     @pytest.mark.parametrize('code', ['invalid_auth', 'not_authed', 'account_inactive', 'token_revoked'])
     def test_auth_errors(self, code):
-        client, web = _make_token_client()
+        client, web = _make_bot_client()
         web.auth_test.side_effect = _api_error({'ok': False, 'error': code})
         with pytest.raises(SlackAuthenticationError, match=code):
             client.check_connection()
 
     def test_missing_scope_names_the_needed_scope(self):
-        client, web = _make_token_client()
+        client, web = _make_bot_client()
         web.conversations_list.side_effect = _api_error(
             {'ok': False, 'error': 'missing_scope', 'needed': 'channels:read', 'provided': 'chat:write'}
         )
@@ -649,7 +726,7 @@ class TestErrorMapping:
             client.channels_list()
 
     def test_rate_limit_surfaces_retry_after(self):
-        client, web = _make_token_client()
+        client, web = _make_bot_client()
         web.auth_test.side_effect = _api_error(
             {'ok': False, 'error': 'ratelimited'}, status=429, headers={'Retry-After': '30'}
         )
@@ -659,7 +736,7 @@ class TestErrorMapping:
 
     def test_retry_after_header_lookup_is_case_insensitive(self):
         """Proxies/HTTP2 layers lowercase headers; the wait hint must survive."""
-        client, web = _make_token_client()
+        client, web = _make_bot_client()
         web.auth_test.side_effect = _api_error(
             {'ok': False, 'error': 'ratelimited'}, status=429, headers={'retry-after': '9'}
         )
@@ -668,33 +745,33 @@ class TestErrorMapping:
         assert exc_info.value.retry_after == 9
 
     def test_http_429_without_error_code_is_rate_limit(self):
-        client, web = _make_token_client()
+        client, web = _make_bot_client()
         web.auth_test.side_effect = _api_error({'ok': False}, status=429)
         with pytest.raises(SlackRateLimitError):
             client.check_connection()
         assert web.auth_test.call_count == 1
 
     def test_channel_not_found_is_bad_request(self):
-        client, web = _make_token_client()
+        client, web = _make_bot_client()
         web.auth_test.side_effect = _api_error({'ok': False, 'error': 'channel_not_found'})
         with pytest.raises(SlackBadRequestError, match='channel_not_found'):
             client.check_connection()
 
     @pytest.mark.parametrize('code', ['internal_error', 'service_unavailable', 'fatal_error'])
     def test_server_error_codes(self, code):
-        client, web = _make_token_client()
+        client, web = _make_bot_client()
         web.auth_test.side_effect = _api_error({'ok': False, 'error': code})
         with pytest.raises(SlackServerError, match=code):
             client.check_connection()
 
     def test_http_5xx_without_error_code_is_server_error(self):
-        client, web = _make_token_client()
+        client, web = _make_bot_client()
         web.auth_test.side_effect = _api_error({'ok': False}, status=503)
         with pytest.raises(SlackServerError, match='503'):
             client.check_connection()
 
     def test_unexpected_exception_maps_to_server_error(self):
-        client, web = _make_token_client()
+        client, web = _make_bot_client()
         web.auth_test.side_effect = RuntimeError(f'socket blew up for token {TEST_TOKEN}')
         with pytest.raises(SlackServerError, match='RuntimeError') as exc_info:
             client.check_connection()
@@ -711,20 +788,93 @@ class TestErrorMapping:
         ],
     )
     def test_token_never_appears_in_mapped_errors(self, payload, status):
-        """Even when the SDK exception text contains the token, ours must not."""
-        client, web = _make_token_client()
-        web.auth_test.side_effect = _api_error(payload, status=status, message=f'request with token {TEST_TOKEN}')
+        """Even when the answer's other fields echo the token, ours must not."""
+        client, web = _make_bot_client()
+        web.auth_test.side_effect = _api_error(
+            {**payload, 'warning': f'request with token {TEST_TOKEN}'}, status=status
+        )
         with pytest.raises(SlackError) as exc_info:
             client.check_connection()
         assert TEST_TOKEN not in str(exc_info.value)
 
-    def test_original_cause_is_preserved(self):
-        client, web = _make_token_client()
-        original = _api_error({'ok': False, 'error': 'invalid_auth'})
-        web.auth_test.side_effect = original
-        with pytest.raises(SlackAuthenticationError) as exc_info:
+    def test_an_error_field_that_is_not_a_slack_code_is_never_shown(self):
+        """Only Slack's structured code is shown, in its shape: free text in its place is not."""
+        client, web = _make_bot_client()
+        web.auth_test.side_effect = _api_error(
+            {'ok': False, 'error': f'bad token {TEST_TOKEN} at https://proxy.internal', 'needed': 'x y'}
+        )
+        with pytest.raises(SlackBadRequestError) as exc_info:
             client.check_connection()
+        assert str(exc_info.value) == 'Slack API error: unknown_error'
+
+    def test_a_body_that_is_not_json_is_named_by_its_status(self):
+        client, _ = _make_bot_client()
+        client._web = _connection_client(lambda request: httpx.Response(502, text=f'<html>{TEST_TOKEN}</html>'))
+        with pytest.raises(SlackServerError) as exc_info:
+            client.check_connection()
+        assert str(exc_info.value) == 'Slack server error (HTTP 502)'
+
+    def test_a_redirect_is_not_followed_and_fails_the_call(self):
+        seen = []
+
+        def upstream(request):
+            seen.append(request)
+            return httpx.Response(302, headers={'location': 'https://elsewhere.example/api/auth.test'})
+
+        client, _ = _make_bot_client()
+        client._web = _connection_client(upstream)
+        with pytest.raises(SlackBadRequestError, match='HTTP 302'):
+            client.check_connection()
+        assert len(seen) == 1
+
+    def test_transport_cause_is_preserved_and_the_call_is_sent_twice(self, monkeypatch):
+        """No answer: retried once (slack_sdk's default handler), then named by type, never by its text."""
+        waits = []
+        monkeypatch.setattr(slack_client.time, 'sleep', waits.append)
+        original = httpx.ConnectError('connection refused by 127.0.0.1:7480')
+        client, web = _make_bot_client()
+        web.auth_test.side_effect = original
+        with pytest.raises(SlackServerError) as exc_info:
+            client.check_connection()
+        assert str(exc_info.value) == 'Unexpected Slack error (ConnectError)'
         assert exc_info.value.__cause__ is original
+        assert web.auth_test.call_count == 2
+        assert waits == [slack_client._CONNECT_RETRY_DELAY]
+
+    def test_a_transport_failure_then_an_answer_succeeds(self, monkeypatch):
+        monkeypatch.setattr(slack_client.time, 'sleep', lambda _s: None)
+        client, web = _make_bot_client()
+        web.auth_test.side_effect = [httpx.ConnectError('reset'), {'ok': True, 'team': 'Acme'}]
+        assert client.check_connection()['team'] == 'Acme'
+
+    def test_a_post_that_may_have_reached_slack_is_never_sent_again(self, monkeypatch):
+        """A read timeout can come after Slack posted the message: a resend would post it twice."""
+        monkeypatch.setattr(slack_client.time, 'sleep', lambda _s: None)
+        client, web = _make_bot_client()
+        web.chat_postMessage.side_effect = httpx.ReadTimeout('timed out')
+        with pytest.raises(SlackServerError) as exc_info:
+            client.message_post(channel='#general', text='hello')
+        assert str(exc_info.value) == 'Unexpected Slack error (ReadTimeout)'
+        assert web.chat_postMessage.call_count == 1
+
+    @pytest.mark.parametrize(
+        'error', [httpx.ConnectError('refused'), httpx.ConnectTimeout('timed out'), httpx.PoolTimeout('timed out')]
+    )
+    def test_a_post_that_was_never_sent_is_sent_once_more(self, monkeypatch, error):
+        """No connection was made, so nothing reached Slack and the resend cannot post twice."""
+        monkeypatch.setattr(slack_client.time, 'sleep', lambda _s: None)
+        client, web = _make_bot_client()
+        web.chat_postMessage.side_effect = [error, {'ok': True, 'channel': 'C-1', 'ts': '1.0', 'message': {}}]
+        assert client.message_post(channel='#general', text='hello')['ts'] == '1.0'
+        assert web.chat_postMessage.call_count == 2
+
+    def test_a_read_that_timed_out_is_sent_once_more(self, monkeypatch):
+        """A read changes nothing at Slack, so a timeout after it was sent may resend it."""
+        monkeypatch.setattr(slack_client.time, 'sleep', lambda _s: None)
+        client, web = _make_bot_client()
+        web.conversations_history.side_effect = [httpx.ReadTimeout('timed out'), _history_page([])]
+        assert client.channel_history(channel='C-1') == []
+        assert web.conversations_history.call_count == 2
 
 
 # ===========================================================================
@@ -784,44 +934,115 @@ def _no_install() -> ModuleType:
     return stub
 
 
+#: The connection's URL at the proxy, as ``self.server.credential()`` hands it to a bot-mode node.
+_CONNECTION_URL = f'http://127.0.0.1:7480{_BASE}'
+
+
+class _NoConnection(Exception):
+    """What the stand-in server raises when a node asks for a connection it must not ask for."""
+
+
+def _server(credential=None):
+    """A stand-in for ``self.server``: hands out ``credential``, or raises when there is none."""
+
+    def credential_():
+        if credential is None:
+            raise _NoConnection('this node asked for a connection')
+        return credential
+
+    return SimpleNamespace(credential=credential_)
+
+
 class TestIGlobal:
-    def _begin(self, config, env=None):
+    def _begin(self, config, env=None, credential=None):
         iglobal = _make_iglobal(config)
+        # ``server`` is a property of the engine's base class: the node's own class shadows it
+        server = patch.object(iglobal_mod.IGlobal, 'server', _server(credential), create=True)
         with (
             patch.dict(os.environ, {**_MOCK_ENV, **(env or {})}, clear=False),
             patch.dict(sys.modules, {'depends': _no_install()}),
+            server,
         ):
             iglobal.beginGlobal()
         return iglobal
 
-    def test_begin_global_token_mode(self):
-        iglobal = self._begin({'token': TEST_TOKEN})
-        assert iglobal._slack is not None
-        assert iglobal._slack._web is not None
+    def test_begin_global_bot_mode_runs_on_the_connection(self):
+        iglobal = self._begin({}, credential=egress_credential(_CONNECTION_URL))
+        try:
+            assert iglobal._slack is not None
+            assert iglobal._slack._webhook is None
+            assert iglobal._slack._web is iglobal._web
+            assert str(iglobal._web.base_url) == f'{_CONNECTION_URL}/'
+            # The client sends no token of the node's: the proxy writes the connection's
+            assert 'authorization' not in {name.lower() for name in iglobal._web.headers}
+        finally:
+            iglobal.endGlobal()
 
     def test_begin_global_webhook_mode(self):
         iglobal = self._begin({'webhookUrl': TEST_WEBHOOK})
         assert iglobal._slack is not None
         assert iglobal._slack._webhook is not None
 
-    def test_begin_global_both_raises_prefixed_error(self):
-        with pytest.raises(ValueError, match='tool_slack: .*not both'):
-            self._begin({'token': TEST_TOKEN, 'webhookUrl': TEST_WEBHOOK})
+    def test_begin_global_bot_mode_given_no_connection_says_the_webhook_url_was_saved_empty(self):
+        """
+        An older engine saved ``"webhookUrl": ""`` encrypted: the server read it as set (webhook mode) and chose no
+        connection, the node decrypts it empty (bot mode). The refusal says what to do, not the bare gateway words.
+        """
+        no_connection = importlib.import_module('rocketlib.gateway').NoConnectionError
 
-    def test_begin_global_neither_raises_prefixed_error(self):
-        with pytest.raises(ValueError, match='tool_slack: .*required'):
-            self._begin({'token': '', 'webhookUrl': ''})
+        def refused():
+            raise no_connection('this node has no connection: its service declares none')
+
+        iglobal = _make_iglobal({'webhookUrl': ''})
+        server = patch.object(iglobal_mod.IGlobal, 'server', SimpleNamespace(credential=refused), create=True)
+        with (
+            patch.dict(os.environ, _MOCK_ENV, clear=False),
+            patch.dict(sys.modules, {'depends': _no_install()}),
+            server,
+            pytest.raises(no_connection) as raised,
+        ):
+            iglobal.beginGlobal()
+        assert str(raised.value) == (
+            'tool_slack: webhookUrl is saved empty (or its variable is empty), so this pipe was given no connection: '
+            'clear the variable reference to use a Slack connection (bot mode) or give the variable a webhook URL; '
+            'a webhookUrl saved empty is fixed by saving the pipe again'
+        )
+        assert iglobal._web is None
+
+    def test_begin_global_webhook_mode_never_asks_for_a_connection(self):
+        """The declaration's ``when`` leaves a webhook node out: it has no connection to ask for."""
+        iglobal = self._begin({'webhookUrl': TEST_WEBHOOK}, credential=None)
+        assert iglobal._web is None
+        assert iglobal._slack._web is None
+
+    def test_begin_global_bad_webhook_raises_prefixed_error(self):
+        with pytest.raises(ValueError, match='tool_slack: .*https'):
+            self._begin({'webhookUrl': 'http://hooks.slack.example/services/x'})
+
+    def test_begin_global_neither_asks_for_the_connection(self):
+        """No webhook URL is bot mode: with no connection chosen, the server's refusal stands."""
+        with pytest.raises(_NoConnection):
+            self._begin({'webhookUrl': ''})
 
     def test_begin_global_has_no_process_env_fallback(self):
-        """The credentials arrive through the node config only (${ROCKETRIDE_SLACK_*} references per call)."""
-        with pytest.raises(ValueError, match='tool_slack: .*required'):
-            self._begin({}, env={'ROCKETRIDE_SLACK_TOKEN': TEST_TOKEN})
+        """The webhook URL arrives through the node config only; a token in the environment is not read."""
+        iglobal = self._begin(
+            {},
+            env={'ROCKETRIDE_SLACK_TOKEN': TEST_TOKEN, 'ROCKETRIDE_SLACK_WEBHOOK_URL': TEST_WEBHOOK},
+            credential=egress_credential(_CONNECTION_URL),
+        )
+        try:
+            assert iglobal._slack._webhook is None
+            assert iglobal._slack._web is iglobal._web
+        finally:
+            iglobal.endGlobal()
 
-    def test_auth_config_error_names_the_problem(self):
-        assert iglobal_mod._auth_config_error(TEST_TOKEN, '') is None
-        assert iglobal_mod._auth_config_error('', TEST_WEBHOOK) is None
-        assert 'not both' in iglobal_mod._auth_config_error(TEST_TOKEN, TEST_WEBHOOK)
-        assert 'required' in iglobal_mod._auth_config_error('', '')
+    def test_end_global_closes_the_connections_client(self):
+        iglobal = self._begin({}, credential=egress_credential(_CONNECTION_URL))
+        web = iglobal._web
+        iglobal.endGlobal()
+        assert web.is_closed
+        assert iglobal._web is None and iglobal._slack is None
 
     def test_the_requirements_are_declared_whatever_the_environment_says(self, monkeypatch):
         """R427: the node reads no environment variable, so RR_MOCK no longer skips ``depends``."""
@@ -901,7 +1122,7 @@ class TestIInstance:
 
     def test_channels_list_invalid_limit_gets_clean_error(self):
         """End-to-end through a real SlackClient: no bare int() traceback."""
-        inst = _make_instance(SlackClient('tool_slack', {'token': TEST_TOKEN}, {}))
+        inst = _make_instance(_make_bot_client()[0])
         with pytest.raises(ValueError, match='limit must be an integer'):
             inst.channels_list({'limit': 'ten'})
 
@@ -920,7 +1141,7 @@ class TestIInstance:
 
     def test_channel_history_fractional_limit_gets_clean_error(self):
         """End-to-end through a real SlackClient: 2.5 is rejected, not truncated."""
-        inst = _make_instance(SlackClient('tool_slack', {'token': TEST_TOKEN}, {}))
+        inst = _make_instance(_make_bot_client()[0])
         with pytest.raises(ValueError, match='limit must be an integer'):
             inst.channel_history({'channel': 'C-1', 'limit': 2.5})
 
