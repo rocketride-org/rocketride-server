@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV15 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-06T22:30:53.254Z
-// Source commit: fc87ecf3b72d8807230d96bc54059476ee6286c5
+// Generated:     2026-12-06T23:09:29.610Z
+// Source commit: b8c65266960e8bb9af27ad0645da23598340a244
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -4567,9 +4567,11 @@ export interface TASK_STATUS {
     tokens: TASK_TOKENS;
     /**
      * Counts measured for this caller and not charged, by counter name (R520): the LLM tokens its requests'
-     * model calls reported (`llm.input:<provider>:<model>`, `llm.output`, `llm.cache_read`, `llm.cache_write`).
-     * Cumulative for the run like `tokens`; only the
-     * caller's own control, never an engine-wide total. Absent from an older server.
+     * model calls reported, `llm.<kind>:<provider>:<model>` (kind: `input`, `output`, `cache_read`,
+     * `cache_write`; provider: the node that made the call). A caller who does not own the pipe (a shared
+     * agent) gets `llm.<kind>:<provider>`, the model folded away. A request adds its counts when it ends;
+     * they are kept for the run. Only the caller's own control, never an engine-wide total. Absent from an
+     * older server.
      */
     advisoryUsage?: Record<string, number>;
     /** Per-component timing accumulated this run (requires tracing). */

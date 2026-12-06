@@ -436,8 +436,10 @@ class TASK_STATUS(BaseModel):
         default_factory=dict,
         description=(
             'Counts measured for this caller and not charged, by counter name: the LLM tokens reported by '
-            'the model calls of its requests (llm.input:<provider>:<model>, llm.output, llm.cache_read, llm.cache_write). '
-            "Cumulative for the run like tokens; only the caller's own control, never an engine-wide total"
+            'the model calls of its requests, llm.<kind>:<provider>:<model> (kind: input, output, cache_read, '
+            'cache_write; provider: the node that made the call). A caller who does not own the pipe (a '
+            'shared agent) gets llm.<kind>:<provider>, the model folded away. A request adds its counts when '
+            "it ends; they are kept for the run. Only the caller's own control, never an engine-wide total"
         ),
     )
 

@@ -5279,10 +5279,10 @@ async def test_each_holder_keeps_its_own_measured_counts_after_the_teardown(shar
 def test_a_running_engines_counts_are_read_from_its_metrics():
     t = _ending_task(0)
     metrics = MagicMock()
-    metrics.control_advisory.return_value = {'egress.bytes_in:openai': 4096}
+    metrics.control_advisory.return_value = {'llm.output:openai:gpt-4o': 4096}
     t._task_metrics = metrics
-    t._final_control_advisory = {'ctrl-a': {'egress.bytes_in:openai': 1}}
-    assert t.control_advisory('ctrl-a') == {'egress.bytes_in:openai': 4096}
+    t._final_control_advisory = {'ctrl-a': {'llm.output:openai:gpt-4o': 1}}
+    assert t.control_advisory('ctrl-a') == {'llm.output:openai:gpt-4o': 4096}
     metrics.control_advisory.assert_called_once_with('ctrl-a')
 
 

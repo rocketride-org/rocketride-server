@@ -447,7 +447,7 @@ def try_openai_compat_reasoning_stream(
         'messages': [{'role': 'user', 'content': prompt}],
         'stream': True,
         # Ask for the usage-bearing final chunk; without this the whole reasoning
-        # path (DeepSeek/Qwen/xAI/Ollama on custom base URLs) bills zero tokens.
+        # path (DeepSeek/Qwen/xAI/Ollama on custom base URLs) counts no tokens.
         # A strict proxy that rejects it raises below and we fall back to non-streaming.
         'stream_options': {'include_usage': True},
     }

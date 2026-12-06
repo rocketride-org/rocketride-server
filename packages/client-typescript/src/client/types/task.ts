@@ -332,9 +332,11 @@ export interface TASK_STATUS {
 
 	/**
 	 * Counts measured for this caller and not charged, by counter name (R520): the LLM tokens its requests'
-	 * model calls reported (`llm.input:<provider>:<model>`, `llm.output`, `llm.cache_read`, `llm.cache_write`).
-	 * Cumulative for the run like `tokens`; only the
-	 * caller's own control, never an engine-wide total. Absent from an older server.
+	 * model calls reported, `llm.<kind>:<provider>:<model>` (kind: `input`, `output`, `cache_read`,
+	 * `cache_write`; provider: the node that made the call). A caller who does not own the pipe (a shared
+	 * agent) gets `llm.<kind>:<provider>`, the model folded away. A request adds its counts when it ends;
+	 * they are kept for the run. Only the caller's own control, never an engine-wide total. Absent from an
+	 * older server.
 	 */
 	advisoryUsage?: Record<string, number>;
 

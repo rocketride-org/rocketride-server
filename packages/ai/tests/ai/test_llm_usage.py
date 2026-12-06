@@ -1,0 +1,41 @@
+# =============================================================================
+# MIT License
+# Copyright (c) 2026 Aparavi Software AG
+# =============================================================================
+
+"""The per-model LLM token names' two rules (R520): a bound per table, and the model folded away for a holder who does not own the pipe."""
+
+from ai.llm_usage import CONST_LLM_MODEL_NAMES_MAX, fold_llm_models, llm_model_name_within
+
+
+def test_a_model_past_the_bound_counts_under_its_providers_overflow():
+    table = {f'llm.input:openai:m{i}': 1 for i in range(3)}
+    assert llm_model_name_within(table, 'llm.input:openai:m0', 3) == 'llm.input:openai:m0'
+    assert llm_model_name_within(table, 'llm.input:openai:new', 3) == 'llm.input:openai:other'
+    assert llm_model_name_within(table, 'llm.output:deepseek:x', 3) == 'llm.output:deepseek:other'
+    assert llm_model_name_within(table, 'llm.input:openai:new', 4) == 'llm.input:openai:new'
+
+
+def test_overflow_names_and_other_names_are_not_counted_against_the_bound():
+    table = {'llm.input:openai:other': 9, 'pages': 2, 'llm_input_tokens': 5, 'llm.input:openai': 1}
+    assert llm_model_name_within(table, 'llm.input:openai:gpt-4o', 1) == 'llm.input:openai:gpt-4o'
+    assert llm_model_name_within(table, 'pages_2', 0) == 'pages_2'
+    assert llm_model_name_within(table, 'llm.input:openai', 0) == 'llm.input:openai'
+
+
+def test_the_default_bound():
+    assert CONST_LLM_MODEL_NAMES_MAX == 64
+
+
+def test_folding_sums_the_counts_per_provider_and_drops_every_model_id():
+    folded = fold_llm_models(
+        {
+            'llm.input:openai:gpt-4o': 10,
+            'llm.input:openai:ft:gpt-4o:acme::9abc': 5,
+            'llm.output:openai:gpt-4o': 2,
+            'llm.input:bedrock:arn:aws:bedrock:us-east-1:123456789012:inference-profile/x': 7,
+            'pages': 3,
+        }
+    )
+    assert folded == {'llm.input:openai': 15, 'llm.output:openai': 2, 'llm.input:bedrock': 7}
+    assert not any('123456789012' in name or 'acme' in name for name in folded)

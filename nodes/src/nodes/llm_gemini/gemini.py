@@ -42,7 +42,7 @@ def _report_gemini_usage(response: Any, model: str, provider: str = 'gemini') ->
     """Report a ``generate_content`` response's usage on the four token counters.
 
     This node overrides ``_chat`` and sets no ``_llm``, so it never reaches
-    ``LangChainAdapter`` — without this the provider bills zero. Gemini counts
+    ``LangChainAdapter`` — without this its tokens go uncounted. Gemini counts
     ``prompt_token_count`` with the cached prefix included, so the cache is subtracted
     back out to keep the counters disjoint; ``thoughts_token_count`` is reasoning, which
     Google bills at the output rate.

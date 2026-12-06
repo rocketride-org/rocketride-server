@@ -93,7 +93,7 @@ export interface UsagePart {
 	count: number;
 }
 
-/** One row of the "Usage (not charged)" section: a provider's model, or a name the pane does not know. */
+/** One row of the "Usage (not charged)" section: a provider's model, a provider, or a name the pane does not know. */
 export interface UsageRow {
 	/** Stable identity, for React keys. */
 	id: string;
@@ -115,9 +115,11 @@ const LLM_KINDS: ReadonlyArray<[string, string]> = [
  * The measured usage a status carries (`advisoryUsage`), grouped into the rows the pane shows (R520).
  *
  * The server sends the LLM tokens each request's model calls reported, named
- * `llm.<kind>:<provider>:<model>`. Each provider's model is one row; a name of
- * any other form is a row of its own, so nothing the server sends is hidden.
- * These are counts, never tokens charged: none of it is in the total.
+ * `llm.<kind>:<provider>:<model>`, or `llm.<kind>:<provider>` with the model
+ * folded away for a caller who does not own the pipe (a shared agent). Each
+ * provider's model, or each provider, is one row; a name of any other form is
+ * a row of its own, so nothing the server sends is hidden. These are counts,
+ * never tokens charged: none of it is in the total.
  *
  * @param usage - A status body's `advisoryUsage` (absent from an older server).
  * @returns The model rows, then any other names, each group sorted by label; empty when nothing was measured.
@@ -128,10 +130,11 @@ export function usageRows(usage: Record<string, number> | undefined): UsageRow[]
 	for (const [name, count] of Object.entries(usage ?? {})) {
 		// A figure that is not a positive count says nothing measured
 		if (typeof count !== 'number' || !Number.isFinite(count) || count <= 0) continue;
-		const llm = /^llm\.([a-z_]+):([^:]+):(.+)$/.exec(name);
+		const llm = /^llm\.([a-z_]+):([^:]+)(?::(.+))?$/.exec(name);
 		if (llm && LLM_KINDS.some(([kind]) => kind === llm[1])) {
-			const key = `llm:${llm[2]}:${llm[3]}`;
-			const row = models.get(key) ?? { label: `${llm[2]} · ${llm[3]}`, counts: {} };
+			const model = llm[3];
+			const key = model === undefined ? `llm:${llm[2]}` : `llm:${llm[2]}:${model}`;
+			const row = models.get(key) ?? { label: model === undefined ? llm[2] : `${llm[2]} · ${model}`, counts: {} };
 			row.counts[llm[1]] = (row.counts[llm[1]] ?? 0) + count;
 			models.set(key, row);
 		} else {
@@ -146,4 +149,19 @@ export function usageRows(usage: Record<string, number> | undefined): UsageRow[]
 		}))
 		.sort((a, b) => a.label.localeCompare(b.label));
 	return [...grouped, ...others.sort((a, b) => a.label.localeCompare(b.label))];
+}
+
+/**
+ * A usage row's label as the pane draws it: a break opportunity after each separator of a model id.
+ *
+ * `LabelValue` draws the label in a fixed 150 px column that wraps only where
+ * the text allows; a model id has no spaces (`ft:gpt-4o-2024-08-06:acme::9abc`,
+ * an ARN), so without these it would run out of the column into the value.
+ * The break is a zero-width space, so nothing visible changes.
+ *
+ * @param label - The row's label.
+ * @returns The label with a zero-width space after each `:`, `/`, `.`, `-`, `_` and `@`.
+ */
+export function breakableLabel(label: string): string {
+	return label.replace(/([:/.\-_@])/g, '$1\u200b');
 }

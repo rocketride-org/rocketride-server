@@ -324,6 +324,10 @@ def debug_usage_failure(exc: BaseException) -> None:
         pass
 
 
+#: LangChain packages that hold many providers' models, so their name names none
+_GENERIC_LANGCHAIN_PACKAGES = frozenset({'core', 'community', 'experimental', 'classic'})
+
+
 def usage_provider_name(node_provider: Any) -> str:
     """Return the provider a usage counter names for a call an LLM node made: the node itself (R520).
 
@@ -351,14 +355,17 @@ def llm_provider_name(llm: Any) -> str:
     With no node, the integration package names it: ``langchain_openai`` is
     ``openai``, ``langchain_anthropic`` is ``anthropic``. A binding
     (``llm.bind(...)``) names the model it wraps. Empty (booked as
-    ``unknown``) for no model or one from no ``langchain_*`` package.
+    ``unknown``) for no model, one from no ``langchain_*`` package, or one
+    from a package of many providers (``langchain_core``, ``langchain_community``).
     """
     target = getattr(llm, 'bound', None) or llm
     if target is None:
         return ''
     root = str(getattr(type(target), '__module__', '') or '').split('.')[0]
     if root.startswith('langchain_') and len(root) > len('langchain_'):
-        return root[len('langchain_') :]
+        name = root[len('langchain_') :]
+        # A package of many providers names none of them
+        return '' if name in _GENERIC_LANGCHAIN_PACKAGES else name
     return ''
 
 
@@ -414,7 +421,7 @@ def report_llm_tokens(
             if count:
                 _metrics._count_engine(plain, count)
                 _metrics._count_engine(f'{named}:{suffix}', count)
-        # The counters (above) carry the billable totals; task_metrics rolls them up.
+        # The counters (above) carry the totals; task_metrics rolls them up.
         # Record the per-call detail on the turn collector for the Trace instead of a
         # per-call metrics.event — that fed an unbounded events list re-serialized in
         # full after every object (multi-MB metric lines on long-lived chat tasks).
@@ -548,7 +555,7 @@ class LangChainAdapter:
         # lacks it (ChatBedrock) would reject it as an unknown kwarg. langchain-openai
         # sends stream_options.include_usage only when this is on, so without it every
         # custom-base-URL provider (xAI, DeepSeek, Qwen, Together, Groq, self-hosted vLLM)
-        # bills zero. So we ask unconditionally and RETRY once without it if the endpoint
+        # counts no tokens. So we ask unconditionally and RETRY once without it if the endpoint
         # rejects it before the first chunk — the old-vLLM/strict-proxy case. That makes
         # metering the default for the whole OpenAI-compatible family while the
         # incompatible minority still streams (it just goes unmetered). An explicit

@@ -56,7 +56,7 @@ def _report_mistral_usage(response: Any, model: str, provider: str = 'mistral') 
     """Report a ``chat.complete`` response's usage on the token counters.
 
     This node overrides ``chat()`` and calls the Mistral SDK directly, so it never
-    reaches ``LangChainAdapter`` — without this the provider bills zero. ``UsageInfo``
+    reaches ``LangChainAdapter`` — without this its tokens go uncounted. ``UsageInfo``
     carries no cache detail, so both cache counters stay at zero.
     """
     usage = getattr(response, 'usage', None)

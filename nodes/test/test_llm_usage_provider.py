@@ -14,8 +14,13 @@ call another provider's client (the OpenAI-compatible ones on
 ``ChatOpenAI``) are covered too: each is named for itself, never "openai".
 
 The sweep reads every node directory with an ``llm_`` or ``image_vision_``
-protocol: each protocol maps to a name of its own, the IGlobal builds its
-Chat with the node's provider name, and the Chat hands it to ChatBase.
+protocol: each protocol maps to its provider's name (never empty, never a
+kind, never the client library), the IGlobal builds its Chat with the
+node's provider name, and the Chat hands it to ChatBase. A provider's text
+node and its vision node share the name (``llm_openai`` and
+``image_vision_openai`` are both ``openai``; so are gemini, mistral and
+ollama): the usage is that provider's either way. Every other node's name
+is its own.
 """
 
 import re
@@ -61,7 +66,7 @@ def test_the_sweep_sees_every_llm_and_vision_node_including_the_openai_compatibl
 
 @pytest.mark.parametrize('node_dir, protocols', _LLM_NODES, ids=[path.name for path, _p in _LLM_NODES])
 def test_each_llm_node_names_itself_on_its_usage_counters(node_dir, protocols):
-    # Each protocol is a name of its own: never empty, never a kind, never the client library
+    # Each protocol is its provider's name: never empty, never a kind, never the client library
     for protocol in protocols:
         named = usage_provider_name(protocol)
         assert named and not named.startswith(('llm_', 'image_', 'vision_')), (protocol, named)
@@ -85,3 +90,18 @@ def test_chatbase_keeps_the_name_it_is_built_with():
 
     for protocol in {p for _d, protocols in _LLM_NODES for p in protocols}:
         assert ChatBase(protocol, {'model': 'm'}, {}).usage_provider == usage_provider_name(protocol)
+
+
+def test_only_a_providers_text_and_vision_nodes_share_a_name():
+    """openai, gemini, mistral and ollama each name a text node and a vision node; no other two protocols share one."""
+    by_name: dict = {}
+    for _node_dir, protocols in _LLM_NODES:
+        for protocol in protocols:
+            by_name.setdefault(usage_provider_name(protocol), set()).add(protocol)
+    shared = {name: sorted(protocols) for name, protocols in by_name.items() if len(protocols) > 1}
+    assert shared == {
+        'gemini': ['image_vision_gemini', 'llm_gemini'],
+        'mistral': ['image_vision_mistral', 'llm_mistral'],
+        'ollama': ['image_vision_ollama', 'llm_ollama'],
+        'openai': ['image_vision_openai', 'llm_openai'],
+    }

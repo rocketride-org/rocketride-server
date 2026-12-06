@@ -426,6 +426,33 @@ async def test_send_updates_summary_with_running_control():
 
 
 @pytest.mark.asyncio
+async def test_the_current_status_carries_the_controls_own_measured_counts():
+    """R520: the status a newly enabled SUMMARY sends is projected with the control's own_advisory(), as the live one is."""
+    counts = {'llm.input:deepseek:deepseek-chat': 120}
+    status = MagicMock()
+    status.model_dump = MagicMock(return_value={'name': 'task-1', 'state': 3})
+    task = MagicMock()
+    task.get_status = MagicMock(return_value=status)
+    task.shared = False
+    control = _control()
+    control.task = task
+    control.own_advisory = lambda: counts
+    projected = []
+
+    def project(body, shared, tokens=None, advisory=None):
+        projected.append(advisory)
+        return {**body, 'advisoryUsage': dict(advisory or {})}
+
+    control.project_status = project
+
+    conn = _make_conn(account_info=_account_info())
+    await MonitorCommands._send_updates(conn, control, EVENT_TYPE.NONE, EVENT_TYPE.SUMMARY)
+
+    assert projected == [counts]
+    assert conn.send_event.await_args.kwargs['body']['advisoryUsage'] == counts
+
+
+@pytest.mark.asyncio
 async def test_send_updates_summary_without_control_sends_empty_state():
     """If the task is not running but project_id/source are known, send an empty state."""
     conn = _make_conn()

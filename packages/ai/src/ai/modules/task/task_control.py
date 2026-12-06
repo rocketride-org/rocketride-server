@@ -62,6 +62,8 @@ from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Mapping, Optional, Tuple
 
 from rocketride.types.task import TASK_METRICS, TASK_STATE, TASK_STATUS, TASK_STATUS_FLOW, TASK_TOKENS
+
+from ai.llm_usage import fold_llm_models
 from rocketlib.config import CREDENTIAL_KEY, ENGINE_OWNED_KEYS, ConfigError, _coerce, _type_error
 
 from ai.account.audience import compose_owner, parse_audience
@@ -1886,7 +1888,10 @@ class TaskControl:
         On every engine, private or shared, ``advisoryUsage`` is this
         control's own measured counts (R520): the engine keeps no engine-wide
         map, because a shared engine serves callers of other orgs and nothing
-        crosses an org.
+        crosses an org. On a shared engine, where the holder does not own the
+        pipe, the counts are per provider (``llm.<kind>:<provider>``), the
+        model ids folded away (D50); the owner of a private engine sees each
+        model.
 
         Args:
             status: The engine's ``TASK_STATUS`` as a dict (not modified).
@@ -1961,6 +1966,9 @@ class TaskControl:
         # Step 4: the tokens this control was charged, never the engine's sum (R107)
         if 'tokens' in body and isinstance(tokens, dict):
             body['tokens'] = tokens
+        # Step 5: a shared engine's holder does not own the pipe: its measured counts per provider, the
+        # model ids folded away (a model id can name the owner's fine-tune, account or deployment; D50)
+        body['advisoryUsage'] = fold_llm_models(body['advisoryUsage'])
         return body
 
     def status_view(self) -> Dict[str, Any]:

@@ -10,7 +10,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { customRows, resourceRows, usageRows } from './tokenRows';
+import { breakableLabel, customRows, resourceRows, usageRows } from './tokenRows';
 import type { TokenData } from './tokenRows';
 
 /** A GPU run's tokens, as a status body carries them: the total is the sum of every member. */
@@ -99,4 +99,30 @@ test('usageRows: nothing measured, a zero or bad figure, or an older server that
 	assert.deepEqual(usageRows(undefined), []);
 	assert.deepEqual(usageRows({}), []);
 	assert.deepEqual(usageRows({ 'llm.input:openai:gpt-4o': 0, 'llm.output:openai:gpt-4o': Number.NaN }), []);
+});
+
+test('usageRows: a caller who does not own the pipe gets provider rows, the model folded away', () => {
+	assert.deepEqual(usageRows({ 'llm.input:deepseek': 120, 'llm.output:deepseek': 30, 'llm.input:openai': 5 }), [
+		{
+			id: 'usage:llm:deepseek',
+			label: 'deepseek',
+			parts: [
+				{ name: 'input', count: 120 },
+				{ name: 'output', count: 30 },
+			],
+		},
+		{ id: 'usage:llm:openai', label: 'openai', parts: [{ name: 'input', count: 5 }] },
+	]);
+});
+
+test('usageRows: a provider overflow is one row of its own', () => {
+	assert.deepEqual(
+		usageRows({ 'llm.input:openai:other': 9, 'llm.input:openai:gpt-4o': 1 }).map((row) => row.label),
+		['openai · gpt-4o', 'openai · other']
+	);
+});
+
+test('breakableLabel: a model id gets a break after each separator, so it wraps inside the label column', () => {
+	assert.equal(breakableLabel('openai · ft:gpt-4o:acme'), 'openai · ft:\u200bgpt-\u200b4o:\u200bacme');
+	assert.equal(breakableLabel('deepseek').includes('\u200b'), false);
 });

@@ -27,7 +27,7 @@ import { commonStyles } from 'shell';
 import { EmptyState } from 'shell';
 import { LabelValue, MiniCard, MiniContainer, Section } from 'shell';
 
-import { customRows, resourceRows, usageRows } from './tokenRows';
+import { breakableLabel, customRows, resourceRows, usageRows } from './tokenRows';
 import type { TokenData, UsagePart, UsageRow } from './tokenRows';
 
 // =============================================================================
@@ -111,7 +111,7 @@ function UsageSection({ rows }: { rows: UsageRow[] }) {
 	return (
 		<Section label="Usage (not charged)">
 			{rows.map((row) => (
-				<LabelValue key={row.id} label={row.label} mono>
+				<LabelValue key={row.id} label={breakableLabel(row.label)} mono>
 					{usageText(row.parts)}
 				</LabelValue>
 			))}

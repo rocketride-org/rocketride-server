@@ -3616,6 +3616,35 @@ def test_the_proxys_counts_are_no_longer_what_the_control_shows(fake_psutil, no_
     assert tm.control_advisory('a') == {}
 
 
+def test_a_controls_counts_hold_a_bounded_number_of_models_the_rest_under_the_providers_overflow(
+    fake_psutil, no_gpu, monkeypatch
+):
+    """R520: trees naming 100 models leave 64 per-model names on the control and the rest summed under ...:other."""
+    from ai.llm_usage import CONST_LLM_MODEL_NAMES_MAX
+
+    tm, _, _posts = _engine_metrics(fake_psutil, {trace: 'a' for trace in range(1, 101)})
+    for trace in range(1, 101):
+        tm.merge_subprocess_metrics(_ended(tm, _tree_copy(trace, {f'llm.input:openai:model-{trace}': 3})))
+
+    shown = tm.control_advisory('a')
+    per_model = [name for name in shown if not name.endswith(':other')]
+    assert len(per_model) == CONST_LLM_MODEL_NAMES_MAX
+    assert shown['llm.input:openai:other'] == (100 - CONST_LLM_MODEL_NAMES_MAX) * 3
+    assert sum(shown.values()) == 300
+
+
+def test_a_late_copy_with_a_count_that_is_not_a_number_still_books_its_gpu(fake_psutil, no_gpu, monkeypatch):
+    """R520 (m6): the counts shown come after the billable top-up and skip a figure they cannot read; GPU is still posted."""
+    tm, _, posts = _engine_metrics(fake_psutil, {1: 'a'})
+    tm.merge_subprocess_metrics(_tree_copy(1, {_LLM_INPUT: 600}, gpu_ms=600.0))
+    tm.end_tree(1)
+    assert [post for post in posts if post[1]] == [('a', {'tokens': 3.0}, 0)]
+
+    tm.merge_subprocess_metrics(_tree_copy(1, {_LLM_INPUT: float('nan'), _LLM_OUTPUT: 50}, gpu_ms=800.0))
+    assert [post for post in posts if post[1]] == [('a', {'tokens': 3.0}, 0), ('a', {'tokens': 1.0}, 0)]
+    assert tm.control_advisory('a') == {_LLM_INPUT: 600, _LLM_OUTPUT: 50}
+
+
 def test_a_private_owner_is_never_debited_the_rounding_of_its_callers_usage(fake_psutil, no_gpu, monkeypatch):
     """CodeRabbit (#3750, APKhc): 0.05 tokens of GPU posted to a caller leave the owner's GPU line at zero.
 
