@@ -1659,6 +1659,8 @@ _PIPELINE_COPIES = {
     '--media-ffmpeg-timeout': '99999',
     '--modelserver': '6.6.6.6:5590',
     '--dumps': None,
+    # The launch line's flag: this launch has no line, so the engine sets none and a pipeline's copy leaves none
+    '--launch-line': None,
 }
 
 
@@ -1696,7 +1698,9 @@ async def test_a_pipelines_own_copy_of_an_engine_set_option_never_reaches_the_ta
 
         named = [a for a in argv if a.split('=', 1)[0].lower() == flag]
         assert named == (
-            [] if flag == '--dumps' else [flag if value is None else f'{flag}={_engine_value(flag, argv)}']
+            []
+            if flag in ('--dumps', '--launch-line')
+            else [flag if value is None else f'{flag}={_engine_value(flag, argv)}']
         )
         if value is not None:
             assert not any(a == value or a.endswith(f'={value}') for a in argv), (user, argv)
@@ -2693,6 +2697,46 @@ def test_a_hosted_engine_refuses_no_address_and_no_variable_it_drops(name, value
     passed = name.startswith('ROCKETRIDE_')
 
     assert (name in filter_subprocess_env(environ, hosted_or_shared_host=True)) is passed
+
+
+@pytest.mark.parametrize('name', ['ROCKETRIDE_DB_DSN', 'ROCKETRIDE_DB_DSNS', 'ROCKETRIDE_DB_RESOLVE_ERROR'])
+def test_a_stale_inherited_database_value_refuses_neither_boot_nor_start(name):
+    """A database value the engine inherited is removed before any task gets it (_build_subprocess_env), so the
+    credentialed-URL check passes over it as that removal does: it refuses neither the hosted server's boot nor a
+    task's start. A credentialed URL in a name that DOES reach the task still refuses, naming only that name.
+    """
+    from ai.modules.task.task_engine import CONST_SUBPROCESS_ENV_DB_SCRUBBED, subprocess_env_refusals
+
+    assert name in CONST_SUBPROCESS_ENV_DB_SCRUBBED
+    stale = {name: 'postgresql://app:hunter2@db.example/rr', 'PATH': '/usr/bin'}
+
+    # Boot and start: nothing refused
+    assert subprocess_env_refusals(stale) == []
+    filter_subprocess_env(stale, hosted_or_shared_host=True)
+
+    # A name the task does get still refuses, and the message names it alone
+    reaching = {**stale, 'ROCKETRIDE_REGISTRY_URL': 'https://u:hunter2@private.example/simple'}
+    with pytest.raises(ValueError) as raised:
+        filter_subprocess_env(reaching, hosted_or_shared_host=True)
+    message = str(raised.value)
+    assert message.startswith('ROCKETRIDE_REGISTRY_URL holds a URL with a user name or password in it')
+    assert name not in message and 'hunter2' not in message
+    assert subprocess_env_refusals(reaching) == [message]
+
+
+@pytest.mark.asyncio
+async def test_a_stale_inherited_database_value_never_reaches_a_hosted_task(monkeypatch):
+    """The start the check now lets through still hands the task none of the inherited database values."""
+    import ai.modules.task.task_engine as engine
+    from ai.modules.task.task_engine import CONST_SUBPROCESS_ENV_DB_SCRUBBED
+
+    for name in CONST_SUBPROCESS_ENV_DB_SCRUBBED:
+        monkeypatch.setenv(name, 'postgresql://app:hunter2@db.example/rr')
+    monkeypatch.setattr(engine, '_is_saas_engine', lambda: True)
+
+    env = await _build_env(_env_task())  # no DB nodes
+
+    assert not CONST_SUBPROCESS_ENV_DB_SCRUBBED & set(env)
 
 
 def test_the_refusal_names_every_credentialed_variable_and_every_wide_opt_in_at_once():

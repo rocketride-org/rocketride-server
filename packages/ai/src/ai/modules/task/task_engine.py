@@ -628,6 +628,12 @@ def _wide_opt_ins(opt_prefixes: Tuple[str, ...]) -> List[str]:
     return refusals
 
 
+#: The database names a task's environment never inherits: ``TaskEngine._build_subprocess_env`` removes each, as
+#: spelled, from what the filter passes, and sets ``ROCKETRIDE_DB_DSNS`` itself from the server's authorization. An
+#: inherited value is no task's, so the credentialed-URL check passes over it as the removal does.
+CONST_SUBPROCESS_ENV_DB_SCRUBBED = frozenset({'ROCKETRIDE_DB_DSNS', 'ROCKETRIDE_DB_DSN', 'ROCKETRIDE_DB_RESOLVE_ERROR'})
+
+
 def _credentialed_urls(environ: Mapping[str, str]) -> List[str]:
     """
     The refusals for the variables carrying a URL with userinfo that a hosted or shared-host task would get.
@@ -642,7 +648,11 @@ def _credentialed_urls(environ: Mapping[str, str]) -> List[str]:
     Returns:
         One sentence per such variable, in the environment's order, naming it as spelled, never its value.
     """
-    passing = _passing_subprocess_env(environ, hosted_or_shared_host=True)
+    passing = {
+        name: value
+        for name, value in _passing_subprocess_env(environ, hosted_or_shared_host=True).items()
+        if name not in CONST_SUBPROCESS_ENV_DB_SCRUBBED
+    }
     return [
         f'{name} holds a URL with a user name or password in it, which on a hosted engine, and for a task on the '
         "engine's host, no task may get; dropping it would leave the task's package installs on the public "
@@ -1069,7 +1079,6 @@ CONST_TRACE_LEVELS = frozenset(
         'ServiceTokenize',
         'ServiceZip',
         'ServiceSharepoint',
-        'ServiceOutlook',
         'ScanContainers',
         'ScanObjects',
         'Search',
@@ -2555,9 +2564,10 @@ class TaskEngine(DAPBase):
         if hosted_or_shared_host:
             subprocess_env[CONST_HF_IMPLICIT_TOKEN_ENV] = '1'
 
-        subprocess_env.pop('ROCKETRIDE_DB_DSNS', None)
-        subprocess_env.pop('ROCKETRIDE_DB_DSN', None)
-        subprocess_env.pop('ROCKETRIDE_DB_RESOLVE_ERROR', None)
+        # No inherited database value (CONST_SUBPROCESS_ENV_DB_SCRUBBED): the map is set below, from the server's own
+        # authorization, or not at all
+        for name in CONST_SUBPROCESS_ENV_DB_SCRUBBED:
+            subprocess_env.pop(name, None)
 
         # Authorize and resolve every database the DB nodes use, server-side
         # (the SaaS account context exists only in this process), and hand
