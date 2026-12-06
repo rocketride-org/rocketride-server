@@ -33,7 +33,7 @@ nor a keyring::
     ):
         ...  # run the node; its fetch is answered from the fields above
 
-The reply is the server's shape (``{type, fields, targets, expires}``), and a refusal is the server's text
+The reply is the server's shape (``{type, fields, targets, connection, expires}``), and a refusal is the server's text
 (``credential.get: <code>: <sentence>``), raised as rocketlib raises any channel refusal. Any other channel
 request goes to the channel that was installed before, or is refused when there was none. Each fetch's
 arguments are recorded in :attr:`FakeCredentials.calls`.
@@ -60,11 +60,14 @@ class FakeCredentials:
         targets: Optional[Mapping[str, Sequence[str]]] = None,
         refusals: Optional[Mapping[str, str]] = None,
         expires: Optional[float] = None,
+        connections: Optional[Mapping[str, str]] = None,
     ) -> None:
         """
         Args:
             fields: Each credential type's fields, by short name (the server's ``fields``).
             targets: Each type's granted targets (the server's ``targets``); none by default.
+            connections: Each type's connection id (the server's ``connection``); ``fake-<type>`` by default.
+                A test of a node's cache gives a new id to stand for a changed connection row.
             refusals: A refusal code per type (``keyring_unavailable``, ``scope_not_granted`` ...), raised
                 instead of answering it.
             expires: The ``expires`` every answer carries; None by default, as the server's.
@@ -73,6 +76,7 @@ class FakeCredentials:
         self._targets = {name: list(values) for name, values in (targets or {}).items()}
         self._refusals = dict(refusals or {})
         self._expires = expires
+        self._connections = dict(connections or {})
         self._previous: Any = None
         self.calls: List[Dict[str, Any]] = []
 
@@ -130,6 +134,7 @@ class FakeCredentials:
             'type': type_name,
             'fields': dict(self._fields[type_name]),
             'targets': list(self._targets.get(type_name, [])),
+            'connection': self._connections.get(type_name, f'fake-{type_name}'),
             'expires': self._expires,
         }
         return body, None

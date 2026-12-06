@@ -44,11 +44,19 @@ for. Nothing in the request is trusted for identity:
 4. The fields: a login type's granted tier only (its user and password, never both tiers'); a type with a
    token flow, the minted access token in place of the secret it is minted from.
 
+The answer also carries ``connection``: an opaque id of the row (:func:`connection_id`) a node may key a cache
+of non-secret facts by. It is not a secret and is not masked.
+
 The answer travels on the data channel only, never into the task file, the task's environment or a log.
 Every refusal is fixed text that quotes no value, and every value handed out is registered for masking
 (``credential_scrub``).
 """
 
+import base64
+import hashlib
+import hmac
+import json
+import secrets
 import time
 from collections import defaultdict, deque
 from typing import TYPE_CHECKING, Any, Deque, Dict, List, Mapping, Optional, Sequence, Tuple
@@ -75,6 +83,9 @@ MAX_ENDPOINT_FETCHES_PER_MINUTE = 100
 #: The login tiers a login type's scopes take (ai.egress.login.lane: write logs in as the connection's user,
 #: read as its read-only user, never one for the other)
 _WRITE, _READ = 'write', 'read'
+
+#: The key connection ids are signed with: random per process, held in memory only, and not the fetch token's
+_CONNECTION_KEY = secrets.token_bytes(32)
 
 #: Fetches counted per binding, and engine-level fetches' times per control
 _fetches: Dict[str, int] = defaultdict(int)
@@ -348,7 +359,32 @@ async def _answer(task: 'TaskEngine', arguments: Mapping[str, Any]) -> ChannelRe
     basic = basic_form(fields.get('user') or fields.get('username'), fields.get('password'))
     register_values(control.key, binding, handed + ([basic] if basic else []))
 
-    return ChannelReply(body={'type': type_name, 'fields': fields, 'targets': list(grant.targets), 'expires': None})
+    connection = connection_id(grant.row_id, grant.provider, grant.origin, grant.fields)
+    body = {'type': type_name, 'fields': fields, 'targets': list(grant.targets), 'connection': connection}
+    return ChannelReply(body={**body, 'expires': None})
+
+
+def connection_id(row_id: str, provider: str, origin: str, fields: Mapping[str, str]) -> str:
+    """
+    The opaque id of one keyring row, as a fetch's reply carries it (``connection``; credential call §1).
+
+    The same for every fetch of the row in this server process, which outlives every engine and IGlobal it
+    starts; different for two rows even on one host; new when the row's origin or plain fields change. Only
+    non-secret members go in, and none is readable from the id: the raw row id stays on the server. The
+    node's granted scopes do not go in, so two nodes reading one row get one id.
+
+    Args:
+        row_id: The keyring row.
+        provider: Its credential type.
+        origin: The upstream origin the row serves.
+        fields: Its plain fields by short name (never its secret ones).
+
+    Returns:
+        The HMAC-SHA256 under this process's connection key, URL-safe base64 without padding (43 characters).
+    """
+    message = json.dumps([row_id, provider, origin, dict(fields)], sort_keys=True, separators=(',', ':'))
+    digest = hmac.new(_CONNECTION_KEY, message.encode('utf-8'), hashlib.sha256).digest()
+    return base64.urlsafe_b64encode(digest).rstrip(b'=').decode('ascii')
 
 
 async def release_binding(task: 'TaskEngine', correlation_id: str) -> None:

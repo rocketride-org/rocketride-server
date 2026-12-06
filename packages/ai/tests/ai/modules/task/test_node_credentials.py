@@ -108,7 +108,9 @@ async def _fetch(engine, correlation_id='', *, token=None, node='store_1', type_
     return response['body']
 
 
-def _grant(fields=None, secrets=None, scopes=(), targets=('docs',)):
+def _grant(
+    fields=None, secrets=None, scopes=(), targets=('docs',), row_id='row-1', origin='https://qdrant.example:6333'
+):
     """A row's grant as ``grant_for_row`` returns one."""
     fields = dict(fields or {'url': 'https://qdrant.example:6333'})
     secrets = dict(secrets or {'apikey': API_KEY})
@@ -116,7 +118,16 @@ def _grant(fields=None, secrets=None, scopes=(), targets=('docs',)):
     def value(name):
         return secrets.get(name, fields.get(name))
 
-    return SimpleNamespace(fields=fields, secrets=secrets, scopes=tuple(scopes), targets=tuple(targets), value=value)
+    return SimpleNamespace(
+        fields=fields,
+        secrets=secrets,
+        scopes=tuple(scopes),
+        targets=tuple(targets),
+        value=value,
+        row_id=row_id,
+        provider='qdrant',
+        origin=origin,
+    )
 
 
 @pytest.fixture
@@ -160,11 +171,41 @@ async def test_a_binding_gets_its_controls_row_with_its_fields_and_targets(serve
         'type': 'qdrant',
         'fields': {'url': 'https://qdrant.example:6333', 'apikey': API_KEY},
         'targets': ['docs'],
+        'connection': node_credentials.connection_id(
+            'row-1', 'qdrant', 'https://qdrant.example:6333', {'url': 'https://qdrant.example:6333'}
+        ),
         'expires': None,
     }
     ((row_id, kwargs),) = served.calls
     assert row_id == control.credentials['store_1'].account.row_id
     assert kwargs['control_id'] == control.key and kwargs['account'] == 'store_1' and kwargs['targets'] == ('docs',)
+
+
+@pytest.mark.asyncio
+async def test_the_connection_id_is_one_per_row_and_names_nothing_secret(served):
+    """Status's ask: a node keys a non-secret cache by it; same row, same id; another row or new fields, another."""
+    first = (await _fetch(_Engine({'cid-1': _control()}), 'cid-1'))['connection']
+    again = (await _fetch(_Engine({'cid-2': _control(names=('docs',))}), 'cid-2', scopes=['docs']))['connection']
+    served.grant = _grant(row_id='row-2')
+    other_row = (await _fetch(_Engine({'cid-3': _control()}), 'cid-3'))['connection']
+    served.grant = _grant(fields={'url': 'https://qdrant-2.example:6333'})
+    new_fields = (await _fetch(_Engine({'cid-4': _control()}), 'cid-4'))['connection']
+    served.grant = _grant(secrets={'apikey': 'another-placeholder-key'})
+    new_secret = (await _fetch(_Engine({'cid-5': _control()}), 'cid-5'))['connection']
+
+    assert first == again, 'another node, another scope ask, one row: one id'
+    assert len({first, other_row, new_fields}) == 3
+    assert new_secret == first, 'a secret is not an input'
+    assert len(first) == 43 and 'row-1' not in first and 'qdrant' not in first
+
+
+@pytest.mark.asyncio
+async def test_the_connection_id_is_not_masked(served):
+    control = _control()
+    connection = (await _fetch(_Engine({'cid-1': control}), 'cid-1'))['connection']
+
+    assert credential_scrub.mask(f'cache {connection}', [control.key]) == f'cache {connection}'
+    credential_scrub.release_control(control.key)
 
 
 @pytest.mark.asyncio

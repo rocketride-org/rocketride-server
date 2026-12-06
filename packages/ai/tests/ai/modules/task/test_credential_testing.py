@@ -44,6 +44,7 @@ def test_a_fetch_is_answered_in_the_servers_shape_and_recorded():
         'type': 'qdrant',
         'fields': {'url': 'https://qdrant.test', 'apikey': 'test-key'},
         'targets': ['docs'],
+        'connection': 'fake-qdrant',
         'expires': None,
     }
     assert data is None
@@ -81,3 +82,10 @@ def test_without_a_previous_channel_another_request_is_refused():
         with pytest.raises(DoorError, match='no data channel'):
             doors._send('state.get', {'key': 'x'})
     assert doors._channel is None
+
+
+def test_a_test_gives_a_connection_id_to_stand_for_a_changed_row():
+    with FakeCredentials({'qdrant': {'apikey': 'k'}}, connections={'qdrant': 'row-b'}):
+        body, _ = _fetch('qdrant')
+
+    assert body['connection'] == 'row-b'
