@@ -43,8 +43,10 @@ import { Button } from 'shell';
 import { Modal } from 'shell';
 import { ConfirmDialog } from 'shell';
 import { Card } from 'shell';
+import { InputField } from 'shell';
 import { formatTime, formatDayTime } from 'shell';
 import { buttonize } from 'shared/utils/buttonize';
+import { SaveDroppedError } from 'shared/modules/vfs/stagedFileSystem';
 import { createLatestGate } from 'shared/utils/latestGate';
 import { DeleteVersionMark, PublishToDialog, ServingStateWord, VersionCardActions, VersionStateBadge, newestSubmittableOf, versionCardActionsOf } from 'shared/components/deploy';
 import { pinStatusOf, versionBadgeOf } from '../../../appdev/servingStatus';
@@ -231,10 +233,6 @@ const S = {
 		alignItems: 'baseline',
 		gap: 10,
 		paddingBottom: 8,
-	} as CSSProperties,
-	commentInput: {
-		...commonStyles.inputField,
-		width: '100%',
 	} as CSSProperties,
 	errorText: {
 		color: 'var(--rr-color-error)',
@@ -440,7 +438,8 @@ export const DeployPanel: React.FC<IDeployPanelProps> = ({ fetchLifecycle, deplo
 			setPublishComment('');
 			await refresh();
 		} catch (err) {
-			setError(err instanceof Error ? err.message : String(err));
+			// step: a save the user dropped while it waited its turn stops the publish, and is no failure to show
+			if (!(err instanceof SaveDroppedError)) setError(err instanceof Error ? err.message : String(err));
 		} finally {
 			setBusy(false);
 		}
@@ -705,7 +704,7 @@ export const DeployPanel: React.FC<IDeployPanelProps> = ({ fetchLifecycle, deplo
 						Snapshots the current saved pipeline as immutable version v{nextVersion} in the org registry.
 						{requiresSave ? ' Your unsaved changes are saved first.' : ''}
 					</div>
-					<input style={S.commentInput} placeholder="What changed? (optional comment)" value={publishComment} onChange={(e) => setPublishComment(e.target.value)} disabled={busy} />
+					<InputField placeholder="What changed? (optional comment)" value={publishComment} onChange={(e) => setPublishComment(e.target.value)} disabled={busy} />
 					{error && <div style={S.errorText}>{error}</div>}
 				</Modal>
 			)}

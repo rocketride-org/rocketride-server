@@ -188,6 +188,22 @@ class InventoryUnavailableError(RuntimeError):
     """
 
 
+class UsageRefusedError(ValueError):
+    """
+    The ledger refuses one usage increment for good (``apply_usage``): its validation would refuse every retry.
+
+    The ONLY failure of ``apply_usage`` its sender treats as permanent: the
+    increment is logged, dropped and named on the ops stream
+    (``task_metrics.UsageSink``). Every other exception, a plain
+    ``ValueError`` included (a JSON or Unicode decode error, a driver's or a
+    model's validation error), may come from a transient path and is
+    retried, the increment kept. An implementation raises it only for an
+    increment no retry can ever write: no org, no resource, a negative
+    amount or request count, or zero of both. A ``ValueError`` subclass, so
+    a caller that catches ``ValueError`` still catches it.
+    """
+
+
 class AccountBase(ABC):
     """
     Abstract interface for the RocketRide Account facade.
@@ -619,6 +635,12 @@ class AccountBase(ABC):
 
         Returns:
             True when a row was added to, False on a no-op (a repeated increment included).
+
+        Raises:
+            UsageRefusedError: The increment can never be written (its
+                validation): the sender drops it for good. Raise nothing else
+                for that: any other exception is taken as a failure to reach
+                the ledger, and the increment is retried under its own id.
         """
         return False
 

@@ -25,6 +25,20 @@
 Mock ChromaDB config module.
 """
 
+from enum import Enum
+
 from . import Settings
 
-__all__ = ['Settings']
+
+class APIVersion(str, Enum):
+    """The API paths chromadb's HTTP client can call, as chromadb.config names them."""
+
+    V1 = '/api/v1'
+    V2 = '/api/v2'
+
+
+#: chromadb's default tenant and database, which a client names when given none.
+DEFAULT_TENANT = 'default_tenant'
+DEFAULT_DATABASE = 'default_database'
+
+__all__ = ['Settings', 'APIVersion', 'DEFAULT_TENANT', 'DEFAULT_DATABASE']

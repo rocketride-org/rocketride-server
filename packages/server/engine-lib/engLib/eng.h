@@ -58,6 +58,7 @@ using namespace engine;
 #include <engLib/config/global.hpp>
 #include <engLib/egress/egress.hpp>
 #include <engLib/egress/connect.hpp>
+#include <engLib/launch/launch.hpp>
 #include <engLib/monitor/macros.h>
 #include <engLib/monitor/Console.hpp>
 #include <engLib/monitor/Test.hpp>

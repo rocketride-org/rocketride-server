@@ -34,7 +34,7 @@ import { test } from 'node:test';
 import type { AgentConnections, ConnectionsContext, CredentialRecord, CredentialTypeInfo } from 'rocketride';
 
 import { agentProblemCount, connectionIndex, nodeRowStatus } from './model';
-import { sdkAgentConnectionsApi } from './sdkApi';
+import { sdkAgentConnectionsApi, typesFromServer } from './sdkApi';
 import type { IAgentConnectionsClient } from './sdkApi';
 
 // =============================================================================
@@ -149,6 +149,18 @@ test('the caller, the types and the agents are the server’s answers', async ()
 	assert.deepEqual(await api.listAgents(), [{ key: 'dev:docBrain', name: 'Doc brain', nodes: [{ nodeId: 'qdrant_1', title: 'Knowledge base', type: 'qdrant', scopes: ['docs'], choices: { teams: { dev: 'k1' } } }] }]);
 });
 
+test('a node’s recorded component reaches the panel, so its Test checks what the node needs', async () => {
+	// Failing first: the adapter dropped `provider`, so NodePanel's Test never sent `node`. The pair: a node the
+	// server records no component for has none (above), and the panel keeps its "Run the agent once" hint
+	const recorded: AgentConnections[] = [{ ...AGENTS[0], nodes: [{ ...AGENTS[0].nodes[0], provider: 'store_qdrant' }] }];
+	const { client } = fakeClient({ agents: async () => recorded });
+	const [agent] = await sdkAgentConnectionsApi(client).listAgents();
+	assert.equal(agent.nodes[0].provider, 'store_qdrant');
+	const { client: blank } = fakeClient({ agents: async () => [{ ...AGENTS[0], nodes: [{ ...AGENTS[0].nodes[0], provider: '' }] }] });
+	const [unrecorded] = await sdkAgentConnectionsApi(blank).listAgents();
+	assert.equal('provider' in unrecorded.nodes[0], false);
+});
+
 test('a keyring record is a connection: its own team’s, what it allows, its use count; the rest blank', async () => {
 	const [connection] = await sdkAgentConnectionsApi(fakeClient().client).listConnections();
 	// The team is the one the record names, not the caller's home team
@@ -175,8 +187,8 @@ test('a connection the server says cannot be used carries its problem, and nodes
 	assert.equal(connection.problem, problem);
 	// Active and allowing what the node needs, still the run refuses it: so does the page
 	const [ctx, agents] = await Promise.all([api.context(), api.listAgents()]);
-	assert.equal(nodeRowStatus(agents[0].nodes[0], ctx, connectionIndex([connection])).kind, 'unusable');
-	assert.equal(agentProblemCount(agents[0], ctx, connectionIndex([connection])), 1);
+	assert.equal(nodeRowStatus(agents[0].nodes[0], ctx, connectionIndex([connection]), []).kind, 'unusable');
+	assert.equal(agentProblemCount(agents[0], ctx, connectionIndex([connection]), []), 1);
 
 	// None, an empty one, or anything but text (a malformed answer, hence the cast): no problem
 	for (const value of [undefined, '', '  ', 42]) {
@@ -196,14 +208,14 @@ test('the agent page’s states come from the server’s agents and connections'
 	const api = sdkAgentConnectionsApi(fakeClient().client);
 	const [ctx, agents, connections] = await Promise.all([api.context(), api.listAgents(), api.listConnections()]);
 	// The team's connection allows "other", the node needs "docs": needs access, and one node needing attention
-	const status = nodeRowStatus(agents[0].nodes[0], ctx, connectionIndex(connections));
+	const status = nodeRowStatus(agents[0].nodes[0], ctx, connectionIndex(connections), []);
 	assert.equal(status.kind, 'needs_access');
 	assert.deepEqual(status.kind === 'needs_access' ? status.missing : null, ['docs']);
-	assert.equal(agentProblemCount(agents[0], ctx, connectionIndex(connections)), 1);
+	assert.equal(agentProblemCount(agents[0], ctx, connectionIndex(connections), []), 1);
 	// Allowed (what Allow sends), the same node is set
 	const allowed = await api.allowAccess('k1', ['docs']);
 	assert.deepEqual(allowed.grants, ['other', 'docs']);
-	assert.equal(nodeRowStatus(agents[0].nodes[0], ctx, connectionIndex([allowed])).kind, 'set');
+	assert.equal(nodeRowStatus(agents[0].nodes[0], ctx, connectionIndex([allowed]), []).kind, 'set');
 });
 
 test('choices and access go to the server as the seam was given them', async () => {
@@ -258,4 +270,35 @@ test('a refusal is the server’s answer, passed on as an Error with its words',
 	await assert.rejects(api.setNodeChoices('a', 'n', [{ level: { kind: 'org' }, connectionId: 'k1' }]), /not yours to choose for/);
 	// Anything thrown that is no Error still reads as words, never as an object
 	await assert.rejects(api.listAgents(), (caught: unknown) => caught instanceof Error && /no keyring/.test(caught.message));
+});
+
+test('a type that takes patterns says so; one that does not carries no flag', () => {
+	const types = typesFromServer([
+		{ type: 's3', label: 'Amazon S3', description: '', fields: [], scopePatterns: true },
+		{ type: 'qdrant', label: 'Qdrant', description: '', fields: [] },
+	] as CredentialTypeInfo[]);
+	assert.equal(types[0].scopePatterns, true);
+	assert.equal('scopePatterns' in types[1], false);
+});
+
+
+test('a test for a node sends its targets and component, and keeps each target and tier', async () => {
+	const seen: unknown[] = [];
+	const rows = [
+		{ scope: 'sales', tier: 'write' as const, ok: true, message: 'logged in', pgvector: false },
+		{ scope: 'sales', tier: 'read' as const, ok: false, message: 'refused', code: 'login_refused' },
+	];
+	const { client } = fakeClient({
+		test: async (credentialId, scopes, node) => {
+			seen.push([credentialId, scopes, node]);
+			return { ok: false, available: true, message: 'failed: refused', results: rows };
+		},
+	});
+	const api = sdkAgentConnectionsApi(client);
+	const result = await api.testConnection({ connectionId: 'k1', scopes: ['write', 'sales'], node: 'store_postgres' });
+	assert.deepEqual(seen, [['k1', ['write', 'sales'], 'store_postgres']]);
+	assert.deepEqual(result.results, [
+		{ scope: 'sales', tier: 'write', ok: true, message: 'logged in', pgvector: false },
+		{ scope: 'sales', tier: 'read', ok: false, message: 'refused' },
+	]);
 });

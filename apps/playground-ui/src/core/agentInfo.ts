@@ -109,10 +109,14 @@ export async function loadAgent(client: RocketRideClient, address: string): Prom
 	// step: the listing (a failed read never hides the agent)
 	const listing = await findListing(client, answer.address).catch(() => null);
 
+	// step: the name is the pipeline's own (`name` in its file, as an app's
+	// manifest names the app) for the version that answers; the listing's,
+	// then the address, only when it has none
+	const ownName = answer.name?.trim();
 	const sources = describeSources(answer.sources);
 	return {
 		pipe: answer.address,
-		listing: listing ?? { name: nameFromAddress(answer.address) },
+		listing: listing ? { ...listing, ...(ownName ? { name: ownName } : {}) } : { name: ownName || nameFromAddress(answer.address) },
 		rung: answer.rung,
 		version: answer.version,
 		teamId: answer.teamId,

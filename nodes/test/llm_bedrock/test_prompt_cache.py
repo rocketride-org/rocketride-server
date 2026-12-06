@@ -173,15 +173,22 @@ def server(monkeypatch):
     httpd = ThreadingHTTPServer(('127.0.0.1', 0), _Bedrock)
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     thread.start()
-    monkeypatch.setenv('AWS_ENDPOINT_URL_BEDROCK_RUNTIME', f'http://127.0.0.1:{httpd.server_address[1]}')
+    # The node reads no endpoint from the environment (R424): the stand-in's URL is set on the module each test
+    # loads (bedrock._ENDPOINT_URL, the node's test seam)
+    monkeypatch.setitem(_STAND_IN, 'url', f'http://127.0.0.1:{httpd.server_address[1]}')
     yield _Bedrock.requests
     httpd.shutdown()
+
+
+#: The running stand-in's URL, while a test has one
+_STAND_IN = {'url': None}
 
 
 def _load_driver():
     spec = importlib.util.spec_from_file_location('_llm_bedrock_cache_test', _MOD_PATH)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    module._ENDPOINT_URL = _STAND_IN['url']
     return module
 
 

@@ -35,6 +35,14 @@ application::Opt AutoTerm{"--autoterm"};
 
 //-------------------------------------------------------------------------
 /// @details
+///		Set by the server when a launch line is due on stdin (R293, R294):
+///		the launch's secrets, which the task file does not carry
+///		(engLib/launch)
+//-------------------------------------------------------------------------
+application::Opt LaunchLine{"--launch-line"};
+
+//-------------------------------------------------------------------------
+/// @details
 ///		If we are in streaming command mode, this will be set to the
 ///		command that was sent
 //-------------------------------------------------------------------------
@@ -60,13 +68,31 @@ void deinit() noexcept {
 ///		Initializes the engine subsystem
 //-------------------------------------------------------------------------
 Error init() noexcept {
+    // The launch line first, before the monitor, Python, the stdin monitor
+    // or any node: a child a node starts later inherits a stdin that holds
+    // nothing of it. Its first line is the line's alone, so --stream (which
+    // reads a first line too) cannot be given with it. A failure is returned
+    // once the monitor is up, so the cause goes out on the >EXIT frame
+    Error launchError;
+    if (LaunchLine && Stream)
+        launchError = APERR(Ec::InvalidParam,
+                            "--launch-line and --stream both read the first "
+                            "line of stdin; give one");
+    else if (LaunchLine)
+        launchError = launch::read();
+
     // Read the config string from the input
-    if (Stream) {
+    if (Stream && !LaunchLine) {
         std::getline(std::cin, StreamCommand);
     }
 
     // First do the monitor so we can render stuff
     if (auto ccode = monitor::init()) return ccode;
+
+    // No launch line, or one that is refused: the engine does not run. Only
+    // its size is ever logged
+    if (launchError) return launchError;
+    if (LaunchLine) LOG(Job, "Launch line read,", launch::size(), "bytes");
 
     // Setup stdin monitoring (always enabled)
     // When stdin closes (parent dies), exit only if --autoterm specified

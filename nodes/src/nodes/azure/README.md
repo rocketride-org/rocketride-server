@@ -105,10 +105,13 @@ conversion finds no container, so `containers` is empty. The node names the
 container its store path writes into; list it in `containers` and in the
 node's connection.
 
-The node's endpoint is now keyed by the account label and the node's id (it was
-the account name and the endpoint suffix), so a converted pipe keys a new
-endpoint, and anything keyed by the old one starts over: one full re-scan. The
-node keeps no delta state of its own (it is not a sync source).
+A new node's endpoint is keyed by the account label and the node's id. A
+converted node keeps the key the old node made, the account name and the
+endpoint suffix, which the conversion writes into its hidden `stateKey`, so its
+objects keep their URLs and nothing keyed by them starts over. It holds while the
+node's connection is for that account at that suffix; a connection for another
+account or suffix keys the node anew. The node keeps no delta state of its own
+(it is not a sync source).
 
 ### Save-time validation
 

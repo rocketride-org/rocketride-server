@@ -28,7 +28,10 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <condition_variable>
 #include <cwchar>
+#include <memory>
+#include <mutex>
 #include <random>
 #include <thread>
 #include <vector>
@@ -190,9 +193,12 @@ public:
     /// Read up to size bytes into buf, waiting at most timeoutMs (Forever
     /// for no limit): the bytes read, 0 at the end. timedOut is set when
     /// nothing came in time; the read stays issued into buf, which the
-    /// caller leaves alone until a later call returns
-    long read(char *buf, size_t size, uint32_t timeoutMs,
-              bool &timedOut) noexcept {
+    /// caller leaves alone until a later call returns. busy is set when the
+    /// read has completed, before its bytes are handed on; until then
+    /// empty() counts the completed read as waiting (its event stays set),
+    /// so drain never sees the bytes nowhere (R352)
+    long read(char *buf, size_t size, uint32_t timeoutMs, bool &timedOut,
+              std::atomic<bool> &busy) noexcept {
         timedOut = false;
         for (;;) {
             if (!m_inFlight) {
@@ -210,10 +216,12 @@ public:
                 return -1;
             }
             m_inFlight = false;
+            busy = true;
             DWORD got = 0;
             if (!::GetOverlappedResult(m_read, &m_overlapped, &got, FALSE))
                 return 0;
             if (got > 0) return static_cast<long>(got);
+            busy = false;
         }
     }
 
@@ -280,9 +288,12 @@ public:
     }
 
     /// Read up to size bytes, waiting at most timeoutMs (Forever for no
-    /// limit): the bytes read, 0 at the end; timedOut set when nothing came
-    long read(char *buf, size_t size, uint32_t timeoutMs,
-              bool &timedOut) noexcept {
+    /// limit): the bytes read, 0 at the end; timedOut set when nothing came.
+    /// busy is set once bytes are there and BEFORE they are taken out of the
+    /// pipe: drain, which looks at the pipe and then at busy, never sees
+    /// both empty while bytes are on their way to the reader (R352)
+    long read(char *buf, size_t size, uint32_t timeoutMs, bool &timedOut,
+              std::atomic<bool> &busy) noexcept {
         timedOut = false;
         pollfd p{m_read, POLLIN, 0};
         const int wait =
@@ -296,6 +307,7 @@ public:
             }
             break;
         }
+        busy = true;
         for (;;) {
             const auto n = ::read(m_read, buf, size);
             if (n < 0 && errno == EINTR) continue;
@@ -328,15 +340,148 @@ long writeSome(int fd, const char *buf, size_t size) noexcept {
 }
 #endif
 
-/// Write every byte, or stop at the first failure (the reader is gone)
-void writeAll(int fd, const std::string &data) noexcept {
+/// Write every byte, or stop at the first failure (the reader is gone);
+/// progress, when given, counts the bytes as they go, and most caps one
+/// write: a blocking write to a pipe returns only once all it was given is
+/// taken, so progress moves once per write
+void writeAll(int fd, const std::string &data,
+              std::atomic<uint64_t> *progress = nullptr,
+              size_t most = SIZE_MAX) noexcept {
     size_t done = 0;
     while (done < data.size()) {
-        const auto n = writeSome(fd, data.data() + done, data.size() - done);
+        const auto n = writeSome(fd, data.data() + done,
+                                 std::min(most, data.size() - done));
         if (n <= 0) return;
         done += static_cast<size_t>(n);
+        if (progress) *progress += static_cast<uint64_t>(n);
     }
 }
+
+/// The process's exit has begun (R352 item 9): exitBegun() was called, or a
+/// global cancel (the server's stop) is under way
+std::atomic<bool> g_exitBegun{false};
+bool exiting() noexcept {
+    return g_exitBegun.load() || ap::async::cancelled(true);
+}
+
+//-----------------------------------------------------------------------------
+/// @details
+///		The real stderr, written on a thread of its own (R352 item 9). The
+///		reader hands each batch over and waits for it: for ever while the
+///		process runs, so a real stderr read slowly holds the node back as
+///		it did before the sink (back-pressure, nothing lost); once the exit
+///		has begun, only while the write makes progress. A real stderr that
+///		takes nothing for StallMs then is stalled: the batch is left with
+///		the writer, and every batch after it is dropped until the writer
+///		gets that batch out, so the reader keeps emptying fd 2's pipe. A
+///		blocked write on the reader's own thread
+///		could not be given up on (a write in progress cannot be interrupted
+///		without a signal on POSIX, nor without another thread on Windows),
+///		and making the real stream non-blocking would change it for every
+///		process sharing it (a terminal, the parent's pipe)
+//-----------------------------------------------------------------------------
+class Forwarder {
+public:
+    /// Start the writer for the real stream fd; false if it could not be
+    /// started, and every batch is then written on the reader's thread
+    bool start(int fd) noexcept {
+        m_fd = fd;
+        try {
+            std::thread([this] { run(); }).detach();
+            m_started = true;
+        } catch (...) {
+            m_started = false;
+        }
+        return m_started;
+    }
+
+    /// What became of a batch handed to write()
+    enum class Wrote {
+        /// Written out whole
+        Out,
+        /// The stream stalled on it: it is left with the writer, which may
+        /// still get it out
+        Kept,
+        /// The stream had stalled already: dropped, never written
+        Dropped,
+    };
+
+    /// Write data on (it is taken; data is left empty)
+    Wrote write(std::string &data) noexcept {
+        if (!m_started) {
+            writeAll(m_fd, data);
+            data.clear();
+            return Wrote::Out;
+        }
+        std::unique_lock lock(m_lock);
+        if (m_stalled) {
+            data.clear();
+            return Wrote::Dropped;
+        }
+        m_job.swap(data);
+        data.clear();
+        m_pending = true;
+        m_wake.notify_one();
+
+        // Waited on in slices, so an exit that begins during a long write is
+        // noticed: before it, no limit; after it, StallMs with no progress
+        auto seen = m_progress.load();
+        auto since = std::chrono::steady_clock::now();
+        while (m_pending) {
+            m_done.wait_for(lock, std::chrono::milliseconds(50));
+            if (!m_pending) break;
+            const auto now = std::chrono::steady_clock::now();
+            const auto progress = m_progress.load();
+            if (!exiting() || progress != seen) {
+                seen = progress;
+                since = now;
+                continue;
+            }
+            if (now - since >= std::chrono::milliseconds(StallMs)) {
+                m_stalled = true;
+                return Wrote::Kept;
+            }
+        }
+        return Wrote::Out;
+    }
+
+private:
+    /// The writer: one batch at a time, each written whole unless the
+    /// real stream fails. Written ChunkBytes at a time, so the progress the
+    /// stall rule reads moves with every few KiB a slow reader takes, not
+    /// once per batch: a reader that takes a 128 KiB batch in more than
+    /// StallMs, but keeps taking, is never declared stalled (R352 item 9).
+    /// A batch that finishes ends a stall: the real stream takes bytes
+    /// again, so the batches after it go out rather than being dropped
+    void run() noexcept {
+        std::unique_lock lock(m_lock);
+        for (;;) {
+            m_wake.wait(lock, [this] { return m_pending; });
+            std::string job;
+            job.swap(m_job);
+            lock.unlock();
+            writeAll(m_fd, job, &m_progress, ChunkBytes);
+            lock.lock();
+            m_pending = false;
+            m_stalled = false;
+            m_done.notify_all();
+        }
+    }
+
+    /// The most one write to the real stream is given; PIPE_BUF on Linux,
+    /// so a chunk is never torn by another writer of the same pipe
+    static constexpr size_t ChunkBytes = 4096;
+
+    int m_fd = -1;
+    bool m_started = false;
+    std::mutex m_lock;
+    std::condition_variable m_wake;
+    std::condition_variable m_done;
+    std::string m_job;
+    bool m_pending = false;
+    bool m_stalled = false;
+    std::atomic<uint64_t> m_progress{0};
+};
 
 //-----------------------------------------------------------------------------
 // THE STREAMS
@@ -356,9 +501,23 @@ struct Stream {
     std::atomic<bool> busy{false};
     /// An unfinished line is held
     std::atomic<bool> pending{false};
+    /// Writes the real stream for a stream not under the lock (stderr)
+    Forwarder forwarder;
+    /// Bytes dropped once the real stream stalled after the exit began
+    std::atomic<uint64_t> dropped{0};
+    /// The stall has been warned of (once)
+    std::atomic<bool> stallWarned{false};
 };
 
-Stream g_streams[2];
+/// The two streams, made once and never destroyed. Their readers and the
+/// stderr writer are detached threads that live until the process ends, the
+/// writer waiting on its condition variable whenever it is idle; as statics,
+/// the exit's destructors ran ~condition_variable under that waiter, and on
+/// glibc 2.25 and later pthread_cond_destroy waits for every waiter to leave,
+/// so every clean Linux exit hung there after its exit frame. Not stopped and
+/// joined before the destructors instead: the writer may be inside a write
+/// to a real stderr nobody reads, which no join can bound (R352 item 9)
+Stream (&g_streams)[2] = *new Stream[1][2];
 std::atomic<bool> g_installed{false};
 std::atomic<bool> g_stopped{false};
 std::atomic<bool> g_uninstalled{false};
@@ -375,7 +534,29 @@ void forward(Stream &stream, std::string &out) noexcept {
             auto guard = ap::log::consoleLock();
             if (!g_stopped.load()) writeAll(stream.realFd, out);
         } else {
-            writeAll(stream.realFd, out);
+            // stderr: through its writer, which gives up only once the exit
+            // has begun and the real stream takes nothing for StallMs (R352
+            // item 9); from then on the batches are dropped and counted. The
+            // batch it stalled on is left with the writer, which may still
+            // get it out, so it is not counted (review of #3750). The stall
+            // is warned of once, under the console lock close() stops under
+            // (recursive, as the log takes it too), with the stop looked at
+            // again: a write that stalled across close() logs nothing after
+            // the exit frame
+            const auto size = out.size();
+            const auto wrote = stream.forwarder.write(out);
+            if (wrote == Forwarder::Wrote::Dropped)
+                stream.dropped.fetch_add(size);
+            if (wrote != Forwarder::Wrote::Out &&
+                !stream.stallWarned.exchange(true)) {
+                auto guard = ap::log::consoleLock();
+                if (!g_stopped.load())
+                    LOG(Always, "Warning: the real stderr took nothing for",
+                        StallMs,
+                        "ms after the exit began; what is written to stderr "
+                        "is dropped from now on, so the exit is not held on "
+                        "it");
+            }
         }
     }
     out.clear();
@@ -386,15 +567,32 @@ void readLoop(Stream &stream) noexcept {
     LineSplitter splitter{MaxLine};
     std::string out;
     std::vector<char> buf(64 * 1024);
+    // When the unfinished line held now started: its PartialMs run from
+    // there, not from the last bytes, so a slow drip is ended in time (R352)
+    auto lineStarted = std::chrono::steady_clock::now();
     for (;;) {
         // Step 1: wait for bytes, for ever while nothing is held; an
         // unfinished line waits for its end PartialMs at most, then is ended
         // by the sink, so a frame written after it starts a line
+        uint32_t waitMs = Forever;
+        bool expired = false;
+        if (splitter.pending()) {
+            const auto held =
+                std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - lineStarted)
+                    .count();
+            // Past its deadline the line is ended now, before any more bytes
+            // are read: a pipe that stays readable would otherwise keep it
+            // held until MaxLine
+            expired = held >= PartialMs;
+            waitMs = expired ? 0 : PartialMs - uint32_t(held);
+        }
         bool timedOut = false;
-        const auto n = stream.reader.read(
-            buf.data(), buf.size(), splitter.pending() ? PartialMs : Forever,
-            timedOut);
-        if (timedOut) {
+        const auto n = expired
+                           ? 0
+                           : stream.reader.read(buf.data(), buf.size(), waitMs,
+                                                timedOut, stream.busy);
+        if (expired || timedOut) {
             stream.busy = true;
             splitter.flush(out);
             stream.pending = false;
@@ -404,9 +602,14 @@ void readLoop(Stream &stream) noexcept {
         }
         if (n <= 0) break;
 
-        // Step 2: what came, cut into lines and written on
+        // Step 2: what came, cut into lines and written on. An unfinished
+        // line that starts with these bytes (none was held, or a held one
+        // ended in them) starts its PartialMs now
         stream.busy = true;
+        const bool wasHeld = splitter.pending();
         splitter.feed({buf.data(), static_cast<size_t>(n)}, out);
+        if (splitter.pending() && (!wasHeld || !out.empty()))
+            lineStarted = std::chrono::steady_clock::now();
         stream.pending = splitter.pending();
         forward(stream, out);
         stream.busy = false;
@@ -416,6 +619,7 @@ void readLoop(Stream &stream) noexcept {
     splitter.flush(out);
     stream.pending = false;
     forward(stream, out);
+    stream.busy = false;
 }
 
 /// Close each descriptor that was made
@@ -531,6 +735,7 @@ Error install() noexcept {
         stream.target = targets[i];
         stream.realFd = raw[i];
         stream.underLock = targets[i] == 1;
+        if (!stream.underLock) stream.forwarder.start(stream.realFd);
         std::thread([&stream] { readLoop(stream); }).detach();
     }
     g_installed = true;
@@ -574,12 +779,41 @@ void close() noexcept {
 
 void settle(uint32_t boundMs) noexcept {
     if (!g_installed.load() || g_stopped.load()) return;
+    const auto until =
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(boundMs);
 
-    // What the C runtime holds goes into the pipes, then on, bounded
-    std::fflush(stdout);
-    std::fflush(stderr);
-    drain(boundMs);
+    // Step 1: what the C runtime holds goes into the pipes, flushed on a
+    // thread of its own and waited for until the deadline (R352): a flush
+    // into a pipe whose reader is stuck writing to a stream nobody reads
+    // blocks, and it is left blocked there rather than holding the exit.
+    // The log writes its frames through its own stream, never these
+    auto flushed = std::make_shared<std::atomic<bool>>(false);
+    try {
+        std::thread([flushed] {
+            std::fflush(stdout);
+            std::fflush(stderr);
+            *flushed = true;
+        }).detach();
+    } catch (...) {
+        *flushed = true;
+    }
+    while (!flushed->load() && std::chrono::steady_clock::now() < until)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+
+    // Step 2: everything in the pipes goes on, in what is left of the time
+    const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
+                          until - std::chrono::steady_clock::now())
+                          .count();
+    if (left > 0) drain(static_cast<uint32_t>(left));
+
+    // Step 3: what was dropped while the real stderr stalled is said before
+    // the exit frame, on the log's stream (R352 item 9)
+    if (const auto dropped = g_streams[1].dropped.load())
+        LOG(Always, "Warning: the output sink dropped", dropped,
+            "bytes written to stderr after the real stderr stalled");
 }
+
+void exitBegun() noexcept { g_exitBegun = true; }
 
 void uninstall() noexcept {
     if (!g_installed.load() || g_uninstalled.exchange(true)) return;
@@ -593,15 +827,13 @@ void uninstall() noexcept {
     g_stopped = true;
 
     // Step 2: 1 and 2 go to the null device, so a late writer never waits
-    // on a pipe; then what the C runtime still holds is flushed, into the
-    // null device: a flush into a pipe whose reader is stuck writing to a
-    // stream nobody reads could block past the exit frame
+    // on a pipe. Nothing is flushed here (R352): it could only reach the
+    // null device, and a flush takes the stream's lock, which a writer
+    // blocked on a full pipe may hold for as long as it stays blocked
     const int null = openNull();
     if (null < 0) return;
     for (int target : {1, 2}) moveOnto(null, target);
     closeFd(null);
-    std::fflush(stdout);
-    std::fflush(stderr);
 }
 
 bool installed() noexcept { return g_installed.load(); }

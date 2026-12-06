@@ -447,7 +447,7 @@ class ModelClient(RocketRideClient):
         Used for inference and other commands (not model loading).
         If the response contains a ``perf`` dict (server-reported timing
         breakdown), it is automatically recorded into the metrics singleton
-        via ``metrics.add_time()``.
+        via ``metrics._add_engine_time()``.
 
         Args:
             command: Command name
@@ -471,9 +471,10 @@ class ModelClient(RocketRideClient):
         # all model wrappers that go through ModelClient
         perf = body.get('perf') if isinstance(body, dict) else None
         if perf:
-            from ai.web.metrics import metrics
+            # The engine's own reference: rebinding the public name redirects nothing (R389)
+            from ai.web.metrics import _metrics
 
-            metrics.add_time(perf)
+            _metrics._add_engine_time(perf)
 
         return body
 
