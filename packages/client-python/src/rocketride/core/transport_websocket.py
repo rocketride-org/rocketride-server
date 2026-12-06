@@ -74,6 +74,7 @@ except ImportError:
     WebSocket = None
     WebSocketDisconnect = None
 
+from .redaction import loggable
 from .transport import TransportBase
 
 
@@ -598,7 +599,7 @@ class TransportWebSocket(TransportBase):
 
                 # Create debug version for logging
                 arguments['data'] = f'<{len(binary_data)} bytes>'
-                self._debug_protocol(f'SEND: {message}')
+                self._debug_protocol(f'SEND: {loggable(message)}')
                 arguments.pop('data', None)
 
                 # Create DAP binary message: JSON header + newline + binary data
@@ -612,7 +613,7 @@ class TransportWebSocket(TransportBase):
 
             else:
                 # Standard JSON message
-                self._debug_protocol(f'SEND: {message}')
+                self._debug_protocol(f'SEND: {loggable(message)}')
 
                 if self._is_fastapi_websocket():
                     await self._websocket.send_json(message)

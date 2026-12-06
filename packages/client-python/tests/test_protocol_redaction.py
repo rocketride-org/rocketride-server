@@ -1,0 +1,105 @@
+"""
+Protocol tracing never prints a binding's fetch token or a credential.get reply's body.
+
+The DebugProtocol level prints whole DAP frames. These run the real transports' send and receive paths with tracing
+on (a bound ``on_debug_protocol``) and check what was printed.
+"""
+
+import asyncio
+
+from rocketride.core.redaction import WITHHELD, loggable
+from rocketride.core.transport_websocket import TransportWebSocket
+
+TOKEN = 'TOKEN-abcdefghijklmnopqrstuvwxyz0123456789ABC'
+SECRET = 'connection-SECRET-value-0123'
+
+#: The frame that starts a binding, as the server stamps it
+OPEN = {
+    'type': 'request',
+    'command': 'apaext_process',
+    'arguments': {'subcommand': 'open', '_caller': {'correlationId': 'cid-1', 'fetchToken': TOKEN}},
+}
+
+#: A node's fetch, as the engine sends it
+FETCH = {
+    'type': 'request',
+    'command': 'credential.get',
+    'arguments': {'correlationId': 'cid-1', 'fetchToken': TOKEN, 'node': 'n', 'type': 'qdrant'},
+}
+
+#: The server's answer to it
+REPLY = {
+    'type': 'response',
+    'command': 'credential.get',
+    'success': True,
+    'body': {'type': 'qdrant', 'fields': {'apikey': SECRET}, 'targets': [], 'expires': None},
+}
+
+
+def test_loggable_withholds_every_token_and_a_credential_replys_body():
+    assert loggable(OPEN)['arguments']['_caller'] == {'correlationId': 'cid-1', 'fetchToken': WITHHELD}
+    assert loggable(FETCH)['arguments']['fetchToken'] == WITHHELD
+    assert loggable(REPLY)['body'] == WITHHELD
+    assert loggable(REPLY)['success'] is True
+
+
+def test_loggable_never_changes_the_frame():
+    loggable(OPEN)
+    loggable(REPLY)
+    assert OPEN['arguments']['_caller']['fetchToken'] == TOKEN
+    assert REPLY['body']['fields']['apikey'] == SECRET
+
+
+def test_loggable_withholds_a_token_in_frame_text():
+    text = '{"arguments": {"_caller": {"fetchToken": "' + TOKEN + '", "correlationId": "cid-1"}}}'
+    assert TOKEN not in loggable(text)
+    assert 'cid-1' in loggable(text)
+
+
+def test_another_responses_body_is_printed_as_it_is():
+    other = {'type': 'response', 'command': 'apaext_process', 'body': {'pipeId': 3}}
+    assert loggable(other) == other
+
+
+class _Socket:
+    """A client socket that records what is sent."""
+
+    def __init__(self):
+        self.sent = []
+
+    async def send(self, data):
+        self.sent.append(data)
+
+
+def _traced():
+    """A websocket transport with protocol tracing on: what it prints is collected."""
+    printed = []
+    transport = TransportWebSocket('ws://localhost:1')
+    transport.bind(on_debug_protocol=printed.append)
+    transport._websocket = _Socket()
+    transport._connected = True
+    return transport, printed
+
+
+def test_sending_with_tracing_on_prints_no_token_and_no_credential_fields():
+    transport, printed = _traced()
+
+    for frame in (OPEN, FETCH, REPLY):
+        asyncio.run(transport.send(frame))
+
+    trace = '\n'.join(printed)
+    assert printed, 'tracing printed nothing'
+    assert TOKEN not in trace and SECRET not in trace
+    # What went on the wire is the frame itself
+    assert any(TOKEN in str(sent) for sent in transport._websocket.sent)
+
+
+def test_receiving_with_tracing_on_prints_no_token_and_no_credential_fields():
+    transport, printed = _traced()
+
+    for frame in (OPEN, FETCH, REPLY):
+        asyncio.run(transport._transport_receive(frame))
+
+    trace = '\n'.join(printed)
+    assert printed, 'tracing printed nothing'
+    assert TOKEN not in trace and SECRET not in trace

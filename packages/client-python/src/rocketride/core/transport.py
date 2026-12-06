@@ -49,6 +49,8 @@ import asyncio
 from abc import ABC, abstractmethod
 from typing import Dict, Any, Callable, Awaitable, Optional
 
+from .redaction import loggable
+
 
 class TransportBase(ABC):
     """
@@ -111,7 +113,7 @@ class TransportBase(ABC):
         Args:
             message: Message received from transport
         """
-        self._debug_protocol(f'RECV: {message}')
+        self._debug_protocol(f'RECV: {loggable(message)}')
         if self._on_caller_receive:
             await self._on_caller_receive(message)
 
