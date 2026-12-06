@@ -45,8 +45,10 @@ and ensuring consistent event handling across the distributed system.
 """
 
 import os
+from contextlib import contextmanager
+from contextvars import ContextVar
 from enum import Enum
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 from urllib.parse import quote, urlencode
 
 from ai.constants import CONST_TASK_CANCELLED_CODE
@@ -219,8 +221,15 @@ class TaskError(RuntimeError):
         ENV_CHANGED: ('names',),
         AUTH_REQUIRED: ('missing', 'pipelineKey', 'authUrl'),
         # The argument refused, by its NAME (``name``, ``scopes``, a node's id),
-        # never its value: a form shows the refusal at that field (R307)
-        INVALID_ARGUMENT: ('field',),
+        # never its value: a form shows the refusal at that field (R307). And,
+        # where a refusal is met by sending another argument or by something
+        # the account lacks, which one (``requires``: ``secretFields`` when a
+        # credential update moves where its key goes, T1; ``developerId`` for
+        # an organization with no developer id, offered the registration), so
+        # a form acts on it without reading the prose. ``fields`` lists every
+        # argument a refusal names when it names several (T1: each field an
+        # update moved), ``field`` the first
+        INVALID_ARGUMENT: ('field', 'fields', 'requires'),
     }
 
     def __init__(self, code: str, message: str, **fields: Any):
@@ -282,6 +291,125 @@ class SessionChanged(PermissionError):
     """
 
 
+def session_standing(info: Any) -> Tuple[Any, ...]:
+    """
+    Who a session is and what it may do, as one comparable value (R324).
+
+    A second ``auth`` on a connection bumps ``_session_epoch`` whether it
+    signs in someone else or refreshes the same person's token. A handler
+    that must not hand one principal's answer to another, yet must keep
+    working across a refresh, compares this instead of the epoch: equal
+    for a refresh that leaves the person, their org, their home team and
+    their rights as they were, different for another person, another org,
+    a demotion (a team or org permission, a platform permission dropped)
+    or a key whose ``endpoints`` scope narrowed.
+
+    Args:
+        info: The connection's ``_account_info``, or None.
+
+    Returns:
+        A hashable tuple: user, org, home team, org permissions, each team
+        with its permissions, platform permissions and the key's endpoint
+        scope (None for an unscoped key). ``()`` for no session.
+    """
+    if not info:
+        return ()
+    org = getattr(info, 'organization', None)
+    if not isinstance(org, dict):
+        # An org read as an object (an older model shape) carries the same three fields
+        org = {name: getattr(org, name, None) for name in ('id', 'permissions', 'teams')} if org else {}
+    teams = org.get('teams') or []
+    endpoints = getattr(info, 'endpoints', None)
+    return (
+        str(getattr(info, 'userId', '') or ''),
+        str(org.get('id') or ''),
+        str(getattr(info, 'devTeam', '') or ''),
+        tuple(getattr(info, 'teamOrder', None) or ()),
+        tuple(sorted(org.get('permissions') or ())),
+        tuple(
+            sorted(
+                (str(team.get('id') or ''), tuple(sorted(team.get('permissions') or ())))
+                for team in teams
+                if isinstance(team, dict)
+            )
+        ),
+        tuple(sorted(getattr(info, 'sysPermissions', None) or ())),
+        None if endpoints is None else tuple(sorted(endpoints)),
+    )
+
+
+def standing_holds(conn: Any, standing: Tuple[Any, ...]) -> bool:
+    """
+    Whether the connection is still held at the standing a handler snapshotted (R324).
+
+    Judged by whoever holds the connection once a replacing ``auth`` is done:
+    while one ends the previous session, its successor is named before the
+    first await (``conn._replaced_by``) and decides, so a re-auth by the same
+    person with the same rights keeps the answer, and a different principal
+    or changed rights withholds it. A replacement in progress with no
+    successor named (``_session_transition`` alone) holds nothing. Otherwise
+    the installed identity decides.
+
+    Args:
+        conn: The connection (a ``TaskConn``).
+        standing: ``session_standing(conn._account_info)`` as the handler
+            read it before its first await.
+
+    Returns:
+        True when whoever holds the connection has the snapshotted standing.
+    """
+    replaced_by = getattr(conn, '_replaced_by', None)
+    if replaced_by is not None:
+        return replaced_by == standing
+    if getattr(conn, '_session_transition', False):
+        return False
+    return session_standing(getattr(conn, '_account_info', None)) == standing
+
+
+def holding_standing(conn: Any) -> Tuple[Any, ...]:
+    """
+    The ``session_standing`` of whoever holds the connection: a replacing auth's successor from its first await on (R324).
+
+    A replacing auth accepts the new principal, then ends the old session
+    (``TaskConn._end_session``, which awaits the store's handles) with the
+    old identity still installed, and installs the new one only after.
+    Before its first await it names the successor (``conn._replaced_by``),
+    so an answer made in that window is judged by who holds the connection
+    once the end is done, never by the identity on its way out.
+
+    Args:
+        conn: The connection (a ``TaskConn``).
+
+    Returns:
+        The successor's standing while a replacing auth ends the old session, else the installed identity's.
+    """
+    replaced_by = getattr(conn, '_replaced_by', None)
+    if replaced_by is not None:
+        return replaced_by
+    return session_standing(getattr(conn, '_account_info', None))
+
+
+def require_standing(conn: Any, standing: Tuple[Any, ...], message: str) -> None:
+    """
+    Refuse unless the connection's session is still the principal a handler snapshotted (R324).
+
+    Unlike ``require_session``, a refresh of the same person's session with
+    the same rights passes once it has completed: see ``standing_holds``.
+
+    Args:
+        conn: The connection (a ``TaskConn``).
+        standing: ``session_standing(conn._account_info)`` as the handler
+            read it before its first await.
+        message: The refusal: that the session changed, and what stands.
+
+    Raises:
+        SessionChanged: Another principal holds the connection, none does,
+            or a replacing ``auth`` is still ending the snapshotted session.
+    """
+    if not standing_holds(conn, standing):
+        raise SessionChanged(message)
+
+
 def require_session(conn: Any, epoch: int, message: str) -> None:
     """
     Refuse unless the connection's session is still the one a handler snapshotted.
@@ -297,6 +425,49 @@ def require_session(conn: Any, epoch: int, message: str) -> None:
     """
     if getattr(conn, '_session_epoch', 0) != epoch:
         raise SessionChanged(message)
+
+
+#: The session refusals the handler of the request being dispatched answered with itself (R324): the
+#: dispatch (``TaskConn._call_method``) keeps them rather than putting its own refusal in their place
+_HANDLER_REFUSALS: ContextVar[Optional[List[str]]] = ContextVar('session_handler_refusals', default=None)
+
+
+@contextmanager
+def handler_refusals() -> Iterator[List[str]]:
+    """
+    Collect the session refusals one dispatch's handler answers with itself (R324).
+
+    A ContextVar, not a connection attribute: one connection dispatches
+    requests concurrently, and each dispatch sees only its own handler's
+    refusals.
+
+    Yields:
+        The refusal messages ``note_refusal`` recorded while the block ran.
+    """
+    refusals: List[str] = []
+    token = _HANDLER_REFUSALS.set(refusals)
+    try:
+        yield refusals
+    finally:
+        _HANDLER_REFUSALS.reset(token)
+
+
+def note_refusal(message: str) -> None:
+    """
+    Record that the handler being dispatched answered with its own session refusal (R324).
+
+    A raised ``SessionChanged`` is recorded where it becomes the error
+    response (``TaskConn.build_exception``). A handler that returns its
+    refusal as an error response instead (``app_deploy._Session.refused``:
+    the SaaS wrapper would hide a raised one behind a ref) records it here
+    itself. Outside a dispatch this does nothing.
+
+    Args:
+        message: The refusal the handler answered with.
+    """
+    refusals = _HANDLER_REFUSALS.get()
+    if refusals is not None:
+        refusals.append(message)
 
 
 def connections_url(pipeline_key: Optional[str] = None) -> Optional[str]:

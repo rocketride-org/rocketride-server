@@ -25,11 +25,24 @@
 #define ROCKETRIDE_NODE_INIT "initializeNode"
 #define ROCKETRIDE_NODE_DEINIT "deinitializeNode"
 
+// The layout stamp the module was built with (R394). Exported by every module
+// rocketride_add_node builds (packages/server/cmake/node_abi.cpp) and compared
+// with the engine's before initializeNode() runs: a module that differs, or
+// exports none, was built against another engine's class layout and is refused
+// at load, named, rather than reading the wrong bytes at runtime
+#define ROCKETRIDE_NODE_ABI "rocketrideNodeAbi"
+
+#include <stdint.h>
+
 #ifdef __cplusplus
 extern "C" {
 #else
 #include <stdbool.h>
 #endif
+
+// Returns the module's layout stamp (engine::store::abiStamp() as the module
+// was compiled)
+typedef uint64_t (*RocketrideNodeAbi)(void);
 
 // Registers the node's factories. Returns false if the node could not
 // initialize, which the engine reports as a load failure. Nothing is thrown

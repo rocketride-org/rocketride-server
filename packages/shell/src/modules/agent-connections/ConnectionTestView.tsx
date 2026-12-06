@@ -32,7 +32,7 @@ import { Banner } from '../../components/banner/Banner';
 import { StatusDot } from '../../components/status-badge/StatusBadge';
 import { commonStyles } from '../../themes/styles';
 
-import type { IConnectionTestResult } from './api';
+import type { IConnectionTestResult, IConnectionTestRow } from './api';
 import { connectionTestOutcome } from './connectionForm';
 
 // =============================================================================
@@ -52,7 +52,35 @@ const styles = {
 		fontSize: 13,
 		color: 'var(--rr-text-primary)',
 	} as CSSProperties,
+
+	// Each target's and tier's outcome, under the summary.
+	rows: {
+		display: 'flex',
+		flexDirection: 'column',
+		gap: 4,
+		marginTop: 6,
+	} as CSSProperties,
+
+	// One row: its dot and its words.
+	row: {
+		display: 'flex',
+		alignItems: 'center',
+		gap: 8,
+		fontSize: 12,
+		color: 'var(--rr-text-secondary)',
+	} as CSSProperties,
 };
+
+/**
+ * One row's words: its target, which user when a database's read-only user, and what was found.
+ *
+ * @param row - The row.
+ * @returns The words.
+ */
+export function testRowWords(row: IConnectionTestRow): string {
+	const who = row.tier === 'read' ? ' (read-only user)' : '';
+	return row.scope ? `${row.scope}${who}: ${row.message}` : row.message;
+}
 
 // =============================================================================
 // COMPONENT
@@ -73,6 +101,31 @@ export interface IConnectionTestViewProps {
  * @returns The outcome.
  */
 export function ConnectionTestView({ typeLabel, result }: IConnectionTestViewProps): ReactElement {
+	const outcome = <TestOutcome typeLabel={typeLabel} result={result} />;
+	if (!result.results?.length) return outcome;
+	// Each target and tier on its own line: a database's login, its read-only user, pgvector
+	return (
+		<div>
+			{outcome}
+			<div style={styles.rows}>
+				{result.results.map((row) => (
+					<div key={`${row.scope ?? ''}/${row.tier ?? ''}`} style={styles.row}>
+						<StatusDot variant={row.ok ? 'success' : 'error'} />
+						<span>{testRowWords(row)}</span>
+					</div>
+				))}
+			</div>
+		</div>
+	);
+}
+
+/**
+ * The test's summary: unavailable, passed, or failed with its words.
+ *
+ * @param props - {@link IConnectionTestViewProps}.
+ * @returns The summary.
+ */
+function TestOutcome({ typeLabel, result }: IConnectionTestViewProps): ReactElement {
 	switch (connectionTestOutcome(result)) {
 		case 'unavailable':
 			// No test to run: the server's reason when it gave one, in muted words

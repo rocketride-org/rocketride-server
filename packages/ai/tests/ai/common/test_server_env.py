@@ -29,9 +29,18 @@ engine inherits, and the server would ignore it, so ``check_server_environment``
 names it and its replacement instead of reading it.
 """
 
+import re
+
 import pytest
 
-from ai.common.server_env import RENAMED_SETTINGS, check_server_environment, mocks_path
+from ai.common.server_env import (
+    RENAMED_SETTINGS,
+    check_server_environment,
+    media_ffmpeg,
+    media_ffmpeg_timeout,
+    mocks_path,
+    oauth_broker_url,
+)
 
 # ==== The startup check ==========================================================
 
@@ -63,6 +72,18 @@ def test_one_error_names_every_retired_variable():
         assert old in str(raised.value)
 
 
+@pytest.mark.parametrize(
+    'old, new',
+    [('MEDIA_TOOLKIT_FFMPEG', 'RR_MEDIA_FFMPEG'), ('ROCKETRIDE_MEDIA_FFMPEG_TIMEOUT', 'RR_MEDIA_FFMPEG_TIMEOUT')],
+)
+def test_the_media_toolkit_settings_under_their_old_names_refuse_the_start(old, new):
+    # The media nodes read these from their environment; the server reads the new names and passes flags (R427)
+    assert RENAMED_SETTINGS[old] == new
+    with pytest.raises(EnvironmentError, match=f'{old} has been renamed to {new}'):
+        check_server_environment({old: '/opt/ffmpeg', 'PATH': '/usr/bin'})
+    check_server_environment({new: '/opt/ffmpeg', 'PATH': '/usr/bin'})
+
+
 def test_an_empty_retired_name_is_not_a_setting():
     check_server_environment({old: '' for old in RENAMED_SETTINGS})
 
@@ -83,3 +104,227 @@ def test_mocks_are_read_from_rr_mock_only():
     assert mocks_path({'RR_MOCK': 'nodes/test/mocks'}) == 'nodes/test/mocks'
     assert mocks_path({'ROCKETRIDE_MOCK': 'nodes/test/mocks'}) == ''
     assert mocks_path({}) == ''
+
+
+# ==== Settings handed to tasks as flags ==========================================
+
+_TASK_SETTINGS = [
+    (oauth_broker_url, 'RR_OAUTH_BROKER_URL'),
+    (media_ffmpeg, 'RR_MEDIA_FFMPEG'),
+    (media_ffmpeg_timeout, 'RR_MEDIA_FFMPEG_TIMEOUT'),
+]
+
+#: A valid value of each, the broker's an https URL (L4)
+_TASK_SETTING_VALUES = {
+    'RR_OAUTH_BROKER_URL': 'https://broker.example/oauth with spaces inside',
+    'RR_MEDIA_FFMPEG': 'value/with spaces inside',
+    'RR_MEDIA_FFMPEG_TIMEOUT': '30',
+}
+
+
+@pytest.mark.parametrize('reader, name', _TASK_SETTINGS)
+def test_a_task_setting_is_read_from_its_rr_name_stripped(reader, name):
+    value = _TASK_SETTING_VALUES[name]
+    assert reader({name: f'  {value}  '}) == value
+
+
+@pytest.mark.parametrize('reader, name', _TASK_SETTINGS)
+def test_a_task_setting_unset_or_blank_is_none(reader, name):
+    assert reader({}) is None
+    assert reader({name: ''}) is None
+    assert reader({name: '   '}) is None
+
+
+def test_a_task_setting_is_read_from_its_new_name_only():
+    # The old spellings refuse the start; they are never read as the setting
+    assert media_ffmpeg({'MEDIA_TOOLKIT_FFMPEG': '/opt/ffmpeg'}) is None
+    assert media_ffmpeg_timeout({'ROCKETRIDE_MEDIA_FFMPEG_TIMEOUT': '30'}) is None
+
+
+@pytest.mark.parametrize('reader, name', _TASK_SETTINGS)
+def test_a_task_setting_defaults_to_this_process_environment(monkeypatch, reader, name):
+    monkeypatch.setenv(name, _TASK_SETTING_VALUES[name])
+    assert reader() == _TASK_SETTING_VALUES[name]
+    monkeypatch.delenv(name)
+    assert reader() is None
+
+
+# ==== The OAuth broker's URL (L4) ================================================
+
+_GOOD_BROKER_URLS = [
+    'https://broker.example',
+    'https://broker.example:8443/oauth/',
+    'HTTPS://broker.example',
+    'https://[2001:db8::1]/oauth',
+]
+
+_BAD_BROKER_URLS = [
+    'http://broker.example',
+    'broker.example',
+    '//broker.example',
+    'https://',
+    'https:///oauth',
+    'https://admin:hunter2@broker.example',
+    'https://hunter2@broker.example',
+    'ftp://broker.example',
+    'https://[2001:db8::1/oauth',
+    # A malformed port fails where the other malformed URLs do, at the server's start
+    'https://broker.example:notaport/oauth',
+    'https://broker.example:99999/oauth',
+    # A query or a fragment would reach every task's command line; the consumers use only the host
+    'https://broker.example/oauth?token=hunter2',
+    'https://broker.example/oauth#hunter2',
+    'https://broker.example?',
+]
+
+
+@pytest.mark.parametrize('url', _GOOD_BROKER_URLS)
+def test_an_https_broker_url_with_a_host_is_read_and_starts_the_server(url):
+    assert oauth_broker_url({'RR_OAUTH_BROKER_URL': url}) == url
+    check_server_environment({'RR_OAUTH_BROKER_URL': url})
+
+
+@pytest.mark.parametrize('url', _BAD_BROKER_URLS)
+def test_a_bad_broker_url_is_refused_naming_the_setting_never_the_value(url):
+    with pytest.raises(ValueError) as raised:
+        oauth_broker_url({'RR_OAUTH_BROKER_URL': url})
+    assert 'RR_OAUTH_BROKER_URL' in str(raised.value)
+    assert 'hunter2' not in str(raised.value) and 'broker.example' not in str(raised.value)
+
+
+@pytest.mark.parametrize('url', _BAD_BROKER_URLS)
+def test_a_bad_broker_url_refuses_the_server_start(url):
+    with pytest.raises(EnvironmentError) as raised:
+        check_server_environment({'RR_OAUTH_BROKER_URL': url})
+    assert 'RR_OAUTH_BROKER_URL must be an https URL' in str(raised.value)
+    assert 'hunter2' not in str(raised.value) and 'broker.example' not in str(raised.value)
+
+
+def test_a_bad_broker_url_is_named_beside_a_retired_setting():
+    # One error names every problem, so one restart fixes the whole list
+    with pytest.raises(EnvironmentError) as raised:
+        check_server_environment({'RR_OAUTH_BROKER_URL': 'http://broker.example', 'ROCKETRIDE_MOCK': 'x'})
+    assert 'ROCKETRIDE_MOCK has been renamed to RR_MOCK' in str(raised.value)
+    assert 'RR_OAUTH_BROKER_URL' in str(raised.value)
+
+
+def test_the_server_exits_on_a_bad_broker_url(monkeypatch):
+    from ai import eaas
+
+    monkeypatch.setenv('RR_OAUTH_BROKER_URL', 'http://broker.example')
+    with pytest.raises(SystemExit, match='RR_OAUTH_BROKER_URL must be an https URL'):
+        eaas._require_current_settings()
+
+
+# ==== A hosted server checks its tasks' environment at start (M3(c), R436) ====================================
+
+#: Two environments every hosted task's start would refuse: a wide opt-in, and a credentialed private index
+_WIDE_OPT_IN = {'RR_SUBPROCESS_ENV': 'PATH, AWS_*', 'PATH': '/usr/bin'}
+_CREDENTIALED_INDEX = {'PIP_EXTRA_INDEX_URL': 'https://u:hunter2@private.example/simple', 'PATH': '/usr/bin'}
+#: And a credentialed URL in variables the tasks would get that are no index or proxy name (M3)
+_CREDENTIALED_OTHER = {
+    'PIP_CONSTRAINT': 'https://u:hunter2@private.example/c.txt',
+    'HF_ENDPOINT': 'https://u:hunter2@hf-mirror.example',
+    'ROCKETRIDE_REGISTRY_URL': 'https://u:hunter2@registry.example',
+    'PATH': '/usr/bin',
+}
+
+
+@pytest.mark.parametrize(
+    'environ',
+    [_WIDE_OPT_IN, _CREDENTIALED_INDEX, _CREDENTIALED_OTHER],
+    ids=['wide opt-in', 'credentialed index', 'credentialed other'],
+)
+def test_a_hosted_server_refuses_to_start_in_the_words_a_tasks_start_would(environ):
+    """The boot check and each task's start refuse in the same words; a self-hosted server starts."""
+    from ai.modules.task.task_engine import filter_subprocess_env, subprocess_env_refusals
+
+    with pytest.raises(ValueError) as per_task:
+        filter_subprocess_env(environ, hosted_or_shared_host=True)
+    with pytest.raises(EnvironmentError) as boot:
+        check_server_environment(environ, hosted=True)
+
+    refusals = subprocess_env_refusals(environ)
+    assert str(per_task.value) == ' '.join(refusals)
+    assert all(refusal.rstrip('.') in str(boot.value) for refusal in refusals)
+    assert 'hunter2' not in str(boot.value)
+    for name in set(environ) - {'PATH', 'RR_SUBPROCESS_ENV'}:
+        assert f'{name} holds a URL with a user name or password in it' in str(boot.value)
+    check_server_environment(environ)
+
+
+@pytest.mark.asyncio
+async def test_run_checks_its_tasks_environment_after_the_env_file_is_loaded(monkeypatch):
+    """M3(c): ``eaas.run`` calls the boot check, hosted, right AFTER ``WebServer`` (which loads the engine's .env)
+    and before anything else: removing the call, or moving it ahead of ``WebServer``, fails here (the variable only
+    the .env sets would be missed, and the server would go on to make itself private and add its modules).
+    """
+    import ai.modules.task.task_engine as engine
+    from ai import eaas
+
+    order = []
+
+    class Stop(Exception):
+        pass
+
+    class LoadsTheEnvFile:
+        """``WebServer`` as far as the boot needs it: constructing it loads the .env, which sets a variable."""
+
+        def __init__(self, *args, **kwargs):
+            order.append('WebServer')
+            monkeypatch.setenv('PIP_CONSTRAINT', 'https://u:hunter2@private.example/c.txt')
+
+        def use(self, *args, **kwargs):
+            order.append('use')
+            raise Stop
+
+    monkeypatch.delenv('PIP_CONSTRAINT', raising=False)
+    monkeypatch.delenv('RR_OAUTH_BROKER_URL', raising=False)
+    monkeypatch.delenv('RR_SUBPROCESS_ENV', raising=False)
+    monkeypatch.setattr(engine, '_is_saas_engine', lambda: True)
+    monkeypatch.setattr(eaas, 'WebServer', LoadsTheEnvFile)
+    monkeypatch.setattr(eaas, '_require_writable_task_data', lambda: None)
+    monkeypatch.setattr(eaas, '_make_engine_private', lambda: order.append('private'))
+
+    with pytest.raises(SystemExit, match='PIP_CONSTRAINT holds a URL with a user name or password in it') as exited:
+        await eaas.run({'port': 5599, 'host': '127.0.0.1'})
+    assert 'hunter2' not in str(exited.value)
+    assert order == ['WebServer']
+
+
+def test_a_hosted_servers_task_environment_is_named_beside_a_retired_setting():
+    """One error names every problem, the tasks' environment's included."""
+    with pytest.raises(EnvironmentError) as raised:
+        check_server_environment({**_WIDE_OPT_IN, **_CREDENTIALED_INDEX, 'ROCKETRIDE_MOCK': 'x'}, hosted=True)
+    message = str(raised.value)
+    assert 'ROCKETRIDE_MOCK has been renamed to RR_MOCK' in message
+    assert "RR_SUBPROCESS_ENV names 'AWS_*'" in message
+    assert 'PIP_EXTRA_INDEX_URL holds a URL with a user name or password in it' in message
+
+
+def test_a_hosted_server_starts_with_an_opt_in_by_name_and_a_plain_index():
+    check_server_environment(
+        {'RR_SUBPROCESS_ENV': 'SLACK_BOT_TOKEN,GH_*', 'PIP_EXTRA_INDEX_URL': 'https://private.example/simple'},
+        hosted=True,
+    )
+
+
+@pytest.mark.parametrize(('startup', 'exits'), [(['--saas'], True), ([], False)])
+def test_the_server_exits_on_its_tasks_environment_when_started_hosted(monkeypatch, startup, exits):
+    """The boot tells hosted as every task's start does (_is_saas_engine): its --saas startup argument, or its
+    account's saas capability (none here, so the startup argument decides).
+    """
+    import ai.account
+    import ai.modules.task.task_engine as engine
+    from ai import eaas
+
+    monkeypatch.setattr(engine, 'startup_args', lambda: startup)
+    monkeypatch.setattr(type(ai.account.account), 'capabilities', ())
+    monkeypatch.delenv('RR_OAUTH_BROKER_URL', raising=False)
+    monkeypatch.setenv('RR_SUBPROCESS_ENV', '*')
+
+    if exits:
+        with pytest.raises(SystemExit, match=re.escape("RR_SUBPROCESS_ENV names '*'")):
+            eaas._require_current_settings()
+    else:
+        eaas._require_current_settings()

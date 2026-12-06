@@ -147,6 +147,14 @@ export interface ClientOpMap extends ShellOpMap {
 	/** LONG-LIVED: resolves at STREAM COMPLETION, not at start — callers pass
 	 *  an explicit generous timeoutMs. pos=null means resume-from-position. */
 	'client.log.streamPlay': ShellOpSpec<{ sessionId: string; pos: number | 'live' | null; speed: number }, void>;
+	/** "Show this time, and play forward" (the SDK's `LogEventStream.show`):
+	 *  ONE `{ snapshot }` item, then `{ event }` items, on the realm's
+	 *  `log.event.<sessionId>` op. Resolves once the position is reached and
+	 *  delivery started (or a retry is pending), NOT at stream completion.
+	 *  `showId` names this show: it is stamped on every item emitted for
+	 *  it, so the realm drops items of a show it already replaced that are
+	 *  still in flight on the session's one channel. */
+	'client.log.streamShow': ShellOpSpec<{ sessionId: string; pos: number | 'live'; speed: number; showId?: number }, void>;
 	'client.log.streamPause': ShellOpSpec<{ sessionId: string }, void>;
 	/** `event` is a live engine event forwarded verbatim — schemaless. */
 	'client.log.streamIngest': ShellOpSpec<{ sessionId: string; event: unknown }, void>;
@@ -246,6 +254,15 @@ export function registerClientOps(bus: IOpBus, source: IClientOpsSource, options
 			// timeout owns the lifetime).
 			await session.play(p.pos === null ? undefined : p.pos, p.speed, (item: unknown) => {
 				bus.emitOp(`log.event.${p.sessionId}`, item);
+			});
+		},
+		'client.log.streamShow': async (p) => {
+			const session = logSessions.get(p.sessionId);
+			if (!session) throw new Error('Session is closed');
+			// The snapshot and the events ride the same realm op, in order, each
+			// stamped with the show it belongs to (when the realm named one)
+			await session.show(p.pos, p.speed, (item: object) => {
+				bus.emitOp(`log.event.${p.sessionId}`, p.showId === undefined ? item : { ...item, showId: p.showId });
 			});
 		},
 		'client.log.streamPause': (p) => {

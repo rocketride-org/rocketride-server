@@ -78,7 +78,7 @@ protected:
 
         // Close out the source endpoint if we have one
         if (sourceEndpoint) {
-            if (auto endCode = sourceEndpoint->endEndpoint())
+            if (auto endCode = sourceEndpoint->endEndpointRetrying())
                 ccode = (endCode ||
                          APERRT(endCode, "Failed to end target endpoint"));
             sourceEndpoint.reset();

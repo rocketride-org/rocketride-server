@@ -49,6 +49,12 @@ if _fresh_nodes:
 # Keep a direct reference; tests only touch google_client's pure functions.
 
 
+def _set_oauth_broker(monkeypatch, value):
+    """Put ``--oauth-broker=<value>`` (the server's RR_OAUTH_BROKER_URL) on the command line; None takes it off."""
+    argv = [a for a in sys.argv if not a.startswith('--oauth-broker=')]
+    monkeypatch.setattr(sys, 'argv', argv + ([f'--oauth-broker={value}'] if value else []))
+
+
 @pytest.fixture
 def service() -> google_client.GoogleService:
     return google_client.GoogleService(
@@ -84,10 +90,19 @@ def test_resolve_refresh_url_accepts_broker_hosts_and_rejects_untrusted_values(s
             google_client.resolve_refresh_url(service, value)
 
 
-def test_resolve_refresh_url_accepts_schemeless_env_broker(monkeypatch, service):
-    monkeypatch.setenv('RR_OAUTH_BROKER_URL', 'broker.example.com')
+def test_resolve_refresh_url_accepts_schemeless_server_broker(monkeypatch, service):
+    # The server hands its RR_OAUTH_BROKER_URL to the task as --oauth-broker
+    _set_oauth_broker(monkeypatch, 'broker.example.com')
     url = 'https://broker.example.com/refresh'
     assert google_client.resolve_refresh_url(service, url) == url
+
+
+def test_resolve_refresh_url_ignores_the_broker_variable_in_the_environment(monkeypatch, service):
+    # The node reads the task's command line, never the environment
+    _set_oauth_broker(monkeypatch, None)
+    monkeypatch.setenv('RR_OAUTH_BROKER_URL', 'https://broker.example.com')
+    with pytest.raises(ValueError, match='operator sets RR_OAUTH_BROKER_URL on the RocketRide server'):
+        google_client.resolve_refresh_url(service, 'https://broker.example.com/refresh')
 
 
 def test_is_rate_limit_403_prefers_structured_error_body():

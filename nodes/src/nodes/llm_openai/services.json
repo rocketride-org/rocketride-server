@@ -463,6 +463,30 @@
 						{ "name": "modelOutputTokens", "type": "constant", "default": 32000 }
 					]
 				},
+				"gpt-6.1-sol": {
+					"title": "GPT-6.1 Sol",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1050000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"gpt-6-sol": {
+					"title": "GPT-6 Sol",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1050000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"gpt-6-luna": {
+					"title": "GPT-6 Luna",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1050000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
 				"gpt-6-astra": {
 					"title": "OpenAI: GPT-6 Astra",
 					"properties": [
@@ -1278,6 +1302,36 @@
 				"modelOutputTokens": 128000,
 				"deprecated": true,
 				"migration": "OpenRouter batch routing alias — the OpenAI API serves no model with this ID. Please use 'gpt-5-pro' instead.",
+				"capabilities": {
+					"reasoning": true
+				}
+			},
+			"gpt-6-1-sol": {
+				"title": "GPT-6.1 Sol",
+				"model": "gpt-6.1-sol",
+				"modelSource": "provider",
+				"modelTotalTokens": 1050000,
+				"modelOutputTokens": 128000,
+				"capabilities": {
+					"reasoning": true
+				}
+			},
+			"gpt-6-sol": {
+				"title": "GPT-6 Sol",
+				"model": "gpt-6-sol",
+				"modelSource": "provider",
+				"modelTotalTokens": 1050000,
+				"modelOutputTokens": 128000,
+				"capabilities": {
+					"reasoning": true
+				}
+			},
+			"gpt-6-luna": {
+				"title": "GPT-6 Luna",
+				"model": "gpt-6-luna",
+				"modelSource": "provider",
+				"modelTotalTokens": 1050000,
+				"modelOutputTokens": 128000,
 				"capabilities": {
 					"reasoning": true
 				}

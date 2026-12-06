@@ -18,7 +18,7 @@
 			"provider": "llm_openai",
 			"config": {
 				"profile": "openai-4o",
-				"openai-4o": { "apikey": "${ROCKETRIDE_OPENAI_KEY}" },
+				"openai-4o": {},
 				"parameters": {}
 			},
 			"control": [{ "classType": "llm", "from": "agent_rocketride_1" }],

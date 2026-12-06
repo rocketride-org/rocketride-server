@@ -39,7 +39,7 @@ own counters, which only advance while a thread is on a CPU:
   open, from the engine's pipe counter (``rocketlib.busyCpuMs``). Absent
   until the engine provides the counter.
 - ``unheld_busy_ms``: the part of ``busy_cpu_ms`` counted while the engine
-  held no pipe for a request (``REQUEST_PIPES``), with the busy counter. A
+  held no pipe for a request (``_REQUEST_PIPES``), with the busy counter. A
   diagnostic, never billed apart (R106): where every pipe is a request's, a
   busy window that stays open longer than any pipe the engine holds is a
   pipe nobody put back, and the engine's idle CPU then counts as busy.
@@ -54,7 +54,7 @@ import time
 from typing import Callable, Dict, Optional
 
 import psutil
-from rocketlib.process import CHILDREN, subtree_cpu_ms
+from rocketlib.process import _CHILDREN, subtree_cpu_ms
 
 
 # ============================================================================
@@ -185,8 +185,10 @@ class RequestPipes:
             return self._unheld_ms + (self._since_gap() if self._held == 0 else 0.0)
 
 
-#: The node engine's one record of its requests' pipes (data_conn keeps it)
-REQUEST_PIPES = RequestPipes()
+#: The node engine's one record of its requests' pipes: data_conn's alone
+#: (R389), as node code that took or returned one would falsify the engine's
+#: busy-window health line
+_REQUEST_PIPES = RequestPipes()
 
 
 # ============================================================================
@@ -202,7 +204,7 @@ class EngineCpuReader:
     would cost more than the figures are worth, so a read within the gap
     reuses the previous children's figure. It is a running total, so a reused
     read is only late, never wrong. Each walk books the linked children's CPU
-    to their requests right after it (``CHILDREN.sample``), so a child's CPU
+    to their requests right after it (``_CHILDREN.sample``), so a child's CPU
     never reaches the total ahead of its request's figures. The busy CPU is
     one clock read and is read every time: a request's thread CPU and the
     busy CPU it is split against then arrive in the same snapshot, and a
@@ -220,11 +222,11 @@ class EngineCpuReader:
         Args:
             min_gap: Seconds between two reads of the process tree.
             clock: A monotonic clock (injectable for tests).
-            pipes: The requests' pipes (default ``REQUEST_PIPES``; injectable for tests).
+            pipes: The requests' pipes (default ``_REQUEST_PIPES``; injectable for tests).
         """
         self._min_gap = min_gap
         self._clock = clock
-        self._pipes = pipes if pipes is not None else REQUEST_PIPES
+        self._pipes = pipes if pipes is not None else _REQUEST_PIPES
         self._lock = threading.Lock()
         self._last_read: Optional[float] = None
         self._children: float = 0.0
@@ -249,7 +251,7 @@ class EngineCpuReader:
                 # window, and the request again when booked. Booked ahead of
                 # the total, it is carried and the split never charges it
                 self._children = children_cpu_ms()
-                CHILDREN.sample()
+                _CHILDREN.sample()
                 self._last_read = now
             block: Dict[str, float] = {'children_cpu_ms': self._children}
             busy = busy_cpu_ms()
