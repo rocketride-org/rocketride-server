@@ -1728,6 +1728,55 @@ class _Component:
         """' in this configuration' when one of ``paths`` goes on a conditional ``legacy.dropped`` entry, else ''."""
         return ' in this configuration' if any(self.dropped_on_condition(path) for path in paths) else ''
 
+    def split_secured(self, stripped: Iterable[str], also: Iterable[str]) -> Tuple[List[str], List[str]]:
+        """
+        The encrypted paths a strip removed: ``(the keys the node dropped, the settings it could not carry over)``.
+
+        A path ``legacy.dropped`` names (whole, bare or block-qualified, or by
+        its last segment, as :func:`_strip_secure_paths` matches it), or a
+        conditional key this config drops (``also``), was a key the node no
+        longer takes: a connection holds it now. Any other went because the
+        schema no longer declares a setting at that path: one the node may
+        still have under another name, whose ciphertext cannot be moved there.
+
+        Args:
+            stripped: The paths :func:`_strip_secure_paths` removed, in its order.
+            also: The conditional paths it was told to remove.
+
+        Returns:
+            The two lists, each in the order given.
+        """
+        forced = set(also)
+        keys = [
+            path for path in stripped if path in forced or path in self.dropped or path.split('.')[-1] in self.dropped
+        ]
+        return keys, [path for path in stripped if path not in keys]
+
+    def carry_notices(self, lost: Iterable[str]) -> List[str]:
+        """
+        One notice per encrypted setting a conversion could not carry over (:meth:`split_secured`), naming no value.
+
+        Its new name is ``legacy.renamed``'s target when the table maps the
+        old path (whole or by its last segment); else the person is asked to
+        enter it again only if the node still needs it.
+
+        Args:
+            lost: The paths.
+
+        Returns:
+            The notices, in the order given.
+        """
+        renamed = self.legacy.get('renamed') or {}
+        notes: List[str] = []
+        for path in lost:
+            rule = next((renamed[name] for name in (path, path.split('.')[-1]) if name in renamed), None)
+            target = rule if isinstance(rule, str) else rule.get('to') if isinstance(rule, dict) else None
+            if isinstance(target, str) and target:
+                notes.append(f'{path} could not be carried over: enter {target} again')
+            else:
+                notes.append(f'{path} could not be carried over: if this node still needs it, enter it again')
+        return notes
+
     def _less_dropped(self, config: Mapping[str, Any]) -> Optional[Tuple[Dict[str, Any], List[str]]]:
         """
         The config less its dropped keys, when it carries some and resolves without them.
@@ -2702,11 +2751,15 @@ def convert_pipeline(
             # Current but for keys the node dropped: they go, and nothing else changes
             kept, gone = less
             kept, secured = _strip_secure_paths(kept, worker.dropped, secrets, declared, also)
+            # A secret the node dropped is named with its connection; one it keeps elsewhere, on its own
+            keys, lost = worker.split_secured(secured, also)
+            removed = [*gone, *keys]
             messages = [
-                f'removed {", ".join([*gone, *secured])}, which {provider} no longer takes{worker.taken_here([*gone, *secured])}; '
+                f'removed {", ".join(removed)}, which {provider} no longer takes{worker.taken_here(removed)}; '
                 'the rest of its config is kept as written',
                 *notices,
-                *_secure_notices(provider, connection, kept, secured),
+                *_secure_notices(provider, connection, kept, keys),
+                *worker.carry_notices(lost),
             ]
             kept, pin_notes = _pinned(kept, worker, config)
             _settle(result, component, component_id, worker, kept, [*messages, *pin_notes])
@@ -2716,15 +2769,18 @@ def convert_pipeline(
             # can change it. Its warn notices are noted as for any other config: legacy.warn
             # reads current and old alike (R322)
             current, secured = _strip_secure_paths(config, worker.dropped, secrets, declared, also)
+            keys, lost = worker.split_secured(secured, also)
             messages = (
                 [
-                    f'removed {", ".join(secured)}, which {provider} no longer takes{worker.taken_here(secured)}; '
+                    f'removed {", ".join(keys)}, which {provider} no longer takes{worker.taken_here(keys)}; '
                     'the rest of its config is kept as written'
                 ]
-                if secured
+                if keys
                 else []
             )
-            messages.extend([*notices, *_secure_notices(provider, connection, current, secured)])
+            messages.extend(
+                [*notices, *_secure_notices(provider, connection, current, keys), *worker.carry_notices(lost)]
+            )
             _settle(result, component, component_id, worker, current, messages)
             continue
         converted = worker.convert(config)
@@ -2737,12 +2793,13 @@ def convert_pipeline(
         # The old block was copied as stored (OWNED_KEYS); its dropped keys go as the plaintext ones did,
         # then the pin is read: the messages in one order, the pin's last as on every other path
         converted, secured = _strip_secure_paths(converted, worker.dropped, secrets, declared, also)
+        keys, lost = worker.split_secured(secured, also)
         messages = [*worker.warnings]
-        if secured:
-            messages.append(
-                f'removed {", ".join(secured)}, which {provider} no longer takes{worker.taken_here(secured)}'
-            )
-        messages.extend([*notices, *_secure_notices(provider, connection, converted, secured)])
+        if keys:
+            messages.append(f'removed {", ".join(keys)}, which {provider} no longer takes{worker.taken_here(keys)}')
+        messages.extend(
+            [*notices, *_secure_notices(provider, connection, converted, keys), *worker.carry_notices(lost)]
+        )
         converted, pin_notes = _pinned(converted, worker, config)
         _settle(result, component, component_id, worker, converted, [*messages, *pin_notes])
 

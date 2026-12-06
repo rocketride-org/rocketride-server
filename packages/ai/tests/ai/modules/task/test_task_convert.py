@@ -2890,6 +2890,58 @@ def test_a_formerly_encrypted_selector_keeps_its_value():
     assert config_of(result)['secureParameters'] == {'secure': ['mode'], 'token': 'dGVzdA=='}  # gitleaks:allow
 
 
+#: A node that dropped its apikey (a connection holds it) and renamed its endpoint to url, a secret setting.
+CARRY_SCHEMA = {
+    'capabilities': 0,
+    'params': [],
+    'properties': [
+        {'name': 'url', 'path': 'url', 'type': 'string', 'secret': True},
+        {'name': 'region', 'path': 'region', 'type': 'string'},
+    ],
+}
+CARRY_RAW = {'title': 'Fixture', 'legacy': {'dropped': ['apikey'], 'renamed': {'endpoint': {'to': 'url'}}}}
+
+
+def _carry(stored):
+    """Convert one fixture_carry component: ``(result, its warnings' messages)``."""
+    result = convert_pipeline(
+        pipe(stored, provider='fixture_carry'),
+        lambda p: (CARRY_SCHEMA, CARRY_RAW) if p == 'fixture_carry' else (None, None),
+    )
+    return result, [entry['message'] for entry in result.warnings]
+
+
+def test_an_encrypted_setting_the_node_still_has_elsewhere_is_named_apart_from_the_dropped_key():
+    """
+    Only the dropped key is named with a connection; each listed path the schema no longer declares is its own.
+
+    endpoint went to url (legacy.renamed): its ciphertext cannot be moved there, so it is asked for again by its
+    new name; old.pass is mapped nowhere, so it is asked for only if the node still needs it. Neither is a key
+    a connection holds now.
+    """
+    stored = {'secureParameters': {'secure': ['apikey', 'endpoint', 'old.pass'], 'token': 'dGVzdA=='}}  # gitleaks:allow
+    result, messages = _carry(stored)
+
+    assert result.errors == []
+    assert 'secureParameters' not in config_of(result)
+    assert messages == [
+        'removed apikey, which fixture_carry no longer takes; the rest of its config is kept as written',
+        'fixture_carry no longer holds apikey: make a fixture_carry connection with that key and choose it for this '
+        'node (Settings > Agent Connections), and rotate the key if this pipe was shared',
+        'endpoint could not be carried over: enter url again',
+        'old.pass could not be carried over: if this node still needs it, enter it again',
+    ]
+
+
+def test_an_encrypted_setting_alone_gets_its_own_notice_and_no_connection_notice():
+    stored = {'region': 'eu', 'secureParameters': {'secure': ['endpoint'], 'token': 'dGVzdA=='}}  # gitleaks:allow
+    result, messages = _carry(stored)
+
+    assert result.errors == []
+    assert config_of(result) == {'region': 'eu'}
+    assert messages == ['endpoint could not be carried over: enter url again']
+
+
 @pytest.mark.parametrize('entry', [{}, None, 3, ''])
 def test_a_malformed_secure_list_is_left_as_stored(entry):
     """A list with an entry that is no path is the engine's to diagnose: the converter neither raises nor rewrites."""
