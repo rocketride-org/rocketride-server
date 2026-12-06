@@ -3861,6 +3861,11 @@ def test_a_refuse_rule_reads_a_key_dropped_on_its_condition_as_evidence_of_a_pip
     # No token, so no sign of an earlier save: the existing no-evidence path, no refusal
     result, _ = _github({}, refuse=refuse)
     assert result.errors == []
+    # The rule's own key held encrypted was stored, its value sealed: never read as absent, so the default
+    # does not stand in for it and nothing is refused (batch 5: db_firestore's and tool_gcs's sealed authType)
+    sealed_key = {'secureParameters': {'secure': ['pat.token', 'serverbase'], 'token': 'ZW5j'}}
+    result, _ = _github(sealed_key, refuse=refuse)
+    assert result.errors == []
 
 
 def test_a_current_config_never_reads_the_legacy_default_profile_as_a_block_to_drop_from():

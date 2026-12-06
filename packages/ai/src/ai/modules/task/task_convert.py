@@ -1071,6 +1071,32 @@ def _secure_list(config: Mapping[str, Any]) -> List[str]:
     return [path for path in listed if isinstance(path, str)] if isinstance(listed, list) else []
 
 
+def _sealed_named(config: Mapping[str, Any], key: str, active: Set[str]) -> bool:
+    """
+    Whether the stored config holds ``key`` encrypted where it takes effect: stored, its value unreadable.
+
+    Read where :func:`_values_named` reads a plain value: a dotted ``key`` at exactly that path; a short
+    one at the root (alone, or a dotted path ending in it) or in a block in ``active``.
+
+    Args:
+        config: The stored config.
+        key: The key's short name, or a dotted path.
+        active: The names of the blocks that take effect (``_Component.active_blocks``).
+
+    Returns:
+        True when a listed path names it.
+    """
+    for path in _secure_list(config):
+        if '.' in key:
+            if path == key:
+                return True
+            continue
+        segments = path.split('.')
+        if segments[-1] == key and (len(segments) == 1 or segments[0] in active):
+            return True
+    return False
+
+
 def scope_rule_problems(rule: Any, plan: _Plan, dropped: Iterable[Any] = ()) -> List[str]:
     """
     What is wrong with a ``legacy.scopeFromPaths`` rule, read against the node's schema.
@@ -1387,7 +1413,9 @@ class _Component:
             # written). Read only for a config saved before the conversion: a current one without
             # the key cannot be told from one saved after the node lost it
             absent = rule.get('absent')
-            if not values and isinstance(absent, str) and absent.strip():
+            # A key held encrypted was stored: its value is sealed, not absent, so the default
+            # never stands in for it (the refusal cannot read it, and judges nothing)
+            if not values and isinstance(absent, str) and absent.strip() and not _sealed_named(config, key, active):
                 if (
                     self.is_old_shape(config)
                     or self.current_less_dropped(config) is not None
