@@ -73,7 +73,7 @@ export async function packAppSource(client: RocketRideClient, folder: string, ws
 				// step: a .env or credentials file is never deployed; the pack stops rather than leave it behind silently
 				const path = `apps/${folder}/${childRel}`;
 				const kind = envFileKind(path);
-				if (kind === 'credentials') throw new Error(`${path} is a credentials file: uploads never include it. Remove it or add it to .gitignore. Credentials live in Agent Connections.`);
+				if (kind === 'credentials') throw new Error(`${path} is a credentials file: uploads never include it. Credentials live in Agent Connections; remove the file from the app folder.`);
 				if (kind === 'env') throw new Error(`${path} is a .env file: deploys never include .env files. Credentials live in Agent Connections; remove the file from the app folder.`);
 				paths.push(childRel);
 			}

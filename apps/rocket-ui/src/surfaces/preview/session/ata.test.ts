@@ -144,7 +144,7 @@ test('the deploy pack stops at a .env file in the app folder, naming it, before 
 	// step: a credentials file is named as one
 	const netrc = packWorkspace(app(['.netrc']));
 	await assert.rejects(packAppSource(netrc.client, 'x-ui', netrc.ws), {
-		message: 'apps/x-ui/config/.netrc is a credentials file: uploads never include it. Remove it or add it to .gitignore. Credentials live in Agent Connections.',
+		message: 'apps/x-ui/config/.netrc is a credentials file: uploads never include it. Credentials live in Agent Connections; remove the file from the app folder.',
 	});
 	assert.deepEqual(netrc.read, [], 'nothing was read');
 

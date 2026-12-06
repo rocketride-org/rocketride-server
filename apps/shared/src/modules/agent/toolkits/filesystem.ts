@@ -616,9 +616,32 @@ export class FilesystemTools extends AgentToolkit {
 			throw new RefusedError(`${op} refused: ${dir} could not be listed in full to check for ${checks} (${err instanceof Error ? err.message : String(err)}). ${instead} its files individually instead.`);
 		}
 		if (files === null) throw new RefusedError(`${op} refused: ${dir} is too large to check for ${checks} (more than ${FOLDER_CHECK_MAX_ENTRIES} entries, or folders nested more than ${FOLDER_CHECK_MAX_DEPTH} deep). ${instead} its files individually instead.`);
+		this.refuseEnvHeld(op, dir, files);
+		return files;
+	}
+
+	/** Refuses a move or delete of a folder when one of the files it takes along is a `.env` or credentials file. Synchronous. */
+	private refuseEnvHeld(op: 'rename' | 'delete_file', dir: string, files: string[]): void {
 		const env = files.find(isEnvFile);
 		if (env !== undefined) throw new RefusedError(`${op} refused: ${dir} holds ${env}. ${envRefusal(env)}`);
-		return files;
+	}
+
+	/**
+	 * Refuses a move when what it takes along changed after the checks (folderToCheck, refuseSecretMove):
+	 * a file saved or removed since its version was taken, or a file that appeared in the folder since it
+	 * was listed (a `.env` file refused as one). Synchronous, so the caller's rename call in the same block
+	 * moves exactly what was checked: the view counts a save at its call, and the check's reads waited for
+	 * every save called before the versions were taken.
+	 *
+	 * @param checked - Each file the checks covered, with its version taken before they read it.
+	 */
+	private refuseChangedSinceCheck(oldPath: string, newPath: string, type: 'file' | 'dir' | null, checked: Map<string, number>): void {
+		const now = type === 'dir' ? this.vfs.listEntries().flatMap((entry) => (entry.type === 'file' && entry.path.startsWith(`${oldPath}/`) ? [entry.path] : [])) : [];
+		this.refuseEnvHeld('rename', oldPath, now);
+		const changed = now.find((path) => !checked.has(path)) ?? [...checked].find(([path, version]) => this.vfs.version(path) !== version)?.[0];
+		if (changed === undefined) return;
+		const holder = changed === oldPath ? changed : `${changed} (inside ${oldPath})`;
+		throw new RefusedError(`rename refused: ${holder} changed while the move was being checked for keys, so the check did not cover what would move. Read ${changed} again, then ask the user whether to move ${oldPath} to ${newPath}.`);
 	}
 
 	/**
@@ -723,6 +746,9 @@ export class FilesystemTools extends AgentToolkit {
 	private async writeAt(path: string, content: string, expect: number, before: string | null, op: string, existed: boolean, saved = false): Promise<number> {
 		this.refuseDirty([path], op, saved);
 		const writing = this.vfs.write(path, content, AGENT_ORIGIN, expect);
+		// The agent's writes are marked for good, as its moves and deletes are: a user's later save over the
+		// file makes the user its last writer, but the agent's change is still in it, so no grant covers it
+		markAgentPath(this.vfs, path);
 		const mine = this.vfs.version(path);
 		try {
 			await writing;
@@ -1028,10 +1054,12 @@ export class FilesystemTools extends AgentToolkit {
 		const settled = await this.settleUnsaved([oldPath, newPath], 'rename', `move ${oldPath} to ${newPath}`);
 		// step: the user's text landed, so the move the agent planned is out of date
 		if (settled?.choice === 'save') throw new Error(`rename refused: the user saved their unsaved changes in ${listPaths(settled.dirty)} first, so the files changed since you planned the move. Read ${listPaths(settled.dirty)} again, then ask the user whether to move ${oldPath} to ${newPath}.`);
-		// step: checked on the text that would move, once unsaved changes are settled
+		// step: checked on the text that would move, once unsaved changes are settled; the versions are taken before the check reads, so a save after it shows at the move
+		const checked = new Map(takenAlong.map((path) => [path, this.vfs.version(path)]));
 		await this.refuseSecretMove(oldPath, newPath, takenAlong);
 		const ends = await this.undoEnds(oldPath, newPath);
 		this.refuseDirty([oldPath, newPath], 'rename');
+		this.refuseChangedSinceCheck(oldPath, newPath, type, checked);
 		const from = { old: this.vfs.version(oldPath), new: this.vfs.version(newPath) };
 		const moving = this.vfs.rename(oldPath, newPath, AGENT_ORIGIN);
 		// step: the old path is gone from the listing, so the approvals learn of the move here (agentMarkedUnder); marked at the call, as the view counts it
@@ -1114,6 +1142,8 @@ export class FilesystemTools extends AgentToolkit {
 		const settled = await this.settleUnsaved([path], 'delete_file', `delete ${path}`);
 		// step: the user's text landed, so the delete the agent planned is out of date
 		if (settled?.choice === 'save') throw new Error(`delete_file refused: the user saved their unsaved changes in ${listPaths(settled.dirty)} first, so ${path} changed since you decided to delete it. Read it again, then ask the user whether to delete it.`);
+		// step: a .env file saved into the folder while the card waited goes with it, so the prepare's check runs again
+		if (type === 'dir') await this.folderToCheck('delete_file', path);
 		// step: what Undo needs: the file's content before the delete; a folder's delete cannot be undone
 		if (type === 'dir') this.undo.unavailable('this turn deleted a folder');
 		const read = type === 'file' ? await this.deletedContent(path) : null;
@@ -1121,6 +1151,8 @@ export class FilesystemTools extends AgentToolkit {
 		this.refuseDirty([path], 'delete_file');
 		// step: the files a folder holds go with it, read or not, so each is a deletion of its own
 		const held = type === 'dir' ? this.vfs.listEntries().flatMap((entry) => (entry.type === 'file' && entry.path.startsWith(`${path}/`) ? [entry.path] : [])) : [];
+		// step: and on the view's listing in the delete's own block, for one saved while that walk listed
+		this.refuseEnvHeld('delete_file', path, held);
 		const from = this.vfs.version(path);
 		const deleting = this.vfs.delete(path, AGENT_ORIGIN, this.tracker.get(path)?.storedHash);
 		// step: a deleted path is gone from the listing, so the approvals learn of the delete here (agentMarkedUnder); marked at the call, as the view counts it

@@ -212,18 +212,30 @@ const AppBuilderProvider: React.FC<{
 	const storedFolder = stored?.folder;
 	const storedName = stored?.name;
 	const [session, setSession] = useState<WebDevSession | null>(null);
-	/** Set by the user's Reload preview on a held builder (approveByUser): this builder is the user's from then on, a re-scan's new session too. */
-	const userApprovedRef = useRef(false);
+	/**
+	 * The working copy (folder and name) the user's Reload preview on a held builder approved (approveByUser):
+	 * a re-scan's new session of exactly that copy is the user's too; one of another folder or name starts held.
+	 */
+	const userApprovedRef = useRef<{ folder: string; name: string } | null>(null);
+	/** The folder whose session held the agent's changes (holdsAgentChanges) when a re-scan replaced it: its replacement holds them too. */
+	const heldFolderRef = useRef<string | null>(null);
 	useEffect(() => {
 		if (!client || !storedFolder || storedName === undefined) return;
+		// step: the user's approval belongs to the copy it was given for, never to another folder or name
+		const approval = userApprovedRef.current;
+		if (approval && (approval.folder !== storedFolder || approval.name !== storedName)) userApprovedRef.current = null;
+		// step: a replaced session's hold of the agent's changes carries over: the files the new one reads hold them
+		const holdAgentChanges = heldFolderRef.current === storedFolder;
+		heldFolderRef.current = null;
 		// step: a builder opened by folder is the agent's (show_view), fresh or restored after a page reload: it
 		// adopts no change on its own, and every session of it, a split's or a re-scan's too, links the folder's
 		// last approved build and builds the files only through an approval. One the user opened, or made theirs
-		// with Reload preview, keeps the default and re-renders on every save
-		const next = builderSession(client, appId, storedFolder, storedName, { byFolder: folder !== undefined && !userApprovedRef.current });
+		// with Reload preview, keeps the default and re-renders on every save, until it holds the agent's changes
+		const next = builderSession(client, appId, storedFolder, storedName, { byFolder: folder !== undefined && userApprovedRef.current === null, holdAgentChanges });
 		setSession(next);
 		void next.open();
 		return () => {
+			if (next.holdsAgentChanges) heldFolderRef.current = storedFolder;
 			next.dispose();
 			setSession(null);
 		};
@@ -255,7 +267,7 @@ const AppBuilderProvider: React.FC<{
 	 * the user's own approval (approveByUser), then the preview reloads and builds.
 	 */
 	const reloadPreview = useCallback((): void => {
-		if (session?.agentOpened) userApprovedRef.current = true;
+		if (session?.agentOpened) userApprovedRef.current = { folder: session.folder, name: session.appName };
 		session?.approveByUser();
 		setReloadSeq((n) => n + 1);
 	}, [session]);

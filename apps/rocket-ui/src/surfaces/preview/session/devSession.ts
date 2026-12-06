@@ -415,7 +415,8 @@ export class WebDevSession {
 	public readonly appId: string;
 	/** The app's folder under apps/ (two folders may share a manifest id, so the agent matches on this too). */
 	public readonly folder: string;
-	private readonly appName: string;
+	/** The app's display name the session was opened with (the builder keys the user's Reload preview approval on it with the folder). */
+	public readonly appName: string;
 	private readonly moduleId: string;
 	/** The workspace the session opened in; reads and lock writes that end after a team switch stay in it. */
 	private readonly workspace: Workspace;
@@ -531,13 +532,21 @@ export class WebDevSession {
 	 *   agent opened (a document opened by folder, builderSession). It adopts no change on its own whatever
 	 *   `adoptExternalChanges` says, links its folder's last approved build when there is one, and asks the
 	 *   folder's boot approval right before any build reads the files, the first one included.
+	 *   `holdAgentChanges`: a session of a builder the user owns that replaces one holding the agent's changes
+	 *   (holdsAgentChanges, a re-scan's new session): it starts holding them the same way, builds nothing from
+	 *   the files and says HELD_MESSAGE until the user's Reload preview (approveByUser).
 	 */
-	constructor(client: RocketRideClient, appId: string, folder: string, appName: string, opts: { hidden?: boolean; adoptExternalChanges?: boolean; agentOpened?: boolean } = {}) {
+	constructor(client: RocketRideClient, appId: string, folder: string, appName: string, opts: { hidden?: boolean; adoptExternalChanges?: boolean; agentOpened?: boolean; holdAgentChanges?: boolean } = {}) {
 		this.appId = appId;
 		this.folder = folder;
 		this.appName = appName;
 		this.held = opts.agentOpened === true;
 		this.adoptsOnItsOwn = !this.held && (opts.adoptExternalChanges ?? true);
+		// step: the hold of the session this one replaces carries over: the files it reads hold the agent's changes
+		if (!this.held && opts.holdAgentChanges === true) {
+			this.heldForUser = true;
+			this.adoptsOnItsOwn = false;
+		}
 		// The dev container is named by this host: the org's developer id plus
 		// the slug, or local_<slug> before the org has claimed one
 		this.moduleId = devContainerNameOf(appId, client.getAccountInfo()?.organization?.developerId);
@@ -664,8 +673,10 @@ export class WebDevSession {
 		}
 		// step: a reload of a session that does not re-render on its own links the last approved build again;
 		// so does a new session of an agent-opened builder whose folder has one (a split, a dragged tab, a re-scan).
-		// A user's builder holding the agent's changes builds nothing (buildOnce) and shows HELD_MESSAGE instead
-		if (this.agentOpened ? this.approved !== null : !this.adoptsOnItsOwn && !this.heldForUser && this.modelBuilds > 0) this.relinkApproved = true;
+		// A user's builder holding the agent's changes builds nothing (buildOnce) and shows HELD_MESSAGE instead.
+		// A reload while the first build still runs (waiting on its approval) asks for that build's approved
+		// snapshot too, never a second, unconfirmed read of the files once the first cleared its approval
+		if (this.agentOpened ? this.approved !== null : !this.adoptsOnItsOwn && !this.heldForUser && (this.modelBuilds > 0 || this.building)) this.relinkApproved = true;
 		await this.queueBuild();
 	}
 
@@ -1293,10 +1304,12 @@ export class WebDevSession {
 		if (filled.length > 0) {
 			this.pushConsole('warn', `[link] preview shell serves a v${(api as { version?: number }).version ?? 1} dev scope — using builder-local ${filled.join(', ')} (hard-reload the preview to pick up the current shell)`);
 		}
-		// step: a reload of a session that does not re-render on its own links the last approved build, not the models
-		const relink = this.relinkApproved;
-		this.relinkApproved = false;
+		// step: a reload of a session that does not re-render on its own links the last approved build, not the models.
+		// A reload queued while the first build waited on its approval, with no approved build yet and that approval
+		// still to ask (the first build reads again), is that build: it asks the same approval before it reads
 		const approved = this.approved;
+		const relink = this.relinkApproved && !(approved === null && this.nextConfirm !== null);
+		this.relinkApproved = false;
 		if (relink && !approved) {
 			this.setWatch({ state: 'error', reason: 'The preview reloaded before any approved build of the app linked, so nothing is shown until the next approved check or use builds it.' });
 			return;
@@ -1583,7 +1596,9 @@ export class WebDevSession {
  *
  * @param opts.byFolder - Whether the document names its folder (`tool:apps/<slug>/<folder>`, builderDocKey)
  *   and the user has not made that builder theirs (approveByUser) yet.
+ * @param opts.holdAgentChanges - Whether the session this one replaces held the agent's changes
+ *   (holdsAgentChanges); the new one holds them too until the user's Reload preview. Ignored when `byFolder`.
  */
-export function builderSession(client: RocketRideClient, appId: string, folder: string, appName: string, opts: { byFolder: boolean }): WebDevSession {
-	return new WebDevSession(client, appId, folder, appName, opts.byFolder ? { agentOpened: true } : {});
+export function builderSession(client: RocketRideClient, appId: string, folder: string, appName: string, opts: { byFolder: boolean; holdAgentChanges?: boolean }): WebDevSession {
+	return new WebDevSession(client, appId, folder, appName, opts.byFolder ? { agentOpened: true } : { holdAgentChanges: opts.holdAgentChanges === true });
 }

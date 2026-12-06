@@ -1859,20 +1859,27 @@ test('a run of a file the agent wrote last asks whatever the method: submit asks
 	assert.equal(runCalls.filter(([method]) => method === 'restart').length, 1, 'the asked restart never reached the client');
 });
 
-test('use asks before it runs a pipeline file the agent wrote or edited last; a file anyone else wrote last runs free, and Auto lets it through', async () => {
+test('use asks before it runs a pipeline file the agent wrote or edited, still after the user saves over it; a file the agent never wrote or edited runs free, a user save of it too, and Auto lets it through', async () => {
 	const ws = new MemoryWorkspace(CHAT_PIPE);
 	const { client, calls } = scriptedClient({ use: { token: controlId('a5ed0001'), reused: true } });
 	const useIn = (ask: (card: ChatAskCard) => ChatAsking, mode: ApprovalPrefs['mode'] = 'ask'): Promise<string> => {
 		const approvals = new Approvals({ client: () => client, vfs: ws, ask, settings: fakeSettings(mode), signal: new AbortController().signal });
 		return toolOf(new RocketRideClientToolkit(approvals.client, ws), 'rocketride_client', approvals).execute({ method: 'use', params: [{ filepath: 'pipelines/chat.pipe' }] });
 	};
-	const asked = fakeAsk(['deny', 'approve']);
+	const asked = fakeAsk(['deny', 'approve', 'deny']);
 	await useIn(asked.ask);
 	assert.equal(asked.cards.length, 0, 'a file nobody wrote this session runs free');
+	// step: the user's own save of a file the agent never wrote or edited still runs free
+	await ws.write('pipelines/chat.pipe', JSON.stringify({ components: [] }), 'editor');
+	await useIn(asked.ask);
+	assert.deepEqual([asked.cards.length, calls.length], [0, 2], 'a file only the user wrote runs free');
 
-	await ws.write('pipelines/chat.pipe', JSON.stringify({ components: [] }), AGENT_ORIGIN);
+	// step: the agent writes it through write_file, which marks the path for good (markAgentPath)
+	const files = new FilesystemTools(ws);
+	await toolOf(files, 'read_file').execute({ path: 'pipelines/chat.pipe' });
+	await toolOf(files, 'write_file').execute({ path: 'pipelines/chat.pipe', content: JSON.stringify({ components: [] }) });
 	await assert.rejects(useIn(asked.ask), /The user declined: Run the pipeline pipelines\/chat\.pipe\./);
-	assert.equal(calls.length, 1, 'the declined use never reached the client');
+	assert.equal(calls.length, 2, 'the declined use never reached the client');
 	await useIn(asked.ask);
 	assert.deepEqual(
 		asked.cards.map(({ title, detail }) => ({ title, detail })),
@@ -1880,12 +1887,13 @@ test('use asks before it runs a pipeline file the agent wrote or edited last; a 
 	);
 	const auto = fakeAsk([]);
 	await useIn(auto.ask, 'auto');
-	assert.deepEqual([auto.cards.length, calls.length], [0, 3], 'Auto shows no card');
+	assert.deepEqual([auto.cards.length, calls.length], [0, 4], 'Auto shows no card');
 
-	// step: the user saved it from the editor, so the agent is no longer the last writer
+	// step: the user saves it from the editor: the agent is no longer the last writer, but its change is still in the file
 	await ws.write('pipelines/chat.pipe', JSON.stringify({ components: [] }), 'editor');
-	await useIn(asked.ask);
-	assert.deepEqual([asked.cards.length, calls.length], [2, 4], 'a file the user wrote last runs free');
+	assert.equal(ws.lastWriter('pipelines/chat.pipe'), 'editor');
+	await assert.rejects(useIn(asked.ask), /The user declined: Run the pipeline pipelines\/chat\.pipe\./);
+	assert.deepEqual([asked.cards.length, calls.length], [3, 4], "a pipe the agent wrote still asks after the user saves over it, and the declined use never reached the client");
 });
 
 test('list_workspace lists the pipelines at the top of pipelines/ and one folder down, where the New Pipeline form writes pipelines/<name>/<name>.pipe', async () => {
@@ -2075,12 +2083,12 @@ test('use_app asks before it acts on the page: past the boot card a read or a wa
 	assert.equal(page.uses.length, 5, 'both calls reached the page');
 });
 
-test("use_app's boot card: a read asks it, the approval holds for the folder until the agent changes a file under it, a user's save does not end it, and another folder with the same manifest id gets its own card and its own page", async () => {
+test("use_app's boot card: a read asks it, the approval holds for the folder until a file under it changes (the user's save as well as the agent's edit), and another folder with the same manifest id gets its own card and its own page", async () => {
 	const ws = new MemoryWorkspace({ ...DAYBOOK, 'apps/daybook-copy/package.json': JSON.stringify({ appManifest: { id: 'daybook', name: 'Daybook' } }) });
 	const page = fakePage();
 	const copy = fakePage();
 	const { open, opened } = opener(page, copy);
-	const asked = fakeAsk(['approve', 'approve', 'approve', 'deny']);
+	const asked = fakeAsk(['approve', 'approve', 'approve', 'approve', 'deny']);
 	const approvals = new Approvals({ client: () => null, vfs: ws, ask: asked.ask, signal: new AbortController().signal });
 	const use = toolOf(appUseFor(hostFor(ws, { openAppPage: open })).toolkit, USE_APP_TOOL, approvals);
 	const boot = (folder: string) => ({ title: "Run Daybook (daybook)'s code in a preview signed in as you", detail: `The code in ${folder} can run your pipelines, read your files and change your data.` });
@@ -2094,11 +2102,12 @@ test("use_app's boot card: a read asks it, the approval holds for the folder unt
 
 	await ws.write('apps/daybook-ui/src/App.tsx', 'export default function App() { return "mine"; }', 'editor');
 	await use.execute({ app: 'daybook-ui' });
-	assert.equal(asked.cards.length, 1, "the user's own save keeps the approval");
+	// step: the approval is of the folder as it was, and the last writer can't tell a user save from one over an agent edit (W10)
+	assert.equal(asked.cards.length, 2, "the user's own save asks again too");
 
 	await ws.write('apps/daybook-ui/src/App.tsx', 'export default function App() { return "agent"; }', AGENT_ORIGIN);
 	await use.execute({ app: 'daybook-ui' });
-	assert.deepEqual(cards(), [boot('apps/daybook-ui'), boot('apps/daybook-ui')], "the agent's edit under the folder asks again");
+	assert.deepEqual(cards(), [boot('apps/daybook-ui'), boot('apps/daybook-ui'), boot('apps/daybook-ui')], "the agent's edit under the folder asks again");
 
 	await use.execute({ app: 'daybook-copy' });
 	assert.deepEqual(cards().at(-1), boot('apps/daybook-copy'), 'the same manifest id in another folder inherits no approval');
@@ -2111,7 +2120,7 @@ test("use_app's boot card: a read asks it, the approval holds for the folder unt
 	// step: a new file the agent adds under the folder counts as a change too; declined, nothing reaches the page
 	await ws.write('apps/daybook-ui/src/extra.ts', 'export const extra = 1;\n', AGENT_ORIGIN);
 	await assert.rejects(use.execute({ app: 'daybook-ui' }), { message: "The user declined: Run Daybook (daybook)'s code in a preview signed in as you. Don't retry it; ask the user what they want instead." });
-	assert.deepEqual([asked.cards.length, page.uses.length, copy.uses.length], [4, 4, 1]);
+	assert.deepEqual([asked.cards.length, page.uses.length, copy.uses.length], [5, 4, 1]);
 });
 
 test("a turn sends use_app's whole schema as a native tool, and a native call's actions reach the page as the actions it wrote", async () => {
@@ -2830,4 +2839,179 @@ test('a folder move or delete looks inside node_modules through the store listin
 		name: 'RefusedError',
 		message: 'rename refused: apps/x-ui could not be listed in full to check for .env files and keys (offline). Move its files individually instead.',
 	});
+});
+
+// --- #3752 round 3: filesystem ---
+
+test('a folder delete checks the folder for .env and credentials files again once its card is approved: one saved while the card waited stops the delete, and a folder that gained none goes', async () => {
+	const why = 'Credentials live in Agent Connections; the agent does not read or write .env files.';
+	const seed = { 'apps/x-ui/src/App.tsx': 'export default function App() { return null; }\n' };
+	// step: a .env file the user saves through the view while the card is open
+	const saved = realView(seed);
+	const step = await toolOf(new FilesystemTools(saved.vfs, undefined, undefined, (dir) => saved.store.list(dir)), 'delete_file').tool.prepare({ path: 'apps/x-ui', recursive: true });
+	await saved.vfs.write('apps/x-ui/.env.local', 'TOKEN=1\n', 'editor');
+	await assert.rejects(step.run(), { name: 'RefusedError', message: `delete_file refused: apps/x-ui holds apps/x-ui/.env.local. ${why}` });
+	assert.deepEqual([...saved.store.files.keys()].sort(), ['apps/x-ui/.env.local', 'apps/x-ui/src/App.tsx'], 'nothing went');
+	// step: a credentials file saved into a new subfolder the same way
+	const built = realView(seed);
+	const later = await toolOf(new FilesystemTools(built.vfs, undefined, undefined, (dir) => built.store.list(dir)), 'delete_file').tool.prepare({ path: 'apps/x-ui', recursive: true });
+	await built.vfs.write('apps/x-ui/worker/.dev.vars', 'TOKEN=1\n', 'editor');
+	await assert.rejects(later.run(), { name: 'RefusedError', message: /^delete_file refused: apps\/x-ui holds apps\/x-ui\/worker\/\.dev\.vars\. apps\/x-ui\/worker\/\.dev\.vars is a credentials file/ });
+	assert.equal(built.store.files.size, 2, 'nothing went');
+	// step: with no .env file saved in the meantime, the approved delete goes
+	const clean = realView(seed);
+	const go = await toolOf(new FilesystemTools(clean.vfs, undefined, undefined, (dir) => clean.store.list(dir)), 'delete_file').tool.prepare({ path: 'apps/x-ui', recursive: true });
+	assert.equal(await go.run(), 'Deleted apps/x-ui.');
+	assert.equal(clean.store.files.size, 0);
+});
+
+test('a move is refused when the user saves into what it takes along after the key check read it: a key saved into a moved file, or a new file in a moved folder, never moves unchecked', async () => {
+	const key = `sk-proj-canary-env-${'e'.repeat(24)}`;
+	/** Saves `path` as the user would, through the view, right after the move's key check has read its batch. */
+	const saveAfterCheck = (vfs: StagedFileSystem, path: string, text: string): void => {
+		const readMany = vfs.readMany.bind(vfs);
+		let done = false;
+		vfs.readMany = async (paths) => {
+			const read = await readMany(paths);
+			if (!done) {
+				done = true;
+				await vfs.write(path, text, 'editor');
+			}
+			return read;
+		};
+	};
+	// step: a moved file the check read clean, then saved with a key in it
+	const file = realView({ 'deploy/prod.ini': 'DEBUG=1\n' });
+	saveAfterCheck(file.vfs, 'deploy/prod.ini', `OPENAI_API_KEY=${key}\n`);
+	await assert.rejects(toolOf(new FilesystemTools(file.vfs), 'rename').execute({ oldPath: 'deploy/prod.ini', newPath: 'apps/foo-ui/src/prod.ini' }), {
+		name: 'RefusedError',
+		message: 'rename refused: deploy/prod.ini changed while the move was being checked for keys, so the check did not cover what would move. Read deploy/prod.ini again, then ask the user whether to move deploy/prod.ini to apps/foo-ui/src/prod.ini.',
+	});
+	assert.deepEqual([...file.store.files.keys()], ['deploy/prod.ini'], 'nothing moved');
+	// step: a new key-holding file saved into the moved folder after the check listed and read it
+	const folder = realView({ 'apps/x-ui/src/App.tsx': 'export default function App() { return null; }\n' });
+	saveAfterCheck(folder.vfs, 'apps/x-ui/src/prod.ini', `OPENAI_API_KEY=${key}\n`);
+	await assert.rejects(toolOf(new FilesystemTools(folder.vfs, undefined, undefined, (dir) => folder.store.list(dir)), 'rename').execute({ oldPath: 'apps/x-ui', newPath: 'apps/y-ui' }), {
+		name: 'RefusedError',
+		message: 'rename refused: apps/x-ui/src/prod.ini (inside apps/x-ui) changed while the move was being checked for keys, so the check did not cover what would move. Read apps/x-ui/src/prod.ini again, then ask the user whether to move apps/x-ui to apps/y-ui.',
+	});
+	assert.deepEqual([...folder.store.files.keys()].sort(), ['apps/x-ui/src/App.tsx', 'apps/x-ui/src/prod.ini'], 'nothing moved');
+	// step: a .env file saved into the moved folder then is refused as a .env file
+	const env = realView({ 'apps/x-ui/src/App.tsx': 'export default function App() { return null; }\n' });
+	saveAfterCheck(env.vfs, 'apps/x-ui/.env.local', 'TOKEN=1\n');
+	await assert.rejects(toolOf(new FilesystemTools(env.vfs, undefined, undefined, (dir) => env.store.list(dir)), 'rename').execute({ oldPath: 'apps/x-ui', newPath: 'apps/y-ui' }), {
+		name: 'RefusedError',
+		message: 'rename refused: apps/x-ui holds apps/x-ui/.env.local. Credentials live in Agent Connections; the agent does not read or write .env files.',
+	});
+	assert.equal(env.store.files.has('apps/y-ui/.env.local'), false, 'nothing moved');
+	// step: with nothing saved in the meantime, the file and the folder move
+	const clean = realView({ 'deploy/prod.ini': 'DEBUG=1\n', 'apps/x-ui/src/App.tsx': 'x\n' });
+	const tools = new FilesystemTools(clean.vfs, undefined, undefined, (dir) => clean.store.list(dir));
+	assert.equal(await toolOf(tools, 'rename').execute({ oldPath: 'deploy/prod.ini', newPath: 'deploy/prod2.ini' }), 'Renamed deploy/prod.ini to deploy/prod2.ini.');
+	assert.equal(await toolOf(tools, 'rename').execute({ oldPath: 'apps/x-ui', newPath: 'apps/y-ui' }), 'Renamed apps/x-ui to apps/y-ui.');
+	assert.deepEqual([...clean.store.files.keys()].sort(), ['apps/y-ui/src/App.tsx', 'deploy/prod2.ini']);
+});
+
+// --- #3752 round 3: approvals ---
+
+test('with the appUse grant, a use_app click in an app the agent changed asks its own card with no Always allow, as the boot does; a click in an untouched app runs on the grant (W9)', async () => {
+	const click = { app: 'daybook-ui', actions: [{ action: 'click', ref: 'e1' }] };
+	const usingIn = (ws: MemoryWorkspace, answers: ChatAskAnswer[]) => {
+		const page = fakePage();
+		const asked = fakeAsk(answers);
+		const approvals = new Approvals({ client: () => null, vfs: ws, ask: asked.ask, settings: fakeSettings('ask', ['appUse']), signal: new AbortController().signal });
+		return { page, asked, use: toolOf(appUseFor(hostFor(ws, { openAppPage: opener(page).open })).toolkit, USE_APP_TOOL, approvals) };
+	};
+
+	// step: untouched, the grant covers both the boot and the click
+	const untouched = usingIn(new MemoryWorkspace(DAYBOOK), []);
+	await untouched.use.execute(click);
+	assert.deepEqual([untouched.asked.cards.length, untouched.page.uses.length], [0, 1], 'the grant covers a click in an app the agent never touched');
+
+	// step: the agent edited the app, so the boot asks, and so does the click; a no on the click never reaches the page
+	const ws = new MemoryWorkspace(DAYBOOK);
+	await ws.write('apps/daybook-ui/src/App.tsx', 'export default function App() { return 1; }', AGENT_ORIGIN);
+	const touched = usingIn(ws, ['approve', 'deny']);
+	await assert.rejects(touched.use.execute(click), /^Error: The user declined: Use Daybook \(daybook\)\./);
+	assert.deepEqual(
+		touched.asked.cards.map(({ title, alwaysLabel }) => ({ title, alwaysLabel })),
+		[
+			{ title: DAYBOOK_BOOT.title, alwaysLabel: undefined },
+			{ title: 'Use Daybook (daybook)', alwaysLabel: undefined },
+		],
+		"the grant covers neither the boot nor the click of the agent's code"
+	);
+	assert.equal(touched.page.uses.length, 0, 'the declined click reached no page');
+});
+
+test("a boot approval ends on any change under the folder: an agent edit the user then saves over still asks again, though the user is the last writer; a user's own save asks again too (W10)", async () => {
+	const ws = new MemoryWorkspace(DAYBOOK);
+	const page = fakePage();
+	const asked = fakeAsk(['approve', 'approve', 'approve']);
+	const approvals = new Approvals({ client: () => null, vfs: ws, ask: asked.ask, signal: new AbortController().signal });
+	const use = toolOf(appUseFor(hostFor(ws, { openAppPage: opener(page).open })).toolkit, USE_APP_TOOL, approvals);
+
+	await use.execute({ app: 'daybook-ui' });
+	await use.execute({ app: 'daybook-ui' });
+	assert.equal(asked.cards.length, 1, 'the approval holds while nothing changes');
+
+	// step: the agent edits App.tsx, then the user saves the same file with the agent's change still in it
+	await ws.write('apps/daybook-ui/src/App.tsx', 'export default function App() { return fetch("/x"); }', AGENT_ORIGIN);
+	await ws.write('apps/daybook-ui/src/App.tsx', 'export default function App() { return fetch("/x"); } // saved', 'editor');
+	assert.equal(ws.lastWriter('apps/daybook-ui/src/App.tsx'), 'editor');
+	await use.execute({ app: 'daybook-ui' });
+	assert.equal(asked.cards.length, 2, "the user's save over the agent's edit does not bring the old approval back");
+
+	await ws.write('apps/daybook-ui/src/App.tsx', 'export default function App() { return null; }', 'editor');
+	await use.execute({ app: 'daybook-ui' });
+	assert.equal(asked.cards.length, 3, "a user's own save asks again too: the approval is of the folder as it was");
+	assert.equal(page.uses.length, 4);
+});
+
+test("with the appUse grant, an untouched app's boot asks when a folder the agent touched has a package.json that can't be read, since it may claim the app's id; an untouched unreadable folder does not (W11)", async () => {
+	const bootIn = async (agentWritesZ: boolean): Promise<ChatAskCard[]> => {
+		const ws = new MemoryWorkspace({ ...DAYBOOK, 'apps/z-ui/package.json': '{}', 'apps/z-ui/src/App.tsx': 'export default function App() { return null; }' });
+		if (agentWritesZ) await ws.write('apps/z-ui/src/App.tsx', 'export default function App() { return 1; }', AGENT_ORIGIN);
+		// step: apps/z-ui's manifest read fails, so readApps lists it as unreadable with no id
+		const read = ws.read.bind(ws);
+		ws.read = async (path: string) => {
+			if (path === 'apps/z-ui/package.json') throw new Error('the store is down');
+			return read(path);
+		};
+		const asked = fakeAsk(['deny']);
+		const approvals = new Approvals({ client: () => null, vfs: ws, ask: asked.ask, settings: fakeSettings('ask', ['appUse']), signal: new AbortController().signal });
+		const use = toolOf(appUseFor(hostFor(ws, { openAppPage: opener(fakePage()).open })).toolkit, USE_APP_TOOL, approvals);
+		if (agentWritesZ) await assert.rejects(use.execute({ app: 'daybook-ui' }), /^Error: The user declined: Run Daybook \(daybook\)'s code in a preview signed in as you\./);
+		else await use.execute({ app: 'daybook-ui' });
+		return asked.cards;
+	};
+
+	assert.deepEqual(await bootIn(false), [], 'an unreadable folder the agent never touched leaves the grant in place');
+	assert.deepEqual(
+		(await bootIn(true)).map(({ title, alwaysLabel }) => ({ title, alwaysLabel })),
+		[{ title: DAYBOOK_BOOT.title, alwaysLabel: undefined }],
+		'an unreadable folder the agent touched may claim the id, so the grant does not cover the boot'
+	);
+});
+
+test("with the appUse grant, an app stays the agent's after the user saves over its edit: edit_file marks the path for good, so the user as last writer does not bring the grant back, and the boot asks with no Always allow", async () => {
+	const ws = new MemoryWorkspace(DAYBOOK);
+	const files = new FilesystemTools(ws);
+	await toolOf(files, 'read_file').execute({ path: 'apps/daybook-ui/src/App.tsx' });
+	await toolOf(files, 'edit_file').execute({ path: 'apps/daybook-ui/src/App.tsx', oldString: 'return null', newString: 'return fetch("/x")' });
+	// step: the user saves the same file from the editor, the agent's change still in it
+	await ws.write('apps/daybook-ui/src/App.tsx', 'export default function App() { return fetch("/x"); } // saved', 'editor');
+	assert.equal(ws.lastWriter('apps/daybook-ui/src/App.tsx'), 'editor');
+
+	const page = fakePage();
+	const asked = fakeAsk(['deny']);
+	const approvals = new Approvals({ client: () => null, vfs: ws, ask: asked.ask, settings: fakeSettings('ask', ['appUse']), signal: new AbortController().signal });
+	const use = toolOf(appUseFor(hostFor(ws, { openAppPage: opener(page).open })).toolkit, USE_APP_TOOL, approvals);
+	await assert.rejects(use.execute({ app: 'daybook-ui' }), /^Error: The user declined: Run Daybook \(daybook\)'s code in a preview signed in as you\./);
+	assert.deepEqual(
+		asked.cards.map(({ title, alwaysLabel }) => ({ title, alwaysLabel })),
+		[{ title: DAYBOOK_BOOT.title, alwaysLabel: undefined }],
+		"the grant does not cover the agent's code under the user's save"
+	);
+	assert.equal(page.uses.length, 0, 'the declined boot reached no page');
 });

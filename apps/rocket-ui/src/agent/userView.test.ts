@@ -505,6 +505,40 @@ test("D8: a builder opened by folder that the user made theirs with Reload previ
 	session.dispose();
 });
 
+test("D8: a re-scan's new session of a user's builder that held the agent's changes holds them too: it reads nothing, says HELD_MESSAGE, and builds only after the user's Reload preview; a by-folder session stays the agent's", async (t) => {
+	const client = storeClient();
+	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => client);
+	await createWorkspace({ hostAppId: 'test.app', autoCommit: true, scope: { kind: 'team', teamId: 'd8-carry' } });
+	const session = builderSession(client, 'daybook', 'daybook-ui', 'Daybook', { byFolder: false, holdAgentChanges: true });
+	const statuses: WatchStatus[] = [];
+	session.subscribeWatch((status) => void statuses.push(status));
+	const inner = session as unknown as ChangeInner;
+	inner.monaco = {};
+	let reads = 0;
+	inner.readSources = async () => {
+		reads += 1;
+		return new Map();
+	};
+
+	// step: the replacement's first attach reads nothing: the files hold the agent's changes the old session held
+	await session.attachPreview(fakePreview().win);
+	assert.equal(reads, 0, 'nothing was read');
+	assert.deepEqual(statuses[statuses.length - 1], { state: 'error', reason: HELD_MESSAGE });
+	assert.deepEqual([session.agentOpened, session.adoptsExternalChanges, session.holdsAgentChanges, session.awaitingApproval], [false, false, true, true]);
+
+	// step: the user's Reload preview lets them in, and the builder is the user's, live again
+	session.approveByUser();
+	await inner.queueBuild();
+	assert.equal(reads, 1, 'the reload built');
+	assert.deepEqual([session.agentOpened, session.adoptsExternalChanges, session.holdsAgentChanges], [false, true, false]);
+	session.dispose();
+
+	// step: a by-folder session is the agent's held one whatever the old session held
+	const byFolder = builderSession(client, 'daybook', 'daybook-ui', 'Daybook', { byFolder: true, holdAgentChanges: true });
+	assert.deepEqual([byFolder.agentOpened, byFolder.holdsAgentChanges], [true, false]);
+	byFolder.dispose();
+});
+
 test("D8: show_view on the user's own open builder shows it without adopting the agent's held change, and a check never borrows a builder that holds one", async (t) => {
 	const client = storeClient();
 	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => client);
@@ -615,6 +649,55 @@ test("a hidden preview's FIRST build (the boot) asks the folder's boot approval 
 	assert.equal(read, false, 'nothing was read');
 	assert.deepEqual(refused.statuses[refused.statuses.length - 1], { state: 'error', reason: 'The user declined' });
 	refused.hidden.dispose();
+});
+
+test("a reload of a hidden preview while its FIRST build waits on the boot approval links that build's approved snapshot, never a second, unasked read of the files; after a no it builds nothing", async (t) => {
+	const client = storeClient();
+	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => client);
+	const ws = await createWorkspace({ hostAppId: 'test.app', autoCommit: true, scope: { kind: 'team', teamId: 'reload-in-boot' } });
+	await ws.view.write('apps/daybook-ui/src/App.tsx', 'export default 1;\n', 'editor');
+	/** Boots a hidden preview whose boot approval waits until `answer` is called, then reloads its preview while it waits. */
+	const reloadDuringAsk = async (answer: 'yes' | 'no'): Promise<{ asked: number; reads: number; last: WatchStatus }> => {
+		const hidden = new WebDevSession(client, 'daybook', 'daybook-ui', 'Daybook', { hidden: true, adoptExternalChanges: false });
+		const statuses: WatchStatus[] = [];
+		hidden.subscribeWatch((status) => void statuses.push(status));
+		const inner = hidden as unknown as ChangeInner;
+		inner.monaco = {};
+		let reads = 0;
+		inner.readSources = async () => {
+			reads += 1;
+			return new Map();
+		};
+		let asked = 0;
+		let release: () => void = () => undefined;
+		const gate = new Promise<void>((resolve) => (release = resolve));
+		hidden.confirmNextBuild(async () => {
+			asked += 1;
+			await gate;
+			if (answer === 'no') throw new Error('The user declined');
+		});
+		const boot = hidden.attachPreview(fakePreview().win);
+		for (let i = 0; i < 200 && asked === 0; i++) await new Promise((resolve) => setTimeout(resolve, 5));
+		assert.equal(asked, 1, 'the boot asked');
+		// step: the preview reloads while the card is open
+		await hidden.attachPreview(fakePreview().win);
+		release();
+		await boot;
+		await hidden.settled({ limitMs: 2_000 });
+		const last = statuses[statuses.length - 1]!;
+		hidden.dispose();
+		return { asked, reads, last };
+	};
+
+	// step: a yes: one ask, one read; the reload links what was read under it
+	const yes = await reloadDuringAsk('yes');
+	assert.deepEqual([yes.asked, yes.reads], [1, 1], 'the reload read nothing unasked');
+	assert.match(JSON.stringify(yes.last), /has no src\/AppDescriptor\.ts/);
+
+	// step: a no: nothing is read, by the boot or the reload, and the watch says nothing was approved
+	const no = await reloadDuringAsk('no');
+	assert.deepEqual([no.asked, no.reads], [1, 0], 'nothing was read');
+	assert.equal(no.last.state, 'error');
 });
 
 test("a folder's Monaco models are lent only within one workspace: another team's same-named folder waits until that team's session lets go", async (t) => {
