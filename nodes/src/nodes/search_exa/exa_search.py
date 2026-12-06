@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import ipaddress
 import json
-import os
 import socket
 from typing import Any, Dict, List, Mapping
 from urllib.parse import urlparse
@@ -140,9 +139,6 @@ class ExaSearch(ChatBase):
         return answer
 
     def _sanitize_result_urls(self, value: Any) -> Any:  # noqa: ANN401
-        if os.environ.get('RR_MOCK'):
-            return value
-
         if isinstance(value, list):
             sanitized_items = []
             for item in value:

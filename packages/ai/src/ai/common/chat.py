@@ -112,6 +112,12 @@ _CALL_KEYS = frozenset({'model', 'customModel', 'modelTotalTokens', 'modelOutput
 #: the provider under this name instead of running on a default model.
 UNBOUND_MODEL = 'model-is-bound-per-call'
 
+#: The key an OpenAI-compatible client is given for a local server that takes any
+#: key (Ollama and the like). The ``openai`` SDK and LangChain read OPENAI_API_KEY
+#: when the key is None, and refuse an empty one in their own words, so a keyless
+#: endpoint gets this fixed text instead (R424).
+KEYLESS_API_KEY = 'dummy-key'
+
 #: The most handles one chat keeps in its keyed cache (plan 4.1 rule 4: a
 #: cache on the control's IGlobal is bounded). Each is rebuilt on demand.
 _KEYED_LIMIT = 16
@@ -393,10 +399,13 @@ class ChatBase:
         """
         Return the raw ``openai`` client of this call's endpoint, or None.
 
-        Built once per endpoint from the LangChain object's base URL and key
-        (the environment's), so a driver whose endpoint varies with the call
-        gets the matching client. None for a driver without a base URL (plain
-        OpenAI, Anthropic) or without the ``openai`` SDK.
+        Built once per endpoint from the LangChain object's base URL and the key
+        that object holds, so a driver whose endpoint varies with the call gets
+        the matching client. An object that holds no key belongs to a node that
+        accepted a keyless endpoint (its own base URL, a local server), and the
+        client gets ``KEYLESS_API_KEY``: never None, which the SDK would replace
+        with OPENAI_API_KEY. None for a driver without a base URL (plain OpenAI,
+        Anthropic) or without the ``openai`` SDK.
         """
         llm = self._llm_for()
         base_url = getattr(llm, 'openai_api_base', None)
@@ -404,6 +413,8 @@ class ChatBase:
             return None
         key = getattr(llm, 'openai_api_key', None)
         api_key = key.get_secret_value() if hasattr(key, 'get_secret_value') else key
+        if api_key is None or (isinstance(api_key, str) and not api_key.strip()):
+            api_key = KEYLESS_API_KEY
 
         def build() -> Any:
             try:

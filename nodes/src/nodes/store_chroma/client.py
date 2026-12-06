@@ -38,10 +38,10 @@ builds makes an ``httpx.Client`` that trusts the environment (``HTTP_PROXY``,
 client's) and calls the server from its constructor. :class:`EgressClient`
 puts the node's own client (:func:`ai.egress.client.http_client`: the proxy's
 hooks, the hop's TLS, ``trust_env`` off) in place of each before its first
-request, and refuses to open if it could not. Its ``Settings`` are pinned
-where the environment or a ``.env`` could send a request elsewhere or add a
-credential; the variables that did so before are named in a warning and
-otherwise ignored.
+request, and refuses to open if it could not. Its ``Settings`` come from the
+node alone (R427): the fields that could send a request elsewhere or add a
+credential are pinned, and no environment variable or ``.env`` is read, not
+even to name the variables that did so before.
 """
 
 import os
@@ -50,13 +50,12 @@ from depends import depends
 requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt'
 depends(requirements)
 
-from typing import Any, Callable, List, Optional
+from typing import Any, Callable, Optional
 
 import httpx
 from chromadb.api.client import Client
 from chromadb.config import APIVersion, Settings
 from chromadb.errors import ChromaError
-from rocketlib import warning
 
 from ai.egress.client import REFUSED_HEADER, Credential, http_client, proxy_refusal
 
@@ -78,16 +77,6 @@ PINNED_SETTINGS = {
     'chroma_client_auth_credentials': None,
     'chroma_auth_token_transport_header': None,
     'chroma_overwrite_singleton_tenant_database_access_from_auth': False,
-}
-
-#: What a variable that changed chromadb's TLS or credential before now means, by setting.
-_IGNORED = {
-    'chroma_server_ssl_verify': "the proxy verifies the server, against the Chroma connection's CA certificate if it has one",
-    'chroma_client_auth_provider': "the token is the Chroma connection's (API key or token, or Bearer token)",
-    'chroma_client_auth_credentials': "the token is the Chroma connection's (API key or token, or Bearer token)",
-    'chroma_auth_token_transport_header': "the token is the Chroma connection's (API key or token, or Bearer token)",
-    'chroma_overwrite_singleton_tenant_database_access_from_auth': "the node's tenant and database are used as configured",
-    'chroma_server_api_default_path': f"the node calls Chroma's {APIVersion.V2.value} API",
 }
 
 
@@ -133,27 +122,6 @@ def _refusal_behind(error: BaseException) -> Optional[ChromaRefused]:
         seen.add(id(error))
         error = error.__cause__ or error.__context__
     return None
-
-
-def ignored_variables(ambient: Settings) -> List[str]:
-    """
-    The warnings for the variables the environment (or a .env) sets that no longer change the node's client.
-
-    Each names its variable and never its value: a credential may be one.
-
-    Args:
-        ambient: chromadb's settings as the environment and a .env make them.
-
-    Returns:
-        One warning per variable set, in a fixed order.
-    """
-    found = []
-    for name, meaning in _IGNORED.items():
-        value = getattr(ambient, name, None)
-        if value is None or value == PINNED_SETTINGS[name]:
-            continue
-        found.append(f'{name.upper()} is set for this engine and no longer changes store_chroma: {meaning}')
-    return found
 
 
 def _failure(error: BaseException) -> str:
@@ -280,14 +248,35 @@ class EgressClient(Client):
                 session.close()
 
 
+class _NodeSettings(Settings):
+    """
+    chromadb's settings taken from the arguments alone, never from the environment (R427).
+
+    chromadb's ``Settings`` is a pydantic ``BaseSettings``: left to itself it
+    reads every field from the environment and from a ``.env`` file in the
+    working directory. Keeping only the init source is pydantic-settings' own
+    way to turn the others off, so a field the node does not set is chromadb's
+    default, never the engine's.
+    """
+
+    @classmethod
+    def settings_customise_sources(
+        cls, settings_cls, init_settings, env_settings, dotenv_settings, file_secret_settings
+    ) -> tuple:
+        """Return the init source only: no environment variable, ``.env`` file or secrets directory."""
+        return (init_settings,)
+
+
 def settings_for(proxy_url: str) -> Settings:
     """
-    The chromadb settings for a client of the proxy's URL, pinned where the environment could redirect it.
+    The chromadb settings for a client of the proxy's URL, taken from nothing but the node (R427).
 
     The URL is the host: chromadb then takes its scheme, host, port and path
-    as they are and appends ``/api/v2``. The connection limits
-    (``CHROMA_HTTP_KEEPALIVE_SECS``, ``CHROMA_HTTP_MAX_CONNECTIONS`` ...) are
-    read from the environment as before, and shape the pool to the proxy.
+    as they are and appends ``/api/v2``. ``PINNED_SETTINGS`` are set
+    explicitly, every other field is chromadb's default (the connection
+    limits ``CHROMA_HTTP_KEEPALIVE_SECS``, ``CHROMA_HTTP_MAX_CONNECTIONS`` ...
+    are no longer read from the environment), and Chroma's anonymous product
+    telemetry is off, since only the environment could turn it off before.
 
     Args:
         proxy_url: The proxy's URL for the connection.
@@ -297,7 +286,9 @@ def settings_for(proxy_url: str) -> Settings:
     """
     url = httpx.URL(proxy_url)
     port = url.port or (443 if url.scheme == 'https' else 80)
-    return Settings(chroma_server_host=proxy_url, chroma_server_http_port=port, **PINNED_SETTINGS)
+    return _NodeSettings(
+        chroma_server_host=proxy_url, chroma_server_http_port=port, anonymized_telemetry=False, **PINNED_SETTINGS
+    )
 
 
 def connect(credential: Credential, tenant: str, database: str) -> EgressClient:
@@ -315,8 +306,6 @@ def connect(credential: Credential, tenant: str, database: str) -> EgressClient:
     Raises:
         Exception: It did not open, naming the tenant, the database and why.
     """
-    for text in ignored_variables(Settings()):
-        warning(text)
 
     def open_session(limits: httpx.Limits) -> httpx.Client:
         return http_client(

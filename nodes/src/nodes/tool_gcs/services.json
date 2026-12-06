@@ -75,7 +75,9 @@
 		// conversion (an old shape, or one still holding a dropped key, such as a
 		// key file stored with no authType, which the old node ignored for ADC)
 		// that stores no authType is refused as one that stored adc; one with
-		// neither signal is refused at start for having no connection
+		// neither signal is refused at start for having no connection. This one
+		// rule also covers an old profile-shaped pipe (gcp) that stored no
+		// authType: it is an old shape, so it is refused once, as one on adc
 		"refuse": [
 			{
 				"key": "authType",

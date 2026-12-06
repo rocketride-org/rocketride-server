@@ -1064,13 +1064,40 @@ def create_app_workspace(
                 "warning: pnpm-workspace.yaml does not claim 'apps/*' — add it so the workspace install links this app"
             )
     gitignore_path = os.path.join(ws_abs, '.gitignore')
-    wanted = ['.rocketride/', '.env', '**/node_modules/', '**/dist/']
+    # The .env family is the names an upload refuses; the three secret-free
+    # templates are re-included LAST (git's last match wins): when any ignore
+    # line is appended, every re-include is appended after it again, even one
+    # the file already holds above (a repeated line is harmless; a re-include
+    # left above a new .env.* would no longer apply). .npmrc is not listed: a
+    # token-free one is registry config. An entry counts as present only as
+    # the exact unanchored line: a root-only /.env.* or !/.env.sample does
+    # not reach apps/<app>/
+    wanted = [
+        '.rocketride/',
+        '.env',
+        '.env.*',
+        '*.env',
+        '.env-*',
+        '.env_*',
+        '.env~*',
+        '.envrc',
+        '.flaskenv',
+        '.dev.vars',
+        '.netrc',
+        '**/node_modules/',
+        '**/dist/',
+        '!.env.example',
+        '!.env.sample',
+        '!.env.template',
+    ]
     existing_ignore = ''
     if os.path.exists(gitignore_path):
         with open(gitignore_path, 'r', encoding='utf-8', errors='replace') as f:
             existing_ignore = f.read()
-    ignore_lines = re.split(r'\r?\n', existing_ignore)
-    missing = [entry for entry in wanted if not any(line.strip() == entry for line in ignore_lines)]
+    ignore_lines = {line.strip() for line in re.split(r'\r?\n', existing_ignore)}
+    ignores = [entry for entry in wanted if not entry.startswith('!') and entry not in ignore_lines]
+    negations = [entry for entry in wanted if entry.startswith('!') and (ignores or entry not in ignore_lines)]
+    missing = ignores + negations
     if missing:
         prefix = (existing_ignore.rstrip('\n') + '\n') if existing_ignore else ''
         with open(gitignore_path, 'w', encoding='utf-8', newline='') as f:

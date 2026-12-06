@@ -38,7 +38,14 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
 from ai.constants import CONST_LAUNCH_LINE_MAX_BYTES
-from hosting import HOSTED_FLAG, SHARED_HOST_FLAG
+from hosting import (
+    HOSTED_FLAG,
+    MEDIA_FFMPEG_FLAG,
+    MEDIA_FFMPEG_TIMEOUT_FLAG,
+    MODEL_SERVER_FLAG,
+    OAUTH_BROKER_FLAG,
+    SHARED_HOST_FLAG,
+)
 
 # Task subprocesses of a hosted engine get these flags on their command line
 # (see the hosting module): --hosted always, --shared-host when the task shares
@@ -47,12 +54,42 @@ from hosting import HOSTED_FLAG, SHARED_HOST_FLAG
 CONST_HOSTED_CHILD_FLAG = HOSTED_FLAG
 CONST_SHARED_HOST_CHILD_FLAG = SHARED_HOST_FLAG
 
+#: Exit when the engine's end of stdin closes: engLib core/init.cpp:34 (the task's C++ options, first wins)
+CONST_AUTOTERM_FLAG = '--autoterm'
+#: The monitor the engine reads the task's events in: engLib monitor/init.cpp:42 (C++, first wins)
+CONST_MONITOR_FLAG = '--monitor='
+#: The task's /task/data port, address and channel-token hash: ai/node.py (Python argparse, first wins)
+CONST_DATA_PORT_FLAG = '--data_port='
+CONST_DATA_HOST_FLAG = '--data_host='
+CONST_DATA_TOKEN_FLAG = '--data_token_sha256='
+
 # The engine's option saying a launch line is due on its stdin
 # (engLib/core/init.cpp): it waits for the line, and refuses to run without it
 CONST_LAUNCH_LINE_FLAG = '--launch-line'
 
 # The launch line's format; the engine refuses any other version
 LAUNCH_LINE_VERSION = 1
+
+#: Every option ``task_argv`` sets for a task, by name (no ``=``), but ``--hosted``, ``--shared-host`` and
+#: ``--modelserver``: a pipeline's own copy of one never reaches the task (task_engine
+#: ``CONST_OPERATOR_ONLY_ARGS``). The two hosting flags only make a task stricter, and ``--modelserver`` is the
+#: pipeline's on a self-hosted engine that names none (task_engine ``CONST_SHARED_ENGINE_ONLY_ARGS``).
+#: ``--launch-line`` is the server's alone: a pipeline's own would have the engine wait for a line on stdin
+#: that no launch sends.
+CONST_ENGINE_SET_ARGS = frozenset(
+    flag.rstrip('=')
+    for flag in (
+        CONST_AUTOTERM_FLAG,
+        CONST_MONITOR_FLAG,
+        CONST_DATA_PORT_FLAG,
+        CONST_DATA_HOST_FLAG,
+        CONST_DATA_TOKEN_FLAG,
+        OAUTH_BROKER_FLAG,
+        MEDIA_FFMPEG_FLAG,
+        MEDIA_FFMPEG_TIMEOUT_FLAG,
+        CONST_LAUNCH_LINE_FLAG,
+    )
+)
 
 
 def is_secret_egress_key(name: str) -> bool:
@@ -130,6 +167,15 @@ class LaunchSpec:
     args: List[str] = field(default_factory=list)
     # The model server address EAS was started with, if any
     modelserver: Optional[str] = None
+    # The server's own settings a task needs, read from the server's environment
+    # (ai.common.server_env): no task gets them in its environment, each rides
+    # its own flag (see the hosting module). None leaves the flag off
+    # The operator's self-hosted OAuth broker (RR_OAUTH_BROKER_URL): --oauth-broker=
+    oauth_broker: Optional[str] = None
+    # The FFmpeg executable the media nodes run (RR_MEDIA_FFMPEG): --media-ffmpeg=
+    media_ffmpeg: Optional[str] = None
+    # The bound on each FFmpeg encode, as text (RR_MEDIA_FFMPEG_TIMEOUT): --media-ffmpeg-timeout=
+    media_ffmpeg_timeout: Optional[str] = None
     # The engine is hosted (--saas): the task gets --hosted
     hosted: bool = False
     # The task shares the engine's host: it gets --shared-host
@@ -189,15 +235,17 @@ def task_argv(
         modelserver: The model server address as the task dials it, if any.
 
     Returns:
-        The argument list.
+        The argument list: the engine's own options first, the pipeline's (``spec.args``) last. Every parser
+        of a task's options takes the FIRST occurrence (the C++ options, rocketlib's ``hosting``, ``ai.node``),
+        and the engine drops a pipeline's own copy of each it sets besides (``CONST_ENGINE_SET_ARGS``).
     """
     # --autoterm: exit when parent dies (stdin closes)
-    args = [script, task_file, '--autoterm', '--monitor=app']
+    args = [script, task_file, CONST_AUTOTERM_FLAG, f'{CONST_MONITOR_FLAG}app']
     args.extend(
         [
-            f'--data_port={port}',
-            f'--data_host={host}',
-            f'--data_token_sha256={spec.token_sha256}',
+            f'{CONST_DATA_PORT_FLAG}{port}',
+            f'{CONST_DATA_HOST_FLAG}{host}',
+            f'{CONST_DATA_TOKEN_FLAG}{spec.token_sha256}',
         ]
     )
     if spec.hosted:
@@ -205,7 +253,15 @@ def task_argv(
     if spec.shared_host:
         args.append(CONST_SHARED_HOST_CHILD_FLAG)
     if modelserver:
-        args.append(f'--modelserver={modelserver}')
+        args.append(f'{MODEL_SERVER_FLAG}{modelserver}')
+    # The server's settings for its tasks, each only when the operator set it
+    for flag, value in (
+        (OAUTH_BROKER_FLAG, spec.oauth_broker),
+        (MEDIA_FFMPEG_FLAG, spec.media_ffmpeg),
+        (MEDIA_FFMPEG_TIMEOUT_FLAG, spec.media_ffmpeg_timeout),
+    ):
+        if value:
+            args.append(f'{flag}{value}')
     # The flag only, never the line: the engine waits for it on stdin
     if spec.launch_line is not None:
         args.append(CONST_LAUNCH_LINE_FLAG)

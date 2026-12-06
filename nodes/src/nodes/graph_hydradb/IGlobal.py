@@ -36,47 +36,13 @@ or a private deployment at the connection's Custom endpoint.
 
 from __future__ import annotations
 
-import os
 from typing import Any, Optional
-from urllib.parse import urlsplit, urlunsplit
 
 from rocketlib import IGlobalBase
 
 from ai.egress.client import http_client
 
-from .hydradb_client import DEFAULT_BASE_URL, HydraDBClient
-
-#: The variable that once chose this node's HydraDB endpoint (a private deployment).
-BASE_URL_ENV = 'HYDRA_DB_BASE_URL'
-
-#: Why the node will not start while that variable names another endpoint: it names the address, never a secret.
-BASE_URL_REFUSED = (
-    'HYDRA_DB_BASE_URL is set on this engine ({value}), but the node no longer reads it: set that endpoint as '
-    "the Custom endpoint of the node's HydraDB connection (Settings > Agent Connections), then unset the "
-    'variable; or unset it to use the public HydraDB API (https://api.hydradb.com)'
-)
-
-
-def _address(value: str) -> str:
-    """
-    An endpoint as the refusal names it: without userinfo, query or fragment, which could hold a secret.
-
-    Args:
-        value: The variable's value, trimmed.
-
-    Returns:
-        ``scheme://host[:port][/path]``; the value as written when it is no URL
-        with a host and holds none of ``@``, ``?`` or ``#``; else a fixed marker.
-    """
-    try:
-        parts = urlsplit(value)
-    except ValueError:
-        return '(an address that could not be parsed)'
-    if parts.scheme and parts.netloc:
-        return urlunsplit((parts.scheme, parts.netloc.rsplit('@', 1)[-1], parts.path, '', ''))
-    if '@' in value or '?' in value or '#' in value:
-        return '(an address that could not be parsed)'
-    return value
+from .hydradb_client import HydraDBClient
 
 
 class IGlobal(IGlobalBase):
@@ -98,28 +64,22 @@ class IGlobal(IGlobalBase):
         parameters: every client method takes the collection per call, so the
         instance passes its own.
 
+        The node reads no environment variable (R427). An engine whose
+        environment still names a private deployment in HYDRA_DB_BASE_URL, which
+        chose this node's endpoint before, is refused before launch by the
+        server (task_engine ``CONST_ENGINE_ENV_REFUSALS``), never here.
+
         Raises:
-            ValueError: HYDRA_DB_BASE_URL names an endpoint other than the public one.
             GatewayError: This engine has no egress proxy, or the node has no connection.
         """
         config = self.config
 
         self.database = config.database.strip()
 
-        # Step 1: upgrade guard. The variable chose a private deployment before;
-        # the connection's Custom endpoint does now. The node cannot see which
-        # endpoint its connection names, so while the variable names another
-        # endpoint it refuses rather than risk sending the key's memories to the
-        # public API (as the node refused before, at its default API URL). The
-        # variable is read only to refuse, never to route a call
-        legacy = os.environ.get(BASE_URL_ENV, '').strip()
-        if legacy and legacy.rstrip('/') != DEFAULT_BASE_URL:
-            raise ValueError(BASE_URL_REFUSED.format(value=_address(legacy)))
-
-        # Step 2: the connection's URL and label at the proxy; no key is in either
+        # Step 1: the connection's URL and label at the proxy; no key is in either
         credential = self.server.credential()
 
-        # Step 3: one httpx client carrying the proxy's hooks, its base URL the
+        # Step 2: one httpx client carrying the proxy's hooks, its base URL the
         # connection's at the proxy, shared by every call of this control
         self._http_client = http_client(credential)
         self.client = HydraDBClient(self.database, self._http_client)
