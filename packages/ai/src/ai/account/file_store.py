@@ -45,6 +45,7 @@ Usage:
     shared = await fs.list_dir('@Development/reports')
 """
 
+import asyncio
 import json
 import uuid
 from dataclasses import dataclass, field
@@ -68,7 +69,7 @@ from .roots import (
     parse_root,
     team_name_key,
 )
-from .store import IStore, StorageError
+from .store import IStore, StorageError, run_to_end
 
 # Sentinel file used to represent empty directories on object stores
 DIR_MARKER = '.dirmarker'
@@ -664,6 +665,10 @@ class FileHandle:
     context: Any = None
     bytes_written: int = 0
     closed: bool = False
+    # One operation at a time on the handle: a chunk write, its close (a commit), its discard and a teardown
+    # (Store._teardown_handle) never overlap, so a discard cannot strip a commit in flight nor a commit land a
+    # discarded write; whichever comes second finds the handle as the first left it
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False, compare=False)
 
 
 class FileStore:
@@ -812,20 +817,72 @@ class FileStore:
             Number of bytes written.
         """
         handle = self._get_handle(handle_id, FileHandleMode.WRITE)
-        written = await self._store.write_chunk(handle.path, handle.context, data)
-        handle.bytes_written += written
-        return written
+        async with handle.lock:
+            # Step 1: still open once it is this write's turn (a close, discard or teardown may have gone first)
+            self._check_still_open(handle)
+
+            # Step 2: the append, finished even if this caller is cancelled, so no close overtakes it
+            written = await run_to_end(self._store.write_chunk(handle.path, handle.context, data))
+            handle.bytes_written += written
+            return written
 
     async def close_write(self, handle_id: str) -> None:
-        """Close a write handle, committing the data."""
+        """
+        Close a write handle, committing the data.
+
+        Under the handle's lock (``FileHandle.lock``): a discard or teardown
+        that arrives during the commit waits for it and then finds the handle
+        closed. The commit runs to its end even when this caller is cancelled
+        (``run_to_end``), so the path's write lock is released only once the
+        backend is done: no later writer of the path can be overtaken by it.
+
+        Args:
+            handle_id: Handle returned by open_write.
+
+        Raises:
+            StorageError: If the handle is unknown, already closed or discarded, a read handle or
+                another connection's, or the commit fails.
+        """
         handle = self._get_handle(handle_id, FileHandleMode.WRITE)
-        try:
-            await self._store.close_write(handle.path, handle.context)
-        except StorageError as e:
-            # Enrich the error with bytes-written so callers can assess damage
-            raise StorageError(f'Close failed after {handle.bytes_written} bytes; file state indeterminate: {e}') from e
-        finally:
-            self._release_handle(handle)
+        async with handle.lock:
+            self._check_still_open(handle)
+            try:
+                await run_to_end(self._store.close_write(handle.path, handle.context))
+            except StorageError as e:
+                # Enrich the error with bytes-written so callers can assess damage
+                raise StorageError(
+                    f'Close failed after {handle.bytes_written} bytes; file state indeterminate: {e}'
+                ) from e
+            finally:
+                self._release_handle(handle)
+
+    async def discard_write(self, handle_id: str) -> None:
+        """
+        Close a write handle WITHOUT committing it: the file keeps the content it had before the open.
+
+        For a writer whose source failed partway: what it wrote so far never
+        reaches the file (``IStore.discard_write``). The handle is checked as
+        ``close_write`` checks it (a write handle, of this context's
+        connection), and is released, with its write lock, whatever the
+        backend answers. Under the handle's lock, as ``close_write``: a
+        discard that arrives during a commit waits for it and is then refused
+        (the handle is closed), and the discard runs to its end even when this
+        caller is cancelled.
+
+        Args:
+            handle_id: Handle returned by open_write.
+
+        Raises:
+            StorageError: If the handle is unknown, already closed or discarded, a read handle or
+                another connection's, or the backend cannot clean up (the file is untouched either way).
+        """
+        handle = self._get_handle(handle_id, FileHandleMode.WRITE)
+        async with handle.lock:
+            self._check_still_open(handle)
+            try:
+                await run_to_end(self._store.discard_write(handle.path, handle.context))
+            finally:
+                self._release_handle(handle)
 
     # =========================================================================
     # Handle-Based Read Operations
@@ -1440,6 +1497,17 @@ class FileStore:
         if handle.connection_id != self._ctx.conn_id:
             raise StorageError('Handle belongs to another connection')
         return handle
+
+    @staticmethod
+    def _check_still_open(handle: FileHandle) -> None:
+        """
+        Refuse an operation that waited for the handle's lock while another one closed or discarded the handle.
+
+        Raises:
+            StorageError: The handle was closed meanwhile (the words ``_get_handle`` uses).
+        """
+        if handle.closed:
+            raise StorageError(f'Handle already closed: {handle.handle_id}')
 
     def _release_handle(self, handle: FileHandle) -> None:
         """Remove a handle from the registry and release any write lock."""

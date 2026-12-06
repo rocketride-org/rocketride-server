@@ -49,6 +49,8 @@ logs and nothing else.
   channel slot the holder needs.
 - ``fs_open`` / ``fs_read`` / ``fs_write`` / ``fs_close`` and the whole-path
   operations, with the same arguments ``rrext_store`` takes from a client,
+  plus ``fs_discard``, a write handle closed uncommitted (the node's write
+  failed partway, so the file keeps its old content),
   inside the ``.node-storage`` folder of the resolved scope's file space and
   nowhere else. A path may begin with a scope word (``@team/x``) on the
   unscoped door; every other root, ``..`` and every escape is refused here
@@ -497,10 +499,11 @@ async def _fs_open(task: 'TaskEngine', arguments: Dict[str, Any], data: Optional
         raise ChannelRefused(f'fs_open: {e}') from None
 
     # Step 3: a binding that ended while the backend opened the file (release_binding ran before the handle
-    # existed, so it could not close it): the handle closes now, as at the binding's end, and the node is told
+    # existed, so it could not close it): the handle closes now, as at the binding's end (a write handle is
+    # discarded, so the file keeps its old content), and the node is told
     if conn_id is None or _binding_conns.get(task.engine_id, {}).get(binding) != conn_id:
         if conn_id is not None:
-            await Store.instance().close_all_handles(conn_id)
+            await Store.instance().close_all_handles(conn_id, discard=True)
         raise ChannelRefused('fs_open: the call this open belongs to has ended, and its file is not kept open')
     return ChannelReply(body=body)
 
@@ -552,6 +555,26 @@ async def _fs_close(task: 'TaskEngine', arguments: Dict[str, Any], data: Optiona
             await store.close_read(handle)
     except _NODE_ERRORS as e:
         raise ChannelRefused(f'fs_close: {_handle_refusal(e)}') from None
+    return ChannelReply(body={})
+
+
+async def _fs_discard(task: 'TaskEngine', arguments: Dict[str, Any], data: Optional[bytes]) -> ChannelReply:
+    """
+    Close a write handle without committing it: the file keeps its old content.
+
+    What a node's write sends when its source fails partway (``FilesDoor.write``):
+    the bytes written so far never reach the file. Only the binding that
+    opened the handle may discard it, as only it may close it (DA-6); a read
+    handle is refused (``Wrong handle mode``) and stays open.
+    """
+    # Step 1: the store the handle is looked up in
+    store, _ = _files(task, arguments, 'fs_discard')
+
+    # Step 2: drop the write, release the handle and its write lock
+    try:
+        await store.discard_write(str(arguments.get('handle') or ''))
+    except _NODE_ERRORS as e:
+        raise ChannelRefused(f'fs_discard: {_handle_refusal(e)}') from None
     return ChannelReply(body={})
 
 
@@ -685,16 +708,17 @@ async def release_engine(task: 'TaskEngine') -> None:
     """
     Close every file handle a launch's nodes left open through ``self.files``.
 
-    Called once from the engine's teardown: a write handle commits what was
-    written and its path lock goes, so a node that died mid-write blocks
-    nobody.
+    Called once from the engine's teardown: a write handle still open was
+    abandoned before its own ``fs_close`` (the node died mid-write), so it is
+    discarded, never committed, and the file keeps its old content; its path
+    lock goes, so it blocks nobody.
 
     Args:
         task: The engine that ended.
     """
     _binding_conns.pop(task.engine_id, None)
     for conn_id in _engine_conns.pop(task.engine_id, set()):
-        await Store.instance().close_all_handles(conn_id)
+        await Store.instance().close_all_handles(conn_id, discard=True)
 
 
 async def release_binding(task: 'TaskEngine', correlation_id: str) -> None:
@@ -704,7 +728,9 @@ async def release_binding(task: 'TaskEngine', correlation_id: str) -> None:
     Called when the binding ends (``TaskEngine.end_binding``): a file handle
     lives no longer than the binding that opened it, so no later caller's
     binding on the same control can read or write through it. A write handle
-    commits what was written, as at the engine's end.
+    still open was abandoned before its own ``fs_close`` (the call ended in an
+    exception, a cancel or a timeout), so it is discarded, never committed,
+    and the file keeps its old content, as at the engine's end.
 
     Args:
         task: The engine the binding was on.
@@ -715,10 +741,18 @@ async def release_binding(task: 'TaskEngine', correlation_id: str) -> None:
         return
     # The owner stays among the engine's (release_engine is the backstop for whatever this misses); an open
     # still waiting on the backend closes its own handle when it finds its binding gone (_fs_open, Step 3)
-    await Store.instance().close_all_handles(conn_id)
+    await Store.instance().close_all_handles(conn_id, discard=True)
 
 
 # ==== Registration ===============================================================
+
+#: The commands whose store operation runs to its end once begun (``run_to_end``:
+#: FileStore.write_chunk's append, close_write's commit, discard_write's drop). At
+#: the deadline the node is told ``timeout`` at once and the operation finishes on,
+#: holding the handle's lock: the node's next request on that handle waits for it
+#: (``FileHandle.lock``) and then finds the handle as that operation left it
+#: (``_check_still_open``). Every other command is answered once its handler ends.
+_OUTLIVES_DEADLINE = frozenset({'fs_write', 'fs_close', 'fs_discard'})
 
 for _name, _handler in (
     ('state.get', _state_get),
@@ -731,6 +765,7 @@ for _name, _handler in (
     ('fs_read', _fs_read),
     ('fs_write', _fs_write),
     ('fs_close', _fs_close),
+    ('fs_discard', _fs_discard),
     ('fs_delete', _fs_delete),
     ('fs_list_dir', _fs_list_dir),
     ('fs_mkdir', _fs_mkdir),
@@ -741,4 +776,4 @@ for _name, _handler in (
     ('fs_create_json', _fs_create_json),
     ('fs_get_json', _fs_get_json),
 ):
-    register_channel_command(_name, _handler)
+    register_channel_command(_name, _handler, outlives_deadline=_name in _OUTLIVES_DEADLINE)
