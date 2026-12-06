@@ -302,10 +302,11 @@ class Subscribers:
             warning(f'The server bus dropped a message over {CONST_SERVER_BUS_MAX_MESSAGE_BYTES} bytes')
             return 0
 
-        # Step 2: one JSON object of exactly the envelope's three keys
+        # Step 2: one JSON object of exactly the envelope's three keys; nesting
+        # past the decoder's depth (RecursionError) is dropped like any other
         try:
             envelope = json.loads(data)
-        except (TypeError, ValueError, UnicodeDecodeError):
+        except (TypeError, ValueError, UnicodeDecodeError, RecursionError):
             warning('The server bus dropped a message that is not JSON')
             return 0
         if not isinstance(envelope, dict) or set(envelope) != {'topic', 'sender', 'payload'}:

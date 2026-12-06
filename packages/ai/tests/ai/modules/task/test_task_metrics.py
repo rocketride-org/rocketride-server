@@ -1124,6 +1124,41 @@ def test_usage_unwritten_at_the_engines_end_is_carried_on_and_written_later(fake
     assert not task_metrics._CARRIED.waiting
 
 
+def test_unwritten_usage_is_carried_on_before_a_stalled_ops_stream_names_the_refused(fake_psutil, no_gpu, monkeypatch):
+    """CodeRabbit (#3750): the ops stream stalls while the last flush's refusal is named; the unwritten usage is carried on first.
+
+    One row is refused for good, the other's write fails. On the code
+    before, the refusal was named first, with no bound, and the hand-off
+    to the carrier waited behind it: an engine's end cut off there kept
+    the unwritten increment in the engine.
+    """
+    monkeypatch.setattr(task_metrics, '_CARRIED', None)
+    monkeypatch.setattr(task_metrics, '_CARRIER_TASK', None)
+
+    async def post(**row):
+        if row['resource'] == 'tokens':
+            raise UsageRefusedError('refused for good')
+        raise ConnectionError('ledger down')
+
+    tm, _ = _make_metrics(fake_psutil)
+    tm.usage_sink = task_metrics.UsageSink(post=post)
+    tm.usage_sink.post(_usage(1), {'tokens': 1.0, 'hold_time': 0.5}, requests=1)
+
+    async def stalled(kind, body):
+        await asyncio.Event().wait()
+
+    tm._ops = stalled
+
+    async def run():
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(tm._final_flush(), timeout=0.5)
+
+    asyncio.run(run())
+
+    assert not tm.usage_sink.waiting, 'handed on before the ops stream stalled'
+    assert task_metrics._CARRIED is not None and len(task_metrics._CARRIED.unconfirmed) == 1
+
+
 def test_the_last_usage_is_written_when_the_final_report_cannot_read_the_rates(fake_psutil, no_gpu, monkeypatch):
     """Review item 9: the rates cannot be read at the engine's end; the waiting increment is still written.
 
@@ -2420,6 +2455,29 @@ def test_the_engines_end_makes_every_claimed_tree_final(fake_psutil, no_gpu, mon
     assert ('a', {'tokens': 3.0}, 0) in posts and tm.traces == {}
 
 
+def test_a_failure_finalizing_a_tree_at_its_bindings_end_is_logged_never_raised_into_the_close(
+    fake_psutil, no_gpu, monkeypatch
+):
+    """CodeRabbit (#3750): the rates cannot be read when the server ends a binding whose last copy is in.
+
+    ``end_tree`` runs inside ``TaskEngine.end_binding``: on the code before,
+    the failure raised out of it and cut that close short (its handles'
+    release never scheduled).
+    """
+    errors = []
+    monkeypatch.setattr(task_metrics, 'error', errors.append)
+    tm, _, _ = _engine_metrics(fake_psutil, {1: 'a'})
+    tm.merge_subprocess_metrics(_gpu_copy(1, 600.0, closed=True))  # its last copy is in; the binding not ended yet
+    assert 1 in tm.traces and 1 in tm._engine_final
+    monkeypatch.setattr(
+        sys.modules['ai.account'].account, 'get_billing_rates', MagicMock(side_effect=RuntimeError('rates unreachable'))
+    )
+
+    tm.end_tree(1)
+
+    assert len(errors) == 1 and 'request tree 1' in errors[0] and 'rates unreachable' in errors[0]
+
+
 def test_an_end_for_a_tree_never_seen_is_forgotten_after_the_wait(fake_psutil, no_gpu, monkeypatch):
     """A binding whose tree booked nothing: its end is kept for the wait, then forgotten (no entry per binding for the engine's life)."""
     now = [1000.0]
@@ -2926,9 +2984,12 @@ def test_gpu_named_onto_a_foreign_trace_through_add_time_to_charges_nobody(fake_
 
     tm, status, posts = _engine_metrics(fake_psutil, {1: 'a', 2: 'b'})
     _busy_cpu(tm, 1000.0)
-    tm.merge_subprocess_metrics(m.report())
+    # The server ends both bindings (R327): B's tree is final and priced in
+    # this report, so GPU booked onto it would be charged here
+    tm.merge_subprocess_metrics(_ended(tm, m.report()))
     _report(tm, monkeypatch)
 
+    assert 2 in tm._final_usage, "B's tree was final, so a GPU figure on it would have been priced"
     assert tm.control_tokens('b')['gpu_inference'] == 0.0 and tm.control_tokens('b')['gpu_memory'] == 0.0
     assert _cpu_shares(posts) == pytest.approx({'a': 0.5, 'b': 0.5})
     assert _posted_tokens(posts) == pytest.approx(1.0)  # the CPU split alone

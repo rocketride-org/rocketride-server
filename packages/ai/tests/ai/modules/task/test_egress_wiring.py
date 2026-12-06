@@ -486,6 +486,38 @@ async def test_a_rows_forget_on_one_server_process_drops_its_grants_on_every_oth
     assert order == [('A', 'row-1'), ('published', 'row-1'), ('B', 'row-1'), ('C', 'row-1')]
 
 
+def test_threads_that_reach_the_bus_sender_id_together_all_get_the_one_id_it_keeps(monkeypatch):
+    """
+    Forgets publish from worker threads: two at first use must not each mint an id.
+
+    A message sent under an id a second mint replaced would come back from
+    the bus as another process's, and its forget would be applied again.
+    """
+    ts = _server()
+    minted = itertools.count()
+
+    def slow_uuid4():
+        # A mint slow enough that every thread reaches it before the first one returns
+        time.sleep(0.05)
+        return SimpleNamespace(hex=f'sender-{next(minted)}')
+
+    monkeypatch.setattr('ai.modules.task.task_server.uuid', SimpleNamespace(uuid4=slow_uuid4))
+    start = threading.Barrier(4)
+    got: List[str] = []
+
+    def first_use() -> None:
+        start.wait()
+        got.append(ts._bus_sender_id())
+
+    threads = [threading.Thread(target=first_use) for _ in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert got == [ts._bus_sender] * 4
+
+
 async def test_a_server_process_alone_forgets_once_and_hears_another_processs_forget(monkeypatch, bus):
     """The OSS case (one process, the in-process bus): its own message is skipped; one from another sender is applied."""
     order: List[Any] = []
