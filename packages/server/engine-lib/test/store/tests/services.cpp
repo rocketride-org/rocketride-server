@@ -5412,10 +5412,23 @@ TEST_CASE("store::Services::secretFieldsRemaining") {
     const auto &byType = (*schemas)["services"];
     REQUIRE(byType.isObject());
 
-    std::vector<Text> found;
-    for (const auto &type : byType.getMemberNames()) {
+    // A registry that listed nothing would let every assertion below pass
+    // while measuring nothing at all. 36 services carry a secret path today,
+    // so the registry must list at least that many for this to mean anything
+    const auto types = byType.getMemberNames();
+    INFO("services listed: " << types.size());
+    REQUIRE(types.size() >= 36);
+
+    std::vector<Text> found, unreadable;
+    for (const auto &type : types) {
         auto def = IServices::getServiceDefinition(Text{type});
-        if (!def) continue;
+        if (!def) {
+            // A listed service whose definition does not load would hide its
+            // secret paths from this list entirely: a service that cannot be
+            // read is not a service with no secrets
+            unreadable.push_back(Text{type});
+            continue;
+        }
         for (const auto &[path, kind] : (*def)->secureParameters)
             if (kind == PARAM_TYPE::SECURE)
                 found.push_back(_ts(Text{type}, " ", path));
@@ -5425,15 +5438,18 @@ TEST_CASE("store::Services::secretFieldsRemaining") {
     // The remaining list, readable off a run
     for (const auto &row : found) WARN(row);
 
-    // Every live secret field a shipped node still declares. The conversion to
-    // credentials empties it; the removal opens when it is empty
-    // 56 paths, as the engine registers them today. The conversion to
-    // credentials empties this list; the removal opens when it is empty.
-    // ms-sharepointcpp is a C++ endpoint whose secret sits under
-    // parameters., which a walk of resolved properties does not reach
-    // 48 paths, measured on the v3 tip a94fc79ed5 (after #3765, which moved
-    // eight onto connections). The conversion to credentials empties this
-    // list; the removal of the sealing opens when it is empty
+    // Named rather than counted, so a failure says which
+    for (const auto &type : unreadable)
+        WARN(_ts("definition did not load: ", type));
+    INFO("services whose definition did not load: " << unreadable.size());
+    REQUIRE(unreadable.empty());
+
+    // The 48 paths measured on the v3 tip a94fc79ed5, after #3765 moved
+    // eight onto connections. Each row is `<logical type> <registered path>`,
+    // the spelling the engine registers, which is what a conversion deletes
+    // here in the same change. Emptying this list is the gate on removing the
+    // sealing: with it empty, the assertions below read "no shipped node
+    // declares a secret field"
     const std::vector<Text> allowed = {
         "aparavi_aql password",
         "db_arango token.token",
