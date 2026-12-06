@@ -104,6 +104,10 @@ class CredentialRecord(CredentialSummary):
             person reads; absent when it serves it. A credential saved with
             an address of its own before its type had a fixed one has it. It
             is still listed, and may still be changed or deleted.
+        sendingTo: Where its key goes, on an ``update`` that carried the
+            key: its plain sending fields (endpoint, region, host, port,
+            TLS) as the proxy reads them, never a secret, so the person
+            entering the key sees where it will go. Absent otherwise.
     """
 
     fields: dict[str, Any]
@@ -113,6 +117,7 @@ class CredentialRecord(CredentialSummary):
     canEdit: bool
     usedBy: NotRequired[int]
     problem: NotRequired[str]
+    sendingTo: NotRequired[dict[str, Any]]
 
 
 class CredentialTargetResult(TypedDict):
@@ -213,6 +218,10 @@ class CredentialTypeInfo(TypedDict):
         scopePatterns: True on a type whose scopes may be patterns (a
             storage type: ``*`` is every bucket in the account); absent
             otherwise.
+        sendingFields: The paths of the fields that decide where its key
+            goes, or how safely (its endpoint, region, host, port, TLS): an
+            edit that changes one must send the key again, or ``update``
+            refuses it. Absent from a server before it.
     """
 
     type: str
@@ -220,6 +229,7 @@ class CredentialTypeInfo(TypedDict):
     description: str
     fields: list[dict[str, Any]]
     scopePatterns: NotRequired[bool]
+    sendingFields: NotRequired[list[str]]
 
 
 class ConnectionLevel(TypedDict):
@@ -274,6 +284,8 @@ class AgentNode(TypedDict):
         scopes: What it needs, resolved from its config: scope names and
             targets (a collection's name); a connection must allow each.
         choices: The choices made for it.
+        provider: The node's component (``store_postgres``), when the
+            server records it: what a Test for the node checks it needs.
     """
 
     nodeId: str
@@ -281,6 +293,7 @@ class AgentNode(TypedDict):
     type: str
     scopes: list[str]
     choices: NodeChoices
+    provider: NotRequired[str]
 
 
 class AgentConnections(TypedDict):

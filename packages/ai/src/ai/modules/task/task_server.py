@@ -167,6 +167,8 @@ from .task_engine import (
     component_facts,
     db_access,
     db_identity,
+    decoded_parameter_refusal,
+    hosted_pipeline_args_refusal,
     hosted_refusal,
     resolve_parameter_tokens,
     secure_parameter_nodes,
@@ -5109,7 +5111,9 @@ class TaskServer(DAPBase):
                 TASK_AUTH_REQUIRED naming every node no keyring row can be
                 chosen for.
             OutOfCreditsError: A dev run whose org may not spend.
-            ValueError: The hosted policy refuses the spec, or a node's
+            ValueError: A pre-launch refusal (a node's variable still set on
+                the engine, the hosted policy, or on a hosted engine a pipeline
+                argument its launch would refuse) refuses the spec, or a node's
                 credential cannot be served (no egress proxy, a type the
                 proxy does not know).
             PermissionError: A database the spec uses is denied, or a spec on
@@ -5191,12 +5195,23 @@ class TaskServer(DAPBase):
         except CallerConfigError as exc:
             raise TaskError(TaskError.INVALID_ARGUMENT, f'The pipeline cannot start: {exc}', field=exc.path) from exc
 
-        # Step 7: the hosted policy (nosaas nodes, the stdio MCP transport)
-        # holds for EVERY control before it holds an engine, a warm one
-        # included: an engine's own start checked its first control only
+        # Step 7: the pre-launch refusals hold for EVERY control before it holds
+        # an engine, a warm one included (an engine's own start checked its first
+        # control only): on every engine, a node whose engine environment still
+        # sets a variable it once read (R427); on a hosted one, the hosted policy
+        # (nosaas nodes, the stdio MCP transport)
         refusal = hosted_refusal(resolve_pipeline_env(control.pipeline, control.env))
         if refusal:
             raise ValueError(refusal)
+
+        # Step 7a: on a hosted engine, the pipeline's own arguments by the policy its launch applies
+        # (hosted_pipeline_args_refusal, which TaskEngine.start_task asks again): refused here, before a
+        # restart or a submit puts the spec on the control and lets go of the engine it runs on, never first
+        # by the start of the engine the next request would launch
+        if _is_saas_engine():
+            refusal = hosted_pipeline_args_refusal(list(launch_args.get('args') or []))
+            if refusal:
+                raise ValueError(refusal)
 
         # Step 8: the RocketRide cloud databases, authorized for EVERY control
         # as its own run before it holds an engine (SDD 4.4): an engine's own
@@ -5723,6 +5738,9 @@ class TaskServer(DAPBase):
 
         Raises:
             TaskError: TASK_ENGINE_START_FAILED when the spec cannot be keyed.
+            ValueError: On a hosted engine, a secure parameter whose decoded
+                value holds the engine's ``$ENV[...]`` macro (the pre-launch
+                refusal's words).
         """
         try:
             # Step 1: the content. Parameter tokens are decoded here when the
@@ -5740,6 +5758,11 @@ class TaskServer(DAPBase):
                 address=control.address,
                 engineKey='',
             ) from exc
+        # Step 1a: on a hosted engine, the decoded values, filled from the control's own, may not hold the
+        # engine's $ENV[...] macro either: the pre-launch refusal read them still encoded (R468 (b))
+        refusal = decoded_parameter_refusal(spec, control.env)
+        if refusal:
+            raise ValueError(refusal)
         # Step 2: the engine properties. Policy outside @spec; a @spec call's
         # own threads/args, when they depart from policy, key an engine of
         # their own
@@ -5764,6 +5787,36 @@ class TaskServer(DAPBase):
             control_id=control.control_id,
         )
         return key, threads, content
+
+    @staticmethod
+    def _retained_spec(control: TaskControl) -> Dict[str, Any]:
+        """
+        The control's retained decoded settings as a spec: each component's id and provider, with its kept ``config``.
+
+        ``control.config`` holds each component's config by stack index as ``_engine_shape`` stored it, its
+        parameter tokens decoded, and is what the control's open carries to the engine (``caller_config``). Put
+        back on its component, in that same stack order, so a refusal names the component and the field.
+
+        Args:
+            control: The control (its pipeline, index map and config set).
+
+        Returns:
+            ``{'components': [{id, provider, config}, ...]}``, one entry per component the control keeps a config for.
+        """
+        # A control that keeps no decoded config (none admitted yet, or no index map to place it by) has nothing
+        if not control.config or control.index_map is None:
+            return {'components': []}
+        components = control.index_map.order((control.pipeline or {}).get('components', []) or [])
+        return {
+            'components': [
+                {
+                    **{field: component[field] for field in ('id', 'provider') if field in component},
+                    'config': stored,
+                }
+                for component, stored in zip(components, control.config)
+                if isinstance(component, dict)
+            ]
+        }
 
     @staticmethod
     def _presenting_credential(conn: Optional[TaskConn]) -> Optional[str]:
@@ -6173,6 +6226,23 @@ class TaskServer(DAPBase):
             # Step 1c: kept only when no restart began while it was asked
             if control.pipeline is asked_for and control.restarting is None:
                 break
+
+        # Step 1d: the pre-launch refusals again, as _build_spec's Step 7 words them, on the spec and values the
+        # engine is about to start with. A shared engine's own start sees only its shape, so this is the check
+        # between a dormant control and its new engine; the rules are read now (the engine's environment, the
+        # node definitions, whether it is hosted), not when the control was first admitted. No await since
+        # Step 1c, so the spec checked is the one captured below
+        refusal = hosted_refusal(resolve_pipeline_env(control.pipeline, control.env))
+        if refusal:
+            raise ValueError(refusal)
+
+        # Step 1e: and the settings the control keeps DECODED (``config``, from _engine_shape's decoded spec), which
+        # its open carries to the engine: the check above reads the spec with its parameter tokens still encoded,
+        # and a join of an engine already running never reaches TaskEngine.start_task's decoded check, so a control
+        # admitted while the engine was self-hosted is asked again here, as _engine_shape asks a new one (R468 (b))
+        refusal = decoded_parameter_refusal(self._retained_spec(control), control.env)
+        if refusal:
+            raise ValueError(refusal)
         control.db_approved = approved
 
         # Step 2: the engine to start or join: the one a restart moved the

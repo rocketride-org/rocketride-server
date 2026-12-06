@@ -64,9 +64,11 @@ from ..task_credentials import (
     record_requirements,
 )
 from ..task_convert import convert_pipeline
-from ..types import SessionChanged, session_standing
+from ..types import SessionChanged, session_standing, standing_holds
 from ..pipeline import (
     MultipleSourcesError,
+    _holds_engine_env_macro,
+    engine_env_macro_errors,
     resolve_implied_source,
     resolve_pipeline_env,
     substituted_env,
@@ -210,6 +212,60 @@ def _restored_diagnostics(
                 diagnostic['id'] = ids[entry['id']]
             restored[kind].append(diagnostic)
     return restored
+
+
+def _resolved_env_macro_errors(submitted: Dict[str, Any], env: Dict[str, str]) -> list:
+    """
+    Where a pipeline holds the engine's ``$ENV[...]`` macro only once its ``${ROCKETRIDE_*}`` references resolve.
+
+    A hosted start checks the pipeline as it will run (``task_engine.hosted_refusal`` on
+    ``resolve_pipeline_env``), so a reference whose value holds the macro refuses the run. Each string is
+    resolved by that same function, and the walk is ``engine_env_macro_errors``'s, over a copy that keeps the
+    SUBMITTED keys and component names: an error names the field or reference as written, never the resolved
+    text. A key whose resolved form holds the macro takes that form in the copy, where it is named by its
+    position only. A place the submitted text already holds the macro is left to the submitted pass.
+
+    Args:
+        submitted: The pipeline as submitted (its references unresolved).
+        env: The values its references resolve from (the validation's merged environment).
+
+    Returns:
+        Error entries ``{id, message}`` the submitted pass does not give; empty when none.
+    """
+
+    def resolved(text: str) -> str:
+        """``text`` with its references resolved as the start resolves them."""
+        return resolve_pipeline_env({'text': text}, env)['text']
+
+    def copy_resolved(value: Any) -> Any:
+        """``value`` with its strings resolved and its keys as submitted, unless a key resolves to the macro."""
+        if isinstance(value, str):
+            return resolved(value)
+        if isinstance(value, dict):
+            out = {}
+            for key, item in value.items():
+                after = resolved(key) if isinstance(key, str) else key
+                out[after if isinstance(after, str) and _holds_engine_env_macro(after) else key] = copy_resolved(item)
+            return out
+        if isinstance(value, (list, tuple)):
+            return [copy_resolved(item) for item in value]
+        return value
+
+    # Step 1: the copy, each component named as submitted (a reference in an id or a provider is refused by
+    # validate_placeholders, and its resolved text must not name the component here)
+    probe = copy_resolved(submitted)
+    components = submitted.get('components')
+    probed = probe.get('components')
+    if isinstance(components, list) and isinstance(probed, list):
+        for before, after in zip(components, probed):
+            if isinstance(before, dict) and isinstance(after, dict):
+                for field in ('id', 'provider'):
+                    if field in before:
+                        after[field] = before[field]
+
+    # Step 2: what the resolved values add to what the submitted text already gives
+    own = {entry['message'] for entry in engine_env_macro_errors(submitted)}
+    return [entry for entry in engine_env_macro_errors(probe) if entry['message'] not in own]
 
 
 def _can_validate_echo(pipeline: Dict[str, Any]) -> bool:
@@ -463,12 +519,12 @@ class MiscCommands(DAPConn):
             # load awaits the registry and the store, and was entitled to the
             # session above: one replaced meanwhile is refused, the pipe
             # neither returned nor its requirements recorded
-            app_key = ''
+            app_key, app_org = '', ''
             if args.get(APP_ARGUMENT) is not None:
                 pipeline, ref = await resolve_app_pipe(self, args)
                 if not self._validating_still(identity, ladder_team, standing):
                     raise SessionChanged("The session changed while the app's pipe was loaded: validate it again")
-                app_key = app_key_for(ref.app_id, ref.project_id)
+                app_key, app_org = app_key_for(ref.app_id, ref.project_id), ref.org_id
             # Accept the wrapped .pipe file form too — the config is
             # whatever sits under its 'pipeline' key; everything below
             # (env resolution, source inference) walks the flat config.
@@ -633,12 +689,28 @@ class MiscCommands(DAPConn):
                 data['errors'] = list(data.get('errors') or []) + config_errors
             # Placeholders: only ROCKETRIDE_* names, only in config values (plan
             # 6.2). Checked on the SUBMITTED text, so the message names what the
-            # author wrote and is never templated; both payload forms are checked
-            placeholder_errors = validate_placeholders(
+            # author wrote and is never templated; both payload forms are checked,
+            # the single component moved into the list (and only there, so a
+            # check that walks the whole pipeline names it once, by its id)
+            as_pipeline = (
                 submitted
                 if 'components' in submitted
-                else {**submitted, 'components': [submitted.get('component') or {}]}
+                else {
+                    **{key: value for key, value in submitted.items() if key != 'component'},
+                    'components': [submitted.get('component') or {}],
+                }
             )
+            placeholder_errors = validate_placeholders(as_pipeline)
+            # A hosted engine refuses the engine's $ENV[...] macro at every start (R468 (b),
+            # task_engine.hosted_refusal), so its validate says so first: in the text as written, and in
+            # what its references resolve to (the start checks the resolved pipeline), each named as
+            # submitted, never by the resolved text
+            from ..task_engine import _is_saas_engine  # deferred: task_engine loads this command package
+
+            if _is_saas_engine():
+                placeholder_errors = placeholder_errors + engine_env_macro_errors(as_pipeline)
+                if substituted:
+                    placeholder_errors = placeholder_errors + _resolved_env_macro_errors(as_pipeline, merged_env)
             if placeholder_errors:
                 data = dict(data)
                 data['errors'] = list(data.get('errors') or []) + placeholder_errors
@@ -668,7 +740,7 @@ class MiscCommands(DAPConn):
             # scope field set from the environment refuses the pipeline before
             # any keyring is read (rule 6): nothing is read or recorded then
             if 'components' in submitted and not credentials.from_env:
-                await self._record_validated_requirements(submitted, identity, key=app_key)
+                await self._record_validated_requirements(submitted, identity, key=app_key, served_org=app_org)
 
             # The last await is behind: the credential findings were read from
             # the validating person's keyring, under their home team, so a
@@ -742,7 +814,7 @@ class MiscCommands(DAPConn):
             True while all of them are unchanged.
         """
         info = getattr(self, '_account_info', None)
-        if standing is not None and session_standing(info) != standing:
+        if standing is not None and not standing_holds(self, standing):
             return False
         return _session_identity(info) == identity and _ladder_team(info) == team_id
 
@@ -810,7 +882,7 @@ class MiscCommands(DAPConn):
         )
 
     async def _record_validated_requirements(
-        self, pipeline: Dict[str, Any], identity: Tuple[str, str], *, key: str = ''
+        self, pipeline: Dict[str, Any], identity: Tuple[str, str], *, key: str = '', served_org: str = ''
     ) -> None:
         """
         Record a validated dev pipeline's credential requirements in the keyring.
@@ -838,6 +910,9 @@ class MiscCommands(DAPConn):
             identity: ``(user id, org id)`` of the session the validation
                 began for (:func:`_session_identity`).
             key: The app pipe's key; '' for a pipeline the call sent (its dev key).
+            served_org: The org that publishes the app pipe (``AppPipeRef.org_id``):
+                another org's public app is recomputed from what ITS publisher
+                serves, as a run of it is; '' for the caller's own.
         """
         try:
             user_id, org_id = identity
@@ -855,7 +930,11 @@ class MiscCommands(DAPConn):
                 self.debug_message('The requirements of a validated pipeline were not recorded: the session changed')
                 return
             await record_requirements(
-                org_id, key or pipeline_key_for(project_id), pipeline_requirements(pipeline), user_id
+                org_id,
+                key or pipeline_key_for(project_id),
+                pipeline_requirements(pipeline),
+                user_id,
+                served_org=served_org if key else '',
             )
         except Exception as e:
             self.debug_message(f'The requirements of a validated pipeline were not recorded: {type(e).__name__}')

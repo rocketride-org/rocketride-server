@@ -15,8 +15,8 @@ connection's. Both of chromadb's servers (the client's and its admin
 client's) send through the node's one httpx client, which never follows the
 environment's ``HTTP_PROXY``. The proxy's refusal is named in its own words,
 and a failed open names the tenant, the database and why, never the proxy's
-address. The variables that changed chromadb's TLS or credential before are
-named in a warning and change nothing.
+address. The variables that changed chromadb's TLS or credential before
+change nothing, and are not read (R427).
 
 The chroma type is the engine's own answer, read from this tree's
 ``services.credentials.json``: every request the client made is one its
@@ -171,14 +171,6 @@ def standin(monkeypatch):
         yield server
 
 
-@pytest.fixture
-def warnings(monkeypatch):
-    """The warnings the node's client writes."""
-    written: List[str] = []
-    monkeypatch.setattr(chroma_client, 'warning', written.append)
-    return written
-
-
 def _chroma_type():
     """The engine's chroma type, as the proxy serves it."""
     engine = IJson.toDict(getCredentialTypes([]))
@@ -195,7 +187,7 @@ def _permits(ctype, method, path, query='', targets=TARGETS):
 # =============================================================================
 
 
-def test_every_request_goes_to_the_proxy_with_its_hooks_and_no_token(standin, warnings):
+def test_every_request_goes_to_the_proxy_with_its_hooks_and_no_token(standin):
     client = chroma_client.connect(egress_credential(standin.url), TENANT, DATABASE)
     try:
         store = Store('chroma', {'collection': 'docs', 'score': 0.5}, {}, client)
@@ -219,10 +211,9 @@ def test_every_request_goes_to_the_proxy_with_its_hooks_and_no_token(standin, wa
         # No token of the node's own: the proxy writes the connection's
         assert 'x-chroma-token' not in headers and 'authorization' not in headers
         assert headers['user-agent'].startswith('Chroma Python Client')
-    assert warnings == []
 
 
-def test_both_of_chromadbs_servers_send_through_the_nodes_one_client(standin, warnings):
+def test_both_of_chromadbs_servers_send_through_the_nodes_one_client(standin):
     client = chroma_client.connect(egress_credential(standin.url), TENANT, DATABASE)
     try:
         session = client._server._session
@@ -234,7 +225,7 @@ def test_both_of_chromadbs_servers_send_through_the_nodes_one_client(standin, wa
     assert session.is_closed
 
 
-def test_every_request_the_client_made_is_one_the_type_lets_through(standin, warnings):
+def test_every_request_the_client_made_is_one_the_type_lets_through(standin):
     ctype = _chroma_type()
     client = chroma_client.connect(egress_credential(standin.url), TENANT, DATABASE)
     try:
@@ -248,7 +239,7 @@ def test_every_request_the_client_made_is_one_the_type_lets_through(standin, war
         assert _permits(ctype, request['method'], request['path'], request['query']), request
 
 
-def test_the_proxys_refusal_is_named_in_its_own_words(standin, warnings):
+def test_the_proxys_refusal_is_named_in_its_own_words(standin):
     client = chroma_client.connect(egress_credential(standin.url), TENANT, DATABASE)
     standin.refused.add('/api/v2/version')
     try:
@@ -258,7 +249,7 @@ def test_the_proxys_refusal_is_named_in_its_own_words(standin, warnings):
         client.close()
 
 
-def test_a_failed_open_names_the_tenant_the_database_and_why_never_the_proxy(standin, warnings):
+def test_a_failed_open_names_the_tenant_the_database_and_why_never_the_proxy(standin):
     standin.refused.add(BASE)
 
     with pytest.raises(Exception) as caught:
@@ -280,7 +271,7 @@ def test_a_failed_open_names_the_tenant_the_database_and_why_never_the_proxy(sta
         '/api/v2/auth/identity',
     ],
 )
-def test_a_tenant_the_connection_does_not_list_is_the_proxys_refusal_not_chromadbs_guess(standin, warnings, refused):
+def test_a_tenant_the_connection_does_not_list_is_the_proxys_refusal_not_chromadbs_guess(standin, refused):
     standin.refused.add(refused)
 
     with pytest.raises(Exception) as caught:
@@ -307,7 +298,8 @@ def test_the_refusal_behind_chromadbs_own_error_is_found_through_its_context():
     assert chroma_client._refusal_behind(ValueError('Could not connect to tenant t.')) is None
 
 
-def test_the_variables_that_changed_tls_or_the_credential_are_named_and_change_nothing(standin, warnings, monkeypatch):
+def test_the_variables_that_changed_tls_or_the_credential_change_nothing(standin, monkeypatch):
+    """The node reads no environment (R427): the old variables are not even read to be named."""
     secret = 'token-from-the-environment'  # gitleaks:allow (a fixture: a token no request may carry)
     monkeypatch.setenv('CHROMA_SERVER_SSL_VERIFY', 'false')
     monkeypatch.setenv('CHROMA_CLIENT_AUTH_PROVIDER', 'chromadb.auth.token_authn.TokenAuthClientProvider')
@@ -317,15 +309,7 @@ def test_the_variables_that_changed_tls_or_the_credential_are_named_and_change_n
     client = chroma_client.connect(egress_credential(standin.url), TENANT, DATABASE)
     client.close()
 
-    named = ' '.join(warnings)
-    for name in (
-        'CHROMA_SERVER_SSL_VERIFY',
-        'CHROMA_CLIENT_AUTH_PROVIDER',
-        'CHROMA_CLIENT_AUTH_CREDENTIALS',
-        'CHROMA_AUTH_TOKEN_TRANSPORT_HEADER',
-    ):
-        assert name in named
-    assert secret not in named
+    assert standin.requests
     for request in standin.requests:
         assert secret not in json.dumps(request['headers'])
         assert 'x-chroma-token' not in request['headers'] and 'authorization' not in request['headers']

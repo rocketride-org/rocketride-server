@@ -1124,7 +1124,7 @@ def _instance_over(exc):
 
     @contextmanager
     def read_only_connection(conn):
-        """Yield a connection whose ``execute`` raises ``exc``.
+        """Yield a connection whose ``execute`` and ``exec_driver_sql`` raise ``exc``.
 
         Args:
             conn: The pipe's connection; not used.
@@ -1134,7 +1134,7 @@ def _instance_over(exc):
             """Raise ``exc``."""
             raise exc
 
-        yield SimpleNamespace(execute=fail)
+        yield SimpleNamespace(execute=fail, exec_driver_sql=fail, dialect=SimpleNamespace(name='sqlite'))
 
     # The pipe's own connection is real (an in-memory SQLite that pools nothing); the block handed it fails
     inst = _Instance.__new__(_Instance)

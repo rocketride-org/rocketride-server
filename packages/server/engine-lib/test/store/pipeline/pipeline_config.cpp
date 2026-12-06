@@ -233,6 +233,96 @@ TEST_CASE("PipelineConfig::secureParameters::validateRoundTrip") {
     }
 }
 
+namespace {
+// Resolve a one-component pipeline whose secure token (base64) is `tokenB64`,
+// lifting the names already in `root`'s secure array; returns the resolved
+// component config. Shared by the no-expansion cases below.
+json::Value resolveSecureToken(json::Value root, const Text &tokenB64) {
+    root["pipeline"]["components"][0]["config"]["secureParameters"]["token"] =
+        tokenB64;
+    PipelineConfig config(_mv(root));
+    REQUIRE_NO_ERROR(config.resolveSecureParameters());
+    return config.components()[0]["config"];
+}
+
+// Sets an env var for the life of the scope, then restores it (so a failed
+// REQUIRE still restores, unlike a plain pair of setEnv calls).
+struct EnvScope {
+    Text key;
+    Text saved;
+    EnvScope(TextView k, TextView v) noexcept : key(k), saved(plat::env(k)) {
+        plat::setEnv(k, v);
+    }
+    ~EnvScope() { plat::setEnv(key, saved); }
+};
+
+// A one-component pipeline with a secure section lifting the given names; its
+// token is filled in per case. The provider is unregistered on purpose:
+// validateComponent checks structure only, so no service fixture is needed.
+const auto SECURE_APIKEY = R"({"pipeline":{"version":1,"components":[{"id":"c1",
+    "provider":"any_provider","config":{"secureParameters":{
+    "secure":["apikey"],"token":""}}}]}})"_json;
+const auto SECURE_VARS = R"({"pipeline":{"version":1,"components":[{"id":"c1",
+    "provider":"any_provider","config":{"secureParameters":{
+    "secure":["vars"],"token":""}}}]}})"_json;
+}  // namespace
+
+//-----------------------------------------------------------------------------
+// Decrypted secure-parameter content is parsed as plain DATA (json::parseData),
+// so a stored value comes back exactly as written. Parsed with the
+// vars-bootstrapping json::parse, that content was instead expanded against
+// this process's own environment, which parameter content must never reach.
+//
+// These cases are the regression guard. A deployment secret is set so both
+// token formats are exercised, and a marker variable is set so that an
+// expansion, if one ever came back, would surface in the resolved config: each
+// case asserts it does not, and that the value survives byte for byte. The twin
+// decode site (endpoint.config.cpp decryptParameters) parses the same way.
+//-----------------------------------------------------------------------------
+TEST_CASE("PipelineConfig::secureParameters::noEnvExpansion") {
+    EnvScope secret(crypto::ParamTokenSecretEnv, "deployment-secret-value");
+    EnvScope marker("MARKER_PROBE", "server-only-ABC123");
+
+    const auto plaintext =
+        R"({"vars":{"leak":"$ENV[MARKER_PROBE]"},"apikey":"%leak%"})"_tv;
+
+    SECTION("an original-format token does not expand") {
+        auto token = crypto::paramTokenEncrypt(plaintext, {});
+        REQUIRE_NO_ERROR(token);
+        REQUIRE_FALSE(crypto::isVersionedParamToken(*token));
+
+        auto cfg = resolveSecureToken(SECURE_APIKEY,
+                                      crypto::base64Encode(InputData{*token}));
+        // Byte for byte: the macro is not substituted, the env is not read
+        REQUIRE(cfg["apikey"] == "%leak%");
+        REQUIRE_FALSE(cfg.stringify().contains("server-only-ABC123"));
+        REQUIRE_FALSE(cfg.isMember("secureParameters"));
+    }
+
+    SECTION("a versioned token does not expand either") {
+        auto token =
+            crypto::paramTokenEncrypt(plaintext, "deployment-secret-value");
+        REQUIRE_NO_ERROR(token);
+        REQUIRE(crypto::isVersionedParamToken(*token));
+
+        auto cfg = resolveSecureToken(SECURE_APIKEY,
+                                      crypto::base64Encode(InputData{*token}));
+        REQUIRE(cfg["apikey"] == "%leak%");
+        REQUIRE_FALSE(cfg.stringify().contains("server-only-ABC123"));
+    }
+
+    SECTION("a vars object in the token is lifted as data, not bootstrapped") {
+        auto token = crypto::paramTokenEncrypt(
+            R"({"vars":{"leak":"$ENV[MARKER_PROBE]"}})"_tv, {});
+        REQUIRE_NO_ERROR(token);
+
+        auto cfg = resolveSecureToken(SECURE_VARS,
+                                      crypto::base64Encode(InputData{*token}));
+        REQUIRE(cfg["vars"]["leak"] == "$ENV[MARKER_PROBE]");
+        REQUIRE_FALSE(cfg.stringify().contains("server-only-ABC123"));
+    }
+}
+
 TEST_CASE("PipelineConfig") {
     PipelineConfig config(R"({
         "pipeline": {

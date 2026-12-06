@@ -167,9 +167,24 @@ export class DAPException extends Error {
 	public readonly field?: string;
 
 	/**
+	 * The argument that answers a `TASK_INVALID_ARGUMENT` refusal, when one
+	 * does: `secretFields` when a connection update changes where its key
+	 * goes, or how safely, without the key. A form keys on this, never on the
+	 * message text.
+	 */
+	public readonly requires?: string;
+
+	/**
+	 * Every argument a `TASK_INVALID_ARGUMENT` refusal names, when it names
+	 * several (each field a connection update moved without the key), `field`
+	 * being the first: a form marks them all at once.
+	 */
+	public readonly fields?: string[];
+
+	/**
 	 * Wraps a DAP error packet: its `message` becomes the error message, and
-	 * its `code`, `hint`, `names`, `missing`, `authUrl`, `pipelineKey` and
-	 * `field` are read into typed fields.
+	 * its `code`, `hint`, `names`, `missing`, `authUrl`, `pipelineKey`,
+	 * `field` and `requires` are read into typed fields.
 	 *
 	 * @param dapResult - The server's error packet (or one the SDK built).
 	 */
@@ -205,6 +220,13 @@ export class DAPException extends Error {
 		// Step 5: the argument an invalid-argument refusal names (R307), only when the packet has one
 		const field = this.dapResult.field;
 		if (typeof field === 'string' && field) this.field = field;
+		const requires = this.dapResult.requires;
+		if (typeof requires === 'string' && requires) this.requires = requires;
+		const fields = this.dapResult.fields;
+		if (Array.isArray(fields)) {
+			const named = fields.filter((name): name is string => typeof name === 'string' && name !== '');
+			if (named.length) this.fields = named;
+		}
 	}
 }
 
