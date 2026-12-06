@@ -239,7 +239,7 @@ sub-account id wherever the endpoint wants it, and return a compact result. The
 `Authorization` and `Version` headers are added for you, and rate-limit retries and
 read-only enforcement apply the same way. Writes under `/conversations/messages`
 additionally require the `message_sending` tool group, the same opt-in the typed send
-tools sit behind; that check reads the path percent-decoded, with dot segments resolved
+tools sit behind; that check reads the path alone (not the query string) percent-decoded, with dot segments resolved
 and casing ignored, so `/conversations/%6dessages` is held back too (the path is sent as
 given). Two things it does not do for you: the
 sub-account id is not injected (most endpoints want `locationId`, but
@@ -248,7 +248,8 @@ casing of the path are both load-bearing, since GoHighLevel answers a mis-cased 
 401 rather than 404.
 
 The path must start with a single `/` and stay on GoHighLevel's API: a path with a scheme
-or host (`https://...`, a `//host` prefix), a backslash, an `@` before the query, a `..`
+or host (`https://...`, a `//host` prefix), a backslash, a `#` (a fragment is never sent,
+so the path checked would not be the path sent), an `@` before the query, a `..`
 segment, or an encoded `/` or `\` (`%2f`, `%5c`) is refused before anything is sent, with
 one fixed sentence that names the rule and never the path. The query string may carry
 anything else but a URL (`://` is refused anywhere in the path, as before).

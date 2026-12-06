@@ -222,6 +222,18 @@ class TestRequest:
             _nc.request('GET', '/search', client=client, max_retries=0)
         assert str(exc_info.value) == f'Notion: could not reach Notion (TLS refused): {_FIX}'
 
+    def test_an_invalid_url_raises_notion_api_error_without_a_retry(self, client, monkeypatch):
+        """httpx.InvalidURL is no RequestError: it must still come back as the one error type (CR #3753)."""
+        monkeypatch.setattr(_nc.time, 'sleep', lambda *_: pytest.fail('a URL that cannot be built is not retried'))
+        client.request.side_effect = httpx.InvalidURL('Invalid non-printable ASCII character in URL, secret-id')
+        with pytest.raises(_nc.NotionAPIError) as exc_info:
+            _nc.request('GET', '/pages/a\nb', client=client, max_retries=3)
+        assert client.request.call_count == 1
+        assert exc_info.value.code == 'invalid_url'
+        # A fixed sentence: neither the value nor httpx's own text
+        assert str(exc_info.value) == 'Notion: the request was not sent: an argument is not valid in a URL'
+        assert 'secret-id' not in str(exc_info.value)
+
     def test_connection_error_recovers_on_retry(self, client, monkeypatch):
         monkeypatch.setattr(_nc.time, 'sleep', lambda *_: None)
         client.request.side_effect = [
@@ -780,6 +792,19 @@ class TestNotionGetPage:
         assert out['success'] is False
         assert 'invalid_json_response' in out['error']
         client.request.assert_called_once()
+
+    def test_a_control_character_in_the_page_id_returns_the_standard_envelope(self):
+        """A real httpx client refuses the URL (InvalidURL) before sending: the tool still answers {success: false}."""
+        sent = []
+        transport = httpx.MockTransport(lambda req: sent.append(req) or httpx.Response(200, json={}))
+        inst = _instance()
+        inst.IGlobal.client = httpx.Client(base_url='http://127.0.0.1:7480/h/notion', transport=transport)
+
+        out = inst.notion_get_page({'page_id': 'a\nb'})
+
+        assert out['success'] is False
+        assert out['error'] == 'Notion: the request was not sent: an argument is not valid in a URL'
+        assert sent == []
 
 
 # ---------------------------------------------------------------------------

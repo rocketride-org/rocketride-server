@@ -240,7 +240,9 @@ def _endpoint_notice(endpoint):
     return (
         f'this pipe used the xTrace endpoint {endpoint}: choose an xTrace connection for it in Settings > '
         'Agent Connections, of the Production region for https://api.production.xtrace.ai, of the Staging '
-        'region for https://api.staging.xtrace.ai, or with that endpoint as its custom endpoint for any other'
+        'region for https://api.staging.xtrace.ai, or with that endpoint as its custom endpoint for any other, '
+        'which must be https://, or plain http:// only to a private address on a RocketRide server whose '
+        'egress.allow_private is on'
     )
 
 
@@ -616,6 +618,23 @@ def test_remember_builds_payload_and_returns_terminal(captured):
     assert p['group_ids'] == ['grp_x']
     # ingest is a non-idempotent write — must not auto-retry on 5xx/timeout
     assert call['idempotent'] is False
+
+
+def test_a_failed_ingest_job_shows_its_reason_sanitized(captured):
+    # xTrace's own text for a failed job loses any URL, host and key before it reaches the agent
+    captured['response'] = {
+        'id': 'job_9',
+        'status': 'failed',
+        'error': {'message': 'extraction failed calling https://llm.internal.example/v1 with api_key=sk-SENTINEL'},
+    }
+
+    out = _instance(_make_global()).remember({'content': 'I am vegetarian'})
+
+    assert out['success'] is False
+    assert out['status'] == 'failed'
+    assert out['error'].startswith('extraction failed calling ')
+    assert 'llm.internal.example' not in out['error']
+    assert 'sk-SENTINEL' not in out['error']
 
 
 def test_remember_requires_user_id(captured):

@@ -1084,7 +1084,13 @@ chat → agent_rocketride → response_answers
 ```
 
 `tool_cognee` connects to a running Cognee server (self-hosted, default
-`http://localhost:8000`, or Cognee Cloud) and gives the agent graph-backed semantic memory as
+`http://localhost:8000`, or Cognee Cloud). The egress proxy sends its requests, so
+`localhost` is the RocketRide server host's loopback, where the proxy runs. Today every engine
+is a subprocess of the server, so that is the same machine; once engines run in containers (a
+runtime not built yet), a Cognee sidecar in the engine's own container will not be reachable
+there. Use a Cognee the RocketRide server host can reach (over
+`https://` for a public address; a private address only where the server's
+`egress.allow_private` allows it) or Cognee Cloud. The node gives the agent graph-backed semantic memory as
 tools: `<nodeId>.remember` (store text — turned into a knowledge graph + embeddings),
 `<nodeId>.recall` (natural-language query, default strategy
 `GRAPH_COMPLETION_DECOMPOSITION`), and `<nodeId>.memory_status` (poll processing state). The

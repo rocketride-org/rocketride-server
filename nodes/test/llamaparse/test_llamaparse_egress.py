@@ -33,11 +33,12 @@ import importlib.metadata
 import json
 import sys
 import threading
+import time
 from collections import OrderedDict
 from email.parser import BytesParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from types import ModuleType, SimpleNamespace
+from types import FunctionType, ModuleType, SimpleNamespace
 from typing import Any, Dict, List
 
 import httpx
@@ -131,6 +132,101 @@ class _LlamaParse:
             raise
 
 
+class _PollingLlamaParse(_LlamaParse):
+    """
+    The stand-in, polling the job's status as 0.6.94's ``_get_job_result`` does.
+
+    A status answer that is not 2xx is an ``httpx.HTTPStatusError`` the loop
+    catches and polls again after, until ``max_timeout`` has passed.
+    """
+
+    async def _aload_data(self, data: bytes, extra_info: Dict[str, Any]) -> Any:
+        client = self.custom_client or httpx.AsyncClient()
+        client.base_url = self.base_url
+        client.headers['Authorization'] = f'Bearer {self.api_key}'
+        try:
+            files = {'file': (extra_info['file_name'], data, 'application/pdf')}
+            upload = await client.post('/api/parsing/upload', files=files)
+            upload.raise_for_status()
+            job_id = upload.json()['id']
+            start = time.monotonic()
+            while True:
+                await asyncio.sleep(self.kwargs.get('check_interval', 1))
+                try:
+                    status = await client.get(f'/api/parsing/job/{job_id}')
+                    status.raise_for_status()
+                    break
+                except httpx.HTTPStatusError as err:
+                    if time.monotonic() - start > self.max_timeout:
+                        raise Exception(f'Timeout while parsing the file: {job_id}') from err
+            result = await client.get(f'/api/parsing/job/{job_id}/result/text')
+            return [SimpleNamespace(text=result.json()['text'], metadata=dict(extra_info))]
+        except Exception:
+            if self.ignore_errors:
+                return []
+            raise
+
+
+class _SegmentingLlamaParse(_LlamaParse):
+    """
+    The stand-in, parsing each page of ``target_pages`` as a job of its own and keeping the text of those that answered.
+
+    0.6.94 fails the whole parse when one segment's request raises
+    (``_aload_data`` catches it for all of them); an SDK that skipped a failed
+    segment instead would hand back the others' text, and this one does.
+    """
+
+    async def _aload_data(self, data: bytes, extra_info: Dict[str, Any]) -> Any:
+        texts: List[str] = []
+        for page in str(self.kwargs['target_pages']).split(','):
+            try:
+                (document,) = await _LlamaParse._aload_data(self, data, dict(extra_info, page=page))
+                texts.append(document.text)
+            except Exception:
+                # The segment's failure skipped, as ignore_errors skips a failed job
+                continue
+        return [SimpleNamespace(text='\n'.join(texts), metadata=dict(extra_info))] if texts else []
+
+
+def _report(error: BaseException) -> None:
+    """0.6.94's print of a failed parse (parse/base.py ``_aload_data``), run with the SDK module's globals."""
+    print("Error while parsing the file '<bytes/buffer>':", error)
+
+
+def _printing_sdk(monkeypatch) -> ModuleType:
+    """
+    The SDK's module that prints a failed parse, installed where the node finds it (``llama_cloud_services.parse.base``).
+
+    Its ``report`` looks ``print`` up in that module first, as the SDK's own
+    code does, so the node's ``print`` there is the one it calls.
+    """
+    base = ModuleType('llama_cloud_services.parse.base')
+    base.report = FunctionType(_report.__code__, base.__dict__)
+    parse = ModuleType('llama_cloud_services.parse')
+    parse.base = base
+    package = ModuleType('llama_cloud_services')
+    package.parse = parse
+    for module in (package, parse, base):
+        monkeypatch.setitem(sys.modules, module.__name__, module)
+    return base
+
+
+class _PrintingLlamaParse(_LlamaParse):
+    """The stand-in, printing a failed parse from the SDK's module before it swallows it, as 0.6.94 does."""
+
+    async def _aload_data(self, data: bytes, extra_info: Dict[str, Any]) -> Any:
+        swallow, self.ignore_errors = self.ignore_errors, False
+        try:
+            return await super()._aload_data(data, extra_info)
+        except Exception as e:
+            sys.modules['llama_cloud_services.parse.base'].report(e)
+            if swallow:
+                return []
+            raise
+        finally:
+            self.ignore_errors = swallow
+
+
 class _Upstream:
     """A local HTTP server standing in for the proxy in front of LlamaParse: records each request, answers by path."""
 
@@ -157,7 +253,11 @@ class _Upstream:
                     }
                 )
                 last = self.path.split('?', 1)[0].rsplit('/', 1)[-1]
-                status, extra, reply = upstream.answers.get(last) or (200, {}, _REPLIES.get(last, {}))
+                answer = upstream.answers.get(last)
+                # A list answers its calls in turn, its last answer every call after
+                if isinstance(answer, list):
+                    answer = answer.pop(0) if len(answer) > 1 else answer[0]
+                status, extra, reply = answer or (200, {}, _REPLIES.get(last, {}))
                 data = json.dumps(reply).encode()
                 self.send_response(status)
                 for name, value in extra.items():
@@ -535,6 +635,96 @@ def test_a_failure_that_is_no_refusal_is_still_an_empty_result(parser_module):
         result = parser.parse(b'%PDF-1.7 a', 'a.pdf')
 
     assert result['text'] == ''
+
+
+#: The egress proxy's refusal of a request, as its body names it.
+_PROXY_REFUSAL = (
+    403,
+    {'x-rr-proxy': 'refused'},
+    {'error': 'request_not_allowed', 'message': 'the llamaparse connection does not allow this request'},
+)
+
+
+def test_a_refused_status_poll_stops_the_parse_at_once(parser_module, sdk):
+    """
+    The upload is accepted and the job's status refused: the parse fails with the proxy's reason after one poll.
+
+    The SDK's status loop polls again after a refused poll until
+    ``max_timeout``; the node waits 300 seconds for it, so a refusal the loop
+    swallowed would come back as the node's timeout, the reason lost.
+    """
+    sdk_class = _PollingLlamaParse if sdk is _LlamaParse else sdk
+    settings = {'configMode': 'advanced', 'advanced_config': json.dumps({'check_interval': 1, 'max_timeout': 30})}
+    with _Upstream() as upstream:
+        upstream.answers['job-1'] = _PROXY_REFUSAL
+        parser = _parser(parser_module, sdk_class, upstream, settings)
+        started = time.monotonic()
+        with pytest.raises(parser_module.LlamaParseRefused) as refused:
+            parser.parse(b'%PDF-1.7 a', 'a.pdf')
+        elapsed = time.monotonic() - started
+
+    assert str(refused.value) == (
+        'LlamaParse request refused by the egress proxy: the llamaparse connection does not allow this request'
+    )
+    # One poll, refused, and nothing after it: no second poll, no result read, no retry of the parse
+    polls = [request for request in upstream.requests if request['path'].endswith('/job/job-1')]
+    assert len(polls) == 1
+    assert [request['method'] for request in upstream.requests] == ['POST', 'GET']
+    assert elapsed < 10
+
+
+def test_a_parse_with_one_refused_segment_fails_though_the_others_brought_text(parser_module, sdk):
+    """
+    With ``partition_pages`` each segment is a job; one refused fails the parse, whatever the others brought back.
+
+    The stand-in keeps the text of the segments that answered, so the
+    refusal is all that tells the parse apart from a whole document.
+    """
+    sdk_class = _SegmentingLlamaParse if sdk is _LlamaParse else sdk
+    block = {'partition_pages': 1, 'target_pages': '0,1', 'num_workers': 1}
+    settings = {'configMode': 'advanced', 'advanced_config': json.dumps(block)}
+    with _Upstream() as upstream:
+        upstream.answers['upload'] = [(200, {}, {'id': 'job-1'}), _PROXY_REFUSAL]
+        parser = _parser(parser_module, sdk_class, upstream, settings)
+        with pytest.raises(parser_module.LlamaParseRefused, match='refused by the egress proxy'):
+            parser.parse(b'%PDF-1.7 a', 'a.pdf')
+
+    # The first segment was parsed through to its text before the second was refused
+    assert [request['path'].rsplit('/', 1)[-1] for request in upstream.requests] == [
+        'upload',
+        'job-1',
+        'text',
+        'upload',
+    ]
+
+
+def test_the_sdks_print_of_a_failed_parse_goes_to_the_debug_log_sanitized_never_the_output(
+    parser_module, sdk, monkeypatch, capsys
+):
+    """
+    0.6.94 prints a failed parse whatever ``verbose`` is, the error carrying LlamaParse's answer, which echoes the block.
+
+    The print reaches the node's debug log with the SDK's own words and the
+    error named by its type; the engine's output gets nothing.
+    """
+    if sdk is _LlamaParse:
+        _printing_sdk(monkeypatch)
+        sdk = _PrintingLlamaParse
+    lines = _logged(monkeypatch, parser_module)
+    settings = {'configMode': 'advanced', 'advanced_config': json.dumps(_SECRETS)}
+    echo = {'detail': f'webhook_url {_SECRETS["webhook_url"]} and {_SECRETS["output_s3_path_prefix"]} did not answer'}
+    with _Upstream() as upstream:
+        upstream.answers['upload'] = (422, {}, echo)
+        parser = _parser(parser_module, sdk, upstream, settings)
+        capsys.readouterr()
+        result = parser.parse(b'%PDF-1.7 a', 'a.pdf')
+
+    assert result['text'] == ''
+    assert capsys.readouterr().out == ''
+    assert "LlamaParse SDK: Error while parsing the file '<bytes/buffer>': Exception" in lines
+    for name, value in _SECRETS.items():
+        assert all(value not in line for line in lines), name
+    assert all('did not answer' not in line for line in lines)
 
 
 # =============================================================================

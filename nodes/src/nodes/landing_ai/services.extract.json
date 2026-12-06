@@ -67,8 +67,16 @@
 		// The key is not carried into a connection (the accepted loss: the person
 		// chooses one); the region is the connection's now
 		"dropped": ["api_key", "region"],
-		// The region a pipe used is named, so its connection is picked for it
 		"warn": [
+			// The key is never named, but its loss is: a secret rule (no {value})
+			// tells every pipe that stored one, an old profile with no stored
+			// region included, whose dropped keys otherwise go without a word
+			{
+				"key": "api_key",
+				"secret": true,
+				"message": "landing_ai_extract no longer holds a Landing.ai API key: the key this pipe stored, its own or a variable's, is not read. Create a Landing.ai connection with that key and choose it for this node (Settings > Agent Connections)"
+			},
+			// The region a pipe used is named, so its connection is picked for it
 			{
 				"key": "region",
 				"message": "this pipe used Landing.ai region {value} (production: US, eu: EU eu-west-1): choose a Landing.ai connection of the {value} region in Settings > Agent Connections"

@@ -297,7 +297,8 @@ def test_the_service_declares_a_cognee_credential_and_neither_url_nor_key():
     assert {'api_key', 'base_url'} <= set(service['legacy']['dropped'])
     assert [rule['key'] for rule in service['legacy']['warn']] == ['base_url']
     assert 'refuse' not in service['legacy']
-    assert all({'api_key', 'base_url'}.isdisjoint(profile) for profile in service['legacy']['profiles'].values())
+    # The old profile stays as the old node wrote it: its URL and key are there, and dropped
+    assert {'api_key', 'base_url'} <= set(service['legacy']['profiles']['default'])
     # The test case starts the node on a keyless connection to a local server
     assert service['test']['connection'] == {'fields': {'url': 'http://localhost:8000'}}
 
@@ -341,6 +342,15 @@ def test_a_pipe_on_the_default_local_server_converts_naming_it():
     assert kept == {'top_k': 7}
     assert any('used the Cognee server http://localhost:8000:' in w['message'] for w in result.warnings)
     assert not any('pw' in w['message'] for w in result.warnings)
+
+
+def test_a_pipe_on_the_old_profile_keeps_neither_its_url_nor_its_key():
+    # The old profile's URL and key reach the converted config from no side: both are dropped
+    result, kept = _convert({'profile': 'default', 'dataset': 'team'})
+
+    assert not result.errors
+    assert 'base_url' not in json.dumps(kept) and 'api_key' not in json.dumps(kept)
+    assert kept.get('dataset') == 'team'
 
 
 # ---------------------------------------------------------------------------
@@ -717,6 +727,24 @@ def test_a_redirect_is_not_followed_and_fails_the_call():
 
     assert len(seen) == 1
     assert str(error.value) == 'cognee: remember request failed (HTTP 307): HTTPError'
+
+
+def test_a_listing_follows_a_redirect_on_its_own_connection_only(waits):
+    # The GETs go through the shared helper: a redirect under the connection's path is followed
+    rows = [{'id': 'd', 'name': 'demo'}]
+    proxy_client, seen = _upstream_client(
+        [httpx.Response(302, headers={'location': f'{_BASE}/api/v1/datasets/'}), rows]
+    )
+    with proxy_client:
+        assert client.list_datasets(proxy_client, timeout=5) == rows
+    assert [request.url.path for request in seen] == [f'{_BASE}/api/v1/datasets', f'{_BASE}/api/v1/datasets/']
+
+    # ...and one anywhere else is not: its 3xx fails the call
+    proxy_client, seen = _upstream_client([httpx.Response(302, headers={'location': 'https://elsewhere.example/'})])
+    with proxy_client, pytest.raises(client.CogneeRequestError) as error:
+        client.list_datasets(proxy_client, timeout=5)
+    assert len(seen) == 1
+    assert 'HTTP 302' in str(error.value)
 
 
 # ---------------------------------------------------------------------------

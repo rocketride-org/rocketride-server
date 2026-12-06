@@ -146,6 +146,10 @@ def _retried(last):
 #: gRPC's UNAVAILABLE for a token its auth plugin could not refresh, with the token endpoint's OAuth text.
 _PLUGIN = 'Getting metadata from plugin failed with error: '
 
+#: The egress proxy's UNAUTHENTICATED for a token trade Google refused, as the SDK raises it (google-api-core's
+#: Unauthenticated, its text "401 <details>"): Google's code kept (ai/egress/flows/_cached.py ``_mint``).
+_RELAY_REFUSED = "401 Google refused the firestore connection's service account key ({})"
+
 
 # --- the classification ----------------------------------------------------------
 
@@ -177,6 +181,9 @@ _KEY_ON_NODE = "Google refused the service account key: check the node's Service
             _SIGN_IN,
         ),
         (RefreshError('invalid_grant: Invalid JWT: Token must be a short-lived token (60 minutes)'), _SIGN_IN),
+        # Through the egress proxy: its UNAUTHENTICATED keeps Google's code in its text (_RELAY_REFUSED)
+        (Unauthenticated(_RELAY_REFUSED.format('invalid_grant')), _SIGN_IN),
+        (Unauthenticated(_RELAY_REFUSED.format('invalid_client')), _KEY_ON_NODE),
         # invalid_client is the key itself refused, through gRPC as directly: it names no invalid_grant, no clock
         (ServiceUnavailable(_PLUGIN + 'invalid_client: The OAuth client was not found.'), _KEY_ON_NODE),
         (RefreshError('invalid_client: The OAuth client was not found.'), _KEY_ON_NODE),
@@ -478,6 +485,21 @@ def test_a_refused_sign_in_beneath_a_retry_timeout_fails_the_start(node_module, 
     with pytest.raises(RuntimeError) as raised:
         _start(monkeypatch, glb, _CONFIG, failure=failure)
     assert str(raised.value) == _SIGN_IN_REFUSED
+    assert raised.value.__cause__ is failure
+
+
+@pytest.mark.parametrize(
+    ('code', 'said'),
+    [('invalid_grant', _SIGN_IN_REFUSED), ('invalid_client', _KEY_REFUSED), ('unauthorized_client', _KEY_REFUSED)],
+)
+def test_the_proxys_refused_token_trade_fails_the_start_by_googles_code(node_module, monkeypatch, code, said):
+    # The proxy answers a token trade Google refused as UNAUTHENTICATED, Google's code in its text: invalid_grant
+    # names the server's clock too, as it does on the SDK's own path; any other refusal is the key's alone
+    glb, _inst, _logs = node_module
+    failure = Unauthenticated(_RELAY_REFUSED.format(code))
+    with pytest.raises(RuntimeError) as raised:
+        _start(monkeypatch, glb, _CONFIG, failure=failure)
+    assert str(raised.value) == said
     assert raised.value.__cause__ is failure
 
 

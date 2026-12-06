@@ -520,6 +520,50 @@ def test_a_key_google_refuses_fails_the_start_naming_the_connection(node, monkey
     assert standin.calls == []
 
 
+@pytest.mark.parametrize(
+    ('status', 'answer', 'said'),
+    [
+        # invalid_grant is a bad key, or an assertion the proxy dated by a clock that is off (iat, exp)
+        (
+            400,
+            {'error': 'invalid_grant', 'error_description': 'Invalid JWT: Token must be a short-lived token'},
+            "Firestore: Google refused the service account's sign-in (invalid_grant): check the key of the connection "
+            "chosen for this node in Agent Connections, and that the RocketRide server's clock is right",
+        ),
+        # invalid_client is the key itself refused: no clock is named
+        (
+            401,
+            {'error': 'invalid_client', 'error_description': 'The OAuth client was not found.'},
+            'Firestore: Google refused the service account key: check the connection chosen for this node in Agent '
+            'Connections',
+        ),
+    ],
+    ids=['invalid_grant', 'invalid_client'],
+)
+def test_a_token_trade_google_refuses_reaches_the_node_with_its_code(
+    node, monkeypatch, standin, relay_port, status, answer, said
+):
+    # The token endpoint's answer goes through the flow's real mint and the relay's real refusal (gRPC
+    # UNAUTHENTICATED, Google's code in its text): only the exchange (signing, sending) is stood in
+    async def exchange(self, provider, material, client):
+        return status, json.dumps(answer).encode()
+
+    async def fields(self, grant, client):
+        token, _lifetime = await self._mint(grant.provider, None, client)
+        return {'accessToken': token}
+
+    monkeypatch.setattr(GoogleServiceAccount, '_exchange', exchange)
+    monkeypatch.setattr(GoogleServiceAccount, 'fields', fields)
+
+    with pytest.raises(RuntimeError) as raised:
+        _begun(node, monkeypatch, relay_port)
+    assert str(raised.value) == said
+    # The SDK's Unauthenticated, the relay's text on it, is the cause
+    assert type(raised.value.__cause__).__name__ == 'Unauthenticated'
+    assert answer['error'] in str(raised.value.__cause__)
+    assert standin.calls == []
+
+
 def test_the_emulator_variable_and_the_environments_proxies_change_nothing(
     node, monkeypatch, minted, standin, relay_port
 ):

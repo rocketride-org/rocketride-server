@@ -215,9 +215,6 @@ _RL_DAILY_RESET = 'x-ratelimit-daily-reset'
 #: become the exception message an agent reads.
 MAX_ERROR_CHARS = 200
 
-#: The most of a body's text the sanitizer is given, so a whole CDN page costs little to scan.
-_RAW_SCAN_LIMIT = 4000
-
 #: The shapes of an error body's structured fields that are shown as GoHighLevel wrote them.
 #: The sanitizer redacts any run of 24 or more key characters, which would erase a 24-character
 #: record id or a ``CONVERSATIONS_CONVERSATION_ALREADY_EXISTS`` code, the way forward an error
@@ -296,7 +293,9 @@ def _shown(text: Any, limit: int | None = None) -> str:
     # Imported here: the stubbed unit suite loads this module without the engine's packages
     from ai.common.egress_chat import sanitize_provider_message
 
-    shown = sanitize_provider_message(('' if text is None else str(text))[:_RAW_SCAN_LIMIT])
+    # The whole text: the sanitizer bounds its own scan, and drops a word its cut splits; a cut
+    # made here first would hand it a key's leading fragment as a whole word
+    shown = sanitize_provider_message('' if text is None else str(text))
     if limit is not None and len(shown) > limit:
         # A placeholder the cut split in two (``<redac``) would read as GoHighLevel's text
         cut = re.sub(r'<[a-z]*$', '', shown[: limit - 1]).rstrip()

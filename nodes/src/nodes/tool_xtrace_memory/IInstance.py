@@ -208,12 +208,14 @@ class IInstance(IInstanceBase):
         job = self._await_terminal(job, cfg)
         status = str(job.get('status') or 'pending')
         result = job.get('result') or {}
+        # A failed job's reason is xTrace's own text: shown sanitized (no URL, host or key), never whole
+        reason = (job.get('error') or {}).get('message') if status == 'failed' else None
         return {
             'success': status != 'failed',
             'status': status,
             'job_id': job.get('id', ''),
             'memories_created': result.get('memories_created', []),
-            'error': (job.get('error') or {}).get('message', '') if status == 'failed' else '',
+            'error': sanitize_provider_message(str(reason)) if reason else '',
         }
 
     @tool_function(

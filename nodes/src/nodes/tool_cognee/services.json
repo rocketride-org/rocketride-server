@@ -117,7 +117,8 @@
 	//		A pipe saved with a URL and a key converts: the key is dropped with
 	//		a warning (a person chooses a connection for the node), and the
 	//		server's URL it stored is named, so the connection chosen is one
-	//		for that server.
+	//		for that server. The profile is the old node's, as it was; its URL
+	//		and key go with "dropped".
 	//
 	"legacy": {
 		"selector": "profile",
@@ -125,6 +126,8 @@
 		"profiles": {
 			"default": {
 				"title": "Cognee",
+				"base_url": "http://localhost:8000",
+				"api_key": "",
 				"dataset": "main",
 				"allow_dataset_override": false,
 				"search_type": "GRAPH_COMPLETION_DECOMPOSITION",

@@ -42,7 +42,7 @@ import posixpath
 import re
 
 from typing import Callable
-from urllib.parse import unquote
+from urllib.parse import unquote, urlsplit
 
 from rocketlib import IInstanceBase, tool_function
 
@@ -84,8 +84,8 @@ _ALLOWED_METHODS = {'GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'}
 #: rule and never echoes the path, which may name another host.
 PATH_REFUSED = (
     'request: "path" must be a path on the GoHighLevel API that starts with a single "/", such as '
-    '"/contacts/": no scheme or host, no "//" prefix, no backslash, no "@" before the query, no ".." '
-    'and no encoded "/" or "\\"'
+    '"/contacts/": no scheme or host, no "//" prefix, no backslash, no "#", no "@" before the query, '
+    'no ".." and no encoded "/" or "\\"'
 )
 
 #: ``%2f`` and ``%5c`` in any case: an encoded "/" or "\", which a server may decode into a separator.
@@ -99,8 +99,10 @@ def _path_is_on_the_api(path: str) -> bool:
     proxy's origin only; this refuses, before anything is sent, every spelling that could still
     steer a URL parser (the node's, the proxy's or GoHighLevel's) toward another host or path
     root: a scheme or an absolute URL, a ``//host`` prefix, a backslash (read as a slash by some
-    parsers), an ``@`` before the query (userinfo), a ``..`` segment and an encoded ``/`` or ``\\``.
-    The query string may carry anything else but a URL: ``://`` is refused anywhere, as it was before.
+    parsers), a ``#`` (a fragment, which the session drops before sending, so the path checked would
+    not be the path sent), an ``@`` before the query (userinfo), a ``..`` segment and an encoded
+    ``/`` or ``\\``. The query string may carry anything else but a URL: ``://`` is refused
+    anywhere, as it was before.
 
     Args:
         path: The path the agent gave.
@@ -111,7 +113,7 @@ def _path_is_on_the_api(path: str) -> bool:
     route = path.split('?', 1)[0]
     if not path.startswith('/') or path.startswith('//'):
         return False
-    if '://' in path or '\\' in path:
+    if '://' in path or '\\' in path or '#' in path:
         return False
     return '@' not in route and '..' not in route and not _ENCODED_SEPARATOR.search(route)
 
@@ -201,7 +203,7 @@ class IInstance(
                         'Path relative to the API root, starting with a slash: for example "/contacts/", '
                         '"/opportunities/pipelines" or "/locations/<locationId>/customValues". Do not include '
                         'the host: a path that does not start with a single slash, or carries a scheme, a '
-                        'backslash, an "@" before the query, ".." or an encoded slash, is refused. '
+                        'backslash, a "#", an "@" before the query, ".." or an encoded slash, is refused. '
                         'A trailing slash is load-bearing on several endpoints, and so is casing: '
                         'GoHighLevel answers a mis-cased path with 401 rather than 404, so copy the path from '
                         'the API reference exactly.'
@@ -265,12 +267,15 @@ class IInstance(
             # schedule cancels) is refused. GET stays open, reading messages is default.
             # Compared against the path the request will actually carry, not the spelling
             # given: requests resolves dot segments before sending, so `./conversations
-            # /messages` reaches the send endpoint while matching no prefix. Percent-decode
-            # first, for this comparison only (GoHighLevel decodes `/conversations/%6dessages`
+            # /messages` reaches the send endpoint while matching no prefix. Take the URL's
+            # path alone first (no query, no fragment): decoding a query's `%2f..%2f` and
+            # resolving it would walk the compared path off the send endpoint the request
+            # still reaches. Then percent-decode, for this comparison only (GoHighLevel decodes `/conversations/%6dessages`
             # to the send endpoint; what is sent stays as given), collapse slash runs
             # (normpath keeps a leading '//'), resolve the dots, then compare
             # case-insensitively.
-            normalized = posixpath.normpath(re.sub(r'/+', '/', '/' + unquote(path))).lstrip('/').lower()
+            route = urlsplit(path).path
+            normalized = posixpath.normpath(re.sub(r'/+', '/', '/' + unquote(route))).lstrip('/').lower()
             if 'message_sending' not in self._options().tool_groups and normalized.startswith('conversations/messages'):
                 raise ValueError(
                     'This operation is not permitted: writes under /conversations/messages require the '

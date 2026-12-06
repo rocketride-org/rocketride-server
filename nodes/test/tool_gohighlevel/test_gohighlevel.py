@@ -685,6 +685,21 @@ class TestProviderText:
         assert len(exc.value.message) <= 200
 
     @patch(_CLIENT)
+    def test_a_key_the_scan_limit_splits_is_dropped_whole(self, mock_request):
+        """The sanitizer gets the whole text and cuts it itself, dropping a split word (CR #3753).
+
+        Cut to 4000 characters before it, the key below would arrive as a 20-character word
+        that ends the text, too short for the long-run rule, and be shown.
+        """
+        message = 'Bad ' + ' ' * 3976 + _PIT_BODY  # the key starts at 3980: a 4000 cut leaves 20 of it
+        mock_request.return_value = _resp(400, json_data={'message': message})
+        with pytest.raises(GoHighLevelAPIError) as exc:
+            _instance().contact_list({})
+
+        assert _PIT_BODY[:12] not in exc.value.message
+        assert 'Bad' in exc.value.message
+
+    @patch(_CLIENT)
     def test_a_success_body_that_is_not_json_is_sanitized(self, mock_request):
         mock_request.return_value = _resp(200, json_data=None, text=f'<html>{_ECHOED_PIT}</html>', content=b'<html>')
         with pytest.raises(GoHighLevelAPIError) as exc:
@@ -719,6 +734,8 @@ class TestRawRequestPath:
             '/contacts/%5cusers',  # an encoded backslash
             '/contacts/%5C',
             '/contacts/?next=https://evil.example/',  # a scheme anywhere, as before
+            '/contacts/#evil.example',  # a fragment: never sent, so the path checked is not the path sent
+            '/contacts/?query=a#evil.example',
         ],
     )
     @patch(_CLIENT)
@@ -1426,6 +1443,64 @@ class TestGroupGating:
             with pytest.raises(ValueError, match='message_sending'):
                 inst.request({'method': 'POST', 'path': path, 'body': {'type': 'SMS'}})
         mock_request.assert_not_called()
+
+    @patch(_CLIENT)
+    def test_the_raw_request_tool_refuses_a_send_whose_query_or_fragment_walks_the_gate_off(self, mock_request):
+        """The gate compares the URL's path alone, never a decoded query or fragment (CR #3753).
+
+        Decoding the whole string and resolving it turned ``?x=%2f..%2fcontacts`` into
+        ``conversations/contacts``, which the gate let through, while requests sent
+        ``POST /conversations/messages`` with the query (or dropped the fragment): the send
+        endpoint, without the opt-in group.
+        """
+        inst = _instance()  # DEFAULT_GROUPS: message_sending is absent
+        # A fragment never leaves the process: the path rule refuses any "#" before the gate is reached
+        for path in (
+            '/conversations/messages?#x=%2f..%2fcontacts',  # the thread's exact string
+            '/conversations/messages#x=%2f..%2fcontacts',
+            '/conversations/messages#/../contacts',
+        ):
+            with pytest.raises(ValueError) as exc:
+                inst.request({'method': 'POST', 'path': path, 'body': {'type': 'SMS'}})
+            assert str(exc.value) == PATH_REFUSED
+        # A query string is sent, so it passes the path rule; the gate must read the path before it
+        for path in (
+            '/conversations/messages?x=%2f..%2fcontacts',
+            '/conversations/messages?x=/../contacts',
+            '/conversations/%6dessages?x=%2f..%2f..%2fcontacts',
+        ):
+            with pytest.raises(ValueError, match='message_sending'):
+                inst.request({'method': 'POST', 'path': path, 'body': {'type': 'SMS'}})
+        mock_request.assert_not_called()
+
+    @patch(_CLIENT)
+    def test_an_encoded_hash_is_a_path_character_not_a_fragment(self, mock_request):
+        """``%23`` is not decoded by requests, so it reaches GoHighLevel inside a path segment.
+
+        - ``/conversations/messages%23x/../contacts``: requests resolves the dots and sends
+          ``/conversations/contacts`` (harmless, not the send endpoint), but the ``..`` is
+          refused by the path rule before anything is sent.
+        - ``/conversations/%6dessages%23``: requests sends ``/conversations/messages%23``, a
+          segment ``messages#`` that is not the send endpoint; the gate still refuses it,
+          because its decoded path starts with ``conversations/messages`` (it errs closed).
+        """
+        inst = _instance()  # DEFAULT_GROUPS: message_sending is absent
+        with pytest.raises(ValueError) as exc:
+            inst.request({'method': 'POST', 'path': '/conversations/messages%23x/../contacts', 'body': {}})
+        assert str(exc.value) == PATH_REFUSED
+        with pytest.raises(ValueError, match='message_sending'):
+            inst.request({'method': 'POST', 'path': '/conversations/%6dessages%23', 'body': {}})
+        mock_request.assert_not_called()
+
+    @patch(_CLIENT)
+    def test_a_query_string_is_sent_as_given_when_the_group_is_on(self, mock_request):
+        """Reading the path alone is the gate's only: the query still goes out as the agent spelled it."""
+        mock_request.return_value = _ok({'messageId': RECORD_ID})
+        inst = _instance(tool_groups=normalize_groups(['messages', 'message_sending']))
+        inst.request({'method': 'POST', 'path': '/conversations/messages?x=%2f..%2fcontacts', 'body': {'type': 'SMS'}})
+
+        args, _kwargs = _sent(mock_request)
+        assert args == ('POST', f'{PROXY_URL}/conversations/messages?x=%2f..%2fcontacts')
 
     @patch(_CLIENT)
     def test_a_percent_encoded_path_is_sent_as_given(self, mock_request):

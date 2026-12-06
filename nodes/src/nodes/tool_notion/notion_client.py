@@ -139,6 +139,12 @@ def request(
                 continue
             # The transport's own text names the proxy's address: it stays on the cause, not in the message
             raise NotionAPIError(0, 'connection_error', _unreachable(exc), plain=True) from exc
+        except httpx.InvalidURL as exc:
+            # Not a RequestError: httpx refuses the URL before sending (a control character in
+            # an id, for example). Nothing was sent, so no retry; the sentence names no value
+            raise NotionAPIError(
+                0, 'invalid_url', 'Notion: the request was not sent: an argument is not valid in a URL', plain=True
+            ) from exc
 
         if (resp.status_code == 429 or 500 <= resp.status_code < 600) and attempt < max_retries:
             delay = base_delay * (2**attempt)

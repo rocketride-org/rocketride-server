@@ -63,7 +63,8 @@ short-lived token with the `https://www.googleapis.com/auth/datastore` scope,
 keeps it until shortly before it expires, and writes it into each call's
 metadata on the proxy's gRPC lane; neither the key nor the token reaches the
 engine. A pipeline started with no connection chosen for the node is refused
-at start, naming the node.
+by the server before the engine starts (`TASK_AUTH_REQUIRED`, "no connection
+chosen"), naming the node.
 
 The connection reaches only the calls this node makes: the start's collection
 listing, a document written or added, and a document read. Any other Firestore
@@ -74,14 +75,19 @@ databases it needs, with enough to read and write the documents the agent
 will touch. Listing collections is not required; see the startup probe under
 Notes.
 
-A key Google refuses fails the start, or the call, in one sentence: "Firestore:
-Google refused the service account key: check the connection chosen for this
-node in Agent Connections". Google answers `invalid_grant` both for a bad key
-and for a sign-in dated wrong by a server clock that is off (the proxy signs
-the sign-in with the connection's key), so that refusal names both:
+A key Google refuses fails the start, or the call, in one sentence. The egress
+proxy trades the connection's key for its token, and its refusal keeps Google's
+error code, which the node reads. A refusal with `invalid_grant` is said as
 "Firestore: Google refused the service account's sign-in (invalid_grant):
 check the key of the connection chosen for this node in Agent Connections, and
-that the RocketRide server's clock is right".
+that the RocketRide server's clock is right". Any other (`invalid_client`, a
+deleted or disabled key) is said as "Firestore: Google refused the service
+account key: check the connection chosen for this node in Agent Connections".
+
+To troubleshoot `invalid_grant`: Google answers it both for a revoked or wrong
+key and for a sign-in dated wrong. The proxy signs the sign-in with the
+connection's key, dated by the RocketRide server's clock, so when the key is
+right, check that the server host's clock is synchronised.
 
 **Application Default Credentials are no longer supported**: the engine host's
 own Google identity is not a connection, and a node no longer holds
@@ -94,8 +100,12 @@ was saved before the change (an old profile, or a key file stored with no
 Authentication Type, which the old node ignored for them) is refused the same
 way. One that holds only the fields a pipe saved after the change holds
 (Project ID, Database ID, Collection) cannot be told apart from it, so it
-converts with no message; it is refused at start for having no connection
-chosen for the node, naming the node: choose a Firestore connection for it. A
+converts with no message. Its run is then refused by the server before the
+engine starts, for having no connection chosen for the node, naming the node:
+choose a Firestore connection for it. Once one is chosen, the node's own start
+checks the Project ID first, before it opens a client on the connection: an
+empty one fails the start with "Firestore: no Google Cloud project: set the
+node's Project ID". A
 pipe saved with a service account key in the node's settings and the service
 account Authentication Type converts with a notice saying to make the connection from that key file (and,
 when its Project ID is empty, to set it to the key file's `project_id`); the
@@ -118,12 +128,6 @@ available for remote execution. It reaches Firestore through the server's
 egress proxy, which needs network access to Google Cloud APIs. The Firestore
 emulator and private endpoints are not reachable through a connection yet: a
 connection of the `firestore` type reaches `firestore.googleapis.com` only.
-
-When Google refuses the proxy's token request for the connection's key
-(`invalid_grant`: a revoked or wrong key, or a server clock that is off), the
-node is told only that the call was unauthenticated, so it reports a refused
-key: the sign-in sentence that also names the clock is not reached on this path
-until the proxy passes Google's error code on (R489).
 
 ## Notes
 

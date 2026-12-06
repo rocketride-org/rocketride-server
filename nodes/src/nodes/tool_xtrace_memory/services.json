@@ -179,7 +179,7 @@
 			},
 			{
 				"key": "base_url",
-				"message": "this pipe used the xTrace endpoint {value}: choose an xTrace connection for it in Settings > Agent Connections, of the Production region for https://api.production.xtrace.ai, of the Staging region for https://api.staging.xtrace.ai, or with that endpoint as its custom endpoint for any other"
+				"message": "this pipe used the xTrace endpoint {value}: choose an xTrace connection for it in Settings > Agent Connections, of the Production region for https://api.production.xtrace.ai, of the Staging region for https://api.staging.xtrace.ai, or with that endpoint as its custom endpoint for any other, which must be https://, or plain http:// only to a private address on a RocketRide server whose egress.allow_private is on"
 			}
 		]
 	}

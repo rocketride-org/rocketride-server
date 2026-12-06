@@ -61,12 +61,30 @@ class LlamaParseRefused(RuntimeError):
     """
 
 
+class RequestRefused(Exception):
+    """
+    Stops the SDK's work at the first refused request: ``RefusalWatch`` raises it from the request itself.
+
+    It is neither an httpx error nor a ``RuntimeError``, so none of the pinned
+    SDK's handlers takes it for a request to try again: the status loop retries
+    only httpx's errors until ``max_timeout`` (llama-cloud-services 0.6.94
+    parse/base.py ``_get_job_result``), the upload retries only those
+    ``should_retry`` names (parse/utils.py ``make_api_request``), and
+    ``asyncio_run`` (llama-index-core async_utils.py) runs the parse again on
+    a ``RuntimeError``. ``_aload_data`` catches it with any other error, and
+    the node then names the refusal as ``LlamaParseRefused``.
+    """
+
+
 class RefusalWatch:
     """
-    Remembers the first refusal a parse's requests met: the egress proxy's, or LlamaParse's of the key.
+    Remembers the first refusal a parse's requests met, the egress proxy's or LlamaParse's of the key, and stops the parse.
 
     It is an httpx response hook on the request's own client, so it sees the
-    answer whatever the SDK then does with it (retries it, swallows it).
+    answer before the SDK does anything with it. A refusal raises
+    ``RequestRefused`` out of the request: the SDK would otherwise poll a
+    refused job's status until ``max_timeout`` (2000 seconds by default),
+    after the node had stopped waiting for it.
     """
 
     def __init__(self) -> None:
@@ -75,25 +93,71 @@ class RefusalWatch:
 
     async def on_response(self, response: Any) -> None:
         """
-        Note a refusal: the proxy's own (any status, its sentence) or a 401/403 from LlamaParse.
+        Note a refusal, the proxy's own (any status, its sentence) or a 401/403 from LlamaParse, and stop the parse.
 
         Args:
             response: The answer, its body not read yet.
+
+        Raises:
+            RequestRefused: The answer is a refusal; its message is the parse's first refusal.
         """
-        # The first refusal is the one that names the cause; a later one repeats it
-        if self.message is not None:
-            return
+        # Step 1: an answer that is no refusal goes on to the SDK as it came
         proxied = response.headers.get(_PROXY_REFUSED_HEADER) == 'refused'
         if not proxied and response.status_code not in (401, 403):
             return
 
-        # The proxy's sentence is in its body; read it here, as the SDK has not yet
-        await response.aread()
-        refused = proxy_refusal(response)
-        if refused:
-            self.message = f'LlamaParse request refused by the egress proxy: {refused}'
-        else:
-            self.message = KEY_REFUSED
+        # Step 2: the first refusal is the one that names the cause; a later one
+        # (another segment's request) repeats it. The proxy's sentence is in its
+        # body; read it here, as the SDK has not yet
+        if self.message is None:
+            await response.aread()
+            refused = proxy_refusal(response)
+            if refused:
+                self.message = f'LlamaParse request refused by the egress proxy: {refused}'
+            else:
+                self.message = KEY_REFUSED
+
+        # Step 3: stop the parse here: a refused request is refused again if retried
+        raise RequestRefused(self.message)
+
+
+def sdk_print(*values: Any, **_options: Any) -> None:
+    """
+    The pinned SDK's ``print``: each line goes to the debug trail, never to the engine's output.
+
+    llama-cloud-services 0.6.94 prints a failed parse whatever ``verbose`` is
+    (parse/base.py ``_aload_data``: ``print(f"Error while parsing the file
+    '{file_repr}':", e)``), and an upload's error carries LlamaParse's answer
+    whole (``_create_job``), which may echo a value of the advanced block (a
+    webhook URL, a key). Text the SDK wrote itself is kept, sanitized; any
+    other value (the error) is named by its type alone.
+
+    Args:
+        values: What the SDK prints.
+        _options: ``print``'s keywords (``end``, ``flush``); nothing is written, so none applies.
+    """
+    words = [sanitize_provider_message(value) if isinstance(value, str) else type(value).__name__ for value in values]
+    line = ' '.join(word for word in words if word.strip('. '))
+    # A progress dot (``verbose``) is no line
+    if line:
+        debug(f'LlamaParse SDK: {line}')
+
+
+def quiet_sdk_output() -> None:
+    """
+    Send the pinned SDK's prints to ``sdk_print``, in the SDK's module alone.
+
+    The SDK calls ``print`` by name, so a ``print`` in its module's namespace
+    is the one it calls. ``sys.stdout`` is not touched: it is the whole
+    process's, and the parse runs on a thread of its own while the engine's
+    other threads write to it. Safe to call again; an engine without the SDK
+    has nothing to quiet.
+    """
+    try:
+        from llama_cloud_services.parse import base
+    except ImportError:
+        return
+    base.print = sdk_print
 
 
 def refused_values(error: BaseException) -> str:
@@ -601,14 +665,17 @@ class Parser:
             Parsed document result.
 
         Raises:
-            LlamaParseRefused: The parse came back with nothing (or failed)
-                after the egress proxy or LlamaParse refused one of its requests.
+            LlamaParseRefused: The egress proxy or LlamaParse refused one of the
+                parse's requests, whatever else came back.
         """
         # The isolation's tools: its own event loop and the queues it answers on
         import asyncio
         import queue
 
         debug(f'Starting safe load_data for file size: {len(file_data)} bytes')
+
+        # The SDK's own prints go to the debug trail, sanitized, never to the engine's output
+        quiet_sdk_output()
 
         # Use a completely isolated thread to run LlamaParse
         # This prevents any event loop conflicts
@@ -632,13 +699,23 @@ class Parser:
                 http = async_http_client(self._credential, event_hooks={'response': [watch.on_response]})
 
                 def load(client):
-                    """One ``load_data``; a failure after a refusal is that refusal, named."""
+                    """
+                    One ``load_data``; a parse any of whose requests was refused is that refusal, named.
+
+                    A refusal fails the object even when text came back: with
+                    ``partition_pages`` each segment is a job of its own, and
+                    a parse missing a refused segment's pages is not the
+                    document.
+                    """
                     try:
-                        return client.load_data(file_data, extra_info=extra_info)
+                        loaded = client.load_data(file_data, extra_info=extra_info)
                     except Exception as e:
                         if watch.message:
                             raise LlamaParseRefused(watch.message) from e
                         raise
+                    if watch.message:
+                        raise LlamaParseRefused(watch.message)
+                    return loaded
 
                 try:
                     # Debug parser configuration
@@ -666,11 +743,8 @@ class Parser:
                         f'LlamaParse returned: {type(result)}, length: {len(result) if hasattr(result, "__len__") else "N/A"}'
                     )
 
-                    # Nothing came back because a request was refused: the refusal is the
-                    # result, named, and a retry would only be refused again
-                    if watch.message and hasattr(result, '__len__') and len(result) == 0:
-                        raise LlamaParseRefused(watch.message)
-
+                    # A refused request already failed the parse in load(), so an
+                    # empty result here was refused nothing, and is retried once
                     if hasattr(result, '__len__') and len(result) == 0:
                         debug('Warning: LlamaParse returned empty result - trying alternative approach')
                         # Try with different configuration
@@ -690,8 +764,9 @@ class Parser:
                         except Exception as alt_e:
                             debug(f'Alternative parsing also failed: {sanitize_provider_message(str(alt_e))}')
 
-                        # The retry came back with nothing because a request was refused: name it
-                        if watch.message and hasattr(result, '__len__') and len(result) == 0:
+                        # A request of the retry was refused: the parse is that refusal, named,
+                        # whatever text the retry brought back
+                        if watch.message:
                             raise LlamaParseRefused(watch.message)
 
                     result_queue.put(result)

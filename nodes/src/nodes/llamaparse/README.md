@@ -64,7 +64,11 @@ and password) and `output_s3_path_prefix`. **These keys are sent to LlamaParse
 as part of the job and are stored in the node's settings.** The block is a
 per-call parameter, and a parameter cannot be a secret field, so the UI shows
 it in plain text; the node never quotes a value of the block in a warning, an
-error or a log line. (R459 tracks moving these keys to a connection.)
+error or a log line. That holds for what the LlamaParse SDK prints too: it
+prints a failed parse whatever `verbose` is, with LlamaParse's answer, which
+may echo such a value, so the node sends the SDK's prints to its debug log
+instead of the engine's output, the SDK's own words sanitized and the error
+named by its type alone. (R459 tracks moving these keys to a connection.)
 
 Save-time validation warns when the block is not valid JSON, is not an object,
 or sets any of the refused options, naming each one (never its value); the
@@ -124,8 +128,12 @@ Saving the node checks its configuration locally and never calls LlamaParse;
 a connection's key is tested in Agent Connections. When LlamaParse refuses the
 key, the document fails with "LlamaParse: LlamaParse refused the key: check the
 connection chosen for this node in Agent Connections"; when the egress proxy
-refuses a request, with the proxy's own reason. Nothing is written for that
-document.
+refuses a request, with the proxy's own reason. The first refused request
+stops the parse at once (the SDK would otherwise poll a refused job's status
+until its `max_timeout`), and a parse any of whose requests was refused fails
+even when other requests brought text back: with `partition_pages` each
+segment is a job of its own, and a parse missing a segment is not the
+document. Nothing is written for that document.
 
 ## Requirements
 
@@ -142,20 +150,18 @@ this node's option list and calls were read from) and `llama-cloud==0.1.46`
 
 A `base_url` in the advanced block used to be any URL, reached straight from
 the engine. Its replacement, the connection's **Custom endpoint**, is reached
-through the egress proxy, which does not reach three of those addresses:
+through the egress proxy, which does not reach two of those addresses:
 
 - A LlamaCloud on a public address over plain `http://`: the proxy sends a key
   to a public address over TLS only, so the endpoint must be `https://`.
-- Under docker or Kubernetes engines, a LlamaCloud in the engine's own
-  container at `localhost`: `localhost` now means the loopback of the server
-  host, where the proxy runs, not the engine's container. Under spawn engines
-  the engine runs on the server host, so `localhost` reaches what it reached
-  before.
-- A LlamaCloud on a private address while the server's `egress.allow_private`
-  is off: the proxy refuses it.
+- A LlamaCloud on a private or loopback address (`localhost` included) while
+  the server's `egress.allow_private` is off: the proxy refuses it.
 
 These reaches are pending a decision by Rod, together with the same ones for
-the Cognee node.
+the Cognee node. Today every engine is a subprocess of the server, so
+`localhost` means the same machine it did. Once engines run in containers (a
+runtime not built yet), `localhost` will mean the server host, where the proxy
+runs, not the engine's own container.
 
 ### Scale-header preservation
 

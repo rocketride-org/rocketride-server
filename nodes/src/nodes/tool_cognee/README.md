@@ -80,24 +80,34 @@ environment.
 
 ### What the node can no longer reach
 
-Two servers the node reached before its connection are out of its reach now:
+Two servers the node reached before its connection are out of its reach now, and a third
+will be when engines run in containers:
 
 - **A Cognee on a public address over plain `http://`.** The egress proxy sends the
   Cognee key across a public network over TLS only, whether or not the connection holds a
   key. Put TLS (`https://`) in front of the Cognee server, or, on a RocketRide server of
   your own, reach it at its private address with `egress.allow_private` on.
-- **A Cognee beside the engine under docker or k8s engines.** `localhost` and `127.0.0.1`
-  in the connection's URL are the RocketRide server host's loopback, where the proxy runs,
-  not the engine container's. A Cognee running as a sidecar in the engine's container or
-  pod is no longer reachable at `localhost`: give the connection an address the RocketRide
-  server can reach. Under the spawn runtime (the engine on the server's own machine)
-  nothing changes.
+- **A Cognee at a loopback or private address where `egress.allow_private` is off** (the
+  hosted server, or a server of your own with the setting off): the proxy reaches no
+  `localhost`, `10.x` or `192.168.x` address there, where the old client reached it
+  directly. Every engine runs today as a subprocess of the RocketRide server, on its
+  machine, so `localhost` still means the machine it meant before; the private-address
+  rule applies to it all the same.
+- **A Cognee beside the engine, when engines run in containers** (a runtime not built
+  yet; today every engine is a subprocess of the server). `localhost` and `127.0.0.1` in
+  the connection's URL will then mean the RocketRide server host, where the proxy runs,
+  not the engine's container, so a Cognee running as a sidecar in that container will not
+  be reachable at `localhost`: give the connection an address the RocketRide server can
+  reach.
+
+Whether these stay out of reach is pending a decision by Rod; the private-address one
+joins the two stated before it.
 
 ## Notes
 
 ### Request behavior
 
-`remember` and `recall` use one POST attempt. Dataset listing and status checks use the shared retrying GET helper (timeouts, connection errors, 429 and 5xx responses are retried, four attempts in all). A redirect is not followed. For background storage, call `memory_status` and wait for `completed` before relying on a recall result.
+`remember` and `recall` use one POST attempt. Dataset listing and status checks use the shared retrying GET helper (timeouts, connection errors, 429 and 5xx responses are retried, four attempts in all). Dataset listing and status checks follow a redirect only on the node's own connection (the same scheme, host and port, under the connection's path at the proxy), up to ten in a row; a redirect anywhere else is not followed and fails the call with its status. `remember` and `recall` follow no redirect: a 3xx answer fails the call. For background storage, call `memory_status` and wait for `completed` before relying on a recall result.
 
 ### Errors
 

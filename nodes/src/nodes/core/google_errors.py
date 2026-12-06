@@ -65,6 +65,13 @@ whose credentials failed:
   from it; and :120, "Unexpected response from metadata server". Both are the
   server's default credentials not being there, never a refused key.
 
+Through the egress proxy, the proxy trades the key: a refusal at Google's token
+endpoint comes back as gRPC UNAUTHENTICATED (``Unauthenticated``) whose text
+keeps Google's code (ai/egress/flows/_cached.py ``CachedTokenFlow._mint``
+"Google refused the <type> connection's service account key (<code>)", sent by
+ai/egress/grpc_relay.py ``_refusal_of``), so ``invalid_grant`` there is read as
+the sign-in refused, as above.
+
 Shared by db_firestore and tool_vertex_search.
 """
 
@@ -156,7 +163,9 @@ def _kind_of(error: BaseException) -> Optional[str]:
             return 'no credentials'
         return 'sign-in refused' if 'invalid_grant' in str(error) else 'key refused'
     if names & {'Unauthenticated', 'Unauthorized'}:
-        return 'key refused'
+        # The egress proxy answers a token trade Google refused as UNAUTHENTICATED, Google's code kept in its
+        # text ("Google refused the <type> connection's service account key (invalid_grant)"): read it the same way
+        return 'sign-in refused' if 'invalid_grant' in str(error) else 'key refused'
     if 'DefaultCredentialsError' in names:
         return 'no credentials'
     if 'SSLError' in names:
