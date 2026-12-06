@@ -7,8 +7,8 @@
 
 Covers the schema-upload decode path and the extractor's response mapping with
 the landingai_ade SDK shadowed by the project mock. (Extract's end-to-end lane
-behavior is additionally covered by the declarative "test" block in
-services.extract.json.)
+behavior is covered by the instance tests at the end of this file; the
+connection and the egress proxy by ../test_landing_ai_egress.py.)
 """
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ from __future__ import annotations
 import base64
 import importlib
 import sys
+import types
 from pathlib import Path
 
 _TEST_ROOT = Path(__file__).resolve().parents[2]  # nodes/test
@@ -47,14 +48,14 @@ _extract_mod, _base_mod, LandingAIADE = _import_scoped()
 Extractor = _extract_mod.Extractor
 decode_data_url = _base_mod.decode_data_url
 load_schema_from_data_url = _base_mod.load_schema_from_data_url
-resolve_api_key = _base_mod.resolve_api_key
 
 
 def _make_extractor(schema=None) -> Extractor:
     """Build an Extractor without running __init__ (which reads engine config)."""
     extractor = Extractor.__new__(Extractor)
-    extractor._api_key = 'test-key'
-    extractor._region = 'production'
+    # The node's connection at the proxy (only its URL is read) and no httpx client: the mock sends nothing
+    extractor._credential = types.SimpleNamespace(url='http://127.0.0.1:7480/h/landing_ai')
+    extractor._http_client = None
     extractor._schema = schema or {'type': 'object', 'properties': {'summary': {'type': 'string'}}}
     extractor._schema_error = None
     return extractor
@@ -198,41 +199,24 @@ def test_extract_raises_on_deferred_schema_error() -> None:
         extractor.extract('# md content', strict=False)
 
 
-# --- credential resolution ------------------------------------------------
-
-
-def test_resolve_api_key_reads_the_config_only(monkeypatch) -> None:
-    """resolve_api_key uses the config key and never the process environment."""
-    monkeypatch.setenv('ROCKETRIDE_LANDING_AI_APIKEY', 'env-key')
-    assert resolve_api_key({'api_key': 'cfg-key'}) == 'cfg-key'
-    assert resolve_api_key({'api_key': '   '}) is None
-    assert resolve_api_key({}) is None
-
-    monkeypatch.delenv('ROCKETRIDE_LANDING_AI_APIKEY', raising=False)
-    assert resolve_api_key({}) is None
+# --- the validator ---------------------------------------------------------
 
 
 def test_the_validator_prefixes_a_message_once(monkeypatch) -> None:
     """A base-module error already carries 'Landing.ai Extract:'; the validator must not double it."""
-    import types
-
     validator_mod = importlib.import_module('landing_ai.extract.IValidator')
     warned: list = []
     monkeypatch.setattr(validator_mod, 'warning', warned.append)
-    monkeypatch.setattr(validator_mod, 'ensure_dependencies', lambda: None)
-    monkeypatch.setattr(validator_mod, 'validate_credentials', lambda _config: 'no API key configured')
     validator = validator_mod.IValidator()
     validator.glb = types.SimpleNamespace(
         logicalType='landing_ai_extract',
-        connConfig={'api_key': 'k', 'schema_file': 'data:application/json;base64,!!not-base64!!'},
+        connConfig={'schema_file': 'data:application/json;base64,!!not-base64!!'},
     )
     validator.validateConfig()
-    assert len(warned) == 2
-    for message in warned:
-        assert message.startswith('Landing.ai Extract: ')
-        assert 'Landing.ai Extract: Landing.ai Extract:' not in message
-    assert 'could not decode the uploaded schema' in warned[0]
-    assert warned[1] == 'Landing.ai Extract: no API key configured'
+    # The upload check is the only one left at save time (R418: no ADE call)
+    assert len(warned) == 1
+    assert warned[0].startswith('Landing.ai Extract: could not decode the uploaded schema')
+    assert 'Landing.ai Extract: Landing.ai Extract:' not in warned[0]
 
 
 # ---------------------------------------------------------------------------

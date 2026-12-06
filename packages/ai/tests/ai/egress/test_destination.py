@@ -35,7 +35,15 @@ import socket
 
 import pytest
 
-from ai.egress.destination import DestinationRefused, check_address, resolve_destination
+from ai.egress.destination import (
+    REFUSAL_REASONS,
+    DestinationRefused,
+    NameUnresolved,
+    check_address,
+    check_proxy_name,
+    host_name,
+    resolve_destination,
+)
 
 
 def _answers(*addresses):
@@ -254,6 +262,50 @@ def test_a_metadata_or_link_local_literal_is_refused_with_or_without_a_zone_id(h
         check_address(host.strip('[]'))
 
 
+@pytest.mark.parametrize(
+    'refuse, reason',
+    [
+        (lambda: check_address('not-an-ip'), 'not_an_address'),
+        (lambda: check_address('127.0.0.1'), 'loopback_address'),
+        (lambda: check_address('10.1.2.3'), 'not_public_address'),
+        (lambda: check_address('0.0.0.0'), 'unspecified_address'),
+        (lambda: check_address('224.0.0.1'), 'multicast_address'),
+        (lambda: check_address('fe80::1'), 'link_local_address'),
+        (lambda: check_address('10.9.0.1', extra_refused=['10.9.0.0/16']), 'cluster_address'),
+        (lambda: resolve_destination('10.1.2.3', 80, resolver=_never), 'not_public_address'),
+        (lambda: resolve_destination('internal.example', 80, resolver=_answers('10.1.2.3')), 'not_public_address'),
+        (lambda: resolve_destination('gone.example', 80, resolver=_fails), 'does_not_resolve'),
+        (lambda: resolve_destination('empty.example', 80, resolver=_answers()), 'resolves_to_no_address'),
+        (lambda: host_name('a..b.example'), 'not_a_host_name'),
+        (lambda: check_proxy_name('metadata.google.internal', 443, resolver=_fails), 'metadata_name'),
+        (lambda: check_proxy_name('db.local', 443, resolver=_fails), 'never_public_name'),
+    ],
+)
+def test_every_refusal_carries_a_stable_code_and_a_class_with_no_value_in_it(refuse, reason):
+    # R493: the node is told the class and branches on the code; the host and the address stay in the log
+    with pytest.raises(DestinationRefused) as refused:
+        refuse()
+    assert refused.value.reason == reason and reason in REFUSAL_REASONS
+    for value in (
+        'not-an-ip',
+        '127.0.0.1',
+        '10.1.2.3',
+        '0.0.0.0',
+        '224.0.0.1',
+        'fe80',
+        '10.9.0.1',
+        'example',
+        'db.local',
+    ):
+        assert value not in refused.value.kind
+
+
+def test_an_unresolved_name_is_its_own_class_of_refusal():
+    with pytest.raises(NameUnresolved) as refused:
+        resolve_destination('gone.example', 80, resolver=_fails)
+    assert refused.value.kind == 'its host name does not resolve'
+
+
 def test_a_scoped_metadata_literal_is_refused_as_a_metadata_address():
     # the zone ID must not turn it into an ordinary unique local address
     with pytest.raises(DestinationRefused, match='metadata'):
@@ -297,3 +349,90 @@ def test_the_mapped_loopback_the_private_setting_lets_through_is_still_refused_w
     assert resolve_destination('::ffff:127.0.0.1', 80, resolver=_never, allow_private=True)
     with pytest.raises(DestinationRefused, match='cluster'):
         resolve_destination('::ffff:127.0.0.1', 80, resolver=_never, extra_refused=['127.0.0.0/8'], allow_private=True)
+
+
+# ==== A name only the operator's proxy resolves (RR_EGRESS_PROXY_RESOLVES) ===============
+
+
+@pytest.mark.parametrize(
+    'host',
+    ['metadata.google.internal', 'METADATA.goog.', 'metadata', 'instance-data', 'instance-data.ec2.internal'],
+)
+def test_a_metadata_services_name_is_refused_by_name_even_where_private_is_allowed(host):
+    for allow_private in (False, True):
+        with pytest.raises(DestinationRefused, match='a cloud metadata service'):
+            check_proxy_name(host, 443, resolver=_fails, allow_private=allow_private)
+
+
+@pytest.mark.parametrize(
+    'host', ['localhost', 'db.internal', 'printer.local', 'x.localhost', 'nas.home.arpa', 'api.default.svc']
+)
+def test_a_name_that_is_never_public_is_refused_where_private_is_not_allowed(host):
+    with pytest.raises(DestinationRefused, match='a name that is never public'):
+        check_proxy_name(host, 443, resolver=_fails)
+    # On a server that allows its own network, only the proxy decides it
+    assert check_proxy_name(host, 443, resolver=_fails, allow_private=True)[1] is None
+
+
+def test_a_name_resolving_here_is_checked_as_any_destination_and_its_addresses_returned():
+    with pytest.raises(DestinationRefused, match='169.254.169.254'):
+        check_proxy_name('innocent.example.com', 443, resolver=_answers('169.254.169.254'))
+    with pytest.raises(DestinationRefused):
+        check_proxy_name('pods.example.com', 443, resolver=_answers('10.42.0.7'), extra_refused=['10.42.0.0/16'])
+    assert check_proxy_name('api.example.com', 443, resolver=_answers('93.184.216.34'))[1] == [
+        ipaddress.ip_address('93.184.216.34')
+    ]
+
+
+def test_a_name_only_the_proxy_resolves_is_left_to_the_proxy():
+    assert check_proxy_name('api.example.com', 443, resolver=_fails) == ('api.example.com', None)
+
+
+# ==== One form of a name, judged and sent (Egres's audit of item 7) ======================
+
+
+@pytest.mark.parametrize(
+    'host, form',
+    [
+        ('API.Example.COM.', 'api.example.com'),
+        ('meta\xaddata.goog', 'metadata.goog'),  # a soft hyphen, which IDNA drops
+        ('\uff4d\uff45\uff54\uff41\uff44\uff41\uff54\uff41.goog', 'metadata.goog'),  # fullwidth letters
+        ('b\u00fccher.example', 'xn--bcher-kva.example'),
+        ('[2001:db8::1]', '2001:db8::1'),
+        ('10.0.0.1', '10.0.0.1'),
+    ],
+    ids=['case and dot', 'soft hyphen', 'fullwidth', 'unicode', 'bracketed v6', 'v4'],
+)
+def test_a_host_has_one_form_the_one_idna_sends(host, form):
+    assert host_name(host) == form
+
+
+def test_a_name_idna_cannot_encode_is_refused():
+    with pytest.raises(DestinationRefused, match='is not a host name'):
+        host_name('a..b.example')
+
+
+@pytest.mark.parametrize(
+    'host',
+    [
+        'meta\xaddata.goog',
+        'instance\xad-data',
+        '\uff4d\uff45\uff54\uff41\uff44\uff41\uff54\uff41.google.internal',
+        'METADATA.GOOG.',
+    ],
+    ids=['soft hyphen', 'soft hyphen 2', 'fullwidth', 'case and dot'],
+)
+def test_a_metadata_name_spelled_another_way_is_refused_as_the_name_idna_makes_of_it(host):
+    with pytest.raises(DestinationRefused, match='a cloud metadata service'):
+        check_proxy_name(host, 443, resolver=_fails)
+
+
+def test_the_name_returned_is_the_one_checked_and_resolved():
+    seen = []
+
+    def resolve(host, port, **_kwargs):
+        seen.append(host)
+        return _answers('93.184.216.34')(host, port)
+
+    name, addresses = check_proxy_name('API.b\u00fccher.example.', 443, resolver=resolve)
+    assert name == 'api.xn--bcher-kva.example' and seen == [name] and addresses

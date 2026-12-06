@@ -210,11 +210,11 @@ def test_end_instance_waits_for_a_statement_in_flight(glb, monkeypatch):
     running, release = threading.Event(), threading.Event()
     real_run = db_connection_module._run_statement
 
-    def slow_run(conn, sql, params, row_mode, max_rows):
+    def slow_run(conn, sql, params, row_mode, max_rows, **kwargs):
         """Hold the statement until released."""
         running.set()
         assert release.wait(timeout=10)
-        return real_run(conn, sql, params, row_mode, max_rows)
+        return real_run(conn, sql, params, row_mode, max_rows, **kwargs)
 
     # A statement holds the pipe's connection on one thread
     monkeypatch.setattr(db_connection_module, '_run_statement', slow_run)
@@ -247,13 +247,13 @@ def test_concurrent_tool_calls_on_one_pipe_run_one_at_a_time(glb, monkeypatch):
     active, most = [0], [0]
     real_run = db_connection_module._run_statement
 
-    def counting_run(conn, sql, params, row_mode, max_rows):
+    def counting_run(conn, sql, params, row_mode, max_rows, **kwargs):
         """Record how many statements run on the pipe at once."""
         active[0] += 1
         most[0] = max(most[0], active[0])
         time.sleep(0.02)
         try:
-            return real_run(conn, sql, params, row_mode, max_rows)
+            return real_run(conn, sql, params, row_mode, max_rows, **kwargs)
         finally:
             active[0] -= 1
 
@@ -1468,7 +1468,7 @@ def test_a_driver_failure_reads_the_same_inside_a_transaction_and_outside_one(gl
     """One tool, one gate, one error contract: the statement echo and the bound values never reach the caller."""
     pipe = _pipe(glb)
 
-    def fail(conn, sql, params, row_mode, max_rows):
+    def fail(conn, sql, params, row_mode, max_rows, **kwargs):
         """Fail the way the driver fails."""
         raise build_error()
 
@@ -1496,7 +1496,7 @@ def test_an_exception_that_is_not_a_database_failure_passes_through_unchanged(gl
     """A programming error in a driver is not a statement failure: it reaches the caller as it was raised."""
     pipe = _pipe(glb)
 
-    def fail(conn, sql, params, row_mode, max_rows):
+    def fail(conn, sql, params, row_mode, max_rows, **kwargs):
         """Raise what a buggy driver raises."""
         raise ValueError('driver bug, not a database error')
 
@@ -1656,6 +1656,41 @@ def test_a_refused_commit_of_a_transaction_that_wrote_carries_no_code(glb, monke
         pipe.commit({})
     assert getattr(refused.value, 'code', None) is None
     monkeypatch.undo()
+    assert _committed(glb) == []
+    pipe.endInstance()
+
+
+@pytest.mark.parametrize('binding', ['refused', 'connection-lost'])
+def test_a_binding_that_fails_before_the_statement_is_sent_leaves_the_code(glb, monkeypatch, binding):
+    """A bound statement whose binding fails was never sent, so the transaction still says nothing was committed.
+
+    A refused binding sends nothing. A MySQL session lookup that loses the connection loses it before the caller's
+    statement is sent (the binding stands in for it here, on SQLite). Neither marks the transaction as one whose work
+    may be in the database: its commit is refused with the code.
+    """
+    pipe = _pipe(glb)
+    pipe.begin({})
+    if binding == 'refused':
+        # $2 names a value past the end of params: refused before anything is sent
+        with pytest.raises(Exception, match=r'placeholder \$2 out of range'):
+            pipe.execute({'sql': 'INSERT INTO t (v) VALUES ($2)', 'params': ['never sent']})
+    else:
+        # The binding loses the connection, as the MySQL session lookup does on a disconnect
+        def lose(statement, params):
+            """Lose the connection while binding."""
+            pipe._db._conn.invalidate()
+            raise RuntimeError('Lost connection to MySQL server during query')
+
+        monkeypatch.setattr(db_connection_module, '_placeholders_in_range', lose)
+        with pytest.raises(RuntimeError, match='Lost connection'):
+            pipe.execute({'sql': 'INSERT INTO t (v) VALUES ($1)', 'params': ['never sent']})
+        monkeypatch.undo()
+    _lose_the_connection(pipe, monkeypatch)
+
+    # The commit is refused with the code: nothing of the transaction can be in the database
+    with pytest.raises(RuntimeError) as refused:
+        pipe.commit({})
+    assert refused.value.code == TRANSACTION_NOT_COMMITTED
     assert _committed(glb) == []
     pipe.endInstance()
 

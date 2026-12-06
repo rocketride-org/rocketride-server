@@ -30,7 +30,10 @@ without requiring a real ChromaDB instance.
 Mocked Components:
     - HttpClient - Main client class
     - Collection - Collection with query, get, upsert, delete operations
-    - Settings - Client configuration
+    - Settings - Client configuration (chromadb.config, with APIVersion)
+    - api.client.Client - The client store_chroma builds on the egress proxy,
+      backed by the same in-memory collections as HttpClient
+    - errors.ChromaError - The SDK's error base
 
 Storage:
     - Uses class-level storage to persist data across operations within a test
@@ -51,6 +54,9 @@ class Settings:
     def __init__(self, chroma_client_auth_provider: str = None, chroma_client_auth_credentials: str = None, **kwargs):
         self.chroma_client_auth_provider = chroma_client_auth_provider
         self.chroma_client_auth_credentials = chroma_client_auth_credentials
+        # Every other setting as given (store_chroma's client pins its host, TLS and API path here)
+        for name, value in kwargs.items():
+            setattr(self, name, value)
 
 
 # =============================================================================

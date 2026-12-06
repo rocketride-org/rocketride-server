@@ -63,6 +63,9 @@ _TOOLBOXES = {
     'typescript': SandboxTsCodeToolbox,
 }
 
+#: Daytona's cloud API, the SDK's own default endpoint (daytona/_sync/daytona.py, SDK 0.140.0).
+DEFAULT_API_URL = 'https://app.daytona.io/api'
+
 
 class IGlobal(IGlobalBase):
     """Global state for tool_daytona: the client and the sandbox shape this configuration determines."""
@@ -91,7 +94,7 @@ class IGlobal(IGlobalBase):
         # marks it required
         apikey = str(cfg.apikey or '').strip()
         if not apikey:
-            raise Exception('tool_daytona: apikey is required')
+            raise Exception("Daytona: no API key: set the node's API key.")
 
         # Step 2: the endpoint and region, and the sandbox's creation arguments
         api_url = str(cfg.api_url or '').strip()
@@ -102,11 +105,18 @@ class IGlobal(IGlobalBase):
         # schema minimum of 1 minute keeps an abandoned sandbox shutting down.
         self.auto_stop_minutes = cfg.auto_stop_minutes
 
-        # Step 3: the client, given the endpoint and region only when configured
-        # so the SDK's defaults apply otherwise
-        config_kwargs = {'api_key': apikey}
-        if api_url:
-            config_kwargs['api_url'] = api_url
+        # Step 3: the client, always given the endpoint: the node's, or Daytona's own
+        # cloud API when it is blank, since an SDK given no endpoint reads it from
+        # DAYTONA_API_URL or DAYTONA_SERVER_URL. The region goes only when configured:
+        # the SDK has no default region, and none means the organization's default.
+        # With no region the SDK still opens its environment fallback (SDK 0.140.0,
+        # _sync/daytona.py:132-152), but the node's key and endpoint win there, so
+        # only DAYTONA_TARGET can reach it, and only when the operator passes it to
+        # tasks (RR_SUBPROCESS_ENV). Its .env and .env.local reads load nothing:
+        # environs' read_env loads through python-dotenv's load_dotenv, which returns
+        # at once under PYTHON_DOTENV_DISABLED, set for every task (task_engine's
+        # CONST_DOTENV_DISABLED_ENV)
+        config_kwargs = {'api_key': apikey, 'api_url': api_url or DEFAULT_API_URL}
         if target:
             config_kwargs['target'] = target
         self.client = Daytona(DaytonaConfig(**config_kwargs))

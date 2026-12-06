@@ -14,9 +14,8 @@
 	"lanes": {},
 	//
 	// Optional:
-	//		Local property definitions. Authentication reuses the shared GCP
-	//		definitions (gcp.authType is a selector: the service-account
-	//		branch carries the key upload); everything else is stored flat.
+	//		Local property definitions. The node holds no key: it reaches
+	//		Firestore through a Firestore connection (see "credentials").
 	//
 	"propertyDefinitions": {
 		"firestore.database": {
@@ -24,8 +23,7 @@
 			"title": "Database ID",
 			"default": "(default)",
 			"minLength": 1,
-			"description": "The Firestore database ID. Usually '(default)'.",
-			"env": "ROCKETRIDE_DB_FIRESTORE_DATABASE"
+			"description": "The Firestore database ID. Usually '(default)'."
 		},
 		"firestore.collection": {
 			"type": "string",
@@ -40,11 +38,24 @@
 	//		Defines the properties shown in the pipeline builder side panel, in order
 	//
 	"properties": [
-		"gcp.authType",
-		{ "base": "gcp.projectId", "env": "ROCKETRIDE_DB_FIRESTORE_PROJECTID" },
+		{
+			"base": "gcp.projectId",
+			"description": "The Google Cloud project whose Firestore database the node reads and writes. The node does not start without it: it holds no key file to read it from. The connection chosen for the node must hold a key of a service account with access to it."
+		},
 		"firestore.database",
 		"firestore.collection"
 	],
+	//
+	// Optional:
+	//		The connection this node reaches Firestore with: a keyring connection
+	//		of the shared "firestore" type (core/services.credentials.json), a
+	//		service account's key. The egress proxy's gRPC listener trades it for
+	//		a short-lived token and writes the token into each call. The type has
+	//		no scopes: the proxy cannot read a project or a document's path inside
+	//		a gRPC message (R285), so the project and the database stay the node's
+	//		fields and the service account's IAM bounds what it reaches.
+	//
+	"credentials": { "type": "firestore" },
 	"legacy": {
 		"selector": "profile",
 		"default": "default",
@@ -53,6 +64,34 @@
 				"database": "(default)"
 			}
 		},
-		"dropped": []
+		// The node signed in itself before (gcp.authType). The key file moves to
+		// the connection and is dropped from the node with no message (its value
+		// is the key); projectId, database and collection stay
+		"dropped": ["authType", "serviceAccountKey"],
+		// Rod's ruling (2026-12-03, tool_gcs R344): Application Default Credentials
+		// (the engine host's own identity) are not supported, and fail loudly.
+		// ADC was authType's default, never written ("absent"): a pipe saved before
+		// the conversion (an old shape, or one still holding a dropped key, such as
+		// a key file stored with no authType, which the old node ignored for ADC)
+		// that stores no authType is refused as one that stored adc. A pipe with
+		// neither signal cannot be told from one saved after the change; it is
+		// refused at start for having no connection, naming the node (README)
+		"refuse": [
+			{
+				"key": "authType",
+				"in": ["adc"],
+				"absent": "adc",
+				"message": "this node used the engine host's own Google credentials (ADC), which a node no longer holds; create a Firestore connection with a service account key and choose it (Settings > Agent Connections)"
+			}
+		],
+		// The project is named in this notice, not by a rule of its own: projectId stays
+		// on the node, and legacy.warn reads a current config too (R322), so a rule on it
+		// would repeat at every validate and start of a pipe already converted
+		"warn": [
+			{
+				"key": "authType",
+				"message": "this pipe signed in to Google Cloud with {value} (a service account key file in the node's settings), which db_firestore no longer holds: create a Firestore connection from that key file and choose it for this node (Settings > Agent Connections). The node's Project ID names the project it reaches, and the key's service account needs access to it; if the Project ID is empty, set it to the key file's project_id, which the node no longer reads from the key. FIRESTORE_EMULATOR_HOST no longer reroutes the node"
+			}
+		]
 	}
 }

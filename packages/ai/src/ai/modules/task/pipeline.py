@@ -93,6 +93,137 @@ def validate_placeholders(pipeline: Dict[str, Any]) -> list:
     return errors
 
 
+#: The engine's environment macro, lower-cased: a string the engine's macro expansion
+#: (engine-core apLib/util/Vars.hpp expandEnvInplace) finds starting with ``$ENV[NAME,...]``
+#: becomes the TASK PROCESS's value of each NAME. The engine expands every string of a task's
+#: JSON this way (engLib/task/core/execute.cpp executeTask: value.expandTree).
+ENGINE_ENV_MACRO = '$env['
+
+#: A ``%name%`` macro the engine expands first (``%%`` is one ``%``), to the variable's value: nothing,
+#: or text (``%trace%`` is the task's --trace value, engLib/core/init.cpp:136), so the check treats each
+#: as able to stand for any text.
+_ENGINE_VAR_MACRO = re.compile(r'%[^%]*%')
+
+#: Why a hosted engine refuses an environment macro. Fixed: it names the component and the field, never a value.
+ENGINE_ENV_MACRO_REFUSED = (
+    '{where} holds $ENV[...], which the engine would read from its own environment; a hosted engine never takes '
+    'one. Put the value in the node’s settings or its connection, or name a ROCKETRIDE_ variable of your org, '
+    'team or user as ${{ROCKETRIDE_NAME}}.'
+)
+
+
+def _holds_engine_env_macro(text: str) -> bool:
+    """
+    Whether the engine's macro expansion could read the environment for ``text``.
+
+    The engine's own trigger is a string that starts with ``$ENV[`` (case-sensitive) after its ``%name%``
+    macros are substituted (engine-core apLib/util/Vars.hpp expandInplace, then expandEnvInplace). This
+    check is wider so it is never narrower. The rule, in one sentence: refuse when, any case, the text's
+    own characters, with each ``%name%`` standing for any text (none included), can spell ``$ENV[``
+    anywhere with at least one of its five characters written in the text itself. So ``$ENV[X]``,
+    ``$%trace%[X]``, ``%trace%ENV[X]``, ``$E%x%V[X]`` and ``$%a%%b%[X]`` are refused (and, at the cost
+    of a rare false refusal, ``%execPath%[0]``), and ``%execPath%/models`` or ``costs 5%`` are not. The
+    engine pairs ``%`` signs left to right as this check does (Vars.hpp:46-79), so the two agree on every
+    macro up to the first unknown one, whose text (and its ``%``, in no spelling) stays in the string: the
+    engine's trigger, at the string's start, lies before it. ``%%`` is one ``%`` to the engine and a macro
+    here, which only refuses more. A ``%name%`` alone never spells all five: that would need a variable
+    whose value holds ``$ENV[`` itself, and the one value a pipeline chooses, ``%trace%``, is held to the
+    engine's trace level names on a hosted engine (task_engine ``CONST_TRACE_LEVELS``).
+
+    Args:
+        text: A key or a string value of the pipeline.
+
+    Returns:
+        True when the engine could expand an environment variable into it.
+    """
+    marked = _ENGINE_VAR_MACRO.sub(_MACRO_MARK, text.lower())
+    return _ENGINE_ENV_SPELLINGS.search(_MACRO_RUN.sub(_MACRO_MARK, marked)) is not None
+
+
+#: What each ``%name%`` becomes before the spellings are looked for (a text's own NUL counts as one too,
+#: which only refuses more).
+_MACRO_MARK = '\x00'
+
+#: A run of marks. The spellings only ask for "one or more" or "any number" of marks between characters,
+#: so a run means what one mark means; collapsing it first keeps the search linear, where a long run of
+#: ``%%`` would otherwise backtrack cubically (2,000 macros took 20 s).
+_MACRO_RUN = re.compile(f'{_MACRO_MARK}+')
+
+
+def _engine_env_spellings() -> 're.Pattern[str]':
+    """
+    Every way a text, its macros marked, can spell the engine's environment macro (``_holds_engine_env_macro``).
+
+    One alternative per choice of which of the five characters the text writes itself (at least one): each
+    of those is the character, each run of the others is one or more macros, and any number of macros (each
+    standing for nothing) may sit between.
+
+    Returns:
+        The compiled alternatives.
+    """
+    alternatives = []
+    for written in range(1, 2 ** len(ENGINE_ENV_MACRO)):
+        parts: list = []
+        for index, char in enumerate(ENGINE_ENV_MACRO):
+            if written >> index & 1:
+                parts.append(re.escape(char))
+            elif not parts or parts[-1] != f'{_MACRO_MARK}+':
+                parts.append(f'{_MACRO_MARK}+')
+        alternatives.append(f'{_MACRO_MARK}*'.join(parts))
+    return re.compile('|'.join(alternatives))
+
+
+_ENGINE_ENV_SPELLINGS = _engine_env_spellings()
+
+
+def engine_env_macro_errors(pipeline: Dict[str, Any]) -> list:
+    """
+    Every place a pipeline holds the engine's ``$ENV[...]`` macro (R468 (b)): a hosted engine refuses them.
+
+    The engine expands every string of a task's JSON, so a value starting with ``$ENV[NAME]`` would become
+    the task process's value of NAME: on a hosted engine, whatever the platform left in a task's
+    environment. Keys and values are both read, at any depth, in the whole pipeline (components, their
+    config and secure parameters, and the pipeline's own fields), each named by its component and path,
+    never by its text: a key that holds the macro is named ``<key N>`` (its 0-based position in its
+    mapping), in its own entry and in the path of everything under it.
+
+    Args:
+        pipeline: The pipeline dict, as written or with its placeholders resolved.
+
+    Returns:
+        Error entries ``{id, message}``; empty when no string holds the macro.
+    """
+    errors: list = []
+
+    def walk(value: Any, owner: str, path: str) -> None:
+        if isinstance(value, str):
+            if _holds_engine_env_macro(value):
+                errors.append({'id': owner, 'message': ENGINE_ENV_MACRO_REFUSED.format(where=f'{owner}: {path}')})
+        elif isinstance(value, dict):
+            for position, (key, item) in enumerate(value.items()):
+                # A key holding the macro is named by its position, never its text, here and below it
+                matched = isinstance(key, str) and _holds_engine_env_macro(key)
+                segment = f'<key {position}>' if matched else str(key)
+                child = f'{path}.{segment}' if path else segment
+                if matched:
+                    errors.append({'id': owner, 'message': ENGINE_ENV_MACRO_REFUSED.format(where=f'{owner}: {child}')})
+                walk(item, owner, child)
+        elif isinstance(value, (list, tuple)):
+            for index, item in enumerate(value):
+                walk(item, owner, f'{path}[{index}]' if path else f'[{index}]')
+
+    # Step 1: each component, named by its id
+    components = pipeline.get('components') or []
+    for index, component in enumerate(components if isinstance(components, list) else []):
+        named = component if isinstance(component, dict) else {}
+        owner = str(named.get('id') or named.get('provider') or f'component {index}')
+        walk(component, owner, '')
+
+    # Step 2: everything else the pipeline holds
+    walk({key: value for key, value in pipeline.items() if key != 'components'}, 'pipeline', '')
+    return errors
+
+
 def references_env(pipeline: Dict[str, Any]) -> bool:
     """Whether the pipeline has a ``${...}`` placeholder that resolves from the environment.
 

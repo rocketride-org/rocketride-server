@@ -79,6 +79,10 @@ uint32_t IPythonInstanceBase::getThreadCount(
 Error IPythonInstanceBase::checkChanged(Entry &object) noexcept {
     LOGPIPE();
 
+    // The engine drives this node's pipe from here, outside callMethods: the
+    // thread is inside its chain while the node runs (R392)
+    InChain inChain{pipe, InChain::Kind::Driver};
+
     // Check if the entry has changed
     const auto python = localfcn()->Error {
         // If we don't have a check changed
@@ -109,6 +113,9 @@ Error IPythonInstanceBase::checkChanged(Entry &object) noexcept {
 //-----------------------------------------------------------------
 Error IPythonInstanceBase::removeObject(Entry &object) noexcept {
     LOGPIPE();
+
+    // Inside the pipe's chain while the node runs (R392), as checkChanged
+    InChain inChain{pipe, InChain::Kind::Driver};
 
     // Remove the object
     const auto python = localfcn()->Error {
@@ -141,6 +148,9 @@ ErrorOr<bool> IPythonInstanceBase::stat(Entry &object) noexcept {
     Error ccode;
 
     LOGPIPE();
+
+    // Inside the pipe's chain while the node runs (R392), as checkChanged
+    InChain inChain{pipe, InChain::Kind::Driver};
 
     bool statRes = false;
 
@@ -182,6 +192,9 @@ Error IPythonInstanceBase::renderObject(ServicePipe &target,
     Error ccode;
 
     LOGPIPE();
+
+    // Inside the pipe's chain while the node renders (R392), as checkChanged
+    InChain inChain{pipe, InChain::Kind::Driver};
 
     // The object is required for python callbacks. Perhaps, it makes sense
     // to store current object on the top level for other streams and tasks.

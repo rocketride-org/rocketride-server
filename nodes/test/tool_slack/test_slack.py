@@ -22,7 +22,7 @@ import importlib
 import os
 import sys
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 from unittest.mock import MagicMock, Mock, patch
 
 import pytest
@@ -772,16 +772,25 @@ def _make_iglobal(conn_config=None):
 
 
 _MOCK_ENV = {
-    'RR_MOCK': 'nodes/test/mocks',
     'ROCKETRIDE_SLACK_TOKEN': '',
     'ROCKETRIDE_SLACK_WEBHOOK_URL': '',
 }
 
 
+def _no_install() -> ModuleType:
+    """A ``depends`` that installs nothing: the node declares its requirements whatever the environment says (R427)."""
+    stub = ModuleType('depends')
+    stub.depends = lambda *args, **kwargs: None
+    return stub
+
+
 class TestIGlobal:
     def _begin(self, config, env=None):
         iglobal = _make_iglobal(config)
-        with patch.dict(os.environ, {**_MOCK_ENV, **(env or {})}, clear=False):
+        with (
+            patch.dict(os.environ, {**_MOCK_ENV, **(env or {})}, clear=False),
+            patch.dict(sys.modules, {'depends': _no_install()}),
+        ):
             iglobal.beginGlobal()
         return iglobal
 
@@ -814,15 +823,18 @@ class TestIGlobal:
         assert 'not both' in iglobal_mod._auth_config_error(TEST_TOKEN, TEST_WEBHOOK)
         assert 'required' in iglobal_mod._auth_config_error('', '')
 
-    def test_mock_mode_skips_dependency_install(self):
+    def test_the_requirements_are_declared_whatever_the_environment_says(self, monkeypatch):
+        """R427: the node reads no environment variable, so RR_MOCK no longer skips ``depends``."""
         iglobal = _make_iglobal()
-        with patch.dict(os.environ, {'RR_MOCK': 'nodes/test/mocks'}, clear=False):
-            saved_depends = sys.modules.pop('depends', None)
-            try:
-                iglobal._ensure_dependencies()  # should not raise
-            finally:
-                if saved_depends is not None:
-                    sys.modules['depends'] = saved_depends
+        declared = []
+        stub = ModuleType('depends')
+        stub.depends = declared.append
+        monkeypatch.setitem(sys.modules, 'depends', stub)
+        monkeypatch.setenv('RR_MOCK', 'nodes/test/mocks')
+
+        iglobal._ensure_dependencies()
+
+        assert len(declared) == 1 and declared[0].replace('\\', '/').endswith('tool_slack/requirements.txt')
 
     def test_end_global_clears_client(self):
         iglobal = _make_iglobal()

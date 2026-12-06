@@ -253,6 +253,30 @@
 						{ "name": "reasoning", "type": "constant", "default": true }
 					]
 				},
+				"claude-opus-5-5": {
+					"title": "Claude Opus 5.5",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"claude-sonnet-5-5": {
+					"title": "Claude Sonnet 5.5",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"claude-haiku-5-5": {
+					"title": "Claude Haiku 5.5",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
 				"claude-opus-5": {
 					"title": "Claude Opus 5",
 					"properties": [
@@ -500,6 +524,36 @@
 				"title": "Anthropic Claude Sonnet Latest",
 				"model": "claude-sonnet-latest",
 				"modelSource": "openrouter",
+				"modelTotalTokens": 1000000,
+				"modelOutputTokens": 128000,
+				"capabilities": {
+					"reasoning": true
+				}
+			},
+			"claude-opus-5-5": {
+				"title": "Claude Opus 5.5",
+				"model": "claude-opus-5-5",
+				"modelSource": "manual",
+				"modelTotalTokens": 1000000,
+				"modelOutputTokens": 128000,
+				"capabilities": {
+					"reasoning": true
+				}
+			},
+			"claude-sonnet-5-5": {
+				"title": "Claude Sonnet 5.5",
+				"model": "claude-sonnet-5-5",
+				"modelSource": "manual",
+				"modelTotalTokens": 1000000,
+				"modelOutputTokens": 128000,
+				"capabilities": {
+					"reasoning": true
+				}
+			},
+			"claude-haiku-5-5": {
+				"title": "Claude Haiku 5.5",
+				"model": "claude-haiku-5-5",
+				"modelSource": "manual",
 				"modelTotalTokens": 1000000,
 				"modelOutputTokens": 128000,
 				"capabilities": {
