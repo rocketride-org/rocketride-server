@@ -163,6 +163,11 @@ const styles: Record<string, CSSProperties> = {
 		lineHeight: 1.45,
 		color: 'var(--rr-text-secondary)',
 	},
+	/** A disabled example card: dimmed and showing not-allowed, as the old buttonized card was. */
+	exampleUnavailable: {
+		opacity: 0.5,
+		cursor: 'not-allowed',
+	},
 };
 
 // =============================================================================
@@ -264,15 +269,24 @@ export const AgentConversationTool: React.FC<DevToolProps> = ({ docKey }) => {
  * @param props.disabled - Blocks activation (mirrors the composer's connection gate).
  * @param props.onPick - Receives the prompt when the card is activated.
  */
-const ExampleCard: React.FC<{ heading: string; prompt: string; disabled?: boolean; onPick: (prompt: string) => void }> = ({ heading, prompt, disabled = false, onPick }) => (
-	// a disabled card takes no onClick, so it draws as a static card and nothing activates it
-	<Card onClick={disabled ? undefined : () => onPick(prompt)}>
-		<div style={styles.exampleBody}>
-			<div style={styles.exampleHeading}>{heading}</div>
-			<div style={styles.exampleText}>{prompt}</div>
+const ExampleCard: React.FC<{ heading: string; prompt: string; disabled?: boolean; onPick: (prompt: string) => void }> = ({ heading, prompt, disabled = false, onPick }) => {
+	const card = (
+		<Card onClick={disabled ? undefined : () => onPick(prompt)}>
+			<div style={styles.exampleBody}>
+				<div style={styles.exampleHeading}>{heading}</div>
+				<div style={styles.exampleText}>{prompt}</div>
+			</div>
+		</Card>
+	);
+	if (!disabled) return card;
+	// Raw wrapper: the shell's Card has no disabled state. It keeps the card an unavailable action for screen
+	// readers (role and aria-disabled), says why on hover, and dims it; the card itself takes no onClick
+	return (
+		<div role="button" aria-disabled="true" tabIndex={-1} title="Connect to the server to use an example" style={styles.exampleUnavailable}>
+			{card}
 		</div>
-	</Card>
-);
+	);
+};
 
 /**
  * The loaded conversation — split from the loader so useChatMessages can
