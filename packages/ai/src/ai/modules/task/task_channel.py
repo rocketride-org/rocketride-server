@@ -21,7 +21,7 @@ import os
 import time
 import uuid
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, AsyncIterator, Awaitable, Callable, Dict, Optional, Tuple, Union
+from typing import TYPE_CHECKING, Any, AsyncIterator, Awaitable, Callable, Dict, Optional, Set, Tuple, Union
 
 from rocketlib import debug
 
@@ -70,6 +70,32 @@ class _Command:
 
 
 _commands: Dict[str, _Command] = {}
+
+#: Handlers whose request was answered (its deadline passed) or cancelled while
+#: they still ran. Each was cancelled; one inside an operation that must finish
+#: (``run_to_end``: a commit, a discard) runs on to that operation's end and keeps
+#: its locks until then. Held here so none is collected while it runs.
+_outliving: Set['asyncio.Task[Any]'] = set()
+
+
+def _outlive(handler: 'asyncio.Task[Any]', task_id: str, command: str) -> None:
+    """Cancel a handler its request no longer waits for, and log its failure if it ends in one.
+
+    Args:
+        handler: The handler's task.
+        task_id: The task that asked, for the log.
+        command: The command, for the log.
+    """
+    handler.cancel()
+    _outliving.add(handler)
+
+    def ended(done: 'asyncio.Task[Any]') -> None:
+        _outliving.discard(done)
+        failure = None if done.cancelled() else done.exception()
+        if failure is not None:
+            debug(f'Task {task_id}: channel command {command!r} failed after its request ended: {failure!r}')
+
+    handler.add_done_callback(ended)
 
 
 def register_channel_command(name: str, handler: Handler, phase: str = PHASE_RUN) -> None:
@@ -239,8 +265,20 @@ async def handle(
     if registered.phase == PHASE_STARTUP and not startup_open:
         return client.build_error(message, 'closed')
 
+    # The handler runs as its own task, so its deadline answers the task and frees this request (and its in-flight
+    # slot) even while the handler is inside an operation that must finish first; that operation keeps its locks
+    handler = asyncio.ensure_future(registered.handler(task, arguments, data))
     try:
-        reply = await asyncio.wait_for(registered.handler(task, arguments, data), CONST_CHANNEL_HANDLER_TIMEOUT)
+        await asyncio.wait({handler}, timeout=CONST_CHANNEL_HANDLER_TIMEOUT)
+    except asyncio.CancelledError:
+        _outlive(handler, task.id, command)
+        raise
+    if not handler.done():
+        _outlive(handler, task.id, command)
+        return client.build_error(message, 'timeout')
+
+    try:
+        reply = handler.result()
     except asyncio.TimeoutError:
         return client.build_error(message, 'timeout')
     except ChannelRefused as e:

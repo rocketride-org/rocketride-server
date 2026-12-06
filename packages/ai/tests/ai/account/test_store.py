@@ -33,6 +33,33 @@ from ai.account.store_providers.memory import MemoryStore
 from ai.account.store_providers.s3 import S3Store
 
 
+async def _until_entered(entered: asyncio.Event, operation: asyncio.Future, timeout: float = 10) -> None:
+    """
+    Wait for a parked operation to reach its gate, raising (never waiting on) one that ends or stalls first.
+
+    Args:
+        entered: Set by the gate when the operation reaches it.
+        operation: The operation's task.
+        timeout: Seconds it may take to reach the gate.
+
+    Raises:
+        Exception: What the operation raised, when it ended before its gate.
+        AssertionError: It ended without raising, or reached nothing within ``timeout`` (it is then cancelled).
+    """
+    gate = asyncio.ensure_future(entered.wait())
+    try:
+        await asyncio.wait({gate, operation}, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        gate.cancel()
+    if entered.is_set():
+        return
+    if operation.done():
+        await operation
+        raise AssertionError('the operation ended without reaching its gate')
+    operation.cancel()
+    raise AssertionError(f'the operation did not reach its gate within {timeout} seconds')
+
+
 class BaseStoreTest:
     """Base test class for Store implementations.
 
@@ -461,6 +488,7 @@ class TestFilesystemStore(BaseStoreTest):
             raise PermissionError(13, 'The process cannot access the file because it is being used by another process')
 
         monkeypatch.setattr('ai.account.store_providers.filesystem.filesystem._REPLACE_RETRY_SECONDS', 0)
+        monkeypatch.setattr('ai.account.store_providers.filesystem.filesystem._A_READER_REFUSES_A_REPLACE', True)
         with open(target, 'rb') as reader:
             assert reader.read() == b'{"v": 1}'
             monkeypatch.setattr(os, 'replace', held_open)
@@ -573,6 +601,7 @@ class TestFilesystemStore(BaseStoreTest):
             raise PermissionError(13, 'The process cannot access the file because it is being used by another process')
 
         monkeypatch.setattr('ai.account.store_providers.filesystem.filesystem._REPLACE_RETRY_SECONDS', 0)
+        monkeypatch.setattr('ai.account.store_providers.filesystem.filesystem._A_READER_REFUSES_A_REPLACE', True)
         with open(target, 'rb') as reader:
             assert reader.read() == b'{"v": 1}'
             context = (await store.open_write('doc/catalog.json'))['context']
@@ -622,7 +651,7 @@ class TestFilesystemStore(BaseStoreTest):
         entered, release = self._park_the_temporarys_close(context)
 
         ending = asyncio.ensure_future(getattr(store, end)('doc/catalog.json', context))
-        await entered.wait()
+        await _until_entered(entered, ending)
         ending.cancel()
         await asyncio.sleep(0.05)
         assert not ending.done()
@@ -675,6 +704,7 @@ class TestFilesystemStore(BaseStoreTest):
             raise OSError(28, 'No space left on device')
 
         monkeypatch.setattr('ai.account.store_providers.filesystem.filesystem._REPLACE_RETRY_SECONDS', 0)
+        monkeypatch.setattr('ai.account.store_providers.filesystem.filesystem._A_READER_REFUSES_A_REPLACE', True)
         monkeypatch.setattr(os, 'replace', held_open)
         monkeypatch.setattr(shutil, 'copyfileobj', disk_full)
         with pytest.raises(StorageError, match='the whole new content is kept at') as refused:
@@ -694,6 +724,7 @@ class TestFilesystemStore(BaseStoreTest):
         """The real refusal, no os.replace mock: the write still succeeds, in place, and leaves no temporary."""
         await store.write_object('doc/catalog.json', b'the old content')
         monkeypatch.setattr('ai.account.store_providers.filesystem.filesystem._REPLACE_RETRY_SECONDS', 0)
+        monkeypatch.setattr('ai.account.store_providers.filesystem.filesystem._A_READER_REFUSES_A_REPLACE', True)
         copies = self._spy_copies(monkeypatch)
         with open(Path(temp_dir) / 'doc' / 'catalog.json', 'rb'):
             await self._commit(store, how, b'the new content')
@@ -728,6 +759,30 @@ class TestFilesystemStore(BaseStoreTest):
         await self._commit(store, how, b'the new content')
         assert len(replaces) == 1 and copies == []
         assert await store.read_bytes('doc/catalog.json') == b'the new content'
+
+    @pytest.mark.parametrize('how', ['write_object', 'close_write'])
+    @pytest.mark.asyncio
+    async def test_off_windows_a_refused_replace_fails_and_never_truncates_the_target(
+        self, store, temp_dir, monkeypatch, how
+    ):
+        """POSIX: a refused rename (a sticky directory over another user's file) is the write's failure: tried once, no in-place copy, the target as it was, no temporary left."""
+        await store.write_object('doc/catalog.json', b'the old content')
+        replaces = []
+
+        def refused(source, destination):
+            replaces.append(destination)
+            raise PermissionError(1, 'Operation not permitted')
+
+        monkeypatch.setattr('ai.account.store_providers.filesystem.filesystem._A_READER_REFUSES_A_REPLACE', False)
+        copies = self._spy_copies(monkeypatch)
+        monkeypatch.setattr(os, 'replace', refused)
+        with pytest.raises(StorageError, match='Operation not permitted'):
+            await self._commit(store, how, b'the new content')
+        monkeypatch.undo()
+
+        assert len(replaces) == 1 and copies == []
+        assert await store.read_bytes('doc/catalog.json') == b'the old content'
+        assert sorted(os.listdir(Path(temp_dir) / 'doc')) == ['catalog.json']
 
 
 # ============================================================================
@@ -1918,7 +1973,7 @@ class TestStoreIntegration:
         monkeypatch.setattr(store._store, 'discard_write', lambda *a: discards.append(a))
 
         closing = asyncio.ensure_future(fs.close_write(handle_id))
-        await entered.wait()
+        await _until_entered(entered, closing)
         tearing = asyncio.ensure_future(store.close_all_handles(fs._ctx.conn_id, discard=True))
         await asyncio.sleep(0.05)
         assert not tearing.done()
@@ -1941,7 +1996,7 @@ class TestStoreIntegration:
         entered, release = self._parked(store._store, 'discard_write', monkeypatch)
 
         tearing = asyncio.ensure_future(store.close_all_handles(fs._ctx.conn_id, discard=True))
-        await entered.wait()
+        await _until_entered(entered, tearing)
         closing = asyncio.ensure_future(fs.close_write(handle_id))
         await asyncio.sleep(0.05)
         assert not closing.done()
@@ -1951,6 +2006,41 @@ class TestStoreIntegration:
             await closing
         assert await fs.read('doc.bin') == b'the old content'
         assert not store._shared_handles and not store._shared_write_locks
+
+    @pytest.mark.asyncio
+    async def test_a_teardown_cancelled_while_it_waits_for_a_handle_lock_still_ends_every_handle(self):
+        """Cancelled while an operation holds the first handle's lock: it waits for it, ends that handle and the next, then raises the cancel; no path stays reserved."""
+        store = Store(MemoryStore())
+        fs = store._file_store(RequestContext.internal('test'), client_id='test-user')
+        await fs.write('a.bin', b'the old a')
+        await fs.write('b.bin', b'the old b')
+        first = await fs.open_write('a.bin')
+        await fs.write_chunk(first, b'half of the new a')
+        second = await fs.open_write('b.bin')
+        await fs.write_chunk(second, b'half of the new b')
+        held = store._shared_handles[first].lock
+
+        # An operation in flight on the first handle holds its lock; the teardown waits for it and is cancelled there
+        await held.acquire()
+        try:
+            tearing = asyncio.ensure_future(store.close_all_handles(fs._ctx.conn_id, discard=True))
+            await asyncio.sleep(0.05)
+            assert not tearing.done()
+            tearing.cancel()
+            await asyncio.sleep(0.05)
+            # Still waiting: nothing is torn down under an operation in flight
+            assert not tearing.done()
+            assert set(store._shared_handles) == {first, second}
+        finally:
+            held.release()
+
+        with pytest.raises(asyncio.CancelledError):
+            await tearing
+        assert not store._shared_handles and not store._shared_write_locks
+        assert await fs.read('a.bin') == b'the old a'
+        assert await fs.read('b.bin') == b'the old b'
+        reopened = await fs.open_write('a.bin')
+        await fs.close_write(reopened)
 
     @pytest.mark.asyncio
     async def test_a_commit_cancelled_mid_replace_holds_the_paths_lock_until_its_worker_ends(

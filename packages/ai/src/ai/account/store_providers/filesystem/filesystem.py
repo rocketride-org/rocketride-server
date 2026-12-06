@@ -46,6 +46,12 @@ _NEW_FILE_MODE = 0o666 & ~_read_umask()
 _REPLACE_RETRIES = 20
 _REPLACE_RETRY_SECONDS = 0.025
 
+#: Whether a refused replace can be a reader's hold on the target, which the
+#: in-place copy gets past: Windows only. Elsewhere a rename is not refused by a
+#: reader, so a refusal (a sticky directory over another user's file) is the
+#: write's failure, and the target keeps its old content.
+_A_READER_REFUSES_A_REPLACE = os.name == 'nt'
+
 
 def _is_temporary(path: Path) -> bool:
     """
@@ -87,7 +93,8 @@ def _replace_or_write_in_place(temporary: str, target: Path) -> bool:
     always did, so a failure during that copy (a full disk) can leave the file
     short. The temporary then stays beside it, holding the whole new content,
     and its path is in the error and a warning: that write is recoverable.
-    POSIX never takes this path (a rename is not refused by a reader).
+    POSIX never takes this path (a rename is not refused by a reader): a
+    refused rename there is raised, and the target is left as it was.
 
     Args:
         temporary: The temporary file beside the target, holding the whole new content.
@@ -100,13 +107,16 @@ def _replace_or_write_in_place(temporary: str, target: Path) -> bool:
 
     Raises:
         _KeptTemporary: The in-place write failed partway; the temporary is kept, named in the message.
-        OSError: If the replace fails other than by a reader's hold.
+        OSError: If the replace fails other than by a reader's hold (on POSIX, any refusal).
     """
     for attempt in range(_REPLACE_RETRIES + 1):
         try:
             os.replace(temporary, str(target))
             return True
         except PermissionError:
+            # Not a reader's hold off Windows: copying in place would truncate a file this write may not replace
+            if not _A_READER_REFUSES_A_REPLACE:
+                raise
             # Windows: a reader holds the target open. Wait for it briefly;
             # past that, write in place (a reader does not block that), as
             # write_bytes always has

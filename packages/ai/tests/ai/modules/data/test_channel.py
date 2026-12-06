@@ -338,6 +338,54 @@ async def test_hung_handler_is_cut_by_the_timeout(task_side, commands, monkeypat
     await client.disconnect()
 
 
+async def test_a_handler_past_its_deadline_in_an_operation_that_must_finish_frees_its_request(
+    task_side, commands, monkeypatch
+):
+    """The task gets its timeout at the deadline and the in-flight slot is free; the operation runs on holding its lock, and its failure is logged."""
+    import rocketlib
+
+    from ai.account.store import run_to_end
+
+    monkeypatch.setattr(registry, 'CONST_CHANNEL_HANDLER_TIMEOUT', 0.1)
+    monkeypatch.setattr(task_engine, 'CONST_CHANNEL_MAX_INFLIGHT', 1)
+    logged = []
+    monkeypatch.setattr(rocketlib, 'debug', lambda *message: logged.append(message))
+    lock, entered, release = asyncio.Lock(), threading.Event(), asyncio.Event()
+
+    async def operation():
+        # A commit the backend stalls on, failing once it moves
+        entered.set()
+        await release.wait()
+        raise OSError('the backend failed after the deadline')
+
+    async def handler(task, arguments, data):
+        async with lock:
+            await run_to_end(operation())
+        return ChannelReply(body={'ok': True})
+
+    commands('stall', handler)
+    commands('echo', echo)
+    task, client = await _connect(task_side)
+
+    # 1. Answered at the deadline, not when the backend returns
+    started = time.monotonic()
+    with pytest.raises(ChannelError, match='timeout'):
+        await ask('stall', timeout=10)
+    assert time.monotonic() - started < 5
+    assert entered.is_set() and lock.locked()
+
+    # 2. The only in-flight slot is free: the next request is answered, while the operation still holds its lock
+    reply = await ask('echo', {'x': 1})
+    assert reply.body['echo'] == {'x': 1}
+    assert lock.locked()
+
+    # 3. The operation ends: its lock goes, and its failure is in the log
+    release.set()
+    await until(lambda: not lock.locked())
+    await until(lambda: any('the backend failed after the deadline' in str(line) for line in logged))
+    await client.disconnect()
+
+
 async def test_requests_over_the_in_flight_cap_get_busy(task_side, commands, monkeypatch):
     monkeypatch.setattr(task_engine, 'CONST_CHANNEL_MAX_INFLIGHT', 1)
     entered, release = threading.Event(), asyncio.Event()

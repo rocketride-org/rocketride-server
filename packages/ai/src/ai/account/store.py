@@ -51,7 +51,8 @@ async def run_to_end(awaitable: Awaitable[Any]) -> Any:
         What the operation returned.
 
     Raises:
-        asyncio.CancelledError: The caller was cancelled meanwhile (raised once the operation has ended).
+        asyncio.CancelledError: The caller was cancelled meanwhile (raised once the operation has ended; a failure
+            of the operation is then logged, since the caller sees only the cancel).
         Exception: Whatever the operation raised, when the caller was not cancelled.
     """
     task = asyncio.ensure_future(awaitable)
@@ -62,8 +63,12 @@ async def run_to_end(awaitable: Awaitable[Any]) -> Any:
         except asyncio.CancelledError:
             cancelled = True
     if cancelled:
-        # Retrieved, so a failure of the operation is not reported as never seen; the cancel is what the caller asked
-        task.exception()
+        # The cancel is what the caller gets, so a failure of the operation is logged here, or no one would see it
+        failure = None if task.cancelled() else task.exception()
+        if failure is not None:
+            from rocketlib import debug
+
+            debug(f'run_to_end: an operation whose caller was cancelled failed: {failure!r}')
         raise asyncio.CancelledError
     return task.result()
 
@@ -917,21 +922,40 @@ class Store:
 
         Disconnect-time cleanup over the SHARED handle registry (handles are
         recorded store-wide, so this covers every FileStore instance the
-        connection ever constructed). Write handles commit whatever was
-        written, or with ``discard`` are dropped and leave the file as it was;
-        failures are logged and swallowed (best-effort, mirrors
-        FileStore._force_close_handle).
+        connection ever constructed). The two callers end write handles
+        differently: a NODE's write handle still open when its binding or its
+        engine ends (``node_doors``, ``discard=True``) was abandoned before its
+        own ``fs_close``, so it is discarded, and the file keeps its old
+        content; a CLIENT's write handle still open when the client disconnects
+        (a store ``fs_open`` over the client's own connection, ``discard=False``)
+        is committed, as it always has been. Failures are logged and swallowed
+        (best-effort, mirrors FileStore._force_close_handle).
+
+        Every handle is torn down even when this is cancelled: each handle's
+        teardown runs to its end (``_teardown_handle``), the rest are then torn
+        down too, and the cancel is raised last, so no handle stays registered
+        with its path reserved.
 
         Args:
             connection_id: The ctx.conn_id string (or legacy int, coerced).
-            discard: True drops every write handle uncommitted (``IStore.discard_write``):
-                the owner ended abnormally, so what it wrote is not the file. False (a
-                client connection's teardown) commits, as before.
+            discard: True (a node's binding or engine ended) drops every write handle
+                uncommitted (``IStore.discard_write``). False (a client connection's
+                teardown) commits every write handle.
+
+        Raises:
+            asyncio.CancelledError: This was cancelled meanwhile (raised once every handle is torn down).
         """
         conn_id = str(connection_id)
         doomed = [h for h in self._shared_handles.values() if h.connection_id == conn_id]
+        cancelled = False
         for handle in doomed:
-            await self._teardown_handle(handle, discard=discard)
+            try:
+                await self._teardown_handle(handle, discard=discard)
+            except asyncio.CancelledError:
+                # This handle's teardown still ran to its end; the remaining handles go too, then the cancel
+                cancelled = True
+        if cancelled:
+            raise asyncio.CancelledError
 
     async def _teardown_handle(self, handle, *, discard: bool = False) -> None:
         """
@@ -948,21 +972,36 @@ class Store:
         an operation in flight on the handle: a teardown that finds the handle
         closing waits for that close and then finds it closed, so a commit
         that has begun is never discarded halfway, nor a discard committed.
-        The backend call runs to its end even when this is cancelled
-        (``run_to_end``), so the write lock is released only after it.
+        The whole teardown, the wait for that lock included, runs to its end
+        even when this is cancelled (``run_to_end``): the handle is always
+        dropped from the registry and its write lock released, and only after
+        the backend call has ended.
 
         Args:
             handle: A FileHandle from the shared registry (None/closed = no-op).
             discard: True ends a write handle with ``IStore.discard_write`` (nothing
                 is committed, the file keeps its old content) instead of
                 ``close_write``. A read handle closes the same either way.
+
+        Raises:
+            asyncio.CancelledError: This was cancelled meanwhile (raised once the teardown has ended).
+        """
+        if handle is None or handle.closed:
+            return
+        await run_to_end(self._teardown_under_lock(handle, discard))
+
+    async def _teardown_under_lock(self, handle, discard: bool) -> None:
+        """
+        The body of ``_teardown_handle``: under the handle's lock, end it at the backend, then drop it and its write lock.
+
+        Args:
+            handle: A FileHandle from the shared registry.
+            discard: True discards a write handle instead of committing it.
         """
         from rocketlib import debug
 
         from .file_store import FileHandleMode
 
-        if handle is None or handle.closed:
-            return
         async with handle.lock:
             # Ended while this waited for the lock (its own close or discard): nothing is left to do
             if handle.closed:
