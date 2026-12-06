@@ -81,7 +81,18 @@ provider-prefixed model ID (for example,
 that reason before answering). Bare model names without a provider prefix produce a
 save-time warning. The save-time check also accepts an ARN for a custom or provisioned
 model, which reaches Bedrock unchanged, as does an ID that already names an inference
-profile. See the
+profile.
+
+An ARN (a provisioned, custom or imported model, or an application inference profile)
+does not say whose model it is, and Bedrock words each provider's request and reply
+its own way, so a model given as an ARN also needs its **Model provider**: Anthropic,
+Amazon, Cohere, DeepSeek, Meta, Mistral AI, OpenAI, Qwen or Writer. Saving the node with
+an ARN and no provider produces a warning, and a call on it is refused before anything
+is sent. For a model ID that names its provider (`anthropic.claude-...`,
+`us.meta.llama...`) the setting is not read. Prompt caching (below) marks an ARN only
+when the ARN itself names a model that caches (`...:foundation-model/anthropic.claude-...`):
+the provider alone does not say which Claude a provisioned or custom model is, and a
+Claude 3 without caching would refuse the marker. See the
 [Bedrock model IDs reference](https://docs.aws.amazon.com/bedrock/latest/userguide/model-ids.html)
 for available identifiers.
 

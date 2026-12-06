@@ -38,6 +38,17 @@ from packaging.version import InvalidVersion, Version
 #: credentials to boto3's default chain (the environment, ~/.aws, the instance role).
 NO_AWS_KEYS = "Amazon Bedrock: no AWS key: set the node's Access key and Secret key."
 
+#: Why a call on a model given as an ARN is refused before anything is sent: Bedrock words each provider's
+#: request and reply its own way, and an ARN does not say whose model it is (F36).
+NO_PROVIDER_FOR_ARN = (
+    "Amazon Bedrock: the model id is an ARN, which does not name its provider: set the custom model's "
+    'Model provider (Anthropic, Meta, Amazon, ...).'
+)
+
+#: The providers whose replies the Bedrock client reads (langchain-aws's provider_to_output_key_map): the
+#: choices of the custom model's Model provider.
+MODEL_PROVIDERS = ('anthropic', 'amazon', 'cohere', 'deepseek', 'meta', 'mistral', 'openai', 'qwen', 'writer')
+
 #: The boto3 client settings every model object is built with. Signing with the node's
 #: keys is chosen in code, so botocore never prefers an AWS_BEARER_TOKEN_BEDROCK from
 #: the environment over them, and the endpoint is AWS's own for the region, never one
@@ -68,6 +79,33 @@ def _bedrock_model_id(model: str, prefix: str) -> str:
     if model.startswith('arn:') or model.startswith(_PROFILE_PREFIXES):
         return model
     return prefix + model
+
+
+def _arn_provider(model_id: str, settings: Any) -> Optional[str]:
+    """
+    The provider a call on ``model_id`` names to Bedrock: the custom model's Model provider, for an ARN only.
+
+    A model id names its provider itself (``anthropic.claude-...``, ``us.meta.llama...``) and the Bedrock
+    client reads it from there, so the setting is not passed for one: a provider set by mistake can never
+    re-word a request to a model whose id says otherwise. An ARN does not say whose model it is.
+
+    Args:
+        model_id: The id the call is made with (``_bedrock_model_id``).
+        settings: The call's settings view (``ChatCall.settings``).
+
+    Returns:
+        The provider for an ARN; None for any other id.
+
+    Raises:
+        ValueError: ``NO_PROVIDER_FOR_ARN``, for an ARN whose call names no provider, or one the client cannot
+            read (not in ``MODEL_PROVIDERS``).
+    """
+    if not model_id.startswith('arn:'):
+        return None
+    provider = settings.get('modelProvider') if hasattr(settings, 'get') else None
+    if not isinstance(provider, str) or provider.strip().lower() not in MODEL_PROVIDERS:
+        raise ValueError(NO_PROVIDER_FOR_ARN)
+    return provider.strip().lower()
 
 
 # ==== First use: what AWS refused, in one sentence per kind ========================
@@ -180,6 +218,13 @@ def _accepts_cache_marker(model_id: str) -> bool:
 
     Listing the old models that lack caching, rather than the new ones that have it,
     keeps every Claude released after this code cached without a change here.
+
+    An ARN is read the same way: one that names its model (a foundation-model or
+    system inference-profile ARN, ``...:foundation-model/anthropic.claude-...``) is
+    marked as that model is. One that does not (a provisioned, custom or imported
+    model, an application inference profile) is never marked, even with Anthropic as
+    its Model provider: the provider does not say which Claude it is, and a Claude 3
+    without caching rejects the marker, failing the call (F36).
     """
     model_id = (model_id or '').lower()
     if 'anthropic.claude-' not in model_id:
@@ -342,11 +387,15 @@ class Chat(ChatBase):
         """Return the ``_ChatBedrock`` of this call's model and output window (keyed cache)."""
         call = self.call
         model_id = _bedrock_model_id(call.model, self._model_prefix)
+        # An ARN names no provider: the call's Model provider does, and a call without one is refused here,
+        # before anything is sent (F36); the provider keys the cache with the id it words requests for
+        provider = _arn_provider(model_id, call.settings)
         return self._keyed_handle(
-            ('llm', model_id, call.output_tokens), lambda: self._build(model_id, call.output_tokens)
+            ('llm', model_id, call.output_tokens, provider),
+            lambda: self._build(model_id, call.output_tokens, provider),
         )
 
-    def _build(self, model_id: str, output_tokens: int) -> ChatBedrock:
+    def _build(self, model_id: str, output_tokens: int, provider: Optional[str] = None) -> ChatBedrock:
         """Build one model's object, sharing boto3 clients only with an object built with the same credentials.
 
         A boto3 client signs with the credentials and region it was made with, so one
@@ -363,6 +412,8 @@ class Chat(ChatBase):
         # used instead of the node's keys
         llm = _ChatBedrock(
             model=model_id,
+            # For an ARN, whose model it is (_arn_provider); None lets the client read it from the id
+            provider=provider,
             aws_access_key_id=self._access_key,
             aws_secret_access_key=self._secret_key,
             aws_session_token=None,
