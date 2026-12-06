@@ -3446,8 +3446,10 @@ static Text checkWhen(const json::Value &block) {
         if (key.empty()) return "has \"when\" naming a setting with no name";
         const auto &values = when[key];
         bool listed = values.isArray() && !values.empty();
+        // The texts seen so far, in a set: a long list is read once, not
+        // searched again for every value. A null is tracked apart
         bool sawNull = false;
-        std::vector<std::string> seen;
+        std::unordered_set<std::string> seen;
         for (const auto &value : values) {
             if (!listed) break;
             if (value.isNull()) {
@@ -3455,11 +3457,8 @@ static Text checkWhen(const json::Value &block) {
                 if (sawNull) listed = false;
                 sawNull = true;
             } else if (!value.isString() || value.asString().empty() ||
-                       std::find(seen.begin(), seen.end(), value.asString()) !=
-                           seen.end())
+                       !seen.insert(value.asString()).second)
                 listed = false;
-            else
-                seen.push_back(value.asString());
         }
         if (!listed)
             return _ts("has \"when\" whose \"", key,
@@ -5408,6 +5407,38 @@ static Error checkShape(const json::Value &info, const iText &protocol) {
 
 //-------------------------------------------------------------------------
 /// @details
+///		Visits each condition of a service definition: the "when" of its
+///		"credentials" block and of each conditional "legacy.dropped" entry
+///		({"key": ..., "when": {...}}). A condition maps a root setting to
+///		its values, and a node may key one by a setting named
+///		"description": resolveDescriptions must not join that list of
+///		values into one text, as it does a description given as lines.
+///		Which slots are visited depends only on the members present, never
+///		on a condition's value, so two visits find the same slots in the
+///		same order
+///	@param[in,out] info
+///		The service definition as authored
+///	@param[in] visit
+///		Called with each condition's slot
+//-------------------------------------------------------------------------
+template <typename Visit>
+static void forEachCondition(json::Value &info, Visit &&visit) {
+    if (!info.isObject()) return;
+    if (info.isMember("credentials")) {
+        auto &block = info["credentials"];
+        if (block.isObject() && block.isMember("when")) visit(block["when"]);
+    }
+    if (!info.isMember("legacy")) return;
+    auto &legacy = info["legacy"];
+    if (!legacy.isObject() || !legacy.isMember("dropped")) return;
+    auto &dropped = legacy["dropped"];
+    if (!dropped.isArray()) return;
+    for (auto &entry : dropped)
+        if (entry.isObject() && entry.isMember("when")) visit(entry["when"]);
+}
+
+//-------------------------------------------------------------------------
+/// @details
 ///		Turns one service definition into a ServiceDefinition: the
 ///		start-up scan stores what it returns, a call with custom services
 ///		keeps it for that call only. An old-format definition is refused.
@@ -5439,8 +5470,19 @@ ErrorOr<std::optional<IServices::ServiceDefinition>> IServices::parseDefinition(
     // Refuse the members read later as a type they are not
     if (auto ccode = checkShape(serviceInfo, protocol)) return ccode;
 
-    // Resolve all the descriptions fields
+    // Resolve all the descriptions fields. The conditions are set aside
+    // first and put back after, unchanged: a "when" keyed by a setting
+    // named "description" holds a list of values, never lines of text
+    std::vector<json::Value> conditions;
+    forEachCondition(serviceInfo, [&](json::Value &when) {
+        conditions.emplace_back();
+        conditions.back().swap(when);
+    });
     resolveDescriptions(serviceInfo);
+    size_t restored = 0;
+    forEachCondition(serviceInfo, [&](json::Value &when) {
+        if (restored < conditions.size()) when.swap(conditions[restored++]);
+    });
 
     // Resolve the icon reference to its absolute file location.
     // The icon field in a services.json is relative to the file's

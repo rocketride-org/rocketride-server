@@ -4492,6 +4492,31 @@ TEST_CASE("store::Services::credentialTypes") {
         REQUIRE(IServices::withCustomServices(customList({first})));
     }
 
+    SECTION(
+        "custom services: a when on a setting named description keeps its "
+        "list") {
+        // A when maps a root setting to its values; the pass that joins a
+        // description given as lines must leave a when keyed "description"
+        // alone, in the credentials block and in a conditional
+        // legacy.dropped entry. The node's own description is still joined
+        auto node = customNode("custom_when_description");
+        node["description"] = R"js(["One line", "and another"])js"_json;
+        node["credentials"] =
+            R"js({ "type": "qdrant", "when": { "description": ["managed"] } })js"_json;
+        node["legacy"] =
+            R"js({ "dropped": [{ "key": "apikey", "when": { "description": ["managed", null] } }] })js"_json;
+        auto scope = IServices::withCustomServices(customList({node}));
+        REQUIRE_NO_ERROR(scope);
+        auto def = IServices::getServiceDefinition("custom_when_description");
+        REQUIRE(def);
+        const auto &info = (*def)->serviceDefinition;
+        CHECK(info["credentials"]["when"]["description"] ==
+              R"js(["managed"])js"_json);
+        CHECK(info["legacy"]["dropped"][0]["when"]["description"] ==
+              R"js(["managed", null])js"_json);
+        CHECK(info["description"].isString());
+    }
+
     // The walk settles the types once it is done: a refused directory
     // registers nothing, and the error names every file involved
     SECTION("the walk: an unknown member of a property definition file") {

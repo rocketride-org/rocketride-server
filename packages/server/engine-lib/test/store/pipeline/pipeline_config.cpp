@@ -268,6 +268,34 @@ TEST_CASE("PipelineConfig::secureParameters::emptySecrets") {
         }
     }
 
+    SECTION("a secret of Unicode whitespace only stays unlisted") {
+        // The server reads a text as Python's str.strip() does: a no-break
+        // space (U+00A0) or an ideographic space (U+3000) is whitespace
+        for (const auto &blank :
+             {json::Value("\xC2\xA0"), json::Value("\xE3\x80\x80"),
+              json::Value(" \xC2\xA0\t\xE3\x80\x80")}) {
+            json::Value config(json::objectValue);
+            config["apikey"] = blank;
+            config["targetLang"] = "DE";
+            PipelineConfig pipeline(pipelineWith(config));
+            REQUIRE_NO_ERROR(pipeline.encrypt());
+            const auto &stored = pipeline.components()[0]["config"];
+            REQUIRE_FALSE(stored.isMember("secureParameters"));
+            REQUIRE(stored["apikey"] == blank);
+        }
+    }
+
+    SECTION("a secret with a non-space between Unicode spaces is lifted") {
+        json::Value config(json::objectValue);
+        config["apikey"] = json::Value("\xC2\xA0" "k" "\xE3\x80\x80");
+        config["targetLang"] = "DE";
+        PipelineConfig pipeline(pipelineWith(config));
+        REQUIRE_NO_ERROR(pipeline.encrypt());
+        const auto &stored = pipeline.components()[0]["config"];
+        REQUIRE_FALSE(stored.isMember("apikey"));
+        REQUIRE(stored["secureParameters"]["secure"][0] == "apikey");
+    }
+
     SECTION("a set secret is still lifted") {
         PipelineConfig pipeline(
             pipelineWith(R"({"apikey":"k-root","targetLang":"DE"})"_json));
