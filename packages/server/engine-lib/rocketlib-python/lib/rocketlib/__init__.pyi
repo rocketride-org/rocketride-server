@@ -491,6 +491,7 @@ class ToolDescriptor(TypedDict, total=False):
     description: str
     inputSchema: Dict[str, Any]
     outputSchema: Dict[str, Any]
+    console_only: bool
 
 def invoke_function(fn: Callable) -> Callable:
     """Decorator: mark a method as an invoke handler (op name = method name)."""
@@ -501,6 +502,7 @@ def tool_function(
     input_schema: Any = None,
     description: Any = None,
     output_schema: Any = None,
+    console_only: bool = False,
 ) -> Callable:
     """Decorator: mark a method as a tool entry point discoverable by agents."""
     ...
