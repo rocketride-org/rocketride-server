@@ -658,3 +658,126 @@ async def test_azure_get_file_info_returns_size_and_modified(azure_store, azure_
     info = await azure_store.get_file_info('f.txt')
     assert info['size'] == 99
     assert info['modified'] == datetime(2026, 2, 1, tzinfo=timezone.utc).timestamp()
+
+
+# ---------------------------------------------------------------------------
+# Azure — a committed atomic write is never retried into a conflict, and an exhausted retry is the store's error
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def service_request_error(monkeypatch):
+    """The Azure SDK's transport error (it derives from neither ConnectionError nor TimeoutError), installed."""
+    import types
+
+    class ServiceRequestError(Exception):
+        """The request never reached the service."""
+
+    class ServiceResponseError(Exception):
+        """No answer came back."""
+
+    exceptions = types.ModuleType('azure.core.exceptions')
+    exceptions.ServiceRequestError = ServiceRequestError
+    exceptions.ServiceResponseError = ServiceResponseError
+    monkeypatch.setitem(sys.modules, 'azure.core.exceptions', exceptions)
+    return ServiceRequestError
+
+
+@pytest.fixture
+def no_wait(monkeypatch):
+    """Every retried AzureBlobStore method retries at once."""
+    from tenacity import wait_none
+
+    for method, *_ in _RETRIED:
+        monkeypatch.setattr(getattr(AzureBlobStore, method).retry, 'wait', wait_none())
+
+
+@pytest.mark.asyncio
+async def test_azure_atomic_write_takes_its_new_version_from_the_uploads_answer(azure_store, azure_mocks):
+    """No lookup follows the commit, so nothing after it can fail and be retried with the old version."""
+    _, mock_blob = azure_mocks
+    mock_blob.upload_blob.return_value = {'etag': '"v2"'}
+    mock_blob.get_blob_properties.side_effect = AssertionError('looked up after the commit')
+
+    assert await azure_store.write_file_atomic('meta.json', '{"n": 2}', expected_version='v1') == 'v2'
+
+
+@pytest.mark.asyncio
+async def test_azure_atomic_write_whose_answer_was_lost_is_committed_once(
+    azure_store, azure_mocks, service_request_error, no_wait
+):
+    """The upload commits, its answer is lost, and the retry's condition fails: the blob holds this write, so it is not a conflict."""
+    _, mock_blob = azure_mocks
+    data = '{"nextVersion": 3}'
+    mock_blob.upload_blob.side_effect = [service_request_error('reset after commit'), Exception('ConditionNotMet')]
+    mock_blob.download_blob.return_value = SimpleNamespace(
+        readall=lambda: data.encode('utf-8'), properties=SimpleNamespace(etag='"v2"')
+    )
+
+    assert await azure_store.write_file_atomic('meta.json', data, expected_version='v1') == 'v2'
+    assert mock_blob.upload_blob.call_count == 2
+
+
+@pytest.mark.asyncio
+async def test_azure_atomic_write_against_a_different_concurrent_write_is_still_a_conflict(
+    azure_store, azure_mocks, service_request_error, no_wait
+):
+    """Another writer's different bytes after a lost answer: VersionMismatchError, as before."""
+    from ai.account.store import VersionMismatchError
+
+    _, mock_blob = azure_mocks
+    mock_blob.upload_blob.side_effect = [service_request_error('reset'), Exception('ConditionNotMet')]
+    mock_blob.download_blob.return_value = SimpleNamespace(
+        readall=lambda: b'{"nextVersion": 4}', properties=SimpleNamespace(etag='"v3"')
+    )
+
+    with pytest.raises(VersionMismatchError):
+        await azure_store.write_file_atomic('meta.json', '{"nextVersion": 3}', expected_version='v1')
+
+
+@pytest.mark.asyncio
+async def test_azure_atomic_write_conflict_with_an_unreadable_blob_is_a_conflict(azure_store, azure_mocks):
+    from ai.account.store import VersionMismatchError
+
+    _, mock_blob = azure_mocks
+    mock_blob.upload_blob.side_effect = Exception('ConditionNotMet')
+    mock_blob.download_blob.side_effect = Exception('BlobNotFound')
+
+    with pytest.raises(VersionMismatchError):
+        await azure_store.write_file_atomic('meta.json', '{}', expected_version='v1')
+
+
+@pytest.mark.asyncio
+async def test_azure_atomic_write_whose_version_lookup_fails_is_not_retried(
+    azure_store, azure_mocks, service_request_error, no_wait
+):
+    """An upload answer without an ETag falls back to a lookup; its failure is the store's error, never a second upload."""
+    _, mock_blob = azure_mocks
+    mock_blob.upload_blob.return_value = None
+    mock_blob.get_blob_properties.side_effect = service_request_error('no route')
+
+    with pytest.raises(StorageError, match='new version could not be read'):
+        await azure_store.write_file_atomic('meta.json', '{}', expected_version='v1')
+    assert mock_blob.upload_blob.call_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('kind', ['sdk', 'connection', 'timeout'])
+@pytest.mark.parametrize(('method', 'client', 'call', 'value', 'args'), _RETRIED, ids=[r[0] for r in _RETRIED])
+async def test_every_retried_azure_method_raises_the_stores_error_when_its_retries_run_out(
+    azure_store, azure_mocks, service_request_error, no_wait, method, client, call, value, args, kind
+):
+    """FileStore.rmdir and rename carry on past a StorageError only: an exhausted transport error must be one."""
+    from ai.account.store import STORE_MAX_RETRY_ATTEMPTS
+
+    error = {'sdk': service_request_error, 'connection': ConnectionError, 'timeout': TimeoutError}[kind]
+    mock_service, mock_blob = azure_mocks
+    container = mock_service.get_container_client.return_value
+    container.list_blobs.return_value = []
+    container.walk_blobs.return_value = []
+    target = mock_blob if client == 'blob' else container
+    getattr(target, call).side_effect = error('no route')
+
+    with pytest.raises(StorageError, match=f'Azure {method} failed after {STORE_MAX_RETRY_ATTEMPTS} attempts'):
+        await getattr(azure_store, method)(*args)
+    assert getattr(target, call).call_count == STORE_MAX_RETRY_ATTEMPTS
