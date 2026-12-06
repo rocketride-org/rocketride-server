@@ -2828,6 +2828,68 @@ def test_a_formerly_encrypted_selector_keeps_its_value():
     assert config_of(result)['secureParameters'] == {'secure': ['mode'], 'token': 'dGVzdA=='}  # gitleaks:allow
 
 
+@pytest.mark.parametrize(
+    'listed, declared',
+    [
+        # An object leaf, encrypted whole, that the schema now declares as a group of settings
+        (['auth'], {'auth.password', 'auth.user'}),
+        # A setting of a group the schema now declares as one object leaf
+        (['auth.password'], {'auth'}),
+    ],
+    ids=['now-a-group', 'now-inside-an-object'],
+)
+def test_a_listed_path_that_holds_or_sits_inside_a_declared_setting_keeps_its_value(listed, declared):
+    """
+    The engine restores a listed path whole, at its nesting: a value that holds, or sits in, a declared setting stays.
+
+    Stripping it would lose the saved value (the password) though the node still takes it there.
+    """
+    config = {'secureParameters': {'secure': listed, 'token': 't'}}
+    assert task_convert._strip_secure_paths(config, ['apikey'], set(), declared) == (config, [])
+
+
+def test_a_listed_path_that_only_shares_a_declared_settings_prefix_still_goes():
+    # authx is no container of auth.password, nor inside auth: it is an unknown key at a run
+    config = {'secureParameters': {'secure': ['authx', 'auth'], 'token': 't'}}
+    out, stripped = task_convert._strip_secure_paths(config, [], set(), {'auth.password'})
+    assert stripped == ['authx'] and out['secureParameters'] == {'secure': ['auth'], 'token': 't'}
+
+
+def test_only_a_drop_that_names_the_whole_path_removes_one_inside_a_declared_setting():
+    # objstore's legacy.dropped names include.path, the old object shape of today's include array: it goes
+    config = {'secureParameters': {'secure': ['include.path'], 'token': 't'}}
+    assert task_convert._strip_secure_paths(config, ['include.path'], set(), {'include'}) == ({}, ['include.path'])
+    # A drop by the last segment alone (an old flat password) leaves the object leaf's member with its value
+    config = {'secureParameters': {'secure': ['auth.password'], 'token': 't'}}
+    assert task_convert._strip_secure_paths(config, ['password'], set(), {'auth'}) == (config, [])
+
+
+@pytest.mark.parametrize(
+    'auth, listed',
+    [
+        (
+            {
+                'name': 'auth',
+                'properties': [{'name': 'password', 'path': 'auth.password', 'type': 'string', 'secret': True}],
+            },
+            'auth',
+        ),
+        ({'name': 'auth', 'path': 'auth', 'type': 'object', 'secret': True}, 'auth.password'),
+    ],
+    ids=['now-a-group', 'now-inside-an-object'],
+)
+def test_a_saved_pipe_whose_encrypted_setting_changed_shape_converts_with_its_value(auth, listed):
+    schema = {'capabilities': 0, 'params': [], 'properties': [auth]}
+    raw = {'title': 'Fixture', 'legacy': {'dropped': ['apikey']}}
+    stored = {'secureParameters': {'secure': [listed], 'token': 'dGVzdA=='}}  # gitleaks:allow
+    result = convert_pipeline(
+        pipe(stored, provider='fixture_auth'), lambda p: (schema, raw) if p == 'fixture_auth' else (None, None)
+    )
+
+    assert result.errors == [] and result.warnings == []
+    assert config_of(result) == stored
+
+
 @pytest.mark.parametrize('entry', [{}, None, 3, ''])
 def test_a_malformed_secure_list_is_left_as_stored(entry):
     """A list with an entry that is no path is the engine's to diagnose: the converter neither raises nor rewrites."""

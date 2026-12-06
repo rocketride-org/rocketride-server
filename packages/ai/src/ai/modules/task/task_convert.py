@@ -398,6 +398,16 @@ def _strip_secure_paths(
     (bare or profile-qualified) or by its last segment. A path the schema
     still declares secret is never dropped, whatever its name.
 
+    A listed path is held by the schema when it is a declared setting's, or
+    holds one or sits inside one (``auth`` and ``auth.password``, either way
+    round): the engine restores a listed path whole at its nesting, so an
+    object leaf the schema now declares as a group of settings, or a group
+    setting it now declares inside one object leaf, keeps its saved value.
+    Only ``legacy.dropped`` naming the path whole removes such a path (an
+    old object shape the node retired, objstore's ``include.path`` inside
+    today's ``include`` array); its last segment, or its being undeclared,
+    does not.
+
     A listed path the schema no longer declares at all, and that
     ``legacy.dropped`` does not name, goes too and is returned with the
     dropped ones, so the warning names it: restored at a run it would be an
@@ -437,6 +447,10 @@ def _strip_secure_paths(
     kept = set(kept_secret_paths)
     declared = kept | (set(declared_paths) if declared_paths is not None else set())
 
+    def held(path: str) -> bool:
+        # A declared setting's path, one that holds a declared setting, or one inside a declared setting
+        return path in declared or any(d.startswith(path + '.') or path.startswith(d + '.') for d in declared)
+
     # Step 2: the listed paths the node dropped, matched as a plaintext key is, and
     # those the node no longer declares at all (an unknown key at a run)
     listed = block['secure']
@@ -445,7 +459,7 @@ def _strip_secure_paths(
         for path in listed
         if isinstance(path, str)
         and path not in declared
-        and (path in dropped or path.split('.')[-1] in dropped or declared_paths is not None)
+        and (path in dropped or (not held(path) and (path.split('.')[-1] in dropped or declared_paths is not None)))
     ]
     if not stripped:
         return dict(config), []
@@ -453,7 +467,7 @@ def _strip_secure_paths(
     # Step 3: the block goes whole unless a setting the node still declares is left in it
     out = copy.deepcopy(dict(config))
     remaining = [path for path in listed if path not in stripped]
-    if any(path in declared for path in remaining):
+    if any(held(path) for path in remaining):
         out['secureParameters'] = {**copy.deepcopy(dict(block)), 'secure': remaining}
     else:
         del out['secureParameters']
