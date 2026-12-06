@@ -298,12 +298,70 @@ def default_schema_lookup(provider: str) -> Tuple[Optional[Dict[str, Any]], Opti
     return schema, IJson.toDict(raw) if raw is not None else {}
 
 
+#: What a setting the config's encrypted block holds stands in as while the resolver checks the config: its
+#: value is there, encrypted, and the engine's decrypt restores it before the node starts.
+_SEALED_STAND_IN = '\x00sealed'
+
+
+def _sealed_paths(plan: '_Plan', config: Mapping[str, Any]) -> List[str]:
+    """
+    The declared secret paths a config's ``secureParameters`` block holds a value for.
+
+    A listed path counts as itself when the schema declares it secret. A bare
+    name (a develop block lifted to the root, ``_lift_sealed``) counts as the
+    one declared secret path whose last segment it is, among the root's and the
+    selected branches' secrets: the rule the engine's decrypt restores it by
+    (F26). A bare name that matches none, or several, counts as none.
+
+    Args:
+        plan: The node's indexed schema.
+        config: The config, its block at the root.
+
+    Returns:
+        The paths, in the list's order.
+    """
+    block = config.get('secureParameters')
+    if not isinstance(block, Mapping) or not isinstance(block.get('secure'), list):
+        return []
+    leaves = list(plan.root_leaves.values())
+    for selector in plan.selectors:
+        chosen = _get_path(config, selector.path)
+        if not isinstance(chosen, str) or chosen not in selector.branches:
+            chosen = selector.default
+        if isinstance(chosen, str):
+            leaves.extend((selector.branches.get(chosen) or {}).values())
+    secret = [leaf.path for leaf in leaves if leaf.descriptor.get('secret') is True]
+    found = []
+    for name in block['secure']:
+        if not isinstance(name, str) or not name:
+            continue
+        if name in secret:
+            found.append(name)
+        elif '.' not in name:
+            matches = [path for path in secret if path.split('.')[-1] == name]
+            if len(matches) == 1:
+                found.append(matches[0])
+    return found
+
+
 def _resolves(schema: Mapping[str, Any], config: Any) -> Optional[str]:
-    """Run the node's resolver over ``config``; None when it fits, else the resolver's message."""
+    """
+    Run the node's resolver over ``config``; None when it fits, else the resolver's message.
+
+    A setting the config's encrypted block holds (``_sealed_paths``) is present: the resolver never reads
+    the block, so a required secret held there stands in by ``_SEALED_STAND_IN`` for the check.
+    """
     from rocketlib import ConfigError, IJson, resolveConfig
 
+    view = IJson.toDict(config)
+    if isinstance(view, dict):
+        sealed = [path for path in _sealed_paths(_index_schema(schema), view) if _get_path(view, path) in (None, '')]
+        if sealed:
+            view = copy.deepcopy(view)
+            for path in sealed:
+                _set_path(view, path, _SEALED_STAND_IN)
     try:
-        resolveConfig(schema, IJson.toDict(config))
+        resolveConfig(schema, view)
     except (ConfigError, ValueError) as error:
         return str(error)
     return None
@@ -436,6 +494,12 @@ def _strip_secure_paths(
     dropped = {name for name in dropped_paths if isinstance(name, str)}
     kept = set(kept_secret_paths)
     declared = kept | (set(declared_paths) if declared_paths is not None else set())
+    # A bare name (a develop block lifted to the root, _lift_sealed) is declared when a secret the node
+    # still declares ends in it: the engine's decrypt restores it there (F26)
+    kept_bare = {path.split('.')[-1] for path in kept}
+
+    def still_declared(path: str) -> bool:
+        return path in declared or ('.' not in path and path in kept_bare)
 
     # Step 2: the listed paths the node dropped, matched as a plaintext key is, and
     # those the node no longer declares at all (an unknown key at a run)
@@ -444,7 +508,7 @@ def _strip_secure_paths(
         path
         for path in listed
         if isinstance(path, str)
-        and path not in declared
+        and not still_declared(path)
         and (path in dropped or path.split('.')[-1] in dropped or declared_paths is not None)
     ]
     if not stripped:
@@ -453,7 +517,7 @@ def _strip_secure_paths(
     # Step 3: the block goes whole unless a setting the node still declares is left in it
     out = copy.deepcopy(dict(config))
     remaining = [path for path in listed if path not in stripped]
-    if any(path in declared for path in remaining):
+    if any(still_declared(path) for path in remaining):
         out['secureParameters'] = {**copy.deepcopy(dict(block)), 'secure': remaining}
     else:
         del out['secureParameters']
@@ -492,6 +556,73 @@ def _secure_notices(provider: str, connection: str, config: Mapping[str, Any], s
         return []
     message = _SECURE_KEPT if 'secureParameters' in config else _SECURE_REMOVED
     return [message.format(provider=provider, keys=', '.join(stripped), connection=connection)]
+
+
+#: Why a config holding two encrypted blocks is refused: each has its own token, which cannot be merged
+#: without opening it. Names where they are, never what they hold.
+_SEALED_TWICE = (
+    '{provider} holds encrypted settings in {where}: two encrypted blocks cannot be carried over together '
+    "without opening them; enter the node's keys again and save the pipe"
+)
+
+
+def _lift_sealed(
+    config: Mapping[str, Any], provider: str, selector_key: str = 'profile', default_profile: Any = None
+) -> Tuple[Dict[str, Any], Optional[str]]:
+    """
+    A develop-saved config with its encrypted block lifted to the config root, unopened (D28).
+
+    Develop's encrypt sealed a component's secrets inside the selected profile's
+    block (``config[<profile>].secureParameters``) or the ``parameters`` group a
+    C++ node reads (``config.parameters.secureParameters``). The engine now keeps
+    the block at the config ROOT, the root of the path-addressed tree, and reads
+    it only there: nested, it is never opened, and the converter would split it
+    into unknown keys, so such a pipe was refused until its keys were entered
+    again. The block is moved whole, its token, its ``secure`` list of bare
+    names and any ``readonly`` list as stored; the token is never opened. The
+    engine's decrypt maps each bare name to the one declared secret path of that
+    name, the selected branch's when several share it (F26), the rule
+    ``_sealed_paths`` and ``_strip_secure_paths`` read the list by.
+
+    Args:
+        config: A component's stored config.
+        provider: The component's provider, for the refusal.
+        selector_key: The key a stored config names its profile by (``legacy.selector``).
+        default_profile: The profile an old config that names none takes (``legacy.default``).
+
+    Returns:
+        ``(the config, a copy with the block at its root when one was lifted; a
+        refusal, when the config holds two blocks, each with a token of its own:
+        the selected profile's and ``parameters``', or either beside one already
+        at the root)``.
+    """
+    # Step 1: where develop's encrypt put a block: the selected profile's block, and the parameters group
+    profile = config.get(selector_key)
+    if profile is None:
+        profile = default_profile
+    sources = [
+        name
+        for name in ([profile] if isinstance(profile, str) else []) + ['parameters']
+        if isinstance(config.get(name), Mapping) and 'secureParameters' in config[name]
+    ]
+    sources = list(dict.fromkeys(sources))
+    if not sources:
+        return dict(config), None
+
+    # Step 2: two tokens cannot be merged without opening them: refused, naming where they are
+    if len(sources) > 1 or 'secureParameters' in config:
+        where = (['the config root'] if 'secureParameters' in config else []) + [
+            f'{s}.secureParameters' for s in sources
+        ]
+        return dict(config), _SEALED_TWICE.format(provider=provider, where=' and '.join(where))
+
+    # Step 3: the block moves to the root as stored; a parameters group left empty goes with it
+    source = sources[0]
+    out = copy.deepcopy(dict(config))
+    out['secureParameters'] = out[source].pop('secureParameters')
+    if source == 'parameters' and not out['parameters']:
+        del out['parameters']
+    return out, None
 
 
 #: What a path's first segment cannot hold to be derived as a scope name: a
@@ -2376,7 +2507,22 @@ def convert_pipeline(
         # The config
         legacy = (raw or {}).get('legacy') if isinstance(raw, dict) else None
         config = component.get('config')
-        if not isinstance(legacy, dict) or not isinstance(config, dict):
+        if not isinstance(config, dict):
+            continue
+
+        # A block develop sealed inside the selected profile or the parameters group goes to the config root,
+        # unopened, before anything reads the config, for every node, one without a legacy block too (D28)
+        selector_key = (legacy.get('selector') if isinstance(legacy, dict) else None) or 'profile'
+        default_profile = legacy.get('default') if isinstance(legacy, dict) else None
+        config, sealed_twice = _lift_sealed(config, provider, selector_key, default_profile)
+        if sealed_twice:
+            _note(result.errors, component_id, sealed_twice)
+            continue
+        if not isinstance(legacy, dict):
+            # Nothing else to convert: the lifted config is the one written
+            if config != component.get('config'):
+                component['config'] = config
+                result.touched = True
             continue
         worker = _Component(component_id, provider, schema, legacy)
         if not config:

@@ -3002,3 +3002,217 @@ async def test_a_stored_pipe_with_its_dropped_key_encrypted_validates_and_starts
     config = run['components'][0]['config']
     assert config == {'schema_file': SCHEMA_FILE}
     assert node_config.resolve_node_config('landing_ai_extract', config)['schema_file'] == SCHEMA_FILE
+
+
+# =============================================================================
+# A block develop sealed inside a profile or the parameters group (D28)
+#
+# Develop's encrypt sealed a component's secrets inside the selected profile's
+# block or the parameters group; v3 keeps the block at the config root and
+# reads it only there. The converter now lifts it there, UNCHANGED: the same
+# token, the same bare-name list, any readonly list. The engine's decrypt maps
+# each bare name to the declared secret path of that name (F26); the end-to-end
+# round trip lands with whichever of this change and F26 merges second. The
+# shapes are develop's own (Proxy's spec, D28): discord's parameters form
+# (nodes/test/discord/live/engine_min.pipe), weaviate's cloud profile block,
+# tool_github's profile block, and the SharePoint C++ connector's parameters.
+# =============================================================================
+
+#: Develop's token: the conversion never opens it, so any text stands for it.
+_DEVELOP_TOKEN = 'ZGV2ZWxvcC1zZWFsZWQtdG9rZW4='  # gitleaks:allow (not a secret: a fixture's ciphertext)
+
+
+def _develop_block(*names: str, **extra) -> dict:
+    """A block as develop's encrypt wrote it: its bare names, its token, and any other list as stored."""
+    return {**extra, 'secure': list(names), 'token': _DEVELOP_TOKEN}
+
+
+@pytest.fixture
+def never_opened(monkeypatch):
+    """The engine's decrypt fails the test if the conversion ever calls it: the token is moved, never opened."""
+
+    def opened(*args, **kwargs):
+        raise AssertionError('the conversion opened an encrypted block')
+
+    monkeypatch.setattr(rocketlib, 'resolveSecureParameters', opened)
+
+
+@pytest.mark.parametrize(
+    ('provider', 'stored', 'expected'),
+    [
+        # discord: develop sealed the parameters group (the engine restores parameters.botToken)
+        (
+            'discord',
+            {
+                'hideForm': True,
+                'mode': 'Source',
+                'type': 'discord',
+                'parameters': {
+                    'guildIds': ['g1'],
+                    'channelIds': ['c1'],
+                    'secureParameters': _develop_block('botToken', readonly=[]),
+                },
+            },
+            {
+                'type': 'discord',
+                'parameters': {'guildIds': ['g1'], 'channelIds': ['c1']},
+                'secureParameters': _develop_block('botToken', readonly=[]),
+            },
+        ),
+        # weaviate: develop sealed the selected profile block, cloud (the engine restores cloud.apikey)
+        (
+            'weaviate',
+            {
+                'profile': 'cloud',
+                'cloud': {
+                    'host': 'w.example.com',
+                    'collection': 'ROCKETRIDE',
+                    'secureParameters': _develop_block('apikey'),
+                },
+            },
+            {
+                'profile': 'cloud',
+                'cloud': {'host': 'w.example.com'},
+                'local': {'port': 443},
+                'secureParameters': _develop_block('apikey'),
+            },
+        ),
+        # tool_github, the profile-block form: develop sealed default (the engine restores pat.token)
+        (
+            'tool_github',
+            {
+                'profile': 'default',
+                'default': {
+                    'authType': 'pat',
+                    'appId': '1',
+                    'installationId': '2',
+                    'secureParameters': _develop_block('privateKey', 'token'),
+                },
+            },
+            {
+                'app': {'appId': '1', 'installationId': '2'},
+                'secureParameters': _develop_block('privateKey', 'token'),
+            },
+        ),
+        # ... and with the app selected (the engine restores app.privateKey)
+        (
+            'tool_github',
+            {
+                'profile': 'default',
+                'default': {
+                    'authType': 'app',
+                    'appId': '1',
+                    'installationId': '2',
+                    'secureParameters': _develop_block('privateKey', 'token'),
+                },
+            },
+            {
+                'authType': 'app',
+                'app': {'appId': '1', 'installationId': '2'},
+                'secureParameters': _develop_block('privateKey', 'token'),
+            },
+        ),
+        # The SharePoint C++ connector: no legacy block, so nothing else of it converts; develop sealed its
+        # parameters group (the engine restores parameters.clientSecret)
+        (
+            'ms-sharepointcpp',
+            {
+                'type': 'ms-sharepointcpp',
+                'parameters': {'tenant': 't', 'clientId': 'c', 'secureParameters': _develop_block('clientSecret')},
+            },
+            {
+                'type': 'ms-sharepointcpp',
+                'parameters': {'tenant': 't', 'clientId': 'c'},
+                'secureParameters': _develop_block('clientSecret'),
+            },
+        ),
+    ],
+)
+def test_a_develop_sealed_block_is_lifted_to_the_root_unopened(never_opened, provider, stored, expected):
+    """Before: refused ("is required", "secureParameters.secure has no place"). After: converted, the block at
+    the root exactly as develop wrote it, nothing opened, and the pipe changed so it is saved that way.
+    """
+    original = copy.deepcopy(stored)
+
+    result, config = _converted(provider, stored)
+
+    assert not result.errors, result.errors
+    assert result.touched
+    assert config == expected
+    assert config['secureParameters'] == original_block(original)
+    assert stored == original, 'the stored config is never mutated'
+
+
+def original_block(stored: dict) -> dict:
+    """The block a develop config holds, wherever develop's encrypt put it."""
+    for value in stored.values():
+        if isinstance(value, dict) and 'secureParameters' in value:
+            return value['secureParameters']
+    raise AssertionError('no sealed block')
+
+
+def test_a_lifted_secret_the_node_dropped_still_goes_with_its_notice(never_opened):
+    """#3761's strip applies AFTER the lift: landing_ai's develop-sealed api_key is the connection's now."""
+    stored = {
+        'profile': 'default',
+        'default': {'schema_file': SCHEMA_FILE, 'secureParameters': _develop_block('api_key')},
+    }
+
+    result, config = _converted('landing_ai_extract', stored)
+
+    assert not result.errors, result.errors
+    assert 'secureParameters' not in config, "the whole block went: nothing in it is the node's any more"
+    assert config['schema_file'] == SCHEMA_FILE
+    assert LANDING_NOTICE in [w['message'] for w in result.warnings]
+
+
+def test_two_sealed_blocks_are_refused_naming_both(never_opened):
+    """Two tokens cannot be merged unopened: the conversion refuses, naming where each is, never a value."""
+    stored = {
+        'type': 'discord',
+        'parameters': {'guildIds': ['g1'], 'secureParameters': _develop_block('botToken')},
+        'secureParameters': {'secure': ['parameters.botToken'], 'token': 'b3RoZXI='},  # gitleaks:allow
+    }
+
+    result, _ = _converted('discord', stored)
+
+    assert [e['message'] for e in result.errors] == [
+        task_convert._SEALED_TWICE.format(provider='discord', where='the config root and parameters.secureParameters')
+    ]
+    assert _DEVELOP_TOKEN not in json.dumps(result.errors)
+
+
+def test_the_lift_moves_the_block_as_stored_and_leaves_the_input_alone():
+    """The unit: the block whole, readonly included; an emptied parameters group goes; a current config is kept."""
+    block = _develop_block('botToken', readonly=['mode'])
+    stored = {'parameters': {'secureParameters': block}}
+
+    lifted, refusal = task_convert._lift_sealed(stored, 'discord')
+
+    assert refusal is None
+    assert lifted == {'secureParameters': block}
+    assert stored == {'parameters': {'secureParameters': block}}
+
+    # The legacy default profile, when the config names none
+    lifted, _ = task_convert._lift_sealed({'cloud': {'secureParameters': block}}, 'weaviate', 'profile', 'cloud')
+    assert lifted == {'cloud': {}, 'secureParameters': block}
+
+    # A block in an inactive profile is not lifted (develop sealed only the selected one)
+    current = {'profile': 'local', 'cloud': {'secureParameters': block}}
+    assert task_convert._lift_sealed(current, 'weaviate') == (current, None)
+
+    # A v3 config (the block already at the root) is left as it is
+    root = {'secureParameters': {'secure': ['parameters.botToken'], 'token': 't'}}
+    assert task_convert._lift_sealed(root, 'discord') == (root, None)
+
+
+def test_a_bare_name_a_kept_secret_ends_in_is_not_stripped():
+    """#3761's strip reads a lifted bare name as the engine does: the declared secret that ends in it is kept."""
+    config = {'secureParameters': {'secure': ['botToken', 'oldKey'], 'token': 't'}}
+
+    out, stripped = task_convert._strip_secure_paths(
+        config, ['oldKey'], {'parameters.botToken'}, {'parameters.botToken', 'parameters.guildIds'}
+    )
+
+    assert stripped == ['oldKey']
+    assert out['secureParameters'] == {'secure': ['botToken'], 'token': 't'}, 'the token is never rewritten'
