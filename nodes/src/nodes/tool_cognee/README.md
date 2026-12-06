@@ -115,7 +115,7 @@ Failures raise one sentence that names what is wrong and where to fix it, never 
 
 - a key Cognee refuses (401): `Cognee: Cognee refused the key: check the connection chosen for this node in Agent Connections`;
 - the egress proxy out of reach: `Cognee: could not reach Cognee (unreachable | timed out | TLS refused): check the connection chosen for this node in Agent Connections`;
-- a connection URL in plain `http://` to a public address: `Cognee: the egress proxy will not send the Cognee key over plain http to a public address: put TLS (https) in front of the Cognee server, or, on a RocketRide server of your own, use its private address with egress.allow_private on`; where the RocketRide server allows no private address (the hosted one, or `egress.allow_private` off), plain `http://` to any address: the same sentence with `over plain http here`;
+- a connection URL in plain `http://` to a public address: `Cognee: the egress proxy will not send the Cognee key over plain http to a public address: put TLS (https) in front of the Cognee server, or, on a RocketRide server of your own, use its private address with egress.allow_private on`; where the RocketRide server allows no private address (the hosted one, or `egress.allow_private` off), plain `http://` to any address: the same sentence with `over plain http here` (the node tells the two apart by the refusal's reason code, `plain_http_public` or `plain_http`, never by the proxy's words);
 - any other request the egress proxy refuses itself (no connection, a request its rules do not allow, the server out of its reach): `Cognee request refused by the egress proxy: <reason>`, the proxy's own sentence;
 - an exhausted budget (402) and any other status keep their own messages, naming the status only.
 
