@@ -994,6 +994,9 @@ class TaskMetrics:
         # charge is in neither
         self._posted_fields: Dict[str, float] = {}
         self._posted_custom: Dict[str, float] = {}
+        # The GPU token fields as _update_tokens last worked them out, before
+        # the status's rounding: the owner's debit lines are built from these
+        self._exact_tokens: Dict[str, float] = {}
         # The ops stream, and the health lines the last split found (sent by the report)
         self._ops = ops
         self._health: Optional[Dict[str, float]] = None
@@ -1448,6 +1451,11 @@ class TaskMetrics:
         if not self.debit_remainder:
             gpu_inference_tokens = self._posted_fields.get('gpu_inference', 0.0)
             gpu_memory_tokens = self._posted_fields.get('gpu_memory', 0.0)
+
+        # The owner's debit lines take these unrounded (_prepare_report): a
+        # rounded figure less the exact amount posted to the callers would
+        # round up again and charge the owner for the callers' usage
+        self._exact_tokens = {'gpu_memory': gpu_memory_tokens, 'gpu_inference': gpu_inference_tokens}
 
         # Update status tokens in-place
         self._status.tokens.cpu_utilization = round(cpu_tokens, 1)
@@ -2353,12 +2361,14 @@ class TaskMetrics:
             error(f'[TaskMetrics] Error reading the billing rates: the owner debit is not written this report: {e}')
             cpu_rate = None
         owner_cpu = round(self._owner_cpu_ms * (cpu_rate or 0.0), 1)
+        # Unrounded, as the callers' amounts are: the status's rounded figures
+        # less them could round up to a line the owner never owed (APKhc)
         token_totals: list[tuple[str, str, float]] = [
-            ('tokens', 'gpu_memory', self._status.tokens.gpu_memory),
-            ('tokens', 'gpu_inference', self._status.tokens.gpu_inference),
+            ('tokens', 'gpu_memory', self._exact_tokens.get('gpu_memory', 0.0)),
+            ('tokens', 'gpu_inference', self._exact_tokens.get('gpu_inference', 0.0)),
         ]
         # Custom counters use the counter name as both resource and description
-        for counter_name, counter_tokens in self._status.tokens.custom.items():
+        for counter_name, counter_tokens in self._posted_custom.items():
             token_totals.append((counter_name, counter_name, counter_tokens))
         # A caller's request is charged once: what the usage sink posted to the
         # callers' usage rows (the trees' GPU time, the egress proxy's usage)
@@ -3084,6 +3094,7 @@ class TaskMetrics:
             # to the session they were posted in
             self._posted_fields = {}
             self._posted_custom = {}
+            self._exact_tokens = {}
 
             # Reset subprocess metrics
             self._subprocess_counters = {}
