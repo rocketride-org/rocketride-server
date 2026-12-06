@@ -47,19 +47,17 @@ HydraDB request error rather than looking like empty retrieval results.
 
 ## Configuration
 
-Set the API key and database first, then normally keep the default collection
-and result limit. The generated schema below is the field reference; the
-settings here determine the database and collection scope used by every tool
-call.
+Choose the node's HydraDB connection (see Authentication) and set the
+database first, then normally keep the default collection and result limit. The
+generated schema below is the field reference; the settings here determine the
+database and collection scope used by every tool call.
 
-### API Key and Database
+### Database
 
-The API key is required to use the service. Enter it in **API Key**, or leave
-that field blank to use `HYDRA_DB_API_KEY`; the node trims either value and
-clears its in-memory copy during teardown. **Database** is also required and is
-sent with every request, so choose the database that contains the memories the
-agent should be allowed to access. Saving a configuration with either value
-missing issues a warning rather than attempting a network probe.
+**Database** is required and is sent with every request, so choose the database
+that contains the memories the agent should be allowed to access. The node
+trims it. Saving a configuration without it issues a warning rather than
+attempting a network probe.
 
 ### Collection
 
@@ -85,30 +83,54 @@ call may send its own value, which replaces the configured one for that call.
 Separately, `recall_memory` takes its own `max_results` tool argument; when the
 agent passes it, it overrides both and is subject to the same clamp.
 
-### API URL
-
-**API URL** is the HydraDB endpoint the node calls, `https://api.hydradb.com` by
-default. Change it only to reach a HydraDB endpoint other than the public one,
-for example a private deployment at `https://hydradb.example.internal`. It is the
-control's own setting: the engine's environment is never read for it. A value
-that is blank after trimming fails the node's start rather than falling back to
-the default. The node used to take its endpoint from `HYDRA_DB_BASE_URL` in the
-engine's environment; an engine that still sets that variable to another
-endpoint refuses to start a node left at the default API URL, so a private
-deployment is never left for the public API without notice. Set the API URL to
-that endpoint, or unset the variable.
-
 ## Authentication
 
-Provide a HydraDB API key in **API Key**, or make `HYDRA_DB_API_KEY` available
-to the worker running the node. The client sends it as a Bearer authorization
-header and does not include request headers or bodies in its request-error
-messages.
+The node has no API key or API URL field and holds no key. Its service declares
+a `hydradb` credential, so the key is the one held by an **Agent Connections**
+connection of the HydraDB type: add one in Settings > Agent Connections with
+your HydraDB API key, then choose it for the node (for yourself, your team or
+the workspace). The node reaches HydraDB through the egress proxy, which writes
+the connection's key into each request as a Bearer authorization header; the
+node's requests carry none, and its request-error messages never include
+request headers or bodies. A request the proxy refuses fails naming the proxy's
+reason. A pipeline started with no connection chosen for the node is refused
+with `TASK_AUTH_REQUIRED` naming the node.
+
+The connection reaches HydraDB's public API, `https://api.hydradb.com`, unless
+its **Custom endpoint** names another, such as a private deployment at
+`https://hydradb.example.internal` (a base path, as in
+`https://gw.example.com/hydradb`, is kept ahead of each request's path). The
+connection allows only the node's four calls: memory ingestion, query, relation
+inspection, and the database's collection list and status. It has no scopes: it
+reaches every database and collection the key can. A private deployment behind
+its own CA, which `REQUESTS_CA_BUNDLE` supplied before, takes that CA's PEM
+certificate in the connection's **CA certificate** (a self-signed certificate
+is given as its own CA); it is trusted beside the usual roots.
+
+The node read its endpoint from its **API URL** before, and earlier from
+`HYDRA_DB_BASE_URL` in the engine's environment. Neither is read now. A pipe
+saved with an API URL still opens: the conversion drops it and names it, so the
+connection can be given that endpoint, and drops the stored key without naming
+it. Its notice says the key, whether the pipe held its own or read it from the
+account variable `ROCKETRIDE_GRAPH_HYDRADB_APIKEY`, is now the connection's: that
+variable no longer supplies the node's key. While the engine's environment
+still sets `HYDRA_DB_BASE_URL` to an endpoint other than the public one, a pipe
+holding the node is refused before it starts, naming the variable (the server
+checks it; the node reads no environment variable): neither can see which
+endpoint the connection names, so memories are never risked on the public API. Set that address as the connection's Custom
+endpoint, then unset the variable (or unset it to use the public API).
+
+A redirect is followed only on the connection itself (a trailing slash, another
+path under its endpoint). A Custom endpoint that starts with `http://` is
+reached exactly as written: a deployment that answers it with a redirect to
+`https://` is not followed there, as the node's requests session followed it
+before, since that would leave the connection. Give the `https://` address; a
+converted pipe's notice says so when the address it held starts with `http://`.
 
 ## Limitations
 
 The `noremote` capability pins this node to the local worker because it holds a
-client and credentials. It calls HydraDB's REST API rather than exposing a
+client to its connection. It calls HydraDB's REST API rather than exposing a
 pipeline data lane, and it cannot run arbitrary graph queries: `query_graph`
 only returns the extracted relations, optionally for one source.
 

@@ -17,6 +17,7 @@ import sys
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -25,6 +26,9 @@ import ai.modules.task_http  # noqa: F401 (load the package)
 task_status_mod = sys.modules['ai.modules.task_http.task_status']
 task_cancel_mod = sys.modules['ai.modules.task_http.task_cancel']
 task_exec_mod = sys.modules['ai.modules.task_http.task_exec']
+
+#: The header every request presents
+_AUTH = {'authorization': 'Bearer ak_test'}
 
 
 # ---------------------------------------------------------------------------
@@ -192,12 +196,12 @@ def test_task_execute_forwards_trace_flag(monkeypatch):
 
     app = _build_app(task_exec_mod.task_Execute, path='/exec', method='POST')
     r = TestClient(app).post(
-        '/exec?trace=verbose',
+        '/exec?trace=debugOut',
         json={'components': []},
         headers={'authorization': 'Bearer ak_test'},
     )
     assert r.status_code == 200
-    assert client.use.await_args.kwargs['args'] == ['--trace=verbose']
+    assert client.use.await_args.kwargs['args'] == ['--trace=debugOut']
 
 
 def test_task_execute_returns_error_envelope_on_client_failure(monkeypatch):
@@ -277,3 +281,66 @@ def test_task_execute_on_loopback_engine_keeps_sdk_env(monkeypatch, tmp_path):
 
     assert calls['ctor'].get('env') is None
     assert calls['execute']['env']['ROCKETRIDE_TEST_KEY'] == 'server-value'
+
+
+def _hosted(monkeypatch, hosted):
+    """Make the engine hosted, or not, as task_engine._is_saas_engine tells it."""
+    import ai.modules.task.task_engine as engine
+
+    monkeypatch.setattr(engine, '_is_saas_engine', lambda: hosted)
+
+
+@pytest.mark.parametrize(
+    ('trace', 'words'),
+    [
+        ('$ENV[ROCKETRIDE_OPENAI_KEY]', 'holds $ENV[...]'),
+        ('x$env[HOME]', 'holds $ENV[...]'),
+        # A %name% the engine substitutes, standing for text that completes the macro
+        ('$%trace%[HOME]', 'holds $ENV[...]'),
+        # Not the engine's trace level names: ENV would make %trace% the very text the macro needs
+        ('ENV', "not one of the engine's trace levels"),
+        ('%trace%', "not one of the engine's trace levels"),
+        ('a;b', "not one of the engine's trace levels"),
+        ('a b', "not one of the engine's trace levels"),
+        ('a,b', "not one of the engine's trace levels"),
+        ('debugOut, Dev', "not one of the engine's trace levels"),
+    ],
+)
+def test_task_execute_on_a_hosted_engine_refuses_a_trace_that_is_no_trace_level(monkeypatch, trace, words):
+    """Item 5: on a hosted engine a trace that could spell $ENV[ (any case, a %name% standing for any text), or
+    that is not the engine's own trace level names, refuses the run in words naming which, never quoting it; a
+    self-hosted engine forwards it as before.
+    """
+    client = MagicMock()
+    client.connect = AsyncMock()
+    client.disconnect = AsyncMock()
+    client.use = AsyncMock(return_value={'token': 'tk_new'})
+    monkeypatch.setattr(task_exec_mod, 'RocketRideClient', MagicMock(return_value=client))
+    app = _build_app(task_exec_mod.task_Execute, path='/exec', method='POST')
+
+    _hosted(monkeypatch, True)
+    r = TestClient(app).post('/exec', params={'trace': trace}, json={'components': []}, headers=_AUTH)
+    assert r.status_code == 400
+    assert words in r.text and 'OPENAI' not in r.text and 'HOME' not in r.text
+    client.use.assert_not_awaited()
+
+    _hosted(monkeypatch, False)
+    r = TestClient(app).post('/exec', params={'trace': trace}, json={'components': []}, headers=_AUTH)
+    assert r.status_code == 200
+    assert client.use.await_args.kwargs['args'] == [f'--trace={trace}']
+
+
+@pytest.mark.parametrize('trace', ['debugOut', 'Dev', 'DEBUGOUT', 'debugOut,debugProtocol'])
+def test_task_execute_on_a_hosted_engine_forwards_a_trace_level(monkeypatch, trace):
+    """Item 5: the engine's trace level names, in any case, comma-separated, pass on a hosted engine."""
+    client = MagicMock()
+    client.connect = AsyncMock()
+    client.disconnect = AsyncMock()
+    client.use = AsyncMock(return_value={'token': 'tk_new'})
+    monkeypatch.setattr(task_exec_mod, 'RocketRideClient', MagicMock(return_value=client))
+    _hosted(monkeypatch, True)
+
+    app = _build_app(task_exec_mod.task_Execute, path='/exec', method='POST')
+    r = TestClient(app).post('/exec', params={'trace': trace}, json={'components': []}, headers=_AUTH)
+    assert r.status_code == 200
+    assert client.use.await_args.kwargs['args'] == [f'--trace={trace}']

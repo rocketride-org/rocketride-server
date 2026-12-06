@@ -170,6 +170,12 @@ export interface INodeConfigFormProps {
 	nodeName?: string;
 	/** Expose-chip support; absent → no chips (hosts without a parameters map). Optional. */
 	exposure?: INodeConfigExposure;
+	/**
+	 * The container's own inline notes, by field path, shown at the field as
+	 * its message when the field has none of its own (a connection whose key
+	 * must be entered again). Optional.
+	 */
+	notes?: Readonly<Record<string, string>>;
 }
 
 // =============================================================================
@@ -182,7 +188,7 @@ export interface INodeConfigFormProps {
  * @param props - {@link INodeConfigFormProps}.
  * @returns The form element.
  */
-const NodeConfigForm = forwardRef<INodeConfigFormHandle, INodeConfigFormProps>(function NodeConfigForm({ schema, config, onChange, onSubmit, onError, envKeys = [], disabled = false, provider, nodeId, nodeName, exposure }, ref) {
+const NodeConfigForm = forwardRef<INodeConfigFormHandle, INodeConfigFormProps>(function NodeConfigForm({ schema, config, onChange, onSubmit, onError, envKeys = [], disabled = false, provider, nodeId, nodeName, exposure, notes }, ref) {
 	// Required-empty messages stay quiet until the leaf was touched or a submit
 	// was attempted; every other problem (type, enum, bounds, stale selector)
 	// shows at once.
@@ -244,11 +250,10 @@ const NodeConfigForm = forwardRef<INodeConfigFormHandle, INodeConfigFormProps>(f
 		[onChange, dotted]
 	);
 
-	/** The inline message for a leaf, honouring the touched / submitted rule. */
+	/** The inline message for a leaf, honouring the touched / submitted rule; else the container's note for it. */
 	const messageFor = (path: string): string | null => {
 		const message = problemAt.get(path);
-		if (!message) return null;
-		if (message === 'is required' && !touched.has(path) && !submitted) return null;
+		if (!message || (message === 'is required' && !touched.has(path) && !submitted)) return notes?.[path] ?? null;
 		return message;
 	};
 

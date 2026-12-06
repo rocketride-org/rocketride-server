@@ -112,6 +112,15 @@ export interface IConnectionType {
 	fields: ServiceProperty[] | null;
 	/** Words for the scopes a connection of this type grants (`sheets` reads `Sheets: edit`). */
 	scopeLabels?: Record<string, string>;
+	/**
+	 * The paths of the fields that decide where a connection's key goes, or how
+	 * safely (its endpoint, region, host, port, TLS), as the server derives them
+	 * (`types`' `sendingFields`). An update that changes one sends the key
+	 * again, or the server refuses it. Absent (a server before it): none known.
+	 */
+	sendingFields?: string[];
+	/** A scope may be a pattern (`logs-*`, `*` for every bucket in the account): a storage type (`scopePatterns`). */
+	scopePatterns?: boolean;
 }
 
 // =============================================================================
@@ -148,6 +157,8 @@ export interface IAgentNode {
 	scopes: string[];
 	/** The choices made for it. */
 	choices: INodeChoices;
+	/** The node's component (`store_postgres`), once the server records it: what a Test for the node checks it needs. */
+	provider?: string;
 }
 
 /**
@@ -283,6 +294,14 @@ export interface IUpdateConnectionInput {
 	/** Replaced secret fields. */
 	secretFields?: Record<string, string>;
 	/**
+	 * Beside `secretFields`, on a type with sending fields: where the person
+	 * sees the key go, those fields by name (`{ url: 'https://...' }`, a
+	 * default filled, a blank left out), as the update leaves them. The server
+	 * refuses the key without it, or when the connection would send it
+	 * anywhere else (`rrext_credentials` `update`'s `destination`).
+	 */
+	destination?: Record<string, unknown>;
+	/**
 	 * With `scopes` among the fields: what the connection allowed when the form
 	 * loaded it. The server then applies only this save's removals and
 	 * additions to what it holds at the write, so a scope allowed meanwhile
@@ -292,7 +311,29 @@ export interface IUpdateConnectionInput {
 }
 
 /** What a test is run against: a saved connection, or one not added yet. */
-export type ConnectionTestTarget = { connectionId: string } | { input: ICreateConnectionInput };
+export type ConnectionTestTarget =
+	| {
+			connectionId: string;
+			/** The targets to test (a node's own); absent, the connection's own. */
+			scopes?: string[];
+			/** The component the Test runs for (`store_postgres`): a database lacking what it needs fails. */
+			node?: string;
+	  }
+	| { input: ICreateConnectionInput };
+
+/** One target's (a database's, a bucket's) outcome within a test. */
+export interface IConnectionTestRow {
+	/** The target it was run for; absent for a type with no targets. */
+	scope?: string;
+	/** Which user a database login was tested as: the connection's (`write`) or its read-only user (`read`). */
+	tier?: 'write' | 'read';
+	/** Whether it passed. */
+	ok: boolean;
+	/** What it found, in words a person reads: never a server's own message or a secret. */
+	message: string;
+	/** Whether pgvector is installed in the database (a Postgres connection's test reports it). */
+	pgvector?: boolean;
+}
 
 /** A test's result: one cheap request to the provider. */
 export interface IConnectionTestResult {
@@ -302,6 +343,8 @@ export interface IConnectionTestResult {
 	available?: boolean;
 	/** What the test found, in words a person reads. */
 	message?: string;
+	/** One per target and tier, in order; absent when the server sent none. */
+	results?: IConnectionTestRow[];
 }
 
 // =============================================================================

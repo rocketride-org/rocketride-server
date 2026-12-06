@@ -799,16 +799,22 @@ template <log::Lvl LvlT>
 Error IPipeTask<LvlT>::endTask() noexcept {
     Error ccode;
 
+    // Each end is retried, bounded, while a call into the endpoint's pipes
+    // from another thread keeps it whole (endEndpointRetrying, review of
+    // 262 item 2): dropped at once, it was never ended, its filters holding
+    // it. One that outlives the retries is left to the process's exit, and
+    // the task ends regardless
+
     // Close out the source endpoint if we have one
     if (m_sourceEndpoint) {
-        if (auto endCode = m_sourceEndpoint->endEndpoint())
+        if (auto endCode = m_sourceEndpoint->endEndpointRetrying())
             ccode = APERRT(endCode, "Failed to end source endpoint");
         m_sourceEndpoint.reset();
     }
 
     // Close out the source endpoint if we have one
     if (m_targetEndpoint) {
-        if (auto endCode = m_targetEndpoint->endEndpoint())
+        if (auto endCode = m_targetEndpoint->endEndpointRetrying())
             ccode = APERRT(endCode, "Failed to end target endpoint");
         m_targetEndpoint.reset();
     }
