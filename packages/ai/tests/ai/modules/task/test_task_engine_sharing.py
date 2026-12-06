@@ -3327,9 +3327,8 @@ async def test_a_dormant_controls_restart_asks_the_pre_launch_refusal_again(
         assert engine is not stopped and control.task is engine
 
 
-#: Synthetic token texts: the base64 of fake bytes, never a real key's output
+#: A synthetic token text: the base64 of fake bytes, never a real key's output
 _VERSIONED_TOKEN = base64.b64encode(b'RRPT\x02' + bytes(44) + b'ciphertext').decode()
-_LEGACY_TOKEN = base64.b64encode(bytes.fromhex('a1b2c3d4') + bytes(16) + b'ctr-ciphertext').decode()
 
 
 def _secure_control(token, env=None):
@@ -3365,7 +3364,6 @@ def _decoding_to(monkeypatch, value):
 @pytest.mark.parametrize(
     ('token', 'decoded', 'env', 'refused'),
     [
-        (_LEGACY_TOKEN, 'Be brief.', {}, 'Component "prompt_1" holds a secure parameter in the old format'),
         (_VERSIONED_TOKEN, '$ENV[ROCKETRIDE_OPENAI_KEY]', {}, 'prompt_1: config.instructions[0] holds $ENV[...]'),
         (
             _VERSIONED_TOKEN,
@@ -3377,9 +3375,8 @@ def _decoding_to(monkeypatch, value):
     ],
 )
 def test_the_server_checks_secure_parameters_where_it_decodes_them(catalog, monkeypatch, token, decoded, env, refused):
-    """Items 6, 7: on a hosted engine ``_engine_shape`` refuses a token in the old format before decoding anything,
-    and a decoded value (filled from the control's own values) holding the macro after, in the pre-launch refusal's
-    words; a self-hosted engine keys every one.
+    """Item 6: on a hosted engine ``_engine_shape`` refuses a decoded value (filled from the control's own values)
+    holding the macro, in the pre-launch refusal's words; a self-hosted engine keys every one.
     """
     _decoding_to(monkeypatch, decoded)
     monkeypatch.setattr(task_engine, '_is_saas_engine', lambda: True)

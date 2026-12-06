@@ -1439,6 +1439,66 @@ async def test_start_passes_only_the_operators_options(monkeypatch, saas, startu
     assert options == passed
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'option',
+    [
+        '--log.file=C:/somewhere/engine.log',
+        '--log.level=debug',
+        '--paths.data=/tmp/elsewhere',
+        '--args=x',
+        '--pipeline=other.json',
+        '--python=/usr/bin/python3',
+        '--java=/usr/bin/java',
+        '--tika=/opt/tika',
+        '--stream',
+        '--serviceName=other',
+    ],
+)
+@pytest.mark.parametrize('saas', [True, False])
+async def test_a_hosted_engine_takes_only_trace_from_a_pipelines_own_options(monkeypatch, option, saas):
+    """On a hosted or shared-host engine a pipeline's own engine option other than --trace refuses the start,
+    naming it, and nothing is spawned; a self-hosted engine passes it to the task as before.
+    """
+    import ai.modules.task.task_engine as engine
+
+    _fake_db_account(monkeypatch)
+    monkeypatch.setattr(engine, '_is_saas_engine', lambda: saas)
+    monkeypatch.setattr(engine, 'startup_args', lambda: [])
+    for setting in ('RR_OAUTH_BROKER_URL', 'RR_MEDIA_FFMPEG', 'RR_MEDIA_FFMPEG_TIMEOUT'):
+        monkeypatch.delenv(setting, raising=False)
+    t = _env_task(pipeline={'components': [{'id': 'src', 'provider': 'tools'}]})
+    t.source = 'src'
+    t._env_source = AsyncMock(return_value={})
+    t._restart_env = None
+    t._status = SimpleNamespace(name='', state=engine.TASK_STATE.NONE.value, exitMessage='', completed=False)
+    t._launch_args = {'args': ['--trace=debugOut', option]}
+    t._server = MagicMock(_config={})
+    t._is_debugging = lambda: False
+    t._task_file_bytes = MagicMock(return_value=b'{}')
+    t._send_status_update = AsyncMock()
+    t._terminated = AsyncMock()
+    t._launcher = SubprocessLauncher(t._server)
+    monkeypatch.setattr(SubprocessLauncher, 'task_data_path', tempfile.gettempdir())
+
+    class Launched(Exception):
+        pass
+
+    spawn = AsyncMock(side_effect=Launched)
+    monkeypatch.setattr(engine.asyncio, 'create_subprocess_exec', spawn)
+    name = option.split('=', 1)[0].lower()
+    if saas:
+        with pytest.raises(ValueError) as refused:
+            await TaskEngine.start_task(t)
+        assert str(refused.value) == engine.HOSTED_PIPELINE_OPTION_REFUSED.format(option=name)
+        assert '/' not in str(refused.value)
+        spawn.assert_not_called()
+    else:
+        with pytest.raises(Launched):
+            await TaskEngine.start_task(t)
+        assert option in spawn.call_args.args and '--trace=debugOut' in spawn.call_args.args
+
+
 def _flag_task(engine, monkeypatch):
     """A private engine with one tools component, ready for start_task up to the spawn."""
     _fake_db_account(monkeypatch)
@@ -1717,12 +1777,11 @@ async def test_a_hosted_engine_refuses_a_start_whose_args_could_read_its_environ
 
 
 # ---------------------------------------------------------------------------
-# Secure parameters on a hosted engine: the old token format, and the decoded values (R468 (b))
+# Secure parameters on a hosted engine: the decoded values (R468 (b))
 # ---------------------------------------------------------------------------
 
-#: Synthetic token texts: the base64 of fake bytes, never a real key's output
+#: A synthetic token text: the base64 of fake bytes, never a real key's output
 _VERSIONED_TOKEN = base64.b64encode(b'RRPT\x02' + bytes(16) + bytes(12) + b'ciphertext' + bytes(16)).decode()
-_LEGACY_TOKEN = base64.b64encode(bytes.fromhex('a1b2c3d4') + bytes(16) + b'ctr-ciphertext').decode()
 
 
 def _secure_pipeline(token, *, nested=False):
@@ -1730,60 +1789,6 @@ def _secure_pipeline(token, *, nested=False):
     block = {'secure': ['apikey'], 'token': token}
     config = {'branch': {'secureParameters': block}} if nested else {'secureParameters': block}
     return {'source': 'src', 'components': [{'id': 'src', 'provider': 'tools', 'config': config}]}
-
-
-@pytest.mark.parametrize(
-    ('token', 'versioned'),
-    [
-        (_VERSIONED_TOKEN, True),
-        (_LEGACY_TOKEN, False),
-        ('UlJQVAI=', True),
-        # 'RRPT' is the magic alone; the version byte is the engine's to check
-        (base64.b64encode(b'RRPT').decode(), True),
-        (base64.b64encode(b'RRP').decode(), False),
-        ('not base64!', False),
-        ('', False),
-    ],
-)
-def test_a_tokens_format_is_told_by_its_first_bytes(token, versioned):
-    """7: the base64 text's bytes start with 'RRPT' (paramToken.h ParamTokenMagic) or the token is in the original
-    format; text that is not base64 counts as not versioned.
-    """
-    from ai.modules.task.task_engine import _is_versioned_param_token
-
-    assert _is_versioned_param_token(token) is versioned
-
-
-@pytest.mark.parametrize('nested', [False, True])
-@pytest.mark.parametrize('secret', ['param-token-secret', ''])
-def test_a_hosted_engine_refuses_a_token_in_the_old_format(monkeypatch, nested, secret):
-    """7: named by component, in words saying what to do; a versioned token and a self-hosted engine pass."""
-    import ai.modules.task.task_engine as engine
-
-    monkeypatch.setattr(engine, '_is_saas_engine', lambda: True)
-    environ = {CONST_PARAM_TOKEN_SECRET_ENV: secret}
-
-    refusal = engine.legacy_parameter_token_refusal(_secure_pipeline(_LEGACY_TOKEN, nested=nested), environ)
-    assert refusal.startswith('Component "src" holds a secure parameter in the old format')
-    assert 'save it again' in refusal
-    assert ('RR_PARAM_TOKEN_SECRET' in refusal) is not bool(secret)
-    assert _LEGACY_TOKEN not in refusal
-
-    assert engine.legacy_parameter_token_refusal(_secure_pipeline(_VERSIONED_TOKEN, nested=nested), environ) is None
-    monkeypatch.setattr(engine, '_is_saas_engine', lambda: False)
-    assert engine.legacy_parameter_token_refusal(_secure_pipeline(_LEGACY_TOKEN, nested=nested), environ) is None
-
-
-def test_the_old_format_check_decrypts_nothing(monkeypatch):
-    """7: the check reads the token's text; resolveSecureParameters is never called."""
-    import ai.modules.task.task_engine as engine
-
-    monkeypatch.setattr(engine, '_is_saas_engine', lambda: True)
-    monkeypatch.setattr(sys.modules['rocketlib'], 'resolveSecureParameters', MagicMock(), raising=False)
-
-    engine.legacy_parameter_token_refusal(_secure_pipeline(_LEGACY_TOKEN), {})
-
-    sys.modules['rocketlib'].resolveSecureParameters.assert_not_called()
 
 
 def _decoding_to(monkeypatch, value):
@@ -1830,15 +1835,14 @@ def test_a_hosted_engine_refuses_a_decoded_secure_parameter_holding_the_macro(mo
     ('token', 'decoded', 'refused'),
     [
         (_VERSIONED_TOKEN, '$ENV[ROCKETRIDE_OPENAI_KEY]', 'holds $ENV[...]'),
-        (_LEGACY_TOKEN, 'sk-plain', 'old format'),
         (_VERSIONED_TOKEN, 'sk-plain', None),
     ],
 )
 async def test_a_hosted_engines_start_checks_its_secure_parameters_where_it_decodes_them(
     monkeypatch, token, decoded, refused
 ):
-    """6, 7: the engine's own start refuses a token in the old format before decoding, and a decoded value holding
-    the macro after; anything else is launched. A self-hosted engine launches all three.
+    """6: the engine's own start refuses a decoded value holding the macro; anything else is launched. A
+    self-hosted engine launches both.
     """
     _decoding_to(monkeypatch, decoded)
     pipeline = _secure_pipeline(token)

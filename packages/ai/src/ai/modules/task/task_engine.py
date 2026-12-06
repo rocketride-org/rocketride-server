@@ -51,8 +51,6 @@ Global Resources:
 
 import os
 import asyncio
-import base64
-import binascii
 import contextlib
 import inspect
 import sys
@@ -781,111 +779,6 @@ def resolve_parameter_tokens(pipeline: Dict[str, Any], environ: Mapping[str, str
     return resolveSecureParameters(pipeline)
 
 
-#: The first bytes of a parameter token in the versioned format: engine-core apLib/crypto/paramToken.h:43-45
-#: (ParamTokenMagic "RRPT", then ParamTokenVersion 2), laid out "RRPT" | 2 | key ID (16) | nonce (12) |
-#: ciphertext | tag (16), AES-256-GCM under a key derived from RR_PARAM_TOKEN_SECRET (paramToken.cpp:144-163).
-#: A token without the magic is in the ORIGINAL format (paramToken.cpp:165-168 isVersionedParamToken,
-#: :181-188): the engine key ID, an IV and AES-256-CTR ciphertext under the key compiled into every engine
-#: (apLib/crypto/api.cpp:91-99 engineKey, engineKeyId), so anyone holding an engine build can read it. Its
-#: first byte is never 'R' (paramToken.h:39-40). The token's text in ``secureParameters.token`` is the base64
-#: of those bytes (pipeline_config.cpp:438-443 decryptSection, :587-592 encryptSection).
-CONST_VERSIONED_PARAM_TOKEN_MAGIC = b'RRPT'
-
-#: What a hosted engine answers a pipeline holding a token in the original format, before anything is
-#: decrypted. The engine issues tokens when it validates a pipe, as a save does (validate_pipeline.cpp:285-288
-#: and :307-334: every component is decrypted, then encrypted again): with RR_PARAM_TOKEN_SECRET set, in the
-#: versioned format.
-CONST_LEGACY_PARAM_TOKEN_REFUSED = (
-    'Component "{component}" holds a secure parameter in the old format, which a hosted engine no longer reads: '
-    "open the pipe and save it again, so its secure parameters are encrypted again with this deployment's key."
-)
-
-#: Added when the engine has no RR_PARAM_TOKEN_SECRET, so a save would write the old format again
-CONST_LEGACY_PARAM_TOKEN_NO_SECRET = (
-    ' This engine has no RR_PARAM_TOKEN_SECRET, so a save writes the old format again: the operator sets it first.'
-)
-
-
-def _secure_parameter_tokens(value: Any, component: str) -> List[Tuple[str, str]]:
-    """
-    Every ``secureParameters`` token under ``value``, at any depth, with the component it sits in.
-
-    Args:
-        value: A component, or anything inside one.
-        component: The component's id, for the refusal.
-
-    Returns:
-        ``(component, token text)`` pairs; a token that is not a non-empty string is skipped.
-    """
-    found: List[Tuple[str, str]] = []
-    if isinstance(value, dict):
-        for key, item in value.items():
-            if key == CONST_SECURE_PARAMETERS_KEY and isinstance(item, dict):
-                token = item.get('token')
-                if isinstance(token, str) and token:
-                    found.append((component, token))
-            found.extend(_secure_parameter_tokens(item, component))
-    elif isinstance(value, (list, tuple)):
-        for item in value:
-            found.extend(_secure_parameter_tokens(item, component))
-    return found
-
-
-def _is_versioned_param_token(token: str) -> bool:
-    """
-    Whether a ``secureParameters`` token's text is in the versioned format, read without decrypting anything.
-
-    Args:
-        token: The token's text, the base64 of its bytes.
-
-    Returns:
-        True when its bytes start with ``CONST_VERSIONED_PARAM_TOKEN_MAGIC``; False for the original format and
-        for text that is not base64 (fail closed: the engine would not read it either).
-    """
-    try:
-        raw = base64.b64decode(token.strip(), validate=True)
-    except (ValueError, binascii.Error):
-        return False
-    return raw.startswith(CONST_VERSIONED_PARAM_TOKEN_MAGIC)
-
-
-def legacy_parameter_token_refusal(pipeline: Any, environ: Optional[Mapping[str, str]] = None) -> Optional[str]:
-    """
-    On a hosted engine, why a pipeline holding a secure parameter in the original format is refused, or None.
-
-    Asked before the tokens are decoded, wherever they are (``TaskServer._engine_shape``,
-    ``TaskEngine.start_task``): a token in the original format is decrypted with the key compiled into every
-    engine, so its value is never one only this deployment can read, and where the deployment secret is unset
-    the TASK decodes it (``IPythonGlobalBase::buildSlot``), out of the server's sight, so the re-check of the
-    decoded values (``decoded_parameter_refusal``) could not see it. The token's text is read; nothing is
-    decrypted.
-
-    Args:
-        pipeline: The spec as stored (its tokens still encoded).
-        environ: The engine process's environment (default: this process's), for whether
-            ``RR_PARAM_TOKEN_SECRET`` is set.
-
-    Returns:
-        The refusal, naming the first such component, or None (always None on a self-hosted engine).
-    """
-    # Step 1: a self-hosted engine reads both formats, as before
-    if not _is_saas_engine() or not isinstance(pipeline, dict):
-        return None
-
-    # Step 2: each component's tokens, by their first bytes
-    components = pipeline.get('components') or []
-    for index, component in enumerate(components if isinstance(components, list) else []):
-        named = component if isinstance(component, dict) else {}
-        owner = str(named.get('id') or named.get('provider') or f'component {index}')
-        if any(not _is_versioned_param_token(token) for _, token in _secure_parameter_tokens(component, owner)):
-            # Step 3: the words, and what the operator does first when a save cannot help
-            refusal = CONST_LEGACY_PARAM_TOKEN_REFUSED.format(component=owner)
-            if not (os.environ if environ is None else environ).get(CONST_PARAM_TOKEN_SECRET_ENV):
-                refusal += CONST_LEGACY_PARAM_TOKEN_NO_SECRET
-            return refusal
-    return None
-
-
 def _env_macro_refusal(pipeline: Dict[str, Any]) -> Optional[str]:
     """
     The first place ``pipeline`` holds the engine's ``$ENV[...]`` macro, as the hosted refusal words it, or None.
@@ -956,6 +849,20 @@ CONST_OPERATOR_ONLY_ARGS = frozenset({'--dumps'} | CONST_ENGINE_SET_ARGS)
 # inference's inputs. On a single-tenant self-hosted engine that names none
 # the pipeline's author is the operator, and it stays as it was.
 CONST_SHARED_ENGINE_ONLY_ARGS = CONST_OPERATOR_ONLY_ARGS | {MODEL_SERVER_FLAG.rstrip('=')}
+
+# The engine options a pipeline's own args may set on a hosted or shared-host engine: --trace alone, its value
+# checked by pipeline_arg_refusal. Every shipped caller passes --trace=... only (Rocket UI and VS Code's
+# pipeline debug output, the deploy SDK's debugOut); the SDK docstrings' --verbose and --output-format are read
+# by no engine. Any other option there refuses the start, naming it: among the engine's own C++ options
+# --log.file (the engine log written to a path the pipe names) and --log.*, --paths.*, --args, --pipeline,
+# --python, --java, --tika, --stream and --serviceName. A self-hosted engine takes what it took before.
+CONST_HOSTED_PIPELINE_OPTIONS = frozenset({'--trace'})
+
+#: Why a hosted engine refuses a pipeline's own engine option. Fixed: it names the option, never its value.
+HOSTED_PIPELINE_OPTION_REFUSED = (
+    "The pipeline's arguments set the engine option {option}, which a hosted engine does not take from a "
+    'pipeline: only --trace is taken there.'
+)
 
 # The skipped options that carry a value. The engine's C++ options take a
 # value only after '=' (apLib's Options::init), and a token not starting with
@@ -5400,14 +5307,10 @@ class TaskEngine(DAPBase):
             # in the task file the writer fills with the values this start
             # loaded (_self_driven_configs). The default env written beside
             # the spec is not read to fill a config. Parameter tokens the
-            # subprocess has no key for are decoded. On a hosted engine a token
-            # in the original format is refused before it is decoded, and the
+            # subprocess has no key for are decoded. On a hosted engine the
             # decoded values, filled from this start's values, are checked for
             # the engine's $ENV[...] macro again, which the check above could
             # not see inside a token (R468 (b))
-            refusal = legacy_parameter_token_refusal(self._pipeline)
-            if refusal:
-                raise ValueError(refusal)
             spec = resolve_parameter_tokens(copy.deepcopy(self._pipeline))
             refusal = decoded_parameter_refusal(spec, default_env)
             if refusal:
@@ -5487,9 +5390,13 @@ class TaskEngine(DAPBase):
                 if option in skipped:
                     value_follows = '=' not in arg and option in CONST_VALUE_ARGS
                     continue
-                # Step 3: on a hosted or shared-host engine, options only
-                if hosted_or_shared_host and not arg.startswith('-'):
-                    continue
+                # Step 3: on a hosted or shared-host engine, options only, and only those a pipeline may set
+                # (CONST_HOSTED_PIPELINE_OPTIONS): any other engine option refuses the start, naming it
+                if hosted_or_shared_host:
+                    if not arg.startswith('-'):
+                        continue
+                    if option not in CONST_HOSTED_PIPELINE_OPTIONS:
+                        raise ValueError(HOSTED_PIPELINE_OPTION_REFUSED.format(option=option))
                 child_args.append(arg)
 
             # The engine's own options: --dumps always, trace unless the caller set one

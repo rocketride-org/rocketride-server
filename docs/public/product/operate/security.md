@@ -107,14 +107,12 @@ whatever `RR_SUBPROCESS_ENV` says:
   public index, or out without the proxy. The error names the variable,
   never its value. Any `@` after a URL's scheme counts, so write an `@` in a
   path as `%40`
-- a pipeline's own arguments carry options only: any other argument is not
-  passed to the task. An argument holding `$ENV[` (any case) refuses the run,
-  and so does a `--trace` value written in anything but letters, digits and
-  `_ . , : + = -`; the same holds for the `trace` parameter of `POST /task`
-- a secure parameter (a component's `secureParameters` token) in the old
-  format, which every engine build can decrypt, refuses the run: open the
-  pipe and save it again, and the engine encrypts it with the deployment's
-  `RR_PARAM_TOKEN_SECRET`
+- a pipeline's own arguments carry options only, and of the engine's options
+  only `--trace`: any other argument is not passed to the task, and any other
+  option (`--log.file`, `--paths.*` and the like) refuses the run, naming it.
+  An argument holding `$ENV[` (any case) refuses the run, and so does a
+  `--trace` value written in anything but letters, digits and `_ . , : + = -`;
+  the same holds for the `trace` parameter of `POST /task`
 - a secure parameter whose decrypted value holds `$ENV[`, or fills a
   placeholder whose value does, refuses the run, like any other value
 

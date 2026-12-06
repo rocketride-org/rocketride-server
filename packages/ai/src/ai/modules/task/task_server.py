@@ -165,7 +165,6 @@ from .task_engine import (
     db_identity,
     decoded_parameter_refusal,
     hosted_refusal,
-    legacy_parameter_token_refusal,
     resolve_parameter_tokens,
     secure_parameter_nodes,
 )
@@ -5501,14 +5500,10 @@ class TaskServer(DAPBase):
 
         Raises:
             TaskError: TASK_ENGINE_START_FAILED when the spec cannot be keyed.
-            ValueError: On a hosted engine, a secure parameter in the original
-                token format, or one whose decoded value holds the engine's
-                ``$ENV[...]`` macro (the pre-launch refusal's words).
+            ValueError: On a hosted engine, a secure parameter whose decoded
+                value holds the engine's ``$ENV[...]`` macro (the pre-launch
+                refusal's words).
         """
-        # Step 0: on a hosted engine, a token in the original format is refused before anything is decoded
-        refusal = legacy_parameter_token_refusal(control.pipeline)
-        if refusal:
-            raise ValueError(refusal)
         try:
             # Step 1: the content. Parameter tokens are decoded here when the
             # deployment secret is set: the config rides the open as plain
