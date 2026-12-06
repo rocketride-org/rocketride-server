@@ -28,6 +28,11 @@ GitHub tool node - global (shared) state.
 
 Reads the resolved node config: the selected auth branch (PAT or GitHub App)
 and an optional credentialMap, with the installation-token caches they carry.
+A PAT node with no credentialMap holds no token: its service's credentials
+``when`` gives it a GitHub connection, and it reaches GitHub through the egress
+proxy, which writes the connection's token into each request. A GitHub App and
+a map's rows (with the PAT branch's token for the repositories no row names)
+reach GitHub directly.
 The default repository, the read-only gate, the tool allowlist, the GraphQL
 gate and response cap and the rate-limit retry policy are each call's settings
 (``IInstance._options``). The schema validates the scalars; ``node_config``
@@ -42,6 +47,19 @@ from rocketlib import IGlobalBase
 
 from . import credentials, github_client, node_config
 
+#: What a PAT node with no credential map says when it was given no connection. The server chose
+#: its connection from the stored config, where the map reads as set in two cases the node reads
+#: as empty: a variable reference (``${NAME}``) whose value is empty, which saving
+#: again does not change, and a map saved EMPTY by an older engine, encrypted (the server never
+#: decrypts), which saving again leaves unencrypted. The node sees only the resolved value, so it
+#: cannot tell the two apart and names the remedy for each.
+_SAVED_EMPTY = (
+    'tool_github: credentialMap is empty, so this pipe was given no connection. If credentialMap names a '
+    'variable that is empty, remove the reference and save the pipe, or give the variable a non-empty map; '
+    'if an older version saved the map empty, save the pipe again. With no map, the node needs a GitHub '
+    'connection (Settings > Agent Connections)'
+)
+
 
 class IGlobal(IGlobalBase):
     """Global state for tool_github: the credentials and their token caches."""
@@ -55,11 +73,23 @@ class IGlobal(IGlobalBase):
     installation_id: str = ''
     credential_map: credentials.CredentialMap | None = None
 
-    # The node credential: a PatCredential or an AppCredential. With a credentialMap it is
-    # the map's default (or None when the node has none of its own).
+    # The node credential: a ConnectionCredential, a PatCredential or an AppCredential. With
+    # a credentialMap it is the map's default (or None when the node has none of its own).
     _credential = None
 
+    # True when the node reaches GitHub through its connection (a PAT node with no map).
+    on_connection: bool = False
+
+    # The control's requests session at the egress proxy, on the connection only.
+    _session = None
+
     def beginGlobal(self) -> None:
+        """Read the auth branch and the map; on the connection, build the session at the egress proxy.
+
+        Raises:
+            ValueError: A missing or malformed auth field or map row (``node_config``).
+            GatewayError: A PAT node with no map, on an engine with no egress proxy or no connection.
+        """
         # The resolved config: the active authType branch flattened beside the
         # options, every scalar typed and ranged by the schema
         cfg = self.config
@@ -68,7 +98,27 @@ class IGlobal(IGlobalBase):
         self.auth_type = auth['authType']
         self.credential_map = auth.get('credentialMap')
         self._credential = None
-        if 'appId' in auth:
+        self.on_connection = bool(auth.get('connection'))
+        if self.on_connection:
+            # Imported here: the stubbed unit suite imports this module without the engine's packages
+            from ai.egress.sdk import sdk_requests_session
+            from rocketlib import NoConnectionError
+
+            # The connection's URL and label at the proxy; no token is in either. The session
+            # sends to the proxy's origin only, adds the label and the engine's token to each
+            # request, and raises the proxy's own refusal in its words
+            try:
+                credential = self.server.credential()
+            except NoConnectionError as e:
+                # The server chose no connection: it read the map as set where the node reads it
+                # empty (a variable that expands to an empty map, or a map an older engine saved
+                # empty, encrypted, which the server never decrypts); _SAVED_EMPTY names both remedies
+                raise NoConnectionError(_SAVED_EMPTY) from e
+            self._session = sdk_requests_session(credential)
+            self._credential = credentials.ConnectionCredential(
+                github_client.ConnectionRoute(self._session, credential.url)
+            )
+        elif 'appId' in auth:
             self.app_id = auth['appId']
             self.private_key_pem = auth['privateKeyPem']
             self.installation_id = auth['installationId']
@@ -87,6 +137,10 @@ class IGlobal(IGlobalBase):
         self.installation_id = ''
         self.credential_map = None
         self._credential = None
+        self.on_connection = False
+        session, self._session = self._session, None
+        if session is not None:
+            session.close()
         # The compiled redaction patterns are keyed by the secret sets they were built from;
         # a reused engine process must not keep this pipeline's credentials in that cache.
         github_client._secret_pattern.cache_clear()

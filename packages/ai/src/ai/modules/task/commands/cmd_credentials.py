@@ -2075,7 +2075,9 @@ class CredentialsCommands(DAPConn):
         # type must be able to meet each need, as a run's loader holds it (_read_needs).
         # The needs are read from the node's service as authored, as a run's loader reads
         # them (service_credential): the catalog's resolved schema carries a block's
-        # scopes alone, never its needs
+        # scopes alone, never its needs. A service, not a pipeline's node, so no config
+        # is read and its "when" plays no part: a Test asks what the service needs
+        # of the connection in the mode that uses one
         needs: List[str] = []
         if node is not None:
             catalog = (await services_catalog.get_definitions()).get('services') or {}

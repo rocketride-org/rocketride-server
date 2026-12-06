@@ -2922,26 +2922,29 @@ def _with_rate_rows(monkeypatch):
     monkeypatch.setattr(sys.modules['ai.account'].account.get_billing_rates, 'return_value', rates)
 
 
-def test_the_allow_list_names_the_server_measured_metrics_and_the_egress_prefixes():
-    """The allow-list is exact names plus prefixes; a prefix alone, or anything a node invents, is off it."""
-    assert task_metrics.CONST_BILLABLE_METRICS.names == {'cpu_compute', 'cpu_memory', 'gpu_compute', 'gpu_memory'}
-    assert task_metrics.CONST_BILLABLE_METRICS.prefixes == (
-        'llm.input:',
-        'llm.output:',
-        'llm.cache_read:',
-        'llm.cache_write:',
-        'egress.bytes_in:',
-        'egress.bytes_out:',
-    )
-    for name in ('cpu_compute', 'gpu_memory', 'llm.cache_write:anthropic:claude', 'egress.bytes_in:openai'):
+def test_the_allow_list_names_only_the_server_measured_metrics():
+    """The allow-list is the server-measured names alone; the egress proxy's LLM and egress counts are advisory.
+
+    Rod, 2026-12-05 (item 18): LLM and egress usage is never priced. Before: the llm.input/output/cache_read/
+    cache_write and egress.bytes_in/bytes_out prefixes were on the list, so a rate row on them charged.
+    """
+    assert task_metrics.CONST_BILLABLE_METRICS.names == {'cpu_compute', 'gpu_compute', 'gpu_memory'}
+    assert task_metrics.CONST_BILLABLE_METRICS.prefixes == ()
+    for name in ('cpu_compute', 'gpu_compute', 'gpu_memory'):
         assert task_metrics.is_billable(name), name
+    # CPU memory is monitoring only (Rod, 2026-12-05): off the list
+    assert not task_metrics.is_billable('cpu_memory')
     for name in (
+        'llm.input:openai:gpt-4o',
+        'llm.output:openai:gpt-4o',
+        'llm.cache_read:anthropic:claude',
+        'llm.cache_write:anthropic:claude',
+        'egress.bytes_in:openai',
+        'egress.bytes_out:openai',
         'hold_time',
         'bytes_in',
         'llm.input:',
-        'llm.inputs:x',
         'gpu_compute_x',
-        'egress.bytes_in',
         '',
         None,
         5,
@@ -3426,26 +3429,25 @@ def test_every_engine_posts_its_requests_gpu_rounded_and_shows_what_it_posted(fa
     assert _posted_tokens(posts) == pytest.approx(0.5)
 
 
-#: An egress metric with a rate row, as the egress proxy counts it
+#: An egress metric with a rate row, as the egress proxy counts it: advisory, never priced (Rod, item 18)
 _LLM_INPUT = 'llm.input:openai:gpt-4o'
 
 
 def _with_llm_rate(monkeypatch):
-    """The test rates plus a rate row for one egress metric (0.001 tokens per input token)."""
+    """The test rates plus a rate row for one egress metric (0.001 tokens per input token): a row prices nothing."""
     rates = {**_TEST_BILLING_RATES, _LLM_INPUT: 0.001}
     monkeypatch.setattr(sys.modules['ai.account'].account.get_billing_rates, 'return_value', rates)
 
 
 @pytest.mark.parametrize('shared', [True, False], ids=['shared', 'private'])
-def test_an_engine_shows_a_metered_name_as_posted_under_its_own_resource(fake_psutil, no_gpu, monkeypatch, shared):
+def test_an_engine_prices_only_gpu_and_never_the_egress_proxys_llm_count(fake_psutil, no_gpu, monkeypatch, shared):
     """A request's own hold and egress-named figure post nothing and show nowhere; its GPU posts under 'tokens'.
 
-    The egress proxy's count for its control (``add_control_usage``) posts
-    under its own name and shows under ``custom``, on the control and on
-    the task, as posted; a hold added there is off the allow-list and posts
-    nothing. Converted: the metered name was ``hold_time``, which is never
-    priced now, and the tree's GPU charged nothing on a shared engine; the
-    private engine is covered too, since it now shows what was posted.
+    The egress proxy's LLM count for its control (``add_control_usage``) is
+    advisory (Rod, 2026-12-05, item 18): even with a rate row it posts
+    nothing and shows nothing under ``custom``; a hold added there is off
+    the allow-list too. Before: the proxy's count posted under its own name
+    at its rate and showed under ``custom``.
     """
     _with_llm_rate(monkeypatch)
     tm, status, posts = _engine_metrics(fake_psutil, {1: 'a'}, shared=shared)
@@ -3468,19 +3470,68 @@ def test_an_engine_shows_a_metered_name_as_posted_under_its_own_resource(fake_ps
 
     tm.add_control_usage('a', timers={'hold_time': 1500.0}, counters={_LLM_INPUT: 1500})
     _report(tm, monkeypatch)
-    assert ('a', {_LLM_INPUT: 1.5}, 0) in posts
+    assert posts == [('a', {'tokens': 1.0}, 0)]
     a = tm.control_tokens('a')
-    assert (a['gpu_inference'], a['custom'], a['total']) == (1.0, {_LLM_INPUT: 1.5}, 2.5)
-    assert (status.tokens.gpu_inference, status.tokens.custom, status.tokens.total) == (1.0, {_LLM_INPUT: 1.5}, 2.5)
+    assert (a['gpu_inference'], a['custom'], a['total']) == (1.0, {}, 1.0)
+    assert (status.tokens.gpu_inference, status.tokens.custom, status.tokens.total) == (1.0, {}, 1.0)
+
+
+_EGRESS_IN = 'egress.bytes_in:openai'
+
+
+@pytest.mark.parametrize('shared', [True, False], ids=['shared', 'private'])
+def test_llm_egress_and_cpu_memory_post_nothing_while_cpu_time_gpu_time_and_gpu_memory_still_do(
+    fake_psutil, no_gpu, monkeypatch, shared
+):
+    """Confirmed by Rod, 2026-12-06: LLM and egress usage is advisory, CPU memory is monitoring; CPU time, GPU time and GPU memory are billed.
+
+    One report holds every kind of figure, each with a rate row: the
+    request's tree carries CPU time, GPU time, GPU memory, CPU memory and the
+    egress proxy's LLM and egress counts, and the proxy adds the same counts
+    for its control. Only CPU time, GPU time and GPU memory become tokens;
+    the LLM, egress and CPU-memory figures post nothing, debit nothing, and
+    stay recorded as the snapshot carried them (shown, never priced).
+    """
+    rates = {**_TEST_BILLING_RATES, _LLM_INPUT: 0.001, _EGRESS_IN: 0.001, 'cpu_memory': 0.05}
+    monkeypatch.setattr(sys.modules['ai.account'].account.get_billing_rates, 'return_value', rates)
+    tm, status, posts = _engine_metrics(fake_psutil, {1: 'a'}, shared=shared)
+    _busy_cpu(tm, 1000.0)
+    snapshot = _snapshot(0.0, 0.0)
+    advisory = {_LLM_INPUT: 1500, _EGRESS_IN: 4096}
+    snapshot['counters'] = dict(advisory)
+    snapshot['traces'] = {
+        '1': {
+            # 200 ms of GPU (1.0 token), 0.5 GB-s of GPU memory (1.0), 3 GB-s of CPU memory (never priced)
+            'timers': {'cpu_thread': 100.0, 'gpu_compute': 200.0, 'gpu_memory': 0.5, 'cpu_memory': 3.0},
+            'counters': dict(advisory),
+            'closed': True,
+        }
+    }
+    tm.merge_subprocess_metrics(_ended(tm, snapshot))
+    tm.add_control_usage('a', timers={'cpu_memory': 3.0}, counters=dict(advisory))
+    debit = _report(tm, monkeypatch)
+
+    # Every post is tokens, and the tokens are the GPU's 2.0 (and on a shared engine the CPU share's 1.0)
+    assert all(set(tokens) == {'tokens'} for _key, tokens, _requests in posts), posts
+    assert _posted_tokens(posts) == pytest.approx(3.0 if shared else 2.0)
+    if shared:
+        assert _cpu_shares(posts) == pytest.approx({'a': 1.0})
+    # No owner line names an advisory or monitoring figure
+    lines = {call.kwargs['description'] for call in debit.await_args_list}
+    assert not lines & {_LLM_INPUT, _EGRESS_IN, 'cpu_memory'}, lines
+    # Shown, never priced: the counts stay as the snapshot carried them, and no token field names them
+    assert {name: tm._subprocess_counters.get(name) for name in advisory} == advisory
+    assert status.tokens.custom == {} and tm.control_tokens('a')['custom'] == {}
 
 
 def test_a_private_owner_is_never_debited_the_rounding_of_its_callers_usage(fake_psutil, no_gpu, monkeypatch):
-    """CodeRabbit (#3750, APKhc): 0.05 tokens of GPU and 0.05 of egress posted to a caller leave the owner's lines at zero.
+    """CodeRabbit (#3750, APKhc): 0.05 tokens of GPU posted to a caller leave the owner's GPU line at zero.
 
     On the code before, the owner's lines were built from the status's
     figures, rounded to 0.1: 0.1 less the caller's exact 0.05 rounded up
-    again, so the ledger took 0.1 from the owner on each line for usage the
-    caller's row already carried.
+    again, so the ledger took 0.1 from the owner for usage the caller's row
+    already carried. The egress proxy's LLM count beside it is advisory
+    (confirmed by Rod, 2026-12-06): it posts nothing and makes no line.
     """
     _with_llm_rate(monkeypatch)
     tm, status, posts = _engine_metrics(fake_psutil, {1: 'a'}, shared=False)
@@ -3491,12 +3542,11 @@ def test_a_private_owner_is_never_debited_the_rounding_of_its_callers_usage(fake
     tm.add_control_usage('a', counters={_LLM_INPUT: 50})
     debit = _report(tm, monkeypatch)
 
-    # 10 ms at 0.005 tokens/ms and 50 input tokens at 0.001, each on the caller's row
-    assert ('a', {'tokens': 0.05}, 0) in posts and ('a', {_LLM_INPUT: 0.05}, 0) in posts
+    # 10 ms at 0.005 tokens/ms on the caller's row; the LLM count posts nothing
+    assert posts == [('a', {'tokens': 0.05}, 0)]
     lines = {call.kwargs['description']: call.kwargs['amount'] for call in debit.await_args_list}
-    assert lines.get('gpu_inference', 0.0) == 0.0 and lines.get(_LLM_INPUT, 0.0) == 0.0
-    # The status still shows its figures rounded
-    assert status.tokens.custom == {_LLM_INPUT: 0.1}
+    assert lines.get('gpu_inference', 0.0) == 0.0 and _LLM_INPUT not in lines
+    assert status.tokens.custom == {}
 
 
 def test_a_new_monitoring_session_starts_with_no_posted_totals(fake_psutil, no_gpu, monkeypatch):
@@ -3510,7 +3560,9 @@ def test_a_new_monitoring_session_starts_with_no_posted_totals(fake_psutil, no_g
     _window(tm, 0.0, 0.0, t1=(0.0, 0.0, 0.0, False))
     tm.add_control_usage('a', timers={'gpu_compute': 200.0}, counters={_LLM_INPUT: 1500})
     _report(tm, monkeypatch)
-    assert tm._posted_fields == {'gpu_inference': 1.0} and tm._posted_custom == {_LLM_INPUT: 1.5}
+    # The GPU is priced; the proxy's LLM count is advisory (item 18), so nothing custom is posted
+    assert tm._posted_fields == {'gpu_inference': 1.0} and tm._posted_custom == {}
+    tm._posted_custom['custom_metric'] = 1.0  # a custom posting, as an older rule made, to see the reset clear it
 
     async def body():
         tm.start_monitoring()
