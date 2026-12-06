@@ -38,10 +38,10 @@ builds makes an ``httpx.Client`` that trusts the environment (``HTTP_PROXY``,
 client's) and calls the server from its constructor. :class:`EgressClient`
 puts the node's own client (:func:`ai.egress.client.http_client`: the proxy's
 hooks, the hop's TLS, ``trust_env`` off) in place of each before its first
-request, and refuses to open if it could not. Its ``Settings`` are pinned
-where the environment or a ``.env`` could send a request elsewhere or add a
-credential; the variables that did so before are named in a warning and
-otherwise ignored.
+request, and refuses to open if it could not. Its ``Settings`` come from the
+node alone (R427): the fields that could send a request elsewhere or add a
+credential are pinned, and no environment variable or ``.env`` is read, not
+even to name the variables that did so before.
 """
 
 import os
@@ -50,13 +50,12 @@ from depends import depends
 requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt'
 depends(requirements)
 
-from typing import Any, Callable, List, Optional
+from typing import Any, Callable, Optional
 
 import httpx
 from chromadb.api.client import Client
 from chromadb.config import APIVersion, Settings
 from chromadb.errors import ChromaError
-from rocketlib import warning
 
 from ai.egress.client import REFUSED_HEADER, Credential, http_client, proxy_refusal
 
@@ -78,16 +77,6 @@ PINNED_SETTINGS = {
     'chroma_client_auth_credentials': None,
     'chroma_auth_token_transport_header': None,
     'chroma_overwrite_singleton_tenant_database_access_from_auth': False,
-}
-
-#: What a variable that changed chromadb's TLS or credential before now means, by setting.
-_IGNORED = {
-    'chroma_server_ssl_verify': "the proxy verifies the server, against the Chroma connection's CA certificate if it has one",
-    'chroma_client_auth_provider': "the token is the Chroma connection's (API key or token, or Bearer token)",
-    'chroma_client_auth_credentials': "the token is the Chroma connection's (API key or token, or Bearer token)",
-    'chroma_auth_token_transport_header': "the token is the Chroma connection's (API key or token, or Bearer token)",
-    'chroma_overwrite_singleton_tenant_database_access_from_auth': "the node's tenant and database are used as configured",
-    'chroma_server_api_default_path': f"the node calls Chroma's {APIVersion.V2.value} API",
 }
 
 
@@ -133,27 +122,6 @@ def _refusal_behind(error: BaseException) -> Optional[ChromaRefused]:
         seen.add(id(error))
         error = error.__cause__ or error.__context__
     return None
-
-
-def ignored_variables(ambient: Settings) -> List[str]:
-    """
-    The warnings for the variables the environment (or a .env) sets that no longer change the node's client.
-
-    Each names its variable and never its value: a credential may be one.
-
-    Args:
-        ambient: chromadb's settings as the environment and a .env make them.
-
-    Returns:
-        One warning per variable set, in a fixed order.
-    """
-    found = []
-    for name, meaning in _IGNORED.items():
-        value = getattr(ambient, name, None)
-        if value is None or value == PINNED_SETTINGS[name]:
-            continue
-        found.append(f'{name.upper()} is set for this engine and no longer changes store_chroma: {meaning}')
-    return found
 
 
 def _failure(error: BaseException) -> str:
@@ -338,8 +306,6 @@ def connect(credential: Credential, tenant: str, database: str) -> EgressClient:
     Raises:
         Exception: It did not open, naming the tenant, the database and why.
     """
-    for text in ignored_variables(Settings()):
-        warning(text)
 
     def open_session(limits: httpx.Limits) -> httpx.Client:
         return http_client(
