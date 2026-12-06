@@ -18626,10 +18626,12 @@ export interface IConfigProblem {
  * Step 0: a declared credential's fields are the credential's, typed in its
  * Add form and kept in the keyring, so they are not the node's to validate.
  * Step 1: every stored key must have a place in the schema (a leaf or a
- * group/branch prefix); root `name` and `secureParameters` are tolerated.
+ * group/branch prefix); root `name` and a retired root key an old pipe may
+ * still carry (`RETIRED_ROOT_KEYS`) are tolerated.
  * Step 2: a reachable selector must hold a declared branch.
  * Step 3: every reachable leaf validates against its descriptor. A secret
- * whose value is held encrypted by the engine satisfies its requirement.
+ * held securely elsewhere is the form's to excuse (its `heldSecrets`): the
+ * config alone never says a value is held.
  *
  * @param schema - The service's resolved schema (or the full service definition).
  * @param config - The node's stored config.
@@ -18700,6 +18702,14 @@ interface INodeConfigFormProps {
      * must be entered again). Optional.
      */
     notes?: Readonly<Record<string, string>>;
+    /**
+     * The field paths whose values are saved securely, held outside the config
+     * (an Agent Connection's sealed secrets). Such a secret field shows masked
+     * ("Saved securely", with Replace) and satisfies its requirement without a
+     * value; clearing one (Remove, Disconnect) drops it from the form's held
+     * list until the host hands a new list. Absent: nothing is held. Optional.
+     */
+    heldSecrets?: readonly string[];
 }
 /**
  * Renders the node configuration form.

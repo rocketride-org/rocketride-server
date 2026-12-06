@@ -36,7 +36,7 @@
 import type { ServiceProperty } from 'rocketride';
 
 import { credentialFieldPaths, credentialsDeclOf, withoutCredentialFields } from './credentialFields';
-import { EDITOR_OWNED_KEYS, ENGINE_OWNED_KEYS, IConfigTree, ILeafEntry, INodeSchema, UNCHECKED_TYPES, arrayItem, deleteAtPath, dottedNames, effectiveValue, enumValues, flattenLeaves, hasPlaceholder, isFlagged, isGroup, isReachable, isSelector, isStoredSecurely, splitPath } from './model';
+import { EDITOR_OWNED_KEYS, IConfigTree, ILeafEntry, INodeSchema, RETIRED_ROOT_KEYS, UNCHECKED_TYPES, arrayItem, deleteAtPath, dottedNames, effectiveValue, enumValues, flattenLeaves, hasPlaceholder, isFlagged, isGroup, isReachable, isSelector, splitPath } from './model';
 
 // =============================================================================
 // Types
@@ -139,10 +139,12 @@ function typeMismatch(kind: string, value: unknown): string | null {
  * Step 0: a declared credential's fields are the credential's, typed in its
  * Add form and kept in the keyring, so they are not the node's to validate.
  * Step 1: every stored key must have a place in the schema (a leaf or a
- * group/branch prefix); root `name` and `secureParameters` are tolerated.
+ * group/branch prefix); root `name` and a retired root key an old pipe may
+ * still carry (`RETIRED_ROOT_KEYS`) are tolerated.
  * Step 2: a reachable selector must hold a declared branch.
  * Step 3: every reachable leaf validates against its descriptor. A secret
- * whose value is held encrypted by the engine satisfies its requirement.
+ * held securely elsewhere is the form's to excuse (its `heldSecrets`): the
+ * config alone never says a value is held.
  *
  * @param schema - The service's resolved schema (or the full service definition).
  * @param config - The node's stored config.
@@ -180,7 +182,6 @@ export function validateConfig(schema: Partial<INodeSchema> | undefined, config:
 	// Step 3: reachable leaves (a stale selector is already reported)
 	for (const entry of leaves) {
 		if (stale.has(entry.path) || !isReachable(config, entry, byPath, dotted)) continue;
-		if (isFlagged(entry.property, 'secret') && isStoredSecurely(config, entry.path)) continue;
 		const message = validateLeafValue(entry.property, effectiveValue(config, entry.property, dotted));
 		if (message) problems.push({ path: entry.path, message });
 	}
@@ -302,7 +303,7 @@ function walkStored(node: unknown, prefix: string, byPath: Map<string, ILeafEntr
 			if (value !== null && value !== undefined) walkStored(value, `${path}.`, byPath, prefixes, names, problems);
 			continue;
 		}
-		if (!prefix && (EDITOR_OWNED_KEYS.has(key) || ENGINE_OWNED_KEYS.has(key))) continue;
+		if (!prefix && (EDITOR_OWNED_KEYS.has(key) || RETIRED_ROOT_KEYS.has(key))) continue;
 		problems.push({ path, message: `unknown config key "${path}"`, unknownKey: true });
 	}
 }
