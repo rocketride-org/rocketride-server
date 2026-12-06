@@ -2864,6 +2864,25 @@ def test_only_a_drop_that_names_the_whole_path_removes_one_inside_a_declared_set
     assert task_convert._strip_secure_paths(config, ['password'], set(), {'auth'}) == (config, [])
 
 
+def test_a_declared_path_stays_listed_even_when_legacy_dropped_names_it_whole():
+    """A path the schema declares exactly is never removed, whatever legacy.dropped says: it is a setting."""
+    config = {'secureParameters': {'secure': ['password'], 'token': 't'}}
+    assert task_convert._strip_secure_paths(config, ['password'], set(), {'password'}) == (config, [])
+
+
+def test_a_kept_container_keeps_a_retired_member_sealed_inside_it_for_the_engine_to_drop():
+    """
+    A listed ``auth`` that holds the declared ``auth.user`` is kept whole, a retired ``auth.password`` inside it too.
+
+    The converter cannot edit the ciphertext, and dropping ``auth`` would lose ``auth.user``, which the node still
+    takes. The decrypt restores ``auth`` whole, so the retired member comes back with it: restoring only the declared
+    members of a restored object is the engine's (F26). No shipped node has a secret object leaf today; this pins
+    the converter's half so a change of it is seen.
+    """
+    config = {'secureParameters': {'secure': ['auth'], 'token': 't'}}
+    assert task_convert._strip_secure_paths(config, ['auth.password'], set(), {'auth.user'}) == (config, [])
+
+
 @pytest.mark.parametrize(
     'auth, listed',
     [

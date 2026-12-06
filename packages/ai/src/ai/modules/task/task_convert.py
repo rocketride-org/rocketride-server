@@ -403,10 +403,18 @@ def _strip_secure_paths(
     round): the engine restores a listed path whole at its nesting, so an
     object leaf the schema now declares as a group of settings, or a group
     setting it now declares inside one object leaf, keeps its saved value.
-    Only ``legacy.dropped`` naming the path whole removes such a path (an
-    old object shape the node retired, objstore's ``include.path`` inside
-    today's ``include`` array); its last segment, or its being undeclared,
-    does not.
+    A held path the schema does not declare exactly is removed only when
+    ``legacy.dropped`` names it whole (an old object shape the node retired,
+    objstore's ``include.path`` inside today's ``include`` array); its last
+    segment, or its being undeclared, does not remove it. A path the schema
+    declares exactly is never removed.
+
+    A kept container is restored whole, so a member it holds that the node
+    retired (an encrypted ``auth`` holding ``auth.password`` beside today's
+    ``auth.user``) comes back with it: the ciphertext cannot be edited here,
+    and dropping the container would lose the members the node still takes.
+    Restoring only the declared members of a restored object is the
+    engine's decrypt's to do (F26). No shipped node has a secret object leaf.
 
     A listed path the schema no longer declares at all, and that
     ``legacy.dropped`` does not name, goes too and is returned with the
