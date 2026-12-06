@@ -36,8 +36,10 @@ Google Workspace nodes' key file) was never marked.
 
 This test reads every ``services*.json`` under the nodes tree as text (the
 engine is not needed) and fails on a string or upload field whose name ends in a
-credential word (key, secret, token, password, credentials, ...) without
-``"secret": true``, unless the allow list below names it with its reason. An
+credential word (key, secret, token, password, credentials, ...), or a field
+whose type is itself a credential (an ``oauth2`` sign-in, whose value is the
+account's access and refresh token JSON), without ``"secret": true``, unless
+the allow list below names it with its reason. An
 allow-list entry that is marked, or gone, fails too, so the list only shrinks.
 """
 
@@ -55,8 +57,13 @@ import pytest
 #: The nodes' source tree.
 NODES = Path(__file__).resolve().parents[1] / 'src' / 'nodes'
 
+#: The field types whose value IS a credential, whatever the field is named: an ``oauth2`` field holds the
+#: account's grant (the access and refresh token JSON the Google and Microsoft nodes read), and a field of
+#: an auth type (``login``) holds a login.
+_CREDENTIAL_TYPES = frozenset({'oauth2', 'login', 'auth'})
+
 #: The field types that hold a value as text, where a credential can sit (a number or a boolean holds none).
-_VALUE_TYPES = frozenset({'string', 'upload', 'password', 'text'})
+_VALUE_TYPES = frozenset({'string', 'upload', 'password', 'text'}) | _CREDENTIAL_TYPES
 
 #: A field name's last segment that names a credential, in any case.
 _CREDENTIAL_NAME = re.compile(
@@ -140,7 +147,10 @@ def _definitions() -> Iterator[Tuple[str, str, dict]]:
 
 def _credential_named() -> Dict[Tuple[str, str], bool]:
     """
-    The credential-named fields (``_CREDENTIAL_NAME`` on the name's last segment), each with whether it is secret.
+    The fields that hold a credential, each with whether it is secret.
+
+    A field holds one when its name's last segment names a credential (``_CREDENTIAL_NAME``) or its type is
+    a credential (``_CREDENTIAL_TYPES``: an ``oauth2`` grant, a login).
 
     Returns:
         ``{(file, name): marked}``.
@@ -148,7 +158,7 @@ def _credential_named() -> Dict[Tuple[str, str], bool]:
     return {
         (file, name): definition.get('secret') is True
         for file, name, definition in _definitions()
-        if _CREDENTIAL_NAME.search(name.split('.')[-1])
+        if _CREDENTIAL_NAME.search(name.split('.')[-1]) or definition.get('type') in _CREDENTIAL_TYPES
     }
 
 
@@ -189,8 +199,11 @@ def test_the_allow_list_is_current():
         ('core/services.common.gcp.json', 'gcp.serviceAccountKey'),
         # The Google Workspace nodes' service-account key file
         ('core/services.common.google.json', 'google.serviceKey'),
+        # The Google and Microsoft sign-ins: the account's access and refresh token JSON
+        ('core/services.common.google.json', 'google.userAuth'),
+        ('core/services.common.microsoft.json', 'microsoft.userAuth'),
     ],
 )
-def test_the_service_account_keys_are_secret(file, name):
-    """The two key files this change marks: each is saved in the pipe's encrypted block."""
+def test_the_service_account_keys_and_sign_ins_are_secret(file, name):
+    """The key files and the sign-in grants this change marks: each is saved in the pipe's encrypted block."""
     assert _credential_named()[(file, name)] is True

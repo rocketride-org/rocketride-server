@@ -22,7 +22,9 @@
 		},
 		"microsoft.userAuth": {
 			"title": "Login with Microsoft",
-			"type": "oauth2"
+			"type": "oauth2",
+			// The grant is the account's token (access and refresh): saved in the pipe's encrypted block
+			"secret": true
 		},
 		"microsoft.tenantId": {
 			"type": "string",
