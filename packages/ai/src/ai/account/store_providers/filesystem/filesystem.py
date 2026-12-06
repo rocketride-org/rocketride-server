@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 from typing import Optional
 import fnmatch
-from ...store import IStore, StorageError, StorageNotFoundError, VersionMismatchError
+from ...store import IStore, StorageError, StorageNotFoundError, VersionMismatchError, run_to_end
 
 # Import platform-specific locking
 if sys.platform == 'win32':
@@ -82,6 +82,13 @@ def _replace_or_write_in_place(temporary: str, target: Path) -> bool:
     written into the target in place, which a reader does not block: the
     write is never lost to a reader. One blocking unit, for a worker thread.
 
+    The in-place write is the one way a write here can leave the file other
+    than old or new: it truncates the target first, as develop's writes
+    always did, so a failure during that copy (a full disk) can leave the file
+    short. The temporary then stays beside it, holding the whole new content,
+    and its path is in the error and a warning: that write is recoverable.
+    POSIX never takes this path (a rename is not refused by a reader).
+
     Args:
         temporary: The temporary file beside the target, holding the whole new content.
         target: The file it replaces.
@@ -92,7 +99,8 @@ def _replace_or_write_in_place(temporary: str, target: Path) -> bool:
         caller to remove).
 
     Raises:
-        OSError: If the replace fails other than by a reader's hold, or the in-place write fails.
+        _KeptTemporary: The in-place write failed partway; the temporary is kept, named in the message.
+        OSError: If the replace fails other than by a reader's hold.
     """
     for attempt in range(_REPLACE_RETRIES + 1):
         try:
@@ -104,9 +112,21 @@ def _replace_or_write_in_place(temporary: str, target: Path) -> bool:
             # write_bytes always has
             if attempt < _REPLACE_RETRIES:
                 time.sleep(_REPLACE_RETRY_SECONDS)
-    with open(temporary, 'rb') as source, open(target, 'wb') as destination:
-        shutil.copyfileobj(source, destination)
+    try:
+        with open(temporary, 'rb') as source, open(target, 'wb') as destination:
+            shutil.copyfileobj(source, destination)
+    except OSError as e:
+        # The target may now be short: the temporary, the whole new content, stays and is named
+        from rocketlib import warning
+
+        kept = f'the write in place of {target} failed partway ({e}); the whole new content is kept at {temporary}'
+        warning(f'FilesystemStore: {kept}')
+        raise _KeptTemporary(kept) from e
     return False
+
+
+class _KeptTemporary(StorageError):
+    """An in-place write failed partway; the temporary holding the whole new content is kept (its path is in the message)."""
 
 
 def _remove_temporary(temporary: str) -> None:
@@ -451,7 +471,7 @@ class FilesystemStore(IStore):
 
     async def write_object(self, filename: str, data: bytes) -> None:
         """
-        Store ``data`` as the whole file, its bytes exactly as given: whole or not at all.
+        Store ``data`` as the whole file, its bytes exactly as given: whole or not at all, but for one case below.
 
         The bytes go to a temporary file beside the target, given the mode a
         plain open would give, which then takes the target's name in one step
@@ -461,11 +481,14 @@ class FilesystemStore(IStore):
         meanwhile does not stop the unit: the thread finishes it and the
         write lands after the cancel.
 
-        On Windows a replace is refused while a reader holds the target open
-        (a catalog being read as the run ends). It is tried again for about
-        half a second, and then written in place, which a reader does not
-        block: the write is never lost to a reader (``_replace_or_write_in_place``,
-        the rule a write handle's ``close_write`` shares).
+        The one case: on Windows a replace is refused while another open
+        handle holds the target (a catalog being read as the run ends). It is
+        tried again for about half a second, and then written in place, which
+        such a handle does not block, as develop wrote: the write is never lost
+        to a reader (``_replace_or_write_in_place``, the rule a write handle's
+        ``close_write`` shares). A failure during that in-place copy can leave
+        the file short; the temporary, the whole new content, is then kept
+        beside it and named in the error.
 
         Args:
             filename: Relative path to the file.
@@ -488,6 +511,10 @@ class FilesystemStore(IStore):
                     os.chmod(temporary, _NEW_FILE_MODE)
                 if _replace_or_write_in_place(temporary, target):
                     temporary = None
+            except _KeptTemporary:
+                # Named in the error: it holds the whole new content, so it is not removed
+                temporary = None
+                raise
             finally:
                 if temporary is not None:
                     _remove_temporary(temporary)
@@ -701,6 +728,8 @@ class FilesystemStore(IStore):
         Until the close the file keeps its old content (a new file does not
         exist yet): a reader sees the old file whole, and a write abandoned
         before its close (``discard_write``, or a crash) never touches it.
+        The close replaces it whole, except in ``close_write``'s one Windows
+        case (another handle holding the file past the retry window).
         The temporary is named as ``write_object``'s are (``.rr-create-*.new``),
         so listings skip it, and a folder's delete or move takes one a crash
         left along with the folder.
@@ -753,12 +782,17 @@ class FilesystemStore(IStore):
         Commit the write: close the temporary and give it the file's name.
 
         The replace is ``_replace_or_write_in_place``, the rule ``write_object``
-        uses: one step, or past a reader that holds the file open on Windows,
-        the bytes written in place. The file gets the mode a plain open gives
+        uses: one step, or past another handle that holds the file open on
+        Windows beyond the retry window, the bytes written in place, as
+        develop wrote. The file gets the mode a plain open gives
         (0o666 less the umask), not ``mkstemp``'s 0o600. A close that fails
-        removes the temporary and leaves the file as it was. A caller
-        cancelled during the replace does not stop it: the worker thread
-        finishes, and the write lands after the cancel.
+        removes the temporary and leaves the file as it was, except when that
+        in-place copy fails partway: the file can then be short, and the
+        temporary, the whole new content, is kept and named in the error. A caller
+        cancelled at any point does not stop it (``run_to_end``): the
+        temporary is closed and committed, or removed on a failure, and only
+        then is the cancel raised, so nothing is orphaned and nothing lands
+        after this returns.
 
         Args:
             filename: Relative path to the file.
@@ -771,31 +805,45 @@ class FilesystemStore(IStore):
 
         def commit() -> None:
             """Give the closed temporary the file's mode and name: one blocking unit off the loop."""
-            replaced = False
+            spare = False
             try:
                 if os.name != 'nt':
                     os.chmod(temporary, _NEW_FILE_MODE)
-                replaced = _replace_or_write_in_place(temporary, context['path'])
+                spare = _replace_or_write_in_place(temporary, context['path'])
+            except _KeptTemporary:
+                # Named in the error: it holds the whole new content, so it is not removed
+                spare = True
+                raise
             finally:
-                if not replaced:
+                if not spare:
                     _remove_temporary(temporary)
 
-        try:
-            await context['file'].close()
-        except Exception as e:
+        async def finish() -> None:
+            """Close the temporary, then commit it; a failed close removes it."""
+            # Step 1: the temporary closed (its buffered bytes on disk); failing, it goes
             try:
-                _remove_temporary(temporary)
-            except OSError:
-                pass
-            raise StorageError(f'Failed to close file {filename}: {e}') from e
-        try:
-            await asyncio.to_thread(commit)
-        except Exception as e:
-            raise StorageError(f'Failed to close file {filename}: {e}') from e
+                await context['file'].close()
+            except Exception as e:
+                try:
+                    _remove_temporary(temporary)
+                except OSError:
+                    pass
+                raise StorageError(f'Failed to close file {filename}: {e}') from e
+
+            # Step 2: in the file's place
+            try:
+                await asyncio.to_thread(commit)
+            except Exception as e:
+                raise StorageError(f'Failed to close file {filename}: {e}') from e
+
+        await run_to_end(finish())
 
     async def discard_write(self, filename: str, context) -> None:
         """
         Drop the write uncommitted: close the temporary and remove it; the file was never touched.
+
+        A caller cancelled meanwhile does not stop it (``run_to_end``): the
+        temporary is closed and removed, and only then is the cancel raised.
 
         Args:
             filename: Relative path to the file.
@@ -805,17 +853,22 @@ class FilesystemStore(IStore):
             StorageError: If the temporary cannot be closed or removed (the file is untouched either way,
                 and a temporary left behind is skipped by listings).
         """
-        failure = None
-        try:
-            await context['file'].close()
-        except Exception as e:
-            failure = e
-        try:
-            await asyncio.to_thread(_remove_temporary, context['temporary'])
-        except Exception as e:
-            failure = failure or e
-        if failure is not None:
-            raise StorageError(f'Failed to discard the write of {filename}: {failure}') from failure
+
+        async def drop() -> None:
+            """Close the temporary, then remove it, whichever fails."""
+            failure = None
+            try:
+                await context['file'].close()
+            except Exception as e:
+                failure = e
+            try:
+                await asyncio.to_thread(_remove_temporary, context['temporary'])
+            except Exception as e:
+                failure = failure or e
+            if failure is not None:
+                raise StorageError(f'Failed to discard the write of {filename}: {failure}') from failure
+
+        await run_to_end(drop())
 
     async def open_read(self, filename: str) -> dict:
         """Open a file for reading. Returns context with aiofiles handle and file size."""

@@ -16,6 +16,7 @@ import os
 import shutil
 import sys
 import tempfile
+import threading
 from pathlib import Path
 from unittest.mock import MagicMock, Mock, patch
 from uuid import uuid4
@@ -596,6 +597,137 @@ class TestFilesystemStore(BaseStoreTest):
             reader.read()
         assert await store.read_bytes('doc/catalog.json') == b'{"v": 2}'
         assert sorted(os.listdir(Path(temp_dir) / 'doc')) == ['catalog.json']
+
+    @staticmethod
+    def _park_the_temporarys_close(context):
+        """Park the open temporary's close until released: returns (entered, release) events."""
+        entered, release = asyncio.Event(), asyncio.Event()
+        real_close = context['file'].close
+
+        async def parked_close():
+            entered.set()
+            await release.wait()
+            return await real_close()
+
+        context['file'].close = parked_close
+        return entered, release
+
+    @pytest.mark.parametrize('end', ['close_write', 'discard_write'])
+    @pytest.mark.asyncio
+    async def test_a_close_or_discard_cancelled_while_the_temporary_closes_still_finishes(self, store, temp_dir, end):
+        """Cancelled during the temporary's close: the close commits and the discard removes, then the cancel is raised; no temporary is orphaned."""
+        await store.write_object('doc/catalog.json', b'the old content')
+        context = (await store.open_write('doc/catalog.json'))['context']
+        await store.write_chunk('doc/catalog.json', context, b'the new content')
+        entered, release = self._park_the_temporarys_close(context)
+
+        ending = asyncio.ensure_future(getattr(store, end)('doc/catalog.json', context))
+        await entered.wait()
+        ending.cancel()
+        await asyncio.sleep(0.05)
+        assert not ending.done()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await ending
+
+        expected = b'the new content' if end == 'close_write' else b'the old content'
+        assert await store.read_bytes('doc/catalog.json') == expected
+        assert sorted(os.listdir(Path(temp_dir) / 'doc')) == ['catalog.json']
+
+    # ---- The Windows in-place fallback, pinned ------------------------------
+
+    @staticmethod
+    async def _commit(store, how, data):
+        """Write ``doc/catalog.json`` whole, by write_object or through a write handle."""
+        if how == 'write_object':
+            await store.write_object('doc/catalog.json', data)
+            return
+        context = (await store.open_write('doc/catalog.json'))['context']
+        await store.write_chunk('doc/catalog.json', context, data)
+        await store.close_write('doc/catalog.json', context)
+
+    @staticmethod
+    def _spy_copies(monkeypatch):
+        """Record every in-place copy (the fallback's shutil.copyfileobj) while still making it."""
+        copies = []
+        real_copy = shutil.copyfileobj
+
+        def spy(source, destination, *args):
+            copies.append(destination.name)
+            return real_copy(source, destination, *args)
+
+        monkeypatch.setattr(shutil, 'copyfileobj', spy)
+        return copies
+
+    @pytest.mark.parametrize('how', ['write_object', 'close_write'])
+    @pytest.mark.asyncio
+    async def test_an_in_place_copy_that_fails_partway_keeps_the_temporary_and_names_it(
+        self, store, temp_dir, monkeypatch, how
+    ):
+        """The one write that can leave the file short: the whole new content stays in the temporary, and the error says where."""
+        await store.write_object('doc/catalog.json', b'the old content')
+
+        def held_open(source, destination):
+            raise PermissionError(13, 'The process cannot access the file because it is being used by another process')
+
+        def disk_full(source, destination, *args):
+            destination.write(source.read(4))
+            raise OSError(28, 'No space left on device')
+
+        monkeypatch.setattr('ai.account.store_providers.filesystem.filesystem._REPLACE_RETRY_SECONDS', 0)
+        monkeypatch.setattr(os, 'replace', held_open)
+        monkeypatch.setattr(shutil, 'copyfileobj', disk_full)
+        with pytest.raises(StorageError, match='the whole new content is kept at') as refused:
+            await self._commit(store, how, b'the new content, whole')
+        monkeypatch.undo()
+
+        kept = [name for name in os.listdir(Path(temp_dir) / 'doc') if name.startswith('.rr-create-')]
+        assert len(kept) == 1 and kept[0] in str(refused.value)
+        assert (Path(temp_dir) / 'doc' / kept[0]).read_bytes() == b'the new content, whole'
+        assert await store.read_bytes('doc/catalog.json') == b'the '
+        assert await store.list_files('doc') == ['doc/catalog.json']
+
+    @pytest.mark.skipif(sys.platform != 'win32', reason='Windows refuses a rename over a file another handle holds')
+    @pytest.mark.parametrize('how', ['write_object', 'close_write'])
+    @pytest.mark.asyncio
+    async def test_windows_a_target_held_open_is_written_in_place(self, store, temp_dir, monkeypatch, how):
+        """The real refusal, no os.replace mock: the write still succeeds, in place, and leaves no temporary."""
+        await store.write_object('doc/catalog.json', b'the old content')
+        monkeypatch.setattr('ai.account.store_providers.filesystem.filesystem._REPLACE_RETRY_SECONDS', 0)
+        copies = self._spy_copies(monkeypatch)
+        with open(Path(temp_dir) / 'doc' / 'catalog.json', 'rb'):
+            await self._commit(store, how, b'the new content')
+        assert len(copies) == 1
+        assert await store.read_bytes('doc/catalog.json') == b'the new content'
+        assert sorted(os.listdir(Path(temp_dir) / 'doc')) == ['catalog.json']
+
+    @pytest.mark.skipif(sys.platform == 'win32', reason='POSIX renames over a file another handle holds')
+    @pytest.mark.parametrize('how', ['write_object', 'close_write'])
+    @pytest.mark.asyncio
+    async def test_posix_a_target_held_open_is_replaced_never_written_in_place(self, store, temp_dir, monkeypatch, how):
+        """The rename is never refused: no in-place copy, and the holder keeps reading the old file whole."""
+        await store.write_object('doc/catalog.json', b'the old content')
+        copies = self._spy_copies(monkeypatch)
+        with open(Path(temp_dir) / 'doc' / 'catalog.json', 'rb') as holder:
+            await self._commit(store, how, b'the new content')
+            assert holder.read() == b'the old content'
+        assert copies == []
+        assert await store.read_bytes('doc/catalog.json') == b'the new content'
+
+    @pytest.mark.parametrize('how', ['write_object', 'close_write'])
+    @pytest.mark.asyncio
+    async def test_a_replace_that_never_fails_never_writes_in_place(self, store, temp_dir, monkeypatch, how):
+        """POSIX's case on any platform: os.replace always succeeds, so the in-place copy is never made."""
+        await store.write_object('doc/catalog.json', b'the old content')
+        replaces = []
+        real_replace = os.replace
+        monkeypatch.setattr(
+            os, 'replace', lambda source, target: replaces.append(target) or real_replace(source, target)
+        )
+        copies = self._spy_copies(monkeypatch)
+        await self._commit(store, how, b'the new content')
+        assert len(replaces) == 1 and copies == []
+        assert await store.read_bytes('doc/catalog.json') == b'the new content'
 
 
 # ============================================================================
@@ -1758,6 +1890,111 @@ class TestStoreIntegration:
         await store.close_all_handles(fs._ctx.conn_id, discard=False)
         assert await fs.read('kept.bin') == b'the new content'
         assert not store._shared_handles and not store._shared_write_locks
+
+    @staticmethod
+    def _parked(backend, name, monkeypatch):
+        """Park the backend's ``name`` (an async method) until released: returns (entered, release) events."""
+        entered, release = asyncio.Event(), asyncio.Event()
+        original = getattr(backend, name)
+
+        async def parked(*args, **kwargs):
+            entered.set()
+            await release.wait()
+            return await original(*args, **kwargs)
+
+        monkeypatch.setattr(backend, name, parked)
+        return entered, release
+
+    @pytest.mark.asyncio
+    async def test_a_discard_arriving_during_a_commit_waits_and_the_commit_lands_whole(self, monkeypatch):
+        """The commit began first, so it wins: the teardown's discard waits for it, then finds the handle closed."""
+        store = Store(MemoryStore())
+        fs = store._file_store(RequestContext.internal('test'), client_id='test-user')
+        await fs.write('doc.bin', b'the old content')
+        handle_id = await fs.open_write('doc.bin')
+        await fs.write_chunk(handle_id, b'the new content')
+        entered, release = self._parked(store._store, 'close_write', monkeypatch)
+        discards = []
+        monkeypatch.setattr(store._store, 'discard_write', lambda *a: discards.append(a))
+
+        closing = asyncio.ensure_future(fs.close_write(handle_id))
+        await entered.wait()
+        tearing = asyncio.ensure_future(store.close_all_handles(fs._ctx.conn_id, discard=True))
+        await asyncio.sleep(0.05)
+        assert not tearing.done()
+        release.set()
+        await closing
+        await tearing
+
+        assert discards == []
+        assert await fs.read('doc.bin') == b'the new content'
+        assert not store._shared_handles and not store._shared_write_locks
+
+    @pytest.mark.asyncio
+    async def test_a_close_arriving_during_a_discard_is_refused_and_the_old_content_stands(self, monkeypatch):
+        """The discard began first: the node's close waits for it, then is refused; nothing is committed."""
+        store = Store(MemoryStore())
+        fs = store._file_store(RequestContext.internal('test'), client_id='test-user')
+        await fs.write('doc.bin', b'the old content')
+        handle_id = await fs.open_write('doc.bin')
+        await fs.write_chunk(handle_id, b'half of the n')
+        entered, release = self._parked(store._store, 'discard_write', monkeypatch)
+
+        tearing = asyncio.ensure_future(store.close_all_handles(fs._ctx.conn_id, discard=True))
+        await entered.wait()
+        closing = asyncio.ensure_future(fs.close_write(handle_id))
+        await asyncio.sleep(0.05)
+        assert not closing.done()
+        release.set()
+        await tearing
+        with pytest.raises(StorageError, match='Handle already closed'):
+            await closing
+        assert await fs.read('doc.bin') == b'the old content'
+        assert not store._shared_handles and not store._shared_write_locks
+
+    @pytest.mark.asyncio
+    async def test_a_commit_cancelled_mid_replace_holds_the_paths_lock_until_its_worker_ends(
+        self, temp_dir, monkeypatch
+    ):
+        """The handler is cancelled while the replace worker runs: no other writer opens the path until it ends."""
+        from ai.account.store_providers.filesystem import filesystem
+
+        store = Store.create(url=f'filesystem://{temp_dir}')
+        fs = store._file_store(RequestContext.internal('test'), client_id='test-user')
+        await fs.write('doc.bin', b'the old content')
+        handle_id = await fs.open_write('doc.bin')
+        await fs.write_chunk(handle_id, b'the new content')
+
+        # The replace parks on a thread event, as a slow disk would
+        entered, release = threading.Event(), threading.Event()
+        real = filesystem._replace_or_write_in_place
+
+        def parked(temporary, target):
+            entered.set()
+            release.wait(10)
+            return real(temporary, target)
+
+        monkeypatch.setattr(filesystem, '_replace_or_write_in_place', parked)
+        closing = asyncio.ensure_future(fs.close_write(handle_id))
+        await asyncio.to_thread(entered.wait, 10)
+        closing.cancel()
+        await asyncio.sleep(0.05)
+
+        # Cancelled, but the worker still runs: the path stays locked
+        assert not closing.done()
+        with pytest.raises(StorageError, match='already open for writing'):
+            await fs.open_write('doc.bin')
+
+        # The worker ends: the cancel comes through, the commit is whole, the path is free
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await closing
+        assert await fs.read('doc.bin') == b'the new content'
+        assert not store._shared_write_locks
+        second = await fs.open_write('doc.bin')
+        await fs.write_chunk(second, b'the newest')
+        await fs.close_write(second)
+        assert await fs.read('doc.bin') == b'the newest'
 
     @pytest.mark.asyncio
     async def test_write_lock_prevents_double_open(self, temp_dir):

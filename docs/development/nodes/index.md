@@ -351,12 +351,17 @@ standalone catalog nodes.
    - `self.files` (IInstance; `IEndpoint.files` for a source's own scan): the
      `.node-storage` folder of the scope's file space, beside `.projects` and
      `.agents` — `read` (100 MB at most unless the node names `max_size`),
-     `write` (whole or not at all: a write that fails partway leaves the file
-     as it was), `open_write`/`write_chunk`/`close_write`, `discard_write`
-     (end a streaming write uncommitted when its source fails; a handle left
-     open when the call ends is discarded too, never committed), `list_dir`,
+     `write`, `open_write`/`write_chunk`/`close_write`, `discard_write` (end
+     a streaming write uncommitted when its source fails; a handle left open
+     when the call ends is discarded too, never committed), `list_dir`,
      `stat`, `mkdir`, `rename`, `delete`, `put_json`/`get_json`, `create_json`
-     (an atomic create-if-absent), `get_url` (a short expiry by default). Paths are
+     (an atomic create-if-absent), `get_url` (a short expiry by default). A
+     write that fails or is abandoned leaves the file as it was, and a
+     committed one replaces it whole, with one exception: on Windows, when
+     another open handle holds the file past the store's retry window (about
+     half a second), the bytes are written in place, as before, and a failure
+     during that copy can leave the file short (the complete new content is
+     then kept beside it, and the error names where). Paths are
      relative to the folder; a node reaches anything inside it and nothing
      outside it (`..` and every root are refused). The folder is shared by
      every node that reaches the scope, like one database shared by many
