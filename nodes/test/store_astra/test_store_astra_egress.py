@@ -334,6 +334,40 @@ def test_the_type_refuses_a_keyspace_command_naming_a_collection_the_connection_
         _judge(_astra_type(), ('docs',), _KEYSPACE, body)
 
 
+def test_the_keyspace_takes_only_the_two_commands_the_node_sends():
+    # list_collection_names and create_collection, the node's only keyspace calls before its conversion
+    (entry,) = _astra_type().body_targets
+    assert entry.members == frozenset({'findCollections', 'createCollection'})
+    _judge(_astra_type(), ('docs',), _KEYSPACE, {'findCollections': {'options': {'explain': False}}})
+    _judge(_astra_type(), ('docs',), _KEYSPACE, {'createCollection': {'name': 'docs', 'options': {}}})
+
+
+@pytest.mark.parametrize(
+    'body, named',
+    [
+        # a command naming no collection, which the paths alone let through before
+        ({'alterTable': {'name': 'docs', 'operation': {}}}, 'alterTable'),
+        ({'createType': {'name': 'point'}}, 'createType'),
+        ({'createKeyspace': {'name': 'other'}}, 'createKeyspace'),
+        ({'deleteCollection': {'name': 'docs'}}, 'deleteCollection'),
+        # a listed command beside one that is not
+        ({'findCollections': {}, 'dropTable': {'name': 'docs'}}, 'dropTable'),
+    ],
+)
+def test_the_keyspace_refuses_any_other_command_naming_it_never_its_value(body, named):
+    with pytest.raises(Refused, match=f'does not allow a body with the member "{named}"') as refused:
+        _judge(_astra_type(), ('docs',), _KEYSPACE, body)
+    assert 'docs' not in str(refused.value)
+
+
+@pytest.mark.parametrize('body', [b'', b'[]', b'"findCollections"', b'null'])
+def test_the_keyspace_refuses_a_body_that_is_not_an_object(body):
+    ctype = _astra_type()
+    entries = [entry for entry in ctype.body_targets if entry.matches('POST', _KEYSPACE)]
+    with pytest.raises(Refused, match='JSON object body only'):
+        check_body(ctype, entries, ('docs',), body)
+
+
 @pytest.mark.parametrize(
     'path',
     [

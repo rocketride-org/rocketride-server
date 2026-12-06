@@ -297,25 +297,41 @@ static void emitSSE(uint32_t pipeId, uint64_t traceId, const std::string &type,
 ///		The filter instance is held weakly (R351): a handle kept past the
 ///		endpoint's teardown finds it gone and is refused, where a raw
 ///		pointer read freed memory. A call holds it strongly while it runs
-///		(BoundCall), so it is never freed under the call
+///		(BoundCall), so it is never freed under the call.
+///
+///		Its pipe and endpoint are held weakly too, taken when the handle is
+///		made: a call is checked, counted in and counted out without reading
+///		the filter instance's own pipe or endpoint member, which the
+///		endpoint's teardown resets on its thread (R351 item 6). The members
+///		are read only once the call is admitted, and the teardown waits for
+///		an admitted call
 ///----------------------------------------------------------------------------
 struct BoundState {
     ServiceInstanceWeak instance;
+    ServicePipeWeak pipe;
+    ServiceEndpointWeak endpoint;
     uint64_t generation = 0;
     std::string node;
     mutable std::atomic<bool> warned{false};
 
-    /// Whether the pipe still holds this binding, for the instance a call
-    /// holds (none: the instance is gone)
-    bool live(const IServiceFilterInstance *held) const noexcept {
-        if (!held) return false;
-        const auto &pipe = held->pipe;
-        return pipe && pipe->busy.load() && !pipe->closing.load() &&
-               pipe->generation.load() == generation;
+    /// Whether the pipe still holds this binding, for the pipe a call holds
+    /// (none: the pipe is gone). A binding putPipe() is ending admits only
+    /// the ending thread (a node's endInstance using its own handle): a call
+    /// another thread counts in after putPipe()'s last wait would enter a
+    /// node, bound already, while the pass runs its endInstance (R351 item
+    /// 5). The ending mark is read after the count-in (BoundCall), and set
+    /// before putPipe()'s wait reads the count, so a call either sees it or
+    /// is waited for
+    bool live(const IServiceFilterInstancePipe *held) const noexcept {
+        if (!held || !held->busy.load() || held->closing.load() ||
+            held->generation.load() != generation)
+            return false;
+        return held->endingGeneration.load() != generation ||
+               held->endingThread.load() == std::this_thread::get_id();
     }
 
     /// Whether the binding still holds, looked at from outside a call
-    bool live() const noexcept { return live(instance.lock().get()); }
+    bool live() const noexcept { return live(pipe.lock().get()); }
 
     /// The refusal: loud, naming the node, and logged once per instance (a
     /// worker retrying in a loop logs no more)
@@ -334,36 +350,50 @@ struct BoundState {
 /// One call through a handle: holds the filter instance and its pipe for
 /// the call, counted in on the pipe and checked when it begins (refused,
 /// and counted out again, if the instance is gone or the binding ended),
-/// counted out when it ends, however it ends
+/// counted out when it ends, however it ends. While it lasts the calling
+/// thread is inside the pipe's chain (InChain, R367)
 class BoundCall {
 public:
     explicit BoundCall(const BoundState &state)
         : m_instance(state.instance.lock()),
-          m_pipe(m_instance ? m_instance->pipe : ServicePipe{}) {
+          m_pipe(state.pipe.lock()),
+          m_endpoint(state.endpoint.lock()),
+          m_inChain(m_pipe, InChain::Kind::Call) {
         if (m_pipe) m_pipe->inflight.fetch_add(1);
-        if (!state.live(m_instance.get())) {
-            countOut(m_pipe);
+        if (!m_instance || !state.live(m_pipe.get())) {
+            countOut();
             state.fail();
         }
     }
-    ~BoundCall() { countOut(m_pipe); }
+    ~BoundCall() { countOut(); }
     BoundCall(const BoundCall &) = delete;
     BoundCall &operator=(const BoundCall &) = delete;
 
     IServiceFilterInstance &instance() const noexcept { return *m_instance; }
+    IServiceFilterInstancePipe &pipe() const noexcept { return *m_pipe; }
 
 private:
-    /// Count a call out of its pipe; the last call out of a pipe putPipe()
+    /// Count the call out of its pipe; the last call out of a pipe putPipe()
     /// quarantined gives it back (R351), once, whoever takes the mark
-    static void countOut(const ServicePipe &pipe) noexcept {
-        if (!pipe) return;
-        if (pipe->inflight.fetch_sub(1) == 1 &&
-            pipe->quarantined.exchange(false))
-            if (auto endpoint = pipe->endpoint) endpoint->releasePipe(pipe);
+    /// (takeQuarantine: a count-out that stalled past the pipe's next
+    /// quarantine takes nothing, R351 item 8). The endpoint is the call's
+    /// own reference, so nothing is read here that the endpoint's teardown
+    /// resets. What the pass could not end, this call's build among them, is
+    /// ended before the pipe goes back (third round, item 2), all of it
+    /// counted on the endpoint, so its teardown waits for it (givePipeBack)
+    void countOut() noexcept {
+        if (!m_pipe) return;
+        if (m_pipe->inflight.fetch_sub(1) != 1) return;
+        if (m_endpoint)
+            m_endpoint->givePipeBack(m_pipe);
+        else
+            (void)m_pipe->takeQuarantine();
     }
 
     ServiceInstance m_instance;
     ServicePipe m_pipe;
+    ServiceEndpoint m_endpoint;
+    InChain m_inChain;
 };
 
 /// A node's `instance`: the binding it was built for. Its class carries the
@@ -387,8 +417,39 @@ py::object makeBoundInstance(IServiceFilterInstance *instance,
                              uint64_t generation) {
     auto state = std::make_shared<BoundState>();
     state->instance = instance->instance;
+    state->pipe = instance->pipe;
+    state->endpoint = instance->endpoint;
     state->generation = generation;
     state->node = std::string(instance->pipeType.id);
+    return py::cast(BoundInstance{state});
+}
+
+//-----------------------------------------------------------------------------
+/// @details
+///		Make the handle a getPipe() from Python returns, from the pipe and
+///		the endpoint the get holds, never from the pipe filter's own links
+///		(instance, pipe, endpoint): the get has counted out, so the
+///		endpoint's teardown may reset those on its thread while they were
+///		copied (review of #3750). A handle made as the teardown runs is
+///		refused on its first use, as any handle past its binding is
+///	@param[in]	pipe
+///		The pipe the get returned
+///	@param[in]	endpoint
+///		The endpoint that gave it
+///	@param[in]	generation
+///		The pipe generation of the binding
+///	@returns
+///		The handle, as a Python object
+///----------------------------------------------------------------------------
+static py::object makeBoundPipe(const ServicePipe &pipe,
+                                const ServiceEndpointWeak &endpoint,
+                                uint64_t generation) {
+    auto state = std::make_shared<BoundState>();
+    state->instance = pipe;
+    state->pipe = pipe;
+    state->endpoint = endpoint;
+    state->generation = generation;
+    state->node = std::string(pipe->pipeType.id);
     return py::cast(BoundInstance{state});
 }
 
@@ -405,7 +466,7 @@ static uint64_t parentTree(const py::object &parent) {
     if (py::isinstance<BoundInstance>(parent)) {
         const auto &bound = parent.cast<const BoundInstance &>();
         BoundCall call(*bound.state);
-        return uint64_t(call.instance().pipe->traceId);
+        return uint64_t(call.pipe().traceId);
     }
     if (py::isinstance<IServiceFilterInstance>(parent))
         return uint64_t(parent.cast<IServiceFilterInstance *>()->pipe->traceId);
@@ -1585,9 +1646,13 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                 if (refusal) throw *refusal;
                 if (!result) throw result.ccode();
 
-                // The pipe, held to the binding just stamped onto it
+                // The pipe, held to the binding just stamped onto it, and
+                // marked as Python's to put back (R392). Nothing else holds
+                // the binding yet, so its generation is read here safely
                 auto pipe = *result;
-                return makeBoundInstance(pipe.get(), pipe->generation.load());
+                const uint64_t generation = pipe->generation.load();
+                pipe->pythonGeneration.store(generation);
+                return makeBoundPipe(pipe, self.endpoint, generation);
             },
             py::arg("traceLevel") = py::none(), py::arg("parent") = py::none())
 
@@ -1597,29 +1662,84 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                 // The pipe to give back: a handle getPipe() returned, while
                 // its binding lasts (given back once, its slot may already
                 // serve another caller, whose binding this would end), or a
-                // raw pipe. Both refusals below are a RuntimeError, as a
-                // stale handle's are (BoundState::fail), so one except
-                // clause catches every use of a binding that has ended (R367)
+                // raw pipe. Every refusal below is a RuntimeError, as a
+                // stale handle's is (BoundState::fail), so one except clause
+                // catches every put that is not the binding's own (R367)
                 static constexpr const char *putBackAlready =
                     "putPipe: this pipe was already put back; its slot may "
                     "be serving another call";
                 ServicePipe pipe;
+                ServiceEndpoint owner;
                 uint64_t generation = 0;
                 if (py::isinstance<BoundInstance>(pipeObject)) {
                     const auto &bound =
                         pipeObject.cast<const BoundInstance &>();
-                    auto instance = bound.state->instance.lock();
-                    if (!bound.state->live(instance.get()))
+                    pipe = bound.state->pipe.lock();
+                    if (!bound.state->instance.lock() ||
+                        !bound.state->live(pipe.get()))
                         throw std::runtime_error(putBackAlready);
-                    pipe = instance->pipe;
+                    owner = bound.state->endpoint.lock();
                     generation = bound.state->generation;
                 } else if (py::isinstance<IServiceFilterInstance>(pipeObject)) {
                     pipe = pipeObject.cast<IServiceFilterInstance &>().pipe;
-                    if (pipe) generation = pipe->generation.load();
+                    if (pipe) {
+                        owner = pipe->endpoint;
+                        generation = pipe->generation.load();
+                    }
                 } else {
-                    throw py::type_error(
+                    throw std::runtime_error(
                         "putPipe: pipe must be a pipe getPipe returned");
                 }
+
+                // Only the endpoint that gave the pipe takes it back (R367):
+                // putPipe() ends the binding of the slot the pipe's id names
+                // on the endpoint it is called on and frees the pipe there,
+                // so another endpoint's pipe would end a binding of this
+                // one's slot (another caller's, on a shared engine) and free
+                // a pipe its own holder still writes through
+                if (!pipe || owner.get() != &self)
+                    throw std::runtime_error(
+                        "putPipe: this pipe is not this endpoint's; it is put "
+                        "back on the endpoint that gave it");
+
+                // Never from code the pipe is serving (R367): a node putting
+                // its own pipe back (self.instance, or a handle reached from
+                // it) would end the binding and free the slot while the write
+                // that called the node is still inside the chain, and the
+                // next getPipe() could hand the slot to another caller.
+                // Before the claim below, so the holder's own put, once the
+                // write has returned, is still the binding's one put
+                if (InChain::isInside(pipe.get()))
+                    throw std::runtime_error(
+                        "putPipe: this pipe is serving the call that puts it "
+                        "back; its holder puts it back once the call has "
+                        "returned");
+
+                // Only a binding a getPipe() from Python took (R392): a C++
+                // driver's binding (pipetask's processItem, a source pipe)
+                // is put back by the driver, which writes on through the
+                // raw pipe between its lanes with no generation check. Put
+                // back from here (a node's worker, through self.instance),
+                // the slot was freed under the driver, the next getPipe
+                // (another processItem thread, or a node's self.getPipe())
+                // stamped it, the driver's next lane bound the nodes under
+                // that binding and wrote its object into it, and its own put
+                // ended that binding
+                if (pipe->pythonGeneration.load() != generation)
+                    throw std::runtime_error(
+                        "putPipe: this pipe was not taken by a getPipe from "
+                        "Python; the engine puts it back itself");
+
+                // Nor while another thread drives the chain (R392): a C++
+                // driver's lane, a source-mode call or a control through a
+                // raw instance is not counted in flight, so putPipe() would
+                // not wait for it and would free the slot under it. A call
+                // through a node's handle is counted in flight and waited
+                // for, so it does not refuse the holder's own put
+                if (pipe->driving.load() > 0)
+                    throw std::runtime_error(
+                        "putPipe: another thread is inside this pipe's chain; "
+                        "it is put back once that call has returned");
 
                 // One put per binding, claimed on the pipe, so every handle
                 // of the binding (.pipe and .next hand out more) shares it:
@@ -1630,13 +1750,11 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                 // the next one once the slot is handed out. Keyed by the
                 // handle's own generation, never the pipe's current one,
                 // which a later getPipe() may have moved on
-                if (pipe) {
-                    uint64_t claimed = pipe->putGeneration.load();
-                    if (claimed == generation ||
-                        !pipe->putGeneration.compare_exchange_strong(
-                            claimed, generation))
-                        throw std::runtime_error(putBackAlready);
-                }
+                uint64_t claimed = pipe->putGeneration.load();
+                if (claimed == generation ||
+                    !pipe->putGeneration.compare_exchange_strong(claimed,
+                                                                 generation))
+                    throw std::runtime_error(putBackAlready);
 
                 // Return the pipe to the endpoint for reuse, letting others
                 // run meanwhile; a binding's teardown failure (an endInstance

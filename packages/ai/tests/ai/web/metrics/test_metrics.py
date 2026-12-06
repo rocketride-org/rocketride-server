@@ -484,6 +484,17 @@ class TestAddTimeTo:
         m.set_current_trace(None)
         assert set(m.report()['traces']) == {'2'}
 
+    def test_any_key_but_the_process_cpu_reaches_the_totals_only(self, m):
+        """GPU (or anything else) named onto a tree goes to the engine totals: no node can bill a neighbour's caller."""
+        m.add_time_to(2, {'gpu_compute': 100.0, 'gpu_memory': 3.0, 'hold_time': 9.0, 'cpu_thread': 1.0})
+        m.add_time_to(4, {'gpu_compute': 100.0})
+        report = m.report()
+        assert report['timers'] == {'gpu_compute': 200.0, 'gpu_memory': 3.0, 'hold_time': 9.0, 'cpu_thread': 1.0}
+        assert report['traces'] == {'2': {'timers': {'cpu_thread': 1.0}, 'counters': {}, 'closed': False}}
+
+    def test_the_trace_keys_are_the_ones_rocketlib_process_books(self):
+        assert metrics_module.CONST_TRACE_TIMERS == {'cpu_child', 'cpu_thread'}
+
 
 # ============================================================================
 # HOLD TESTS
@@ -552,15 +563,16 @@ class TestDeliveredTrees:
         for trace_id in (1, 2, 3):
             m.close_trace(trace_id)
         m.report()
-        m.add_time_to(1, {'x': 1.0})  # forgotten: it has a bucket again
-        m.add_time_to(3, {'x': 1.0})  # remembered: totals only
+        # The key is one add_time_to books onto a tree (an arbitrary key now reaches the totals only)
+        m.add_time_to(1, {'cpu_thread': 1.0})  # forgotten: it has a bucket again
+        m.add_time_to(3, {'cpu_thread': 1.0})  # remembered: totals only
         assert set(m.report()['traces']) == {'1'}
 
     def test_reset_forgets_the_delivered_trees(self, m):
         m.close_trace(7)
         m.report()
         m.reset()
-        m.add_time_to(7, {'x': 1.0})
+        m.add_time_to(7, {'cpu_thread': 1.0})
         assert set(m.report()['traces']) == {'7'}
 
 

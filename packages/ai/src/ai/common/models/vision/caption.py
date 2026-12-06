@@ -32,6 +32,7 @@ Caption: image captioning loader + facade (vision family).
   model identity; ``task`` (caption granularity) is per-request.
 """
 
+import contextvars
 import io
 import logging
 import os
@@ -345,7 +346,9 @@ class Captioner:
             except BaseException as exc:  # propagated to the caller after join
                 error[0] = exc
 
-        worker = threading.Thread(target=_work, daemon=True)
+        # The worker runs in a copy of this context: the request it works for
+        # rides it, so the GPU time _infer_local books lands on that request
+        worker = threading.Thread(target=contextvars.copy_context().run, args=(_work,), daemon=True)
         worker.start()
         worker.join(timeout=INFERENCE_TIMEOUT)
         if worker.is_alive():

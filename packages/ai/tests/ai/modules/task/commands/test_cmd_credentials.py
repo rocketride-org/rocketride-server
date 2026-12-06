@@ -65,7 +65,7 @@ from ai.modules.task.commands.cmd_credentials import (
     SESSION_CHANGED,
     CredentialsCommands,
 )
-from ai.modules.task.types import TaskError
+from ai.modules.task.types import SessionChanged, TaskError
 
 ORG = 'org-1'
 USER = 'user-1'
@@ -4617,6 +4617,48 @@ async def test_a_change_is_refused_when_the_session_changes_while_the_keyring_is
 
     assert str(refused.value) == NOT_YOURS_TO_CHANGE
     assert keyring.updated == [] and keyring.deleted == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('operation', [_update, _delete], ids=['update', 'delete'])
+async def test_a_change_refused_for_another_person_is_a_session_refusal_the_dispatch_keeps(keyring, operation):
+    # R324: the refusal is a SessionChanged (still a PermissionError), so the
+    # dispatch's own check (TaskConn._call_method) sends it as it is, never its
+    # general "answer withheld" in its place. Before, a plain PermissionError
+    conn = _conn(_info(**TEAM_ADMIN))
+    original = keyring.list
+
+    def signed_in_again(**arguments):
+        conn._account_info = _info(user='user-2', **TEAM_ADMIN)
+        return original(**arguments)
+
+    keyring.list = signed_in_again
+
+    with pytest.raises(SessionChanged) as refused:
+        await operation(conn, 'home-team')
+
+    assert str(refused.value) == NOT_YOURS_TO_CHANGE
+    assert keyring.updated == [] and keyring.deleted == []
+
+
+@pytest.mark.asyncio
+async def test_a_create_refused_for_another_person_is_a_session_refusal_the_dispatch_keeps(keyring, monkeypatch):
+    # R324: as for a change, the create's refusal is a SessionChanged, kept as
+    # it is by the dispatch. Before, a plain PermissionError
+    conn = _conn(_info(**MEMBER))
+    check = account.credential_scope_refusal
+
+    async def signed_in_again(connection, scope_kind, scope_id):
+        connection._account_info = _info(user='user-2', **TEAM_ADMIN)
+        return await check(connection, scope_kind, scope_id)
+
+    monkeypatch.setattr(account, 'credential_scope_refusal', signed_in_again)
+
+    with pytest.raises(SessionChanged) as refused:
+        await _call(conn, 'create', **_create_args(scope='team'))
+
+    assert str(refused.value) == SESSION_CHANGED
+    assert keyring.created == []
 
 
 @pytest.mark.asyncio

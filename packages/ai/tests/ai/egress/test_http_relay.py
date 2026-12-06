@@ -37,6 +37,7 @@ import json
 import socket
 import threading
 import time
+import types
 import zlib
 from urllib.parse import parse_qs, urlencode
 
@@ -52,9 +53,11 @@ from ai.egress import http_relay
 from ai.egress.core import ProxyCore
 from ai.egress.credential_types import CredentialTypes
 from ai.egress.destination import DestinationRefused
+from ai.egress.flows import FLOWS, TokenFlow, register
 from ai.egress.http_relay import _PublicBackend, create_http_app, create_upstream_client
 from ai.egress.identity import CachedIdentity, EngineRef, Grant, IdentityError
 from ai.egress.label import Label
+from ai.egress.rules import parse_body_target
 from ai.egress.task_identity import NOT_BOUND_REFUSAL
 from ai.egress.usage import MAX_JSON
 
@@ -1197,6 +1200,56 @@ def test_a_path_with_a_query_or_fragment_mark_in_it_is_refused(scope_paths):
 
 # ==== Where a body names targets (bodyTargets) ==============================================
 
+#: A keyspace entry that takes two commands only (as Astra DB's), the second naming a target.
+_KEYSPACE_ENTRY = parse_body_target(
+    {'url': '^/k$', 'method': 'POST', 'members': ['list', 'create'], 'paths': ['/create/name']}, 'entry'
+)
+
+#: The type a refusal names; check_body reads only its name.
+_KEYSPACE_TYPE = types.SimpleNamespace(name='ks')
+
+
+@pytest.mark.parametrize(
+    'body', [b'{"list": {}}', b'{"create": {"name": "a"}}', b'{"list": 1, "create": {"name": "a"}}']
+)
+def test_a_body_holding_only_listed_members_goes_on(body):
+    http_relay.check_body(_KEYSPACE_TYPE, [_KEYSPACE_ENTRY], ['a'], body)
+
+
+@pytest.mark.parametrize(
+    'body, named',
+    [
+        (b'{"drop": {"name": "secret-value"}}', 'drop'),
+        (b'{"list": {}, "drop": {}}', 'drop'),
+        # the name only, escaped and cut: never a value
+        (json.dumps({'\x07x': 1}).encode(), '\\u0007x'),
+        (('{"' + 'n' * 100 + '": 1}').encode(), 'n' * 64 + '...'),
+    ],
+)
+def test_a_member_the_entry_does_not_list_is_refused_by_its_name_only(body, named):
+    with pytest.raises(http_relay.Refused) as refused:
+        http_relay.check_body(_KEYSPACE_TYPE, [_KEYSPACE_ENTRY], ['a'], body)
+    assert str(refused.value) == f'The ks credential does not allow a body with the member "{named}"'
+    assert 'secret-value' not in str(refused.value)
+
+
+@pytest.mark.parametrize('body', [b'', b'[]', b'[["list", {}]]', b'"list"', b'null', b'1'])
+def test_a_body_that_is_not_an_object_is_refused_under_members(body):
+    with pytest.raises(http_relay.Refused, match='with a JSON object body only'):
+        http_relay.check_body(_KEYSPACE_TYPE, [_KEYSPACE_ENTRY], ['a'], body)
+
+
+def test_an_entry_without_members_takes_any_body_as_before():
+    entry = parse_body_target({'url': '^/k$', 'method': 'POST', 'paths': ['/create/name']}, 'entry')
+    for body in (b'', b'{"drop": {}}', b'{"create": {"name": "a"}}'):
+        http_relay.check_body(_KEYSPACE_TYPE, [entry], ['a'], body)
+
+
+def test_a_listed_member_still_names_only_granted_targets():
+    with pytest.raises(http_relay.Refused, match='naming that target'):
+        http_relay.check_body(_KEYSPACE_TYPE, [_KEYSPACE_ENTRY], ['a'], b'{"create": {"name": "b"}}')
+
+
 #: A query on a collection the qd grant holds; its grant holds "a" and "b".
 QUERY = '/h/qdrant/collections/a/points/query'
 
@@ -1460,6 +1513,106 @@ def test_a_request_no_entry_matches_streams_as_before(stack):
     # nor a query by another method
     response = _send(stack, 'PUT', '/h/qdrant/collections/a/points/query', b'not json either')
     assert response.status_code == 200 and response.json()['body'] == 'not json either'
+
+
+#: The counting flow's name, and the token it mints.
+COUNTING_FLOW = 'body-targets-counting-flow'
+COUNTED_TOKEN = 'minted-REAL-token'
+
+
+class _CountingFlow(TokenFlow):
+    """A token flow that mints COUNTED_TOKEN from the connection's apikey and counts each mint."""
+
+    name = COUNTING_FLOW
+    required = frozenset({'apikey'})
+    secret = frozenset({'apikey'})
+    provides = frozenset({'accessToken'})
+
+    def __init__(self) -> None:
+        self.mints = 0
+
+    async def fields(self, grant, client):
+        self.mints += 1
+        return {'accessToken': COUNTED_TOKEN}
+
+
+@pytest.fixture
+def counting_flow():
+    """The counting flow, registered for the test and taken out after."""
+    made = _CountingFlow()
+    previous = FLOWS.get(made.name)
+    register(made)
+    try:
+        yield made
+    finally:
+        if previous is None:
+            FLOWS.pop(made.name, None)
+        else:
+            FLOWS[made.name] = previous
+
+
+@pytest.mark.parametrize(
+    'collection, status, mints, reached',
+    [
+        # a body naming a collection the grant does not hold: refused before the token is minted (R291)
+        ('payroll', 403, 0, 0),
+        # one naming a collection it holds: minted once, and sent with the minted token
+        ('a', 200, 1, 1),
+    ],
+    ids=['refused-mints-nothing', 'allowed-mints-once'],
+)
+def test_a_body_a_token_flow_type_refuses_is_refused_before_the_token_is_minted(
+    counting_flow, collection, status, mints, reached
+):
+    """A bodyTargets refusal comes before the mint, so a refused body costs no token (or, for Google, no signature)."""
+    received = []
+
+    async def upstream(request):
+        received.append(request)
+        return httpx.Response(200, stream=httpx.ByteStream(b'{"ok": true}'))
+
+    class Identity:
+        async def engine_for(self, token, peer):
+            return EngineRef('e-counting')
+
+        async def grant(self, engine, label, name):
+            return Grant(
+                label.control_id, label.account, name, 'https://api.example.com', {'apikey': OPENAI_KEY}, (), {}, ('a',)
+            )
+
+    schema = kind(
+        [{'type': 'header', 'name': 'authorization', 'value': 'Bearer $accessToken'}],
+        'https://api.example.com',
+        ('apikey', 'accessToken'),
+        scoped=True,
+        token=COUNTING_FLOW,
+        allow=[{'url': '^/collections/($scopes)/'}],
+        bodyTargets=[
+            {'url': '^/collections/[^/]+/points/query/?$', 'method': 'POST', 'paths': ['/lookup_from/collection']}
+        ],
+    )
+    for prop in schema['properties']:
+        if prop['name'] == 'accessToken':
+            prop['secret'] = True
+
+    async def go():
+        hooks = {'x-rr-credential': LABEL, 'x-rr-engine': ENGINE_TOKEN}
+        body = json.dumps({'query': [1], 'lookup_from': {'collection': collection}}).encode()
+        async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as client:
+            app = create_http_app(identity=Identity(), types=types_of(t=schema), client=client)
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url='http://proxy.test'
+            ) as engine:
+                return await engine.post('/h/t/collections/a/points/query', headers=hooks, content=body)
+
+    response = asyncio.run(go())
+    assert response.status_code == status
+    assert counting_flow.mints == mints
+    assert len(received) == reached
+    if status == 403:
+        assert response.json()['error'] == 'request_not_allowed'
+    else:
+        assert received[0].headers['authorization'] == f'Bearer {COUNTED_TOKEN}'
 
 
 def test_an_allow_rule_on_the_keys_header_judges_the_key_sent_not_the_engines_value(stack):

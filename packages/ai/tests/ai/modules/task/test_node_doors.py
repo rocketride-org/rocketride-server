@@ -1075,6 +1075,7 @@ def _task_engine(holds, shared=False):
     engine.shared = shared
     engine._holds = {key: 0 for key in holds}
     engine._bindings = {}
+    engine._task_metrics = None
     return engine
 
 

@@ -147,6 +147,23 @@ def test_a_replacement_in_progress_holds_no_standing_until_it_completes():
     require_standing(conn, standing, 'changed')
 
 
+def test_a_replacement_in_progress_is_judged_by_its_named_successor():
+    # R324: once a replacing auth names its successor (_replaced_by, before its first await), the
+    # successor decides: a re-auth by the same person with the same rights keeps the answer, and a
+    # different principal is refused, although the old _account_info is still installed
+    conn = SimpleNamespace(_account_info=_session(), _session_transition=True)
+    standing = session_standing(conn._account_info)
+
+    conn._replaced_by = session_standing(_session(auth='rr_refreshed_token'))
+    assert standing_holds(conn, standing)
+    require_standing(conn, standing, 'changed')
+
+    conn._replaced_by = session_standing(_session(userId='user-2'))
+    assert not standing_holds(conn, standing)
+    with pytest.raises(SessionChanged, match='changed'):
+        require_standing(conn, standing, 'changed')
+
+
 def test_a_connection_without_the_transition_flag_compares_the_standing_alone():
     conn = SimpleNamespace(_account_info=_session())
     standing = session_standing(conn._account_info)

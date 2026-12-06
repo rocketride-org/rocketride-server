@@ -127,4 +127,56 @@ public:
     virtual Error closing() noexcept;
     virtual Error close() noexcept;
 };
+
+//-------------------------------------------------------------------------
+/// @details
+///		Marks the calling thread as inside one pipe's chain while it lives
+///		(R367): a lane the binder runs on the pipe (callMethods), or a call
+///		a node's handle makes into it (BoundCall). The marks of one thread
+///		nest, innermost first. A put of a pipe from a thread inside its
+///		chain comes from code the pipe is serving: it would end the binding
+///		and free the slot with the write that called that code still in the
+///		chain, and the next getPipe() could hand the slot to another caller,
+///		so Python's putPipe refuses it.
+///
+///		A driver's mark (Kind::Driver: callMethods, the source-mode entries
+///		of a Python node, cb_control) also counts the thread in on the
+///		pipe's `driving` while it lives, when it is the thread's outermost
+///		mark of that pipe (R392): a driver on another thread (a C++ driver,
+///		or a holder writing through a raw instance) is not counted in flight,
+///		so putPipe() would not wait for it, and Python's putPipe refuses
+///		while any thread drives the pipe. A call through a node's handle
+///		(Kind::Call, BoundCall) is not counted there, nor is a driver's mark
+///		nested in it: that call is counted in flight, and putPipe() waits
+///		for it (R325, R351), so a holder's own put is never refused because
+///		a node's worker is mid-call
+//-------------------------------------------------------------------------
+class InChain {
+public:
+    enum class Kind {
+        // A call through a node's handle, counted in flight (BoundCall)
+        Call,
+        // A lane, source-mode entry or control the engine drives
+        Driver
+    };
+
+    InChain(const ServicePipe &pipe, Kind kind) noexcept;
+    ~InChain() noexcept;
+    InChain(const InChain &) = delete;
+    InChain &operator=(const InChain &) = delete;
+
+    //-----------------------------------------------------------------
+    /// @details
+    ///		Whether the calling thread is inside the chain of the pipe
+    ///		(its head, the pipe filter)
+    //-----------------------------------------------------------------
+    static bool isInside(const IServiceFilterInstancePipe *pipe) noexcept;
+
+private:
+    const IServiceFilterInstancePipe *m_pipe;
+    InChain *m_outer;
+    // The pipe whose `driving` this mark counted in, none if it counted
+    // nothing; held, so the count-out never reaches a pipe freed meanwhile
+    ServicePipe m_driving;
+};
 }  // namespace engine::store
