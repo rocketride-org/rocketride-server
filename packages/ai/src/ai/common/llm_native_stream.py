@@ -378,7 +378,7 @@ class NativeAnthropicAdapter:
                 input_tokens,
                 output_tokens,
                 model=model,
-                provider='anthropic',
+                provider=getattr(self.chat, 'usage_provider', '') or 'anthropic',
                 cache_read_tokens=cache_read,
                 cache_creation_tokens=cache_creation,
             )
@@ -420,9 +420,12 @@ def try_anthropic_native_chat_stream(
 
 
 def _compat_provider(chat: Any) -> str:
-    """The provider an OpenAI-compatible call goes to: the chat's own LangChain model names it, else openai."""
+    """The provider an OpenAI-compatible call is named for: the node that made it, else its model's package, else openai."""
+    named = getattr(chat, 'usage_provider', '')
+    if named:
+        return str(named)
     try:
-        return llm_provider_name(chat._llm_for())
+        return llm_provider_name(chat._llm_for()) or 'openai'
     except Exception:
         return 'openai'
 

@@ -225,7 +225,7 @@ class Chat(EgressChat, ChatBase):
 
                 # This override bypasses LangChainAdapter.collect(), the capture point that
                 # meters every other provider, so report from here or the call bills zero.
-                report_usage_metadata(getattr(results, 'usage_metadata', None), llm)
+                report_usage_metadata(getattr(results, 'usage_metadata', None), llm, provider=self.usage_provider)
 
                 # Create and return the answer
                 answer = Answer(expectJson=question.expectJson)

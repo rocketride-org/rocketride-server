@@ -324,19 +324,42 @@ def debug_usage_failure(exc: BaseException) -> None:
         pass
 
 
-def llm_provider_name(llm: Any) -> str:
-    """Return the provider a LangChain chat model calls, for the per-model usage counters (R520).
+def usage_provider_name(node_provider: Any) -> str:
+    """Return the provider a usage counter names for a call an LLM node made: the node itself (R520).
 
-    The integration package names it: ``langchain_openai`` is ``openai``,
-    ``langchain_anthropic`` is ``anthropic``, ``langchain_google_genai`` is
-    ``google_genai``. A binding (``llm.bind(...)``) names the model it wraps.
-    An object from no ``langchain_*`` package is named by its class.
+    The node's provider name (its protocol, as ``ChatBase`` is built with it)
+    without its ``llm_`` or ``image_`` kind and its ``vision_`` part:
+    ``llm_deepseek`` is ``deepseek``, ``image_vision_openai`` is ``openai``,
+    ``llm_nebius`` is ``nebius``. A node on another provider's client (the
+    OpenAI-compatible ones on ``ChatOpenAI``) is named for itself, never for
+    that client. Empty for no name.
+    """
+    name = str(node_provider or '').strip()
+    for kind in ('llm_', 'image_'):
+        if name.startswith(kind):
+            name = name[len(kind) :]
+            break
+    if name.startswith('vision_'):
+        name = name[len('vision_') :]
+    return name
+
+
+def llm_provider_name(llm: Any) -> str:
+    """Return the provider a LangChain chat model calls: the fallback for an adapter built with no node's chat (R520).
+
+    A call an LLM node makes is named for the node (``usage_provider_name``).
+    With no node, the integration package names it: ``langchain_openai`` is
+    ``openai``, ``langchain_anthropic`` is ``anthropic``. A binding
+    (``llm.bind(...)``) names the model it wraps. Empty (booked as
+    ``unknown``) for no model or one from no ``langchain_*`` package.
     """
     target = getattr(llm, 'bound', None) or llm
+    if target is None:
+        return ''
     root = str(getattr(type(target), '__module__', '') or '').split('.')[0]
     if root.startswith('langchain_') and len(root) > len('langchain_'):
         return root[len('langchain_') :]
-    return type(target).__name__.lower() or 'unknown'
+    return ''
 
 
 def _usage_label(value: Any) -> str:
@@ -464,11 +487,13 @@ def llm_model_name(llm: Any) -> str:
     return str(getattr(llm, 'model', None) or getattr(llm, 'model_name', '') or '')
 
 
-def report_usage_metadata(usage: Any, llm: Any) -> None:
+def report_usage_metadata(usage: Any, llm: Any, provider: str = '') -> None:
     """Extract LangChain ``usage_metadata`` and report it (fresh input + cache split).
 
     Public because a driver that overrides ``ChatBase._chat`` bypasses ``collect()``
-    and has to report from its own call site to be metered at all.
+    and has to report from its own call site to be metered at all. ``provider``
+    is the calling node's (``ChatBase.usage_provider``); without one the model's
+    package names it (``llm_provider_name``).
     """
     if not isinstance(usage, dict):
         return
@@ -477,7 +502,7 @@ def report_usage_metadata(usage: Any, llm: Any) -> None:
     # response into a failed turn (a retry loop reads the raise as a provider error).
     try:
         model = llm_model_name(llm)
-        provider = llm_provider_name(llm)
+        provider = provider or llm_provider_name(llm)
         fresh, out, cr, cc = _split_input_cache(usage)
     except Exception as exc:
         debug_usage_failure(exc)
@@ -493,8 +518,12 @@ class LangChainAdapter:
     message list) and keep the model's whole message, tool calls included, on ``message``.
     """
 
-    def __init__(self, llm: Any, history: list[Any] | None = None, stream_kwargs: dict | None = None):
+    def __init__(
+        self, llm: Any, history: list[Any] | None = None, stream_kwargs: dict | None = None, provider: str = ''
+    ):
         self.llm = llm
+        # The node that makes the calls, named on its usage counters (R520); '' falls back to the model's package
+        self.provider = provider
         self.history: list[Any] = history if history is not None else []
         self.stream_kwargs = stream_kwargs or {}
         self.finish_reason: Optional[str] = None
@@ -617,7 +646,7 @@ class LangChainAdapter:
                 max(0, total_in - cache_read - cache_creation),
                 out_toks,
                 model=llm_model_name(self.llm),
-                provider=llm_provider_name(self.llm),
+                provider=self.provider or llm_provider_name(self.llm),
                 cache_read_tokens=cache_read,
                 cache_creation_tokens=cache_creation,
             )
@@ -651,7 +680,7 @@ class LangChainAdapter:
                 result = self.llm.invoke(payload, **kwargs)
             else:
                 raise
-        report_usage_metadata(getattr(result, 'usage_metadata', None), self.llm)
+        report_usage_metadata(getattr(result, 'usage_metadata', None), self.llm, provider=self.provider)
         self.message = result
         text, self.reasoning = flatten_content_parts(getattr(result, 'content', ''))
         assistant = {'role': 'assistant', 'content': text}
@@ -733,7 +762,7 @@ class NativeOpenAIResponsesAdapter:
                 max(0, input_tokens - cache_read),
                 output_tokens,
                 model=str(call.model or ''),
-                provider='openai',
+                provider=getattr(self.chat, 'usage_provider', '') or 'openai',
                 cache_read_tokens=cache_read,
             )
         assistant = {'role': 'assistant', 'content': ''.join(parts)}

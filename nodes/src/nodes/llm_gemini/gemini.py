@@ -38,7 +38,7 @@ from ai.egress.client import PLACEHOLDER_KEY, Credential
 from google import genai
 
 
-def _report_gemini_usage(response: Any, model: str) -> None:
+def _report_gemini_usage(response: Any, model: str, provider: str = 'gemini') -> None:
     """Report a ``generate_content`` response's usage on the four token counters.
 
     This node overrides ``_chat`` and sets no ``_llm``, so it never reaches
@@ -63,7 +63,7 @@ def _report_gemini_usage(response: Any, model: str) -> None:
     except Exception as exc:
         debug_usage_failure(exc)
         return
-    report_llm_tokens(fresh_input, output, model=model, provider='gemini', cache_read_tokens=cache_read)
+    report_llm_tokens(fresh_input, output, model=model, provider=provider, cache_read_tokens=cache_read)
 
 
 class GeminiNoTextError(Exception):
@@ -183,7 +183,7 @@ class Chat(EgressChat, ChatBase):
         # Before the text check, deliberately: a response that carried no text
         # still burned tokens, and a safety block is exactly the run somebody
         # will be asking about when they look at the bill.
-        _report_gemini_usage(response, model)
+        _report_gemini_usage(response, model, self.usage_provider)
 
         # `.text` is None (not '') when the candidate carried no text parts:
         # safety-blocked, the token budget spent before any visible text (a

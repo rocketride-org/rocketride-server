@@ -52,7 +52,7 @@ from ai.egress.client import PLACEHOLDER_KEY, Credential
 from mistralai.client import Mistral
 
 
-def _report_mistral_usage(response: Any, model: str) -> None:
+def _report_mistral_usage(response: Any, model: str, provider: str = 'mistral') -> None:
     """Report a ``chat.complete`` response's usage on the token counters.
 
     This node overrides ``chat()`` and calls the Mistral SDK directly, so it never
@@ -68,7 +68,7 @@ def _report_mistral_usage(response: Any, model: str) -> None:
         getattr(usage, 'prompt_tokens', None),
         getattr(usage, 'completion_tokens', None),
         model=model,
-        provider='mistral',
+        provider=provider,
     )
 
 
@@ -289,7 +289,7 @@ class Chat(EgressChat, ChatBase):
                     random_seed=None,  # No fixed seed for variety
                 )
 
-                _report_mistral_usage(chat_response, self.call.model)
+                _report_mistral_usage(chat_response, self.call.model, self.usage_provider)
 
                 # Create and return the answer
                 answer = Answer(expectJson=question.expectJson)

@@ -115,6 +115,8 @@ def _make_chat(response: _Response, *, fail_times: int = 0) -> Any:
     completions = _Completions()
     chat = _node.Chat.__new__(_node.Chat)
     chat._client = type('_Client', (), {'chat': completions})()
+    # The node's name on its usage counters, as __init__ sets it from the provider name 'llm_mistral' (R520)
+    chat.usage_provider = 'mistral'
     # Built without __init__: its one call, as a node whose model is config has
     chat._control_call = chat.resolve_call({'model': _MODEL, 'modelTotalTokens': 100000})
     chat._completions = completions
