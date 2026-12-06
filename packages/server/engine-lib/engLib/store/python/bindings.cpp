@@ -1317,17 +1317,25 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
     /// @details
     ///		Defines the resolveSecureParameters function which can be
     ///		called by a python to replace the secure parameter tokens
-    ///		in a pipeline with the values they hold.
+    ///		in a pipeline with the values they hold. Only the names a
+    ///		node still declares secret are restored (F26), so a node
+    ///		the server does not carry is looked up in the caller's
+    ///		custom services, as validatePipeline's are.
     ///-------------------------------------------------------------
     engLib.PYBIND_FUNCTION(
-        resolveSecureParameters, [](py::dict pipeline) -> py::dict {
+        resolveSecureParameters,
+        [](py::dict pipeline, py::list custom) -> py::dict {
             json::Value root(json::objectValue);
             root["pipeline"] = pyjson::dictToJson(pipeline);
+            auto scope =
+                IServices::withCustomServices(pyjson::dictToJson(custom));
+            if (!scope) throw scope.ccode();
 
             store::pipeline::PipelineConfig config(_mv(root));
             config.resolveSecureParameters().checkThrow();
             return pyjson::jsonToDict(config.root()["pipeline"]);
-        });
+        },
+        py::arg("pipeline"), py::arg("custom") = py::list());
 
     ///-------------------------------------------------------------
     /// @details

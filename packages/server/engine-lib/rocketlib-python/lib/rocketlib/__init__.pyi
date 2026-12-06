@@ -1129,8 +1129,12 @@ def validatePipeline(config: Dict[str, Any], custom: List[Dict[str, Any]] = ...)
     """Validate a pipeline configuration dict, seeing the custom service definitions too; returns it annotated with errors."""
     ...
 
-def resolveSecureParameters(pipeline: Dict[str, Any]) -> Dict[str, Any]:
-    """Return the pipeline with its secure parameter tokens replaced by the values they hold."""
+def resolveSecureParameters(pipeline: Dict[str, Any], custom: List[Dict[str, Any]] = ...) -> Dict[str, Any]:
+    """Return the pipeline with its secure parameter tokens replaced by the values they hold.
+
+    Only the names a node still declares secret are restored; ``custom`` are the
+    definitions of nodes the server does not carry (as validatePipeline takes them).
+    """
     ...
 
 def getServiceSchema(logicalType: str) -> Dict[str, Any]:

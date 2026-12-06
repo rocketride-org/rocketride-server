@@ -78,9 +78,10 @@ const auto BRANCH_SECRET_SERVICES = R"([{
     "icon": "data:image/svg+xml;base64,PHN2Zy8+",
     "propertyDefinitions": {
         "fixture_root_secret.apikey": { "type": "string", "title": "API key", "secret": true },
-        "fixture_root_secret.targetLang": { "type": "string", "title": "Target language" }
+        "fixture_root_secret.targetLang": { "type": "string", "title": "Target language" },
+        "fixture_root_secret.vars": { "type": "string", "title": "Variables", "secret": true }
     },
-    "properties": ["fixture_root_secret.apikey", "fixture_root_secret.targetLang"]
+    "properties": ["fixture_root_secret.apikey", "fixture_root_secret.targetLang", "fixture_root_secret.vars"]
 }])"_json;
 
 const auto SECURE_PIPELINE = R"({
@@ -257,15 +258,108 @@ struct EnvScope {
 };
 
 // A one-component pipeline with a secure section lifting the given names; its
-// token is filled in per case. The provider is unregistered on purpose:
-// validateComponent checks structure only, so no service fixture is needed.
+// token is filled in per case. The provider is the root-secret fixture, which
+// declares both names secret: a decrypt restores only a declared name (F26)
 const auto SECURE_APIKEY = R"({"pipeline":{"version":1,"components":[{"id":"c1",
-    "provider":"any_provider","config":{"secureParameters":{
+    "provider":"fixture_root_secret","config":{"secureParameters":{
     "secure":["apikey"],"token":""}}}]}})"_json;
 const auto SECURE_VARS = R"({"pipeline":{"version":1,"components":[{"id":"c1",
-    "provider":"any_provider","config":{"secureParameters":{
+    "provider":"fixture_root_secret","config":{"secureParameters":{
     "secure":["vars"],"token":""}}}]}})"_json;
+
+// A stored block sealing a declared key and one the node no longer declares
+// (its key moved to a connection, or the setting dropped), as a pipe saved
+// before the node's conversion holds it
+const auto DROPPED_PLAINTEXT =
+    R"({"apikey":"k-declared","old_key":"k-dropped-PLAINTEXT"})"_tv;
+
+// The base64 token of `plaintext`, in the original format
+Text sealed(TextView plaintext) {
+    auto token = crypto::paramTokenEncrypt(plaintext, {});
+    REQUIRE_NO_ERROR(token);
+    return crypto::base64Encode(InputData{*token});
+}
+
+// One fixture_root_secret component whose block lists `apikey` and `old_key`
+json::Value droppedComponent(TextView provider = "fixture_root_secret") {
+    json::Value component = R"({"id":"c1","config":{"targetLang":"DE",
+        "secureParameters":{"secure":["apikey","old_key"],"token":""}}})"_json;
+    component["provider"] = Text{provider};
+    component["config"]["secureParameters"]["token"] =
+        sealed(DROPPED_PLAINTEXT);
+    return component;
+}
 }  // namespace
+
+//-----------------------------------------------------------------------------
+// F26: a decrypt puts back only the names the node still declares secret. The
+// encrypt lifts only declared names, so a listed name the node had dropped,
+// once restored, came back from validate in plain text (and failed the start
+// as an unknown key). The converter drops such a name at the doors (#3761);
+// these are the paths it cannot reach: a single component validated alone, a
+// pipe whose conversion was refused, and the launch's resolve
+//-----------------------------------------------------------------------------
+TEST_CASE("PipelineConfig::secureParameters::onlyDeclaredNamesRestored") {
+    auto scope = IServices::withCustomServices(BRANCH_SECRET_SERVICES);
+    REQUIRE_NO_ERROR(scope);
+    REQUIRE_NO_ERROR(IServices::getServiceDefinition("fixture_root_secret"));
+
+    SECTION("decrypt restores the declared name and never the dropped one") {
+        auto component = droppedComponent();
+        REQUIRE_NO_ERROR(PipelineConfig::decryptComponent(component));
+        const auto &config = component["config"];
+        REQUIRE(config["apikey"] == "k-declared");
+        REQUIRE_FALSE(config.isMember("old_key"));
+        REQUIRE_FALSE(config.stringify().contains("k-dropped-PLAINTEXT"));
+    }
+
+    SECTION("the launch's resolve carries no dropped name") {
+        json::Value root =
+            R"({"pipeline":{"source":"c1","version":1,"components":[]}})"_json;
+        root["pipeline"]["components"].append(droppedComponent());
+        PipelineConfig config(_mv(root));
+        REQUIRE_NO_ERROR(config.resolveSecureParameters());
+        const auto &resolved = config.components()[0]["config"];
+        REQUIRE(resolved["apikey"] == "k-declared");
+        REQUIRE_FALSE(resolved.isMember("old_key"));
+        REQUIRE_FALSE(resolved.isMember("secureParameters"));
+    }
+
+    SECTION("a single component validated alone never echoes the dropped key") {
+        json::Value root(json::objectValue);
+        root["component"] = droppedComponent();
+        auto response = validatePipelineOrComponent(_mv(root));
+        REQUIRE_NO_ERROR(response);
+        Text text = response->stringify();
+        REQUIRE_FALSE(text.contains("k-dropped-PLAINTEXT"));
+        REQUIRE_FALSE(text.contains("k-declared"));
+        REQUIRE_FALSE((*response)["component"]["config"].isMember("old_key"));
+    }
+
+    SECTION("a pipeline validated unconverted never echoes the dropped key") {
+        json::Value root =
+            R"({"pipeline":{"source":"c1","version":1,"components":[]}})"_json;
+        root["pipeline"]["components"].append(droppedComponent());
+        auto response = validatePipelineOrComponent(_mv(root));
+        REQUIRE_NO_ERROR(response);
+        Text text = response->stringify();
+        REQUIRE_FALSE(text.contains("k-dropped-PLAINTEXT"));
+        REQUIRE_FALSE(text.contains("k-declared"));
+        const auto &config =
+            (*response)["pipeline"]["components"][0]["config"];
+        REQUIRE_FALSE(config.isMember("old_key"));
+        // The declared key is sealed again; the dropped one is not listed
+        REQUIRE(config["secureParameters"]["secure"].size() == 1);
+        REQUIRE(config["secureParameters"]["secure"][0] == "apikey");
+    }
+
+    SECTION("a type the engine does not know restores nothing") {
+        auto component = droppedComponent("no_such_provider");
+        REQUIRE_NO_ERROR(PipelineConfig::decryptComponent(component));
+        REQUIRE_FALSE(component["config"].isMember("apikey"));
+        REQUIRE_FALSE(component["config"].isMember("old_key"));
+    }
+}
 
 //-----------------------------------------------------------------------------
 // Decrypted secure-parameter content is parsed as plain DATA (json::parseData),
@@ -280,6 +374,11 @@ const auto SECURE_VARS = R"({"pipeline":{"version":1,"components":[{"id":"c1",
 // decode site (endpoint.config.cpp decryptParameters) parses the same way.
 //-----------------------------------------------------------------------------
 TEST_CASE("PipelineConfig::secureParameters::noEnvExpansion") {
+    // The fixture declaring apikey and vars secret: only a declared name is
+    // restored (F26)
+    auto scope = IServices::withCustomServices(BRANCH_SECRET_SERVICES);
+    REQUIRE_NO_ERROR(scope);
+    REQUIRE_NO_ERROR(IServices::getServiceDefinition("fixture_root_secret"));
     EnvScope secret(crypto::ParamTokenSecretEnv, "deployment-secret-value");
     EnvScope marker("MARKER_PROBE", "server-only-ABC123");
 

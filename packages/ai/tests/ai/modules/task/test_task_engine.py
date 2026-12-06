@@ -1644,15 +1644,21 @@ _TOKEN_PIPELINE = {
 @pytest.fixture
 def engine_resolve(monkeypatch):
     """Record calls to rocketlib.resolveSecureParameters and return a decoded pipeline."""
+    from ai.modules.task import node_store
+
     calls = []
+    customs = []
+    served = [{'title': 'served_node'}]
     decoded = {'source': 'source_1', 'components': [{'id': 'source_1', 'config': {'parameters': {'password': 'pw'}}}]}
 
-    def resolve(pipeline):
+    def resolve(pipeline, custom=None):
         calls.append(pipeline)
+        customs.append(custom)
         return decoded
 
     monkeypatch.setattr(sys.modules['rocketlib'], 'resolveSecureParameters', resolve, raising=False)
-    return SimpleNamespace(calls=calls, decoded=decoded)
+    monkeypatch.setattr(node_store, 'custom', lambda: served)
+    return SimpleNamespace(calls=calls, customs=customs, served=served, decoded=decoded)
 
 
 def test_resolve_parameter_tokens_without_secret_passes_through(engine_resolve):
@@ -1667,6 +1673,8 @@ def test_resolve_parameter_tokens_with_secret_decodes_in_engine(engine_resolve):
     result = resolve_parameter_tokens(_TOKEN_PIPELINE, environ={CONST_PARAM_TOKEN_SECRET_ENV: 'param-token-secret'})
     assert result is engine_resolve.decoded
     assert engine_resolve.calls == [_TOKEN_PIPELINE]
+    # The nodes EaaS serves go with the call: the engine restores only names a node declares secret (F26)
+    assert engine_resolve.customs == [engine_resolve.served]
 
 
 def test_resolve_parameter_tokens_reads_process_environment(engine_resolve, monkeypatch):

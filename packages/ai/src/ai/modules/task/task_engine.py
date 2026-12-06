@@ -435,13 +435,19 @@ def resolve_parameter_tokens(pipeline: Dict[str, Any], environ: Mapping[str, str
     values from its owner-only task file, like resolved ``${...}`` values.
     Without the variable the pipeline is returned unchanged and the subprocess
     decodes the tokens itself.
+
+    The engine restores only the names a node still declares secret (F26), so
+    the nodes EaaS serves (not in the server's own catalog) go with the call as
+    its custom services, as they do with every validation.
     """
     if not environ.get(CONST_PARAM_TOKEN_SECRET_ENV):
         return pipeline
 
     from rocketlib import resolveSecureParameters
 
-    return resolveSecureParameters(pipeline)
+    from ai.modules.task import node_store
+
+    return resolveSecureParameters(pipeline, node_store.custom())
 
 
 # Nodes a hosted (SaaS) engine refuses to launch. The canvas already hides

@@ -342,9 +342,12 @@ def validatePipeline(config: dict, custom: list = []) -> dict:
 globals()['validatePipeline'] = engLib.validatePipeline  # noqa
 
 
-def resolveSecureParameters(pipeline: dict) -> dict:
+def resolveSecureParameters(pipeline: dict, custom: list = None) -> dict:
     """
     Replace the secure parameter tokens in a pipeline with the values they hold.
+
+    Only the names a node still declares secret are restored; ``custom`` are the
+    definitions of nodes the server does not carry, as validatePipeline takes them.
     """
     pass
 

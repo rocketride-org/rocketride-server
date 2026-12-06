@@ -422,11 +422,21 @@ Error PipelineConfig::decryptComponent(json::Value &component,
     Text id = component["id"].asString();
     auto &config = component["config"];
 
+    // The node's definition says which listed names may come back: only a
+    // path it still declares secret (F26). A type the engine does not know
+    // restores none
+    IServices::ServiceDefinitionPtr def = nullptr;
+    auto type = config["type"].asString();
+    if (!type) type = component["provider"].asString();
+    if (type) {
+        if (auto found = IServices::getServiceDefinition(type)) def = *found;
+    }
+
     // The config object is the root of the stored tree (path-addressed:
     // a root leaf sits directly under it, a branch leaf under its branch
     // block), so the encrypted section lives there and every secure path
     // resolves from there
-    if (auto ccode = decryptSection(config, overwrite))
+    if (auto ccode = decryptSection(def, config, overwrite))
         return APERR(ccode, "Component", id, "config:", ccode.message());
 
     return {};
@@ -436,13 +446,22 @@ Error PipelineConfig::decryptComponent(json::Value &component,
  * @brief Decrypts secure parameters in a specific component of the pipeline
  * configuration.
  *
+ * Only a listed name the node's definition still declares secret is put
+ * back (F26). A name the node no longer declares (its key moved to a
+ * connection, or the setting was dropped) stays sealed in the token: it is
+ * never restored into the config, so a later encrypt, which lifts only the
+ * declared names, can never hand it back in plain text, and the node's own
+ * resolve never meets an unknown key.
+ *
+ * @param def The node's service definition; null restores nothing.
  * @param section A reference to the component config object, the root of
  * the path-addressed stored tree.
  * @param overwrite If true, existing parameters will be overwritten with
  *                  the decrypted secure values.
  * @return An Error object.
  */
-Error PipelineConfig::decryptSection(json::Value &section,
+Error PipelineConfig::decryptSection(IServices::ServiceDefinitionPtr def,
+                                     json::Value &section,
                                      bool overwrite) noexcept {
     if (!section.isMember("secureParameters")) return {};
 
@@ -474,6 +493,14 @@ Error PipelineConfig::decryptSection(json::Value &section,
             return APERR(Ec::InvalidParam,
                          "'secureParameters.secure' array items must be "
                          "non-empty strings");
+
+        // Only a path the node still declares secret comes back (F26)
+        if (!def) continue;
+        auto declared = def->secureParameters.find(name);
+        if (declared == def->secureParameters.end() ||
+            declared->second != PARAM_TYPE::SECURE)
+            continue;
+
         if (!secureValues->isMember(name))
             return APERR(Ec::InvalidParam,
                          "'secureParameters.token' object must contain the "

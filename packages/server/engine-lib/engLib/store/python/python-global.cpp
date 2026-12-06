@@ -431,8 +431,12 @@ Error IPythonGlobalBase::buildSlot(GlobalSlot &slot, const Text &controlId,
     // `secureParameters` token (plan 12 F). The task-file launch decoded it
     // with the deployment secret before any node ran (Pipeline.cpp,
     // PipelineConfig::decrypt); the same decode runs here, so the node
-    // reads plaintext exactly as it did from the task file
-    if (auto ccode = pipeline::PipelineConfig::decryptSection(connConfig))
+    // reads plaintext exactly as it did from the task file: only the names
+    // the node still declares secret (F26), as the launch's decode does
+    auto service = IServices::getServiceDefinition(pipeType.logicalType);
+    if (!service) return service.ccode();
+    if (auto ccode =
+            pipeline::PipelineConfig::decryptSection(*service, connConfig))
         return APERR(ccode, "IGlobal", slot.key, "config of", pipeType.id,
                      ccode.message());
 

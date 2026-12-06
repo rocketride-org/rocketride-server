@@ -50,7 +50,8 @@ public:
     Error decrypt(bool overwrite = false) noexcept;
     static Error decryptComponent(json::Value &component,
                                   bool overwrite = false) noexcept;
-    static Error decryptSection(json::Value &section,
+    static Error decryptSection(IServices::ServiceDefinitionPtr def,
+                                json::Value &section,
                                 bool overwrite = false) noexcept;
     Error resolveSecureParameters() noexcept;
 
