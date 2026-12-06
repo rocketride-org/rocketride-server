@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import logging
 import socket
 import struct
 import threading
@@ -51,7 +52,7 @@ from ai.egress.connect import (
     host_matches,
 )
 from ai.egress.core import ProxyCore
-from ai.egress.destination import DestinationRefused
+from ai.egress.destination import REFUSAL_REASONS, DestinationRefused
 from ai.egress.identity import CONNECT_CARRIER, EngineRef, Grant, IdentityError
 from ai.egress.label import Label, parse_label
 
@@ -355,6 +356,11 @@ def test_a_request_with_no_label_reaches_only_the_platform_hosts(stack):
 def test_the_real_destination_check_refuses_addresses_that_are_not_public(stack, target):
     status, body = _refusal(stack['real_port'], _connect(target))
     assert (status, body['error']) == (403, 'destination_refused')
+    # The class of the refusal, never the address (R493)
+    host = target.rsplit(':', 1)[0].strip('[]')
+    assert body['message'].startswith('The proxy does not reach this destination: its address is ')
+    assert host not in body['message']
+    assert body['reason'] in REFUSAL_REASONS
 
 
 @pytest.mark.parametrize(
@@ -491,6 +497,25 @@ def test_a_malformed_request_is_a_400(stack, head, code):
 def test_an_unreachable_destination_is_a_502(stack):
     status, body = _refusal(stack['port'], _connect(f'echo.test:{stack["dead"]}'))
     assert (status, body['error']) == (502, 'upstream_unreachable')
+
+
+def test_an_unreachable_destination_is_named_in_the_operators_log_never_to_the_node(stack, caplog):
+    caplog.set_level(logging.WARNING, logger='ai.egress.connect')
+    status, body = _refusal(stack['port'], _connect(f'echo.test:{stack["dead"]}'))
+    assert (status, body['error']) == (502, 'upstream_unreachable')
+    assert 'echo.test' not in body['message'] and str(stack['dead']) not in body['message']
+    logged = [record.getMessage() for record in caplog.records if record.name == 'ai.egress.connect']
+    assert any(f'could not reach echo.test:{stack["dead"]}' in line for line in logged)
+
+
+def test_a_host_with_a_bare_newline_cannot_start_an_operator_log_line(stack, caplog):
+    # The request line is split on CRLF only: a bare LF rides in the host, and the refusal logs it
+    caplog.set_level(logging.WARNING, logger='ai.egress.connect')
+    status, body = _refusal(stack['port'], _connect('nowhere.test\nFORGED-operator-line:443'))
+    assert (status, body['error']) == (403, 'destination_refused')
+    logged = [record.getMessage() for record in caplog.records if record.name == 'ai.egress.connect']
+    assert logged and all('\n' not in line for line in logged)
+    assert any('nowhere.test\\nforged-operator-line' in line for line in logged)
 
 
 def test_host_patterns_match_a_name_or_everything_under_a_dotted_one():

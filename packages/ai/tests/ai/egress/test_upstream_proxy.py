@@ -867,7 +867,12 @@ def test_the_grpc_relay_by_name_refuses_a_name_resolving_here_to_a_metadata_addr
         # the destination rule's refusal, not any RPC error (a relay that is down records no CONNECT
         # either): CodeRabbit #3741 round 2, 4808983929
         assert refused.value.code() == grpc.StatusCode.PERMISSION_DENIED
-        assert 'Open egress does not reach milvus.example.com (169.254.169.254 is' in refused.value.details()
+        # The class and the connection's name; never the host or the address it resolved to (R493)
+        details = refused.value.details()
+        assert (
+            details == 'echo: the proxy does not reach its destination: its host name resolves to a link-local address'
+        )
+        assert 'milvus.example.com' not in details and '169.254' not in details
         assert stand_in.heads == []
     finally:
         core.stop()

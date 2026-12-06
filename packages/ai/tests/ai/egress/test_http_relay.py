@@ -1778,13 +1778,13 @@ def test_a_provider_that_took_the_request_is_told_apart_from_one_never_reached(m
 
 
 @pytest.mark.parametrize(
-    'scheme, reason',
+    'scheme, reason, code',
     [
-        ('https', 'loopback'),  # TLS, but an address the cloud's proxy must not reach
-        ('http', 'TLS only'),  # the key would cross the network in the clear
+        ('https', 'loopback', 'loopback_address'),  # TLS, but an address the cloud's proxy must not reach
+        ('http', 'TLS only', 'plain_http'),  # the key would cross the network in the clear
     ],
 )
-def test_a_public_only_proxy_refuses_an_account_origin_aimed_inward(stack, scheme, reason):
+def test_a_public_only_proxy_refuses_an_account_origin_aimed_inward(stack, scheme, reason, code, caplog):
     # the stand-in provider listens on loopback, as a metadata or cluster
     # service would sit on an address an account must not name
     port = int(stack['identity'].origin.rsplit(':', 1)[1])
@@ -1807,6 +1807,13 @@ def test_a_public_only_proxy_refuses_an_account_origin_aimed_inward(stack, schem
         assert response.status_code == 403
         assert response.json()['error'] == 'destination_refused'
         assert reason in response.json()['message']
+        # The connection's name and the class; never the address it reaches (R493)
+        assert response.json()['message'].startswith('openai: the proxy does not reach its destination: ')
+        assert '127.0.0.1' not in response.json()['message']
+        # ... and its class as a stable code, in the body and the header (what a node branches on)
+        assert response.json()['reason'] == code == response.headers['x-rr-proxy-reason']
+        # The operator's log keeps the whole refusal, its address among it
+        assert any('127.0.0.1' in record.getMessage() for record in caplog.records)
         assert stack['state']['hits'] == before
         core.call(client.aclose(), 5)
     finally:
