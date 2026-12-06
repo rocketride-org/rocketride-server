@@ -182,37 +182,53 @@ def shared_instance():
 # ---------------------------------------------------------------------------
 
 
-def test_execute_raises_with_the_driver_error_text(instance):
-    """A failed statement must carry the database's own message to the caller.
+# id: (setup DDL, the call, the exact message or None, text it must carry, text it must not)
+_ECHO = ('[SQL:', '[parameters:', 'sqlalche.me')
+_ERRORS = {
+    'missing-table': (None, {'sql': 'SELECT * FROM no_such_table'}, None, ('no_such_table', 'no such table'), ()),
+    'names-the-offending-column': (
+        'CREATE TABLE widgets (id INTEGER PRIMARY KEY)',
+        {'sql': 'SELECT no_such_column FROM widgets'},
+        None,
+        ('no_such_column',),
+        (),
+    ),
+    'does-not-point-at-server-logs': (None, {'sql': 'THIS IS NOT SQL'}, None, (), ('check server logs',)),
+    'no-statement-or-parameter-echo': (
+        'CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT)',
+        {'sql': 'SELECT no_such_column FROM users WHERE email = $1', 'params': ['ada@example.com']},
+        'SQL execution failed: no such column: no_such_column',
+        (),
+        ('ada@example.com', *_ECHO),
+    ),
+    # The driver's own sentence may quote the fragment it stopped on; only the echo tail is cut.
+    'primary-sentence-verbatim': (
+        'CREATE TABLE widgets (label TEXT)',
+        {'sql': "INSERT INTO widgets VALUES 'hunter2'"},
+        'SQL execution failed: near "\'hunter2\'": syntax error',
+        ('hunter2',),
+        _ECHO,
+    ),
+}
 
-    Before this fix _executeRawQuery logged the SQLAlchemyError and returned
-    None, so every failure reached the caller as the same opaque 'check server
-    logs for details' string: a typo, a missing table, and a permission error
-    were indistinguishable in any UI built on the tool.
-    """
+
+@pytest.mark.parametrize('setup, call, exact, present, absent', list(_ERRORS.values()), ids=list(_ERRORS))
+def test_execute_error_text(instance, setup, call, exact, present, absent):
+    """A failed statement raises with the driver's own message and without SQLAlchemy's echo."""
+    if setup:
+        instance.execute({'sql': setup})
+
     with pytest.raises(RuntimeError) as excinfo:
-        instance.execute({'sql': 'SELECT * FROM no_such_table'})
+        instance.execute(call)
 
     message = str(excinfo.value)
     assert message.startswith('SQL execution failed: ')
-    assert 'no_such_table' in message
-    assert 'no such table' in message.lower()
-
-
-def test_execute_error_names_the_offending_column(instance):
-    """The message is specific enough to locate the mistake, not just its kind."""
-    instance.execute({'sql': 'CREATE TABLE widgets (id INTEGER PRIMARY KEY)'})
-
-    with pytest.raises(RuntimeError, match='no_such_column'):
-        instance.execute({'sql': 'SELECT no_such_column FROM widgets'})
-
-
-def test_execute_error_does_not_mention_server_logs(instance):
-    """The old message pointed at the server log; the new one answers directly."""
-    with pytest.raises(RuntimeError) as excinfo:
-        instance.execute({'sql': 'THIS IS NOT SQL'})
-
-    assert 'check server logs' not in str(excinfo.value)
+    if exact is not None:
+        assert message == exact
+    for text in present:
+        assert text in message
+    for text in absent:
+        assert text not in message
 
 
 def test_execute_returns_rows_on_success(instance):
@@ -998,59 +1014,6 @@ def test_insert_follows_a_column_added_and_then_dropped(instance):
 
 
 # ---------------------------------------------------------------------------
-# execute() must not echo the statement or its bind parameters
-# ---------------------------------------------------------------------------
-
-
-def test_execute_error_does_not_leak_the_statement_or_parameters(instance):
-    """A failed statement reports the driver message, never [SQL:]/[parameters:].
-
-    ``str()`` of a SQLAlchemy StatementError appends the executed statement
-    and the values bound into it. That used to stay in the server log; since
-    ``execute`` re-raises the formatted message to its caller, the whole repr
-    would reach a user-facing Run/Refresh UI. Runs against the real sqlite3
-    driver, so it pins the actual exception shape rather than a fake.
-    """
-    instance.execute({'sql': 'CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT)'})
-
-    with pytest.raises(RuntimeError) as excinfo:
-        instance.execute({'sql': 'SELECT no_such_column FROM users WHERE email = $1', 'params': ['ada@example.com']})
-
-    message = str(excinfo.value)
-    assert message == 'SQL execution failed: no such column: no_such_column'
-    assert 'ada@example.com' not in message
-    assert '[SQL:' not in message
-    assert '[parameters:' not in message
-    assert 'sqlalche.me' not in message
-
-
-def test_execute_error_passes_the_primary_sentence_through_verbatim(instance):
-    """What the contract actually is: tails stripped, primary sentence as written.
-
-    SQLite reports a syntax error as ``near "<fragment>": syntax error``, and
-    that fragment is a piece of the statement the caller sent. The prose used
-    to claim the statement text is never part of the message; it is not, as a
-    whole, but the driver's own sentence can quote the point it failed at.
-    What this promises is narrower and true: SQLAlchemy's ``[SQL: ...]`` and
-    ``[parameters: ...]`` tail never reaches the caller, and the full text
-    stays in the server log.
-    """
-    instance.execute({'sql': 'CREATE TABLE widgets (label TEXT)'})
-
-    with pytest.raises(RuntimeError) as excinfo:
-        instance.execute({'sql': "INSERT INTO widgets VALUES 'hunter2'"})
-
-    message = str(excinfo.value)
-    assert message == 'SQL execution failed: near "\'hunter2\'": syntax error'
-    # Documented, not lamented: the fragment the parser stopped on is present.
-    assert 'hunter2' in message
-    # The tail this contract does remove is absent.
-    assert '[SQL:' not in message
-    assert '[parameters:' not in message
-    assert 'sqlalche.me' not in message
-
-
-# ---------------------------------------------------------------------------
 # The answers lane must not bind a database-generated primary key
 # ---------------------------------------------------------------------------
 
@@ -1171,68 +1134,106 @@ def test_a_supplied_id_is_dropped_before_a_refresh_and_bound_after(instance):
     assert [(row['id'], row['q']) for row in rows] == [(1, 'why'), (2, 'how'), (501, 'when')]
 
 
-def test_insert_omits_a_reflected_primary_key_the_rows_do_not_supply(instance):
-    """The same guard covers a table that already existed at task start.
+_WIDGETS = 'CREATE TABLE widgets (id INTEGER PRIMARY KEY, label TEXT)'
+_IDS = 'CREATE TABLE ids (id INTEGER PRIMARY KEY)'
+_NOTES = "CREATE TABLE notes (label TEXT, created_at TEXT NOT NULL DEFAULT 'now')"
 
-    ``beginGlobal`` reflects the configured table, so its map has always
-    carried the primary key; binding NULL into it was a pre-existing defect
-    that the refresh path would otherwise have widened to auto-created tables.
-    """
+# id: (ddl, rows, the columns each INSERT binds, the rows stored)
+_INSERT_CASES = {
+    # The reflected map holds the key; the INSERT still leaves it to the database.
+    'integer-pk-generates-itself': (_WIDGETS, [{'label': 'a'}], [['label']], [{'id': 1, 'label': 'a'}]),
+    'supplied-pk-is-bound': (_WIDGETS, [{'id': 42, 'label': 'a'}], [['id', 'label']], [{'id': 42, 'label': 'a'}]),
+    'generated-only-table-default-values': (_IDS, [{'label': 'ignored'}], [[]], [{'id': 1}]),
+    'generated-only-table-one-statement-per-row': (_IDS, [{}, {}, {}], [[], [], []], [{'id': 1}, {'id': 2}, {'id': 3}]),
+    # Reflection cannot see triggers, so an ungenerated sole key is still the database's call.
+    'ungenerated-sole-pk': ('CREATE TABLE codes (code TEXT PRIMARY KEY)', [{'label': 'x'}], [[]], [{'code': None}]),
+    # Key presence is decided per row: three runs, input order kept.
+    'mixed-supplied-and-generated-keys': (
+        _WIDGETS,
+        [{'label': 'a'}, {'id': 42, 'label': 'b'}, {'label': 'c'}],
+        [['label'], ['id', 'label'], ['label']],
+        [{'id': 1, 'label': 'a'}, {'id': 42, 'label': 'b'}, {'id': 43, 'label': 'c'}],
+    ),
+    # An explicit null on a database-owned column means "no value".
+    'explicit-null-generated-key': (_WIDGETS, [{'id': None, 'label': 'a'}], [['label']], [{'id': 1, 'label': 'a'}]),
+    'explicit-null-not-null-default-omitted': (
+        _NOTES,
+        [{'label': 'a', 'created_at': None}],
+        [['label']],
+        [{'label': 'a', 'created_at': 'now'}],
+    ),
+    'explicit-null-nullable-default-omitted': (
+        "CREATE TABLE widgets (id INTEGER PRIMARY KEY, label TEXT, note TEXT DEFAULT 'unset')",
+        [{'label': 'a', 'note': None}],
+        [['label']],
+        [{'id': 1, 'label': 'a', 'note': 'unset'}],
+    ),
+    'explicit-null-plain-column-bound': (
+        'CREATE TABLE widgets (id INTEGER PRIMARY KEY, label TEXT, note TEXT)',
+        [{'label': 'a', 'note': None}],
+        [['label', 'note']],
+        [{'id': 1, 'label': 'a', 'note': None}],
+    ),
+    'explicit-null-and-omission-one-run': (
+        _NOTES,
+        [{'label': 'a', 'created_at': None}, {'label': 'b'}, {'label': 'c', 'created_at': None}],
+        [['label']],
+        [{'label': label, 'created_at': 'now'} for label in 'abc'],
+    ),
+    'supplied-value-beats-server-default': (
+        _NOTES,
+        [{'label': 'a', 'created_at': 'yesterday'}],
+        [['label', 'created_at']],
+        [{'label': 'a', 'created_at': 'yesterday'}],
+    ),
+    'omitted-plain-column-bound-null': (
+        'CREATE TABLE widgets (label TEXT, note TEXT)',
+        [{'label': 'a'}],
+        [['label', 'note']],
+        [{'label': 'a', 'note': None}],
+    ),
+    'composite-pk-half-omitted': (
+        'CREATE TABLE pairs (a INTEGER, b INTEGER, PRIMARY KEY (a, b))',
+        [{'a': 1, 'b': 2}, {'a': 3}],
+        [['a', 'b'], ['a']],
+        [{'a': 1, 'b': 2}, {'a': 3, 'b': None}],
+    ),
+    # A trigger-filled uuid key reflects like this; SQLite can only show the omission.
+    'text-pk-left-for-a-trigger': (
+        'CREATE TABLE codes (code TEXT PRIMARY KEY, label TEXT)',
+        [{'label': 'a'}],
+        [['label']],
+        [{'code': None, 'label': 'a'}],
+    ),
+    'server-default-pk-generates-itself': (
+        "CREATE TABLE codes (code TEXT PRIMARY KEY DEFAULT 'generated', label TEXT)",
+        [{'label': 'a'}],
+        [['label']],
+        [{'code': 'generated', 'label': 'a'}],
+    ),
+}
+
+
+@pytest.mark.parametrize('ddl, rows, statements, stored', list(_INSERT_CASES.values()), ids=list(_INSERT_CASES))
+def test_insert_column_selection(instance, ddl, rows, statements, stored):
+    """Each run binds only the columns the caller owns; the database fills in the rest."""
     iglobal = instance.IGlobal
-    iglobal.table = 'widgets'
+    iglobal.table = ddl.split()[2]
+    instance.execute({'sql': ddl})
+    iglobal.schema = {name: (col_type, '') for name, col_type in _table_schema(iglobal, iglobal.table)}
 
-    instance.execute({'sql': 'CREATE TABLE widgets (id INTEGER PRIMARY KEY, label TEXT)'})
-    iglobal.schema = {name: (col_type, '') for name, col_type in _table_schema(iglobal, 'widgets')}
-    assert set(iglobal.schema) == {'id', 'label'}
+    captured = _captured_inserts(instance, rows)
 
-    columns = _compiled_insert_columns(instance, [{'label': 'a'}])
-    assert columns == ['label']
-
-
-def test_insert_still_binds_a_primary_key_the_rows_do_supply(instance):
-    """An explicit key is the caller's to set; the guard must not swallow it."""
-    iglobal = instance.IGlobal
-    iglobal.table = 'widgets'
-
-    instance.execute({'sql': 'CREATE TABLE widgets (id INTEGER PRIMARY KEY, label TEXT)'})
-    iglobal.schema = {name: (col_type, '') for name, col_type in _table_schema(iglobal, 'widgets')}
-
-    columns = _compiled_insert_columns(instance, [{'id': 42, 'label': 'a'}])
-    assert set(columns) == {'id', 'label'}
-    assert instance.execute({'sql': 'SELECT id FROM widgets'})['rows'] == [{'id': 42}]
-
-
-def test_insert_into_a_generated_only_table_uses_default_values(instance):
-    """A table that is nothing but a generated key takes a default-values insert.
-
-    Binding the sole primary key as NULL (the old fallback) is tolerable only
-    because SQLite treats an integer primary key as a rowid alias. Postgres
-    renders the same column as ``id SERIAL NOT NULL`` and rejects the explicit
-    NULL outright, so the batch that works here would fail there.
-    """
-    iglobal = instance.IGlobal
-    iglobal.table = 'ids'
-
-    instance.execute({'sql': 'CREATE TABLE ids (id INTEGER PRIMARY KEY)'})
-    iglobal.schema = {name: (col_type, '') for name, col_type in _table_schema(iglobal, 'ids')}
-
-    captured = _captured_inserts(instance, [{'label': 'ignored'}])
-    assert len(captured) == 1
-    statement, parameters = captured[0]
-    assert _statement_columns(statement) == []
-    assert 'DEFAULT VALUES' in statement.upper()
-    assert not parameters
-
-    # A batch of three yields three statements and three distinct keys.
-    captured = _captured_inserts(instance, [{}, {}, {}])
-    assert len(captured) == 3
-    assert all(_statement_columns(stmt) == [] for stmt, _ in captured)
-
-    rows = instance.execute({'sql': 'SELECT id FROM ids ORDER BY id'})['rows']
-    ids = [row['id'] for row in rows]
-    assert len(ids) == 4
-    assert len(set(ids)) == 4
-    assert all(value is not None for value in ids)
+    assert [_statement_columns(statement) for statement, _ in captured] == statements
+    for statement, parameters in captured:
+        if not _statement_columns(statement):
+            assert 'DEFAULT VALUES' in statement.upper()
+            assert not parameters
+    if len(rows) == 1 and len(captured) == 1:
+        assert list(captured[0][1]) == [rows[0].get(column) for column in statements[0]]
+    assert instance.execute({'sql': f'SELECT * FROM {iglobal.table} ORDER BY rowid'})['rows'] == stored
+    # The reflected map covers every column, so what is left out was left out by the insert.
+    assert set(iglobal.schema) == set(stored[0])
 
 
 def test_default_values_insert_compiles_for_postgres_mysql_and_sqlite(instance):
@@ -1253,175 +1254,6 @@ def test_default_values_insert_compiles_for_postgres_mysql_and_sqlite(instance):
     )
     assert str(statement.compile(dialect=mysql.dialect(), column_keys=[])) == 'INSERT INTO ids () VALUES ()'
     assert str(statement.compile(dialect=sqlite.dialect(), column_keys=[])) == 'INSERT INTO ids DEFAULT VALUES'
-
-
-def test_insert_leaves_a_sole_primary_key_the_database_does_not_generate_to_the_database(instance):
-    """A table that is nothing but an ungenerated key still sends a values-less INSERT.
-
-    The node used to refuse this batch before the transaction opened. It no
-    longer decides: reflection describes columns and not triggers, so "no
-    default" is not the same as "nobody fills it in". The statement carries no
-    columns and the database answers -- SQLite stores NULL for a non-INTEGER
-    primary key, PostgreSQL and MySQL (in strict mode) reject the row and the
-    whole batch rolls back.
-    """
-    iglobal = instance.IGlobal
-    iglobal.table = 'codes'
-
-    instance.execute({'sql': 'CREATE TABLE codes (code TEXT PRIMARY KEY)'})
-    iglobal.schema = {name: (col_type, '') for name, col_type in _table_schema(iglobal, 'codes')}
-
-    captured = _captured_inserts(instance, [{'label': 'ignored'}])
-    assert len(captured) == 1
-    assert _statement_columns(captured[0][0]) == []
-
-    assert instance.execute({'sql': 'SELECT code FROM codes'})['rows'] == [{'code': None}]
-
-
-# ---------------------------------------------------------------------------
-# Generated-key presence is decided per row, not per batch
-# ---------------------------------------------------------------------------
-
-
-def test_insert_mixes_supplied_and_generated_keys_within_one_batch(instance):
-    """One row supplying the key must not make every other row bind NULL.
-
-    The decision used to be taken once per batch from the union of the rows'
-    keys, so a single row carrying ``id`` put ``id`` into every mapping and the
-    rows that omitted it bound NULL. SQLite happens to accept that for a rowid
-    alias; Postgres rejects the whole batch for a ``SERIAL NOT NULL`` key.
-    """
-    iglobal = instance.IGlobal
-    iglobal.table = 'widgets'
-
-    instance.execute({'sql': 'CREATE TABLE widgets (id INTEGER PRIMARY KEY, label TEXT)'})
-    iglobal.schema = {name: (col_type, '') for name, col_type in _table_schema(iglobal, 'widgets')}
-
-    captured = _captured_inserts(instance, [{'label': 'a'}, {'id': 42, 'label': 'b'}, {'label': 'c'}])
-
-    # Three contiguous runs, two distinct column sets, input order preserved.
-    assert [_statement_columns(stmt) for stmt, _ in captured] == [['label'], ['id', 'label'], ['label']]
-
-    rows = instance.execute({'sql': 'SELECT id, label FROM widgets ORDER BY id'})['rows']
-    assert [row['label'] for row in rows] == ['a', 'b', 'c']
-    assert {row['label']: row['id'] for row in rows}['b'] == 42
-    assert all(row['id'] is not None for row in rows)
-
-
-def test_insert_leaves_an_explicit_null_generated_key_to_the_database(instance):
-    """On the insert lane, an explicit null on a generated key means "no value".
-
-    The caller here is an upstream node, not a person: an LLM node, a JSON
-    mapper or a row round-tripped out of another table emits every schema key,
-    so it writes ``{'id': None}`` for a key it has no value for. Binding that
-    NULL is a not-null violation against Postgres' ``id SERIAL NOT NULL``, and
-    a silent one -- ``writeAnswers`` only logs. MySQL and SQLite generate a
-    value instead, which is why the column list, not the stored row, is what
-    this asserts.
-    """
-    iglobal = instance.IGlobal
-    iglobal.table = 'widgets'
-
-    instance.execute({'sql': 'CREATE TABLE widgets (id INTEGER PRIMARY KEY, label TEXT)'})
-    iglobal.schema = {name: (col_type, '') for name, col_type in _table_schema(iglobal, 'widgets')}
-
-    captured = _captured_inserts(instance, [{'id': None, 'label': 'a'}])
-    assert len(captured) == 1
-    statement, parameters = captured[0]
-    assert _statement_columns(statement) == ['label']
-    assert list(parameters) == ['a']
-
-    rows = instance.execute({'sql': 'SELECT id, label FROM widgets'})['rows']
-    assert rows == [{'id': 1, 'label': 'a'}]
-
-
-# ---------------------------------------------------------------------------
-# Columns the database fills in are left to the database, key or not
-# ---------------------------------------------------------------------------
-
-
-def test_insert_reads_an_explicit_null_on_a_not_null_default_as_omitted(instance):
-    """The case the narrow rule dropped: an explicit null on `NOT NULL DEFAULT`.
-
-    Same sender, same reason as the generated-key rule above -- an upstream
-    LLM or JSON-mapper node emits every schema key and writes null for the
-    ones it has no value for. Binding that NULL is a not-null violation, and
-    on the answers lane ``writeAnswers`` only logs, so the batch disappears
-    with one line. SQLite accepts the DEFAULT for an omitted column, which is
-    why the compiled column list, not just the stored row, is asserted.
-    """
-    iglobal = instance.IGlobal
-    iglobal.table = 'notes'
-
-    instance.execute({'sql': "CREATE TABLE notes (label TEXT, created_at TEXT NOT NULL DEFAULT 'now')"})
-    iglobal.schema = {name: (col_type, '') for name, col_type in _table_schema(iglobal, 'notes')}
-
-    columns = _compiled_insert_columns(instance, [{'label': 'a', 'created_at': None}])
-    assert columns == ['label']
-    assert instance.execute({'sql': 'SELECT label, created_at FROM notes'})['rows'] == [
-        {'label': 'a', 'created_at': 'now'}
-    ]
-
-
-def test_insert_reads_an_explicit_null_on_a_nullable_default_as_omitted(instance):
-    """One policy for every database-owned column, NOT NULL or not.
-
-    A nullable column with a DEFAULT could in principle take the caller's
-    NULL, but splitting the rule by nullability would mean the same emitted
-    row lands differently depending on a column attribute the sender cannot
-    see. The rule the READMEs state is the simple one: on the answers lane, a
-    null on a column the database fills in means "you fill it in".
-    """
-    iglobal = instance.IGlobal
-    iglobal.table = 'widgets'
-
-    instance.execute({'sql': "CREATE TABLE widgets (id INTEGER PRIMARY KEY, label TEXT, note TEXT DEFAULT 'unset')"})
-    iglobal.schema = {name: (col_type, '') for name, col_type in _table_schema(iglobal, 'widgets')}
-
-    columns = _compiled_insert_columns(instance, [{'label': 'a', 'note': None}])
-    assert columns == ['label']
-    assert instance.execute({'sql': 'SELECT label, note FROM widgets'})['rows'] == [{'label': 'a', 'note': 'unset'}]
-
-
-def test_insert_still_binds_an_explicit_null_on_a_column_the_database_does_not_own(instance):
-    """The rule stays narrow: no default, no identity, no generated key -> NULL.
-
-    This is what keeps the change from meaning "explicit nulls are ignored".
-    A plain nullable column with nothing behind it takes the null the caller
-    chose, exactly as an omitted column does.
-    """
-    iglobal = instance.IGlobal
-    iglobal.table = 'widgets'
-
-    instance.execute({'sql': 'CREATE TABLE widgets (id INTEGER PRIMARY KEY, label TEXT, note TEXT)'})
-    iglobal.schema = {name: (col_type, '') for name, col_type in _table_schema(iglobal, 'widgets')}
-
-    columns = _compiled_insert_columns(instance, [{'label': 'a', 'note': None}])
-    assert columns == ['label', 'note']
-    assert instance.execute({'sql': 'SELECT label, note FROM widgets'})['rows'] == [{'label': 'a', 'note': None}]
-
-
-def test_insert_groups_an_explicit_null_and_an_omission_into_one_run(instance):
-    """The two spellings of "the database decides" now compile to one statement.
-
-    Runs are split on a CHANGE of key set, so before this rule a batch that
-    alternated `{'created_at': None}` and omitted rows produced a separate
-    executemany per row. It does not remove the splitting -- a row that
-    genuinely supplies the column still differs -- it removes the split that
-    was an artefact of how the sender spelled "no value".
-    """
-    iglobal = instance.IGlobal
-    iglobal.table = 'notes'
-
-    instance.execute({'sql': "CREATE TABLE notes (label TEXT, created_at TEXT NOT NULL DEFAULT 'now')"})
-    iglobal.schema = {name: (col_type, '') for name, col_type in _table_schema(iglobal, 'notes')}
-
-    captured = _captured_inserts(
-        instance,
-        [{'label': 'a', 'created_at': None}, {'label': 'b'}, {'label': 'c', 'created_at': None}],
-    )
-    assert len(captured) == 1
-    assert _statement_columns(captured[0][0]) == ['label']
 
 
 def test_insert_leaves_a_new_not_null_default_column_to_the_database(instance):
@@ -1449,82 +1281,6 @@ def test_insert_leaves_a_new_not_null_default_column_to_the_database(instance):
 
     rows = instance.execute({'sql': 'SELECT q, created_at FROM answers ORDER BY q'})['rows']
     assert rows == [{'q': 'how', 'created_at': 'now'}, {'q': 'why', 'created_at': 'now'}]
-
-
-def test_insert_binds_a_supplied_value_over_a_server_default(instance):
-    """Leaving a defaulted column alone applies only when the row omits it."""
-    iglobal = instance.IGlobal
-    iglobal.table = 'notes'
-
-    instance.execute({'sql': "CREATE TABLE notes (label TEXT, created_at TEXT NOT NULL DEFAULT 'now')"})
-    iglobal.schema = {name: (col_type, '') for name, col_type in _table_schema(iglobal, 'notes')}
-
-    columns = _compiled_insert_columns(instance, [{'label': 'a', 'created_at': 'yesterday'}])
-    assert columns == ['label', 'created_at']
-    assert instance.execute({'sql': 'SELECT label, created_at FROM notes'})['rows'] == [
-        {'label': 'a', 'created_at': 'yesterday'}
-    ]
-
-
-def test_insert_still_binds_null_for_an_omitted_column_without_a_default(instance):
-    """Unchanged behaviour: only a DEFAULT makes an omitted column the database's.
-
-    A plain nullable column the rows do not carry is still bound NULL, which is
-    what makes a batch of ragged rows land with a consistent column set.
-    """
-    iglobal = instance.IGlobal
-    iglobal.table = 'widgets'
-
-    instance.execute({'sql': 'CREATE TABLE widgets (label TEXT, note TEXT)'})
-    iglobal.schema = {name: (col_type, '') for name, col_type in _table_schema(iglobal, 'widgets')}
-
-    columns = _compiled_insert_columns(instance, [{'label': 'a'}])
-    assert columns == ['label', 'note']
-    assert instance.execute({'sql': 'SELECT label, note FROM widgets'})['rows'] == [{'label': 'a', 'note': None}]
-
-
-def test_insert_omits_a_composite_primary_key_column_the_row_does_not_carry(instance):
-    """A half-supplied composite key is the database's call too, not the node's.
-
-    The omitted half is left out of that row's INSERT rather than bound NULL
-    or refused up front, so the two rows go out as two runs inside one
-    transaction. SQLite tolerates a NULL in a composite primary key; a database
-    that does not refuses the row and takes the whole batch down with it.
-    """
-    iglobal = instance.IGlobal
-    iglobal.table = 'pairs'
-
-    instance.execute({'sql': 'CREATE TABLE pairs (a INTEGER, b INTEGER, PRIMARY KEY (a, b))'})
-    iglobal.schema = {name: (col_type, '') for name, col_type in _table_schema(iglobal, 'pairs')}
-
-    captured = _captured_inserts(instance, [{'a': 1, 'b': 2}, {'a': 3}])
-    assert [_statement_columns(statement) for statement, _ in captured] == [['a', 'b'], ['a']]
-
-    rows = instance.execute({'sql': 'SELECT a, b FROM pairs ORDER BY a'})['rows']
-    assert rows == [{'a': 1, 'b': 2}, {'a': 3, 'b': None}]
-
-
-def test_insert_omits_a_text_primary_key_a_trigger_might_fill(instance):
-    """The trigger idiom dylan-savage raised in review item 6, as far as SQLite can model it.
-
-    A ``CHAR(36)``/``uuid`` primary key populated by a ``BEFORE INSERT`` trigger
-    reflects exactly like a text key nobody fills in, because reflection reads
-    columns and not triggers. The node used to refuse such a row before the
-    transaction opened, so the trigger never ran and -- on the answers lane,
-    where ``writeAnswers`` only logs -- the whole batch vanished with one line.
-    Now the column is simply left out of the statement, which is what lets the
-    trigger (or a default the reflection missed) supply it. SQLite cannot set a
-    column from a trigger, so what it demonstrates here is the omission itself:
-    the INSERT carries ``label`` only and the key is left to the database.
-    """
-    iglobal = instance.IGlobal
-    iglobal.table = 'codes'
-
-    instance.execute({'sql': 'CREATE TABLE codes (code TEXT PRIMARY KEY, label TEXT)'})
-    iglobal.schema = {name: (col_type, '') for name, col_type in _table_schema(iglobal, 'codes')}
-
-    assert _compiled_insert_columns(instance, [{'label': 'a'}]) == ['label']
-    assert instance.execute({'sql': 'SELECT code, label FROM codes'})['rows'] == [{'code': None, 'label': 'a'}]
 
 
 def test_insert_surfaces_the_drivers_refusal_of_an_ungenerated_primary_key(instance):
@@ -1558,33 +1314,6 @@ def test_insert_surfaces_the_drivers_refusal_of_an_ungenerated_primary_key(insta
 
     # One transaction wraps every run, so the row that WAS accepted is gone too.
     assert instance.execute({'sql': 'SELECT code FROM codes'})['rows'] == []
-
-
-def test_insert_still_lets_an_integer_primary_key_generate_itself(instance):
-    """The autoincrement case is untouched by the removal of the rejection."""
-    iglobal = instance.IGlobal
-    iglobal.table = 'widgets'
-
-    instance.execute({'sql': 'CREATE TABLE widgets (id INTEGER PRIMARY KEY, label TEXT)'})
-    iglobal.schema = {name: (col_type, '') for name, col_type in _table_schema(iglobal, 'widgets')}
-
-    assert _compiled_insert_columns(instance, [{'label': 'a'}]) == ['label']
-
-    rows = instance.execute({'sql': 'SELECT id, label FROM widgets'})['rows']
-    assert rows == [{'id': 1, 'label': 'a'}]
-
-
-def test_insert_lets_a_server_default_primary_key_generate_itself(instance):
-    """A reflected server_default counts as generated even on a TEXT key."""
-    iglobal = instance.IGlobal
-    iglobal.table = 'codes'
-
-    instance.execute({'sql': "CREATE TABLE codes (code TEXT PRIMARY KEY DEFAULT 'generated', label TEXT)"})
-    iglobal.schema = {name: (col_type, '') for name, col_type in _table_schema(iglobal, 'codes')}
-
-    columns = _compiled_insert_columns(instance, [{'label': 'a'}])
-    assert columns == ['label']
-    assert instance.execute({'sql': 'SELECT code, label FROM codes'})['rows'] == [{'code': 'generated', 'label': 'a'}]
 
 
 def test_a_failing_run_rolls_back_the_rows_of_every_other_run(instance):
@@ -1677,12 +1406,9 @@ def test_validate_query_accepts_a_statement_the_database_can_plan(instance):
         assert instance.IGlobal._validateQuery(conn, 'SELECT id FROM widgets') == (True, '')
 
 
-def test_get_sql_rejection_carries_no_statement_echo(instance, monkeypatch):
-    """The ungated lane: get_sql answers a rejected query without echoing it.
-
-    allow_execute is switched OFF here on purpose — get_sql never consults it,
-    which is exactly why this text had to stop being the SQLAlchemy repr.
-    """
+@pytest.mark.parametrize('lane', ['get_sql', 'get_data'])
+def test_rejection_carries_no_statement_echo(instance, monkeypatch, lane):
+    """Neither lane consults allow_execute, so it is off here; the rejection must still be formatted."""
     instance.IGlobal.allow_execute = False
     instance.IGlobal.max_validation_attempts = 1
     monkeypatch.setattr(
@@ -1691,29 +1417,12 @@ def test_get_sql_rejection_carries_no_statement_echo(instance, monkeypatch):
         _always_generates("SELECT secret FROM no_such_table WHERE token = 'hunter2'"),
     )
 
-    result = instance.get_sql({'question': 'show me the secrets'})
+    result = getattr(instance, lane)({'question': 'show me the secrets'})
 
     assert result['valid'] is False
     assert 'no such table' in result['error'].lower()
     assert '[SQL:' not in result['error']
     assert '[parameters:' not in result['error']
-    assert 'hunter2' not in result['error']
-
-
-def test_get_data_rejection_carries_no_statement_echo(instance, monkeypatch):
-    """get_data returns get_sql's dict untouched, so it leaked the same text."""
-    instance.IGlobal.allow_execute = False
-    instance.IGlobal.max_validation_attempts = 1
-    monkeypatch.setattr(
-        _TestableInstance,
-        '_buildSQLQueryOnce',
-        _always_generates("SELECT secret FROM no_such_table WHERE token = 'hunter2'"),
-    )
-
-    result = instance.get_data({'question': 'show me the secrets'})
-
-    assert result['valid'] is False
-    assert '[SQL:' not in result['error']
     assert 'hunter2' not in result['error']
 
 
