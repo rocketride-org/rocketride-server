@@ -840,7 +840,7 @@ def test_get_sql_surfaces_explain_error_not_rejected_sql():
 
     result = inst.get_sql({'question': 'all users'})
 
-    assert result == {'error': 'column "userz" does not exist', 'valid': False}
+    assert result == {'error': 'column "userz" does not exist', 'code': 'QUERY_VALIDATION_FAILED', 'valid': False}
 
 
 class _FakeInstance:
@@ -890,7 +890,10 @@ def test_write_questions_surfaces_explain_error_not_rejected_sql(is_valid_value)
     inst.writeQuestions(question)
 
     assert fake_instance.text_written == 'syntax error near FROM'
-    assert fake_instance.answer_written.getJson() == {'error': 'syntax error near FROM'}
+    assert fake_instance.answer_written.getJson() == {
+        'error': 'syntax error near FROM',
+        'code': 'QUERY_VALIDATION_FAILED',
+    }
 
 
 @pytest.mark.parametrize('is_valid_value', [True, 'true'])
@@ -952,7 +955,10 @@ def test_write_questions_emits_error_for_unsafe_sql_not_as_data():
     inst.writeQuestions(question)
 
     assert fake_instance.text_written == 'Generated query contains unsafe SQL'
-    assert fake_instance.answer_written.getJson() == {'error': 'Generated query contains unsafe SQL'}
+    assert fake_instance.answer_written.getJson() == {
+        'error': 'Generated query contains unsafe SQL',
+        'code': 'UNSAFE_SQL',
+    }
     assert fake_instance.table_written is None
 
 
@@ -993,7 +999,10 @@ def test_write_questions_reports_a_failed_execution_not_the_string_none():
     inst.writeQuestions(question)
 
     assert fake_instance.text_written == 'Query execution failed'
-    assert fake_instance.answer_written.getJson() == {'error': 'Query execution failed'}
+    assert fake_instance.answer_written.getJson() == {
+        'error': 'Query execution failed',
+        'code': 'QUERY_EXECUTION_FAILED',
+    }
     assert fake_instance.table_written is None
 
 
@@ -1058,22 +1067,52 @@ def _ask(inst, text='the question'):
 
 
 @pytest.mark.parametrize(
-    ('reply', 'explain_ok', 'rows', 'message'),
+    ('reply', 'explain_ok', 'rows', 'message', 'code'),
     [
-        ({'isValid': True, 'query': 'SELECT * FROM'}, False, None, 'syntax error near FROM'),
-        ({'isValid': True, 'query': 'DELETE FROM users'}, True, None, 'Generated query contains unsafe SQL'),
-        ({'isValid': False}, True, None, 'The LLM returned neither a query nor an answer'),
-        ({'isValid': True, 'query': 'SELECT 1'}, True, None, 'Query execution failed'),
+        ({'isValid': True, 'query': 'SELECT * FROM'}, False, None, 'syntax error near FROM', 'QUERY_VALIDATION_FAILED'),
+        (
+            {'isValid': True, 'query': 'DELETE FROM users'},
+            True,
+            None,
+            'Generated query contains unsafe SQL',
+            'UNSAFE_SQL',
+        ),
+        ({'isValid': False}, True, None, 'The LLM returned neither a query nor an answer', None),
+        ({'isValid': True, 'query': 'SELECT 1'}, True, None, 'Query execution failed', 'QUERY_EXECUTION_FAILED'),
     ],
     ids=['explain-exhausted', 'unsafe-sql', 'no-query', 'execution-failed'],
 )
-def test_every_failure_fails_a_table_only_question(reply, explain_ok, rows, message):
-    """With no lane that carries an error, each failure point fails the question instead of reporting nothing."""
+def test_every_failure_fails_a_table_only_question(reply, explain_ok, rows, message, code):
+    """With no lane that carries an error, each failure point fails the question with its message and code."""
     inst, fake_instance = _question_instance(reply, ['table'], explain_ok=explain_ok, rows=rows)
 
-    with pytest.raises(RuntimeError, match=message):
+    with pytest.raises(RuntimeError, match=message) as raised:
         _ask(inst)
+    assert getattr(raised.value, 'code', None) == code
     assert fake_instance.table_written is None
+
+
+@pytest.mark.parametrize(
+    ('tool', 'reply', 'packet'),
+    [
+        (
+            'get_sql',
+            {'isValid': True, 'query': 'DELETE FROM users'},
+            {'error': 'Generated query contains unsafe SQL', 'code': 'UNSAFE_SQL', 'sql': 'DELETE FROM users'},
+        ),
+        (
+            'get_data',
+            {'isValid': True, 'query': 'SELECT 1'},
+            {'error': 'Query execution failed', 'code': 'QUERY_EXECUTION_FAILED', 'sql': 'SELECT 1', 'rows': []},
+        ),
+    ],
+    ids=['unsafe-sql', 'execution-failed'],
+)
+def test_a_tool_refusal_carries_its_code_beside_its_message(tool, reply, packet):
+    """get_sql and get_data answer a refused query with a stable code next to the unchanged error text."""
+    inst, _ = _question_instance(reply, [], rows=None)
+
+    assert getattr(inst, tool)({'question': 'the question'}) == {**packet, 'valid': False}
 
 
 def test_an_unexpected_failure_reaches_the_lanes_as_a_fixed_message():
@@ -1099,8 +1138,12 @@ def test_an_unexpected_failure_of_a_table_only_question_raises_the_fixed_message
     assert raised.value.__suppress_context__
 
 
-# An error key the prompt never asked for: the LLM's own text, here echoing a statement
-_LLM_ERROR_REPLY = {'isValid': False, 'error': 'I would run SELECT token FROM users but the table is missing'}
+# An error key the prompt never asked for: the LLM's own text, here echoing a statement, and a code it made up
+_LLM_ERROR_REPLY = {
+    'isValid': False,
+    'error': 'I would run SELECT token FROM users but the table is missing',
+    'code': 'MADE_UP_BY_THE_LLM',
+}
 
 
 def test_an_error_the_llm_reports_reaches_the_lanes_as_a_fixed_message():
@@ -1252,7 +1295,10 @@ def test_write_questions_reports_a_clickhouse_failure_on_the_lanes():
     inst.writeQuestions(question)
 
     assert fake_instance.text_written == 'Query execution failed'
-    assert fake_instance.answer_written.getJson() == {'error': 'Query execution failed'}
+    assert fake_instance.answer_written.getJson() == {
+        'error': 'Query execution failed',
+        'code': 'QUERY_EXECUTION_FAILED',
+    }
 
 
 def _empty_widgets_global(base):

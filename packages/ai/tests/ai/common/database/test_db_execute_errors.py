@@ -214,7 +214,7 @@ _ERRORS = {
 
 @pytest.mark.parametrize('setup, call, exact, present, absent', list(_ERRORS.values()), ids=list(_ERRORS))
 def test_execute_error_text(instance, setup, call, exact, present, absent):
-    """A failed statement raises with the driver's own message and without SQLAlchemy's echo."""
+    """A failed statement raises with the driver's own message, without SQLAlchemy's echo and without a code."""
     if setup:
         instance.execute({'sql': setup})
 
@@ -223,6 +223,8 @@ def test_execute_error_text(instance, setup, call, exact, present, absent):
 
     message = str(excinfo.value)
     assert message.startswith('SQL execution failed: ')
+    # The driver's failure is not one the node can classify, so it carries no code
+    assert getattr(excinfo.value, 'code', None) is None
     if exact is not None:
         assert message == exact
     for text in present:
@@ -241,6 +243,53 @@ def test_execute_still_refuses_when_the_gate_is_off(instance):
     instance.IGlobal.allow_execute = False
     with pytest.raises(ValueError, match='allow_execute'):
         instance.execute({'sql': 'SELECT 1'})
+
+
+def _gate_off(inst):
+    """Switch the owner's allow_execute gate off."""
+    inst.IGlobal.allow_execute = False
+
+
+def _two_rows_over_a_cap_of_one(inst):
+    """Hold two rows in table ``t`` and cap execute's results at one row."""
+    inst.execute({'sql': 'CREATE TABLE t (v INTEGER)'})
+    inst.execute({'sql': 'INSERT INTO t VALUES (1), (2)'})
+    inst.IGlobal.max_execute_rows = 1
+
+
+# id: (setup, the call, the code, the exact message, which stays what it was before codes)
+_REFUSALS = {
+    'execute-disabled': (
+        _gate_off,
+        {'sql': 'SELECT 1'},
+        'EXECUTE_DISABLED',
+        'execute tool is disabled for this node (set allow_execute=true)',
+    ),
+    'row-limit-exceeded': (
+        _two_rows_over_a_cap_of_one,
+        {'sql': 'SELECT v FROM t'},
+        'ROW_LIMIT_EXCEEDED',
+        'EXECUTE query exceeded max_execute_rows=1',
+    ),
+    'invalid-statement': (
+        None,
+        {'sql': 'SELECT $2', 'params': [1]},
+        'INVALID_STATEMENT',
+        'placeholder $2 out of range for 1 param(s)',
+    ),
+}
+
+
+@pytest.mark.parametrize('setup, call, code, message', list(_REFUSALS.values()), ids=list(_REFUSALS))
+def test_a_refused_statement_carries_its_code(instance, setup, call, code, message):
+    """A statement the node refuses raises with a stable code beside its unchanged message."""
+    if setup:
+        setup(instance)
+
+    with pytest.raises((RuntimeError, ValueError)) as excinfo:
+        instance.execute(call)
+
+    assert (getattr(excinfo.value, 'code', None), str(excinfo.value)) == (code, message)
 
 
 # ---------------------------------------------------------------------------

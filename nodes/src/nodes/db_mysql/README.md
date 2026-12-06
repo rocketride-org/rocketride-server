@@ -166,6 +166,34 @@ differs: a statement it refuses aborts the whole transaction, so the node
 refuses the later commit rather than letting it degrade to a silent
 rollback.)
 
+### Error codes
+
+The refusals in the table below carry a stable `code` beside their message;
+the message itself is unchanged. `execute`, `begin`, `commit` and `rollback`
+raise it on the error the client receives, as they do
+`TRANSACTION_NOT_COMMITTED`. `get_data` and `get_sql` raise
+`GENERATED_QUERY_IN_TRANSACTION` and answer the other codes in a `code` field
+next to `error`. The `questions` lane writes `{"error": ..., "code": ...}` to
+its `answers` lane (the `text` lane carries the message alone), or raises the
+error when neither lane is wired. Every other error carries no code: a failure
+the database reports (`SQL execution failed: ...`, a failed `commit`), a
+failure of the LLM, and the node's other refusals, such as a malformed call,
+`begin` while a transaction is open, or a transaction call outside an open
+pipe. A missing code says only that the error is none of those in the table.
+Only `TRANSACTION_NOT_COMMITTED` means nothing was committed: a `commit`
+refused with any other code, or none, has an unknown outcome.
+
+| Code | Sent by | When |
+| --- | --- | --- |
+| `EXECUTE_DISABLED` | `execute`, `begin`, `commit`, `rollback` | **Allow direct query execution** is off. |
+| `INVALID_STATEMENT` | `execute` | The node's statement check refuses the statement before sending it, for example a `$n` past the end of `params`, or a `RELEASE` or `ROLLBACK TO` naming a savepoint the pipe does not hold (on PostgreSQL, once an earlier statement aborted the transaction, the refusal is the uncoded abort message instead). |
+| `ROW_LIMIT_EXCEEDED` | `execute` | The result has more rows than the row cap (25,000 by default). |
+| `GENERATED_QUERY_IN_TRANSACTION` | `get_data`, `get_sql`, `questions` | A transaction is open on the pipe. |
+| `UNSAFE_SQL` | `get_data`, `get_sql`, `questions` | The generated query fails the SELECT-only check. |
+| `QUERY_VALIDATION_FAILED` | `get_data`, `get_sql`, `questions` | The database refused the plan (EXPLAIN) of every generated attempt. |
+| `QUERY_EXECUTION_FAILED` | `get_data`, `questions` | The generated query failed when it ran; the cause is in the server log. |
+| `TRANSACTION_NOT_COMMITTED` | `commit`, or any call after the transaction was lost | Nothing of the pipe's transaction was committed (see above). |
+
 ## Configuration
 
 Choose a connection for the node (see Authentication), then set the database
