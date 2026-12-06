@@ -40,6 +40,8 @@ from typing import Any, List, Optional
 
 from rocketlib import debug, warning
 
+from .IGlobal import REQUEST_TIMEOUT
+
 #: The most a direct asset upload carries: TwelveLabs' limit for a local video or audio file.
 MAX_UPLOAD_BYTES = 200 * 1000 * 1000
 
@@ -163,7 +165,9 @@ def process_video(client: Any, video_path: str, instructions: List[str], name: s
                     'TwelveLabs could not process this video: the uploaded file is invalid, corrupt or unreadable'
                 )
             time.sleep(min(POLL_SECONDS, _time_left(deadline)))
-            asset = client.assets.retrieve(asset_id, request_options={'timeout_in_seconds': _time_left(deadline)})
+            # The client's own per-request timeout, or less when less is left of the cap: never more
+            timeout = min(REQUEST_TIMEOUT, _time_left(deadline))
+            asset = client.assets.retrieve(asset_id, request_options={'timeout_in_seconds': timeout})
             debug(f'TwelveLabs: asset {asset_id} status={asset.status}')
 
         # A ready answer that came after the cap does not start an analysis: the SDK's retries can outlast the

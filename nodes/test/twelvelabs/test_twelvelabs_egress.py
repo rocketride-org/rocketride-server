@@ -98,12 +98,14 @@ class _BaseClient:
         )
         self.multipart_upload = SimpleNamespace(create=_never, get_status=_never, report_chunk_batch=_never)
 
-    def _request(self, method: str, path: str, **kwargs: Any) -> Any:
+    def _request(self, method: str, path: str, request_options=None, **kwargs: Any) -> Any:
+        # As the SDK does (core/http_client.py): a request's timeout_in_seconds replaces the client's timeout
+        timeout = (request_options or {}).get('timeout_in_seconds', self._timeout)
         response = self._http.request(
             method,
             urljoin(f'{self._base}/', path),
             headers={'x-api-key': self._key},
-            timeout=self._timeout,
+            timeout=timeout,
             **kwargs,
         )
         response.raise_for_status()
@@ -120,7 +122,7 @@ class _BaseClient:
         return self._request('POST', 'assets', data=data, files={'file': file})
 
     def _retrieve_asset(self, asset_id: str, *, request_options=None) -> Any:
-        return self._request('GET', f'assets/{asset_id}')
+        return self._request('GET', f'assets/{asset_id}', request_options=request_options)
 
     def _delete_asset(self, asset_id: str, *, request_options=None) -> None:
         self._request('DELETE', f'assets/{asset_id}')
@@ -364,7 +366,8 @@ def test_a_video_is_analyzed_end_to_end_through_the_connections_url(node, monkey
         # The placeholder only: the proxy writes the connection's key into x-api-key
         assert request['headers']['x-api-key'] == PLACEHOLDER_KEY
         assert 'authorization' not in request['headers']
-    # Every request, the upload included, carries the SDK's 600 s, not httpx's 5 s default
+    # Every request, the upload included, carries the SDK's 600 s, not httpx's 5 s default: the retrieve's own
+    # timeout is the client's 600 s while more than that is left of the 15-minute cap
     assert iglobal.timeouts == [{'connect': 600.0, 'read': 600.0, 'write': 600.0, 'pool': 600.0}] * 4
 
     # The upload: a direct, multipart body many chunks long, the video in it byte for byte
@@ -567,17 +570,18 @@ def _clocked_client(monkeypatch, node, retrieve_takes: float, status: str):
 
 
 def test_the_last_sleep_and_retrieve_are_held_to_what_is_left_of_the_cap(node, monkeypatch, tmp_path):
-    """A poll near the cap sleeps only what is left, and no retrieve starts once the cap has passed."""
-    # The first poll sleeps 5 s, then its retrieve (given the 895 s left) takes 892 s: 3 s are left
-    seen, client = _clocked_client(monkeypatch, node, retrieve_takes=892, status='processing')
+    """A retrieve's timeout is the client's 600 s, or less near the cap; no retrieve starts once the cap has passed."""
+    # The first poll sleeps 5 s; its retrieve, 895 s being left, is given the client's 600 s and takes 592 s.
+    # The second sleeps 5 s (602 s on the clock); its retrieve is given the 298 s left and takes 592 s: past the cap
+    seen, client = _clocked_client(monkeypatch, node, retrieve_takes=592, status='processing')
     video = tmp_path / 'clip.mp4'
     video.write_bytes(b'video')
 
     with pytest.raises(RuntimeError, match='did not finish processing this video within 15 minutes'):
         node.driver.process_video(client, str(video), [])
 
-    assert seen['sleeps'] == [5, 3]
-    assert seen['timeouts'] == [895]
+    assert seen['sleeps'] == [5, 5]
+    assert seen['timeouts'] == [600, 298]
     assert seen['analyzed'] == []
     assert seen['deleted'] == ['asset-1']
 
@@ -591,7 +595,8 @@ def test_a_ready_answer_that_comes_after_the_cap_starts_no_analysis(node, monkey
     with pytest.raises(RuntimeError, match='did not finish processing this video within 15 minutes'):
         node.driver.process_video(client, str(video), [])
 
-    assert seen['timeouts'] == [895]
+    # Given the client's 600 s (895 s were left), the retrieve took 1000
+    assert seen['timeouts'] == [600]
     assert seen['analyzed'] == []
     assert seen['deleted'] == ['asset-1']
 

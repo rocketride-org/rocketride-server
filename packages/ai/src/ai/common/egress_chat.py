@@ -719,9 +719,10 @@ def _labelled_placeholder(match: re.Match, urls: Sequence[Tuple[int, int]] = ())
         The label and separator, then ``<redacted>`` and the value's trailing punctuation, or the match unchanged.
     """
     label, separator, value = match.group(1), match.group(2), match.group(3)
-    # A label inside a URL (?token=..., &api_key=...) is left to the URL pass, which takes the URL whole:
-    # this pass runs first, and a <redacted> put inside a URL would end the URL's match early
-    if any(start <= match.start() < end for start, end in urls):
+    # A label inside a URL (?token=..., &api_key=...), or a value that is a URL (token=https://...?sig=...),
+    # is left to the URL pass, which takes the URL whole: this pass runs first, and a <redacted> put inside a
+    # URL would end the URL's match early and leave the rest of its query showing
+    if any(start <= match.start() < end or start <= match.start(3) < end for start, end in urls):
         return match.group(0)
     # Quotes and brackets around the value stay, so the sentence still reads
     opened = value[: len(value) - len(value.lstrip(_VALUE_HEAD))]
