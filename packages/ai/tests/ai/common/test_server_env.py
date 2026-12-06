@@ -214,21 +214,75 @@ def test_the_server_exits_on_a_bad_broker_url(monkeypatch):
 #: Two environments every hosted task's start would refuse: a wide opt-in, and a credentialed private index
 _WIDE_OPT_IN = {'RR_SUBPROCESS_ENV': 'PATH, AWS_*', 'PATH': '/usr/bin'}
 _CREDENTIALED_INDEX = {'PIP_EXTRA_INDEX_URL': 'https://u:hunter2@private.example/simple', 'PATH': '/usr/bin'}
+#: And a credentialed URL in variables the tasks would get that are no index or proxy name (M3)
+_CREDENTIALED_OTHER = {
+    'PIP_CONSTRAINT': 'https://u:hunter2@private.example/c.txt',
+    'HF_ENDPOINT': 'https://u:hunter2@hf-mirror.example',
+    'ROCKETRIDE_REGISTRY_URL': 'https://u:hunter2@registry.example',
+    'PATH': '/usr/bin',
+}
 
 
-@pytest.mark.parametrize('environ', [_WIDE_OPT_IN, _CREDENTIALED_INDEX], ids=['wide opt-in', 'credentialed index'])
+@pytest.mark.parametrize(
+    'environ',
+    [_WIDE_OPT_IN, _CREDENTIALED_INDEX, _CREDENTIALED_OTHER],
+    ids=['wide opt-in', 'credentialed index', 'credentialed other'],
+)
 def test_a_hosted_server_refuses_to_start_in_the_words_a_tasks_start_would(environ):
     """The boot check and each task's start refuse in the same words; a self-hosted server starts."""
-    from ai.modules.task.task_engine import filter_subprocess_env
+    from ai.modules.task.task_engine import filter_subprocess_env, subprocess_env_refusals
 
     with pytest.raises(ValueError) as per_task:
         filter_subprocess_env(environ, hosted_or_shared_host=True)
     with pytest.raises(EnvironmentError) as boot:
         check_server_environment(environ, hosted=True)
 
-    assert str(per_task.value).rstrip('.') in str(boot.value)
+    refusals = subprocess_env_refusals(environ)
+    assert str(per_task.value) == ' '.join(refusals)
+    assert all(refusal.rstrip('.') in str(boot.value) for refusal in refusals)
     assert 'hunter2' not in str(boot.value)
+    for name in set(environ) - {'PATH', 'RR_SUBPROCESS_ENV'}:
+        assert f'{name} holds a URL with a user name or password in it' in str(boot.value)
     check_server_environment(environ)
+
+
+@pytest.mark.asyncio
+async def test_run_checks_its_tasks_environment_after_the_env_file_is_loaded(monkeypatch):
+    """M3(c): ``eaas.run`` calls the boot check, hosted, right AFTER ``WebServer`` (which loads the engine's .env)
+    and before anything else: removing the call, or moving it ahead of ``WebServer``, fails here (the variable only
+    the .env sets would be missed, and the server would go on to make itself private and add its modules).
+    """
+    import ai.modules.task.task_engine as engine
+    from ai import eaas
+
+    order = []
+
+    class Stop(Exception):
+        pass
+
+    class LoadsTheEnvFile:
+        """``WebServer`` as far as the boot needs it: constructing it loads the .env, which sets a variable."""
+
+        def __init__(self, *args, **kwargs):
+            order.append('WebServer')
+            monkeypatch.setenv('PIP_CONSTRAINT', 'https://u:hunter2@private.example/c.txt')
+
+        def use(self, *args, **kwargs):
+            order.append('use')
+            raise Stop
+
+    monkeypatch.delenv('PIP_CONSTRAINT', raising=False)
+    monkeypatch.delenv('RR_OAUTH_BROKER_URL', raising=False)
+    monkeypatch.delenv('RR_SUBPROCESS_ENV', raising=False)
+    monkeypatch.setattr(engine, '_is_saas_engine', lambda: True)
+    monkeypatch.setattr(eaas, 'WebServer', LoadsTheEnvFile)
+    monkeypatch.setattr(eaas, '_require_writable_task_data', lambda: None)
+    monkeypatch.setattr(eaas, '_make_engine_private', lambda: order.append('private'))
+
+    with pytest.raises(SystemExit, match='PIP_CONSTRAINT holds a URL with a user name or password in it') as exited:
+        await eaas.run({'port': 5599, 'host': '127.0.0.1'})
+    assert 'hunter2' not in str(exited.value)
+    assert order == ['WebServer']
 
 
 def test_a_hosted_servers_task_environment_is_named_beside_a_retired_setting():

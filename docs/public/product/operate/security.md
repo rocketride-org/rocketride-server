@@ -76,7 +76,8 @@ whatever `RR_SUBPROCESS_ENV` says:
 
 - no `AWS_*`, `GOOGLE_*`, `AZURE_*`, `CLOUDSDK_*`, `GCE_*` or `KUBERNETES_*`
   variable passes, nor `MSI_ENDPOINT`, `MSI_SECRET`, `IDENTITY_ENDPOINT`,
-  `IDENTITY_HEADER`, the Hugging Face tokens or `HF_TOKEN_PATH`. An
+  `IDENTITY_HEADER`, the Hugging Face tokens, `HF_TOKEN_PATH`, or the pip and
+  uv configuration files `PIP_CONFIG_FILE` and `UV_CONFIG_FILE`. An
   `RR_SUBPROCESS_ENV` entry naming one of them exactly is not an error: the
   task simply does not get it. The task gets
   `HF_HUB_DISABLE_IMPLICIT_TOKEN=1`, so the Hugging Face library attaches no
@@ -87,32 +88,43 @@ whatever `RR_SUBPROCESS_ENV` says:
   engine does not start, and no task starts, until the entry is replaced by
   the names the tasks need. The error names the entry
 - a variable that passes only by a prefix (a `ROCKETRIDE_` one included) does
-  not pass when its name looks like a secret: a whole `_`-separated part of it
-  is `TOKEN`, `TOKENS`, `AUTHTOKEN`, `APITOKEN`, `ACCESSTOKEN`,
-  `SESSIONTOKEN`, `BEARER`, `KEY`, `KEYS`, `APIKEY`, `APIKEYS`, `ACCESSKEY`,
-  `SECRETKEY`, `PRIVATEKEY`, `SECRET`, `SECRETS`, `CLIENTSECRET`, `PASSWORD`,
-  `PASSWORDS`, `PASSWD`, `PASS`, `PASSPHRASE`, `PWD`, `CREDENTIAL`,
-  `CREDENTIALS`, `CREDS` or `AUTH`. A part that only begins with one does not
-  count, so `TOKENIZERS_PARALLELISM`, `KEYBOARD_LAYOUT` and
-  `PIP_KEYRING_PROVIDER` pass. A name you list exactly in `RR_SUBPROCESS_ENV`
-  passes
-- a package index, find-links, mirror or proxy variable (`PIP_INDEX_URL`,
+  not pass when its name looks like a secret: a `_`-separated part of it
+  starts or ends with `TOKEN`, `TOKENS`, `AUTHTOKEN`, `APITOKEN`,
+  `ACCESSTOKEN`, `SESSIONTOKEN`, `BEARER`, `KEY`, `KEYS`, `APIKEY`,
+  `APIKEYS`, `ACCESSKEY`, `SECRETKEY`, `PRIVATEKEY`, `SECRET`, `SECRETS`,
+  `CLIENTSECRET`, `PASSWORD`, `PASSWORDS`, `PASSWD`, `PASS`, `PASSPHRASE`,
+  `PWD`, `CREDENTIAL`, `CREDENTIALS`, `CREDS` or `AUTH` (so
+  `ROCKETRIDE_OPENAI_KEY2`, `ROCKETRIDE_AUTHORIZATION` and
+  `ROCKETRIDE_DBPASSWORD` stay behind too). The known settings this would
+  catch pass by name: `TOKENIZERS_PARALLELISM`, `TIKTOKEN_CACHE_DIR`,
+  `PIP_KEYRING_PROVIDER`, `UV_KEYRING_PROVIDER` and `PYTHON_KEYRING_BACKEND`.
+  Any other name you list exactly in `RR_SUBPROCESS_ENV` passes
+- a variable the task would get whose value holds a URL with a user name or
+  password in it (`scheme://user:password@host`, in any item of a list
+  separated by spaces or commas), whatever its name (`PIP_CONSTRAINT`,
+  `HF_ENDPOINT`, a `ROCKETRIDE_` variable), is refused: the engine does not
+  start, and no task starts, until it is set without credentials or unset. So
+  is a package index, find-links, mirror or proxy variable (`PIP_INDEX_URL`,
   `PIP_EXTRA_INDEX_URL`, `PIP_FIND_LINKS`, `PIP_PROXY`, `UV_INDEX_URL`,
   `UV_EXTRA_INDEX_URL`, `UV_DEFAULT_INDEX`, `UV_INDEX`, `UV_FIND_LINKS`,
   `UV_PYTHON_INSTALL_MIRROR`, `UV_PYPY_INSTALL_MIRROR`, `UV_PUBLISH_URL`,
   `UV_PUBLISH_CHECK_URL`, `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`,
-  `FTP_PROXY`) holding a URL with a user name or password in it is refused:
-  the engine does not start, and no task starts, until it is set without
-  credentials or unset. Leaving it out would send package installs to the
-  public index, or out without the proxy. The error names the variable,
-  never its value. Any `@` after a URL's scheme counts, so write an `@` in a
-  path as `%40`
+  `FTP_PROXY`) holding `user:password@host` without a scheme. Leaving it out
+  would send package installs to the public index, or out without the proxy.
+  The error names the variable, never its value. Any `@` after a URL's scheme
+  counts, so write an `@` in a path as `%40`. Only the URL's user name and
+  password are looked at: a token in a URL's path or query
+  (`https://host/<token>/simple`, `?token=`) is not seen, so give a hosted
+  engine an index that needs none
 - a pipeline's own arguments carry options only, and of the engine's options
-  only `--trace`: any other argument is not passed to the task, and any other
-  option (`--log.file`, `--paths.*` and the like) refuses the run, naming it.
-  An argument holding `$ENV[` (any case) refuses the run, and so does a
-  `--trace` value written in anything but letters, digits and `_ . , : + = -`;
-  the same holds for the `trace` parameter of `POST /task`
+  only `--trace`: any other argument (one not starting with `-`), any other
+  option (`--log.file`, `--paths.*` and the like) and the pipeline's own copy
+  of an option the engine sets (listed below) refuses the run, naming the
+  option, never its value. An argument that could spell `$ENV[` (any case,
+  with each `%name%` in it able to stand for any text) refuses the run, and
+  so does a `--trace` value that is not the engine's own trace level names
+  (such as `debugOut`), separated by commas without spaces; the same holds for
+  the `trace` parameter of `POST /task`
 - a secure parameter whose decrypted value holds `$ENV[`, or fills a
   placeholder whose value does, refuses the run, like any other value
 
@@ -120,8 +132,10 @@ On every engine, a pipeline's own copy of an option the engine sets on a
 task's command line is not passed to the task: `--autoterm`, `--monitor`,
 `--data_port`, `--data_host`, `--data_token_sha256`, `--oauth-broker`,
 `--media-ffmpeg`, `--media-ffmpeg-timeout` and `--dumps`, written with `=` or
-as two arguments, in any case. Its own `--modelserver` is dropped where the
-engine names a model server, and on a hosted engine always.
+as two arguments, in any case, nor is its own `--modelserver` where the
+engine names a model server. A self-hosted engine drops each without a word;
+a hosted engine refuses the run, naming the option (its own `--modelserver`
+always).
 
 Three server settings reach a task without being in its environment. The
 server reads `RR_OAUTH_BROKER_URL` (a self-hosted OAuth broker),

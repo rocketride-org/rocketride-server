@@ -196,12 +196,12 @@ def test_task_execute_forwards_trace_flag(monkeypatch):
 
     app = _build_app(task_exec_mod.task_Execute, path='/exec', method='POST')
     r = TestClient(app).post(
-        '/exec?trace=verbose',
+        '/exec?trace=debugOut',
         json={'components': []},
         headers={'authorization': 'Bearer ak_test'},
     )
     assert r.status_code == 200
-    assert client.use.await_args.kwargs['args'] == ['--trace=verbose']
+    assert client.use.await_args.kwargs['args'] == ['--trace=debugOut']
 
 
 def test_task_execute_returns_error_envelope_on_client_failure(monkeypatch):
@@ -290,10 +290,26 @@ def _hosted(monkeypatch, hosted):
     monkeypatch.setattr(engine, '_is_saas_engine', lambda: hosted)
 
 
-@pytest.mark.parametrize('trace', ['$ENV[ROCKETRIDE_OPENAI_KEY]', 'x$env[HOME]', '%trace%', 'a;b', 'a b'])
-def test_task_execute_on_a_hosted_engine_refuses_a_trace_that_is_no_trace_level(monkeypatch, trace):
-    """Item 5: on a hosted engine a trace holding $ENV[ (any case), or not written as a trace level, refuses the
-    run in words, never quoting it; a self-hosted engine forwards it as before.
+@pytest.mark.parametrize(
+    ('trace', 'words'),
+    [
+        ('$ENV[ROCKETRIDE_OPENAI_KEY]', 'holds $ENV[...]'),
+        ('x$env[HOME]', 'holds $ENV[...]'),
+        # A %name% the engine substitutes, standing for text that completes the macro
+        ('$%trace%[HOME]', 'holds $ENV[...]'),
+        # Not the engine's trace level names: ENV would make %trace% the very text the macro needs
+        ('ENV', "not one of the engine's trace levels"),
+        ('%trace%', "not one of the engine's trace levels"),
+        ('a;b', "not one of the engine's trace levels"),
+        ('a b', "not one of the engine's trace levels"),
+        ('a,b', "not one of the engine's trace levels"),
+        ('debugOut, Dev', "not one of the engine's trace levels"),
+    ],
+)
+def test_task_execute_on_a_hosted_engine_refuses_a_trace_that_is_no_trace_level(monkeypatch, trace, words):
+    """Item 5: on a hosted engine a trace that could spell $ENV[ (any case, a %name% standing for any text), or
+    that is not the engine's own trace level names, refuses the run in words naming which, never quoting it; a
+    self-hosted engine forwards it as before.
     """
     client = MagicMock()
     client.connect = AsyncMock()
@@ -305,7 +321,7 @@ def test_task_execute_on_a_hosted_engine_refuses_a_trace_that_is_no_trace_level(
     _hosted(monkeypatch, True)
     r = TestClient(app).post('/exec', params={'trace': trace}, json={'components': []}, headers=_AUTH)
     assert r.status_code == 400
-    assert 'hosted engine' in r.text and 'OPENAI' not in r.text and 'HOME' not in r.text
+    assert words in r.text and 'OPENAI' not in r.text and 'HOME' not in r.text
     client.use.assert_not_awaited()
 
     _hosted(monkeypatch, False)
@@ -314,9 +330,9 @@ def test_task_execute_on_a_hosted_engine_refuses_a_trace_that_is_no_trace_level(
     assert client.use.await_args.kwargs['args'] == [f'--trace={trace}']
 
 
-@pytest.mark.parametrize('trace', ['debugOut', 'Dev', 'a,b'])
+@pytest.mark.parametrize('trace', ['debugOut', 'Dev', 'DEBUGOUT', 'debugOut,debugProtocol'])
 def test_task_execute_on_a_hosted_engine_forwards_a_trace_level(monkeypatch, trace):
-    """Item 5: a trace level passes on a hosted engine."""
+    """Item 5: the engine's trace level names, in any case, comma-separated, pass on a hosted engine."""
     client = MagicMock()
     client.connect = AsyncMock()
     client.disconnect = AsyncMock()

@@ -13,16 +13,17 @@ starts with ``$ENV[NAME]`` becomes the task process's value of NAME
 whatever the platform left in a task's environment, so the server refuses such
 a pipeline at every start and at validate, naming the component and the field,
 never the value. The check is wider than the engine's trigger so it is never
-narrower: any case, anywhere in a key or a value, at any depth, also after the
-engine's ``%name%`` macros are removed (one that expands to nothing could leave
-``$ENV[`` at the start). A self-hosted engine is unchanged.
+narrower: any case, anywhere in a key or a value, at any depth, with each of
+the engine's ``%name%`` macros able to stand for any text (it is substituted
+first: an empty one, or ``%trace%`` holding the --trace value a pipeline
+chose, could complete ``$ENV[``). A self-hosted engine is unchanged.
 """
 
 from __future__ import annotations
 
 import pytest
 
-from ai.modules.task.pipeline import ENGINE_ENV_MACRO_REFUSED, engine_env_macro_errors
+from ai.modules.task.pipeline import ENGINE_ENV_MACRO_REFUSED, _holds_engine_env_macro, engine_env_macro_errors
 
 #: A value the engine would expand into the platform's key.
 _MACRO = '$ENV[ROCKETRIDE_OPENAI_KEY]'
@@ -48,6 +49,11 @@ def _pipeline(config):
         ({'apikey': ' ' + _MACRO}, 'config.apikey'),
         ({'apikey': '%trace%' + _MACRO}, 'config.apikey'),
         ({'apikey': '$EN%x%V[ROCKETRIDE_OPENAI_KEY]'}, 'config.apikey'),
+        # Split by macros that stand for text: none of these holds $ENV[ as written, or with its macros removed
+        ({'apikey': '$%trace%[ROCKETRIDE_OPENAI_KEY]'}, 'config.apikey'),
+        ({'apikey': '%trace%ENV[ROCKETRIDE_OPENAI_KEY]'}, 'config.apikey'),
+        ({'apikey': '$E%x%V[ROCKETRIDE_OPENAI_KEY]'}, 'config.apikey'),
+        ({'apikey': '$%a%%b%[ROCKETRIDE_OPENAI_KEY]'}, 'config.apikey'),
         # A key as well as a value
         ({_MACRO: 'x'}, f'config.{_MACRO}'),
     ],
@@ -72,10 +78,54 @@ def test_the_pipelines_own_fields_are_read_too():
         {'apikey': '${ROCKETRIDE_OPENAI_KEY}'},
         {'apikey': 'sk-literal', 'path': '%execPath%/models', 'note': 'costs $5 per run'},
         {'headers': [{'name': 'X', 'value': 'ENV[not a macro]'}]},
+        {'note': 'costs 5%', 'ratio': 'a%b', 'both': '50% of 20%'},
     ],
 )
 def test_a_pipeline_without_the_macro_passes(config):
     assert engine_env_macro_errors(_pipeline(config)) == []
+
+
+@pytest.mark.parametrize(
+    ('text', 'values'),
+    [
+        # %trace% is the --trace value (engLib/core/init.cpp:136): a pipeline's own --trace=ENV, say
+        ('$%trace%[ROCKETRIDE_DB_DSNS]', {'trace': 'ENV'}),
+        ('%trace%ENV[ROCKETRIDE_DB_DSNS]', {'trace': '$'}),
+        ('$E%x%V[ROCKETRIDE_DB_DSNS]', {'x': 'N'}),
+        ('$%a%%b%[ROCKETRIDE_DB_DSNS]', {'a': 'E', 'b': 'NV'}),
+    ],
+)
+def test_a_macro_completed_by_a_variable_with_a_value_is_refused(text, values):
+    """With the values substituted, as the engine does before it looks (Vars.hpp expandInplace), each text starts
+    with $ENV[: the check refuses the text as written, before any value is known.
+    """
+    expanded = text
+    for name, value in values.items():
+        expanded = expanded.replace(f'%{name}%', value)
+    assert expanded.startswith('$ENV[')
+
+    assert _holds_engine_env_macro(text) is True
+    assert engine_env_macro_errors(_pipeline({'dsn': text})) != []
+
+
+@pytest.mark.parametrize('text', ['%execPath%/models', 'costs 5%', 'a%b', '%cwd%\\data', 'ENV[x]', '$ENV'])
+def test_text_that_cannot_spell_the_macro_passes(text):
+    """Neither the text's own characters nor any value of its macros can make it start with $ENV[ (a macro's value
+    would have to hold all of $ENV[ itself, which the one value a pipeline chooses, %trace%, never may).
+    """
+    assert _holds_engine_env_macro(text) is False
+
+
+def test_a_long_run_of_macros_is_read_in_linear_time():
+    """A tenant's text is read at validate and at every start: 20,000 macros, with and without the macro after them,
+    are read at once (as written, the spellings backtracked cubically: 2,000 macros took 20 s).
+    """
+    import time
+
+    start = time.perf_counter()
+    assert _holds_engine_env_macro('%%' * 20000) is False
+    assert _holds_engine_env_macro('%%' * 20000 + '[x]') is True
+    assert time.perf_counter() - start < 1.0
 
 
 @pytest.mark.parametrize('saas', [True, False])

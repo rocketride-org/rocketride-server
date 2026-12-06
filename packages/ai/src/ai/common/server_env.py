@@ -86,9 +86,10 @@ def check_server_environment(environ: Optional[Mapping[str, str]] = None, *, hos
     On a hosted engine, whose every task shares its host, the environment its
     tasks would be handed is checked too, with the words each task's start
     would refuse in (task_engine ``subprocess_env_refusals``): an
-    ``RR_SUBPROCESS_ENV`` entry the engine would have to narrow, and a package
-    index or proxy variable carrying a user name or password. Each task's start
-    checks again, as a guard.
+    ``RR_SUBPROCESS_ENV`` entry the engine would have to narrow, and a
+    variable the tasks would get (or a package index or proxy variable)
+    holding a URL with a user name or password, whatever its name. Each
+    task's start checks again, as a guard.
 
     Args:
         environ: The environment to check (default: this process's).
