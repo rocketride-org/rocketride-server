@@ -122,9 +122,10 @@ def _when_problems(definitions: Dict[str, Any], schema_of) -> list:
 
     problems = []
     for name, definition in sorted(_with_credentials_block(definitions).items()):
-        raw = definition['credentials'].get('when')
-        if raw is None:
+        # A block with no member has none; an explicit null is a when read_when refuses
+        if 'when' not in definition['credentials']:
             continue
+        raw = definition['credentials']['when']
         schema = schema_of(name)
         if schema is None:
             problems.append(f'{name}: carries "when", but no engine-resolved schema to check it against')

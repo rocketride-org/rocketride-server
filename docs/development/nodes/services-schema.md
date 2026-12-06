@@ -330,7 +330,14 @@ keep working with none:
   a key whose path the `secure` list names (and the tree does not hold) is
   SET, an opaque value that no text and no `null` matches. So a `when` lists
   only `[null]` for a secret setting (whether it is set): a Slack pipe saved
-  with its webhook URL stays in webhook mode.
+  with its webhook URL stays in webhook mode. The engine lifts only a secret
+  that holds a value: an empty one (`null`, blank text, `[]`, `{}`) stays in
+  the tree, unlisted, so the server reads it empty as the node does. A pipe
+  an older engine saved with an empty secret listed reads as set on the
+  server and empty in the node: its node says so at start ("<setting> is
+  saved empty: choose a ... connection for this node, or save the pipe
+  again"), and its next save unlists it. Only a setting the schema declares
+  secret is read so: a hand-edited list naming another key changes nothing.
 - **A config that does not resolve** (a pipe being edited) is read as
   stored: each key's root value, else the schema default; a key the schema
   declares with no default and the config does not set is empty, as the

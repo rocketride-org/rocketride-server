@@ -161,6 +161,8 @@ def test_a_block_without_when_reads_as_it_did_before_when_existed():
     'when, said',
     [
         ('auth', "is an object of the node's root setting to the values it holds for"),
+        # An explicit null is no when, refused as the engine's checkWhen refuses it (L-2)
+        (None, "is an object of the node's root setting"),
         (['auth'], "is an object of the node's root setting"),
         ({}, "is an object of the node's root setting"),
         ({'': ['key']}, 'names a setting with no name'),
@@ -352,6 +354,8 @@ def test_a_when_lists_only_null_for_a_secret_setting_or_one_that_never_holds_tex
         ({}, True),
         # The tree's own value wins, as the engine's decrypt keeps a value that is already set
         ({'secretHook': '', 'secureParameters': {'secure': ['secretHook'], 'token': 'CT'}}, True),
+        # A stored null is a value the decrypt keeps too (L-3): the node reads it empty, and so does the server
+        ({'secretHook': None, 'secureParameters': {'secure': ['secretHook'], 'token': 'CT'}}, True),
         # Another path encrypted says nothing of this one
         ({'secureParameters': {'secure': ['advanced.region'], 'token': 'CT'}}, True),
         # Not resolved: the encrypted path still counts as set
@@ -361,6 +365,15 @@ def test_a_when_lists_only_null_for_a_secret_setting_or_one_that_never_holds_tex
 def test_a_secret_setting_named_in_secure_parameters_is_present(resolved, stored, expected):
     decl = CredentialDecl('qdrant', when=(('secretHook', (None,)),))
     assert applies(decl, STORE, stored) is expected
+
+
+def test_a_listed_setting_the_schema_does_not_declare_secret_is_read_as_its_value(resolved):
+    """L-1: the engine lists only secret settings; a hand-edited list naming a mode key never switches the mode."""
+    decl = CredentialDecl('qdrant', when=(('auth', ('key',)),))
+    edited = {'secureParameters': {'secure': ['auth'], 'token': 'CT'}}
+    # auth is no secret: the listing is ignored, its default (key) is read, and the declaration applies
+    assert applies(decl, STORE, edited) is True
+    assert applies(decl, STORE, {'auth': 'connection', **edited}) is False
 
 
 def test_a_declaration_without_when_applies_to_every_node_and_resolves_nothing(stores, monkeypatch):
@@ -585,16 +598,61 @@ def _encrypted(*paths: str) -> Dict[str, Any]:
     return {'secureParameters': {'secure': list(paths), 'token': _CIPHERTEXT}}
 
 
-#: (node id, provider, config, whether it needs a connection): each pipe plaintext, then as saved.
+#: Each fixture's ``"secret": true`` settings, by path, as the engine registers them.
+SECRET_PATHS = {SLACK: ('webhookUrl',), GITHUB: ('pat.token', 'credentialMap')}
+
+
+def _is_empty(value: Any) -> bool:
+    """What the engine's encrypt leaves in the tree: null, blank text, an empty array or object."""
+    return value is None or (isinstance(value, str) and not value.strip()) or value in ([], {})
+
+
+def _saved(provider: str, config: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    ``config`` as the engine's encrypt stores it (``PipelineConfig::encryptSection``).
+
+    Each secret setting that holds a value moves into ``secureParameters``
+    (its path listed, the value in a ciphertext the server never opens); an
+    EMPTY one stays in the tree as typed, unlisted, so the server reads it
+    empty as the node does. Listed, an empty secret read as set on the
+    server while the node read it empty (the saved-empty review finding).
+    """
+    out = copy.deepcopy(config)
+    listed = []
+    for path in SECRET_PATHS[provider]:
+        *parents, leaf = path.split('.')
+        node = out
+        for part in parents:
+            node = node.get(part) if isinstance(node, dict) else None
+        if not isinstance(node, dict) or leaf not in node or _is_empty(node[leaf]):
+            continue
+        del node[leaf]
+        listed.append(path)
+    return {**out, **_encrypted(*listed)} if listed else out
+
+
+#: (node id, provider, config, whether it needs a connection): each pipe plaintext, then as the
+#: engine saves it. A secret saved EMPTY stays in the tree, so its pipe needs what it needed typed.
 SAVED_CASES = [
     ('slack_hook', SLACK, {'webhookUrl': 'https://hooks.slack.com/services/T/B/X', 'channel': 'c'}, False),
-    ('slack_hook_saved', SLACK, {'channel': 'c', **_encrypted('webhookUrl')}, False),
+    ('slack_hook_saved', SLACK, _saved(SLACK, {'webhookUrl': 'https://hooks.slack.com/services/T/B/X'}), False),
     ('slack_bot', SLACK, {'channel': 'c'}, True),
+    ('slack_bot_saved_empty_url', SLACK, _saved(SLACK, {'webhookUrl': '', 'channel': 'c'}), True),
     ('gh_map', GITHUB, {'pat': {'token': 't'}, 'credentialMap': ['acme/*']}, False),
-    ('gh_map_saved', GITHUB, _encrypted('pat.token', 'credentialMap'), False),
-    ('gh_pat_saved', GITHUB, _encrypted('pat.token'), True),
+    ('gh_map_saved', GITHUB, _saved(GITHUB, {'pat': {'token': 't'}, 'credentialMap': ['acme/*']}), False),
+    ('gh_pat_saved', GITHUB, _saved(GITHUB, {'pat': {'token': 't'}}), True),
+    ('gh_pat_saved_empty_map', GITHUB, _saved(GITHUB, {'pat': {'token': 't'}, 'credentialMap': []}), True),
     ('gh_app', GITHUB, {'authType': 'app', 'app': {'appId': '7'}}, False),
 ]
+
+
+def test_the_saved_cases_are_saved_as_the_engine_stores_them():
+    """The model of the encrypt: a set secret is listed and leaves the tree, an empty one stays unlisted."""
+    cases = {node_id: config for node_id, _provider, config, _needs in SAVED_CASES}
+    assert cases['slack_hook_saved'] == _encrypted('webhookUrl')
+    assert cases['slack_bot_saved_empty_url'] == {'webhookUrl': '', 'channel': 'c'}
+    assert cases['gh_map_saved'] == {'pat': {}, **_encrypted('pat.token', 'credentialMap')}
+    assert cases['gh_pat_saved_empty_map'] == {'pat': {}, 'credentialMap': [], **_encrypted('pat.token')}
 
 
 @pytest.fixture
@@ -643,7 +701,7 @@ async def test_a_saved_pipes_validation_asks_what_its_plaintext_asks(saved, keyr
         [_component(*case[:3]) for case in SAVED_CASES], org_id='org-1', user_id='user-a', team_id='team-1', key=DEV_KEY
     )
     assert [entry['id'] for entry in check.bindings] == NEEDING
-    assert {error['id'] for error in check.errors} <= set(NEEDING)
+    assert sorted(error['id'] for error in check.errors) == sorted(NEEDING), check.errors
 
 
 @pytest.mark.asyncio

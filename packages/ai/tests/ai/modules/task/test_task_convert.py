@@ -3733,6 +3733,26 @@ def test_a_conditional_drop_of_an_encrypted_token_removes_the_whole_block_when_n
     assert resolveConfig(GITHUB_SCHEMA, _decrypted(converted)).to_dict()['credentialMap'] == []
 
 
+def test_a_pat_pipe_saved_with_an_empty_map_loses_its_encrypted_token_as_one_with_no_map_does():
+    """
+    The engine leaves an empty map in the tree, unlisted: the map is empty here as in the node, so the token goes.
+
+    Listed (as an older engine saved it), the empty map read as one with rows and the token stayed,
+    while the node read it empty and asked for a connection the server never chose.
+    """
+    saved = {'pat': {}, 'credentialMap': [], 'secureParameters': {'secure': ['pat.token'], 'token': 'ZW5j'}}
+    result, converted = _github(saved)
+
+    assert result.errors == []
+    assert converted == {'pat': {}, 'credentialMap': []}
+    assert _messages(result.warnings) == [
+        'removed pat.token, which tool_github no longer takes in this configuration; '
+        'the rest of its config is kept as written',
+        'tool_github no longer holds pat.token: make a tool_github connection with that key and choose it for this '
+        'node (Settings > Agent Connections), and rotate the key if this pipe was shared',
+    ]
+
+
 def test_a_conditional_drop_of_an_encrypted_token_keeps_the_block_another_secret_needs():
     saved = {'authType': 'pat', 'secureParameters': {'secure': ['pat.token', 'app.privateKey'], 'token': 'ZW5j'}}
     result, converted = _github(saved)
@@ -3751,7 +3771,16 @@ def test_a_conditional_drop_of_an_encrypted_token_keeps_the_block_another_secret
 
 
 def test_an_encrypted_map_keeps_the_token_as_a_plaintext_map_does():
-    # The map is set (encrypted): the token's when is false, and nothing is stripped
+    """
+    A map the engine encrypted holds rows: the token's when is false, and nothing is stripped.
+
+    The engine lists a secret only when it holds a value (an empty one stays in
+    the tree, unlisted: PipelineConfig::encryptSection), so a listed map is a
+    map with rows, as a plaintext one is. A pipe an OLDER engine saved with an
+    empty map listed cannot be told from this here (the server never
+    decrypts): its token is kept, and the node's start says the map is saved
+    empty and to choose a connection or save the pipe again, which unlists it.
+    """
     saved = {'secureParameters': {'secure': ['pat.token', 'credentialMap'], 'token': 'ZW5j'}}
     result, converted = _github(saved)
 

@@ -606,7 +606,8 @@ def credential_decl(
     ctype = table.get(kind)
     patterns = ctype is not None and ctype.scope_patterns
     needs = _read_needs(block.get('needs'), kind, ctype)
-    when = read_when(block.get('when'), schema)
+    # No member is no when; an explicit null is refused by read_when, as the engine's checkWhen refuses it
+    when = read_when(block['when'], schema) if 'when' in block else ()
     return CredentialDecl(kind, tuple(scopes), rule, login, matches, patterns, needs, when)
 
 
@@ -668,12 +669,12 @@ def read_when(
     lists, is the server's check, which sees the node's schema.
 
     Args:
-        raw: The ``when`` as authored, or None.
+        raw: The ``when`` as authored.
         schema: The node's engine-resolved schema; None checks the shape only.
         where: What the refusal names it as.
 
     Returns:
-        ``(key, values)`` pairs, in the block's order; none when absent.
+        ``(key, values)`` pairs, in the block's order.
 
     Raises:
         ValueError: Not a non-empty object; a key with no name; a value that
@@ -683,10 +684,10 @@ def read_when(
             mode after the connection was decided); a text its setting's
             enum does not list; a text for a setting that never holds one
             (a boolean, number, array or object); any list but ``[null]``
-            for a secret setting.
+            for a secret setting. An explicit null (``"when": null``) is
+            refused, as the engine's checkWhen refuses it; a block with no
+            ``when`` member is read by its caller as none.
     """
-    if raw is None:
-        return ()
     if not isinstance(raw, Mapping) or not raw:
         raise ValueError(f"{where} is an object of the node's root setting to the values it holds for")
     index = _index_schema(dict(schema)) if schema is not None else None
@@ -727,7 +728,7 @@ def read_when(
                 )
             # A setting that never holds text never equals one
             kind = leaf.descriptor.get('type')
-            if kind in _NO_TEXT_TYPES and any(value is not None for value in values):
+            if isinstance(kind, str) and kind in _NO_TEXT_TYPES and any(value is not None for value in values):
                 raise ValueError(
                     f'{where} gives "{key}" a text, but "{key}" is {"an" if kind[0] in "aeiou" else "a"} {kind} setting, which never holds one: '
                     'only null (whether it is set) can be listed'
@@ -984,6 +985,38 @@ def secured_paths(config: Any) -> FrozenSet[str]:
     return frozenset(path for path in listed if isinstance(path, str)) if isinstance(listed, list) else frozenset()
 
 
+def _secret_settings(provider: str, schema: Optional[Mapping[str, Any]], keys: Iterable[str]) -> FrozenSet[str]:
+    """
+    The keys among ``keys`` that the node's schema declares ``"secret": true`` at the root.
+
+    Only such a setting's path is listed in ``secureParameters.secure`` by the engine's
+    encrypt, so only its listing says the setting is set.
+
+    Args:
+        provider: The component's provider.
+        schema: The node's resolved schema; the engine's for ``provider`` when None.
+        keys: The ``when``'s keys.
+
+    Returns:
+        Those keys; none when no schema can be read (a listing then counts for nothing, so
+        the declaration applies: fail closed).
+    """
+    if schema is None:
+        try:
+            schema = node_config.node_schema(provider)
+        except Exception:
+            schema = None
+    if not isinstance(schema, Mapping):
+        return frozenset()
+    index = _index_schema(dict(schema))
+    found = set()
+    for key in keys:
+        leaf = index.leaves.get(key)
+        if leaf is not None and leaf.descriptor.get('secret') is True:
+            found.add(key)
+    return frozenset(found)
+
+
 def when_holds(when: When, provider: str, stored: Any, schema: Optional[Mapping[str, Any]] = None) -> bool:
     """
     Whether a ``when`` holds on a node's config: the one place that decides one.
@@ -1015,7 +1048,11 @@ def when_holds(when: When, provider: str, stored: Any, schema: Optional[Mapping[
     absent from the tree) is PRESENT: an opaque set value, never null or
     empty, equal to no text. The server never decrypts, and the node reads
     the decrypted value, so a Slack pipe saved with its webhook URL stays in
-    webhook mode. :func:`read_when` lets a secret setting list only null.
+    webhook mode. :func:`read_when` lets a secret setting list only null. A
+    key the schema does not declare secret is never read so (the engine lists
+    none: a hand-edited list cannot turn a declaration off), and the engine
+    leaves an EMPTY secret in the tree unlisted, so the server reads it empty
+    as the node does.
 
     Args:
         when: The ``when`` pairs (:func:`read_when`).
@@ -1048,12 +1085,14 @@ def when_holds(when: When, provider: str, stored: Any, schema: Optional[Mapping[
         # its default; a key with neither cannot be determined
         values, missing = _stored_when_values(when, provider, config, schema), _UNKNOWN
 
-    # Step 4: each key whose value is determined holds one of its values. A key the
-    # config holds encrypted (named in secureParameters.secure, its tree holding none,
-    # as the engine's decrypt restores it) is set: opaque, never empty, no text
-    secured = secured_paths(config)
+    # Step 4: each key whose value is determined holds one of its values. A secret key
+    # the config holds encrypted (named in secureParameters.secure, its tree holding none,
+    # as the engine's decrypt restores it) is set: opaque, never empty, no text. Only a
+    # key the schema declares secret: the engine lists no other, so a list naming one
+    # was edited by hand, and never turns a declaration off
+    secured = secured_paths(config) & _secret_settings(provider, schema, [key for key, _listed in when])
     for key, listed in when:
-        if key in secured and config.get(key) is None:
+        if key in secured and key not in config:
             return False
         value = values.get(key, missing)
         if value is _UNKNOWN:
