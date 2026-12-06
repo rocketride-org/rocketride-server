@@ -48,10 +48,12 @@ from sqlalchemy.pool import NullPool
 from ai.common.database import NO_CONNECTION
 from ai.common.database import db_global_base as db_global_base_module
 from ai.common.database.db_global_base import DatabaseGlobalBase
-from ai.egress.client import LOGIN_DRIVERS, NodeGateway, ProxyEndpoints
+from ai.egress.client import LOGIN_DRIVERS, NodeGateway, ProxyEndpoints, set_binding_source
+from ai.egress.label import NO_BINDING
 
 HEX = '0123456789abcdef0123456789abcdef'
 TOKEN = 'per-launch-token'
+BINDING = 'b' * 32
 PORTS = {'postgres': 7481, 'mysql': 7482, 'mariadb': 7483}
 
 
@@ -194,7 +196,7 @@ def test_under_spawn_each_connection_opens_with_the_token_as_its_password():
     assert _handed_to_the_driver(engine)['password'] == TOKEN
 
 
-def test_under_docker_no_token_hook_is_installed():
+def test_under_docker_no_password_and_no_token_is_sent_and_the_user_names_the_binding_part():
     _install('docker')
     try:
         node = _LaneGlobal({CREDENTIAL_KEY: _login()})
@@ -202,8 +204,20 @@ def test_under_docker_no_token_hook_is_installed():
     finally:
         _test_gateway(None, unset=True)
 
-    assert not engine.dialect.dispatch.do_connect
-    assert 'password' not in _handed_to_the_driver(engine)
+    # The engine's one listener names the binding part (R396) and nothing else: the proxy knows the engine by its address
+    assert len(engine.dialect.dispatch.do_connect) == 1
+    handed = _handed_to_the_driver(engine)
+    assert 'password' not in handed and 'passwd' not in handed and TOKEN not in repr(handed)
+    assert handed['user'] == f'postgres/{HEX}~db_1~write/{NO_BINDING}'
+
+    # A request current where the connection opens is named by its binding
+    set_binding_source(lambda: BINDING)
+    try:
+        handed = _handed_to_the_driver(engine)
+    finally:
+        set_binding_source(None)
+    assert 'password' not in handed and TOKEN not in repr(handed)
+    assert handed['user'] == f'postgres/{HEX}~db_1~write/{BINDING}'
 
 
 def test_begin_global_on_a_login_takes_the_lanes_engine_and_never_asks_for_a_dsn(recorder):

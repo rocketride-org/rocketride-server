@@ -58,7 +58,9 @@ SECRET = 'sk-REAL-r269-secret-value'
 
 #: The real types with regions and host templates, S3, Reducto (a fixed origin a connection
 #: may replace with its own, customOrigin), Hotdata (a plain field in a header) and an
-#: OpenAI-compatible server (its origin the connection's URL), as the engine resolves them.
+#: OpenAI-compatible server (its origin the connection's URL), as the engine resolves them;
+#: and 342's conversions: four with regions (llamaparse's and xtrace's with a customOrigin over
+#: them), and cognee, whose origin is the server its connection names.
 TYPES = types_of(
     **{
         name: fixture_schemas()[name]
@@ -72,9 +74,22 @@ TYPES = types_of(
             'reducto',
             'hotdata',
             'openai_compatible',
+            'deepl',
+            'landing_ai',
+            'llamaparse',
+            'xtrace',
+            'cognee',
         )
     }
 )
+
+#: Each of 342's types with regions and its first region's origin: the old node's host, the default.
+FIRST_REGIONS = [
+    ('deepl', 'https://api.deepl.com'),
+    ('landing_ai', 'https://api.va.landing.ai'),
+    ('llamaparse', 'https://api.cloud.llamaindex.ai'),
+    ('xtrace', 'https://api.production.xtrace.ai'),
+]
 
 
 class _Keyring:
@@ -146,6 +161,15 @@ async def _refused(keyring: _Keyring, row: AccountRef, types: CredentialTypes = 
         ('zai', 'china', 'https://open.bigmodel.cn/api/paas/v4'),
         ('zai', 'global_coding', 'https://api.z.ai/api/coding/paas/v4'),
         ('zai', 'china_coding', 'https://open.bigmodel.cn/api/coding/paas/v4'),
+        # 342's conversions: a DeepL key's plan, Landing.ai's and LlamaCloud's environments, xTrace's hosts
+        ('deepl', 'pro', 'https://api.deepl.com'),
+        ('deepl', 'free', 'https://api-free.deepl.com'),
+        ('landing_ai', 'production', 'https://api.va.landing.ai'),
+        ('landing_ai', 'eu', 'https://api.va.eu-west-1.landing.ai'),
+        ('llamaparse', 'na', 'https://api.cloud.llamaindex.ai'),
+        ('llamaparse', 'eu', 'https://api.cloud.eu.llamaindex.ai'),
+        ('xtrace', 'production', 'https://api.production.xtrace.ai'),
+        ('xtrace', 'staging', 'https://api.staging.xtrace.ai'),
     ],
 )
 async def test_a_connection_is_granted_its_regions_origin_base_path_included(keyring, provider, region, origin):
@@ -158,11 +182,37 @@ async def test_a_connection_that_names_no_region_takes_the_first(keyring, fields
     assert await _origin(keyring, _row('zai', **fields)) == 'https://api.z.ai/api/paas/v4'
 
 
+@pytest.mark.parametrize('fields', [{}, {'region': ''}, {'region': '  '}], ids=['missing', 'empty', 'blank'])
+@pytest.mark.parametrize('provider, origin', FIRST_REGIONS)
+async def test_a_converted_connection_naming_no_region_reaches_the_old_nodes_host(keyring, provider, origin, fields):
+    assert await _origin(keyring, _row(provider, **fields)) == origin
+
+
 @pytest.mark.parametrize('region', ['mars', 'China', 'global ', 'https://evil.example.com'])
 async def test_a_region_the_type_does_not_offer_is_refused_naming_the_type_and_never_the_value(keyring, region):
     refused = await _refused(keyring, _row('qianfan', region=region))
     assert (refused.status, refused.code) == (403, 'bad_region')
     assert 'qianfan' in str(refused)
+
+
+@pytest.mark.parametrize(
+    'provider, region',
+    [
+        # another type's id, a spelling of one, or a host
+        ('deepl', 'Pro'),
+        ('deepl', 'production'),
+        ('landing_ai', 'eu-west-1'),
+        ('landing_ai', 'pro'),
+        ('llamaparse', 'EU'),
+        ('llamaparse', 'staging'),
+        ('xtrace', 'eu'),
+        ('xtrace', 'https://api.staging.xtrace.ai'),
+    ],
+)
+async def test_a_converted_types_region_it_does_not_offer_is_refused_naming_the_type(keyring, provider, region):
+    refused = await _refused(keyring, _row(provider, region=region))
+    assert (refused.status, refused.code) == (403, 'bad_region')
+    assert provider in str(refused)
 
 
 async def test_a_row_saved_before_regions_reaches_the_region_its_origin_matches(keyring):
@@ -382,6 +432,48 @@ async def test_an_unknown_region_is_refused_at_the_relay_and_nothing_is_sent(key
     assert 'mars' not in response.text and seen == []
 
 
+@pytest.mark.parametrize(
+    'provider, fields, method, path, url',
+    [
+        ('deepl', {}, 'POST', '/v2/translate', 'https://api.deepl.com/v2/translate'),
+        ('deepl', {'region': 'free'}, 'POST', '/v2/write/rephrase', 'https://api-free.deepl.com/v2/write/rephrase'),
+        ('landing_ai', {}, 'POST', '/v1/ade/parse', 'https://api.va.landing.ai/v1/ade/parse'),
+        (
+            'landing_ai',
+            {'region': 'eu'},
+            'POST',
+            '/v1/ade/extract',
+            'https://api.va.eu-west-1.landing.ai/v1/ade/extract',
+        ),
+        ('llamaparse', {}, 'POST', '/api/parsing/upload', 'https://api.cloud.llamaindex.ai/api/parsing/upload'),
+        (
+            'llamaparse',
+            {'region': 'eu'},
+            'GET',
+            '/api/parsing/job/j-1',
+            'https://api.cloud.eu.llamaindex.ai/api/parsing/job/j-1',
+        ),
+        ('xtrace', {}, 'POST', '/v1/memories', 'https://api.production.xtrace.ai/v1/memories'),
+        (
+            'xtrace',
+            {'region': 'staging'},
+            'GET',
+            '/v1/memories/jobs/j-1',
+            'https://api.staging.xtrace.ai/v1/memories/jobs/j-1',
+        ),
+    ],
+)
+async def test_each_converted_types_region_reaches_its_host_and_the_nodes_path(
+    keyring, provider, fields, method, path, url
+):
+    # xtrace's org id rides in a header of its own: a plain field its connection holds
+    row = _row(provider, **fields, **({'orgId': 'org_r269'} if provider == 'xtrace' else {}))
+    keyring.rows[row.row_id] = row
+    response, seen = await _relay(row, f'/h/{provider}{path}', method)
+    assert response.status_code == 200
+    assert [str(sent.url) for sent in seen] == [url]
+
+
 async def test_a_pipedrive_company_reaches_its_subdomain_with_the_token_in_a_header_never_the_url(keyring):
     row = _row('pipedrive', company='acme')
     keyring.rows[row.row_id] = row
@@ -480,3 +572,116 @@ async def test_a_signers_plain_values_are_signed_without_the_whitespace_around_t
     grant = await _store(row).lookup(CONTROL_ID, 'n_1', 's3')
     assert grant.origin == 'https://s3.eu-west-1.amazonaws.com'
     assert (grant.fields['region'], grant.fields['accessKeyId']) == ('eu-west-1', 'AKIA0')
+
+
+@pytest.mark.parametrize(
+    'provider, fields',
+    [
+        ('llamaparse', {}),
+        ('llamaparse', {'region': 'eu'}),
+        ('xtrace', {}),
+        ('xtrace', {'region': 'staging'}),
+    ],
+)
+async def test_a_custom_endpoint_replaces_the_region_whichever_the_connection_names(keyring, provider, fields):
+    # A self-hosted LlamaCloud, another xTrace host: the connection's own address, its region not read
+    row = _row(provider, customEndpoint='https://api.example.internal/base/', **fields)
+    assert await _origin(keyring, row) == 'https://api.example.internal/base'
+
+
+@pytest.mark.parametrize('held', ['', '  '], ids=['empty', 'blank'])
+@pytest.mark.parametrize(
+    'provider, region, origin',
+    [
+        ('llamaparse', None, 'https://api.cloud.llamaindex.ai'),
+        ('llamaparse', 'eu', 'https://api.cloud.eu.llamaindex.ai'),
+        ('xtrace', None, 'https://api.production.xtrace.ai'),
+        ('xtrace', 'staging', 'https://api.staging.xtrace.ai'),
+    ],
+)
+async def test_an_empty_custom_endpoint_leaves_the_region_the_connection_names(keyring, provider, region, origin, held):
+    row = _row(provider, customEndpoint=held, **({} if region is None else {'region': region}))
+    assert await _origin(keyring, row) == origin
+
+
+@pytest.mark.parametrize('provider', ['llamaparse', 'xtrace'])
+@pytest.mark.parametrize(
+    'value', ['ftp://x.example', 'https://u@x.example', 'not a url', 'https://x.example/?q', 'https://x.example/#f']
+)
+async def test_a_custom_endpoint_that_is_no_http_url_is_refused_naming_the_field(keyring, provider, value):
+    refused = await _refused(keyring, _row(provider, customEndpoint=value))
+    assert (refused.status, refused.code) == (403, 'bad_origin')
+    assert 'customEndpoint' in str(refused)
+
+
+async def test_a_llamaparse_custom_endpoint_gets_the_key_and_the_nodes_path(keyring):
+    row = _row('llamaparse', customEndpoint='https://llama.example.internal/base', region='eu')
+    keyring.rows[row.row_id] = row
+    response, seen = await _relay(row, '/h/llamaparse/api/parsing/upload', 'POST')
+    assert response.status_code == 200
+    (sent,) = seen
+    assert str(sent.url) == 'https://llama.example.internal/base/api/parsing/upload'
+    assert sent.headers['authorization'] == f'Bearer {SECRET}'
+
+
+async def test_an_xtrace_custom_endpoint_gets_the_key_and_the_org_id_each_in_its_header(keyring):
+    row = _row('xtrace', customEndpoint='https://xtrace.example.internal', orgId='org_r269')
+    keyring.rows[row.row_id] = row
+    response, seen = await _relay(row, '/h/xtrace/v1/memories/search', 'POST')
+    assert response.status_code == 200
+    (sent,) = seen
+    assert str(sent.url) == 'https://xtrace.example.internal/v1/memories/search'
+    assert sent.headers.get_list('x-api-key') == [SECRET]
+    assert sent.headers.get_list('x-org-id') == ['org_r269']
+
+
+async def test_a_custom_endpoint_that_is_no_url_is_refused_at_the_relay_and_nothing_is_sent(keyring):
+    row = _row('xtrace', customEndpoint='https://user@xtrace.example.internal', orgId='org_r269')
+    keyring.rows[row.row_id] = row
+    response, seen = await _relay(row, '/h/xtrace/v1/memories/search', 'POST')
+    assert response.status_code == 403 and response.json()['error'] == 'bad_origin'
+    assert 'xtrace.example.internal' not in response.text and seen == []
+
+
+# ==== A Cognee connection's own server (its origin, $url) ================================
+
+
+@pytest.mark.parametrize(
+    'url, origin',
+    [
+        # a self-hosted server on its own port, over http or https, or a Cognee Cloud instance
+        ('http://localhost:8000', 'http://localhost:8000'),
+        ('https://cognee.example.internal:8443/', 'https://cognee.example.internal:8443'),
+        ('https://tenant.cognee.example.com/base', 'https://tenant.cognee.example.com/base'),
+    ],
+)
+async def test_a_cognee_connection_reaches_the_server_its_url_names(keyring, url, origin):
+    assert await _origin(keyring, _row('cognee', url=url)) == origin
+
+
+async def test_a_cognee_connection_with_no_url_has_nowhere_to_go(keyring):
+    refused = await _refused(keyring, _row('cognee'))
+    assert (refused.status, refused.code) == (403, 'no_origin')
+    assert 'url' in str(refused)
+
+
+@pytest.mark.parametrize(
+    'url',
+    ['ftp://cognee.example.com', 'https://u@cognee.example.com', 'cognee.example.com', 'https://cognee.example.com/?q'],
+)
+async def test_a_cognee_url_that_is_no_http_url_is_refused_naming_the_field(keyring, url):
+    refused = await _refused(keyring, _row('cognee', url=url))
+    assert (refused.status, refused.code) == (403, 'bad_origin')
+    assert 'url' in str(refused)
+
+
+async def test_a_cognee_connection_reaches_its_server_with_its_key_and_the_status_query(keyring):
+    row = _row('cognee', url='https://cognee.example.internal/')
+    keyring.rows[row.row_id] = row
+    response, seen = await _relay(row, '/h/cognee/api/v1/datasets/status?dataset=d-1&pipeline=cognify_pipeline')
+    assert response.status_code == 200
+    (sent,) = seen
+    assert (
+        str(sent.url) == 'https://cognee.example.internal/api/v1/datasets/status?dataset=d-1&pipeline=cognify_pipeline'
+    )
+    assert sent.headers.get_list('x-api-key') == [SECRET]

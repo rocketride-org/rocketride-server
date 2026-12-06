@@ -192,9 +192,10 @@ void IFilterInstance::resetRequestState() noexcept {
 ///		recorded (third round, item 2)
 //-------------------------------------------------------------------------
 void IFilterInstance::deferEnd(const ServiceInstance &heldInstance,
-                               uint64_t heldGeneration) noexcept {
+                               uint64_t heldGeneration,
+                               std::shared_ptr<const Text> heldBinding) noexcept {
     std::lock_guard guard(unendedLock);
-    unended.emplace_back(heldInstance, heldGeneration);
+    unended.push_back(Unended{heldInstance, heldGeneration, _mv(heldBinding)});
 }
 
 bool IFilterInstance::hasUnended() noexcept {
@@ -208,20 +209,29 @@ bool IFilterInstance::hasUnended() noexcept {
 ///		each only if the instance still holds that generation: the build
 ///		that held it has ended by now (the pipe's last call counted out),
 ///		and a binding of a later generation is never ended by a stale
-///		record. Taken out under the lock, ended outside it
+///		record. Taken out under the lock, ended outside it, each inside the
+///		request's binding it was recorded with (R396): on the count-out's
+///		thread or after the pipe's binding is cleared, its endInstance's
+///		egress is still that request's, never engine-level work. A record
+///		with no binding (a pipe no caller bound) ends as engine-level work:
+///		the scope makes none current, explicitly, never whatever binding
+///		the counting-out thread holds
 ///	@returns
 ///		The first error
 //-------------------------------------------------------------------------
 Error IFilterInstance::endUnended() noexcept {
-    std::vector<std::pair<ServiceInstance, uint64_t>> taken;
+    std::vector<Unended> taken;
     _block() {
         std::lock_guard guard(unendedLock);
         taken.swap(unended);
     }
     Error ccode;
-    for (auto &[heldInstance, heldGeneration] : taken)
-        if (auto rc = heldInstance->releaseBindingOf(heldGeneration); rc && !ccode)
+    for (auto &held : taken) {
+        egress::BindingScope scope{held.binding};
+        if (auto rc = held.instance->releaseBindingOf(held.generation);
+            rc && !ccode)
             ccode = rc;
+    }
     return ccode;
 }
 

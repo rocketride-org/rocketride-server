@@ -927,6 +927,60 @@ async def test_open_stamps_the_caller_on_the_pipe_at_its_trace_level(monkeypatch
 
 
 @pytest.mark.asyncio
+async def test_the_opens_node_code_runs_inside_its_binding(monkeypatch):
+    """R396: from the open on, the egress requests a node makes name its caller's correlationId to the proxy."""
+    from ai.modules.data import data_conn as data_conn_mod
+
+    conn = _make_conn()
+    pipe = MagicMock(pipeId=7, traceId=4242)
+    seen = []
+    # the node's open runs here: what an egress hook would read at that moment
+    pipe.open.side_effect = lambda entry: seen.append(data_conn_mod.trace_binding())
+    target = MagicMock()
+    began = []
+
+    def get_pipe(level):
+        # getPipe builds the node globals the binding reaches first: their beginGlobal runs as engine work, with
+        # no request current for billing, and names the request that triggered it (R396 step 2 ii)
+        from rocketlib.process import engine_work
+
+        with engine_work():
+            began.append(data_conn_mod.trace_binding())
+        return pipe
+
+    target.getPipe.side_effect = get_pipe
+    conn._server._target = target
+    conn._require_target = lambda: target
+    conn._pipe_sem = asyncio.Semaphore(2)
+    conn._thread_count = 2
+    conn._pipe_map = {}
+    conn._open_by_correlation = {}
+    conn._pipe_timeout = 60
+    conn._ensure_pipe_sem = AsyncMock(return_value=conn._pipe_sem)
+    conn._determine_lane = lambda mime, p: 'raw'
+    conn._warn_on_unconsumed_lane = lambda *a: None
+    conn._begin = lambda conn_pipe: None
+    conn.build_response = MagicMock(side_effect=lambda request, body=None: body)
+    monkeypatch.setattr(data_conn_mod, 'getObject', lambda obj: MagicMock(hasSize=False))
+    binding = 'c' * 32
+    try:
+        await conn._open(
+            {'command': 'rrext_process', 'seq': 1, 'arguments': {}},
+            {
+                'object': {'name': 'x'},
+                'mimeType': 'application/octet-stream',
+                'correlationId': binding,
+                '_caller': {'userId': 'u1', 'correlationId': binding},
+            },
+        )
+        assert seen == [binding]
+        assert began == [binding]
+        assert data_conn_mod._TRACE_BINDINGS[4242] == binding
+    finally:
+        data_conn_mod._TRACE_BINDINGS.pop(4242, None)
+
+
+@pytest.mark.asyncio
 async def test_a_borrowed_tool_pipe_carries_the_caller_and_books_its_hold(monkeypatch):
     """A standalone tool call borrows a pipe like an open: caller stamped, hold booked, traceId in the body."""
     conn = _make_conn()
@@ -966,6 +1020,165 @@ async def test_a_borrowed_tool_pipe_carries_the_caller_and_books_its_hold(monkey
     assert holds[0][2] == 11, "the hold is booked into the borrowed tool's own tree"
 
 
+@pytest.mark.asyncio
+async def test_a_borrowed_tool_call_runs_inside_its_binding(monkeypatch):
+    """R396: a standalone tool call is a binding like an open: the tool's egress requests name its correlationId."""
+    from ai.modules.data import data_conn as data_conn_mod
+
+    conn = _make_conn()
+    pipe = MagicMock(pipeId=2, traceId=4343)
+    seen = []
+
+    def invoke(param):
+        seen.append(data_conn_mod.trace_binding())
+        param.output = {'ok': True}
+
+    pipe.pipeType.id = 'tool_1'
+    pipe.next = None
+    pipe.pyInstance.invoke = invoke
+    target = MagicMock()
+    began = []
+
+    def get_pipe(level):
+        # a node global the borrowed pipe builds: engine work that names the call's request (R396 step 2 ii)
+        from rocketlib.process import engine_work
+
+        with engine_work():
+            began.append(data_conn_mod.trace_binding())
+        return pipe
+
+    target.getPipe.side_effect = get_pipe
+    conn._server._target = target
+    conn._pipe_sem = asyncio.Semaphore(2)
+    conn._ensure_pipe_sem = AsyncMock(return_value=conn._pipe_sem)
+    conn._emit_tool_trace = lambda *a, **k: None
+    conn.build_response = MagicMock(side_effect=lambda request, body=None: body)
+    monkeypatch.setattr(conn, '_record_hold', lambda started, bytes_in, trace_id=None: None)
+    binding = 'd' * 32
+    try:
+        await conn._tool(
+            {'command': 'rrext_process', 'seq': 2, 'arguments': {}},
+            {'tool': 'ask', 'nodeId': 'tool_1', 'input': {}, '_caller': {'userId': 'u1', 'correlationId': binding}},
+        )
+        assert seen == [binding]
+        assert began == [binding]
+    finally:
+        data_conn_mod._TRACE_BINDINGS.pop(4343, None)
+
+
+def test_engine_work_a_step_triggers_names_the_steps_binding_and_what_it_starts_too(monkeypatch):
+    """
+    R396 step 2 (ii): a node global's beginGlobal runs as engine work, with no request current for billing.
+
+    It names the request step that triggered it (whose control the node global
+    belongs to), and a thread it starts in a copy of its context (as
+    self.process.thread does) names it too. Engine work no step triggered
+    names none.
+    """
+    import contextvars
+    import threading
+
+    from rocketlib.process import engine_work
+
+    from ai.modules.data import data_conn as data_conn_mod
+    from ai.web.metrics import metrics
+
+    # the step books no CPU here: no tree's bucket is left behind in the process's metrics
+    monkeypatch.setattr(data_conn_mod.DataConn, '_book_step_cpu', staticmethod(lambda started: None))
+    binding = 'e' * 32
+    data_conn_mod._TRACE_BINDINGS[9101] = binding
+    try:
+        # a write step of the request: its node code names the request through its tree
+        seen = []
+
+        def step():
+            seen.append(data_conn_mod.trace_binding())
+            with engine_work():
+                # beginGlobal of a node global the write reached first
+                seen.append(data_conn_mod.trace_binding())
+                context = contextvars.copy_context()
+                started = threading.Thread(target=lambda: seen.append(context.run(data_conn_mod.trace_binding)))
+                started.start()
+                started.join(5)
+
+        data_conn_mod.DataConn._exec_request(9101, step)
+        assert seen == [binding, binding, binding]
+    finally:
+        data_conn_mod._TRACE_BINDINGS.pop(9101, None)
+
+    # no step: the idle sweep's endGlobal, a listener's own loop
+    previous = metrics._set_current_trace(None)
+    try:
+        with engine_work():
+            assert data_conn_mod.trace_binding() == ''
+    finally:
+        metrics._set_current_trace(previous)
+
+
+def test_a_thread_a_steps_engine_work_started_names_no_binding_once_the_request_ends(monkeypatch):
+    """
+    R396 (CodeRabbit on #3746): a thread a node global's beginGlobal starts outlives the request that triggered it.
+
+    Failing first: its copied context kept the step's correlationId, so once
+    the request ended it named the ended binding, which a shared engine's
+    proxy refuses ``not_bound`` (store_qdrant's version check would warn
+    NO_SERVER_VERSION). The context holds a reference the request's end
+    revokes: before the end the thread names the binding (the pair), after
+    it none. An open that fails before its tree is bound revokes it as its
+    step ends.
+    """
+    import contextvars
+    import threading
+
+    from rocketlib.process import engine_work
+
+    from ai.modules.data import data_conn as data_conn_mod
+
+    fake_metrics = MagicMock()
+    fake_metrics.trace_timer = lambda trace_id, name: 0.0
+    fake_metrics.set_current_trace = lambda trace_id: None
+    fake_metrics.current_trace = lambda: None
+    fake_metrics.report = lambda: {}
+    monkeypatch.setattr(data_conn_mod, 'metrics', fake_metrics)
+    binding = '7' * 32
+    contexts = []
+
+    def open_sync():
+        # getPipe builds a node global: engine work that starts a thread in a copy of its context
+        with engine_work():
+            contexts.append(contextvars.copy_context())
+        # the tree is known: its binding is recorded before the step ends
+        data_conn_mod._bind_trace(7707, {'correlationId': binding})
+
+    def read(context):
+        seen = []
+        worker = threading.Thread(target=lambda: seen.append(context.run(data_conn_mod.trace_binding)))
+        worker.start()
+        worker.join(5)
+        return seen
+
+    try:
+        data_conn_mod.DataConn._in_binding(binding, open_sync)
+        # the request lives on after its open step: the thread still names it
+        assert read(contexts[0]) == [binding]
+        data_conn_mod.DataConn._record_hold(0.0, 0, 7707)
+        # the request ended: the same context names none
+        assert read(contexts[0]) == ['']
+        assert binding not in data_conn_mod._STEP_BINDINGS
+
+        # an open that fails before its tree is bound: the binding ends with its step
+        def failed_open():
+            with engine_work():
+                contexts.append(contextvars.copy_context())
+            assert data_conn_mod.trace_binding() == binding
+
+        data_conn_mod.DataConn._in_binding(binding, failed_open)
+        assert read(contexts[1]) == ['']
+        assert binding not in data_conn_mod._STEP_BINDINGS
+    finally:
+        data_conn_mod._TRACE_BINDINGS.pop(7707, None)
+
+
 def test_record_hold_books_the_tree_less_its_queue_wait_and_closes_it(monkeypatch):
     """Occupancy, never contention (P29): the model server's queue wait inside the request comes off the hold;
     the hold and bytes land in the tree's bucket, which is then final.
@@ -991,6 +1204,26 @@ def test_record_hold_books_the_tree_less_its_queue_wait_and_closes_it(monkeypatc
     assert calls[0] == ('bind', 7) and calls[3] == ('bind', 3), 'bound to the tree, then the previous tree restored'
     assert calls[1][1]['hold_time'] == pytest.approx(80.0)
     assert calls[2] == ('count', 'bytes_in', 64) and calls[4] == ('close', 7)
+
+
+def test_record_hold_ends_the_trees_binding_with_the_tree(monkeypatch):
+    """R396: once the hold is booked the tree is closed, and work outliving it names no binding to the egress proxy."""
+    from ai.modules.data import data_conn as data_conn_mod
+
+    fake_metrics = MagicMock()
+    fake_metrics.trace_timer = lambda trace_id, name: 0.0
+    fake_metrics.set_current_trace = lambda trace_id: None
+    fake_metrics.report = lambda: {}
+    monkeypatch.setattr(data_conn_mod, 'metrics', fake_metrics)
+    data_conn_mod._bind_trace(7, {'correlationId': 'c' * 32})
+    data_conn_mod._bind_trace(8, {'correlationId': 'd' * 32})
+    try:
+        data_conn_mod.DataConn._record_hold(0.0, 0, 7)
+        assert 7 not in data_conn_mod._TRACE_BINDINGS
+        assert data_conn_mod._TRACE_BINDINGS[8] == 'd' * 32
+    finally:
+        data_conn_mod._TRACE_BINDINGS.pop(7, None)
+        data_conn_mod._TRACE_BINDINGS.pop(8, None)
 
 
 # ---------------------------------------------------------------------------

@@ -1223,7 +1223,7 @@ def test_a_node_without_refuse_rules_converts_as_before():
 REPO = Path(__file__).resolve().parents[6]
 
 #: The members a refuse rule may have.
-REFUSE_RULE_MEMBERS = {'key', 'message', 'in', 'notIn', 'hostNotUnder'}
+REFUSE_RULE_MEMBERS = {'key', 'message', 'in', 'notIn', 'hostNotUnder', 'absent'}
 
 
 def _strip_jsonc():
@@ -1505,6 +1505,17 @@ def _refuse_rule_problems(root: Path, schema_of=_engine_schema) -> list:
             values = rule[modes[0]]
             if not isinstance(values, list) or not values or not all(isinstance(v, str) and v.strip() for v in values):
                 problems.append(f'{at}: {modes[0]} is not a non-empty list of strings')
+                continue
+            # An absent value stands for the old default; one the rule would let through never acts
+            if 'absent' in rule:
+                absent = rule['absent']
+                if not isinstance(absent, str) or not absent.strip():
+                    problems.append(f'{at}: absent is not a non-empty string')
+                    continue
+                listed = {value.strip().lower().rstrip('/') for value in values}
+                said = absent.strip().lower().rstrip('/')
+                if (modes[0] == 'in' and said not in listed) or (modes[0] == 'notIn' and said in listed):
+                    problems.append(f'{at}: absent is a value the rule does not refuse')
     return problems
 
 
@@ -1536,6 +1547,8 @@ def test_the_well_formed_check_catches_each_kind_of_typo(tmp_path):
                         {'message': 'M', 'in': ['a']},
                         {'key': 'serverbase', 'message': 'M', 'notIn': []},
                         {'key': 'serverbase', 'message': 'M', 'notin': ['b']},
+                        {'key': 'authType', 'message': 'M', 'in': ['adc'], 'absent': ' '},
+                        {'key': 'authType', 'message': 'M', 'in': ['adc'], 'absent': 'service_account'},
                     ],
                     'warn': [
                         'not an object',
@@ -1560,6 +1573,8 @@ def test_the_well_formed_check_catches_each_kind_of_typo(tmp_path):
         'legacy.refuse[4]: no string key',
         'legacy.refuse[5]: notIn is not a non-empty list of strings',
         "legacy.refuse[6]: unknown members ['notin']",
+        'legacy.refuse[7]: absent is not a non-empty string',
+        'legacy.refuse[8]: absent is a value the rule does not refuse',
         'legacy.warn[0]: not an object',
         'legacy.warn[1]: no message naming {value}',
         'legacy.warn[2]: no string key',

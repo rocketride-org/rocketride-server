@@ -352,6 +352,10 @@ def test_a_china_connection_reaches_api_minimaxi_com_under_v1():
         async def grant(self, engine, label, provider):
             return Grant(label.control_id, label.account, 'minimax', china, {'apikey': key}, (), {'region': 'china'})
 
+        async def admits(self, engine, label):
+            # The cache asks it before every grant (R396): the tests' engine holds its label's control
+            return None
+
     async def upstream_client():
         return httpx.AsyncClient(transport=httpx.MockTransport(answer))
 

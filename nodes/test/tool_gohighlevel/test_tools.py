@@ -173,15 +173,23 @@ UID = uuid.uuid4().hex[:8]
 
 
 # ---------------------------------------------------------------------------
-# Rate-limit pacing
+# The session, and rate-limit pacing
+#
+# The node holds no token: in production its session reaches GoHighLevel through the
+# egress proxy, which writes the connection's token into each request. This suite has no
+# proxy, so the session it hands the node stands in for both: it calls GoHighLevel's own
+# host with the token in its headers.
 #
 # Measured on this credential: x-ratelimit-max 25 with
 # x-ratelimit-interval-milliseconds 10000, and a deliberately fired burst put the 429
 # on request 26. That is 2.5 requests per second, so every request the suite makes is
-# spaced 0.5s apart, serially. The pacer wraps the ``requests`` module reference inside
-# the client rather than the client functions themselves, so retries, redirects and the
-# raw request tool are all paced too and nothing in the node changes behaviour.
+# spaced 0.5s apart, serially. The pacing lives in the session's ``request``, the one
+# method the client sends through, so retries, redirects and the raw request tool are
+# all paced too and nothing in the node changes behaviour.
 # ---------------------------------------------------------------------------
+
+#: GoHighLevel's one API host: what the connection type's origin is, and what the proxy reaches.
+GHL_API = 'https://services.leadconnectorhq.com'
 
 MIN_INTERVAL = 0.5
 
@@ -189,44 +197,43 @@ MIN_INTERVAL = 0.5
 LAST_HEADERS: dict = {}
 
 
-class _PacedRequests:
-    """The ``requests`` module, with a floor on the interval between requests."""
+class _Pacer:
+    """A floor on the interval between requests, and their count, shared by every session of the suite."""
 
-    def __init__(self, real, min_interval: float):
-        self._real = real
+    def __init__(self, min_interval: float):
         self._min_interval = min_interval
         self._last = 0.0
         self.count = 0
 
-    def request(self, method, url, **kwargs):
+    def wait(self) -> None:
+        """Sleep until the next request may go."""
         wait = self._min_interval - (time.monotonic() - self._last)
         if wait > 0:
             time.sleep(wait)
-        response = self._real.request(method, url, **kwargs)
+
+    def sent(self, response) -> None:
+        """Record a request that went, and its answer's headers."""
         self._last = time.monotonic()
         self.count += 1
         LAST_HEADERS.clear()
         LAST_HEADERS.update(response.headers)
+
+
+PACER = _Pacer(MIN_INTERVAL)
+
+
+class _LiveSession(requests.Session):
+    """The node's session for this suite: the token in its headers (the proxy's job), every request paced."""
+
+    def __init__(self, token: str):
+        super().__init__()
+        self.headers['Authorization'] = f'Bearer {token}'
+
+    def request(self, method, url, **kwargs):
+        PACER.wait()
+        response = super().request(method, url, **kwargs)
+        PACER.sent(response)
         return response
-
-    def __getattr__(self, name):
-        return getattr(self._real, name)
-
-
-PACER = _PacedRequests(requests, MIN_INTERVAL)
-
-
-@pytest.fixture(scope='session', autouse=True)
-def _pace_requests():
-    """Install the pacer for this suite and put the real ``requests`` reference back after.
-
-    Assigning ``ghl.requests`` at import time would leave the pacer inside the client module
-    for the rest of the pytest session, and the offline suite imports the same module objects.
-    """
-    original = ghl.requests
-    ghl.requests = PACER
-    yield
-    ghl.requests = original
 
 
 # ---------------------------------------------------------------------------
@@ -291,7 +298,9 @@ def _node(token: str = '', location: str = '', read_only: bool = False) -> IInst
     """A node instance wired to the live sub-account, with every tool group published."""
     instance = IInstance()
     state = IGlobal()
-    state.token = token or TOKEN
+    # The token goes in the session's headers, as the egress proxy would write it
+    state.session = _LiveSession(token or TOKEN)
+    state.base_url = GHL_API
     state.location_id = location or LOCATION
     instance.IGlobal = state
     # The write gate and the tool surface are the call's settings
@@ -1018,13 +1027,13 @@ class TestErrors:
     def test_missing_location_is_a_403_that_blames_the_token(self):
         """The vendor message says the token has no access; the guidance says the parameter is missing."""
         with pytest.raises(ghl.GoHighLevelAPIError) as excinfo:
-            ghl.call(TOKEN, 'GET', '/contacts/')
+            ghl.call(_LiveSession(TOKEN), 'GET', '/contacts/', base_url=GHL_API)
         assert excinfo.value.status_code == 403
         assert 'locationId is missing or mismatched' in str(excinfo.value)
 
     def test_unknown_path_is_a_404_with_an_empty_body(self):
         with pytest.raises(ghl.GoHighLevelAPIError) as excinfo:
-            ghl.call(TOKEN, 'GET', '/no-such-resource-here')
+            ghl.call(_LiveSession(TOKEN), 'GET', '/no-such-resource-here', base_url=GHL_API)
         assert excinfo.value.status_code == 404
 
     def test_contact_create_with_nothing_is_refused_before_the_request(self, node):

@@ -42,11 +42,9 @@ aimed at the proxy, which writes the real key in on the way out. Nothing on
         http_client=self.server.http(self.server.account),
     )
 
-    # a customer database: the label is the user name, there is no password
-    engine = sqlalchemy.create_engine(self.server.db_url(self.server.account, 'sales', ['read']))
-
     # a database node's own connection, through the proxy's login lane: the
-    # engine's token is the password of each connection as it opens
+    # engine's token is the password of each connection as it opens, and
+    # each connection names the binding of the request it opens in
     engine = self.server.db_engine('sales', poolclass=NullPool)
     conn = self.server.db_connect(psycopg2.connect, 'sales')
 
@@ -56,7 +54,11 @@ aimed at the proxy, which writes the real key in on the way out. Nothing on
 
 Hand the SDK the client ``http`` returns rather than copying the label or the
 engine's token into a variable, a header of your own or a log line: the
-client's hook adds both to each request.
+client's hook adds both to each request, with the binding of the request it
+is made in. A client built without the hooks (an engine from the bare
+``db_url()``, ``credential().headers()`` given to an SDK as static headers)
+is unhooked: it names no binding part, and the proxy may refuse it on a
+shared engine (``ai.egress.task_identity.UNHOOKED_REFUSED``).
 
 The transport is installed by the process hosting the engine (the data server
 builds it from the task file's ``egress`` section and calls
@@ -277,6 +279,9 @@ class NodeServer:
         Returns:
             The credential: ``url`` (the provider's base URL at the proxy),
             ``key`` (the label, not a secret) and ``verify`` (the TLS context).
+            Its ``headers()`` given to an SDK as static headers make an
+            unhooked client (no binding part); hand the SDK ``http`` or
+            ``async_http`` instead, whose hooks name each request's binding.
 
         Raises:
             GatewayError: This engine has no egress proxy, or no value was
@@ -303,9 +308,13 @@ class NodeServer:
         """
         A SQLAlchemy URL to the proxy's database listener: the label as the user, no password.
 
-        Example::
+        Prefer the hooked forms, which name the binding of each connection as it opens::
 
-            engine = sqlalchemy.create_engine(self.server.db_url(self.server.account, 'sales', ['read']))
+            engine = self.server.db_engine('sales', poolclass=NullPool)
+            conn = self.server.db_connect(psycopg2.connect, 'sales')
+
+        An engine built from the bare URL is unhooked (it names no binding
+        part; see ``ai.egress.task_identity.UNHOOKED_REFUSED``).
 
         Args:
             account: The credential's resolved value.

@@ -583,7 +583,9 @@ void defineInstanceApi(PyClass &cls) {
                 return self.pipe->caller ? self.pipe->caller : py::none();
             }),
             f(+[](I &self, py::object value) -> void {
-                self.pipe->caller = value.is_none() ? py::object{} : value;
+                // The caller, and its binding's correlationId (R396), under
+                // the GIL (IPipe::setCaller)
+                self.pipe->setCaller(_mv(value));
             }))
 
         // The node's IInstance for the current binding, constructed on
@@ -902,7 +904,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
     ///		addresses and this launch's token, held in memory, never
     ///		on disk. None when the engine was started without a launch
     ///		line or its line carries no section. The Python data server
-    ///		builds its gateway from it (data_server.node_gateway); the
+    ///		builds its gateway from it (data_server._node_gateway); the
     ///		task file holds the addresses alone
     ///------------------------------------------------------------
     engLib.PYBIND_FUNCTION(launchEgress, []() -> py::object {

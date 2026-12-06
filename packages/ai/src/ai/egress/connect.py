@@ -34,7 +34,8 @@ key and reads no body. What it does decide:
 
 - **Who asks.** A request with a label (``Proxy-Authorization: Bearer
   <label>``) and the engine's proof (``x-rr-engine``, or the connection's
-  address under docker and k8s) is the label's control asking, and the org's
+  address under docker and k8s), inside a request of the label's control
+  (``x-rr-binding``, R396), is the label's control asking, and the org's
   policy applies (``public``, ``allowlist`` or ``off``). A request without
   either comes from a library that ignored rocketlib: it reaches only the
   platform hosts (PyPI and its file host for ``depends``, the Hugging Face hub).
@@ -64,8 +65,8 @@ from urllib.parse import urlsplit
 
 from .credential_types import CredentialType
 from .destination import DestinationRefused, IPAddress, check_proxy_name, resolve_destination
-from .identity import EngineRef, Identity, IdentityError
-from .label import Label, LabelError, parse_label
+from .identity import CONNECT_CARRIER, EngineRef, Identity, IdentityError
+from .label import BINDING_HEADER, Label, LabelError, parse_binding, parse_label
 from .trust import OperatorRoots
 from .upstream_proxy import (
     ADDRESS_REFUSALS,
@@ -375,7 +376,16 @@ def _split_target(target: str) -> Tuple[str, int]:
 #: Request headers never sent on to a plain-HTTP destination: the proxy's own,
 #: and the hop-by-hop ones (the proxy sends its own ``Connection: close``).
 _NOT_FORWARDED = frozenset(
-    {'proxy-authorization', 'proxy-connection', 'connection', 'keep-alive', 'te', 'upgrade', 'x-rr-engine'}
+    {
+        'proxy-authorization',
+        'proxy-connection',
+        'connection',
+        'keep-alive',
+        'te',
+        'upgrade',
+        'x-rr-engine',
+        BINDING_HEADER,
+    }
 )
 
 
@@ -758,8 +768,10 @@ def connect_handler(
                     if scheme.lower() != 'bearer':
                         raise LabelError('not a bearer label')
                     label = parse_label(value.strip())
+                    binding = parse_binding(headers.get(BINDING_HEADER))
                     peer = writer.get_extra_info('peername')
                     engine = await identity.engine_for(headers.get('x-rr-engine'), peer[0] if peer else None)
+                    engine = engine.with_binding(binding, CONNECT_CARRIER)
                 except (LabelError, IdentityError):
                     writer.write(
                         _reply(
@@ -769,15 +781,13 @@ def connect_handler(
                     return
 
                 # A label speaks for one control: only an engine holding it may
-                # use it, even here, where no account (and so no grant) is named
+                # use it, even here, where no account (and so no grant) is named,
+                # and only inside a request of that control (its x-rr-binding, R396:
+                # a binding, the explicit none, or absent for an unhooked CONNECT)
                 try:
                     await identity.admits(engine, label)
-                except IdentityError:
-                    writer.write(
-                        _reply(
-                            403, 'Forbidden', 'not_held', 'The calling engine does not hold the control its label names'
-                        )
-                    )
+                except IdentityError as error:
+                    writer.write(_reply(403, 'Forbidden', error.code, str(error)))
                     return
 
             # Step 4: the policy, then the destination check

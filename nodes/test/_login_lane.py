@@ -45,6 +45,26 @@ TOKEN = 'engine-token-for-login-tests'
 #: The proxy's listener port per login protocol.
 PORTS = {'postgres': 7481, 'mysql': 7482, 'mariadb': 7483}
 
+#: The binding a request current in these tests names (its correlationId, R396).
+BINDING = 'b' * 32
+
+
+@contextlib.contextmanager
+def request_current(binding: str = BINDING) -> Iterator[None]:
+    """
+    Make a request current: the engine's binding source answers ``binding``; removed after.
+
+    Args:
+        binding: The current request's correlationId.
+    """
+    from ai.egress.client import set_binding_source
+
+    set_binding_source(lambda: binding)
+    try:
+        yield
+    finally:
+        set_binding_source(None)
+
 
 def login(protocol: str = 'postgres', node: str = 'db_1') -> Dict[str, Any]:
     """
