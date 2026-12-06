@@ -133,6 +133,9 @@ Error encryptParameters(IServiceConfig &config, json::Value &service) noexcept {
         // If we do not have a value on the input, skip this
         const auto *found = findNested(service, keyName);
         if (!found) continue;
+        // An empty secret stays in the tree as stored: listed, the server
+        // (which never decrypts) would read the setting as holding a value
+        if (type == PARAM_TYPE::SECURE && isEmptyValue(*found)) continue;
 
         // Get the value
         auto value = *found;
