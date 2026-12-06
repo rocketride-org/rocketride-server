@@ -439,12 +439,6 @@ export interface IAppBuilderHost {
 	 * build worker stores beside the version's artifacts ('' = no log).
 	 * The Deploy card's "failed" badge opens it. */
 	loadBuildLog?: (version: number) => Promise<string>;
-	/** The org's registered developer id ('' = not a developer yet). Deploying
-	 * attaches it to the app's slug: the registry name is `<developerId>.<slug>`. */
-	getDeveloperId?: () => Promise<string>;
-	/** Claim the org's developer id slug (org.admin, self-service — letters and
-	 * underscore only). Returns the assigned slug. */
-	registerDeveloper?: (developerId: string) => Promise<string>;
 
 	// ── Dashboard ────────────────────────────────────────────────────────
 	/** Load the app's full deployment history, oldest first — the ONE fetch
@@ -520,9 +514,10 @@ export interface NewAppIdentity {
 	workspaceOpen: boolean;
 	/** Folder names already in the scaffold target — used for live collision validation. */
 	existingFolders: string[];
-	/** True when the org has no developer id yet and this host can claim one
-	 *  from the wizard (host.appdev.registerDeveloper). Omitted = no form. */
-	canRegisterDeveloper?: boolean;
+	/** True when the host KNOWS the org has no developer id yet (the lookup
+	 *  answered none): the wizard says an org admin registers it on the page
+	 *  RocketRide opens with. Omitted = the id is set, or not known. */
+	developerIdMissing?: boolean;
 	/** The host could not confirm the org's developer id (the lookup failed);
 	 *  the wizard says so in the Developer ID row. Creating the app does not
 	 *  wait on it: the files carry the slug. */

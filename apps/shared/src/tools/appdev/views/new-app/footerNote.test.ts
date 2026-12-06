@@ -30,40 +30,32 @@ import { test } from 'node:test';
 import { footerNote } from './NewAppForm';
 
 test('footer note: no workspace uses the host phrasing, then the default', () => {
-	assert.equal(footerNote({ workspaceOpen: false, noWorkspaceNote: 'Connect first.', canRegister: true, lookupFailed: false, source: 'default' }), 'Connect first.');
-	assert.match(footerNote({ workspaceOpen: false, canRegister: false, lookupFailed: false, source: 'organization' }), /Open a workspace folder first/);
+	assert.equal(footerNote({ workspaceOpen: false, noWorkspaceNote: 'Connect first.', lookupFailed: false, source: 'default' }), 'Connect first.');
+	assert.match(footerNote({ workspaceOpen: false, lookupFailed: false, source: 'organization' }), /Open a workspace folder first/);
 });
 
-test('footer note: can register points at the field, and at the Deploy tab for later', () => {
-	const note = footerNote({ workspaceOpen: true, canRegister: true, lookupFailed: false, source: 'default' });
-	assert.match(note, /claim one above/);
-	assert.match(note, /Deploy tab/);
-});
-
-test('footer note: no id and no field points at the Deploy tab', () => {
-	const note = footerNote({ workspaceOpen: true, canRegister: false, lookupFailed: false, source: 'default' });
-	assert.match(note, /claim one on the Deploy tab/);
+test('footer note: no id points at the developer-id gate, and offers no field', () => {
+	const note = footerNote({ workspaceOpen: true, lookupFailed: false, source: 'default' });
+	assert.match(note, /an org admin registers it on the page RocketRide opens with/);
 	assert.doesNotMatch(note, /above/);
 });
 
 test('footer note: an organization id is attached at deploy', () => {
-	assert.match(footerNote({ workspaceOpen: true, canRegister: false, lookupFailed: false, source: 'organization' }), /attached at deploy/);
+	assert.match(footerNote({ workspaceOpen: true, lookupFailed: false, source: 'organization' }), /attached at deploy/);
 });
 
 test('footer note: a failed lookup says the id could not be confirmed, and that the app can still be created', () => {
-	const note = footerNote({ workspaceOpen: true, canRegister: false, lookupFailed: true, source: 'default' });
+	const note = footerNote({ workspaceOpen: true, lookupFailed: true, source: 'default' });
 	assert.match(note, /Could not confirm your organization's developer id/);
 	assert.match(note, /can still be created/);
 });
 
 test('footer note: every note says the files carry the slug, and none names a default id', () => {
-	for (const canRegister of [true, false]) {
-		for (const lookupFailed of [true, false]) {
-			for (const source of ['default', 'organization'] as const) {
-				const note = footerNote({ workspaceOpen: true, canRegister, lookupFailed, source });
-				assert.match(note, /files carry the app slug only/, note);
-				assert.doesNotMatch(note, /local/, note);
-			}
+	for (const lookupFailed of [true, false]) {
+		for (const source of ['default', 'organization'] as const) {
+			const note = footerNote({ workspaceOpen: true, lookupFailed, source });
+			assert.match(note, /files carry the app slug only/, note);
+			assert.doesNotMatch(note, /local/, note);
 		}
 	}
 });
