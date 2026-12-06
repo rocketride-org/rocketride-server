@@ -29,6 +29,7 @@
 import re
 import sys
 from typing import Any, Callable, Dict, List, Mapping, Optional
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 import numpy as np
@@ -37,7 +38,7 @@ from elasticsearch.helpers import bulk, scan, BulkIndexError
 
 from ai.common.schema import Doc, DocFilter, DocMetadata, QuestionText
 from ai.common.store import DocumentStoreBase
-from ai.common.config import check_credential_resolved
+from ai.egress.client import Credential
 
 from .constants import (
     CONTENT_FIELD,
@@ -62,15 +63,57 @@ def _build_highlight_config(field: str, fragment_size: int) -> Dict[str, Any]:
     }
 
 
+def connection_client(credential: Credential) -> Elasticsearch:
+    """
+    The Elasticsearch client for an Elastic Cloud deployment: aimed at the egress proxy, with no key.
+
+    The node's ``elasticsearch`` connection holds the cluster's URL and its
+    API key: every request goes to the proxy's URL for the connection
+    (``credential.url``) carrying the label and the engine's token
+    (``credential.headers()``), and the proxy writes ``Authorization: ApiKey``
+    with the connection's key on the way out, sending on only the calls the
+    type allows. The client keeps elasticsearch-py's default transport,
+    urllib3, as the self-managed client does. Read in elastic-transport
+    8.19.1 (the version the constraints pin), its node opens a connection
+    pool to the host it is given and reads no ``HTTP(S)_PROXY``, and it
+    sends every request with ``retries=Retry(False)``, which urllib3 reads
+    as "follow no redirect" (the 3xx is returned): so the label and the
+    token go to the proxy and nowhere else. The proxy's URL is given as a
+    host mapping, its path the client's path prefix, so a URL with no port
+    takes its scheme's. The hop's TLS context (``credential.verify``) is
+    passed only for an https hop: elastic-transport refuses a TLS option on
+    an http node.
+
+    Args:
+        credential: The node's connection at the proxy (``self.server.credential()``).
+
+    Returns:
+        The client, which makes no request until it is used.
+    """
+    parts = urlsplit(credential.url)
+    https = parts.scheme == 'https'
+    host = {
+        'scheme': parts.scheme,
+        'host': parts.hostname,
+        'port': parts.port or (443 if https else 80),
+        'path_prefix': parts.path,
+    }
+    options: Dict[str, Any] = {'headers': credential.headers(), 'request_timeout': 60}
+    if https:
+        options['ssl_context'] = credential.verify
+    return Elasticsearch([host], **options)
+
+
 class Store(DocumentStoreBase):
     """
     Elasticsearch document store: vector and text index, search, and lifecycle.
 
     Implements DocumentStoreBase for the index_search node. Supports
-    self-managed, cloud-hosted, and cloud-serverless Elasticsearch.
+    self-managed, cloud-hosted, and cloud-serverless Elasticsearch: a
+    self-managed cluster at the node's own host and port, an Elastic Cloud
+    one through the egress proxy, on the node's Elasticsearch connection.
     """
 
-    apikey: str | None = None
     node: str = 'elasticsearch'
     index: str = ''
     host: str = ''
@@ -83,40 +126,44 @@ class Store(DocumentStoreBase):
     client: Elasticsearch | None = None
     mode: str = 'self-managed'
 
-    def __init__(self, provider: str, config: Mapping, bag: Dict[str, Any]) -> None:
+    def __init__(
+        self, provider: str, config: Mapping, bag: Dict[str, Any], credential: Optional[Credential] = None
+    ) -> None:
         """Initialize the Elasticsearch store from the resolved node config.
 
         Args:
             provider: The node's logical type.
             config: The resolved node config (defaults applied, active branch flattened).
             bag: The endpoint's shared bag.
+            credential: The node's Elasticsearch connection at the egress proxy
+                (``self.server.credential()``) on an Elastic Cloud deployment
+                type; None on a self-managed one, which has none.
         """
         super().__init__(provider, config, bag)
 
         self.index = config['index']
         # The deployment type: self-managed, cloud-hosted or cloud-serverless
         self.mode = config['profile']
+        self.threshold_search = config['score']
+
+        # An Elastic Cloud deployment is the connection's: its branch holds no host, port or key
+        if credential is not None:
+            self.client = connection_client(credential)
+            return
+
         raw_host = (config['host'] or '').strip()
         self.host = re.sub(r'^https?://', '', raw_host).rstrip('/')
         self.port = config['port']
 
-        # The key exists on the cloud branches only
-        self.apikey = (config.get('apikey') or '').strip() or None
-        # An unfilled key names the missing variable instead of reaching the server.
-        check_credential_resolved(provider, 'apikey', self.apikey)
-        self.threshold_search = config['score']
-
-        # Use explicit scheme from host if present; else derive from mode (self-managed -> http)
-        if raw_host.lower().startswith('http://'):
-            scheme = 'http'
-        elif raw_host.lower().startswith('https://'):
+        # Use explicit scheme from host if present; else http, as a self-managed cluster always had
+        if raw_host.lower().startswith('https://'):
             scheme = 'https'
         else:
-            scheme = 'http' if self.mode == 'self-managed' else 'https'
+            scheme = 'http'
         url = f'{scheme}://{self.host}:{self.port}'
+        # A self-managed cluster takes no key: its branch never had one
         self.client = Elasticsearch(
             [url],
-            api_key=self.apikey,
             request_timeout=60,
         )
 
@@ -125,7 +172,6 @@ class Store(DocumentStoreBase):
         Deinitializes the Elasticsearch client.
         """
         # Deinit everything we did
-        self.apikey = None
         self.index = ''
         self.renderChunkSize = 0
         self.similarity = 'cosine'
