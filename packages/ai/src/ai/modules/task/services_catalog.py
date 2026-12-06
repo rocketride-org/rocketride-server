@@ -65,8 +65,9 @@ import asyncio
 import contextlib
 from typing import Any, Dict, Optional, Tuple
 
-from rocketlib import debug, getServiceDefinitions, warning
+from rocketlib import debug, getServiceDefinition, getServiceDefinitions, warning
 
+from ai.common import node_config
 from ai.common.utils import decode_data_url
 
 from . import node_store
@@ -186,6 +187,19 @@ def _build() -> Tuple[Dict[str, Any], Dict[str, Any]]:
                 icons[icon_id] = icon_svg
             brief['icon'] = icon_id
         summary_services[name] = brief
+
+    # A credentials block the engine took but that breaks a rule needing the node's schema (its
+    # "when" keys and values), said once per build: read as authored, which the catalog's
+    # resolved entry is not (it carries the type, never the node's when)
+    authored = {
+        name: getServiceDefinition(name) or node_store.served(name)
+        for name, entry in services.items()
+        if isinstance(entry, dict) and 'credentials' in entry
+    }
+    from .task_credentials import declaration_problems
+
+    for problem in declaration_problems(authored, node_config.node_schema):
+        warning(f'SERVICE_CREDENTIALS_INVALID: {problem}')
 
     summary = {
         'services': summary_services,
