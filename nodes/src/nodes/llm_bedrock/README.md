@@ -98,13 +98,12 @@ words each model's prompt its own way (a Llama 2 template is not a Llama 3 one, 
 body is not a Command R one). Converse streams replies for most models; a Llama or
 Mistral model streams text but answers a tool call in one piece, and a model whose ARN
 does not name it (a provisioned or custom model of Amazon, Cohere, DeepSeek, OpenAI, Qwen
-or Writer) answers in one piece. For an application inference profile of a provider other
-than Anthropic, langchain-aws first asks Bedrock which model the profile fronts
+or Writer) answers in one piece. For an application inference profile of any provider,
+Anthropic included, langchain-aws first asks Bedrock which model the profile fronts
 (`bedrock:GetInferenceProfile`). An imported model (`...:imported-model/...`) with OpenAI as
 its provider, an imported GPT-OSS, is not supported yet: it takes an OpenAI chat-completions
-body that the node does not send. Saving says so, and a call on it is refused before anything
-is sent; use Bedrock's own GPT-OSS (`openai.gpt-oss-120b-1:0`, `openai.gpt-oss-20b-1:0`)
-instead. Prompt caching (below) marks an ARN only
+body that the node does not send. Saving warns, and a call on it is refused before anything
+is sent; choose another model that Bedrock serves in the node's Region. Prompt caching (below) marks an ARN only
 when the ARN itself names a model that caches (`...:foundation-model/anthropic.claude-...`):
 the provider alone does not say which Claude a provisioned or custom model is, and a
 Claude 3 without caching would refuse the marker. See the
@@ -143,9 +142,8 @@ covers InvokeModel and Converse, and `bedrock:InvokeModelWithResponseStream` cov
 streamed InvokeModel and ConverseStream. Grant both on the model (or its ARN): Bedrock has
 no separate Converse action. For an inference profile (a cross-region `us.`/`eu.`/`apac.` id
 or an application inference profile), grant both on the profile and on the foundation model
-in each Region the profile routes to: Bedrock checks both. An application inference profile
-of a provider other than Anthropic also needs `bedrock:GetInferenceProfile` on the profile
-(see Custom model).
+in each Region the profile routes to: Bedrock checks both. An application inference profile,
+of any provider, also needs `bedrock:GetInferenceProfile` on the profile (see Custom model).
 
 Saving the node does not call AWS, so the keys, the region and the model are first
 tried when the pipeline runs and calls the model; a failure is reported then. One

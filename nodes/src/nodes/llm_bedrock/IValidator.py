@@ -111,6 +111,5 @@ class IValidator(IValidatorBase):
             if is_arn and provider == 'openai' and ':imported-model/' in model:
                 warning(
                     'Amazon Bedrock: an imported model with OpenAI as its Model provider (an imported GPT-OSS) is '
-                    "not supported yet: use Bedrock's own GPT-OSS instead, with a model id such as "
-                    'openai.gpt-oss-120b-1:0 or openai.gpt-oss-20b-1:0.'
+                    "not supported yet: choose another model that Bedrock serves in the node's Region."
                 )
