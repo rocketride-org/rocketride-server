@@ -33,7 +33,10 @@
 // A pure .ts data leaf ON PURPOSE: the extension host compiles this module
 // too, so nothing here may import React, components, or assets (builtins.tsx
 // carries `.svg?url` imports the ext-host bundle cannot resolve — settings
-// code must NEVER import it; it imports THIS).
+// code must NEVER import it; it imports THIS). Nor any VALUE from 'shell':
+// type imports vanish at build, but a value import makes the ext-host bundle
+// pull in the whole shell barrel, which it cannot bundle. The contributions
+// (which need the shell's pin prefix) live in toolSettingsContributions.ts.
 //
 // Key spelling stays `rocketride.pipeBuilder.*` (the historical cloud keys)
 // so existing override values keep applying — nav labels are not keys: the
@@ -44,8 +47,8 @@
 // VS Code resolves against the workspace folder.
 // =============================================================================
 
-import type { AppConfiguration, SettingSchema, SettingsContribution } from 'shell';
-import { BUILTIN_PIN_PREFIX } from 'shell';
+// Deep on purpose (R433): the VS Code extension host's Node-only program imports this module and cannot take the barrel's type graph
+import type { AppConfiguration, SettingSchema } from 'shell/src/components/workspace/types';
 import type { Grant } from '../modules/agent/grants';
 import { DEFAULT_MODEL_SETTING } from '../modules/agent/model';
 
@@ -238,28 +241,3 @@ export const APPS_TOOL_SETTINGS: AppConfiguration = {
 		},
 	},
 };
-
-/**
- * The builtin tools' settings CONTRIBUTIONS — the exact rows the cloud's
- * `registerBuiltinTool()` derives from the manifests, spelled once so a realm
- * that does not mount the tools (the VS Code settings webview) registers the
- * SAME sections: same appIds (`builtin.<tool>` — the pin spelling), same
- * Rocket Builder group, same product storage partition. Registration order
- * here matches builtins.tsx registration order (Apps before Pipelines).
- */
-export const TOOL_SETTINGS_CONTRIBUTIONS: readonly SettingsContribution[] = [
-	{
-		appId: `${BUILTIN_PIN_PREFIX}apps`,
-		name: 'Apps',
-		group: TOOL_SETTINGS_GROUP,
-		storageAppId: TOOL_SETTINGS_OWNER,
-		configuration: APPS_TOOL_SETTINGS,
-	},
-	{
-		appId: `${BUILTIN_PIN_PREFIX}pipelines`,
-		name: 'Pipelines',
-		group: TOOL_SETTINGS_GROUP,
-		storageAppId: TOOL_SETTINGS_OWNER,
-		configuration: PIPELINES_TOOL_SETTINGS,
-	},
-];
