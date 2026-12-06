@@ -281,29 +281,6 @@ TEST_CASE(
 }
 
 namespace msservices_test {
-//-------------------------------------------------------------------------
-/// @details
-///		A SharePoint source endpoint on the stand-in
-//-------------------------------------------------------------------------
-ErrorOr<ServiceEndpoint> sharepointSource() {
-    json::Value job;
-    job["taskId"] = "5de21787-1b81-44da-a5e5-eb64e9a49832";
-    job["nodeId"] = "fa880af7-0299-471a-aa92-dca1062f1f7f";
-    job["config"]["service"] =
-        json::parse(_ts(
-                        R"({"type": "ms-sharepointcpp", "name": "SharePoint",
-            "mode": "source", "parameters": {"tenant": ")",
-                        Tenant,
-                        R"(", "clientId": "client", "clientSecret": "secret"},
-            "include": [{"path": "Archive/Documents"}]})"))
-            .value();
-    return IServiceEndpoint::getSourceEndpoint(
-        {.jobConfig = job,
-         .taskConfig = job["config"],
-         .serviceConfig = job["config"]["service"],
-         .openMode = OPEN_MODE::SOURCE});
-}
-
 /// The item item-1 in Archive's drive Documents (drive-1), as a scan names
 /// it: its path by names, its unique URL by ids
 Entry sharepointFile(TextView path) {
