@@ -219,7 +219,7 @@ class DeployApi:
             The artifact entry for the new version.
         """
         # step: pack with the shared rules (raises ValueError on a missing
-        # folder, a bad include entry, or a breached size cap)
+        # folder, a bad include entry, a .env file, or a breached size cap)
         from ._app_pack import pack_app_source, read_project_id_at
 
         root = workspace_root or os.getcwd()

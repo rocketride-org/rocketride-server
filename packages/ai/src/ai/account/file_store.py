@@ -47,6 +47,7 @@ Usage:
 
 import asyncio
 import json
+import re
 import uuid
 from dataclasses import dataclass, field
 from enum import Enum
@@ -277,6 +278,87 @@ def normalize_path(path: str) -> str:
         normalized = ''
 
     return normalized
+
+
+# Name prefixes that make a file a .env file (`.env.local`, `.env-production`, `.env_local`, `.env~`)
+_ENV_FILE_PREFIXES = ('.env.', '.env-', '.env_', '.env~')
+
+# Whole names that are .env files without the `.env` stem's prefixes or suffix
+_ENV_FILE_NAMES = frozenset({'.env', '.envrc', '.flaskenv'})
+
+# Whole names of the credentials files refused beside them: Wrangler's `.dev.vars`, `.netrc` logins (R469)
+_CREDENTIALS_FILE_NAMES = frozenset({'.dev.vars', '.netrc'})
+
+# The conventionally secret-free templates a project commits beside its .env files
+_ENV_FILE_TEMPLATES = frozenset({'.env.example', '.env.sample', '.env.template'})
+
+
+def _path_segments(path: str) -> list:
+    """Split a path on ``/`` or ``\\``, each segment without trailing dots and spaces, lowercased, empties dropped."""
+    segments = [segment.rstrip('. ').lower() for segment in re.split(r'[\\/]', str(path or ''))]
+    return [segment for segment in segments if segment]
+
+
+def is_credentials_file(path: str) -> bool:
+    """
+    Whether a path's file name is ``.dev.vars`` or ``.netrc``, a credentials file no upload carries (R469).
+
+    Exact names, read as :func:`is_env_file` reads them (any case, trailing
+    dots and spaces dropped). :func:`is_env_file` refuses these too; this
+    test only picks the wording, since neither is a ``.env`` file. A
+    token-free ``.npmrc`` is legitimate registry config and is not refused
+    by name; a token-bearing one is a follow-up content check.
+
+    Args:
+        path: A file path, relative or absolute, with either separator.
+
+    Returns:
+        True when the file name is a credentials file name.
+    """
+    segments = _path_segments(path)
+    return bool(segments) and segments[-1] in _CREDENTIALS_FILE_NAMES
+
+
+def is_env_file(path: str) -> bool:
+    """
+    Whether a path is a ``.env`` file, or lies inside a folder named ``.env`` (R456).
+
+    The one server-side test shared by every door that must never store or
+    show developer env files (the app upload, the build worker's unpack, the
+    store reviewer's source view); the SDK packers apply the same rule
+    (``isEnvFile`` / ``is_env_file``). Credentials live in Agent Connections,
+    never in files an app ships.
+
+    The path is split on ``/`` or ``\\``; each segment is read without its
+    trailing dots and spaces (a Windows store drops them, so ``.env `` and
+    ``.env.`` open ``.env``) and in any case. The name matches when it is
+    ``.env``, ``.envrc`` or ``.flaskenv``, starts with ``.env.``, ``.env-``,
+    ``.env_`` or ``.env~``, or ends with ``.env`` (``prod.env``); any folder
+    segment named ``.env`` matches the whole path. The secret-free templates
+    ``.env.example``, ``.env.sample`` and ``.env.template`` are not env files
+    (outside a ``.env`` folder). ``.environment``, ``.envoy.yaml`` and
+    ``environment.ts`` are not env files either.
+
+    The credentials files ``.dev.vars`` and ``.netrc`` are refused too (exact
+    names, R469; :func:`is_credentials_file` words their refusal). A token-free
+    ``.npmrc`` is legitimate registry config and is not refused by name; a
+    token-bearing one is a follow-up content check.
+
+    Args:
+        path: A file path, relative or absolute, with either separator.
+
+    Returns:
+        True when the path is a ``.env`` file, a credentials file, or lies under a ``.env`` folder.
+    """
+    segments = _path_segments(path)
+    if not segments:
+        return False
+    name = segments.pop()
+    if '.env' in segments or name in _CREDENTIALS_FILE_NAMES:
+        return True
+    if name in _ENV_FILE_TEMPLATES:
+        return False
+    return name in _ENV_FILE_NAMES or name.startswith(_ENV_FILE_PREFIXES) or name.endswith('.env')
 
 
 def parse_scope(normalized: str) -> Root:

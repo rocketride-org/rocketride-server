@@ -462,7 +462,7 @@ async function runLogin(options: ConnectionOptions, out: Output, forDeploy: bool
 	// step: the .env now holds a live credential — make it un-committable
 	// in the same breath, never as a later provisioning step
 	if (ensureGitignore(process.cwd())) {
-		out.line('.gitignore: added .rocketride/ and .env.');
+		out.line('.gitignore: added .rocketride/ and the .env files.');
 	}
 	return { uri, apikey };
 }
