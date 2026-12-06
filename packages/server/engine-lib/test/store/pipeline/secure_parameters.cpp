@@ -49,6 +49,45 @@ Text makeToken(const json::Value &values, TextView secret) {
         *crypto::paramTokenEncrypt(values.stringify(), secret));
 }
 
+// The source the pipeline below names: it declares both of its secure values
+// secret, a root one (apikey) and one under its cloud branch
+// (cloud.password). A decrypt restores only a name the node declares secret
+// (F26), so the fixture must declare what it stores: filesys, which this
+// used before, declares no secret at all
+const auto RESOLVE_SERVICES = R"([{
+    "title": "fixture_resolve_secret",
+    "protocol": "fixture_resolve_secret://",
+    "path": "nodes.fixture_resolve_secret",
+    "prefix": "fixture_resolve_secret",
+    "register": "filter", "node": "python", "classType": ["text"],
+    "capabilities": [], "lanes": {"text": ["text"]},
+    "icon": "data:image/svg+xml;base64,PHN2Zy8+",
+    "propertyDefinitions": {
+        "fixture_resolve_secret.user": { "type": "string", "title": "User" },
+        "fixture_resolve_secret.apikey": { "type": "string", "title": "API key", "secret": true },
+        "fixture_resolve_secret.cloud.host": { "type": "string", "title": "Host" },
+        "fixture_resolve_secret.cloud.password": { "type": "string", "title": "Password", "secret": true },
+        "fixture_resolve_secret.local.host": { "type": "string", "title": "Host", "default": "localhost" }
+    },
+    "properties": [
+        "fixture_resolve_secret.user",
+        "fixture_resolve_secret.apikey",
+        {
+            "name": "profile",
+            "title": "Host type",
+            "type": "string",
+            "default": "local",
+            "enum": {
+                "local": { "title": "Local", "properties": ["fixture_resolve_secret.local.host"] },
+                "cloud": {
+                    "title": "Cloud",
+                    "properties": ["fixture_resolve_secret.cloud.host", "fixture_resolve_secret.cloud.password"]
+                }
+            }
+        }
+    ]
+}])"_json;
+
 // A pipeline whose source keeps one secure value directly under its config
 // (a root secret) and one under its selected branch block (a branch secret).
 // The config is the root of the path-addressed stored tree, so both values
@@ -61,7 +100,7 @@ json::Value makePipeline(TextView secret) {
             "components": [
                 {
                     "id": "source_1",
-                    "provider": "filesys",
+                    "provider": "fixture_resolve_secret",
                     "config": {
                         "profile": "cloud",
                         "user": "example-user",
@@ -87,6 +126,11 @@ json::Value makePipeline(TextView secret) {
 }  // namespace
 
 TEST_CASE("PipelineConfig::resolveSecureParameters") {
+    // The source's definition, for this test's calls
+    auto services = IServices::withCustomServices(RESOLVE_SERVICES);
+    REQUIRE_NO_ERROR(services);
+    REQUIRE_NO_ERROR(IServices::getServiceDefinition("fixture_resolve_secret"));
+
     SECTION("original-format tokens") {
         SecretEnvScope scope({});
         PipelineConfig pipeline(makePipeline({}));

@@ -3102,7 +3102,7 @@ async def test_a_self_driven_start_with_secure_parameters_is_refused_before_any_
     else:
         monkeypatch.delenv(CONST_PARAM_TOKEN_SECRET_ENV, raising=False)
 
-    def decrypt(pipeline):
+    def decrypt(pipeline, custom=None):
         for component in pipeline['components']:
             secure = component['config'].pop('secureParameters', None)
             if secure:

@@ -104,13 +104,15 @@ _module('ctltest.IGlobal', IGlobal=IGlobal)
 _module('ctltest.IInstance', IInstance=IInstance)
 )PY";
 
-// The node's service definition: a python filter whose package is ctltest
+// The node's service definition: a python filter whose package is ctltest. Its
+// label is a secret setting, so a label stored encrypted is restored for
+// IGlobal.config: a decrypt restores only a name the node declares secret (F26)
 json::Value nodeDefinition() {
     json::Value def = R"({
         "register": "filter", "node": "python", "classType": ["text"],
         "capabilities": [], "lanes": {"text": ["text"]},
         "propertyDefinitions": {
-            "ctl_node.label": {"type": "string", "title": "Label"}
+            "ctl_node.label": {"type": "string", "title": "Label", "secret": true}
         },
         "properties": ["ctl_node.label"],
         "icon": "data:image/svg+xml;base64,PHN2Zy8+"
