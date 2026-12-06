@@ -69,8 +69,14 @@ Error decryptParameters(json::Value &service) noexcept {
     if (!res) return res.ccode();
     auto secureValues = *res;
 
-    // The decoded content is read by member name, so it must be an object
-    if (!secureValues.isObject())
+    // A NULL payload is what this endpoint's own encrypt produces for a config
+    // with nothing secret in it: encryptParameters leaves `secretValues` null
+    // (it is only assigned for a SECURE parameter that has a value), stringifies
+    // it to "null", and writes the block unconditionally. So null means "no
+    // values", it is accepted, and nothing is restored from it — a guard has to
+    // accept what the engine itself writes. Any OTHER non-object is refused,
+    // since members are read by name below
+    if (!secureValues.isNull() && !secureValues.isObject())
         return APERR(Ec::InvalidParam,
                      "'secureParameters.token' must hold an object");
 
