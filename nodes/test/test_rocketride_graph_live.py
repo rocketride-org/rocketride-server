@@ -1000,3 +1000,56 @@ class TestInstanceTools:
             assert 'Person' in schema['labels']
         finally:
             glb.endGlobal()
+
+
+class TestReadQueryTool:
+    """The read_query tool end to end: refuses writes, keeps path direction, flags a cut."""
+
+    @staticmethod
+    def _instance(rr_env, glb):
+        inst = rr_env.iinstance_cls()
+        inst.IGlobal = glb
+        inst._settings = glb._resolved()
+        return inst
+
+    @pytest.mark.parametrize(
+        'query', ["CREATE (n:Person {name: 'mallory'}) RETURN n", "MERGE (n:Person {name: 'mallory'}) RETURN n"]
+    )
+    def test_a_write_is_refused_and_the_graph_is_unchanged(self, rr_env, age_graph, query):
+        # Even with direct execution allowed, read_query only reads.
+        glb = _begin(rr_env, {'allow_execute': True})
+        try:
+            count = 'MATCH (p:Person) RETURN count(p) AS n'
+            before = glb._run_query(count, settings=glb._resolved())[0]['n']
+            out = self._instance(rr_env, glb).read_query({'query': query})
+            assert out['valid'] is False and out['rows'] == [] and out['nodes'] == []
+            assert glb._run_query(count, settings=glb._resolved())[0]['n'] == before
+        finally:
+            glb.endGlobal()
+
+    def test_a_path_keeps_traversal_order_and_relationship_direction(self, rr_env, age_graph):
+        glb = _begin(rr_env)
+        try:
+            out = self._instance(rr_env, glb).read_query(
+                {'query': "MATCH p = (c:Person {name: 'carol'})<-[:KNOWS]-(b:Person) RETURN p"}
+            )
+            assert out['valid'] is True, out
+            path = out['rows'][0]['p']
+            assert path['kind'] == 'path'
+            names = {n['id']: n['properties']['name'] for n in out['nodes']}
+            assert [names[i] for i in path['nodes']] == ['carol', 'bob']
+            (rel,) = out['relationships']
+            assert (rel['start'], rel['end']) == (path['nodes'][1], path['nodes'][0])
+            assert all(isinstance(i, str) for i in [*names, rel['id'], rel['start'], rel['end']])
+        finally:
+            glb.endGlobal()
+
+    def test_a_cut_at_the_row_limit_is_flagged(self, rr_env, age_graph):
+        glb = _begin(rr_env)
+        try:
+            out = self._instance(rr_env, glb).read_query({'query': 'MATCH (p:Person) RETURN p', 'limit': 1})
+            assert out['valid'] is True, out
+            assert len(out['rows']) == 1 and len(out['nodes']) == 1
+            assert out['truncated'] is True and out['truncated_by'] == 'rows'
+        finally:
+            glb.endGlobal()

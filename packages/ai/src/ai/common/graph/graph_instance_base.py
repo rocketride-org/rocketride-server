@@ -57,6 +57,7 @@ from .graph_global_base import (
     graph_description,
     max_validation_attempts,
 )
+from .graph_result import collect_graph
 
 DEFAULT_ROW_LIMIT = 250
 
@@ -325,6 +326,93 @@ class GraphInstanceBase(IInstanceBase, ABC):
         return {'query': query, 'valid': True}
 
     @tool_function(
+        # Left out of agents' tool lists by the in-engine agent host; DAP clients
+        # still call it. False makes it an agent tool like the others.
+        console_only=True,
+        input_schema=lambda self: self._execute_input_schema(
+            limit={
+                'type': 'integer',
+                'description': f'Maximum number of rows to return (default {DEFAULT_ROW_LIMIT}, capped by the node).',
+            }
+        ),
+        output_schema={
+            'type': 'object',
+            'properties': {
+                'valid': {'type': 'boolean'},
+                'error': {'type': 'string'},
+                'query': {'type': 'string'},
+                'rows': {
+                    'type': 'array',
+                    'items': {'type': 'object'},
+                    'description': (
+                        'Result rows. A node, relationship or path cell is a reference: '
+                        '{kind: "node"|"relationship", id} or {kind: "path", nodes: [ids], relationships: [ids]}, '
+                        'with path nodes in traversal order. A returned map with its own kind key '
+                        'comes as {kind: "map", value}.'
+                    ),
+                },
+                'nodes': {
+                    'type': 'array',
+                    'items': {'type': 'object'},
+                    'description': 'Distinct nodes in the rows: {id, labels, properties}. Ids are strings.',
+                },
+                'relationships': {
+                    'type': 'array',
+                    'items': {'type': 'object'},
+                    'description': 'Distinct relationships in the rows: {id, type, start, end, properties}.',
+                },
+                'row_limit': {'type': 'integer'},
+                'truncated': {'type': 'boolean', 'description': 'True if the result was cut at a cap.'},
+                'truncated_by': {
+                    'type': ['string', 'null'],
+                    'description': 'The cap that cut it: "rows", "nodes" or "relationships".',
+                },
+            },
+        },
+        description=lambda self: (
+            f'Run a read-only {self._query_language()} query you have already written against this '
+            f'{self._db_display_name()} graph, and return its rows with the nodes, relationships and paths '
+            f'they hold. Writes, admin commands and unlisted procedures are refused, whatever the node allows '
+            f'elsewhere.'
+        ),
+    )
+    def read_query(self, args):
+        """Run caller-written Cypher read-only and return a graph-shaped result.
+
+        The read check runs before the driver is touched, and the driver reads
+        through its read-only path (``_read_rows``): GRAPH.RO_QUERY on
+        FalkorDB whatever ``allow_writes`` says, a READ session on Neo4j, a
+        READ ONLY transaction on AGE. It takes no ``graph``: it reads the graph
+        the node is configured for.
+        """
+        args = normalize_tool_input(args, tool_name='read_query')
+        query = require_str(args, 'query', tool_name='read_query')
+        params = self._execute_params(args.get('params'), tool_name='read_query')
+
+        refused = self._read_violation(query)
+        if refused:
+            if refused in CYPHER_SYNTAX_REFUSALS:
+                message = f'Query is not valid {self._query_language()}: {refused}'
+            else:
+                message = f'read_query runs reads only; the query contains write or admin clauses: {refused}'
+            return {'valid': False, 'error': message, 'query': query, 'rows': [], 'nodes': [], 'relationships': []}
+
+        limit = min(self._clamp_limit(args.get('limit')), self.IGlobal.read_row_cap(self.settings))
+        try:
+            rows = self.IGlobal._read_rows(query, params, limit + 1, settings=self.settings, graph=True)
+        except Exception as e:
+            return {'valid': False, 'error': str(e), 'query': query, 'rows': [], 'nodes': [], 'relationships': []}
+
+        result = collect_graph(rows, row_limit=limit, sanitize=self._sanitize_value)
+        # A server that cuts replies silently (FalkorDB RESULTSET_SIZE) may have
+        # stopped below the limit; a reply that reached its cap may be cut.
+        reply_cap = getattr(self.IGlobal, 'read_reply_cap', None)
+        server_cap = reply_cap() if reply_cap else None
+        if not result['truncated'] and server_cap is not None and server_cap <= limit and len(rows) >= server_cap:
+            result['truncated'], result['truncated_by'] = True, 'rows'
+        return {'valid': True, 'query': query, 'row_limit': limit, **result}
+
+    @tool_function(
         input_schema=lambda self: self._execute_input_schema(),
         output_schema={
             'type': 'object',
@@ -408,8 +496,8 @@ class GraphInstanceBase(IInstanceBase, ABC):
     # Sanitization helpers
     # ------------------------------------------------------------------
 
-    def _execute_input_schema(self) -> Dict[str, Any]:
-        """Input schema of the execute tool for this driver.
+    def _execute_input_schema(self, **extra: Dict[str, Any]) -> Dict[str, Any]:
+        """Input schema of the execute tool for this driver; ``extra`` adds properties (read_query's ``limit``).
 
         Returns:
             Dict[str, Any]: JSON schema; ``params`` is listed only when the
@@ -427,13 +515,14 @@ class GraphInstanceBase(IInstanceBase, ABC):
                     'count toward the query length limit.'
                 ),
             }
-        return {'type': 'object', 'required': ['query'], 'properties': properties}
+        return {'type': 'object', 'required': ['query'], 'properties': {**properties, **extra}}
 
-    def _execute_params(self, raw: Any) -> Optional[Dict[str, Any]]:
-        """Validate the execute tool's ``params``; None when there are none.
+    def _execute_params(self, raw: Any, tool_name: str = 'execute') -> Optional[Dict[str, Any]]:
+        """Validate the ``params`` of execute or read_query; None when there are none.
 
         Args:
             raw (Any): The ``params`` value from the tool input.
+            tool_name (str): The tool the errors name.
 
         Returns:
             Optional[Dict[str, Any]]: The bound values, or None for a missing
@@ -447,11 +536,11 @@ class GraphInstanceBase(IInstanceBase, ABC):
             return None
         if not isinstance(raw, dict):
             raise ValueError(
-                'execute: "params" must be an object keyed by placeholder name, e.g. '
+                f'{tool_name}: "params" must be an object keyed by placeholder name, e.g. '
                 '{"rows": [...]} for $rows; positional lists are not supported for graph queries'
             )
         if not self.IGlobal.supports_execute_params:
-            raise ValueError(f'execute: "params" is not supported by the {self._db_display_name()} node')
+            raise ValueError(f'{tool_name}: "params" is not supported by the {self._db_display_name()} node')
         return raw
 
     @staticmethod

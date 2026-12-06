@@ -195,29 +195,43 @@ class GraphGlobalBase(IGlobalBase, ABC):
         """
 
     @abstractmethod
+    def _read_rows(
+        self, query: str, params: Optional[Dict], cap: int, *, settings: Mapping, graph: bool = False
+    ) -> List[Dict]:
+        """Run a read-only query and return at most ``cap`` rows: the node's one read path.
+
+        ``_run_query`` and the ``read_query`` tool both read through it.
+        ``settings`` is the calling instance's ``self.settings``: the driver
+        reads its per-call values (timeout, graph) from it.
+
+        Implementations MUST refuse writes. The base runs ``check_read_cypher``
+        on every query it generates and on every ``read_query``; also use the
+        engine's own read-only execution path where it has one (FalkorDB's
+        ``GRAPH.RO_QUERY``). On Neo4j the check is the defence: it is not
+        proven that a READ access-mode session refuses an APOC write.
+
+        ``params`` carries bound values for ``$name`` placeholders — user data
+        must never be interpolated into the query string.
+
+        Without ``graph``, cells are plain JSON-safe values. With it, nodes,
+        relationships and paths come back as ``GraphNode``,
+        ``GraphRelationship`` and ``GraphPath`` (``graph_result``).
+        """
+
     def _run_query(
         self, query: str, params: Optional[Dict] = None, limit: Optional[int] = None, *, settings: Mapping
     ) -> List[Dict]:
         """Execute a read-only query and return rows as plain JSON-safe dicts.
 
-        ``settings`` is the calling instance's ``self.settings``: the driver
-        reads its per-call values (row cap, timeout, graph) from it.
-
-        Implementations MUST refuse writes. The base runs ``check_read_cypher``
-        on every query it generates; also use the engine's own read-only
-        execution path where it has one (FalkorDB's ``GRAPH.RO_QUERY``). On
-        Neo4j the check is the defence: it is not proven that a READ
-        access-mode session refuses an APOC write.
-
-        ``params`` carries bound values for ``$name`` placeholders — user data
-        must never be interpolated into the query string.
-
         ``limit`` is the effective row limit the caller will slice against.
-        When it is set, the implementation MUST return at most ``limit + 1``
-        rows, so the caller can tell a full page apart from a truncated one
-        (``len(rows) > limit``). When it is None (the pipeline-lane path), the
-        driver applies its own default cap (``read_row_cap(settings)``).
+        When it is set, at most ``limit + 1`` rows come back, so the caller can
+        tell a full page apart from a truncated one (``len(rows) > limit``).
+        When it is None (the pipeline-lane path), ``read_row_cap(settings)``
+        bounds the rows.
         """
+        row_cap = self.read_row_cap(settings)
+        cap = row_cap if limit is None else min(int(limit), row_cap) + 1
+        return self._read_rows(query, params, cap, settings=settings)
 
     @abstractmethod
     def _run_query_raw(self, query: str, *, settings: Mapping) -> Dict[str, Any]:
@@ -258,11 +272,19 @@ class GraphGlobalBase(IGlobalBase, ABC):
     # Driver-tunable defaults
     # ------------------------------------------------------------------
 
+    def read_reply_cap(self) -> Optional[int]:
+        """Row count the server cuts every read reply to without saying so, or None.
+
+        FalkorDB overrides this with its ``RESULTSET_SIZE``, so ``read_query``
+        can flag a reply the server cut below the caller's limit.
+        """
+        return None
+
     def read_row_cap(self, settings: Mapping) -> int:
-        """Hard ceiling on rows a natural-language read query of this call may return.
+        """Hard ceiling on rows a read query of this call (``get_data``, ``read_query``) may return.
 
         Drivers with their own row-cap key (FalkorDB's ``max_rows``) override
-        this to expose that cap, so ``get_data`` can clamp the caller's ``limit``
+        this to expose that cap, so the tools can clamp the caller's ``limit``
         to it and report ``truncated`` honestly. The default lets any limit the
         base already clamped through unchanged.
 

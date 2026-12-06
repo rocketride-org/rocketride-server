@@ -652,3 +652,38 @@ def test_two_calls_on_one_global_carry_their_own_execute_gate():
         _instance(glb, allow_execute=False).execute({'query': 'CREATE (n:Item)'})
 
     assert driver.calls == [('CREATE (n:Item)', {})]
+
+
+# ---------------------------------------------------------------------------
+# read_query: a READ session, element ids, path direction
+# ---------------------------------------------------------------------------
+
+
+class _Entity:
+    """A Bolt Node or Relationship: properties through items(), the rest as attributes."""
+
+    def __init__(self, element_id, props=None, **attrs):
+        self.element_id = element_id
+        self._props = props or {}
+        self.__dict__.update(attrs)
+
+    def items(self):
+        return self._props.items()
+
+
+def test_read_query_reads_in_a_read_session_with_element_ids_and_direction():
+    a = _Entity('4:db:1', {'name': 'Ann'}, labels=frozenset({'P'}))
+    b = _Entity('4:db:2', labels=frozenset({'P'}))
+    # b -> a, walked from a: the step runs against the relationship.
+    rel = _Entity('5:db:9', {'w': 1}, type='KNOWS', start_node=b, end_node=a)
+    path = types.SimpleNamespace(nodes=(a, b), relationships=(rel,))
+    driver = _FakeDriver(_FakeResult(records=[{'p': path}]))
+
+    out = _instance(_FakeGlobal(driver)).read_query({'query': 'MATCH p=(a)<-[:KNOWS]-(b) RETURN p'})
+
+    assert driver.session_kwargs[0].get('default_access_mode') == 'READ'
+    assert out['rows'] == [{'p': {'kind': 'path', 'nodes': ['4:db:1', '4:db:2'], 'relationships': ['5:db:9']}}]
+    assert out['relationships'] == [
+        {'id': '5:db:9', 'type': 'KNOWS', 'start': '4:db:2', 'end': '4:db:1', 'properties': {'w': 1}}
+    ]
+    assert out['nodes'][0] == {'id': '4:db:1', 'labels': ['P'], 'properties': {'name': 'Ann'}}

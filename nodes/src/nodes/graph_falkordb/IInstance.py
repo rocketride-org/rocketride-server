@@ -25,7 +25,7 @@
 
 """FalkorDB graph node instance.
 
-Inherits the graph tool surface (``get_data``, ``get_schema``,
+Inherits the graph tool surface (``get_data``, ``read_query``, ``get_schema``,
 ``refresh_schema``, ``get_query``, ``execute``, ``dialect``) and the questions
 lane from ``GraphInstanceBase``.
 

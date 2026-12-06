@@ -32,6 +32,9 @@ layer's JSON sanitisation:
 - vertex -> ``{'id', 'label', 'properties'}``
 - edge   -> ``{'id', 'label', 'start_id', 'end_id', 'properties'}``
 - path   -> list of those, in traversal order
+
+With ``graph`` (the ``read_query`` tool), they become ``GraphNode``,
+``GraphRelationship`` and ``GraphPath`` instead, so a path stays a path.
 """
 
 from __future__ import annotations
@@ -74,6 +77,25 @@ def _parse_agtype_strict(text: str) -> Any:
     return tree.accept(ResultVisitor(None))
 
 
+def _to_graph(value: Any) -> Any:
+    # Imported here so this package still loads on its own, outside ai.common.graph.
+    from ..graph_result import GraphNode, GraphPath, GraphRelationship
+
+    if isinstance(value, Vertex):
+        return GraphNode(value.id, [value.label] if value.label else [], _to_plain(value.properties or {}))
+    if isinstance(value, Edge):
+        return GraphRelationship(value.id, value.label, value.start_id, value.end_id, _to_plain(value.properties or {}))
+    if isinstance(value, Path):
+        # A path alternates vertex, edge, vertex, ... in traversal order.
+        entities = [_to_graph(entity) for entity in value]
+        return GraphPath(entities[0::2], entities[1::2])
+    if isinstance(value, dict):
+        return {k: _to_graph(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_to_graph(v) for v in value]
+    return _to_plain(value)
+
+
 def _to_plain(value: Any) -> Any:
     if isinstance(value, Vertex):
         return {
@@ -101,19 +123,21 @@ def _to_plain(value: Any) -> Any:
     return value
 
 
-def decode_agtype(text: Any) -> Any:
+def decode_agtype(text: Any, *, graph: bool = False) -> Any:
     """Decode one agtype column value into a plain Python value.
 
     psycopg2 returns agtype columns as ``str`` (no registered adapter); SQL
-    NULL arrives as ``None`` and passes through.
+    NULL arrives as ``None`` and passes through. ``graph`` returns vertices,
+    edges and paths as the ``graph_result`` types.
     """
+    convert = _to_graph if graph else _to_plain
     if text is None:
         return None
     if not isinstance(text, str):
         # Defensive: an adapter already produced a Python value.
-        return _to_plain(text)
+        return convert(text)
     try:
-        return _to_plain(_parse_agtype_strict(text))
+        return convert(_parse_agtype_strict(text))
     except AgeTranslationError:
         raise
     except Exception as e:

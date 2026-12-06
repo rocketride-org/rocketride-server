@@ -47,6 +47,7 @@ The functions are registered under the `neo4j` service prefix: for example,
 | Function | Description |
 | --- | --- |
 | `neo4j.get_data` | Turn a natural-language request into a read-only Cypher query, run it, and return rows. |
+| `neo4j.read_query` | Run Cypher you wrote, read-only, and return rows with the nodes, relationships, and paths they hold. Console-only. |
 | `neo4j.get_schema` | Return the reflected labels, properties, and relationship types. |
 | `neo4j.refresh_schema` | Re-read the schema, replace the cache, and return it. |
 | `neo4j.get_query` | Return generated read-only Cypher without executing it. |
@@ -69,6 +70,10 @@ takes no arguments and returns the same shape (unfiltered) plus `refreshed_at`;
 a failed reflection raises `Schema refresh failed: ...` and keeps the old schema.
 Where the schema procedures are missing or not allowed to the user, it reads
 bare labels and relationship types instead, as the reflection at start does.
+`read_query` requires a non-empty `query` and accepts an optional object `params` and
+an optional integer `limit`. The query passes the same read-only check as generated
+Cypher before the database sees it, and runs in a READ access-mode session; that
+session only routes the query, so the check is what refuses a write. It returns `{valid, query, rows, nodes, relationships, row_limit, truncated, truncated_by}`. A node, relationship or path in a row is a reference (`{kind: "node", id}`, `{kind: "relationship", id}`, or `{kind: "path", nodes, relationships}` with the path's nodes in traversal order); a map the query returns that has its own `kind` key comes wrapped as `{kind: "map", value}`, so it is never taken for a reference. The entities themselves are listed once in `nodes` (`{id, labels, properties}`) and `relationships` (`{id, type, start, end, properties}`). Node and relationship ids are strings. A relationship keeps its own `start` and `end`, so a path step that runs against a relationship is visible. `limit` is clamped to the node's read row cap, and a call also stops at 5,000 distinct nodes and 5,000 distinct relationships: `truncated_by` says which cap cut the result (`rows`, `nodes` or `relationships`), and a row that would pass a cap is left out whole, so every reference resolves. A refused query, or a database error, returns `valid: false` with `error` and empty lists. `read_query` is console-only: the in-engine agent host leaves it out of an agent's tool list and refuses it by name, while a client over DAP (an app, the SDK) calls it.
 `execute` requires a non-empty raw `query`, accepts an optional object `params`
 whose values bind to `$name` placeholders, and returns `{rows, affected_rows}`;
 it raises an error while direct execution is disabled. `dialect` accepts no

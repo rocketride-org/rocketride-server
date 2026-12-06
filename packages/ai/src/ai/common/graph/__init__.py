@@ -42,6 +42,7 @@ from .graph_global_base import (
     max_validation_attempts,
 )
 from .graph_instance_base import DEFAULT_ROW_LIMIT, GraphInstanceBase
+from .graph_result import GraphNode, GraphPath, GraphRelationship
 
 __all__ = [
     'CYPHER_SYNTAX_REFUSALS',
@@ -49,6 +50,9 @@ __all__ = [
     'DEFAULT_ROW_LIMIT',
     'GraphGlobalBase',
     'GraphInstanceBase',
+    'GraphNode',
+    'GraphPath',
+    'GraphRelationship',
     'allow_execute',
     'check_read_cypher',
     'extra_read_procedures',

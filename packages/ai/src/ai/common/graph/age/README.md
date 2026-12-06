@@ -35,7 +35,9 @@ the version gaps. This package is that translation, as a **pure transform**
    `DEALLOCATE` (AGE rejects inline `::agtype` literals as the params
    argument).
 5. **Decode** ([decode.py](decode.py)) — agtype text → plain Python via the
-   vendored Apache AGE driver parser; vertices/edges/paths flatten to dicts.
+   vendored Apache AGE driver parser; vertices/edges/paths flatten to dicts
+   (with `graph=True`, the `read_query` tool's `GraphNode` / `GraphRelationship` /
+   `GraphPath` instead).
 
 The caller (the `rocketride_graph` node) executes `TranslatedQuery.statements`
 in order inside one transaction — `BEGIN READ ONLY` on the safe path — and

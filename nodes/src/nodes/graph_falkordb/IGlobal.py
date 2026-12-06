@@ -49,7 +49,7 @@ from redis.exceptions import RedisError
 
 from rocketlib import debug, warning
 
-from ai.common.graph import GraphGlobalBase, allow_execute, max_execute_rows
+from ai.common.graph import GraphGlobalBase, GraphNode, GraphPath, GraphRelationship, allow_execute, max_execute_rows
 from ai.common.utils import config_int, parse_bool
 
 from falkordb import FalkorDB
@@ -219,24 +219,18 @@ class IGlobal(GraphGlobalBase):
         """Ceiling on rows a natural-language read query of this call returns (its ``max_rows``)."""
         return max_rows(settings)
 
-    def _run_query(
-        self, query: str, params: Optional[Dict] = None, limit: Optional[int] = None, *, settings: Mapping
+    def _read_rows(
+        self, query: str, params: Optional[Dict], cap: int, *, settings: Mapping, graph: bool = False
     ) -> List[Dict]:
-        """Execute a read-only Cypher query through GRAPH.RO_QUERY.
+        """Run a read-only Cypher query on the default graph through GRAPH.RO_QUERY.
 
         Read-only is enforced by the server, not by a regex: ro_query rejects
-        write clauses even when a caller skips the client-side check.
-
-        With ``limit`` set the caller wants truncation detection, so return one
-        row past it (still bounded by ``max_rows``); with no limit (the lane
-        path) fall back to the call's ``max_rows`` cap. ``settings`` is the
-        calling instance's ``self.settings``.
+        write clauses even when a caller skips the client-side check. It is
+        ro_query whatever ``allow_writes`` says: only the ``query`` tool writes.
         """
         self.require_graph(settings)
-        row_cap = max_rows(settings)
-        cap = row_cap if limit is None else min(int(limit), row_cap) + 1
         result = self.select_graph().ro_query(query, params=params or None, timeout=query_timeout_ms(settings))
-        return self._rows_as_dicts(result, cap=cap)
+        return self._rows_as_dicts(result, cap=cap, convert=_graph_value if graph else _serialize_value)
 
     def _run_query_raw(
         self, query: str, params: Optional[Dict[str, Any]] = None, *, settings: Mapping
@@ -360,6 +354,10 @@ class IGlobal(GraphGlobalBase):
         """List the graph names that exist on this server."""
         return [str(g) for g in (self.client.list_graphs() or [])]
 
+    def read_reply_cap(self) -> Optional[int]:
+        """The server's ``RESULTSET_SIZE``, so ``read_query`` can flag a reply it cut."""
+        return self._server_reply_cap()
+
     def _server_reply_cap(self) -> Optional[int]:
         """Return the server's ``RESULTSET_SIZE``, the row count it cuts every reply to.
 
@@ -440,12 +438,13 @@ class IGlobal(GraphGlobalBase):
         return kwargs
 
     @staticmethod
-    def _rows_as_dicts(result, *, cap: int) -> List[Dict]:
+    def _rows_as_dicts(result, *, cap: int, convert=None) -> List[Dict]:
         """Convert a FalkorDB QueryResult into a capped list of column->value dicts."""
+        convert = convert or _serialize_value
         columns = _header_names(getattr(result, 'header', None))
         rows = (result.result_set or [])[:cap]
         return [
-            {(columns[i] if i < len(columns) else f'col{i}'): _serialize_value(cell) for i, cell in enumerate(row)}
+            {(columns[i] if i < len(columns) else f'col{i}'): convert(cell) for i, cell in enumerate(row)}
             for row in rows
         ]
 
@@ -617,6 +616,28 @@ def _affected_rows(result) -> int:
         except (RedisError, ValueError, TypeError):
             continue
     return total
+
+
+def _graph_value(value):
+    """Convert a FalkorDB cell for read_query: entities to the graph_result types, the rest as _serialize_value does."""
+    if hasattr(value, 'labels') and hasattr(value, 'properties'):
+        return GraphNode(value.id, list(value.labels or []), _serialize_value(value.properties or {}))
+    if hasattr(value, 'relation') and hasattr(value, 'properties'):
+        # src_node/dest_node hold node ids in a parsed reply, Node objects in a built one.
+        return GraphRelationship(
+            value.id,
+            value.relation,
+            getattr(value.src_node, 'id', value.src_node),
+            getattr(value.dest_node, 'id', value.dest_node),
+            _serialize_value(value.properties or {}),
+        )
+    if hasattr(value, 'edges') and callable(getattr(value, 'nodes', None)):
+        return GraphPath([_graph_value(n) for n in value.nodes()], [_graph_value(e) for e in value.edges()])
+    if isinstance(value, dict):
+        return {str(k): _graph_value(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_graph_value(v) for v in value]
+    return _serialize_value(value)
 
 
 def _serialize_value(value):

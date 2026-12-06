@@ -34,6 +34,7 @@ node defines no configurable server-name prefix. Inputs are JSON objects.
 | Function | Description |
 | --- | --- |
 | get_data | Converts required natural-language question to a safe read-only Cypher query and returns rows; limit is optional. |
+| read_query | Runs required Cypher query you wrote, read-only, against the call's graph; optional params and limit. Returns rows with the nodes, relationships, and paths they hold (see below). Console-only. |
 | get_schema | Returns the discovered labels, sampled node properties, and relationships. |
 | refresh_schema | Re-reads the schema of the call's graph, replaces that graph's cache entry only, and returns it in the get_schema shape plus refreshed_at. A missing graph, or a failed label listing or sample, raises `Schema refresh failed: ...` and keeps the old entry. |
 | get_query | Converts required natural-language question to read-only Cypher without executing it; limit is optional. |
@@ -45,6 +46,13 @@ the configured Max read rows ceiling. A successful result contains
 {valid, rows, query, row_limit, truncated}. Generation, validation, or
 execution failure returns {valid: false, error, query, rows: []}; a non-graph
 question may instead carry an LLM answer with valid: false.
+
+read_query runs the same read-only check as generated Cypher, then the safe
+translation (no writes, no CALL) in a READ ONLY transaction. It returns `{valid, query, rows, nodes, relationships, row_limit, truncated, truncated_by}`. A node, relationship or path in a row is a reference (`{kind: "node", id}`, `{kind: "relationship", id}`, or `{kind: "path", nodes, relationships}` with the path's nodes in traversal order); a map the query returns that has its own `kind` key comes wrapped as `{kind: "map", value}`, so it is never taken for a reference. The entities themselves are listed once in `nodes` (`{id, labels, properties}`) and `relationships` (`{id, type, start, end, properties}`). Node and relationship ids are strings. A relationship keeps its own `start` and `end`, so a path step that runs against a relationship is visible. `limit` is clamped to the node's read row cap, and a call also stops at 5,000 distinct nodes and 5,000 distinct relationships: `truncated_by` says which cap cut the result (`rows`, `nodes` or `relationships`), and a row that would pass a cap is left out whole, so every reference resolves. A refused query, or a database error, returns `valid: false` with `error` and empty lists. `read_query` is console-only: the in-engine agent host leaves it out of an agent's tool list and refuses it by name, while a client over DAP (an app, the SDK) calls it.
+AGE ids are 64-bit integers that can pass what a JavaScript number holds exactly,
+which is why node and relationship ids come back as strings. An id returned as a
+value (`RETURN id(n)`, `start_id(r)`, `end_id(r)`) is still a number; return the
+node or relationship itself to get its id as a string.
 
 get_query returns {query, valid: true} only after its safe-query checks.
 execute bypasses the read-only gate but still passes Cypher through the AGE

@@ -1493,3 +1493,50 @@ def test_two_calls_on_one_global_carry_their_own_write_gate_and_row_cap():
     assert [call[0] for call in graph.calls] == ['query', 'ro_query']
     assert (wrote['row_count'], read['row_count']) == (2, 5)
     assert writer.IGlobal is reader.IGlobal
+
+
+# ---------------------------------------------------------------------------
+# read_query: always GRAPH.RO_QUERY, string ids, path direction
+# ---------------------------------------------------------------------------
+
+
+class _FakePath:
+    def __init__(self, nodes, edges):
+        self._nodes, self._edges = nodes, edges
+
+    def nodes(self):
+        return self._nodes
+
+    def edges(self):
+        return self._edges
+
+
+def test_read_query_uses_ro_query_even_with_allow_writes_on():
+    edge = _FakeEdge()
+    # 2 -> 1, walked from 1: the step runs against the edge.
+    edge.src_node, edge.dest_node = 2, 1
+    path = _FakePath([_FakeNode(1), _FakeNode(2, properties={'name': 'Bob'})], [edge])
+    graph = _FakeGraph(_FakeResult(result_set=[[path]], header=[[1, 'p']]))
+
+    out = _instance(_FakeGlobal(graph, allow_writes=True)).read_query({'query': 'MATCH p=(a)<-[]-(b) RETURN p'})
+
+    assert [call[0] for call in graph.calls] == ['ro_query']
+    assert out['rows'] == [{'p': {'kind': 'path', 'nodes': ['1', '2'], 'relationships': ['7']}}]
+    assert out['relationships'] == [
+        {'id': '7', 'type': 'KNOWS', 'start': '2', 'end': '1', 'properties': {'since': 2020}}
+    ]
+
+
+def test_read_query_refuses_a_write_with_allow_writes_on():
+    graph = _FakeGraph()
+    out = _instance(_FakeGlobal(graph, allow_writes=True)).read_query({'query': 'CREATE (n) RETURN n'})
+    assert out['valid'] is False and 'reads only' in out['error']
+    assert graph.calls == []
+
+
+def test_read_query_flags_a_reply_the_server_cut_at_resultset_size():
+    glb = _FakeGlobal(_FakeGraph(_result_of(3)), max_rows=10)
+    glb.client.resultset_size = 3
+    out = _instance(glb).read_query({'query': 'MATCH (n:Item) RETURN n.id AS id', 'limit': 5})
+    assert len(out['rows']) == 3
+    assert out['truncated'] is True and out['truncated_by'] == 'rows'

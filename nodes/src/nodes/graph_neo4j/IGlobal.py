@@ -51,6 +51,9 @@ from rocketlib import error, warning
 
 from ai.common.graph import (
     GraphGlobalBase,
+    GraphNode,
+    GraphPath,
+    GraphRelationship,
     check_read_cypher,
     extra_read_procedures,
     max_execute_rows,
@@ -141,34 +144,28 @@ class IGlobal(GraphGlobalBase):
                 except Exception:
                     pass
 
-    def _run_query(
-        self, query: str, params: Optional[Dict] = None, limit: Optional[int] = None, *, settings: Mapping
+    def _read_rows(
+        self, query: str, params: Optional[Dict], cap: int, *, settings: Mapping, graph: bool = False
     ) -> List[Dict]:
-        """Execute a read-only Cypher query and return rows as plain dicts.
+        """Run a read-only Cypher query in a READ session; return at most ``cap`` rows.
 
         Unlike FalkorDB's GRAPH.RO_QUERY, Bolt has no server-side read-only
         execution mode for a standalone instance: READ access guarantees routing
         to a replica in a cluster, and it is not proven that it refuses an APOC
         write. The check_read_cypher check is therefore the defence here, not
         just defence-in-depth.
-
-        With ``limit`` set the caller wants truncation detection, so return one
-        row past it (still bounded by ``read_row_cap``); with no limit (the lane
-        path) fall back to the ``read_row_cap`` ceiling. The ceiling is the
-        call's: ``settings`` is the calling instance's ``self.settings``.
         """
         refused = check_read_cypher(query, 'neo4j', extra_read_procedures(settings))
         if refused:
             raise ValueError(f'Refusing to execute unsafe (write/admin) Cypher statement: {refused}')
 
-        row_cap = self.read_row_cap(settings)
-        cap = row_cap if limit is None else min(int(limit), row_cap) + 1
+        convert = _graph_value if graph else _serialize_value
         with self.driver.session(
             database=self.database,
             default_access_mode=neo4j.READ_ACCESS,
         ) as session:
             result = session.run(neo4j.Query(query, timeout=self.QUERY_TIMEOUT), params or {})
-            return [_record_to_dict(record) for _, record in zip(range(cap), result)]
+            return [{key: convert(record[key]) for key in record.keys()} for _, record in zip(range(cap), result)]
 
     def _run_query_raw(
         self, query: str, params: Optional[Dict[str, Any]] = None, *, settings: Mapping
@@ -364,6 +361,36 @@ def _serialize_value(value: Any) -> Any:
     if hasattr(value, 'isoformat'):
         return value.isoformat()
     return str(value)
+
+
+def _graph_value(value: Any) -> Any:
+    """Convert a Bolt value for read_query: entities to the graph_result types, the rest as _serialize_value does."""
+    if isinstance(value, (list, tuple)):
+        return [_graph_value(v) for v in value]
+    if isinstance(value, dict):
+        return {k: _graph_value(v) for k, v in value.items()}
+    # neo4j.graph.Path (a Relationship has .nodes too, but no .relationships)
+    if hasattr(value, 'nodes') and hasattr(value, 'relationships'):
+        return GraphPath([_graph_value(n) for n in value.nodes], [_graph_value(r) for r in value.relationships])
+    # neo4j.graph.Relationship
+    if hasattr(value, 'type') and hasattr(value, 'start_node') and hasattr(value, 'items'):
+        return GraphRelationship(
+            _element_id(value),
+            value.type,
+            _element_id(value.start_node),
+            _element_id(value.end_node),
+            {k: _serialize_value(v) for k, v in value.items()},
+        )
+    # neo4j.graph.Node
+    if hasattr(value, 'labels') and hasattr(value, 'items'):
+        return GraphNode(_element_id(value), sorted(value.labels), {k: _serialize_value(v) for k, v in value.items()})
+    return _serialize_value(value)
+
+
+def _element_id(entity: Any) -> str:
+    """Return a Bolt entity's id as a string: element_id on Neo4j 5, the integer id before it."""
+    element_id = getattr(entity, 'element_id', None)
+    return str(element_id if element_id is not None else entity.id)
 
 
 def _first_label(node: Any) -> str:

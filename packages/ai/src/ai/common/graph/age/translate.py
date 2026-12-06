@@ -102,7 +102,10 @@ def translate(
     )
 
 
-def decode_row(plan: TranslatedQuery, raw_row: Sequence[Any]) -> Dict[str, Any]:
-    """Decode one raw result row into a dict keyed by Cypher display names."""
+def decode_row(plan: TranslatedQuery, raw_row: Sequence[Any], *, graph: bool = False) -> Dict[str, Any]:
+    """Decode one raw result row into a dict keyed by Cypher display names (``graph``: see decode_agtype)."""
     names: List[str] = plan.columns or []
-    return {(names[i] if i < len(names) else f'col{i}'): decode_agtype(value) for i, value in enumerate(raw_row)}
+    return {
+        (names[i] if i < len(names) else f'col{i}'): decode_agtype(value, graph=graph)
+        for i, value in enumerate(raw_row)
+    }

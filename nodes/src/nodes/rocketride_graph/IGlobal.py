@@ -399,12 +399,10 @@ class IGlobal(GraphGlobalBase):
             cur.execute(f'DEALLOCATE {name}')
             raise
 
-    def _run_query(
-        self, query: str, params: Optional[Dict] = None, limit: Optional[int] = None, *, settings: Mapping
+    def _read_rows(
+        self, query: str, params: Optional[Dict], cap: int, *, settings: Mapping, graph: bool = False
     ) -> List[Dict]:
         """Read-only path: translate (safe mode) and run in a READ ONLY txn."""
-        row_cap = max_rows(settings)
-        cap = row_cap if limit is None else min(int(limit), row_cap) + 1
         plan = self._translate(
             query,
             params=params,
@@ -414,7 +412,7 @@ class IGlobal(GraphGlobalBase):
             timeout_ms=query_timeout_ms(settings),
         )
         raw_rows = self._execute_plan(plan, fetch_cap=cap)
-        return [decode_row(plan, row) for row in raw_rows]
+        return [decode_row(plan, row, graph=graph) for row in raw_rows]
 
     def _run_query_raw(
         self, query: str, params: Optional[Dict[str, Any]] = None, *, settings: Mapping

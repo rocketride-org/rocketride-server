@@ -31,6 +31,7 @@ The registered tool names are the bare method names below (an agent catalog name
 | Function | Description |
 |---|---|
 | `get_data` | Requires a non-empty `question`; optional `limit` is clamped to the graph row cap. Returns sanitized rows, generated query, applied limit, and truncation state; generation/execution failure returns `error`, `valid: false`, and no rows. |
+| `read_query` | Requires non-empty `query`; accepts optional object `params` and integer `limit`, and has no `graph` argument: it reads the default graph. It always runs through `GRAPH.RO_QUERY` after the read-only check, whatever `allow_writes` says. Returns rows with the nodes, relationships, and paths they hold (see below). Console-only. |
 | `get_schema` | Takes no meaningful arguments and returns reflected `labels`, node properties, and relationships. It serves the default graph's schema reflected at start until `refresh_schema` replaces it. |
 | `refresh_schema` | Re-reads the default graph's schema, replaces the cache, and returns it in the `get_schema` shape plus `refreshed_at`. A failed reflection, or a missing default graph on a read-only call, raises `Schema refresh failed: ...` and keeps the old schema. |
 | `get_query` | Requires a non-empty `question`, with optional `limit`; returns validated read-only Cypher and `valid: true`, or an `error`/off-topic `answer` with `valid: false`. |
@@ -38,6 +39,8 @@ The registered tool names are the bare method names below (an agent catalog name
 | `dialect` | Takes no meaningful arguments and returns `{dialect: "falkordb"}`. |
 | `query` | Requires non-empty `cypher`; accepts optional object `params` and optional `graph`. Returns columns, serialized rows, count, and truncation state; Redis failures return `error` with empty rows. |
 | `list_graphs` | Takes no arguments and returns graph names, or `error` with an empty graph list on a Redis failure. |
+
+`read_query` returns `{valid, query, rows, nodes, relationships, row_limit, truncated, truncated_by}`. A node, relationship or path in a row is a reference (`{kind: "node", id}`, `{kind: "relationship", id}`, or `{kind: "path", nodes, relationships}` with the path's nodes in traversal order); a map the query returns that has its own `kind` key comes wrapped as `{kind: "map", value}`, so it is never taken for a reference. The entities themselves are listed once in `nodes` (`{id, labels, properties}`) and `relationships` (`{id, type, start, end, properties}`). Node and relationship ids are strings. A relationship keeps its own `start` and `end`, so a path step that runs against a relationship is visible. `limit` is clamped to the node's read row cap, and a call also stops at 5,000 distinct nodes and 5,000 distinct relationships: `truncated_by` says which cap cut the result (`rows`, `nodes` or `relationships`), and a row that would pass a cap is left out whole, so every reference resolves. A refused query, or a database error, returns `valid: false` with `error` and empty lists. `read_query` is console-only: the in-engine agent host leaves it out of an agent's tool list and refuses it by name, while a client over DAP (an app, the SDK) calls it. Like `query`, it does not read `RESULTSET_SIZE`: while that is below the row limit, a result the server cut is not flagged.
 
 ## Profiles
 
