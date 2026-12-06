@@ -119,10 +119,6 @@ def _parse_credential_env_var(env_var: str, provider: str) -> Optional[str]:
 # connection's (``test.connection``), and its config holds none
 _LLM_MOCK_CREDENTIALS = {
     'llm_bedrock': {'accessKey': 'mock-access-key', 'secretKey': 'mock-secret-key', 'region': 'us-east-1'},
-    'llm_gmi_cloud': {'apikey': 'sk-mock-placeholder-for-tests'},
-    'llm_minimax': {'apikey': 'sk-mock-placeholder-for-tests'},
-    'llm_baidu_qianfan': {'apikey': 'mock-baidu-qianfan-placeholder-for-tests'},
-    'llm_glm': {'apikey': 'mock-glm-placeholder-for-tests'},
     'llm_vision_ollama': {'apikey': 'sk-mock-placeholder-for-tests'},
     'tool_daytona': {'apikey': 'mock-daytona-placeholder-for-tests'},
     'tool_deepl': {'apikey': 'mock-deepl-placeholder-for-tests'},
