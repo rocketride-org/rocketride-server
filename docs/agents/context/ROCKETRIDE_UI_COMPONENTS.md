@@ -1490,7 +1490,8 @@ Per-app persisted state, two layers:
 - **`usePrefs()`** — the small surface most components want:
   `getPref(key)` / `setPref(key, value)` against the active app's prefs bag
   (writes shallow-merge). The ONE prefs API; no-op accessor without a
-  provider.
+  provider. Inside a dev-tool frame or sidebar it addresses the tool's own
+  app partition instead (see ROCKETRIDE_DEVTOOL.md §DevToolProps).
 - **`useWorkspace()`** — the full `IWorkspaceContext`; throws outside its
   provider. Key members: `prefs`/`updatePrefs`; `appState` +
   `updateAppState` (opaque app-owned state, functional updater — the

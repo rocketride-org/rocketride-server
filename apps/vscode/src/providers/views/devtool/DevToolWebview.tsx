@@ -48,6 +48,7 @@ import type { AppDescriptor, DevToolProps, ToolChannel } from 'shell';
 import { useMessaging } from '../hooks/useMessaging';
 import type { DevToolWebviewToHost } from '../../types/devToolTypes';
 import type { DevToolViewPayload } from 'shared/ops/hostOps';
+import { DevToolFrameMount } from './DevToolFrameMount';
 import { useDeveloperIdGate } from 'shared/tools/pipelines/components/DeveloperIdGate';
 import { devToolViewOf } from '../developerGateViews';
 
@@ -271,7 +272,7 @@ const DevToolWebview: React.FC = () => {
 		return (
 			<div style={styles.page}>
 				<div style={styles.frameHost}>
-					<Frame channel={peerRef.current!.channel} documents={documents} {...(STAMPED_DOC_KEY ? { docKey: STAMPED_DOC_KEY } : {})} />
+					<DevToolFrameMount appId={STAMPED_APP_ID} Frame={Frame} channel={peerRef.current!.channel} documents={documents} {...(STAMPED_DOC_KEY ? { docKey: STAMPED_DOC_KEY } : {})} />
 				</div>
 			</div>
 		);
