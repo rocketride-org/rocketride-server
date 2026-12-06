@@ -52,15 +52,23 @@ DOC_FILE_PATTERN = re.compile(r'^ROCKETRIDE_.*\.md$')
 DOCS_STAMP_FILE = '.version'
 
 # Gitignore entries every provisioned workspace carries: the vendored docs and
-# the whole .env family an upload refuses, then the re-includes of the three
-# secret-free templates (last: git's last matching pattern wins)
+# every .env and credentials file name an upload refuses (.npmrc excepted: a
+# token-free one is registry config), then the re-includes of the three
+# secret-free templates (last: git's last matching pattern wins). An entry
+# counts as present only as the exact unanchored line: a root-only /.env.* or
+# !/.env.sample does not reach apps/<app>/
 GITIGNORE_ENTRIES = (
     '.rocketride/',
     '.env',
     '.env.*',
     '*.env',
+    '.env-*',
+    '.env_*',
+    '.env~*',
     '.envrc',
     '.flaskenv',
+    '.dev.vars',
+    '.netrc',
     '!.env.example',
     '!.env.sample',
     '!.env.template',

@@ -98,6 +98,52 @@ class TestCreateAppWorkspaceFolder(unittest.TestCase):
 
             _assert_templates_kept(self, ws)
 
+    def test_ignores_every_refused_name_but_npmrc(self) -> None:
+        """The new env and credentials names are ignored at every depth; a token-free .npmrc is not."""
+        with tempfile.TemporaryDirectory() as ws:
+            create_app_workspace(ws, 'clock', install=False)
+
+            spec = _spec(ws)
+            for name in ('.env-production', '.env_local', '.env~', '.dev.vars', '.netrc', 'apps/x/.netrc'):
+                self.assertTrue(spec.match_file(name), name)
+            self.assertFalse(spec.match_file('.npmrc'))
+
+    def test_a_root_only_rule_gets_the_recursive_one_appended(self) -> None:
+        """``/.env.*`` reaches the root alone: ``.env.*`` is appended and the user's line kept."""
+        with tempfile.TemporaryDirectory() as ws:
+            with open(os.path.join(ws, '.gitignore'), 'w', encoding='utf-8') as f:
+                f.write('/.env.*\n')
+
+            create_app_workspace(ws, 'clock', install=False)
+
+            spec = _spec(ws)
+            self.assertTrue(spec.match_file('apps/x/.env.local'))
+            self.assertFalse(spec.match_file('apps/x/.env.sample'))
+
+    def test_a_root_only_re_include_gets_the_unanchored_one_appended(self) -> None:
+        """``!/.env.sample`` re-includes the root template alone: ``!.env.sample`` is appended."""
+        with tempfile.TemporaryDirectory() as ws:
+            wanted = (
+                '.rocketride/\n.env\n.env.*\n*.env\n.env-*\n.env_*\n.env~*\n.envrc\n.flaskenv\n.dev.vars\n.netrc\n'
+                '**/node_modules/\n**/dist/\n!.env.example\n!/.env.sample\n!.env.template\n'
+            )
+            with open(os.path.join(ws, '.gitignore'), 'w', encoding='utf-8') as f:
+                f.write(wanted)
+
+            create_app_workspace(ws, 'clock', install=False)
+
+            with open(os.path.join(ws, '.gitignore'), encoding='utf-8') as f:
+                self.assertEqual(f.read(), wanted + '!.env.sample\n')
+            self.assertFalse(_spec(ws).match_file('apps/x/.env.sample'))
+
+
+def _spec(ws: str):
+    """The workspace .gitignore as git reads it (the packer's matcher)."""
+    from pathspec.gitignore import GitIgnoreSpec
+
+    with open(os.path.join(ws, '.gitignore'), encoding='utf-8') as f:
+        return GitIgnoreSpec.from_lines(f.read().splitlines())
+
 
 #: The re-includes of the three secret-free templates every appender writes last
 _TEMPLATE_REINCLUDES = ('!.env.example', '!.env.sample', '!.env.template')
@@ -141,3 +187,28 @@ class TestEnsureGitignore(unittest.TestCase):
 
             _assert_templates_kept(self, ws)
             self.assertFalse(ensure_gitignore(ws))
+
+    def test_ignores_every_refused_name_but_npmrc(self) -> None:
+        from rocketride_common.provision import ensure_gitignore
+
+        with tempfile.TemporaryDirectory() as ws:
+            ensure_gitignore(ws)
+
+            spec = _spec(ws)
+            for name in ('.env-production', '.env_local', '.env~', '.dev.vars', '.netrc', 'apps/x/.dev.vars'):
+                self.assertTrue(spec.match_file(name), name)
+            self.assertFalse(spec.match_file('.npmrc'))
+
+    def test_a_root_only_rule_or_re_include_never_stands_in(self) -> None:
+        """``/.env.*`` and ``!/.env.sample`` reach the root alone: the unanchored lines are appended."""
+        from rocketride_common.provision import ensure_gitignore
+
+        with tempfile.TemporaryDirectory() as ws:
+            with open(os.path.join(ws, '.gitignore'), 'w', encoding='utf-8') as f:
+                f.write('/.env.*\n!/.env.sample\n')
+
+            self.assertTrue(ensure_gitignore(ws))
+
+            spec = _spec(ws)
+            self.assertTrue(spec.match_file('apps/x/.env.local'))
+            self.assertFalse(spec.match_file('apps/x/.env.sample'))

@@ -137,19 +137,30 @@ export function ensureWorkspaceFile(workspaceRoot: string, log: VendorLog = sile
  * dependency trees and build output the root install and app builds produce
  * at every depth. The re-includes of the three secret-free templates (`!`
  * lines) come LAST, as git's last-match rule needs.
+ *
+ * The env and credentials lines count as covered only by a spelling that
+ * matches at EVERY depth: a root-anchored `/.env.*` (or `!/.env.sample`)
+ * leaves `apps/<app>/.env.local` (or `apps/<app>/.env.sample`) untouched, so
+ * the user's root-only line stays and the unanchored rule is appended. Only
+ * `.rocketride/` lives at the root alone, so its rooted spellings count.
  */
 const WORKSPACE_IGNORES: ReadonlyArray<{ line: string; spellings: string[] }> = [
-	{ line: '.env', spellings: ['.env', '/.env'] },
-	{ line: '.env.*', spellings: ['.env.*', '/.env.*'] },
-	{ line: '*.env', spellings: ['*.env'] },
-	{ line: '.envrc', spellings: ['.envrc', '/.envrc'] },
-	{ line: '.flaskenv', spellings: ['.flaskenv', '/.flaskenv'] },
+	{ line: '.env', spellings: ['.env', '**/.env'] },
+	{ line: '.env.*', spellings: ['.env.*', '**/.env.*'] },
+	{ line: '*.env', spellings: ['*.env', '**/*.env'] },
+	{ line: '.env-*', spellings: ['.env-*', '**/.env-*'] },
+	{ line: '.env_*', spellings: ['.env_*', '**/.env_*'] },
+	{ line: '.env~*', spellings: ['.env~*', '**/.env~*'] },
+	{ line: '.envrc', spellings: ['.envrc', '**/.envrc'] },
+	{ line: '.flaskenv', spellings: ['.flaskenv', '**/.flaskenv'] },
+	{ line: '.dev.vars', spellings: ['.dev.vars', '**/.dev.vars'] },
+	{ line: '.netrc', spellings: ['.netrc', '**/.netrc'] },
 	{ line: '.rocketride/', spellings: ['.rocketride', '.rocketride/', '/.rocketride', '/.rocketride/'] },
 	{ line: '**/node_modules/', spellings: ['node_modules', 'node_modules/', '**/node_modules', '**/node_modules/'] },
 	{ line: '**/dist/', spellings: ['dist', 'dist/', '**/dist', '**/dist/'] },
-	{ line: '!.env.example', spellings: ['!.env.example', '!/.env.example'] },
-	{ line: '!.env.sample', spellings: ['!.env.sample', '!/.env.sample'] },
-	{ line: '!.env.template', spellings: ['!.env.template', '!/.env.template'] },
+	{ line: '!.env.example', spellings: ['!.env.example', '!**/.env.example'] },
+	{ line: '!.env.sample', spellings: ['!.env.sample', '!**/.env.sample'] },
+	{ line: '!.env.template', spellings: ['!.env.template', '!**/.env.template'] },
 ];
 
 /**

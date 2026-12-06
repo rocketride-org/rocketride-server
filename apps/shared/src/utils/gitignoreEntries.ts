@@ -36,7 +36,9 @@
  * `.gitignore` already says `*.env` or `**\/.env` has a broader rule than we
  * would add, and second-guessing it risks writing a narrower duplicate. The
  * cost of the strict comparison is an occasional redundant line, which is
- * harmless; the cost of being clever is fighting the user's own config.
+ * harmless; the cost of being clever is fighting the user's own config. It
+ * also keeps a root-only `/.env.*` or `!/.env.sample` from standing in for the
+ * unanchored entry, which reaches `apps/<app>/` and the root-only one does not.
  */
 export function missingGitignoreEntries(content: string, entries: readonly string[]): string[] {
 	const present = new Set(content.split('\n').map((line) => line.replace(/\s+$/, '')));

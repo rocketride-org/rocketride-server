@@ -37,9 +37,11 @@ const ALL = `${ENTRIES.join('\n')}\n`;
 const TEMPLATES = ['.env.example', '.env.sample', '.env.template'];
 
 test('the real list ignores the whole .env family and re-includes the three templates last', () => {
-	for (const entry of ['.rocketride/', '.env', '.env.*', '*.env', '.envrc', '.flaskenv']) {
+	for (const entry of ['.rocketride/', '.env', '.env.*', '*.env', '.env-*', '.env_*', '.env~*', '.envrc', '.flaskenv', '.dev.vars', '.netrc']) {
 		assert.ok(ENTRIES.includes(entry as (typeof ENTRIES)[number]), entry);
 	}
+	// A token-free .npmrc is registry config: the upload allows it, so no default ignores it
+	assert.ok(!ENTRIES.includes('.npmrc' as (typeof ENTRIES)[number]));
 	const negations = ENTRIES.filter((entry) => entry.startsWith('!'));
 	assert.deepEqual(negations, TEMPLATES.map((name) => `!${name}`));
 	assert.deepEqual(ENTRIES.slice(-negations.length), negations);
@@ -60,6 +62,20 @@ test('returns null when nothing is missing, so the caller can skip the write', (
 
 test('a missing re-include alone is appended without repeating the others', () => {
 	const existing = `${ENTRIES.filter((entry) => entry !== '!.env.sample').join('\n')}\n`;
+	assert.equal(appendGitignoreEntries(existing, ENTRIES), `${existing}!.env.sample\n`);
+});
+
+test('a root-only rule does not stand in for the unanchored one', () => {
+	// /.env.* reaches the root alone; .env.* is appended for apps/<app>/.env.local
+	const existing = `/.env.*\n${ENTRIES.filter((entry) => entry !== '.env.*').join('\n')}\n`;
+	const out = (appendGitignoreEntries(existing, ENTRIES) ?? '').split('\n');
+	assert.ok(out.includes('.env.*'));
+	assert.ok(out.lastIndexOf('!.env.sample') > out.lastIndexOf('.env.*'));
+});
+
+test('a root-only re-include does not stand in for the unanchored one', () => {
+	// !/.env.sample re-includes the root template alone; .env.* still ignores apps/<app>/.env.sample
+	const existing = `${ENTRIES.filter((entry) => entry !== '!.env.sample').join('\n')}\n!/.env.sample\n`;
 	assert.equal(appendGitignoreEntries(existing, ENTRIES), `${existing}!.env.sample\n`);
 });
 

@@ -969,14 +969,22 @@ def create_app_workspace(
     # templates are re-included LAST (git's last match wins): when any ignore
     # line is appended, every re-include is appended after it again, even one
     # the file already holds above (a repeated line is harmless; a re-include
-    # left above a new .env.* would no longer apply)
+    # left above a new .env.* would no longer apply). .npmrc is not listed: a
+    # token-free one is registry config. An entry counts as present only as
+    # the exact unanchored line: a root-only /.env.* or !/.env.sample does
+    # not reach apps/<app>/
     wanted = [
         '.rocketride/',
         '.env',
         '.env.*',
         '*.env',
+        '.env-*',
+        '.env_*',
+        '.env~*',
         '.envrc',
         '.flaskenv',
+        '.dev.vars',
+        '.netrc',
         '**/node_modules/',
         '**/dist/',
         '!.env.example',
