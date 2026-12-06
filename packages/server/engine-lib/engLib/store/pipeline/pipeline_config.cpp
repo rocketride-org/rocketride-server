@@ -461,7 +461,18 @@ Error PipelineConfig::decryptSection(json::Value &section,
                                      bool overwrite) noexcept {
     if (!section.isMember("secureParameters")) return {};
 
+    // The block's shape is checked before anything reads it: a member is
+    // read only from an object, and a string only from a string
     const auto &secureParams = section["secureParameters"];
+    if (!secureParams.isObject())
+        return APERR(Ec::InvalidParam, "'secureParameters' must be an object");
+    if (!secureParams["secure"].isArray())
+        return APERR(Ec::InvalidParam,
+                     "'secureParameters.secure' must be an array");
+    if (!secureParams["token"].isString())
+        return APERR(Ec::InvalidParam,
+                     "'secureParameters.token' must be a string");
+
     const auto &secureNames = secureParams["secure"];
     Text token = secureParams["token"].asString();
 
@@ -474,6 +485,11 @@ Error PipelineConfig::decryptSection(json::Value &section,
 
     auto secureValues = json::parse(decryptedValues->toTextView());
     if (!secureValues) return secureValues.ccode();
+
+    // The decoded content is read by member name, so it must be an object
+    if (!secureValues->isObject())
+        return APERR(Ec::InvalidParam,
+                     "'secureParameters.token' must hold an object");
 
     // Restore secure parameters into the config parameters
     for (const auto &jname : secureNames) {
