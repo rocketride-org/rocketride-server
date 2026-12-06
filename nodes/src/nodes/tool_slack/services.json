@@ -9,43 +9,63 @@
 	"prefix": "slack",
 	"icon": "slack.svg",
 	"documentation": "https://docs.rocketride.ai/nodes/tool_slack",
-	"description": ["Exposes Slack workspace operations as agent tools.", "Post messages to channels or threads, list public channels, read channel history,", "and verify the connection. Authenticates with a bot token, or an incoming-webhook", "URL for zero-scope post-only setups."],
+	"description": ["Exposes Slack workspace operations as agent tools.", "Post messages to channels or threads, list public channels, read channel history,", "and verify the connection. Works as a bot through the node's Slack connection", "(Agent Connections), or with an incoming-webhook URL for zero-scope post-only setups."],
 	"tile": ["Slack${parameters.slack.webhookUrl ? ' (webhook)' : ''}"],
 	"lanes": {},
 	//
 	// Optional:
-	//		Local property definitions. Exactly one of the two credentials is set (the
-	//		node checks that); each is a secret the account variable supplies.
+	//		Local property definitions. The webhook URL is a secret the account
+	//		variable supplies; with none set, the node runs as a bot on its
+	//		connection (see "credentials").
 	//
 	"propertyDefinitions": {
-		"slack.token": {
-			"type": "string",
-			"title": "Bot User OAuth Token",
-			"description": "Slack bot token (starts with xoxb-) from your app's OAuth & Permissions page. Needs chat:write to post, channels:read to list channels, and channels:history to read history. Leave empty when using a webhook URL.",
-			"secret": true,
-			"env": "ROCKETRIDE_SLACK_TOKEN",
-			"optional": true
-		},
 		"slack.webhookUrl": {
 			"type": "string",
 			"title": "Incoming Webhook URL",
-			"description": "Slack incoming-webhook URL for zero-scope setups. Enables ONLY message_post, and messages always go to the channel the webhook was created for. Configure either this or a bot token, not both.",
+			"description": "Slack incoming-webhook URL for zero-scope setups. Enables ONLY message_post, and messages always go to the channel the webhook was created for. Leave empty to run as a bot on the node's Slack connection (Settings > Agent Connections).",
 			"secret": true,
 			"env": "ROCKETRIDE_SLACK_WEBHOOK_URL",
 			"optional": true
 		}
 	},
-	"properties": ["type", "slack.token", "slack.webhookUrl"],
+	"properties": ["type", "slack.webhookUrl"],
+	//
+	// Optional:
+	//		The connection bot mode reaches Slack's Web API with: a keyring
+	//		connection of the shared "slack" type (core/services.credentials.json),
+	//		which holds the bot token. It applies only when no webhook URL is set
+	//		(null: absent, or empty once resolved; a ${...} reference counts as
+	//		set until the run resolves it): webhook mode needs no connection. The
+	//		node's config names none and holds no token: each level (a person, a
+	//		team, the workspace) chooses a connection for the node, and the egress
+	//		proxy writes its token into each request.
+	//
+	"credentials": { "type": "slack", "when": { "webhookUrl": [null] } },
+	//
+	// Optional:
+	//		Test configuration for automated node testing. "connection" is the
+	//		connection the test adds to the keyring and chooses for the node:
+	//		its secret fields, as rrext_credentials create takes them (${NAME}
+	//		reads the environment).
+	//
 	"test": {
 		"profiles": ["default"],
+		// A dummy token: the case only starts the node in bot mode, it sends no request
+		"connection": { "secretFields": { "token": "xoxb-mock-placeholder-for-tests" } }, // gitleaks:allow
 		"outputs": [],
 		"cases": [
 			{
-				"name": "Slack smoke test (node builds with a token)",
+				"name": "Slack smoke test (node builds on its connection)",
 				"text": "test message"
 			}
 		]
 	},
+	//
+	// Optional:
+	//		A pipe saved with a bot token converts: the token is dropped with a
+	//		warning (a person chooses a connection for the node). The webhook URL
+	//		is kept: it is the other mode's, and still the node's own.
+	//
 	"legacy": {
 		"selector": "profile",
 		"default": "default",
@@ -56,6 +76,16 @@
 				"webhookUrl": ""
 			}
 		},
-		"dropped": []
+		"dropped": ["token"],
+		"warn": [
+			// The token is never named, but its loss is: a secret rule (no {value})
+			// tells every pipe that stored one, an old profile included, whose
+			// dropped keys otherwise go without a word
+			{
+				"key": "token",
+				"secret": true,
+				"message": "tool_slack no longer holds a Slack bot token: the token this pipe stored, its own or a variable's, is not read. Create a Slack connection with that token and choose it for this node (Settings > Agent Connections). A webhook URL, when the pipe has one, is kept and still used"
+			}
+		]
 	}
 }

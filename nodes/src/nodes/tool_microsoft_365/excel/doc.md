@@ -52,7 +52,7 @@ The agent discovers the `excel_*` tools and calls them per its instructions.
 | Field | Required | Notes |
 | --- | --- | --- |
 | `microsoft.authType` | yes | `service` (Entra app, client credentials) or `user` (OAuth). |
-| `microsoft.tenantId` / `microsoft.clientId` / `microsoft.clientSecret` | for `service` | Entra app registration credentials. |
+| Microsoft 365 users connection | for `service` | The Entra app's tenant, client ID and secret, and the users it may act as, held at the egress proxy (Settings > Agent Connections); the node holds none. |
 | `microsoft.userPrincipalName` | for `service` | Acting user's UPN — app-only calls target `/users/{upn}`. |
 | `microsoft.userToken` | for `user` | Populated by the sign-in button; broker-refreshed. |
 | `excel.access` | no | `readonly` or `write` (default). Resolved by the shared `EXCEL` access spec — scopes are never hand-entered. Both tiers request delegated `Files.ReadWrite` (the only scope Graph's workbook API accepts, reads included); `readonly` refuses the mutating tools node-side. |
@@ -67,8 +67,8 @@ user OAuth is the documented path. See
 `microsoft-oauth.md` for the full setup shared by every Microsoft 365 tool
 service (excel, word, onedrive, outlook mail, outlook calendar).
 
-Never commit credentials; use node config (encrypted) or Entra app secret
-rotation.
+Never commit credentials: the app's secret lives in its Microsoft 365 users
+connection (rotate it there), the user mode's token in the node config (encrypted).
 
 ## Reference
 
