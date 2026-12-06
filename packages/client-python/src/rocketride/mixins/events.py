@@ -58,10 +58,20 @@ from ..types import EventCallback, ConnectCallback, ConnectErrorCallback, Discon
 
 # The first wait, in seconds, before a refused monitor restore is asked for
 # again (R403); it doubles on each refusal
-MONITOR_RESTORE_RETRY_FIRST = 1.0
+_MONITOR_RESTORE_RETRY_FIRST = 1.0
 
 # The longest wait, in seconds, between two asks for a refused monitor restore (R403)
-MONITOR_RESTORE_RETRY_MAX = 30.0
+_MONITOR_RESTORE_RETRY_MAX = 30.0
+
+# How many times a refused monitor restore is asked for again before the SDK
+# gives up until the next login (R403): after 1, 2, 4, 8, 16 and 30 s
+_MONITOR_RESTORE_RETRY_ATTEMPTS = 6
+
+# The refusal codes that asking again cannot change (R403): the token names no
+# registered control (TASK_NOT_REGISTERED), or the key itself is malformed
+# (TASK_INVALID_ARGUMENT). A permission refusal carries no code, so it is told
+# from a passing failure only by the attempt limit.
+_MONITOR_RESTORE_FINAL_CODES = frozenset({'TASK_NOT_REGISTERED', 'TASK_INVALID_ARGUMENT'})
 
 
 class _MonitorRetry:
@@ -660,8 +670,10 @@ class EventMixin(DAPClient):
 
         A restore the server refuses is reported on the debug channel as a
         failure and asked for again in the background (R403), so the key
-        does not stay without live events until the next connection. This
-        restore replaces every retry an earlier connection left.
+        does not stay without live events until the next connection: at most
+        ``_MONITOR_RESTORE_RETRY_ATTEMPTS`` times, and not at all when the
+        refusal says asking again cannot help (``_MONITOR_RESTORE_FINAL_CODES``).
+        This restore replaces every retry an earlier connection left.
         """
         self._cancel_monitor_retries()
         generation = self._monitor_restore_generation
@@ -673,21 +685,88 @@ class EventMixin(DAPClient):
                 try:
                     await self._sync_monitor(key, ref_counts)
                 except Exception as e:
-                    self.debug_message(
-                        f'Monitor {key_str} was not restored: {e}; asking again in {MONITOR_RESTORE_RETRY_FIRST:g} s'
-                    )
-                    self._schedule_monitor_retry(key_str, generation)
+                    # A newer restore or a disconnect since this one began owns the key now
+                    if generation != self._monitor_restore_generation:
+                        continue
+                    if self._monitor_restore_refused(key_str, e, 0):
+                        self._schedule_monitor_retry(key_str, generation)
+
+    def _monitor_restore_refused(self, key_str: str, error: Exception, attempt: int) -> bool:
+        """
+        Report a refused monitor restore and say whether to ask again (R403).
+
+        Not when the refusal's code says asking again cannot help
+        (``_MONITOR_RESTORE_FINAL_CODES``), and not after the last of
+        ``_MONITOR_RESTORE_RETRY_ATTEMPTS`` retries; either is reported once,
+        as giving up until the next login.
+
+        Args:
+            key_str: The key's registry string.
+            error: The refusal.
+            attempt: Which retry was refused: 0 for the restore itself.
+
+        Returns:
+            True when the key is to be asked for again.
+        """
+        code = getattr(error, 'code', None)
+        if isinstance(code, str) and code in _MONITOR_RESTORE_FINAL_CODES:
+            self._report_monitor_restore(
+                f'Monitor {key_str} was not restored: {error}; asking again cannot help ({code}), so it waits for the next login'
+            )
+            return False
+        if attempt >= _MONITOR_RESTORE_RETRY_ATTEMPTS:
+            self._report_monitor_restore(
+                f'Monitor {key_str} was not restored after {attempt} attempts: {error}; giving up until the next login'
+            )
+            return False
+        self._report_monitor_restore(
+            f'Monitor {key_str} was not restored: {error}; asking again in {self._monitor_retry_delay(attempt + 1):g} s'
+        )
+        return True
+
+    @staticmethod
+    def _monitor_retry_delay(attempt: int) -> float:
+        """
+        The wait before a retry of a refused monitor restore: 1 s, doubling, at most ``_MONITOR_RESTORE_RETRY_MAX``.
+
+        Args:
+            attempt: Which retry (1 for the first).
+
+        Returns:
+            The wait, in seconds.
+        """
+        return min(_MONITOR_RESTORE_RETRY_FIRST * 2 ** (attempt - 1), _MONITOR_RESTORE_RETRY_MAX)
+
+    def _report_monitor_restore(self, message: str) -> None:
+        """
+        Say one line about a monitor restore on the debug channel.
+
+        A caller's debug callback that raises must not end a retry (R403),
+        so its failure is caught here and goes no further.
+
+        Args:
+            message: The line.
+        """
+        try:
+            self.debug_message(message)
+        except Exception:
+            # The caller's own debug callback failed; the restore goes on without its report
+            pass
 
     def _schedule_monitor_retry(self, key_str: str, generation: int) -> None:
         """
         Start asking for a refused monitor restore again (R403).
 
-        Replaces any retry the key already has, so one key never has two.
+        Replaces any retry the key already has, so one key never has two. A
+        retry from an older restore generation neither replaces nor cancels
+        anything: a newer restore, or a disconnect, owns the key now.
 
         Args:
             key_str: The key's registry string.
             generation: The restore generation the retry belongs to.
         """
+        if generation != self._monitor_restore_generation:
+            return
         self._cancel_monitor_retry(key_str)
         retry = _MonitorRetry(generation)
         self._monitor_retries[key_str] = retry
@@ -714,10 +793,12 @@ class EventMixin(DAPClient):
         """
         Ask for a refused monitor restore again until it lands (R403).
 
-        Each refusal doubles the wait, up to MONITOR_RESTORE_RETRY_MAX. It
-        stops when its entry was cancelled or replaced, when a newer restore
-        or a disconnect moved the generation on, when the key was dropped,
-        or when the connection is gone.
+        Each refusal doubles the wait, up to ``_MONITOR_RESTORE_RETRY_MAX``,
+        and is reported (``_monitor_restore_refused``), which also ends the
+        retry after the last attempt or on a refusal asking again cannot
+        change. It stops, too, when its entry was cancelled or replaced, when
+        a newer restore or a disconnect moved the generation on, when the key
+        was dropped, or when the connection is gone.
 
         Args:
             key_str: The key's registry string.
@@ -731,10 +812,10 @@ class EventMixin(DAPClient):
                 and not retry.stop.is_set()
             )
 
-        delay = MONITOR_RESTORE_RETRY_FIRST
+        attempt = 1
         try:
             while True:
-                if await self._monitor_retry_wait(delay, retry.stop) or not live():
+                if await self._monitor_retry_wait(self._monitor_retry_delay(attempt), retry.stop) or not live():
                     return
                 ref_counts = self._monitor_keys.get(key_str)
                 key = self._monitor_string_to_key(key_str)
@@ -743,13 +824,12 @@ class EventMixin(DAPClient):
                 try:
                     await self._sync_monitor(key, ref_counts)
                 except Exception as e:
-                    if not live():
+                    if not live() or not self._monitor_restore_refused(key_str, e, attempt):
                         return
-                    delay = min(delay * 2, MONITOR_RESTORE_RETRY_MAX)
-                    self.debug_message(f'Monitor {key_str} was not restored: {e}; asking again in {delay:g} s')
+                    attempt += 1
                     continue
                 if live():
-                    self.debug_message(f'Monitor {key_str} restored on a retry')
+                    self._report_monitor_restore(f'Monitor {key_str} restored on a retry')
                 return
         finally:
             if self._monitor_retries.get(key_str) is retry:

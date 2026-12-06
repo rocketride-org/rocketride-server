@@ -293,11 +293,21 @@ async def test_a_pinned_keys_subscription_sends_its_version():
 # ---------------------------------------------------------------------------
 
 
+class _Refusal(Exception):
+    """A refusal as the client raises it: the server's message, and its code when it sent one."""
+
+    def __init__(self, code=None):
+        super().__init__('refused')
+        self.code = code
+
+
 class _RetryShell(_ClientShell):
     """A detached shell whose rrext_monitor answers are scripted and whose retry waits are recorded.
 
-    ``answers`` holds one entry per call, True to accept and False to refuse;
-    a call with none left is accepted. With ``hold`` set, a retry's wait
+    ``answers`` holds one entry per call: True accepts, False refuses, a
+    string refuses with that code, and ``'hold'`` keeps the request in
+    flight until the test answers it through ``release`` (True or False). A
+    call with no entry left is accepted. With ``hold`` set, a retry's wait
     lasts until the retry is cancelled, so a test can act while it waits.
     """
 
@@ -308,17 +318,26 @@ class _RetryShell(_ClientShell):
         self.debug = []
         self.connected = True
         self.hold = False
+        self.release = None
+        self.debug_raises = False
 
     def is_connected(self) -> bool:
         return self.connected
 
     async def call(self, command, **kwargs):
         self.calls.append(kwargs)
-        if self.answers and not self.answers.pop(0):
-            raise RuntimeError('refused')
+        answer = self.answers.pop(0) if self.answers else True
+        if answer == 'hold':
+            self.release = asyncio.get_running_loop().create_future()
+            answer = await self.release
+        if answer is True:
+            return
+        raise _Refusal(answer if isinstance(answer, str) else None)
 
     def debug_message(self, msg: str) -> None:
         self.debug.append(msg)
+        if self.debug_raises:
+            raise RuntimeError('the debug callback failed')
 
     async def _monitor_retry_wait(self, delay, stop):
         self.waits.append(delay)
@@ -332,14 +351,12 @@ class _RetryShell(_ClientShell):
 _KEY = {'token': 'tk-refused'}
 
 
-async def _refused_restore(answers):
-    """A shell holding one monitor whose restore the server refuses, with the retry it left."""
-    shell = _RetryShell([True, False] + list(answers))
+async def _refused_restore(answers, *, restore=False):
+    """A shell holding one monitor whose restore the server refuses (or answers ``restore``), with the retry it left."""
+    shell = _RetryShell([True, restore] + list(answers))
     await shell.add_monitor(_KEY, ['output'])
     await shell._resubscribe_all_monitors()
-    retry = shell._monitor_retries.get('t:tk-refused')
-    assert retry is not None
-    return shell, retry
+    return shell, shell._monitor_retries.get('t:tk-refused')
 
 
 @pytest.mark.asyncio
@@ -350,20 +367,48 @@ async def test_a_refused_restore_is_reported_and_asked_for_again_with_a_doubling
     # The subscribe, the refused restore, two refused retries and the one that lands
     assert len(shell.calls) == 5
     assert all(call == {'token': 'tk-refused', 'types': ['output']} for call in shell.calls)
-    assert shell.debug[0] == 'Monitor t:tk-refused was not restored: refused; asking again in 1 s'
-    assert shell.debug[1:3] == [
+    assert shell.debug == [
+        'Monitor t:tk-refused was not restored: refused; asking again in 1 s',
         'Monitor t:tk-refused was not restored: refused; asking again in 2 s',
         'Monitor t:tk-refused was not restored: refused; asking again in 4 s',
+        'Monitor t:tk-refused restored on a retry',
     ]
-    assert shell.debug[-1] == 'Monitor t:tk-refused restored on a retry'
     assert shell._monitor_retries == {}
 
 
 @pytest.mark.asyncio
-async def test_the_wait_between_asks_stops_growing_at_30_seconds():
-    shell, retry = await _refused_restore([False] * 7 + [True])
+async def test_it_gives_up_after_the_sixth_retry_is_refused_and_says_so_once():
+    shell, retry = await _refused_restore([False] * 6)
     await retry.task
-    assert shell.waits == [1.0, 2.0, 4.0, 8.0, 16.0, 30.0, 30.0, 30.0]
+    assert shell.waits == [1.0, 2.0, 4.0, 8.0, 16.0, 30.0]
+    # The subscribe, the refused restore and six refused retries; nothing after
+    assert len(shell.calls) == 8
+    assert (
+        shell.debug[-1]
+        == 'Monitor t:tk-refused was not restored after 6 attempts: refused; giving up until the next login'
+    )
+    assert sum('giving up' in line for line in shell.debug) == 1
+    assert shell._monitor_retries == {}
+
+
+@pytest.mark.asyncio
+async def test_a_restore_refused_as_not_registered_is_not_asked_for_again():
+    shell, retry = await _refused_restore([], restore='TASK_NOT_REGISTERED')
+    assert retry is None
+    assert shell.debug == [
+        'Monitor t:tk-refused was not restored: refused; asking again cannot help (TASK_NOT_REGISTERED), so it waits for the next login'
+    ]
+    assert len(shell.calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_retry_refused_as_not_registered_ends_the_retry():
+    shell, retry = await _refused_restore(['TASK_NOT_REGISTERED'])
+    await retry.task
+    assert shell.waits == [1.0]
+    assert len(shell.calls) == 3
+    assert shell.debug[-1].endswith('asking again cannot help (TASK_NOT_REGISTERED), so it waits for the next login')
+    assert shell._monitor_retries == {}
 
 
 @pytest.mark.asyncio
@@ -418,6 +463,55 @@ async def test_a_later_subscribe_that_lands_ends_the_retry_so_the_key_is_not_ask
 
 
 @pytest.mark.asyncio
+async def test_the_answer_of_a_retry_cancelled_in_flight_is_discarded_and_nothing_more_is_asked():
+    # The retry's request is held in flight; the subscribe after it is accepted
+    shell, retry = await _refused_restore(['hold', True])
+    while shell.release is None:
+        await asyncio.sleep(0)
+    lines = len(shell.debug)
+    await shell.add_monitor(_KEY, ['summary'])
+    # The cancelled retry's refusal comes back afterwards: neither reported nor retried
+    shell.release.set_result(False)
+    await retry.task
+    assert shell.debug[lines:] == []
+    assert shell.waits == [1.0]
+    assert len(shell.calls) == 4
+    assert shell._monitor_retries == {}
+
+
+@pytest.mark.asyncio
+async def test_a_raising_debug_callback_does_not_end_the_retry():
+    shell = _RetryShell([True, False, False, True])
+    shell.debug_raises = True
+    await shell.add_monitor(_KEY, ['output'])
+    await shell._resubscribe_all_monitors()
+    retry = shell._monitor_retries['t:tk-refused']
+    await retry.task
+    assert retry.task.exception() is None
+    assert shell.waits == [1.0, 2.0]
+    assert len(shell.calls) == 4
+    assert shell.debug[-1] == 'Monitor t:tk-refused restored on a retry'
+
+
+@pytest.mark.asyncio
+async def test_an_older_restore_does_not_replace_a_newer_ones_retry():
+    shell = _RetryShell([True])
+    shell.hold = True
+    await shell.add_monitor(_KEY, ['output'])
+    # The newer restore's retry for the key
+    shell._cancel_monitor_retries()
+    newer_generation = shell._monitor_restore_generation
+    shell._schedule_monitor_retry('t:tk-refused', newer_generation)
+    newer = shell._monitor_retries['t:tk-refused']
+    # A restore from before it, still running, asks to schedule its own: refused, and the newer one stays
+    shell._schedule_monitor_retry('t:tk-refused', newer_generation - 1)
+    assert shell._monitor_retries['t:tk-refused'] is newer
+    assert not newer.stop.is_set()
+    shell._cancel_monitor_retries()
+    await newer.task
+
+
+@pytest.mark.asyncio
 async def test_a_new_restore_replaces_the_old_retry():
     shell, retry = await _refused_restore([True])
     shell.hold = True
@@ -430,9 +524,13 @@ async def test_a_new_restore_replaces_the_old_retry():
 
 
 @pytest.mark.asyncio
-async def test_the_real_wait_ends_early_when_the_retry_is_cancelled():
+async def test_the_real_wait_ends_early_when_the_retry_is_cancelled_during_it():
     shell = _ClientShell()
     stop = asyncio.Event()
+    waiting = asyncio.ensure_future(EventMixin._monitor_retry_wait(shell, 60.0, stop))
+    await asyncio.sleep(0)
+    assert not waiting.done()
     stop.set()
-    assert await EventMixin._monitor_retry_wait(shell, 60.0, stop) is True
+    assert await asyncio.wait_for(waiting, timeout=5) is True
+    # Not cancelled, it waits the delay out
     assert await EventMixin._monitor_retry_wait(shell, 0.001, asyncio.Event()) is False

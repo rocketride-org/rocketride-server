@@ -55,10 +55,21 @@ const MONITOR_RESTORE_RETRY_FIRST_MS = 1000;
 /** The longest wait between two asks for a refused monitor restore (R403). */
 const MONITOR_RESTORE_RETRY_MAX_MS = 30_000;
 
-/** One key's pending restore retry (R403): its timer while it waits, its wait, and the restore generation it belongs to. */
+/** How many times a refused monitor restore is asked for again before the SDK gives up until the next login (R403): after 1, 2, 4, 8, 16 and 30 s. */
+const MONITOR_RESTORE_RETRY_ATTEMPTS = 6;
+
+/**
+ * The refusal codes that asking again cannot change (R403): the token names no
+ * registered control (TASK_NOT_REGISTERED), or the key itself is malformed
+ * (TASK_INVALID_ARGUMENT). A permission refusal carries no code, so it is told
+ * from a passing failure only by the attempt limit.
+ */
+const MONITOR_RESTORE_FINAL_CODES: ReadonlySet<string> = new Set(['TASK_NOT_REGISTERED', 'TASK_INVALID_ARGUMENT']);
+
+/** One key's pending restore retry (R403): its timer while it waits, which retry it is (1 to MONITOR_RESTORE_RETRY_ATTEMPTS), and the restore generation it belongs to. */
 interface MonitorRetry {
 	timer?: ReturnType<typeof setTimeout>;
-	delay: number;
+	attempt: number;
 	generation: number;
 }
 
@@ -2996,8 +3007,10 @@ export class RocketRideClient extends DAPClient {
 	 *
 	 * A restore the server refuses is reported on the debug channel as a
 	 * failure and asked for again in the background (R403), so the key does
-	 * not stay without live events until the next login. This restore
-	 * replaces every retry an earlier connection left.
+	 * not stay without live events until the next login: at most
+	 * MONITOR_RESTORE_RETRY_ATTEMPTS times, and not at all when the refusal
+	 * says asking again cannot help (MONITOR_RESTORE_FINAL_CODES). This
+	 * restore replaces every retry an earlier connection left.
 	 */
 	private async _resubscribeAllMonitors(operation: LoginLifecycleOperation): Promise<void> {
 		this._cancelMonitorRetries();
@@ -3011,8 +3024,7 @@ export class RocketRideClient extends DAPClient {
 					await this._syncMonitor(key, refCounts);
 				} catch (error) {
 					this._assertCurrentOperation(operation);
-					this.debugMessage(`Monitor ${keyStr} was not restored: ${error}; asking again in ${MONITOR_RESTORE_RETRY_FIRST_MS / 1000} s`);
-					this._scheduleMonitorRetry(keyStr, MONITOR_RESTORE_RETRY_FIRST_MS, generation);
+					if (this._monitorRestoreRefused(keyStr, error, 0)) this._scheduleMonitorRetry(keyStr, MONITOR_RESTORE_RETRY_FIRST_MS, 1, generation);
 				}
 				this._assertCurrentOperation(operation);
 			}
@@ -3020,16 +3032,70 @@ export class RocketRideClient extends DAPClient {
 	}
 
 	/**
+	 * Reports a refused monitor restore on the debug channel and says whether
+	 * to ask again (R403). Not when the refusal's code says asking again
+	 * cannot help (MONITOR_RESTORE_FINAL_CODES), and not after the last of
+	 * MONITOR_RESTORE_RETRY_ATTEMPTS retries; either is reported once, as
+	 * giving up until the next login.
+	 *
+	 * @param keyStr - The key's registry string.
+	 * @param error - The refusal.
+	 * @param attempt - Which retry was refused: 0 for the restore itself.
+	 * @returns True when the key is to be asked for again.
+	 */
+	private _monitorRestoreRefused(keyStr: string, error: unknown, attempt: number): boolean {
+		const code = (error as { code?: unknown } | null)?.code;
+		if (typeof code === 'string' && MONITOR_RESTORE_FINAL_CODES.has(code)) {
+			this._reportMonitorRestore(`Monitor ${keyStr} was not restored: ${error}; asking again cannot help (${code}), so it waits for the next login`);
+			return false;
+		}
+		if (attempt >= MONITOR_RESTORE_RETRY_ATTEMPTS) {
+			this._reportMonitorRestore(`Monitor ${keyStr} was not restored after ${attempt} attempts: ${error}; giving up until the next login`);
+			return false;
+		}
+		this._reportMonitorRestore(`Monitor ${keyStr} was not restored: ${error}; asking again in ${this._monitorRetryDelay(attempt + 1) / 1000} s`);
+		return true;
+	}
+
+	/**
+	 * The wait before a retry of a refused monitor restore: 1 s, doubling, at most MONITOR_RESTORE_RETRY_MAX_MS.
+	 *
+	 * @param attempt - Which retry (1 for the first).
+	 * @returns The wait, in ms.
+	 */
+	private _monitorRetryDelay(attempt: number): number {
+		return Math.min(MONITOR_RESTORE_RETRY_FIRST_MS * 2 ** (attempt - 1), MONITOR_RESTORE_RETRY_MAX_MS);
+	}
+
+	/**
+	 * Says one line about a monitor restore on the debug channel. A caller's
+	 * debug callback that throws must not end a retry (R403), so its failure
+	 * is caught here and goes no further.
+	 *
+	 * @param message - The line.
+	 */
+	private _reportMonitorRestore(message: string): void {
+		try {
+			this.debugMessage(message);
+		} catch {
+			// The caller's own debug callback failed; the restore goes on without its report
+		}
+	}
+
+	/**
 	 * Asks for a refused monitor restore again after a wait (R403). Replaces
-	 * any retry the key already has, so one key never has two.
+	 * any retry the key already has, so one key never has two; a retry from
+	 * an older restore generation neither replaces nor cancels anything.
 	 *
 	 * @param keyStr - The key's registry string.
 	 * @param delay - The wait, in ms.
+	 * @param attempt - Which retry this is (1 for the first).
 	 * @param generation - The restore generation the retry belongs to.
 	 */
-	private _scheduleMonitorRetry(keyStr: string, delay: number, generation: number): void {
+	private _scheduleMonitorRetry(keyStr: string, delay: number, attempt: number, generation: number): void {
+		if (generation !== this._monitorRestoreGeneration) return;
 		this._cancelMonitorRetry(keyStr);
-		const retry: MonitorRetry = { delay, generation };
+		const retry: MonitorRetry = { attempt, generation };
 		retry.timer = setTimeout(() => {
 			retry.timer = undefined;
 			void this._retryMonitorRestore(keyStr, retry);
@@ -3041,8 +3107,8 @@ export class RocketRideClient extends DAPClient {
 	 * One retry of a refused monitor restore. It stops when its entry was
 	 * cancelled or replaced, when a newer restore or a disconnect moved the
 	 * generation on, when the key was dropped, or when the connection is
-	 * gone. A refusal again waits twice as long (up to
-	 * MONITOR_RESTORE_RETRY_MAX_MS) and asks again.
+	 * gone. A refusal again is reported and, unless _monitorRestoreRefused
+	 * gives up, asked for again after the next wait. It never rejects.
 	 *
 	 * @param keyStr - The key's registry string.
 	 * @param retry - The retry's entry, as `_monitorRetries` held it when it was scheduled.
@@ -3059,12 +3125,13 @@ export class RocketRideClient extends DAPClient {
 			await this._syncMonitor(key, refCounts);
 			if (!live()) return;
 			this._monitorRetries.delete(keyStr);
-			this.debugMessage(`Monitor ${keyStr} restored on a retry`);
+			this._reportMonitorRestore(`Monitor ${keyStr} restored on a retry`);
 		} catch (error) {
 			if (!live()) return;
-			const next = Math.min(retry.delay * 2, MONITOR_RESTORE_RETRY_MAX_MS);
-			this.debugMessage(`Monitor ${keyStr} was not restored: ${error}; asking again in ${next / 1000} s`);
-			this._scheduleMonitorRetry(keyStr, next, retry.generation);
+			this._monitorRetries.delete(keyStr);
+			if (this._monitorRestoreRefused(keyStr, error, retry.attempt)) {
+				this._scheduleMonitorRetry(keyStr, this._monitorRetryDelay(retry.attempt + 1), retry.attempt + 1, retry.generation);
+			}
 		}
 	}
 
