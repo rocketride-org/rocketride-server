@@ -118,6 +118,20 @@ export interface SqlSchemaResponse {
 	stale?: boolean;
 }
 
+/**
+ * Response of the node's `get_sql` tool: SQL written for a question, checked
+ * with EXPLAIN, never run. `valid: false` carries the refusal in `error` (any
+ * `sql` beside it is unusable) or the model's words in `answer`. Some nodes
+ * (db_hotdata) answer `{sql, dialect}` with no `valid` field.
+ */
+export interface SqlGetSqlResult {
+	sql?: string;
+	valid?: boolean;
+	error?: string;
+	answer?: string;
+	dialect?: string;
+}
+
 // =============================================================================
 // SESSION
 // =============================================================================
@@ -184,6 +198,14 @@ export interface SqlSession {
 	 * @returns The dialect identifier.
 	 */
 	dialect(): Promise<SqlDialect>;
+	/**
+	 * Ask the node's LLM to write SQL for a question (`get_sql`). Nothing is
+	 * executed. Not retried after a revival: each call is a model request.
+	 *
+	 * @param question - The question, in plain words.
+	 * @returns The node's answer.
+	 */
+	getSql(question: string): Promise<SqlGetSqlResult>;
 }
 
 // =============================================================================
