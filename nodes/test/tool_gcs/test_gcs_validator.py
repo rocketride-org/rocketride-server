@@ -21,11 +21,12 @@
 # SOFTWARE.
 # =============================================================================
 
-"""The Google Cloud Storage validator reports a bad service-account key at save time.
+"""The Google Cloud Storage validator checks the node's schema only: the key is its connection's.
 
-The engine imports IValidator alone in CONFIG mode; its semantic check is the
-shared GCP credential build. A key that is missing or does not parse must come
-back as a warning while the user is still editing, not at pipeline start.
+The engine imports IValidator alone in CONFIG mode. The node holds no key, so
+there is nothing of one to build or parse while a person edits the node: the
+service account key is checked when its Google Cloud Storage connection is
+saved, and a run with no connection is refused at start.
 """
 
 import importlib.util
@@ -34,10 +35,7 @@ import sys
 
 import pytest
 
-import nodes.core.gcp_auth as gcp_auth
-
 _PKG = 'tool_gcs'
-_SCOPE = 'https://www.googleapis.com/auth/devstorage.read_only'
 _NODE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'src', 'nodes', _PKG)
 
 
@@ -50,102 +48,47 @@ def _load_validator():
 
 @pytest.fixture
 def validator(monkeypatch):
-    """An IValidator whose resolved config is a plain dict and whose warnings are captured."""
+    """An IValidator whose resolved config is read through a counting property."""
     module = _load_validator()
-    warnings = []
-    monkeypatch.setattr(module, 'warning', warnings.append)
-    config = {'authType': 'service_account', 'serviceAccountKey': 'not json', 'projectId': ''}
-    monkeypatch.setattr(module.IValidator, 'config', property(lambda self: config), raising=False)
-    return module.IValidator(), warnings
+    reads = []
+
+    def config(self):
+        reads.append(1)
+        return {'bucketName': '', 'prefix': '', 'maxDownloadBytes': 52428800, 'projectId': ''}
+
+    monkeypatch.setattr(module.IValidator, 'config', property(config), raising=False)
+    return module.IValidator(), reads
 
 
 def test_validator_is_import_light():
-    """Loading the validator pulls in neither the node's IGlobal nor the GCP SDK."""
+    """Loading the validator pulls in neither the node's IGlobal, the GCP SDK nor the old credential module."""
     before = set(sys.modules)
     _load_validator()
     added = set(sys.modules) - before
-    assert not any(name == 'google' or name.startswith(('google.', f'nodes.{_PKG}.IGlobal')) for name in added)
-
-
-def test_malformed_service_account_key_is_a_warning(validator):
-    instance, warnings = validator
-    instance.validateConfig()
-    assert len(warnings) == 1
-    assert warnings[0].startswith('Auth configuration error: Failed to parse Service Account JSON key')
-
-
-def test_missing_service_account_key_is_a_warning(validator, monkeypatch):
-    instance, warnings = validator
-    monkeypatch.setattr(
-        type(instance), 'config', property(lambda self: {'authType': 'service_account', 'serviceAccountKey': ''})
-    )
-    instance.validateConfig()
-    assert warnings == [
-        'Auth configuration error: Service Account JSON key is required when authType is '
-        "'service_account', but missing."
-    ]
-
-
-def test_credentials_are_built_with_the_node_scopes(validator, monkeypatch):
-    instance, warnings = validator
-    seen = {}
-
-    def fake(config, scopes=None):
-        seen['scopes'] = scopes
-        return object(), 'proj'
-
-    monkeypatch.setattr(gcp_auth, 'get_gcp_credentials', fake)
-    instance.validateConfig()
-    assert warnings == []
-    assert seen['scopes'] == [_SCOPE]
-
-
-def test_a_missing_google_auth_is_reported_not_mistaken_for_a_bad_key(validator, monkeypatch):
-    # CONFIG mode installs no node requirements: an absent google-auth is a
-    # skipped check, not a credential problem
-    instance, warnings = validator
-    import importlib.util
-
-    real_find_spec = importlib.util.find_spec
-    monkeypatch.setattr(
-        importlib.util,
-        'find_spec',
-        lambda name, *a, **k: None if name == 'google.auth' else real_find_spec(name, *a, **k),
+    assert not any(
+        name == 'google' or name.startswith(('google.', f'nodes.{_PKG}.IGlobal', 'nodes.core.gcp_auth'))
+        for name in added
     )
 
-    def boom(*args, **kwargs):
-        raise AssertionError('the helper must not run without google-auth')
 
-    monkeypatch.setattr(gcp_auth, 'get_gcp_credentials', boom)
-    # The config checks that need no google-auth still run first, so the key must parse
-    instance.config['serviceAccountKey'] = '{"type": "service_account"}'
-    instance.validateConfig()
-    assert len(warnings) == 1 and warnings[0].startswith('Credential check skipped: google-auth is not installed')
-
-
-def test_a_missing_google_parent_package_is_also_a_skipped_check(validator, monkeypatch):
-    # With no `google` package at all, find_spec raises instead of returning None
-    instance, warnings = validator
-    import importlib.util
-
-    def raise_missing(name, *a, **k):
-        raise ModuleNotFoundError("No module named 'google'")
-
-    monkeypatch.setattr(importlib.util, 'find_spec', raise_missing)
-    monkeypatch.setattr(
-        gcp_auth, 'get_gcp_credentials', lambda *a, **k: (_ for _ in ()).throw(AssertionError('must not run'))
-    )
-    instance.config['serviceAccountKey'] = '{"type": "service_account"}'
-    instance.validateConfig()
-    assert len(warnings) == 1 and warnings[0].startswith('Credential check skipped: google-auth is not installed')
+@pytest.mark.parametrize('syntax_only', [False, True])
+def test_the_check_is_the_schema_alone_and_warns_of_no_key(validator, syntax_only):
+    """Both depths read the resolved config (the schema check) and build no credential."""
+    instance, reads = validator
+    instance.validateConfig(syntax_only)
+    assert reads == [1]
 
 
-def test_syntax_only_skips_the_credential_build(validator, monkeypatch):
-    instance, warnings = validator
+def test_a_schema_refusal_is_raised_as_it_comes(monkeypatch):
+    """A config that does not fit the schema raises from the resolver, unchanged."""
+    module = _load_validator()
 
-    def boom(*args, **kwargs):
-        raise AssertionError('must not build credentials in syntaxOnly')
+    class ConfigError(Exception):
+        pass
 
-    monkeypatch.setattr(gcp_auth, 'get_gcp_credentials', boom)
-    instance.validateConfig(syntaxOnly=True)
-    assert warnings == []
+    def refused(self):
+        raise ConfigError('maxDownloadBytes must be at least 1')
+
+    monkeypatch.setattr(module.IValidator, 'config', property(refused), raising=False)
+    with pytest.raises(ConfigError, match='maxDownloadBytes'):
+        module.IValidator().validateConfig()

@@ -52,10 +52,11 @@
 		"advanced natural language processing. The GLM-5 generation are hybrid-reasoning ",
 		"MoE models with configurable thinking modes, strong agentic and coding ",
 		"performance, and up to a 1M-token context window: GLM-5.2 for frontier ",
-		"long-context reasoning, GLM-5 Turbo for a fast cost-effective tier, and the ",
-		"open-weight GLM-4.5 Air for efficient self-hosted workloads. Models are served ",
-		"through the OpenAI-compatible Z.ai cloud API (api.z.ai); self-hosted vLLM or ",
-		"SGLang deployments connect through the Custom Model profile."
+		"long-context reasoning, GLM-5 Turbo for a fast cost-effective tier, and ",
+		"GLM-4.5 Air for efficient workloads. Models are served through the ",
+		"OpenAI-compatible Z.ai API (International or China mainland, general or ",
+		"GLM Coding Plan) on a Z.ai connection; a GLM model on a server of your own belongs to the ",
+		"OpenAI-compatible node with an OpenAI-compatible connection."
 	],
 	//
 	// Optional:
@@ -82,22 +83,12 @@
 	//		Local property definitions. The model is the selector (one branch per
 	//		model, the branch value is the model id); each branch pins its context
 	//		window and capabilities as constants, and the leaves every model shares
-	//		(credentials, generation settings) sit at the root and are stored flat.
-	//		The "custom" branch takes a model id the catalog does not list.
+	//		(the generation settings) sit at the root and are stored flat.
+	//		The "custom" branch takes a model id the catalog does not list; the
+	//		Z.ai API serves it. The key and the region's host are the
+	//		connection's (see "credentials"), not the node's.
 	//
 	"propertyDefinitions": {
-		"llm_glm.apikey": {
-			"base": "llm.cloud.apikey",
-			"description": "Z.ai API key (a self-hosted endpoint needs none)",
-			"env": "ROCKETRIDE_LLM_GLM_APIKEY",
-			"required": false
-		},
-		"llm_glm.serverbase": {
-			"base": "llm.local.serverbase",
-			"default": "https://api.z.ai/api/paas/v4",
-			"title": "Server base URL",
-			"description": "OpenAI-compatible base URL for the GLM endpoint (e.g. https://api.z.ai/api/paas/v4 for the Z.ai cloud API, http://localhost:8000/v1 for a self-hosted vLLM / SGLang server)."
-		},
 		"llm_glm.customModel": {
 			"param": true,
 			"tool": false,
@@ -200,18 +191,35 @@
 					"properties": ["llm_glm.customModel", "llm_glm.custom.modelTotalTokens", "llm_glm.custom.modelOutputTokens"]
 				}
 			}
-		},
-		"llm_glm.apikey",
-		"llm_glm.serverbase"
+		}
 	],
+	//
+	// Optional:
+	//		The connection this node reaches Z.ai with: a keyring connection of
+	//		the shared "zai" type (core/services.credentials.json), which holds
+	//		the API key and the region that issued it (International, api.z.ai,
+	//		or China mainland, open.bigmodel.cn, each with its general API or its
+	//		GLM Coding Plan API; the region's origin carries the API path). The
+	//		node's config names none and holds no key: each level (a person, a team, the workspace)
+	//		chooses a connection for the node, and the egress proxy writes its
+	//		key into each request it sends to that region. The node reaches only
+	//		the Z.ai API: a GLM model on a server of your own belongs to
+	//		llm_openai_api with an OpenAI-compatible connection.
+	//
+	"credentials": { "type": "zai" },
 	//
 	// Optional:
 	//		Test configuration for automated node testing. "profiles" lists
 	//		values of the "model" selector; the framework writes the selected one
-	//		at "model" and the mock credentials at their paths.
+	//		at "model". "connection" is the connection the test adds to the
+	//		keyring and chooses for the node: its secret fields, as
+	//		rrext_credentials create takes them (its region is the type's first,
+	//		International).
 	//
 	"test": {
 		"profiles": ["glm-5.2"],
+		// A dummy key: the mocked SDK sends nothing
+		"connection": { "secretFields": { "apikey": "mock-glm-placeholder-for-tests" } }, // gitleaks:allow
 		"outputs": ["answers"],
 		"cases": [
 			{
@@ -231,9 +239,7 @@
 				"title": "Custom Model",
 				"model": "",
 				"modelTotalTokens": 131072,
-				"modelOutputTokens": 8192,
-				"serverbase": "https://api.z.ai/api/paas/v4",
-				"apikey": ""
+				"modelOutputTokens": 8192
 			},
 			"glm-5-2": {
 				"title": "GLM-5.2",
@@ -241,8 +247,6 @@
 				"modelSource": "provider",
 				"modelTotalTokens": 1000000,
 				"modelOutputTokens": 32768,
-				"serverbase": "https://api.z.ai/api/paas/v4",
-				"apikey": "",
 				"capabilities": {
 					"reasoning": true
 				}
@@ -253,8 +257,6 @@
 				"modelSource": "provider",
 				"modelTotalTokens": 204800,
 				"modelOutputTokens": 32768,
-				"serverbase": "https://api.z.ai/api/paas/v4",
-				"apikey": "",
 				"capabilities": {
 					"reasoning": true
 				}
@@ -265,8 +267,6 @@
 				"modelSource": "provider",
 				"modelTotalTokens": 204800,
 				"modelOutputTokens": 32768,
-				"serverbase": "https://api.z.ai/api/paas/v4",
-				"apikey": "",
 				"capabilities": {
 					"reasoning": true
 				}
@@ -277,8 +277,6 @@
 				"modelSource": "provider",
 				"modelTotalTokens": 204800,
 				"modelOutputTokens": 32768,
-				"serverbase": "https://api.z.ai/api/paas/v4",
-				"apikey": "",
 				"capabilities": {
 					"reasoning": true
 				}
@@ -289,8 +287,6 @@
 				"modelSource": "provider",
 				"modelTotalTokens": 204800,
 				"modelOutputTokens": 32768,
-				"serverbase": "https://api.z.ai/api/paas/v4",
-				"apikey": "",
 				"capabilities": {
 					"reasoning": true
 				}
@@ -301,8 +297,6 @@
 				"modelSource": "provider",
 				"modelTotalTokens": 204800,
 				"modelOutputTokens": 32768,
-				"serverbase": "https://api.z.ai/api/paas/v4",
-				"apikey": "",
 				"capabilities": {
 					"reasoning": true
 				}
@@ -313,8 +307,6 @@
 				"modelSource": "provider",
 				"modelTotalTokens": 131072,
 				"modelOutputTokens": 32768,
-				"serverbase": "https://api.z.ai/api/paas/v4",
-				"apikey": "",
 				"capabilities": {
 					"reasoning": true
 				}
@@ -325,19 +317,69 @@
 				"modelSource": "provider",
 				"modelTotalTokens": 131072,
 				"modelOutputTokens": 32768,
-				"serverbase": "https://api.z.ai/api/paas/v4",
-				"apikey": "",
 				"capabilities": {
 					"reasoning": true
 				}
 			}
 		},
 		"dropped": [
+			"apikey",
 			"capabilities",
-			"modelSource"
+			"modelSource",
+			"serverbase"
 		],
 		"renamed": {
 			"custom.model": "customModel"
-		}
+		},
+		//
+		// The node reaches only the Z.ai API (its "zai" connection). A pipe
+		// saved against a server of its own (a self-hosted vLLM or SGLang
+		// server, or any other server URL than Z.ai's API, a ${...} included)
+		// is refused with this message, never re-aimed at Z.ai. The node never
+		// offered a self-hosted model or profile of its own: every profile
+		// pinned Z.ai's API, and a self-hosted server was reached only through
+		// the serverbase, so this one rule covers every such pipe.
+		//
+		"refuse": [
+			{
+				"key": "serverbase",
+				// Z.ai's API on either host, however it was written: the general API path,
+				// the GLM Coding Plan's path or the bare origin, over https with or without
+				// :443, or over http with no port. Each path is a region of the "zai" type,
+				// so none is refused
+				"notIn": [
+					"https://api.z.ai/api/paas/v4",
+					"https://api.z.ai",
+					"https://api.z.ai:443/api/paas/v4",
+					"https://api.z.ai:443",
+					"http://api.z.ai/api/paas/v4",
+					"http://api.z.ai",
+					"https://api.z.ai/api/coding/paas/v4",
+					"https://api.z.ai:443/api/coding/paas/v4",
+					"http://api.z.ai/api/coding/paas/v4",
+					"https://open.bigmodel.cn/api/paas/v4",
+					"https://open.bigmodel.cn",
+					"https://open.bigmodel.cn:443/api/paas/v4",
+					"https://open.bigmodel.cn:443",
+					"http://open.bigmodel.cn/api/paas/v4",
+					"http://open.bigmodel.cn",
+					"https://open.bigmodel.cn/api/coding/paas/v4",
+					"https://open.bigmodel.cn:443/api/coding/paas/v4",
+					"http://open.bigmodel.cn/api/coding/paas/v4"
+				],
+				"message": "this node now reaches only Z.ai's API: remove the serverbase to use Z.ai's API, or for your own server use the OpenAI-compatible node with an OpenAI-compatible connection"
+			}
+		],
+		// The Z.ai endpoint a pipe used is named, so a connection for its region is
+		// picked for it: the host says International (api.z.ai) or China (mainland)
+		// (open.bigmodel.cn), and an /api/coding/ path the GLM Coding Plan. A warn rule
+		// takes no value filter, so one sentence names any Z.ai endpoint the pipe kept
+		// and maps all four (a server of the pipe's own never gets here: it is refused above)
+		"warn": [
+			{
+				"key": "serverbase",
+				"message": "this pipe used the Z.ai endpoint {value}: choose a Z.ai connection for its region in Settings > Agent Connections (api.z.ai is International, open.bigmodel.cn is China (mainland), and an /api/coding/ path is that host's GLM Coding Plan region)"
+			}
+		]
 	}
 }

@@ -45,6 +45,26 @@ TOKEN = 'engine-token-for-login-tests'
 #: The proxy's listener port per login protocol.
 PORTS = {'postgres': 7481, 'mysql': 7482, 'mariadb': 7483}
 
+#: The binding a request current in these tests names (its correlationId, R396).
+BINDING = 'b' * 32
+
+
+@contextlib.contextmanager
+def request_current(binding: str = BINDING) -> Iterator[None]:
+    """
+    Make a request current: the engine's binding source answers ``binding``; removed after.
+
+    Args:
+        binding: The current request's correlationId.
+    """
+    from ai.egress.client import set_binding_source
+
+    set_binding_source(lambda: binding)
+    try:
+        yield
+    finally:
+        set_binding_source(None)
+
 
 def login(protocol: str = 'postgres', node: str = 'db_1') -> Dict[str, Any]:
     """
@@ -79,16 +99,16 @@ def gateway(runtime: str = 'spawn') -> Iterator[None]:
     Args:
         runtime: ``spawn`` (the token is the password) or ``docker`` (no password).
     """
-    from rocketlib.gateway import setNodeGateway
+    from rocketlib.gateway import _test_gateway
 
     from ai.egress.client import NodeGateway, ProxyEndpoints
 
     section = {'runtime': runtime, 'host': '127.0.0.1', 'ports': {'http': 7480, **PORTS}, 'token': TOKEN}
-    setNodeGateway(NodeGateway(ProxyEndpoints.from_task_file(section)))
+    _test_gateway(NodeGateway(ProxyEndpoints.from_task_file(section)))
     try:
         yield
     finally:
-        setNodeGateway(None)
+        _test_gateway(None, unset=True)
 
 
 class _Stop(Exception):

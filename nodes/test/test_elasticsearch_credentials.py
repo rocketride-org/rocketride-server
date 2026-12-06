@@ -26,8 +26,8 @@ An Elasticsearch or OpenSearch credential a saved variable did not fill never re
 
 The node reads the resolved config: the Elasticsearch key exists on the two
 cloud branches, the OpenSearch password on the basic-auth branch. An unfilled
-${...} stops the store before the client is built and stops the save-time
-probe before the request, naming the variable.
+${...} stops the store before the client is built, naming the variable, and a
+save (which never contacts the server, R418) warns with the same name.
 """
 
 import sys

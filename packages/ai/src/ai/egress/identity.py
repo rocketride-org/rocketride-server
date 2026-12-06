@@ -98,13 +98,110 @@ class IdentityError(Exception):
 @dataclass(frozen=True)
 class EngineRef:
     """
-    A calling engine, as the proxy recognised it.
+    A calling engine, as the proxy recognised it, and the binding its request names.
 
     Attributes:
         engine_id: The engine's id on this server.
+        binding: The binding the request names (R396): the server-minted
+            ``correlationId`` of the request the engine was serving, or
+            ``''`` for engine-level work. The engine's recognition is cached
+            without it; each lane sets it per request (:meth:`with_binding`).
+        carrier: What carries the request (R396): the credential type it
+            names (its path's, its gRPC service's, its login user's), or
+            :data:`CONNECT_CARRIER` for the CONNECT lane, which names none,
+            or :data:`SIGNING_CARRIER` for a signing SDK's session-token lane.
+            The counters key a request that names no binding by it, and it
+            decides whether such a request is exempt while a switch is on
+            (``task_identity.UNBOUND_CARRIERS``).
+        hooked: Whether the request names a binding part at all (R396). The
+            three states a request's binding part reads as: a binding
+            (``binding`` set, ``hooked``); the explicit none,
+            :data:`~ai.egress.label.NO_BINDING` (``binding`` empty,
+            ``hooked``: a gateway hook outside any request,
+            ``task_identity.NONE_REFUSED``); no part at all (``binding``
+            empty, not ``hooked``: node code that built its client without
+            the hooks, from ``db_url()`` or ``Credential.headers()``,
+            ``task_identity.UNHOOKED_REFUSED``). The two no-binding states
+            are counted apart and switched apart. True by default, so a lane
+            that never sets it reads as the explicit none.
+        counted: Whether the identity counts this request as it admits it
+            (R396: ``task_identity.unbound_accepted``, ``binding_refusals``).
+            False on a check whose request is counted elsewhere: a waiter
+            asking afresh after its shared lookup was cancelled
+            (:meth:`CachedIdentity.grant`, counted when it first asked), and
+            each type the unprefixed route tries before it knows the one
+            that serves the request (counted once, under that type).
+            Admission is checked either way.
+        refusals_counted: Whether a binding refusal of this check is counted
+            (``task_identity.binding_refusals``). False only where the same
+            request's refusal is counted by a later check (the unprefixed
+            route's candidates, :meth:`uncounted`); a waiter asking afresh
+            keeps it (:meth:`recheck`): its first ask was admitted, so a
+            refusal now is new and counted.
     """
 
     engine_id: str
+    binding: str = ''
+    carrier: str = ''
+    hooked: bool = True
+    counted: bool = True
+    refusals_counted: bool = True
+
+    def with_binding(self, binding: Optional[str], carrier: str = '') -> 'EngineRef':
+        """
+        The same engine, naming the binding part one request carries and what carries it.
+
+        Args:
+            binding: The binding part as :func:`~ai.egress.label.parse_binding`
+                read it: the binding, ``''`` for the explicit none, or None
+                for no part (an unhooked request).
+            carrier: The credential type the request names, or the lane (:data:`CONNECT_CARRIER`,
+                :data:`SIGNING_CARRIER`).
+
+        Returns:
+            The engine with that binding, carrier and hooked state.
+        """
+        return replace(self, binding=binding or '', carrier=carrier, hooked=binding is not None)
+
+    def uncounted(self) -> 'EngineRef':
+        """
+        The same engine and request, checked without being counted (:attr:`counted`).
+
+        Returns:
+            The engine with ``counted`` and ``refusals_counted`` false.
+        """
+        return replace(self, counted=False, refusals_counted=False)
+
+    def recheck(self) -> 'EngineRef':
+        """
+        The same engine and request, checked again: a request served on its hold is not counted twice, a refusal is.
+
+        A waiter whose shared lookup was cancelled asks afresh: it was
+        counted as it first asked (admitted then), so serving it again on
+        its hold counts nothing, while a refusal now (its binding ended
+        meanwhile) is a new refusal and counted once.
+
+        Returns:
+            The engine with ``counted`` false and ``refusals_counted`` kept.
+        """
+        return replace(self, counted=False)
+
+
+# A lane's carrier holds a ":", which no credential type's name can
+# (credential_types.TYPE_NAME): a type a node registers is never read as a
+# lane, so it never shares the lane's counts or its exemption
+# (task_identity.UNBOUND_CARRIERS)
+
+#: The carrier of a labelled request on the CONNECT lane, which names no credential type (R396).
+CONNECT_CARRIER = 'lane:connect'
+
+#: The carrier of a request whose engine token rides where a signing SDK puts
+#: its session token (boto3/botocore through the proxy, R396). botocore names
+#: its binding part through the engine-wide hook the node gateway installs
+#: (``aws_sdk.install_botocore_binding_hook``, R401); a client built before
+#: that, or another signing SDK, names none and is unhooked. The C++ S3
+#: signer sends ``x-rr-engine`` and is carried by its type.
+SIGNING_CARRIER = 'lane:signing'
 
 
 @dataclass(frozen=True)
@@ -129,6 +226,9 @@ class Grant:
         row_id: The keyring row the grant was read from, or empty when it
             came from none: what a deleted or changed row's withdrawal
             (:meth:`CachedIdentity.forget_row`) finds its grants by.
+        whole_list: Its targets are every one its connection lists (a
+            per-call node), not the node's own configured ones: what a
+            refusal of a target names as the list it is missing from.
         read: The :func:`ticket` taken as the grant's read began: by
             :meth:`CachedIdentity.grant` before it asks, else as the grant
             is made. A token flow keeps nothing for a grant whose row was
@@ -146,6 +246,7 @@ class Grant:
     targets: Tuple[str, ...] = ()
     row_id: str = field(default='', hash=False)
     read: int = field(default_factory=ticket, hash=False, compare=False, repr=False)
+    whole_list: bool = field(default=False, hash=False)
 
     def __post_init__(self) -> None:
         """Freeze the fields and secrets, so a grant the cache shares cannot change under a request."""
@@ -208,19 +309,24 @@ class Identity(Protocol):
 
     async def admits(self, engine: EngineRef, label: Label) -> None:
         """
-        Check that a calling engine holds the control its label names, and nothing more.
+        Check that a calling engine holds the control its label names, inside that control's binding, and nothing more.
 
         The CONNECT lane's check: open egress names no account, so it cannot
         ask for a grant, but a label still speaks for one control only, and
-        only an engine holding that control may use it.
+        only an engine holding that control may use it, inside a request of
+        that control (R396). :class:`CachedIdentity` asks it before every
+        grant too, a cached one included.
 
         Args:
-            engine: The calling engine.
+            engine: The calling engine, with the binding its request names.
             label: The label the request carries.
 
         Raises:
             IdentityError: 403 ``not_held`` when the engine does not hold the
-                label's control.
+                label's control; 403 ``not_bound`` when the request names a
+                binding that is not a live request of the label's control on
+                that engine; 403 ``no_binding`` for a request naming none, only
+                while ``task_identity``'s switch for its state is on.
         """
         ...
 
@@ -257,7 +363,12 @@ class CachedIdentity:
     the server calls when a control releases its engine, its accounts change,
     an engine ends, or a keyring row is deleted or changed.
     Refusals are never cached, so a control that has just been granted an
-    account is served on the next request.
+    account is served on the next request. What is cached is the grant, never
+    the right to use it: every request, a cache hit included, first asks the
+    inner identity's :meth:`Identity.admits` (the engine holds the label's
+    control now, and the request's binding is that control's, R396), one
+    dictionary read each in the server, so a grant one binding fetched serves
+    no request of another control.
 
     Concurrent first requests for the same label share one real answer. An
     answer still being fetched when a forget arrives serves the requests that
@@ -368,6 +479,12 @@ class CachedIdentity:
         Raises:
             IdentityError: As the inner identity raises it.
         """
+        # Step 0: the engine holds the label's control now, inside a binding of
+        # that control (R396). Asked of every request, before the cache: the
+        # grant is keyed by engine and label, never by binding, so a hit (or a
+        # lookup another request started) is served only to a request this check passed
+        await self._inner.admits(engine, label)
+
         # Step 1: a recent grant for the same engine, label and provider
         self._sweep_if_due()
         key = (engine.engine_id, str(label), provider)
@@ -389,7 +506,10 @@ class CachedIdentity:
                 task = asyncio.current_task()
                 if not pending.cancelled() or (task is not None and task.cancelling()):
                     raise
-                return await self.grant(engine, label, provider)
+                # Its admission is checked again: it was counted as it first
+                # asked, so serving it on its hold counts nothing more, but a
+                # refusal now (its binding ended meanwhile) is new (R396)
+                return await self.grant(engine.recheck(), label, provider)
 
         # Step 3: ask once; share the answer (or the refusal) with the waiters,
         # and keep only a grant. The grant carries the ticket taken before it

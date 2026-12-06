@@ -199,7 +199,11 @@ Error IPythonInstanceBase::beginBinding() noexcept {
         // The IGlobal of this binding's global key (plan 4.1 rule 1): built
         // by the global on the key's first touch of the node, from the
         // config the open carried, and held until endBinding
+        // While it is built (a model load, perhaps minutes) another builder
+        // waiting on this node is never timed out (third round, item 1)
+        m_buildingGlobal.store(true);
         auto slot = m_global.acquireSlot(pipe ? pipe->caller : py::object{});
+        m_buildingGlobal.store(false);
         if (!slot) return slot.ccode();
         m_slot = _mv(*slot);
 
@@ -218,7 +222,7 @@ Error IPythonInstanceBase::beginBinding() noexcept {
         // holds it through a handle that refuses a use once this binding's
         // pipe is put back or serves another binding
         m_pyInstance.attr("instance") =
-            makeBoundInstance(this, m_boundGeneration);
+            makeBoundInstance(this, m_boundGeneration.load());
 
         // <deprecated>
         //		This is for compatability but it is ambiguous

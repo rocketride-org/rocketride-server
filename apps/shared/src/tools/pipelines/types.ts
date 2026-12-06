@@ -80,7 +80,7 @@ export interface IViewProps {
  * op map (compiled into the VS Code extension host, no JSX) can name it.
  */
 export interface NewPipelineIdentity {
-	/** The org's developer id ('' when none is claimed yet; the banner above says so). */
+	/** The org's developer id ('' when none is claimed yet; the developer-id gate stands in front of the editor then). */
 	developerId: string;
 	/** Whether a create target exists (a workspace folder / a connected store). */
 	workspaceOpen: boolean;

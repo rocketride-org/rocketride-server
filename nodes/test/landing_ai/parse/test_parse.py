@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import importlib
 import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -54,8 +55,9 @@ _parse_mod = importlib.import_module('landing_ai.parse.parse')
 def _make_parser() -> Parser:
     """Build a Parser without running __init__ (which reads engine config)."""
     parser = Parser.__new__(Parser)
-    parser._api_key = 'test-key'
-    parser._region = 'production'
+    # The node's connection at the proxy (only its URL is read) and no httpx client: the mock sends nothing
+    parser._credential = types.SimpleNamespace(url='http://127.0.0.1:7480/h/landing_ai')
+    parser._http_client = None
     return parser
 
 
@@ -92,17 +94,6 @@ def test_parse_sniffs_filename_when_absent() -> None:
     # filetype detects the PDF (upload.pdf); falls back to a .pdf name otherwise.
     assert name.endswith('.pdf')
     assert data == b'%PDF-1.4 mock bytes'
-
-
-def test_parse_without_api_key_returns_empty() -> None:
-    """parse() should fail closed (empty result) when no API key is set."""
-    parser = _make_parser()
-    parser._api_key = None
-
-    text, tables = parser.parse(b'mock bytes', 'dpt-2-latest', 'invoice.pdf')
-
-    assert text == ''
-    assert tables == []
 
 
 def test_parse_reraises_sdk_errors(monkeypatch) -> None:

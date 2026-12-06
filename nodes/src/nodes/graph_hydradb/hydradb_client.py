@@ -25,13 +25,20 @@
 HTTP client for the HydraDB v2 REST API (https://api.hydradb.com).
 
 A thin wrapper the node's IInstance calls. Uses the shared ``post_with_retry``
-helper so retry/backoff behavior matches the rest of the catalog. No vendor SDK:
-we target the v2 REST endpoints directly to avoid the SDK's v1/v2 (tenant vs
-database) API drift. v2 scopes data by ``database`` + ``collection`` (the older
-``tenant_id`` / ``sub_tenant_id`` names remain accepted as deprecated aliases).
+and ``get_with_retry`` helpers so retry/backoff behavior matches the rest of
+the catalog. No vendor SDK: we target the v2 REST endpoints directly to avoid
+the SDK's v1/v2 (tenant vs database) API drift. v2 scopes data by ``database``
++ ``collection`` (the older ``tenant_id`` / ``sub_tenant_id`` names remain
+accepted as deprecated aliases).
 
-This module is engine-free (only stdlib + the shared HTTP helper) so it is
-unit-testable without the runtime.
+Every request goes through the httpx client the node built on its connection
+at the egress proxy (``ai.egress.client.http_client``): its base URL is the
+connection's at the proxy, and the proxy writes the connection's key into
+each request, so this client never holds one. Paths are sent relative to
+that base URL.
+
+This module is engine-free (only stdlib, httpx and the shared HTTP and
+egress helpers) so it is unit-testable without the runtime.
 """
 
 from __future__ import annotations
@@ -39,8 +46,12 @@ from __future__ import annotations
 import json as _json
 from typing import Any, Dict, List, Optional
 
-from ai.common.utils import get_with_retry, post_with_retry
+import httpx
 
+from ai.common.utils import get_with_retry, post_with_retry
+from ai.egress.client import proxy_refusal
+
+#: HydraDB's public endpoint: the ``hydradb`` connection's origin unless it names a Custom endpoint.
 DEFAULT_BASE_URL = 'https://api.hydradb.com'
 
 
@@ -48,57 +59,74 @@ class HydraDBError(RuntimeError):
     """Raised when the HydraDB API call fails (transport error or non-2xx response)."""
 
 
+def _failure(path: str, error: Exception) -> HydraDBError:
+    """
+    The error a failed request raises: the path and why, never a header, a body or the proxy's address.
+
+    Args:
+        path: The request's path (no query).
+        error: What the shared helper raised once its attempts were spent.
+
+    Returns:
+        The error: the egress proxy's own reason when it refused the request,
+        the status HydraDB answered with, or the transport failure's text.
+    """
+    response = getattr(error, 'response', None)
+    reason = proxy_refusal(response) if response is not None else None
+    if reason:
+        return HydraDBError(f'HydraDB request to {path} failed: the egress proxy refused it: {reason}')
+    if isinstance(error, httpx.HTTPStatusError):
+        # httpx's own text names the URL, which is the proxy's address with the query's values
+        return HydraDBError(f'HydraDB request to {path} failed: HydraDB answered HTTP {error.response.status_code}')
+    return HydraDBError(f'HydraDB request to {path} failed: {error}')
+
+
 class HydraDBClient:
     """Minimal HydraDB v2 REST client for the store/recall operations."""
 
     def __init__(
         self,
-        api_key: str,
         database: str,
+        http: httpx.Client,
         *,
         collection: str = 'default',
-        base_url: Optional[str] = None,
         timeout: float = 30.0,
     ) -> None:
-        self.api_key = api_key
+        """
+        Args:
+            database: The database every request names.
+            http: The httpx client on the node's connection at the egress proxy.
+            collection: The collection a call that names none uses.
+            timeout: Each attempt's timeout, in seconds.
+        """
         self.database = database
+        self.http = http
         self.collection = collection or 'default'
-        # The endpoint the caller configured (the node's API URL), else HydraDB's public one;
-        # never the engine process's environment, which belongs to no caller
-        self.base_url = (base_url or DEFAULT_BASE_URL).rstrip('/')
         self.timeout = timeout
 
-    def _auth_header(self) -> Dict[str, str]:
-        # Bearer auth only (no Content-Type) — for multipart requests, where
-        # ``requests`` must set the Content-Type + boundary itself. Never logged.
-        return {'Authorization': f'Bearer {self.api_key}'}
-
     def _headers(self) -> Dict[str, str]:
-        # Bearer auth; never logged.
-        return {**self._auth_header(), 'Content-Type': 'application/json'}
+        # No authorization: the egress proxy writes the connection's key into each request
+        return {'Content-Type': 'application/json'}
 
     def _post(self, path: str, body: Dict[str, Any]) -> Dict[str, Any]:
-        url = f'{self.base_url}{path}'
         try:
-            resp = post_with_retry(url, headers=self._headers(), json=body, timeout=self.timeout)
-        except Exception as e:  # transport error or exhausted retries (HTTPError on final 4xx/5xx)
-            # Do not include headers/body in the message so the API key never leaks.
-            raise HydraDBError(f'HydraDB request to {path} failed: {e}') from e
+            resp = post_with_retry(path, headers=self._headers(), json=body, timeout=self.timeout, client=self.http)
+        except Exception as e:  # transport error or exhausted retries (HTTPStatusError on final 4xx/5xx)
+            raise _failure(path, e) from e
         try:
             return resp.json()
         except ValueError:
             return {}
 
     def _post_multipart(self, path: str, form: Dict[str, str]) -> Dict[str, Any]:
-        url = f'{self.base_url}{path}'
-        # (None, value) tuples make ``requests`` send each field as a multipart
-        # form part (the ingest endpoint is multipart/form-data, not JSON).
+        # (None, value) tuples make httpx send each field as a multipart form part
+        # with no filename, as requests did (the ingest endpoint is
+        # multipart/form-data, not JSON); httpx sets the Content-Type and boundary
         files = {k: (None, v) for k, v in form.items()}
         try:
-            resp = post_with_retry(url, headers=self._auth_header(), files=files, timeout=self.timeout)
-        except Exception as e:  # transport error or exhausted retries (HTTPError on final 4xx/5xx)
-            # Do not include headers/body in the message so the API key never leaks.
-            raise HydraDBError(f'HydraDB request to {path} failed: {e}') from e
+            resp = post_with_retry(path, files=files, timeout=self.timeout, client=self.http)
+        except Exception as e:  # transport error or exhausted retries (HTTPStatusError on final 4xx/5xx)
+            raise _failure(path, e) from e
         try:
             return resp.json()
         except ValueError:
@@ -162,12 +190,10 @@ class HydraDBClient:
         return self._post('/query', body)
 
     def _get(self, path: str, params: Dict[str, Any]) -> Dict[str, Any]:
-        url = f'{self.base_url}{path}'
         try:
-            resp = get_with_retry(url, headers=self._headers(), params=params, timeout=self.timeout)
+            resp = get_with_retry(path, headers=self._headers(), params=params, timeout=self.timeout, client=self.http)
         except Exception as e:  # transport error or exhausted retries (non-2xx)
-            # Do not include headers in the message so the API key never leaks.
-            raise HydraDBError(f'HydraDB request to {path} failed: {e}') from e
+            raise _failure(path, e) from e
         try:
             return resp.json()
         except ValueError:

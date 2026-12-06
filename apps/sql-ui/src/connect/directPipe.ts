@@ -176,13 +176,25 @@ export async function forgetDirectPair(client: RocketRideClient, pair: DirectPai
  * @returns The retired pairs.
  */
 export function retiredPairs(before: ReadonlyArray<ListedRecord>, after: ReadonlyArray<ListedRecord>): DirectPair[] {
-	const now = new Map(after.map((conn) => [conn.id, conn]));
 	const retired: DirectPair[] = [];
 	for (const old of before) {
 		if (old.mode !== 'direct' || !old.connectionId || !old.provider) continue;
-		const next = now.get(old.id);
-		if (next && next.mode === 'direct' && next.connectionId === old.connectionId && next.provider === old.provider) continue;
-		retired.push({ recordId: old.id, provider: old.provider, connectionId: old.connectionId });
+		const pair = { recordId: old.id, provider: old.provider, connectionId: old.connectionId };
+		if (!isCurrentPair(pair, after)) retired.push(pair);
 	}
 	return retired;
+}
+
+/**
+ * Whether a list still has a direct record on this pair: its record, direct,
+ * naming the same connection and provider. A pair one write retired and a
+ * later write brought back (a record moved A -> B -> A) is current again, and
+ * its keyring choice must not be forgotten (R351).
+ *
+ * @param pair - The pair.
+ * @param list - The list.
+ * @returns True when the list has the pair.
+ */
+export function isCurrentPair(pair: DirectPair, list: ReadonlyArray<ListedRecord>): boolean {
+	return list.some((conn) => conn.id === pair.recordId && conn.mode === 'direct' && conn.connectionId === pair.connectionId && conn.provider === pair.provider);
 }

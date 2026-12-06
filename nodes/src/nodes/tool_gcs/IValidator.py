@@ -25,32 +25,27 @@
 Google Cloud Storage save-time validation.
 
 The engine imports this module alone in CONFIG mode: the schema check is the
-resolver (``self.config``), and the semantic check is the shared GCP credential
-build in ``nodes.core.gcp_auth`` (stdlib at import, Google modules only inside
-its functions), so this module stays import-light.
+resolver (``self.config``). The node holds no key: its service account key is
+checked when its Google Cloud Storage connection is saved (the proxy's
+``google-service-account-storage-read`` flow), and a run whose connection is
+missing or lists no bucket is refused at start, naming the node.
 """
 
-from rocketlib import IValidatorBase, warning
-
-from nodes.core.gcp_auth import check_credentials_at_save_time
-
-_SCOPES = ['https://www.googleapis.com/auth/devstorage.read_only']
+from rocketlib import IValidatorBase
 
 
 class IValidator(IValidatorBase):
-    """Schema check through the resolver, then the shared credential check."""
+    """Schema check through the resolver; the key is the connection's to check."""
 
     def validateConfig(self, syntaxOnly: bool = False) -> None:
         """
-        Validate the stored config and, unless ``syntaxOnly``, build the credentials.
+        Validate the stored config against the node's schema.
 
         Args:
-            syntaxOnly (bool): True checks the shape only; no credential parsing.
+            syntaxOnly (bool): True checks the shape only (the same check: the node holds no credential).
 
         Raises:
             ConfigError: The stored configuration does not fit the schema.
         """
-        config = self.config
-        if syntaxOnly:
-            return
-        check_credentials_at_save_time(config, _SCOPES, warning)
+        # Reading the resolved config is the schema check
+        _ = self.config

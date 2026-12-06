@@ -141,7 +141,7 @@ export interface IAgentPageViewProps {
  */
 export function AgentPageView({ agent, ctx, connections, types, onEdit }: IAgentPageViewProps): ReactElement {
 	const byId = useMemo(() => connectionIndex(connections), [connections]);
-	const problems = agentProblemCount(agent, ctx, byId);
+	const problems = agentProblemCount(agent, ctx, byId, types);
 
 	/** A type's display name. */
 	const labelOf = (type: string): string => types.find((candidate) => candidate.type === type)?.label ?? credentialTypeLabel(type);
@@ -157,7 +157,7 @@ export function AgentPageView({ agent, ctx, connections, types, onEdit }: IAgent
 					<div style={styles.body}>
 						{agent.nodes.map((node) => {
 							// The row's status: the resolved connection and whence, or what is wrong
-							const row = nodeRowStatus(node, ctx, byId);
+							const row = nodeRowStatus(node, ctx, byId, types);
 							const type = types.find((candidate) => candidate.type === node.type);
 							let status: ReactElement;
 							if (row.kind === 'not_set') status = <span style={styles.notSet}>Not set</span>;

@@ -49,6 +49,7 @@ import json
 import os
 import re
 import subprocess
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -99,6 +100,97 @@ TEMPLATE_NAMES = ('Blank', 'Dashboard')
 # Slug grammar: the whole app id (the deploying organization's developer id
 # is attached at deploy, never written into the files).
 _SLUG_RE = re.compile(r'^[a-z][a-zA-Z0-9_-]*$')
+
+# =============================================================================
+# DISPLAY NAME — checked, then escaped for each place it lands
+# =============================================================================
+
+# The punctuation a display name may hold beside letters, digits and spaces
+# (DISPLAY_NAME_RE in the TypeScript scaffold).
+_DISPLAY_NAME_PUNCTUATION = frozenset(" _.'()&,-")
+
+# Line breaks a block comment must not carry (each would end the comment's line).
+_LINE_BREAKS_RE = re.compile('[\r\n\u2028\u2029]+')
+
+
+def check_display_name(name: str) -> None:
+    """Refuse a display name outside the scaffold's safe set.
+
+    The set is 1 to 80 letters, digits, spaces and ``- _ . ' ( ) & ,``: no
+    braces, angle brackets, quotes other than the apostrophe, slashes or line
+    breaks. The name lands in generated source (a string literal, JSX text, a
+    block comment), so it is also escaped for each. Mirrors ``checkDisplayName``
+    in packages/client-typescript/src/app-scaffold/index.ts.
+
+    Args:
+        name: The display name a caller passed.
+
+    Raises:
+        ValueError: When the name is not valid; the message says what is.
+    """
+
+    def allowed(c: str) -> bool:
+        category = unicodedata.category(c)
+        return c in _DISPLAY_NAME_PUNCTUATION or category[0] in ('L', 'M') or category == 'Nd'
+
+    if not 1 <= len(name) <= 80 or not name.strip() or not all(allowed(c) for c in name):
+        raise ValueError(
+            'The display name '
+            + json.dumps(name, ensure_ascii=False)
+            + " isn't valid: use 1 to 80 letters, digits, spaces and - _ . ' ( ) & , only."
+        )
+
+
+def _js_string_body(text: str) -> str:
+    """Text as the inside of a single-quoted JavaScript string literal: backslashes, quotes and line breaks escaped.
+
+    Mirrors ``jsString`` in the TypeScript scaffold, without the quotes, which the templates carry.
+
+    Args:
+        text: The text to quote.
+
+    Returns:
+        The literal's body, quotes not included.
+    """
+    return (
+        text.replace('\\', '\\\\')
+        .replace("'", "\\'")
+        .replace('\r', '\\r')
+        .replace('\n', '\\n')
+        .replace('\u2028', '\\u2028')
+        .replace('\u2029', '\\u2029')
+    )
+
+
+def _jsx_text(text: str) -> str:
+    """Text as JSX text: ``& < > { }`` as entities, so it renders as written and is never markup or an expression.
+
+    Args:
+        text: The text to place between JSX tags.
+
+    Returns:
+        The escaped text.
+    """
+    return (
+        text.replace('&', '&amp;')
+        .replace('<', '&lt;')
+        .replace('>', '&gt;')
+        .replace('{', '&#123;')
+        .replace('}', '&#125;')
+    )
+
+
+def _comment_text(text: str) -> str:
+    """Text inside a block comment: a ``*`` + ``/`` can't close it, and a line break can't leave its line.
+
+    Args:
+        text: The text to place in the comment.
+
+    Returns:
+        The text, safe inside ``/* ... */``.
+    """
+    return _LINE_BREAKS_RE.sub(' ', text).replace('*/', '* /')
+
 
 # =============================================================================
 # SHARED SNIPPETS
@@ -399,13 +491,13 @@ const descriptor: AppDescriptor = {
         _TS_HEADER
         + head
         + "	id: '"
-        + v.app_id
+        + _js_string_body(v.app_id)
         + "',\n"
         + "	name: '"
-        + v.app_name
+        + _js_string_body(v.app_name)
         + "',\n"
         + "	branding: { appName: '"
-        + v.app_name
+        + _js_string_body(v.app_name)
         + "' },\n"
         + '	app: App,\n'
         + '};\n'
@@ -554,7 +646,7 @@ def _blank_app(v: TemplateVars, o: FrameOptions) -> str:
     head = (
         _TS_HEADER
         + '\n/**\n * '
-        + v.app_name
+        + _comment_text(v.app_name)
         + ' — root component rendered by the RocketRide shell.\n */\n\n'
         + "import React from 'react';\n"
         + "import type { ShellAppProps } from 'shell';\n"
@@ -585,7 +677,7 @@ const styles: Record<string, React.CSSProperties> = {
         + 'const Content: React.FC<ShellAppProps> = ({ isConnected, identity }) => (\n'
         + '	<div style={styles.wrap}>\n'
         + '		<h1 style={styles.title}>'
-        + v.app_name
+        + _jsx_text(v.app_name)
         + '</h1>\n'
         + '		<p style={styles.sub}>Edit src/App.tsx and save — the preview reloads automatically.</p>\n'
         + "		<p style={styles.sub}>Connected: {isConnected ? 'yes' : 'no'} · User: {identity?.displayName ?? 'not signed in'}</p>\n"
@@ -615,7 +707,7 @@ def _dashboard_app(v: TemplateVars, o: FrameOptions) -> str:
     head = (
         _TS_HEADER
         + '\n/**\n * '
-        + v.app_name
+        + _comment_text(v.app_name)
         + ' — dashboard root rendered by the RocketRide shell.\n */\n\n'
         + "import React from 'react';\n"
         + _shell_imports(o)
@@ -657,7 +749,7 @@ const SERIES = [42, 55, 38, 64, 71, 52, 60, 78, 66, 83, 74, 90];
         + 'const Content: React.FC = () => (\n'
         + '	<div style={styles.wrap}>\n'
         + '		<div style={styles.title}>'
-        + v.app_name
+        + _jsx_text(v.app_name)
         + '</div>\n'
         + '		<div style={styles.sub}>Live overview</div>\n'
         + '		<div style={styles.row}>\n'
@@ -736,6 +828,9 @@ def _readme_md(v: TemplateVars) -> str:
 def render_template(name: str, v: TemplateVars, frame: Optional[FrameOptions] = None) -> list[tuple[str, str]]:
     """Render a template into its file tree.
 
+    The display name is checked first (:func:`check_display_name`) and then
+    escaped wherever it lands in generated source, for every caller.
+
     Args:
         name: Template name from :data:`TEMPLATE_NAMES`.
         v: Substitution variables.
@@ -745,7 +840,11 @@ def render_template(name: str, v: TemplateVars, frame: Optional[FrameOptions] = 
     Returns:
         ``(path, content)`` pairs to write into the new app folder
         (project-relative POSIX paths).
+
+    Raises:
+        ValueError: When ``v.app_name`` is not a valid display name.
     """
+    check_display_name(v.app_name)
     o = frame if frame is not None else FrameOptions()
     return [
         ('package.json', _package_json(v)),
@@ -965,13 +1064,40 @@ def create_app_workspace(
                 "warning: pnpm-workspace.yaml does not claim 'apps/*' — add it so the workspace install links this app"
             )
     gitignore_path = os.path.join(ws_abs, '.gitignore')
-    wanted = ['.rocketride/', '.env', '**/node_modules/', '**/dist/']
+    # The .env family is the names an upload refuses; the three secret-free
+    # templates are re-included LAST (git's last match wins): when any ignore
+    # line is appended, every re-include is appended after it again, even one
+    # the file already holds above (a repeated line is harmless; a re-include
+    # left above a new .env.* would no longer apply). .npmrc is not listed: a
+    # token-free one is registry config. An entry counts as present only as
+    # the exact unanchored line: a root-only /.env.* or !/.env.sample does
+    # not reach apps/<app>/
+    wanted = [
+        '.rocketride/',
+        '.env',
+        '.env.*',
+        '*.env',
+        '.env-*',
+        '.env_*',
+        '.env~*',
+        '.envrc',
+        '.flaskenv',
+        '.dev.vars',
+        '.netrc',
+        '**/node_modules/',
+        '**/dist/',
+        '!.env.example',
+        '!.env.sample',
+        '!.env.template',
+    ]
     existing_ignore = ''
     if os.path.exists(gitignore_path):
         with open(gitignore_path, 'r', encoding='utf-8', errors='replace') as f:
             existing_ignore = f.read()
-    ignore_lines = re.split(r'\r?\n', existing_ignore)
-    missing = [entry for entry in wanted if not any(line.strip() == entry for line in ignore_lines)]
+    ignore_lines = {line.strip() for line in re.split(r'\r?\n', existing_ignore)}
+    ignores = [entry for entry in wanted if not entry.startswith('!') and entry not in ignore_lines]
+    negations = [entry for entry in wanted if entry.startswith('!') and (ignores or entry not in ignore_lines)]
+    missing = ignores + negations
     if missing:
         prefix = (existing_ignore.rstrip('\n') + '\n') if existing_ignore else ''
         with open(gitignore_path, 'w', encoding='utf-8', newline='') as f:

@@ -23,27 +23,49 @@
 
 from rocketlib import IGlobalBase, debug
 
+from ai.egress.sdk import sdk_http_client
+
 from ..landing_ai_base import ensure_dependencies
 
 
 class IGlobal(IGlobalBase):
-    """Global configuration for the Landing.ai Parse node."""
+    """
+    Global configuration for the Landing.ai Parse node.
+
+    The node holds no key: its service declares a ``landing_ai`` credential,
+    so the server resolves the connection the caller's levels chose, and the
+    parser's ADE clients reach Landing.ai (the connection's region) through the
+    egress proxy, which writes the connection's key into each request.
+    """
 
     def __init__(self):
         """Declare instance attributes; heavy initialization happens in beginGlobal."""
         super().__init__()
         self._parser = None
+        self._http_client = None
 
     def beginGlobal(self):
-        """Install dependencies and build the shared parser instance from the resolved config."""
+        """
+        Build the shared parser on the node's connection at the egress proxy, then install the dependencies.
+
+        Raises:
+            GatewayError: This engine has no egress proxy, or the node has no connection.
+        """
         debug('Landing.ai Parse Global: starting global initialization')
+
+        # The connection's URL and label at the proxy; no key is in either. Asked
+        # first, so a node with no connection is refused before anything is installed
+        credential = self.server.credential()
 
         ensure_dependencies()
 
         from .parse import Parser
 
+        # One httpx client carrying the proxy's hooks, shared by every parse's ADE client
+        self._http_client = sdk_http_client(credential)
+
         bag = self.IEndpoint.endpoint.bag
-        self._parser = Parser(self.config.node.provider, self.config, bag)
+        self._parser = Parser(self.config.node.provider, bag, credential, self._http_client)
         debug('Landing.ai Parse Global: parser initialized')
 
     def parser(self):
@@ -51,6 +73,9 @@ class IGlobal(IGlobalBase):
         return self._parser
 
     def endGlobal(self):
-        """Clean up resources when global configuration is being destroyed."""
+        """Release the parser and close the httpx client its parses sent through."""
         debug('Landing.ai Parse Global: cleanup')
         self._parser = None
+        http_client, self._http_client = self._http_client, None
+        if http_client is not None:
+            http_client.close()

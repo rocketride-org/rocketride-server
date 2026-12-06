@@ -28,6 +28,13 @@
 			"default": "https://api.luxor.ai",
 			"minLength": 1
 		},
+		"tenki.gateway_url": {
+			"type": "string",
+			"title": "Sandbox gateway URL",
+			"description": "Luxor's sandbox gateway, a wss:// (or ws://) URL. Leave blank to derive it from the API URL as Luxor's SDK does, such as wss://sandbox-gateway.luxor.ai for https://api.luxor.ai. Set it only for a gateway of your own: it is where the LUXORAI_SANDBOX_GATEWAY_URL and TENKI_SANDBOX_GATEWAY_URL environment variables used to point, which the node no longer reads.",
+			"default": "",
+			"optional": true
+		},
 		"tenki.cpu_cores": {
 			"type": "integer",
 			"title": "CPU Cores",
@@ -150,7 +157,7 @@
 			"optional": true
 		}
 	},
-	"properties": ["type", "tenki.apikey", "tenki.base_url", "tenki.cpu_cores", "tenki.memory_mb", "tenki.disk_size_gb", "tenki.max_duration_minutes", "tenki.pause_retention_hours", "tenki.exec_timeout_secs", "tenki.max_output_chars", "tenki.image", "tenki.label", "tenki.secret_policies", "tenki.allow_domains", "tenki.git_auth_url", "tenki.git_auth_secret", "tenki.toolGroups"],
+	"properties": ["type", "tenki.apikey", "tenki.base_url", "tenki.gateway_url", "tenki.cpu_cores", "tenki.memory_mb", "tenki.disk_size_gb", "tenki.max_duration_minutes", "tenki.pause_retention_hours", "tenki.exec_timeout_secs", "tenki.max_output_chars", "tenki.image", "tenki.label", "tenki.secret_policies", "tenki.allow_domains", "tenki.git_auth_url", "tenki.git_auth_secret", "tenki.toolGroups"],
 	"test": {
 		"profiles": ["default"],
 		"outputs": [],
