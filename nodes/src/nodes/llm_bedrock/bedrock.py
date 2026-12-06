@@ -52,8 +52,7 @@ NO_PROVIDER_FOR_ARN = (
 #: Bedrock client words for OpenAI; it takes an OpenAI chat-completions body, which the node does not send yet.
 IMPORTED_GPT_OSS = (
     'Amazon Bedrock: an imported model with OpenAI as its Model provider (an imported GPT-OSS) is not supported '
-    "yet: use Bedrock's own GPT-OSS instead, with a model id such as openai.gpt-oss-120b-1:0 or "
-    'openai.gpt-oss-20b-1:0.'
+    "yet: choose another model that Bedrock serves in the node's Region."
 )
 
 #: The resource type an imported model's ARN names (``arn:aws:bedrock:<region>:<account>:imported-model/<id>``).
@@ -467,9 +466,11 @@ class Chat(ChatBase):
         else:
             # Step 3b: InvokeModel. The Bedrock API key is given as None: left out, langchain-aws reads
             # AWS_BEARER_TOKEN_BEDROCK. For an ARN, whose model it is (_arn_provider), and InvokeModel said
-            # outright: left to choose, langchain-aws asks Bedrock which model an application inference profile
-            # fronts, a control-plane call the Model provider already answers. For any other id, None lets the
-            # client read the provider from it, and it chooses the API as before
+            # outright, so ChatBedrock's own choice of API, which reads an application inference profile's model
+            # from Bedrock, is skipped. Its base class still reads that model (GetInferenceProfile) for every
+            # application inference profile, to know which Claude it is: the node cannot tell it from the ARN, so
+            # it does not set base_model_id. For any other id, None lets the client read the provider from it, and
+            # it chooses the API as before
             arn: Dict[str, Any] = {'beta_use_converse_api': False} if provider is not None else {}
             llm = _ChatBedrock(
                 **common,

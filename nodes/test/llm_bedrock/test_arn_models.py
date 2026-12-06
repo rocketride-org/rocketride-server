@@ -127,7 +127,9 @@ def test_an_imported_openai_model_is_refused_in_our_words_before_anything_is_bui
         _object_for(chat, {'customModel': _IMPORTED, 'modelProvider': 'openai', 'modelOutputTokens': 1024})
 
     assert str(refused.value) == module.IMPORTED_GPT_OSS
-    assert 'openai.gpt-oss-120b-1:0' in module.IMPORTED_GPT_OSS, 'it says what to choose meanwhile'
+    # No model id is named: the node prefixes a bare id with the Region's group (us., eu., apac.), and AWS does not
+    # serve every GPT-OSS id under every prefix, so a named id could be one the node cannot call (F64)
+    assert 'gpt-oss-' not in module.IMPORTED_GPT_OSS
     assert chat._clients == {}, 'no client was built'
 
 
@@ -143,13 +145,12 @@ def test_only_an_imported_model_with_openai_as_its_provider_is_refused(model, pr
     assert module._arn_provider(model, {'modelProvider': provider}) == provider
 
 
-def test_saving_an_imported_openai_model_warns_and_names_the_model_to_choose(monkeypatch):
+def test_saving_an_imported_openai_model_warns_and_names_no_model_id(monkeypatch):
     validator, warned = _validator(monkeypatch, _config(_IMPORTED, 'openai'))
     validator.validateConfig(syntaxOnly=False)
     assert warned == [
         'Amazon Bedrock: an imported model with OpenAI as its Model provider (an imported GPT-OSS) is not '
-        "supported yet: use Bedrock's own GPT-OSS instead, with a model id such as openai.gpt-oss-120b-1:0 or "
-        'openai.gpt-oss-20b-1:0.'
+        "supported yet: choose another model that Bedrock serves in the node's Region."
     ]
 
     validator, warned = _validator(monkeypatch, _config(_IMPORTED, 'meta'))
