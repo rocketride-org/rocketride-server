@@ -24,30 +24,49 @@
 """
 Notion tool node - global (shared) state.
 
-Reads the Notion internal integration secret from the resolved node config.
-Tool logic lives on IInstance via @tool_function.
+Holds the control's HTTP client on the node's Notion connection. Tool logic
+lives on IInstance via @tool_function.
 """
 
 from __future__ import annotations
 
-from rocketlib import IGlobalBase, error
+from typing import Optional
+
+import httpx
+
+from rocketlib import IGlobalBase
+
+from ai.egress.client import http_client
 
 
 class IGlobal(IGlobalBase):
-    """Global state for tool_notion."""
+    """
+    Global state for tool_notion.
 
-    apikey: str = ''
+    The node holds no key: its service declares a ``notion`` credential, so
+    the server resolves the connection its caller's levels chose, and the
+    client reaches Notion through the egress proxy, which writes the
+    connection's integration secret into each request.
+    """
+
+    client: Optional[httpx.Client] = None
 
     def beginGlobal(self) -> None:
-        # The key reaches the node through its config (a ${ROCKETRIDE_NOTION_APIKEY}
-        # reference resolved per call); there is no process-env fallback
-        apikey = str(self.config.apikey or '').strip()
-        if not apikey:
-            error(
-                'tool_notion: apikey is required - set it in the node config (a ${ROCKETRIDE_NOTION_APIKEY} reference)'
-            )
-            raise ValueError('tool_notion: apikey is required')
-        self.apikey = apikey
+        """
+        Build the control's HTTP client on the node's connection at the egress proxy.
+
+        Raises:
+            GatewayError: This engine has no egress proxy, or the node has no connection.
+        """
+        # The connection's URL and label at the proxy; no key is in either
+        credential = self.server.credential()
+
+        # The client's base URL is Notion's API (/v1) at the proxy, and its hook
+        # adds the label and the engine's token to each request
+        self.client = http_client(credential)
 
     def endGlobal(self) -> None:
-        self.apikey = ''
+        """Close the control's HTTP client and let it go."""
+        client, self.client = self.client, None
+        if client is not None:
+            client.close()

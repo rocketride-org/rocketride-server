@@ -75,10 +75,7 @@
       "provider": "tool_xtrace_memory",
       "name": "xTrace Memory",
       "config": {
-        "api_key": "${ROCKETRIDE_XTRACE_API_KEY}",
         "group_ids": "",
-        "org_id": "${ROCKETRIDE_XTRACE_ORG_ID}",
-        "show_advanced": false,
         "type": "tool_xtrace_memory",
         "user_id": "demo-user",
         "agent_id": "assistant",
@@ -131,7 +128,6 @@
       "config": {
         "profile": "claude-sonnet-4-6",
         "claude-sonnet-4-6": {
-          "apikey": "${ROCKETRIDE_ANTHROPIC_KEY}"
         },
         "name": "Anthropic",
         "parameters": {

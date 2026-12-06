@@ -75,9 +75,11 @@ function refuseTeamOption(team: unknown): void {
 /**
  * The wire form of an app's own pipe, named by reference: `{ appId, pipe, version }`, all three.
  *
- * In an app on the shell the app's client fills `appId` and `version`; any
- * other caller passes them, so one missing is said here rather than refused
- * by the server with less to go on.
+ * Who supplies them varies (an app's client on the shell fills them only for
+ * an app loaded from a deployed version; a dev preview has no version, and a
+ * `local.*` preview no registry name), so the refusal says what to pass and
+ * makes no claim about who fills it. One missing is said here rather than
+ * refused by the server with less to go on.
  *
  * @param app - The call's `app` option
  * @returns The `app` argument the server takes
@@ -90,7 +92,7 @@ function appArgument(app: AppPipeRef): { appId: string; pipe: string; version: n
 	}
 	// The version is a registry version, an integer (as the Python client requires)
 	if (typeof appId !== 'string' || appId === '' || typeof version !== 'number' || !Number.isInteger(version)) {
-		throw new Error("app needs appId and version (an integer): in an app on the shell, the app's client fills them; anywhere else, pass both");
+		throw new Error("app needs appId and version (an integer): pass the app's registry name (developerId.slug) and a deployed version the server serves you; a dev preview has no version unless the app names one, so for a local preview pass the pipeline body as `pipeline` instead of `app`");
 	}
 	return { appId, pipe, version };
 }
@@ -560,6 +562,13 @@ interface LoginLifecycleOperation {
 	settled: boolean;
 	accepted: boolean;
 	onConnectedPublished: boolean;
+	/**
+	 * The caller's side of the connect: true once the SDK's own listeners are
+	 * done and the caller's onConnected is told (or would be, with none set).
+	 * onDisconnected is told only after it: a listener that ends the login
+	 * must not give the caller a disconnect with no connect before it.
+	 */
+	callerConnected: boolean;
 	onDisconnectedPublished: boolean;
 }
 
@@ -569,6 +578,10 @@ export class RocketRideClient extends DAPClient {
 	private _wsPath?: string;
 	private _env: Record<string, string>;
 	private _callerOnEvent?: EventCallback;
+	/** The SDK's own listeners for server events (DVR sessions), heard before the caller's `onEvent`. */
+	private _eventSubscribers = new Set<(message: DAPMessage) => void>();
+	/** The SDK's own listeners for a completed login (DVR sessions), called before the caller's `onConnected`. */
+	private _connectSubscribers = new Set<() => void>();
 	private _callerOnConnected?: ConnectCallback;
 	private _callerOnDisconnected?: DisconnectCallback;
 	private _callerOnConnectError?: ConnectErrorCallback;
@@ -914,6 +927,7 @@ export class RocketRideClient extends DAPClient {
 			settled: false,
 			accepted: false,
 			onConnectedPublished: false,
+			callerConnected: false,
 			onDisconnectedPublished: false,
 		};
 	}
@@ -1015,6 +1029,29 @@ export class RocketRideClient extends DAPClient {
 		if (operation.onConnectedPublished) return;
 		operation.onConnectedPublished = true;
 		const connectionInfo = operation.endpoint;
+		// The SDK's own sessions first (the monitors have been asked for
+		// again by now; one the server refused is reported and stays
+		// unsubscribed until the next login): a DVR session reads the disk
+		// for what was recorded while the connection was down. A listener's
+		// failure never reaches the login or the next listener, and neither
+		// does a failure to report it (the debug channel ends in the
+		// caller's own onDebugMessage).
+		for (const listener of [...this._connectSubscribers]) {
+			try {
+				listener();
+			} catch (error) {
+				try {
+					this.debugMessage(`Error in a connection subscriber: ${error}`);
+				} catch {
+					// Nothing to tell it with
+				}
+			}
+			// A listener that ended this login (it disconnected, or a newer
+			// login took over) ends the publication: nothing more is told of
+			// a connection that is no longer the client's
+			this._assertCurrentOperation(operation);
+		}
+		operation.callerConnected = true;
 		if (this._callerOnConnected) {
 			try {
 				await this._callerOnConnected(connectionInfo);
@@ -1033,7 +1070,7 @@ export class RocketRideClient extends DAPClient {
 	}
 
 	private _claimDisconnectedPublication(operation: LoginLifecycleOperation): boolean {
-		if (!this._isCurrentOperation(operation) || !operation.onConnectedPublished || operation.onDisconnectedPublished) return false;
+		if (!this._isCurrentOperation(operation) || !operation.callerConnected || operation.onDisconnectedPublished) return false;
 		operation.onDisconnectedPublished = true;
 		return true;
 	}
@@ -1591,7 +1628,7 @@ export class RocketRideClient extends DAPClient {
 	 * what its nodes need, under the app's agent key (`app:<appId>/<project_id>`).
 	 *
 	 * @param options.pipeline - Pipeline configuration to validate (XOR with app)
-	 * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` (on the shell `{ pipe }`)
+	 * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` (on the shell, in an app loaded from a deployed version, `{ pipe }`; a dev preview passes `version` itself)
 	 * @param options.source - Optional override for the source component ID
 	 * @returns Promise resolving to validation result with errors, warnings,
 	 *          and resolved component; `credentials` (when any node needs one) says, per node,
@@ -1729,8 +1766,12 @@ export class RocketRideClient extends DAPClient {
 	 * the version shipped, unchanged (see {@link AppPipeRef}). The run uses
 	 * the connections your organization chose for the app, and a body-sent
 	 * run of the same app never shares its control. In an app on the shell
-	 * pass only `pipe`: the app's client fills `appId` and the version the
-	 * shell loaded. No `token` or `appId` option goes with `app`.
+	 * loaded from a deployed version, pass only `pipe`: the app's client fills
+	 * `appId` and the version the shell loaded. A dev preview has no version
+	 * (the server serves only deployed versions and holds no dev state), so
+	 * there the app passes `version` itself, a deployed one; a `local.<slug>`
+	 * preview has no registry name, so it runs its pipes by body only. No
+	 * `token` or `appId` option goes with `app`.
 	 *
 	 * @param options - Pipeline execution options
 	 * @param options.token - Overrides the pipeline-id segment of the task address (the `project_id` of the spec): the run is addressed `developerId.<token>.source`. One segment of letters, digits, `_` and `-`. Not a credential, and NOT the value the result's `token` carries: the developer id and the owner come from the account
@@ -1743,7 +1784,7 @@ export class RocketRideClient extends DAPClient {
 	 * @param options.ttl - Time-to-live in seconds for idle pipelines (optional, server default if not provided; use 0 for no timeout)
 	 * @param options.pipelineTraceLevel - Trace level: 'none' | 'metadata' | 'summary' | 'full'. When set, captures every lane write and invoke call in the response under '_trace'.
 	 * @param options.appId - The app this pipeline is run for: its registry name `developerId.slug` (in an app on the shell, the client from `useShellConnection()`/`useClient()` adds it when the call sets none; through `getClient()` pass `useWorkspace().activeAppId` when it is a registry name, and nothing for a `local.<slug>` preview or a first-party app's bare id). Omit it outside an app
-	 * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` in place of `pipeline`/`filepath` (on the shell, `{ pipe }`; the app's client fills the rest)
+	 * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` in place of `pipeline`/`filepath` (on the shell, in an app loaded from a deployed version, `{ pipe }`: the app's client fills the rest; a dev preview passes `version` itself)
 	 *
 	 * @returns Promise resolving to an object whose `token` is the CONTROL ID: an opaque transient handle, valid for the life of the control, that `send()`, `pipe()`, `terminate()`, `getTaskStatus()` and the monitor verbs take. Never persist it: it dies with the control (a terminate, its idle ttl); a restart keeps the control and its id. The task address `developerId.pipelineId[.source]` rides beside it as `address`, and `appId` when the run was started for an app
 	 * @throws Error if not exactly one of pipeline, filepath or app is provided, if `app` lacks `appId` or `version`, or if `token` or `appId` rides beside `app`
@@ -1917,8 +1958,10 @@ export class RocketRideClient extends DAPClient {
 	 * In an app on the shell, the app's client adds the app's `appId` to a
 	 * spec call that sets none, as on `use()`. An `app` (an app's own pipe,
 	 * by reference, as on `use()`) is a spec call the server loads from the
-	 * app's version: on the shell pass `{ pipe }` and the app's client fills
-	 * `appId` and `version`.
+	 * app's version: on the shell, in an app loaded from a deployed version,
+	 * pass `{ pipe }` and the app's client fills `appId` and `version`; a dev
+	 * preview has no version, so there the app passes `version` itself (as on
+	 * `use()`).
 	 * Data up to `SUBMIT_INLINE_MAX` bytes
 	 * travels inline in the one request; larger data, and every call with
 	 * `onSSE`, streams through a pipe on the control the server answered with.
@@ -1938,7 +1981,7 @@ export class RocketRideClient extends DAPClient {
 	 * @param options.env - `ROCKETRIDE_*` overrides (spec calls only)
 	 * @param options.pipelineTraceLevel - Trace level for this pipeline's requests
 	 * @param options.appId - The app the spec is run for, `developerId.slug` (spec calls only)
-	 * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` (XOR; on the shell `{ pipe }`)
+	 * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` (XOR; on the shell, in an app loaded from a deployed version, `{ pipe }`; a dev preview passes `version` itself)
 	 * @returns The pipe close body plus `token` (the control id: opaque, transient, valid for the life of the control; never persist it), `address`, `resolved`, `team`, `version`, `engineKey`, `converged`, `ignored` and, for a spec run started for an app, `appId`
 	 * @throws Error when not exactly one of name/pipeline/filepath/app is given, when `app` lacks `appId` or `version` or comes with `appId`, when the retired `team` option is passed, when the server refuses, or when the server does not support `submit`
 	 *
@@ -2591,6 +2634,48 @@ export class RocketRideClient extends DAPClient {
 	}
 
 	/**
+	 * Hear every server event this client receives, beside the caller's own
+	 * `onEvent`. For the SDK's own sessions: a `LogEventStream` takes its
+	 * stream's live events from here, so a host never has to route them in.
+	 *
+	 * @param listener - Called synchronously with each event message, in arrival order.
+	 * @returns A function that removes the listener.
+	 * @internal
+	 */
+	subscribeEvents(listener: (message: DAPMessage) => void): () => void {
+		// Each registration is its own entry, so a disposer removes its own
+		// registration and nothing else: called twice, or after the same
+		// function was registered again, it leaves that one alone
+		const entry = (message: DAPMessage): void => listener(message);
+		this._eventSubscribers.add(entry);
+		return () => {
+			this._eventSubscribers.delete(entry);
+		};
+	}
+
+	/**
+	 * Hear every completed login of this client (the first, and each one
+	 * after a dropped connection), beside the caller's own `onConnected`.
+	 * For the SDK's own sessions: a `LogEventStream` reads the disk again
+	 * for whatever was recorded while the connection was down. It is on
+	 * the client's public type (and so in the contract floors) only because
+	 * the session is a separate class and has to call it; an application
+	 * uses `onConnected`.
+	 *
+	 * @param listener - Called synchronously once the login is accepted and the monitors are subscribed again.
+	 * @returns A function that removes the listener.
+	 * @internal
+	 */
+	subscribeConnected(listener: () => void): () => void {
+		// Each registration is its own entry (see subscribeEvents)
+		const entry = (): void => listener();
+		this._connectSubscribers.add(entry);
+		return () => {
+			this._connectSubscribers.delete(entry);
+		};
+	}
+
+	/**
 	 * Handle incoming events from the RocketRide server.
 	 */
 	async onEvent(message: DAPMessage): Promise<void> {
@@ -2632,6 +2717,17 @@ export class RocketRideClient extends DAPClient {
 		}
 
 		if (!this._isCurrentEventTransportEpoch(eventEpoch)) return;
+
+		// The SDK's own sessions hear the event first (a LogEventStream
+		// delivers its stream's live events itself). A listener's failure
+		// never reaches the connection or the other listeners.
+		for (const listener of [...this._eventSubscribers]) {
+			try {
+				listener(message);
+			} catch (error) {
+				this.debugMessage(`Error in an event subscriber for ${eventType} (seq ${seqNum}): ${error}`);
+			}
+		}
 
 		// Call user-provided event handler if available
 		if (this._callerOnEvent) {
@@ -2903,7 +2999,13 @@ export class RocketRideClient extends DAPClient {
 		// subscription collapse to one entry (otherwise they ref-count
 		// separately and the second sync clobbers the first caller's merged
 		// type set).
-		const teamId = key.teamId ?? '';
+		// A team has two spellings on the wire, its bare id and its audience
+		// `=team/<id>`, and the server keeps ONE subscription for both. Kept
+		// apart here they would count separately, and the first holder to
+		// let go would send an empty type list that removes the
+		// subscription the other still counts on.
+		let teamId = key.teamId ?? '';
+		if (teamId.startsWith('=team/') && teamId.indexOf('/', 6) === -1) teamId = teamId.slice(6);
 		let runKind: string;
 		if (teamId) {
 			// A team scope is ALWAYS the deploy continuum server-side (teamId

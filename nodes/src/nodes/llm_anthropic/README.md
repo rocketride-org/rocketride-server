@@ -85,6 +85,9 @@ The model settings (the selector, a custom model id and its token limits) and ex
 | Anthropic: Claude Sonnet 4 | `claude-sonnet-4` | 1,000,000 | 64,000 |
 | Anthropic: Claude Sonnet 5 | `claude-sonnet-5` | 1,000,000 | 128,000 |
 | Anthropic Claude Sonnet Latest | `claude-sonnet-latest` | 1,000,000 | 128,000 |
+| Claude Opus 5.5 | `claude-opus-5-5` | 1,000,000 | 128,000 |
+| Claude Sonnet 5.5 | `claude-sonnet-5-5` | 1,000,000 | 128,000 |
+| Claude Haiku 5.5 | `claude-haiku-5-5` | 1,000,000 | 128,000 |
 | Claude Opus 5 | `claude-opus-5` | 1,000,000 | 128,000 |
 | Anthropic: Claude Fable 5.1 | `claude-fable-5-1` | 1,000,000 | 128,000 |
 | Custom model | _(user-specified)_ | editable | editable |

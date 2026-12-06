@@ -88,4 +88,56 @@ class AsyncLandingAIADE(LandingAIADE):
     pass
 
 
-__all__ = ['LandingAIADE', 'AsyncLandingAIADE']
+# The SDK's error hierarchy (landingai-ade 1.18.1, _exceptions.py), as the nodes'
+# first-use sentences classify it: a refused key, a timeout, an unreachable host.
+
+
+class APIError(Exception):
+    """Stub of landingai_ade.APIError."""
+
+    def __init__(self, message: str = 'API error', *, request: Any = None, body: Any = None):
+        super().__init__(message)
+        self.message, self.request, self.body = message, request, body
+
+
+class APIStatusError(APIError):
+    """Stub of landingai_ade.APIStatusError: an answer with a status (its response kept for the proxy's refusal)."""
+
+    def __init__(self, message: str = 'API status error', *, response: Any = None, body: Any = None):
+        super().__init__(message, request=getattr(response, 'request', None), body=body)
+        self.response = response
+        self.status_code = getattr(response, 'status_code', None)
+
+
+class APIConnectionError(APIError):
+    """Stub of landingai_ade.APIConnectionError."""
+
+    def __init__(self, *, message: str = 'Connection error.', request: Any = None):
+        super().__init__(message, request=request)
+
+
+class APITimeoutError(APIConnectionError):
+    """Stub of landingai_ade.APITimeoutError (a connection error, as in the SDK)."""
+
+    def __init__(self, request: Any = None):
+        super().__init__(message='Request timed out.', request=request)
+
+
+class AuthenticationError(APIStatusError):
+    """Stub of landingai_ade.AuthenticationError (401)."""
+
+
+class PermissionDeniedError(APIStatusError):
+    """Stub of landingai_ade.PermissionDeniedError (403)."""
+
+
+__all__ = [
+    'LandingAIADE',
+    'AsyncLandingAIADE',
+    'APIError',
+    'APIStatusError',
+    'APIConnectionError',
+    'APITimeoutError',
+    'AuthenticationError',
+    'PermissionDeniedError',
+]

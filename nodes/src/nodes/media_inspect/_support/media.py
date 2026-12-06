@@ -32,14 +32,16 @@ import shlex
 import subprocess
 from pathlib import Path
 
+from hosting import media_ffmpeg, media_ffmpeg_timeout
+
 SLICE_RATE = 48000  # a delivery slice keeps the band
 
 SAR_EPSILON = 1e-6  # below this a pixel aspect ratio is square
 
 
 def ffmpeg_exe() -> str:
-    """Return the configured or bundled FFmpeg executable."""
-    exe = os.environ.get('MEDIA_TOOLKIT_FFMPEG')
+    """Return the server's RR_MEDIA_FFMPEG (``--media-ffmpeg``) or the bundled FFmpeg executable."""
+    exe = media_ffmpeg()
     if exe:
         return exe
     try:
@@ -51,16 +53,16 @@ def ffmpeg_exe() -> str:
 
 
 def ffmpeg_timeout() -> float:
-    """Bound each encode, with a host-configurable positive finite timeout."""
+    """Bound each encode, with the server's positive finite RR_MEDIA_FFMPEG_TIMEOUT (``--media-ffmpeg-timeout``)."""
     import math
 
-    raw = os.environ.get('ROCKETRIDE_MEDIA_FFMPEG_TIMEOUT', '3600')
+    raw = media_ffmpeg_timeout() or '3600'
     try:
         timeout = float(raw)
     except (TypeError, ValueError) as exc:
-        raise ValueError('ROCKETRIDE_MEDIA_FFMPEG_TIMEOUT must be a positive finite number') from exc
+        raise ValueError('RR_MEDIA_FFMPEG_TIMEOUT must be a positive finite number') from exc
     if not math.isfinite(timeout) or timeout <= 0 or timeout > 86400:
-        raise ValueError('ROCKETRIDE_MEDIA_FFMPEG_TIMEOUT must be greater than 0 and at most 86400 seconds')
+        raise ValueError('RR_MEDIA_FFMPEG_TIMEOUT must be greater than 0 and at most 86400 seconds')
     return timeout
 
 

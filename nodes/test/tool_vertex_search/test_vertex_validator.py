@@ -21,24 +21,32 @@
 # SOFTWARE.
 # =============================================================================
 
-"""The Vertex AI Vector Search validator reports a bad service-account key at save time.
+"""The Vertex AI Vector Search validator reports a bad service-account key at save time, offline (R418).
 
-The engine imports IValidator alone in CONFIG mode; its semantic check is the
-shared GCP credential build. A key that is missing or does not parse must come
-back as a warning while the user is still editing, not at pipeline start.
+The engine imports IValidator alone in CONFIG mode, on the server's event loop.
+A key that is missing or does not parse must come back as a warning while the
+user is still editing, not at pipeline start. The validator never imports
+google-auth or builds credentials, not even in memory: the key becomes
+credentials, and Application Default Credentials are looked up, when the
+pipeline starts.
 """
 
+import base64
+import builtins
 import importlib.util
 import os
+import socket
 import sys
+import types
 
 import pytest
+from rocketlib.config import ConfigError
 
 import nodes.core.gcp_auth as gcp_auth
 
 _PKG = 'tool_vertex_search'
-_SCOPE = 'https://www.googleapis.com/auth/cloud-platform'
 _NODE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'src', 'nodes', _PKG)
+_GOOGLE_AUTH = ('google.auth', 'google.oauth2')
 
 
 def _load_validator():
@@ -48,8 +56,47 @@ def _load_validator():
     return module
 
 
+def _refuse(what):
+    """A stand-in that fails the test when anything reaches it."""
+
+    def refuse(*args, **kwargs):
+        raise AssertionError(f'{what} must not run at save time')
+
+    return refuse
+
+
 @pytest.fixture
-def validator(monkeypatch):
+def offline(monkeypatch):
+    """Fail every way out of the process and every touch of google-auth, as if it were installed."""
+    # google-auth counts as installed, so a check that builds credentials when it is would try here
+    monkeypatch.setattr(gcp_auth, 'google_auth_available', lambda: True)
+    monkeypatch.setattr(gcp_auth, 'get_gcp_credentials', _refuse('the credential build'))
+
+    real_import = builtins.__import__
+
+    def guarded_import(name, globals=None, locals=None, fromlist=(), level=0):
+        wanted = [name] + [f'{name}.{item}' for item in (fromlist or ())]
+        if level == 0 and any(w.startswith(_GOOGLE_AUTH) for w in wanted):
+            raise AssertionError(f'{name} must not be imported at save time')
+        return real_import(name, globals, locals, fromlist, level)
+
+    monkeypatch.setattr(builtins, '__import__', guarded_import)
+
+    # Already imported by an earlier test: its entry points fail too
+    if 'google.auth' in sys.modules:
+        monkeypatch.setattr(sys.modules['google.auth'], 'default', _refuse('google.auth.default()'))
+    account = sys.modules.get('google.oauth2.service_account')
+    if account is not None:
+        monkeypatch.setattr(
+            account.Credentials, 'from_service_account_info', _refuse('the service-account credential build')
+        )
+
+    monkeypatch.setattr(socket.socket, 'connect', _refuse('a socket connect'))
+    monkeypatch.setattr(socket, 'create_connection', _refuse('a socket connection'))
+
+
+@pytest.fixture
+def validator(monkeypatch, offline):
     """An IValidator whose resolved config is a plain dict and whose warnings are captured."""
     module = _load_validator()
     warnings = []
@@ -86,66 +133,69 @@ def test_missing_service_account_key_is_a_warning(validator, monkeypatch):
     ]
 
 
-def test_credentials_are_built_with_the_node_scopes(validator, monkeypatch):
+def test_a_service_account_key_is_parsed_and_never_built_into_credentials(validator):
     instance, warnings = validator
-    seen = {}
-
-    def fake(config, scopes=None):
-        seen['scopes'] = scopes
-        return object(), 'proj'
-
-    monkeypatch.setattr(gcp_auth, 'get_gcp_credentials', fake)
-    instance.validateConfig()
+    instance.config['serviceAccountKey'] = '{"type": "service_account", "project_id": "proj"}'
+    instance.validateConfig(syntaxOnly=False)
     assert warnings == []
-    assert seen['scopes'] == [_SCOPE]
 
 
-def test_a_missing_google_auth_is_reported_not_mistaken_for_a_bad_key(validator, monkeypatch):
-    # CONFIG mode installs no node requirements: an absent google-auth is a
-    # skipped check, not a credential problem
+def test_adc_is_not_looked_up_at_save_time(validator):
+    # R418: with ADC the old check called google.auth.default(), which can reach the metadata server
     instance, warnings = validator
-    import importlib.util
+    instance.config.clear()
+    instance.config.update({'authType': 'adc', 'projectId': ''})
+    instance.validateConfig(syntaxOnly=False)
+    assert warnings == []
 
-    real_find_spec = importlib.util.find_spec
-    monkeypatch.setattr(
-        importlib.util,
-        'find_spec',
-        lambda name, *a, **k: None if name == 'google.auth' else real_find_spec(name, *a, **k),
-    )
 
-    def boom(*args, **kwargs):
-        raise AssertionError('the helper must not run without google-auth')
+def test_a_config_that_does_not_fit_the_schema_still_raises(offline):
+    module = _load_validator()
+    instance = module.IValidator()
+    instance.glb = types.SimpleNamespace(logicalType=_PKG, connConfig={'bogus': 1})
+    with pytest.raises(ConfigError):
+        instance.validateConfig(syntaxOnly=False)
 
-    monkeypatch.setattr(gcp_auth, 'get_gcp_credentials', boom)
-    # The config checks that need no google-auth still run first, so the key must parse
-    instance.config['serviceAccountKey'] = '{"type": "service_account"}'
+
+def test_an_unknown_auth_type_is_a_warning(validator):
+    instance, warnings = validator
+    instance.config['authType'] = 'oauth'
     instance.validateConfig()
-    assert len(warnings) == 1 and warnings[0].startswith('Credential check skipped: google-auth is not installed')
+    assert warnings == ['Auth configuration error: Unknown authType: oauth']
 
 
-def test_a_missing_google_parent_package_is_also_a_skipped_check(validator, monkeypatch):
-    # With no `google` package at all, find_spec raises instead of returning None
+def test_syntax_only_skips_the_auth_check(validator):
     instance, warnings = validator
-    import importlib.util
-
-    def raise_missing(name, *a, **k):
-        raise ModuleNotFoundError("No module named 'google'")
-
-    monkeypatch.setattr(importlib.util, 'find_spec', raise_missing)
-    monkeypatch.setattr(
-        gcp_auth, 'get_gcp_credentials', lambda *a, **k: (_ for _ in ()).throw(AssertionError('must not run'))
-    )
-    instance.config['serviceAccountKey'] = '{"type": "service_account"}'
-    instance.validateConfig()
-    assert len(warnings) == 1 and warnings[0].startswith('Credential check skipped: google-auth is not installed')
-
-
-def test_syntax_only_skips_the_credential_build(validator, monkeypatch):
-    instance, warnings = validator
-
-    def boom(*args, **kwargs):
-        raise AssertionError('must not build credentials in syntaxOnly')
-
-    monkeypatch.setattr(gcp_auth, 'get_gcp_credentials', boom)
     instance.validateConfig(syntaxOnly=True)
+    assert warnings == []
+
+
+_NOT_AN_OBJECT = (
+    'Auth configuration error: The Service Account JSON key is not a JSON object: '
+    'upload the key file Google Cloud gave for the service account.'
+)
+
+
+@pytest.mark.parametrize(
+    'key',
+    [
+        'null',
+        'data:application/json;base64,' + base64.b64encode(b'null').decode('ascii'),
+        '[{"type": "service_account"}]',
+        '"service_account"',
+        '42',
+    ],
+)
+def test_a_key_that_is_not_a_json_object_is_a_warning(validator, key):
+    # Such a key parses, and the start would take it for no key at all (ADC)
+    instance, warnings = validator
+    instance.config['serviceAccountKey'] = key
+    instance.validateConfig(syntaxOnly=False)
+    assert warnings == [_NOT_AN_OBJECT]
+
+
+def test_a_non_object_is_not_checked_for_adc(validator):
+    instance, warnings = validator
+    instance.config.update({'authType': 'adc', 'serviceAccountKey': 'null'})
+    instance.validateConfig(syntaxOnly=False)
     assert warnings == []

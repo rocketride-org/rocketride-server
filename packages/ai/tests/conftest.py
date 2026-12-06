@@ -66,3 +66,27 @@ def _reset_keyring_backend():
     set_keyring_backend(None)
     yield
     set_keyring_backend(None)
+
+
+@pytest.fixture(autouse=True)
+def _reset_egress_gateway():
+    """Start every test with no egress gateway installed (R389).
+
+    ``setNodeGateway`` is the engine's one call: the first in a process is
+    the only one, and every later call is refused. Each test is a fresh
+    start, so its own first call (a data server starting, a fixture
+    installing a gateway) is the one taken. Through the tests' way in,
+    which the node engine closes at its start (``ai.node``).
+    """
+    try:
+        from rocketlib.gateway import _test_gateway
+    except ImportError as exc:
+        # As for the Store: outside the engine environment there is no gateway
+        if (exc.name or '').split('.')[0] != 'rocketlib':
+            raise
+        yield
+        return
+
+    _test_gateway(None, unset=True)
+    yield
+    _test_gateway(None, unset=True)

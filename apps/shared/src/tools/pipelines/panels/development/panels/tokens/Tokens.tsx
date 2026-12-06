@@ -9,6 +9,10 @@
  * Shows a total summary and per-source breakdown with progress bars.
  * When no data is available, shows an empty state prompt.
  *
+ * The cards and bars show EVERYTHING the total holds (CPU usage, CPU
+ * memory, GPU inference, GPU memory, and under "Other" each custom counter
+ * a node reported that holds tokens), so the pane adds up to its total.
+ *
  * Plain React + inline styles using --rr-* theme tokens. No MUI.
  */
 
@@ -16,6 +20,9 @@ import React from 'react';
 import type { CSSProperties } from 'react';
 import { commonStyles } from 'shell';
 import { EmptyState } from 'shell';
+
+import { customRows, resourceRows } from './tokenRows';
+import type { TokenData } from './tokenRows';
 
 // =============================================================================
 // STYLES
@@ -59,6 +66,11 @@ const styles: Record<string, CSSProperties> = {
 		flexDirection: 'column',
 		gap: '6px',
 	},
+	groupLabel: {
+		marginTop: 10,
+		fontSize: 11,
+		color: 'var(--rr-text-secondary)',
+	},
 	barRow: {
 		display: 'flex',
 		alignItems: 'center',
@@ -96,12 +108,7 @@ const styles: Record<string, CSSProperties> = {
 // TYPES
 // =============================================================================
 
-export interface TokenData {
-	cpu_utilization?: number;
-	cpu_memory?: number;
-	gpu_memory?: number;
-	total?: number;
-}
+export type { TokenData } from './tokenRows';
 
 // =============================================================================
 // HELPERS
@@ -117,7 +124,8 @@ function fmt(v: number | undefined): string {
 
 function TokenBar({ label, value, max }: { label: string; value: number | undefined; max: number }) {
 	if (value === undefined) return null;
-	const pct = max > 0 ? Math.min((value / max) * 100, 100) : 0;
+	// Clamped to 0..100: a negative figure (a credit a node reported) draws an empty bar, never one that runs backwards
+	const pct = max > 0 ? Math.max(0, Math.min((value / max) * 100, 100)) : 0;
 	return (
 		<div style={styles.barRow}>
 			<div style={styles.barLabel}>{label}</div>
@@ -147,31 +155,33 @@ export const SourceTokensContent: React.FC<SourceTokensContentProps> = ({ tokens
 	}
 
 	const maxTotal = tokens.total || 1;
+	// Everything the total holds is shown, so the pane adds up (tokenRows)
+	const resources = resourceRows(tokens);
+	const others = customRows(tokens);
 
 	return (
 		<>
+			{/* Raw tiles and bars: the shell has no stat tile and no meter control */}
 			<div style={styles.summary}>
 				<div style={styles.card}>
 					<div style={styles.cardLabel}>Total Tokens</div>
 					<div style={styles.cardValue}>{fmt(tokens.total)}</div>
 				</div>
-				<div style={styles.card}>
-					<div style={styles.cardLabel}>CPU Usage</div>
-					<div style={styles.cardValue}>{fmt(tokens.cpu_utilization)}</div>
-				</div>
-				<div style={styles.card}>
-					<div style={styles.cardLabel}>CPU Memory</div>
-					<div style={styles.cardValue}>{fmt(tokens.cpu_memory)}</div>
-				</div>
-				<div style={styles.card}>
-					<div style={styles.cardLabel}>GPU Memory</div>
-					<div style={styles.cardValue}>{fmt(tokens.gpu_memory)}</div>
-				</div>
+				{resources.map((row) => (
+					<div key={row.id} style={styles.card}>
+						<div style={styles.cardLabel}>{row.label}</div>
+						<div style={styles.cardValue}>{fmt(row.value)}</div>
+					</div>
+				))}
 			</div>
 			<div style={styles.bars}>
-				<TokenBar label="CPU Usage" value={tokens.cpu_utilization} max={maxTotal} />
-				<TokenBar label="CPU Memory" value={tokens.cpu_memory} max={maxTotal} />
-				<TokenBar label="GPU Memory" value={tokens.gpu_memory} max={maxTotal} />
+				{resources.map((row) => (
+					<TokenBar key={row.id} label={row.label} value={row.value} max={maxTotal} />
+				))}
+				{others.length > 0 && <div style={styles.groupLabel}>Other</div>}
+				{others.map((row) => (
+					<TokenBar key={row.id} label={row.label} value={row.value} max={maxTotal} />
+				))}
 			</div>
 		</>
 	);

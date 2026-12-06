@@ -131,6 +131,13 @@ export interface ExplorerEntry {
 	/** Optional unique identifier for the document. */
 	documentId?: string;
 	/**
+	 * The row's display name, when the document names itself (a pipeline's
+	 * `name`, as an app's manifest names the app). Absent: the file name,
+	 * through {@link ExplorerConfig.displayName}. The path stays in the
+	 * row's tooltip.
+	 */
+	label?: string;
+	/**
 	 * Optional child items displayed under this entry when expanded.
 	 * For pipeline apps: source components.  For other apps: layers, tracks, etc.
 	 */

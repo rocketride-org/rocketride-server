@@ -20,6 +20,8 @@ always sent.
 
 from __future__ import annotations
 
+import collections
+import io
 import json as jsonlib
 
 import httpx
@@ -145,7 +147,7 @@ def test_another_4xx_is_raised_at_once(status):
     assert len(upstream.requests) == 1
 
 
-def test_a_redirect_is_not_followed_and_is_raised_at_once():
+def test_a_redirect_without_a_location_is_not_followed_and_is_raised_at_once():
     upstream = _Upstream(302)
     with pytest.raises(httpx.HTTPStatusError):
         _post(upstream)
@@ -153,27 +155,320 @@ def test_a_redirect_is_not_followed_and_is_raised_at_once():
     assert len(upstream.requests) == 1
 
 
-@pytest.mark.parametrize('send', ['post', 'get'])
-def test_a_redirect_is_not_followed_even_by_a_client_built_to_follow_them(send):
-    # A 302 with a Location the upstream would answer 200 at: the client follows redirects, the helper does not
-    def upstream(request: httpx.Request) -> httpx.Response:
-        seen.append(request.url.path)
-        if request.url.path.endswith('/next'):
-            return httpx.Response(200, json={'followed': True})
-        return httpx.Response(302, headers={'location': f'{_BASE}/next'})
-
+def _redirecting(location: str, status: int = 302):
+    """An upstream that redirects ``/search`` to ``location`` and answers 200 anywhere else, recording each request."""
     seen = []
+
+    def upstream(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.url.path == '/h/tavily/search':
+            return httpx.Response(status, headers={'location': location})
+        return httpx.Response(200, json={'at': request.url.path})
+
+    return upstream, seen
+
+
+def _send(upstream, send: str = 'post', follow: bool = False):
+    """``/search`` through the proxy's client on ``upstream``: a JSON POST or a GET with a query."""
     credential = Credential(url=_BASE, key=_LABEL, verify=shared_ssl_context(), token=_TOKEN)
     with http_client(credential, transport=httpx.MockTransport(upstream)) as client:
-        client.follow_redirects = True
-        with pytest.raises(httpx.HTTPStatusError) as raised:
-            if send == 'post':
-                post_with_retry('/search', json={'query': 'q'}, base_delay=0, client=client)
-            else:
-                get_with_retry('/search', base_delay=0, client=client)
+        client.follow_redirects = follow
+        if send == 'post':
+            return post_with_retry(
+                '/search',
+                headers={'content-type': 'application/json'},
+                json={'query': 'q'},
+                base_delay=0,
+                client=client,
+            )
+        return get_with_retry('/search', params={'q': '1'}, base_delay=0, client=client)
+
+
+@pytest.mark.parametrize(
+    'location',
+    [
+        # The proxy's rewrite of a redirect on the connection's origin (an absolute URL on it)
+        f'{_BASE}/search/',
+        # Its rewrite of a path on the upstream's root
+        '/h/tavily/search/',
+        # A path relative to the request, which already resolves under the type's prefix
+        'search/',
+    ],
+    ids=['absolute', 'proxy-path', 'relative'],
+)
+@pytest.mark.parametrize('send', ['post', 'get'])
+def test_a_redirect_on_the_connections_own_path_is_followed_through_the_proxy(location, send):
+    upstream, seen = _redirecting(location)
+    resp = _send(upstream, send)
+
+    assert resp.status_code == 200 and resp.json() == {'at': '/h/tavily/search/'}
+    assert [str(request.url) for request in seen][1] == f'{_BASE}/search/'
+    # The hop is the proxy's: it carries the proxy's hooks and the caller's timeout
+    assert seen[1].headers[CREDENTIAL_HEADER] == _LABEL and seen[1].headers[ENGINE_HEADER] == _TOKEN
+    assert seen[1].extensions['timeout'] == _THIRTY
+
+
+@pytest.mark.parametrize(
+    'location',
+    [
+        # Another origin: following it would leave the proxy
+        'https://elsewhere.example/search',
+        'http://127.0.0.1:7481/h/tavily/search/',
+        'https://127.0.0.1:7480/h/tavily/search/',
+        '//elsewhere.example/h/tavily/search',
+        # The proxy's origin with userinfo: another origin
+        'http://user@127.0.0.1:7480/h/tavily/search/',
+        # The proxy, but another connection's path, or none
+        '/h/exa/search',
+        'http://127.0.0.1:7480/search',
+        '../exa/search',
+        '/h/tavily/../exa/search',
+        '/h/tavily/%2e%2e/exa/search',
+    ],
+)
+@pytest.mark.parametrize('follow', [False, True], ids=['client-default', 'client-built-to-follow'])
+def test_a_redirect_anywhere_else_is_never_followed_and_is_raised_at_once(location, follow):
+    upstream, seen = _redirecting(location)
+    with pytest.raises(httpx.HTTPStatusError) as raised:
+        _send(upstream, 'post', follow=follow)
 
     assert raised.value.response.status_code == 302
-    assert seen == ['/h/tavily/search']
+    assert [request.url.path for request in seen] == ['/h/tavily/search']
+
+
+@pytest.mark.parametrize(
+    'status, method, body',
+    [
+        # requests' rebuild_method: a 303, and a 302 to anything but a HEAD, becomes a GET; a 301 to a POST too
+        (301, 'GET', b''),
+        (302, 'GET', b''),
+        (303, 'GET', b''),
+        # A 307 and a 308 keep the method and the body
+        (307, 'POST', b'{"query":"q"}'),
+        (308, 'POST', b'{"query":"q"}'),
+    ],
+)
+def test_a_followed_redirect_takes_requests_method_and_body(status, method, body):
+    upstream, seen = _redirecting('/h/tavily/next', status)
+    _send(upstream, 'post')
+
+    hop = seen[1]
+    assert hop.method == method
+    assert hop.content.replace(b' ', b'') == body
+    if body:
+        assert hop.headers['content-type'] == 'application/json'
+    else:
+        # A body dropped takes the headers that described it along
+        assert 'content-type' not in hop.headers and hop.headers.get('content-length') in (None, '0')
+
+
+def test_a_followed_get_takes_the_targets_query_not_the_first_requests_params_again():
+    upstream, seen = _redirecting('/h/tavily/next?page=2')
+    _send(upstream, 'get')
+
+    assert [str(request.url) for request in seen] == [f'{_BASE}/search?q=1', f'{_BASE}/next?page=2']
+
+
+def test_a_redirect_chain_past_the_cap_raises_too_many_redirects_and_is_not_retried():
+    def upstream(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(302, headers={'location': f'{_BASE}/hop{len(seen)}'})
+
+    seen = []
+    with pytest.raises(httpx.TooManyRedirects):
+        _send(upstream, 'get')
+
+    # The first request and MAX_REDIRECTS hops, in one attempt
+    assert len(seen) == hr.MAX_REDIRECTS + 1
+
+
+def test_a_post_answered_with_a_303_is_never_sent_again_when_its_get_is_retried():
+    # The provider acted on the POST (created a record) and points at its result: a 503 on that
+    # GET retries the GET, never the POST, which would create a second record
+    answers = {'get': [503, 200]}
+
+    def upstream(request: httpx.Request) -> httpx.Response:
+        seen.append((request.method, request.url.path))
+        if request.method == 'POST':
+            return httpx.Response(303, headers={'location': f'{_BASE}/result'})
+        return httpx.Response(answers['get'].pop(0), json={'at': request.url.path})
+
+    seen = []
+    response = _send(upstream, 'post')
+
+    assert response.status_code == 200
+    assert seen == [('POST', '/h/tavily/search'), ('GET', '/h/tavily/result'), ('GET', '/h/tavily/result')]
+
+
+def test_a_retried_redirect_get_keeps_its_hops_toward_the_cap():
+    # POST -> 303 -> GET hops, one of which answers 503: the retry resumes at the GET the 303 made,
+    # with the one hop taken before it, so the retried chain still stops at MAX_REDIRECTS hops
+    def upstream(request: httpx.Request) -> httpx.Response:
+        seen.append(request.method)
+        if request.method == 'POST':
+            return httpx.Response(303, headers={'location': f'{_BASE}/hop1'})
+        if len(seen) == hr.MAX_REDIRECTS:
+            # the last hop the cap allows answers 503 once, then keeps redirecting
+            flaky.append(1)
+            if len(flaky) == 1:
+                return httpx.Response(503)
+        return httpx.Response(302, headers={'location': f'{_BASE}/hop{len(seen)}'})
+
+    seen, flaky = [], []
+    with pytest.raises(httpx.TooManyRedirects):
+        _send(upstream, 'post')
+
+    assert seen.count('POST') == 1
+    # The first attempt: the POST and its GETs up to the 503 (hops 1 to MAX_REDIRECTS - 1). The retry: the
+    # 303's GET again at hop 1, then on to hop MAX_REDIRECTS, past which the next redirect is too many
+    assert len(seen) == 1 + (hr.MAX_REDIRECTS - 1) + hr.MAX_REDIRECTS
+
+
+def test_a_retried_get_after_a_303_starts_again_at_the_get_the_303_made_not_at_a_later_hop():
+    # The GET the 303 made is where a retry starts: a worker a later 307 named that fails is asked
+    # for again through the result, which may name a healthy worker this time; the POST is never sent again
+    workers = iter(['worker-1', 'worker-2'])
+
+    def upstream(request: httpx.Request) -> httpx.Response:
+        seen.append((request.method, request.url.path))
+        if request.method == 'POST':
+            return httpx.Response(303, headers={'location': f'{_BASE}/result'})
+        if request.url.path == '/h/tavily/result':
+            return httpx.Response(307, headers={'location': f'{_BASE}/{next(workers)}'})
+        return httpx.Response(503 if request.url.path.endswith('worker-1') else 200, json={})
+
+    seen = []
+    _send(upstream, 'post')
+
+    assert seen == [
+        ('POST', '/h/tavily/search'),
+        ('GET', '/h/tavily/result'),
+        ('GET', '/h/tavily/worker-1'),
+        ('GET', '/h/tavily/result'),
+        ('GET', '/h/tavily/worker-2'),
+    ]
+
+
+def test_a_retried_redirect_get_is_built_again_with_the_cookies_the_last_answer_set():
+    # A 503 on the result that sets a cookie: the retried GET carries it, as a GET built again does
+    def upstream(request: httpx.Request) -> httpx.Response:
+        seen.append((request.method, request.url.path, request.headers.get('cookie')))
+        if request.method == 'POST':
+            return httpx.Response(303, headers={'location': f'{_BASE}/result'})
+        if request.headers.get('cookie') == 'ticket=1':
+            return httpx.Response(200, json={})
+        return httpx.Response(503, headers={'set-cookie': 'ticket=1; Path=/'})
+
+    seen = []
+    _send(upstream, 'post')
+
+    assert seen == [
+        ('POST', '/h/tavily/search', None),
+        ('GET', '/h/tavily/result', None),
+        ('GET', '/h/tavily/result', 'ticket=1'),
+    ]
+
+
+def test_a_body_dropped_by_a_redirect_takes_the_clients_default_body_headers_along_through_a_later_307():
+    # requests pops the body's headers from the prepared request, session defaults included: a GET the
+    # 303 made never declares the POST's content type, nor does the 307 after it; the POST itself still does
+    def upstream(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.url.path == '/h/tavily/search':
+            return httpx.Response(303, headers={'location': f'{_BASE}/result'})
+        if request.url.path == '/h/tavily/result':
+            return httpx.Response(307, headers={'location': f'{_BASE}/worker'})
+        return httpx.Response(200, json={})
+
+    seen = []
+    with _client(upstream) as client:
+        client.headers['content-type'] = 'application/json'
+        post_with_retry('/search', json={'query': 'q'}, base_delay=0, client=client)
+
+    assert [request.method for request in seen] == ['POST', 'GET', 'GET']
+    assert seen[0].headers['content-type'] == 'application/json'
+    assert ['content-type' in request.headers for request in seen[1:]] == [False, False]
+
+
+class _Stalled(httpx.SyncByteStream):
+    """A body that never arrives: reading it times out."""
+
+    def __iter__(self):
+        raise httpx.ReadTimeout('the body stalled')
+
+
+def test_a_303_whose_body_stalls_is_followed_from_its_headers_and_no_post_is_sent_again():
+    # The second POST (after a 307) created the record and answered 303; its body never arrives. The
+    # 303 is taken from its headers, so the result is read and neither POST is sent a second time
+    def upstream(request: httpx.Request) -> httpx.Response:
+        seen.append((request.method, request.url.path))
+        if request.url.path == '/h/tavily/search':
+            return httpx.Response(307, headers={'location': f'{_BASE}/second'})
+        if request.url.path == '/h/tavily/second':
+            return httpx.Response(303, headers={'location': f'{_BASE}/result'}, stream=_Stalled())
+        return httpx.Response(200, json={'at': request.url.path})
+
+    seen = []
+    response = _send(upstream, 'post')
+
+    assert response.json() == {'at': '/h/tavily/result'}
+    assert seen == [('POST', '/h/tavily/search'), ('POST', '/h/tavily/second'), ('GET', '/h/tavily/result')]
+
+
+def test_a_final_answer_whose_body_stalls_is_retried_as_a_timeout():
+    answers = [httpx.Response(200, stream=_Stalled()), httpx.Response(200, json={'attempt': 2})]
+
+    def upstream(request: httpx.Request) -> httpx.Response:
+        return answers.pop(0)
+
+    with _client(upstream) as client:
+        response = post_with_retry('/search', json={'query': 'q'}, base_delay=0, client=client)
+
+    assert response.json() == {'attempt': 2}
+
+
+class _OneShot(io.RawIOBase):
+    """A file part that can be read once and never rewound, as a pipe or a socket is."""
+
+    def __init__(self, data: bytes):
+        self._data = data
+
+    def readable(self) -> bool:
+        return True
+
+    def seekable(self) -> bool:
+        return False
+
+    def readinto(self, buffer) -> int:
+        size = min(len(buffer), len(self._data))
+        buffer[:size] = self._data[:size]
+        self._data = self._data[size:]
+        return size
+
+
+@pytest.mark.parametrize('status', [307, 308])
+def test_a_307_is_not_followed_when_it_would_send_a_file_part_again_that_cannot_be_rewound(status):
+    # The first POST read the stream: following would send an empty part the provider could accept
+    upstream, seen = _redirecting('/h/tavily/next', status)
+    with _client(upstream) as client:
+        with pytest.raises(httpx.HTTPStatusError) as raised:
+            post_with_retry('/search', files={'file': ('a.bin', _OneShot(b'hello'))}, base_delay=0, client=client)
+
+    assert raised.value.response.status_code == status
+    assert [request.url.path for request in seen] == ['/h/tavily/search']
+
+
+@pytest.mark.parametrize('status', [307, 308])
+@pytest.mark.parametrize('part', [lambda: b'hello', lambda: io.BytesIO(b'hello')], ids=['bytes', 'seekable'])
+@pytest.mark.parametrize('mapping', [dict, collections.UserDict], ids=['dict', 'UserDict'])
+def test_a_307_sends_a_bytes_or_seekable_file_part_again_whole(status, part, mapping):
+    # CodeRabbit #3741 round 4: any mapping of name to part replays, not only a dict
+    upstream, seen = _redirecting('/h/tavily/next', status)
+    with _client(upstream) as client:
+        post_with_retry('/search', files=mapping({'file': ('a.bin', part())}), base_delay=0, client=client)
+
+    assert [request.url.path for request in seen] == ['/h/tavily/search', '/h/tavily/next']
+    assert b'hello' in seen[1].content
 
 
 def test_a_malformed_request_is_never_retried():

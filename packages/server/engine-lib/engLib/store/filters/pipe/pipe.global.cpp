@@ -26,13 +26,15 @@
 namespace engine::store::filter::pipe {
 //-------------------------------------------------------------------------
 /// @details
-///     In the PIPELINE mode, Loads the Python module 'ai.web.metrics',
-///     stores it in the member variable `m_metrics`. If the module is
-///     available, it calls the `taskMetricsBegin` function to indicate
-///     the start of a task. If the module or function is unavailable,
-///     the call is skipped silently.
+///     In the PIPELINE mode, loads the Python module 'ai.web.metrics' and
+///     stores it in `m_metrics`. Importing it hands the engine its metrics
+///     entry points once (engLib._bindMetrics, R389); the node engine has
+///     imported it already, at its start (ai.node). The task does not start
+///     without them: a Python half that does not bind them does not match
+///     this engine. Then calls the bound `_taskMetricsBegin`.
 /// @retval Error
-///     Returns an error if the Python interaction fails, or success otherwise.
+///     Returns an error if the module cannot be loaded, the entry points
+///     are not bound, or the hook fails; success otherwise.
 //-------------------------------------------------------------------------
 Error IFilterGlobal::beginFilterGlobal() noexcept {
     endpoint->config.jobConfig.lookupAssign("taskId", m_taskId);
@@ -40,13 +42,20 @@ Error IFilterGlobal::beginFilterGlobal() noexcept {
     if (m_openMode == OPEN_MODE::PIPELINE) {
         LOGT("Task metrics load");
         auto python = localfcn {
-            // Import and store the Python metrics module
+            // Import and store the Python metrics module: the import binds
+            // the entry points, if the node engine has not already
             m_metrics = py::module::import("ai.web.metrics");
         };
         if (auto ccode = callPython(python)) return ccode;
 
+        // No entry points: the Python half does not match this engine
+        if (!metricsEntry)
+            return APERR(Ec::NotFound,
+                         "The engine's metrics are not bound: ai.web.metrics "
+                         "does not match this engine (engLib._bindMetrics)");
+
         LOGT("Task metrics begin");
-        if (auto ccode = callMetrics("taskMetricsBegin")) return ccode;
+        if (auto ccode = callMetrics(&MetricsEntry::taskBegin)) return ccode;
     }
 
     return {};
@@ -54,17 +63,15 @@ Error IFilterGlobal::beginFilterGlobal() noexcept {
 
 //-------------------------------------------------------------------------
 /// @details
-///     In the PIPELINE mode, calls the Python function `taskMetricsEnd`
-///     from the previously loaded module `ai.web.metrics`. Used to indicate
-///     the ending of a pipeline task operation. If the module or function is
-///     unavailable, the call is skipped silently.
+///     In the PIPELINE mode, calls the bound `_taskMetricsEnd`. Used to
+///     indicate the ending of a pipeline task operation.
 /// @retval Error
 ///     Returns an error if the Python interaction fails, or success otherwise.
 //-------------------------------------------------------------------------
 Error IFilterGlobal::endFilterGlobal() noexcept {
     if (m_openMode == OPEN_MODE::PIPELINE) {
         LOGT("Task metrics end");
-        if (auto ccode = callMetrics("taskMetricsEnd")) return ccode;
+        if (auto ccode = callMetrics(&MetricsEntry::taskEnd)) return ccode;
     }
 
     return {};
@@ -72,24 +79,20 @@ Error IFilterGlobal::endFilterGlobal() noexcept {
 
 //-------------------------------------------------------------------------
 /// @details
-///     Calls the Python function `taskMetricsObjectBegin` from the previously
-///     loaded module `ai.web.metrics`. Used to indicate the start of a
-///     pipeline operation. If the module or function is unavailable,
-///     the call is skipped silently.
+///     Calls the bound `_taskMetricsObjectBegin`. Used to indicate the
+///     start of a pipeline operation.
 /// @retval Error
 ///     Returns an error if the Python interaction fails, or success otherwise.
 //-------------------------------------------------------------------------
 Error IFilterGlobal::beginObjectMetrics(size_t pipeId, Entry &entry) noexcept {
     LOGT("Task metrics object begin");
-    return callMetrics("taskMetricsObjectBegin", pipeId, &entry);
+    return callMetrics(&MetricsEntry::objectBegin, pipeId, &entry);
 }
 
 //-------------------------------------------------------------------------
 /// @details
-///     Calls the Python function `taskMetricsObjectEnd` from the previously
-///     loaded module `ai.web.metrics`. Used to indicate the end of a
-///     pipeline operation. If the module or function is unavailable,
-///     the call is skipped silently.
+///     Calls the bound `_taskMetricsObjectEnd`. Used to indicate the end of
+///     a pipeline operation.
 /// @param[in] entry
 ///     The entry object that contains the metrics data.
 /// @retval Error
@@ -97,27 +100,26 @@ Error IFilterGlobal::beginObjectMetrics(size_t pipeId, Entry &entry) noexcept {
 //-------------------------------------------------------------------------
 Error IFilterGlobal::endObjectMetrics(size_t pipeId, Entry &entry) noexcept {
     LOGT("Task metrics object end");
-    return callMetrics("taskMetricsObjectEnd", pipeId, &entry);
+    return callMetrics(&MetricsEntry::objectEnd, pipeId, &entry);
 }
 
 //-------------------------------------------------------------------------
 /// @details
-///     Calls a specified Python hook function with the task ID and an optional
-///     entry object. This is used to interact with the metrics module in
-///     PIPELINE mode. If the metrics module is not loaded or the task ID is
-///     not set, an error is returned.
-/// @param[in] hookName
-///     The name of the Python hook function to call.
+///     Calls one of the bound task hooks with the task ID and an optional
+///     entry object, in PIPELINE mode. The hook is the one the engine holds
+///     (metricsEntry), never looked up by name (R389).
+/// @param[in] hook
+///     The hook: a member of MetricsEntry.
 /// @param[in] pipeId
 ///     An optional ID of the pipe to use for the hook function.
 /// @param[in] entry
 ///     An optional entry object to pass to the hook function.
 /// @retval Error
 ///     Returns an error if the operation is not in PIPELINE mode, if the task
-///     ID
+///     ID is not set, if the entry points are not bound, or if the hook fails
 //-------------------------------------------------------------------------
-Error IFilterGlobal::callMetrics(const Text &hookName, size_t pipeId,
-                                 Entry *entry) noexcept {
+Error IFilterGlobal::callMetrics(py::object MetricsEntry::*hook,
+                                 size_t pipeId, Entry *entry) noexcept {
     if (m_openMode != OPEN_MODE::PIPELINE)
         return APERR(Ec::InvalidCommand,
                      "Metrics can only be used in PIPELINE mode");
@@ -125,19 +127,18 @@ Error IFilterGlobal::callMetrics(const Text &hookName, size_t pipeId,
     if (!m_taskId)
         return APERR(Ec::InvalidParam, "Task ID is required for metrics");
 
-    auto python = localfcn {
-        // Check if the metrics module is loaded
-        if (!m_metrics) return;
+    if (!metricsEntry)
+        return APERR(Ec::NotFound, "The engine's metrics are not bound");
 
-        // Get the hook function
-        py::function hook = m_metrics.attr(hookName);
-        if (!hook) return;
+    auto python = localfcn {
+        // The hook the engine holds
+        const py::object &fn = metricsEntry->*hook;
 
         // Call the hook with the task ID and pipeId, entry if specified
         if (entry)
-            hook(m_taskId, pipeId, *entry);
+            fn(m_taskId, pipeId, *entry);
         else
-            hook(m_taskId);
+            fn(m_taskId);
     };
 
     return callPython(python);

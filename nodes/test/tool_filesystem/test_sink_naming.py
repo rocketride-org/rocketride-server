@@ -324,6 +324,7 @@ def _fs(exists_paths=()):
     fs.open_write = MagicMock(side_effect=_open_write)
     fs.write_chunk = MagicMock(side_effect=_write_chunk)
     fs.close_write = MagicMock(side_effect=_close_write)
+    fs.discard_write = MagicMock(return_value=None)
     return fs
 
 

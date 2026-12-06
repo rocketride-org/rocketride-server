@@ -25,15 +25,17 @@
 Landing.ai Extract save-time validation.
 
 The engine imports this module alone in CONFIG mode: the schema check is the
-resolver (``self.config``: the API key is required, region an enum), and the
-semantic checks are the uploaded schema (it must decode to a JSON object) and
-a cheap read-only ADE call that proves the key works. The ADE client is
-imported inside the probe so this module stays import-light.
+resolver (``self.config``: the upload is required, strict a boolean), then the
+one check that needs no provider: the uploaded schema must decode to a JSON
+object. The node holds no key and no region: both are the ``landing_ai``
+connection's, and a connection's key is tested in Agent Connections. Nothing
+here calls ADE or installs anything: a key ADE refuses is reported when the
+pipeline first extracts.
 """
 
 from rocketlib import IValidatorBase, warning
 
-from ..landing_ai_base import ensure_dependencies, load_schema_from_data_url, validate_credentials
+from ..landing_ai_base import load_schema_from_data_url
 
 
 _PREFIX = 'Landing.ai Extract: '
@@ -46,21 +48,25 @@ def _prefixed(message: object) -> str:
 
 
 class IValidator(IValidatorBase):
-    """Schema check through the resolver, then the upload and credential checks (warn-only)."""
+    """Schema check through the resolver, then the upload check (warn-only); no provider call."""
 
     def validateConfig(self, syntaxOnly: bool = False) -> None:
         """
-        Validate the stored config and, unless ``syntaxOnly``, the upload and the ADE key.
+        Validate the stored config and, unless ``syntaxOnly``, the uploaded extraction schema.
 
         Args:
-            syntaxOnly (bool): True checks the shape only; no network.
+            syntaxOnly (bool): True checks the shape only.
 
         Raises:
             ConfigError: The stored configuration does not fit the schema.
         """
+        # The schema check: a config that does not fit raises ConfigError here.
+        # syntaxOnly asks for that check alone
         config = self.config
         if syntaxOnly:
             return
+
+        # The upload is decoded in memory (a data URL, no file or network read)
         schema_file = config.get('schema_file') or ''
         if not schema_file:
             warning(_prefixed('no extraction schema uploaded'))
@@ -69,10 +75,3 @@ class IValidator(IValidatorBase):
                 load_schema_from_data_url(schema_file)
             except ValueError as e:
                 warning(_prefixed(e))
-        try:
-            ensure_dependencies()
-            err = validate_credentials(config)
-            if err:
-                warning(_prefixed(err))
-        except Exception as e:  # noqa: BLE001 - warn-only; never block canvas editing
-            warning(_prefixed(e))

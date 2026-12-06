@@ -88,7 +88,9 @@ def bedrock(monkeypatch):
     _InvokeModel.calls = 0
     httpd = ThreadingHTTPServer(('127.0.0.1', 0), _InvokeModel)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
-    monkeypatch.setenv('AWS_ENDPOINT_URL_BEDROCK_RUNTIME', f'http://127.0.0.1:{httpd.server_address[1]}')
+    # The node reads no endpoint from the environment (R424): the stand-in's URL is set on the module _chat loads
+    # (bedrock._ENDPOINT_URL, the node's test seam)
+    monkeypatch.setitem(_STAND_IN, 'url', f'http://127.0.0.1:{httpd.server_address[1]}')
     yield _InvokeModel
     httpd.shutdown()
 
@@ -107,7 +109,12 @@ def _chat(monkeypatch, model: str):
     spec = importlib.util.spec_from_file_location('_llm_bedrock_token_test', _MOD_PATH)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    module._ENDPOINT_URL = _STAND_IN['url']
     return module.Chat('llm_bedrock', resolveConfig(schema, config), {})
+
+
+#: The running stand-in's URL, while a test has one
+_STAND_IN = {'url': None}
 
 
 def test_a_claude_chat_is_sent_without_transformers(monkeypatch, no_transformers, bedrock):
