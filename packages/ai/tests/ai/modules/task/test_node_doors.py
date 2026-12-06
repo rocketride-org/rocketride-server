@@ -30,6 +30,7 @@ commands through the real channel dispatch with an engine double whose
 caller, and ``TaskEngine``'s own binding records.
 """
 
+import asyncio
 import shutil
 import tempfile
 import time
@@ -43,12 +44,14 @@ from ai.account.models import AccountInfo
 from ai.account.state_store import MemoryStateStore, install_state_store, state_key
 from ai.account.store import Store
 from ai.account.store_providers.filesystem import FilesystemStore
+from ai.account.store_providers.memory import MemoryStore
 from ai.constants import CONST_STATE_MAX_KEYS_PER_SCOPE, CONST_STATE_MAX_TTL_SECONDS
-from ai.modules.task import node_doors
+from ai.modules.task import node_doors, task_channel
 from ai.modules.task.task_channel import ChannelStreams, handle
 from ai.modules.task.task_control import TaskControl
 from ai.modules.task.task_engine import TaskEngine
 from ai.modules.task.types import TaskError
+from rocketlib.doors import DoorError, NodeFiles, setNodeChannel
 
 # ==== Who calls, through what ====================================================
 
@@ -112,17 +115,21 @@ ORG_RUN = _control(rung='org', owner_kind='org', teamId='', userId='', caller_id
 class _Engine:
     """The engine a request came from: its id, its streams, and the server's record of its bindings."""
 
-    def __init__(self, bindings, engine_id=7):
+    def __init__(self, bindings, engine_id=7, self_driven=None):
         """
         Record the bindings.
 
         Args:
             bindings: ``{correlationId: (control, caller)}``; ``''`` is engine-level work.
             engine_id: This launch's id.
+            self_driven: Whether the engine drives itself (a listener, a scan); by default, whether
+                ``bindings`` names engine-level work.
         """
         self.engine_id = engine_id
+        self.id = f'task-{engine_id}'
         self.streams = ChannelStreams()
         self._bindings = bindings
+        self.self_driven = ('' in bindings) if self_driven is None else self_driven
 
     def binding_control(self, correlation_id):
         """The binding's control, or None."""
@@ -277,8 +284,32 @@ async def test_an_unowned_binding_is_refused(state):
     engine = _Engine({'c1': (PLAY, ALICE)})
     with pytest.raises(RuntimeError, match='belongs to no control'):
         await _ask(engine, 'state.get', correlationId='c2', key='k')
+    # A self-driven engine whose engine-level work has no one holder to name
+    engine = _Engine({'c1': (PLAY, ALICE)}, self_driven=True)
     with pytest.raises(RuntimeError, match='belongs to no control'):
         await _ask(engine, 'state.get', key='k')
+
+
+@pytest.mark.parametrize('cid', [None, '', 0])
+async def test_engine_level_work_on_an_engine_that_does_not_drive_itself_is_refused(state, files, cid):
+    # R7 review A2 in self.state and self.files (failing first; on the v3 tip too): on a private engine one
+    # control holds, binding_control('') names that control and binding_caller('') is None, so a request with
+    # no correlationId reached the holder's scope with no caller, through its rung. test_engine_level_work_
+    # reaches_its_rung is the pair: a self-driven engine's engine-level work is served
+    engine = _Engine({'': (PLAY, None), 'c1': (PLAY, ALICE)}, self_driven=False)
+    arguments = {} if cid is None else {'correlationId': cid}
+    for command, extra in (
+        ('state.put', {'key': 'k', 'value': 1}),
+        ('state.get', {'key': 'k'}),
+        ('fs_put_json', {'path': 'x.json', 'value': 1}),
+        ('fs_open', {'path': 'x.txt', 'mode': 'w'}),
+    ):
+        with pytest.raises(RuntimeError, match=f'{command}: this request names no binding'):
+            await _ask(engine, command, **arguments, **extra)
+    assert list(state._values) == [] and _on_disk(files) == []
+    # The same engine serves its bindings
+    await _ask(engine, 'state.put', correlationId='c1', key='k', value=1)
+    assert await state.get(_key('=user/alice', 'k')) == '1'
 
 
 async def test_get_delete_incr_and_absent_values(state):
@@ -626,7 +657,7 @@ async def test_the_folder_itself_is_no_file(files, command):
 async def test_another_controls_handle_cannot_be_used(files):
     engine = _Engine({'c1': (PLAY, ALICE), 'c2': (OTHER_PIPE, ALICE)})
     handle_id = (await _ask(engine, 'fs_open', correlationId='c1', path='a.txt', mode='w'))[0]['handle']
-    with pytest.raises(RuntimeError, match='another connection'):
+    with pytest.raises(RuntimeError, match=f'fs_write: {NOT_THIS_CALLS}'):
         await _ask(engine, 'fs_write', b'x', correlationId='c2', handle=handle_id)
     await _ask(engine, 'fs_close', correlationId='c1', handle=handle_id, mode='w')
 
@@ -637,6 +668,387 @@ async def test_handles_close_with_the_engine(files):
     assert files._shared_write_locks
     await node_doors.release_engine(engine)
     assert not files._shared_write_locks and not files._shared_handles
+
+
+#: One public control that every caller of the publication shares, of any org (DA-6's setting)
+PUBLIC = _control(rung='public', owner_kind='org', userId='', caller_id='')
+
+#: The words a handle another call opened is refused with
+NOT_THIS_CALLS = 'this handle was not opened by this call'
+
+
+async def test_a_handle_answers_only_the_binding_that_opened_it_on_one_shared_control(files):
+    # Doors Audit DA-6: Alice (org-1) and Bob (org-2) call one public
+    # publication on one engine and one control; neither another org's call
+    # nor Alice's own next call may read, write or close her call's handles
+    engine = _Engine({'c-alice': (PUBLIC, ALICE), 'c-bob': (PUBLIC, BOB), 'c-alice-2': (PUBLIC, ALICE)})
+    await _write(engine, 'c-alice', 'secret.txt', b'alice only')
+    read = (await _ask(engine, 'fs_open', correlationId='c-alice', path='secret.txt', mode='r'))[0]['handle']
+    write = (await _ask(engine, 'fs_open', correlationId='c-alice', path='draft.txt', mode='w'))[0]['handle']
+    for cid in ('c-bob', 'c-alice-2'):
+        with pytest.raises(RuntimeError, match=f'fs_read: {NOT_THIS_CALLS}'):
+            await _ask(engine, 'fs_read', correlationId=cid, handle=read)
+        with pytest.raises(RuntimeError, match=f'fs_write: {NOT_THIS_CALLS}'):
+            await _ask(engine, 'fs_write', b'not alice', correlationId=cid, handle=write)
+        with pytest.raises(RuntimeError, match=f'fs_close: {NOT_THIS_CALLS}'):
+            await _ask(engine, 'fs_close', correlationId=cid, handle=write, mode='w')
+        with pytest.raises(RuntimeError, match=f'fs_close: {NOT_THIS_CALLS}'):
+            await _ask(engine, 'fs_close', correlationId=cid, handle=read, mode='r')
+
+    # Alice's call itself still reads, writes and closes through them
+    assert (await _ask(engine, 'fs_read', correlationId='c-alice', handle=read))[1] == b'alice only'
+    await _ask(engine, 'fs_write', b'mine', correlationId='c-alice', handle=write)
+    await _ask(engine, 'fs_close', correlationId='c-alice', handle=write, mode='w')
+    await _ask(engine, 'fs_close', correlationId='c-alice', handle=read, mode='r')
+    assert (files.disk / 'users/alice/files/.node-storage/draft.txt').read_bytes() == b'mine'
+    assert not files._shared_handles
+
+
+async def test_a_bindings_handles_close_when_it_ends_and_no_other_bindings_do(files):
+    engine = _Engine({'c-alice': (PUBLIC, ALICE), 'c-bob': (PUBLIC, BOB)}, engine_id=11)
+    alice = (await _ask(engine, 'fs_open', correlationId='c-alice', path='a.txt', mode='w'))[0]['handle']
+    await _ask(engine, 'fs_write', b'kept', correlationId='c-alice', handle=alice)
+    bob = (await _ask(engine, 'fs_open', correlationId='c-bob', path='b.txt', mode='w'))[0]['handle']
+
+    # Alice's call ends before its fs_close: her handle closes and what she wrote is discarded (a.txt was never
+    # there, and is not now), Bob's stays open
+    await node_doors.release_binding(engine, 'c-alice')
+    assert set(files._shared_handles) == {bob}
+    assert not (files.disk / 'users/alice/files/.node-storage/a.txt').exists()
+    with pytest.raises(RuntimeError, match='fs_write: Invalid handle'):
+        await _ask(engine, 'fs_write', b'x', correlationId='c-alice', handle=alice)
+
+    # A binding that opened nothing, or ended twice, is nothing to close; the engine's end closes the rest
+    await node_doors.release_binding(engine, 'c-alice')
+    await node_doors.release_binding(engine, 'never-opened')
+    await node_doors.release_engine(engine)
+    assert not files._shared_handles and not files._shared_write_locks
+
+
+async def test_an_open_still_waiting_on_the_backend_when_its_binding_ends_leaves_no_handle_open(files, monkeypatch):
+    # CodeRabbit on #3754: the handle is registered only after the backend's open returns, so a binding that ends
+    # while the open waits found nothing to close; the open now closes its own handle and says the call has ended
+    engine = _Engine({'c-alice': (PUBLIC, ALICE)}, engine_id=12)
+    parked, go = asyncio.Event(), asyncio.Event()
+    backend = files._store
+    original = backend.open_write
+
+    async def open_write(*args, **kwargs):
+        parked.set()
+        await go.wait()
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(backend, 'open_write', open_write)
+    opening = asyncio.ensure_future(_ask(engine, 'fs_open', correlationId='c-alice', path='late.txt', mode='w'))
+    await parked.wait()
+    await node_doors.release_binding(engine, 'c-alice')
+    go.set()
+    with pytest.raises(RuntimeError, match='fs_open: the call this open belongs to has ended'):
+        await opening
+    assert not files._shared_handles and not files._shared_write_locks
+
+    # The engine still knows the owner: its end is the backstop for anything a binding's end missed
+    assert any(conn.endswith(':c-alice') for conn in node_doors._engine_conns[12])
+    await node_doors.release_engine(engine)
+    assert 12 not in node_doors._engine_conns
+
+
+#: Where Alice's node storage is on disk, and the file the abandoned writes below aim at
+ALICE_DOC = 'users/alice/files/.node-storage/doc.txt'
+
+
+async def test_a_write_abandoned_when_its_binding_ends_leaves_the_files_old_content(files):
+    # A call that opened a file for write and ended (an exception, a cancel, a timeout) before its own fs_close:
+    # the binding's end discards the write, never commits it, so the user's file is not replaced by half of one
+    engine = _Engine({'c-alice': (PUBLIC, ALICE)}, engine_id=13)
+    await _write(engine, 'c-alice', 'doc.txt', b'the old content, whole')
+    handle_id = (await _ask(engine, 'fs_open', correlationId='c-alice', path='doc.txt', mode='w'))[0]['handle']
+    await _ask(engine, 'fs_write', b'half of the n', correlationId='c-alice', handle=handle_id)
+
+    await node_doors.release_binding(engine, 'c-alice')
+    assert (files.disk / ALICE_DOC).read_bytes() == b'the old content, whole'
+    assert _on_disk(files) == [ALICE_DOC]
+    assert not files._shared_handles and not files._shared_write_locks
+    await node_doors.release_engine(engine)
+
+
+async def test_a_write_abandoned_when_its_engine_ends_leaves_the_files_old_content(files):
+    # The same at the engine's end (a node that died mid-write, its binding never ended on its own)
+    engine = _Engine({'c-alice': (PUBLIC, ALICE)}, engine_id=14)
+    await _write(engine, 'c-alice', 'doc.txt', b'the old content, whole')
+    handle_id = (await _ask(engine, 'fs_open', correlationId='c-alice', path='doc.txt', mode='w'))[0]['handle']
+    await _ask(engine, 'fs_write', b'half of the n', correlationId='c-alice', handle=handle_id)
+
+    await node_doors.release_engine(engine)
+    assert (files.disk / ALICE_DOC).read_bytes() == b'the old content, whole'
+    assert _on_disk(files) == [ALICE_DOC]
+    assert not files._shared_handles and not files._shared_write_locks
+
+
+async def test_a_late_open_for_write_no_longer_truncates_the_existing_file(files, monkeypatch):
+    # The late open of test_an_open_still_waiting_on_the_backend_when_its_binding_ends_leaves_no_handle_open, on a
+    # file that exists: the open closes its own handle, discarded, so the file keeps its content
+    engine = _Engine({'c-alice': (PUBLIC, ALICE)}, engine_id=15)
+    await _write(engine, 'c-alice', 'doc.txt', b'the old content, whole')
+    parked, go = asyncio.Event(), asyncio.Event()
+    backend = files._store
+    original = backend.open_write
+
+    async def open_write(*args, **kwargs):
+        parked.set()
+        await go.wait()
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(backend, 'open_write', open_write)
+    opening = asyncio.ensure_future(_ask(engine, 'fs_open', correlationId='c-alice', path='doc.txt', mode='w'))
+    await parked.wait()
+    await node_doors.release_binding(engine, 'c-alice')
+    go.set()
+    with pytest.raises(RuntimeError, match='fs_open: the call this open belongs to has ended'):
+        await opening
+    assert (files.disk / ALICE_DOC).read_bytes() == b'the old content, whole'
+    assert _on_disk(files) == [ALICE_DOC]
+    assert not files._shared_handles and not files._shared_write_locks
+    await node_doors.release_engine(engine)
+
+
+# ==== fs_discard: a write the node gives up on ===================================
+
+
+@pytest.fixture(params=['filesystem', 'memory'])
+def any_files(request, monkeypatch):
+    """The server's file store over each backend a node's write lands on: a filesystem directory, and memory."""
+    if request.param == 'filesystem':
+        yield request.getfixturevalue('files')
+        return
+    store = Store(MemoryStore())
+    monkeypatch.setattr(Store, 'instance', classmethod(lambda cls: store))
+    yield store
+
+
+async def _node_write(engine, cid, path, data, fail_at_write=None):
+    """
+    ``self.files.write`` run as a node runs it: rocketlib's door on a worker thread, each request answered by the
+    server's real dispatch on this loop, four bytes a chunk.
+
+    Args:
+        engine: The engine the node runs in.
+        cid: The node's binding.
+        path: The file.
+        data: Its bytes.
+        fail_at_write: The fs_write (counted from 1) the channel loses before it reaches the server; None for none.
+    """
+    loop = asyncio.get_running_loop()
+    writes = []
+
+    def send(command, arguments, payload):
+        """The data channel: one request through the server's dispatch, answered back on the node's thread."""
+        if command == 'fs_write':
+            writes.append(payload)
+            if len(writes) == fail_at_write:
+                raise ConnectionError('the data channel was lost')
+        return asyncio.run_coroutine_threadsafe(_ask(engine, command, payload, **arguments), loop).result()
+
+    setNodeChannel(send, chunk=4)
+    try:
+        await asyncio.to_thread(NodeFiles(cid).write, path, data)
+    finally:
+        setNodeChannel(None)
+
+
+async def test_fs_discard_leaves_the_files_old_content(any_files):
+    engine = _Engine({'c-alice': (PUBLIC, ALICE)}, engine_id=16)
+    await _write(engine, 'c-alice', 'doc.txt', b'the old content, whole')
+    handle_id = (await _ask(engine, 'fs_open', correlationId='c-alice', path='doc.txt', mode='w'))[0]['handle']
+    await _ask(engine, 'fs_write', b'half of the n', correlationId='c-alice', handle=handle_id)
+
+    # Discarded: the old content stands, the handle and its write lock are gone
+    assert (await _ask(engine, 'fs_discard', correlationId='c-alice', handle=handle_id))[0] == {}
+    assert await any_files._store.read_bytes(ALICE_DOC) == b'the old content, whole'
+    assert not any_files._shared_handles and not any_files._shared_write_locks
+    with pytest.raises(RuntimeError, match='fs_discard: Invalid handle'):
+        await _ask(engine, 'fs_discard', correlationId='c-alice', handle=handle_id)
+    await node_doors.release_engine(engine)
+
+
+async def test_only_the_binding_that_opened_a_write_handle_may_discard_it(files):
+    # DA-6 for fs_discard: Bob's call (another org) and Alice's own next call are refused, and Alice's write survives
+    engine = _Engine({'c-alice': (PUBLIC, ALICE), 'c-bob': (PUBLIC, BOB), 'c-alice-2': (PUBLIC, ALICE)}, engine_id=17)
+    await _write(engine, 'c-alice', 'doc.txt', b'the old content, whole')
+    handle_id = (await _ask(engine, 'fs_open', correlationId='c-alice', path='doc.txt', mode='w'))[0]['handle']
+    await _ask(engine, 'fs_write', b'the new one', correlationId='c-alice', handle=handle_id)
+    for cid in ('c-bob', 'c-alice-2'):
+        with pytest.raises(RuntimeError, match=f'fs_discard: {NOT_THIS_CALLS}'):
+            await _ask(engine, 'fs_discard', correlationId=cid, handle=handle_id)
+
+    # The handle is still Alice's, and her close commits it
+    await _ask(engine, 'fs_close', correlationId='c-alice', handle=handle_id, mode='w')
+    assert (files.disk / ALICE_DOC).read_bytes() == b'the new one'
+    await node_doors.release_engine(engine)
+
+
+async def test_fs_discard_of_a_read_handle_is_refused_and_leaves_it_open(files):
+    # A read handle has nothing to discard: the refusal names the mode, and the handle still reads and closes
+    engine = _Engine({'c-alice': (PUBLIC, ALICE)}, engine_id=18)
+    await _write(engine, 'c-alice', 'doc.txt', b'abc')
+    opened = (await _ask(engine, 'fs_open', correlationId='c-alice', path='doc.txt', mode='r'))[0]
+    with pytest.raises(RuntimeError, match='fs_discard: Wrong handle mode: expected w, got r'):
+        await _ask(engine, 'fs_discard', correlationId='c-alice', handle=opened['handle'])
+    assert (await _ask(engine, 'fs_read', correlationId='c-alice', handle=opened['handle']))[1] == b'abc'
+    await _ask(engine, 'fs_close', correlationId='c-alice', handle=opened['handle'], mode='r')
+    assert not files._shared_handles
+    await node_doors.release_engine(engine)
+
+
+async def test_a_node_write_that_fails_partway_keeps_the_files_old_content(any_files):
+    # End to end: rocketlib's self.files.write loses its channel at the second chunk; it discards the handle, never
+    # commits it, and the node sees its own failure
+    engine = _Engine({'c-alice': (PUBLIC, ALICE)}, engine_id=19)
+    await _write(engine, 'c-alice', 'doc.txt', b'the old content, whole')
+    with pytest.raises(DoorError, match='the data channel was lost'):
+        await _node_write(engine, 'c-alice', 'doc.txt', b'0123456789abcdef', fail_at_write=2)
+    assert await any_files._store.read_bytes(ALICE_DOC) == b'the old content, whole'
+    assert not any_files._shared_handles and not any_files._shared_write_locks
+    await node_doors.release_engine(engine)
+
+
+async def test_a_node_write_that_completes_still_commits(any_files):
+    engine = _Engine({'c-alice': (PUBLIC, ALICE)}, engine_id=20)
+    await _write(engine, 'c-alice', 'doc.txt', b'the old content, whole')
+    await _node_write(engine, 'c-alice', 'doc.txt', b'0123456789abcdef')
+    assert await any_files._store.read_bytes(ALICE_DOC) == b'0123456789abcdef'
+    assert not any_files._shared_handles and not any_files._shared_write_locks
+    await node_doors.release_engine(engine)
+
+
+async def test_a_close_answered_timeout_while_its_commit_runs_keeps_the_handle_until_the_commit_ends(monkeypatch):
+    # fs_close outlives its deadline (node_doors._OUTLIVES_DEADLINE): the node is told timeout while the commit runs
+    # on; its next request on the handle waits for the commit (FileHandle.lock) and then finds the handle closed
+    store = Store(MemoryStore())
+    monkeypatch.setattr(Store, 'instance', classmethod(lambda cls: store))
+    engine = _Engine({'c-alice': (PUBLIC, ALICE)}, engine_id=21)
+    await _write(engine, 'c-alice', 'doc.txt', b'the old content, whole')
+    handle_id = (await _ask(engine, 'fs_open', correlationId='c-alice', path='doc.txt', mode='w'))[0]['handle']
+    await _ask(engine, 'fs_write', b'the new content', correlationId='c-alice', handle=handle_id)
+
+    # The backend's commit stalls past the deadline
+    entered, release = asyncio.Event(), asyncio.Event()
+    real_close = store._store.close_write
+
+    async def stalled(*args):
+        entered.set()
+        await release.wait()
+        return await real_close(*args)
+
+    monkeypatch.setattr(store._store, 'close_write', stalled)
+    monkeypatch.setattr(task_channel, 'CONST_CHANNEL_HANDLER_TIMEOUT', 0.2)
+
+    # 1. Answered timeout at the deadline; the commit runs on, holding the handle and its path
+    with pytest.raises(RuntimeError, match='^timeout$'):
+        await _ask(engine, 'fs_close', correlationId='c-alice', handle=handle_id, mode='w')
+    assert entered.is_set() and handle_id in store._shared_handles and store._shared_write_locks
+    assert len(task_channel._outliving[engine]) == 1
+    with pytest.raises(RuntimeError, match='already open for writing'):
+        await _ask(engine, 'fs_open', correlationId='c-alice', path='doc.txt', mode='w')
+
+    # 2. A write on the same handle waits for the commit, then is refused: the handle is closed
+    writing = asyncio.ensure_future(_ask(engine, 'fs_write', b' and more', correlationId='c-alice', handle=handle_id))
+    await asyncio.sleep(0.05)
+    assert not writing.done()
+    release.set()
+    with pytest.raises(RuntimeError, match='fs_write: Handle already closed'):
+        await writing
+
+    # 3. The commit landed whole and nothing after it; the handle, its path and the outliving count are free
+    assert await store._store.read_bytes(ALICE_DOC) == b'the new content'
+    assert not store._shared_handles and not store._shared_write_locks
+    assert not task_channel._outliving[engine]
+    await node_doors.release_engine(engine)
+
+
+def test_only_the_handle_commands_that_run_to_their_end_outlive_their_deadline():
+    # Every other channel command keeps the default: answered once its handler has ended
+    outliving = {name for name, command in task_channel._commands.items() if command.outlives_deadline}
+    assert outliving == {'fs_write', 'fs_close', 'fs_discard'}
+
+
+async def test_a_lock_token_of_one_binding_is_nothing_to_another_orgs_binding_on_one_control(state):
+    # The lease is the physical key's, and each org's call resolves its own
+    # key: Alice's token neither releases nor writes under Bob's lock, nor his hers
+    engine = _Engine({'c-alice': (PUBLIC, ALICE), 'c-bob': (PUBLIC, BOB)})
+    alice = (await _ask(engine, 'state.lock', correlationId='c-alice', key='k'))[0]
+    assert alice['acquired']
+    assert (await _ask(engine, 'state.unlock', correlationId='c-bob', key='k', token=alice['token']))[0] == {
+        'released': False
+    }
+    bob = (await _ask(engine, 'state.lock', correlationId='c-bob', key='k'))[0]
+    assert bob['acquired']
+    with pytest.raises(RuntimeError, match='lock on this key was lost'):
+        await _ask(engine, 'state.put', correlationId='c-bob', key='k', value='not bob', token=alice['token'])
+    assert (await _ask(engine, 'state.unlock', correlationId='c-alice', key='k', token=bob['token']))[0] == {
+        'released': False
+    }
+    assert (await _ask(engine, 'state.lock', correlationId='c-alice', key='k'))[0]['acquired'] is False
+    assert (await _ask(engine, 'state.unlock', correlationId='c-alice', key='k', token=alice['token']))[0] == {
+        'released': True
+    }
+    assert (await _ask(engine, 'state.get', correlationId='c-bob', key='k'))[0] == {'found': False}
+
+
+async def test_a_link_is_a_bearer_link_to_one_file_of_the_calling_bindings_scope_for_an_hour_at_most(
+    files, monkeypatch
+):
+    # fs_geturl's link is a BEARER link: whoever holds it fetches the one file
+    # it names until it expires, with no session. What bounds it: it names
+    # exactly one file, resolved in the scope of the binding that asked (a
+    # binding never mints a link into another caller's folder), and it lives
+    # at most an hour whatever the node asks. A node that keeps a link minted
+    # in Alice's call holds no more than the bytes it could already read in
+    # that call; no door can take back what a node has read.
+    import jwt
+
+    monkeypatch.setenv('RR_BASE_URL', 'https://rr.example')
+    monkeypatch.setenv('RR_SIGNING_KEY', 'test-signing-key-of-thirty-two-bytes')
+    engine = _Engine({'c-alice': (PUBLIC, ALICE), 'c-bob': (PUBLIC, BOB)})
+    await _write(engine, 'c-alice', 'report.txt', b'alice')
+
+    def claim_of(url):
+        assert url.startswith('https://rr.example/task/fetch?token=')
+        return jwt.decode(url.split('token=', 1)[1], 'test-signing-key-of-thirty-two-bytes', algorithms=['HS256'])
+
+    before = int(time.time())
+    alice = claim_of(
+        (await _ask(engine, 'fs_geturl', correlationId='c-alice', path='report.txt', expires_in=86400))[0]['url']
+    )
+    assert alice['path'].replace('\\', '/').endswith('users/alice/files/.node-storage/report.txt')
+    assert before + 3600 <= alice['exp'] <= int(time.time()) + 3600
+
+    # Bob's call naming the same path is linked to his own folder, never Alice's file
+    bob = claim_of((await _ask(engine, 'fs_geturl', correlationId='c-bob', path='report.txt', expires_in=60))[0]['url'])
+    assert bob['path'].replace('\\', '/').endswith('users/bob/files/.node-storage/report.txt')
+    assert bob['exp'] <= int(time.time()) + 60
+
+
+async def test_an_ended_binding_closes_its_handles_through_the_engine(monkeypatch):
+    # TaskEngine.end_binding hands the binding to node_doors.release_binding on the running loop
+    released = []
+
+    async def release_binding(task, correlation_id):
+        released.append((task, correlation_id))
+
+    monkeypatch.setattr(node_doors, 'release_binding', release_binding)
+    engine = _task_engine(['c-play'])
+    engine.admit_binding('cid-alice', 'c-play', ALICE)
+    engine.end_binding('cid-alice')
+    await asyncio.sleep(0)
+    assert released == [(engine, 'cid-alice')]
+
+
+def test_a_binding_ended_with_no_loop_running_leaves_its_handles_to_the_engines_end():
+    engine = _task_engine(['c-play'])
+    engine.admit_binding('cid-alice', 'c-play', ALICE)
+    engine.end_binding('cid-alice')
+    assert engine.binding_control('cid-alice') is None
 
 
 async def test_a_run_with_no_owner_is_refused(files):
@@ -663,6 +1075,7 @@ def _task_engine(holds, shared=False):
     engine.shared = shared
     engine._holds = {key: 0 for key in holds}
     engine._bindings = {}
+    engine._task_metrics = None
     return engine
 
 

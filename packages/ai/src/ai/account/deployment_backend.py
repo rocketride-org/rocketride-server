@@ -332,8 +332,8 @@ def artifact_content_dir(artifact_path: str) -> str:
     deploys keep ``bundle/`` (the retained transport zip), ``source/`` (what
     the developer shipped) and ``dist/`` (the server build's servable
     output, entry minting points there) under it; platform seeds write the
-    SAME ``dist/`` layout. Derived by convention — never stored in the
-    artifact JSON.
+    SAME ``dist/`` layout, and ``source/`` with the app's pipes (R303).
+    Derived by convention — never stored in the artifact JSON.
     """
     return artifact_path[:-5] if artifact_path.endswith('.json') else artifact_path
 

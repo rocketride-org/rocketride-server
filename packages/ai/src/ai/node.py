@@ -3,7 +3,7 @@ import sys
 import asyncio
 import threading
 import time
-from typing import Optional, Tuple, Any
+from typing import Any, List, Optional, Tuple
 
 # Remove auto-added script directory to avoid import conflicts with the ai package
 if sys.path and (sys.path[0].endswith('ai') or sys.path[0].endswith('ai\\') or sys.path[0].endswith('ai/')):
@@ -92,17 +92,34 @@ def _stop_event_loop():
         _loop_thread = None
 
 
-def _parse_data_host_port() -> Tuple[str, Optional[int]]:
+def _parse_data_host_port(argv: Optional[List[str]] = None) -> Tuple[str, Optional[int]]:
     """Parse ``--data_host`` / ``--data_port`` from ``sys.argv``.
 
-    Returns ``data_port=None`` when the flag is absent — caller decides
-    whether that's an error.
+    The FIRST occurrence of each wins, as for ``--data_token_sha256``: the
+    engine's come before any pipeline args (``launcher.base.task_argv``), and
+    the engine drops a pipeline's own copy besides (task_engine
+    ``CONST_OPERATOR_ONLY_ARGS``). argparse alone takes the LAST, which would
+    let a pipeline's ``--data_host`` repoint the task's data channel. No
+    abbreviations (``--data_h=`` is not taken for ``--data_host``), and the
+    port is read as text so a later bad copy cannot end the task in argparse.
+
+    Args:
+        argv: The command line (default: ``sys.argv``).
+
+    Returns:
+        ``(data_host, data_port)``; ``data_port`` is None when the flag is absent
+        (the caller decides whether that is an error).
+
+    Raises:
+        ValueError: The first ``--data_port`` is not an integer.
     """
-    parser = argparse.ArgumentParser(add_help=False)
-    parser.add_argument('--data_host', type=str, default='127.0.0.1')
-    parser.add_argument('--data_port', type=int, default=None)
-    args, _unknown = parser.parse_known_args(sys.argv)
-    return args.data_host, args.data_port
+    parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    parser.add_argument('--data_host', type=str, action='append', default=None)
+    parser.add_argument('--data_port', type=str, action='append', default=None)
+    args, _unknown = parser.parse_known_args(sys.argv if argv is None else argv)
+    host = (args.data_host or ['127.0.0.1'])[0]
+    port = (args.data_port or [None])[0]
+    return host, None if port is None else int(port)
 
 
 def _parse_data_token_sha256() -> Optional[str]:
@@ -398,6 +415,17 @@ def run():
         warning(message)
         raise TaskNotPrivateError(message)
 
+    # The engine's metrics first, before any node code is loaded: importing
+    # them hands the engine its snapshot and task hooks once (R389), and an
+    # engine whose C++ and Python halves do not match fails here, at its start
+    import ai.web.metrics  # noqa: F401
+
+    # The tests' way into the egress gateway closes for good: from here this
+    # process is an engine, and node code never reaches it (R389)
+    from rocketlib.gateway import _gateway_is_set, _seal_test_gateway, setNodeGateway
+
+    _seal_test_gateway()
+
     # Inject mock modules path if set (for testing): RR_MOCK, which the server
     # hands its engines by name. Imported here, not at the top: importing
     # ai.common resolves its requirements, which this process does later anyway
@@ -418,6 +446,12 @@ def run():
     # `from ai.node import shared_web_server` inside their _run().
     global shared_web_server
     shared_web_server, _shared_web_server_future = _setup_shared_web_server()
+
+    # The engine's one egress-gateway call (R389): the data server made it as
+    # it started; an engine without one makes it here, with none, so node
+    # code finds it made and can install nothing
+    if not _gateway_is_set():
+        setNodeGateway(None)
 
     # CRITICAL — `__main__` vs `ai.node` module duality.
     #

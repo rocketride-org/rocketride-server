@@ -72,6 +72,7 @@ from ai.constants import CONST_SPEND_ALLOW_SECONDS
 
 from .engine_key import EngineContent, IndexMap, index_map_of
 from .pipeline import resolve_pipeline_env
+from .task_convert import STATE_KEY_FIELD
 from .types import EngineState, LAUNCH_TYPE, TaskError
 
 # A config value that IS one ``${ROCKETRIDE_*}`` placeholder and nothing else:
@@ -623,12 +624,16 @@ class AppPipeRef:
         version: The registry version the pipe was loaded from.
         path: The pipe's zip-relative path in that version's source.
         project_id: The pipe's ``project_id``, as the version recorded it.
+        org_id: The org whose store tree serves the version: the app's
+            publisher, which may not be the caller's (a public app); ''
+            when not known.
     """
 
     app_id: str
     version: int
     path: str
     project_id: str
+    org_id: str = ''
 
 
 # ==== The rung table ===========================================================
@@ -1444,6 +1449,9 @@ class TaskControl:
                 break
             credential = self.credentials.get(str(component.get('id') or ''))
             entry = entries[index]
+            # A converted store node's pinned endpoint key (O14/A9) goes to the engine only as the
+            # key its run's connection fills it to, never as stored (fill_state_key)
+            pin = entry.pop(STATE_KEY_FIELD, None) if isinstance(entry, dict) else None
             if credential is None:
                 if isinstance(entry, dict):
                     entry.pop(CREDENTIAL_KEY, None)
@@ -1452,6 +1460,17 @@ class TaskControl:
             if not isinstance(entry, dict):
                 entry = entries[index] = {}
             entry[CREDENTIAL_KEY] = copy.deepcopy(credential.value)
+            # Deferred: task_credentials reads the egress types, which this module's importers need not load
+            from .task_convert import state_key_rule
+            from .task_credentials import fill_state_key
+
+            key = (
+                fill_state_key(pin, credential.account, state_key_rule(component.get('provider')))
+                if pin is not None
+                else None
+            )
+            if key is not None:
+                entry[STATE_KEY_FIELD] = key
         return entries
 
     def refresh_global_key(self) -> str:
@@ -1653,6 +1672,27 @@ class TaskControl:
         one team publication are two controls and two attributions.
         """
         return BillingAttribution(org_id=self.orgId, team_id=self.teamId, user_id=self.userId)
+
+    def run_identity(self) -> Dict[str, Any]:
+        """
+        Where this run lives, as every task event and running-snapshot row tells it.
+
+        The full address (``acme.myPipe.dropper_1``) is what a client matches
+        a run to its own pipeline by: ``project_id`` and ``source`` alone are
+        not unique across developers (``store.myPipe.dropper_1`` is another
+        run). The rung says which ladder step serves it (``spec`` is the
+        caller's own Play run), and a publication's run adds the registry
+        version it serves and, for a ``:N`` call, that it is pinned.
+
+        Returns:
+            ``{address, rung, version?, pinned?}``.
+        """
+        identity: Dict[str, Any] = {'address': self.address or '', 'rung': self.rung or ''}
+        if self.rung != 'spec' and self.version is not None:
+            identity['version'] = self.version
+            if self.pinned:
+                identity['pinned'] = True
+        return identity
 
     def publication(self) -> Tuple[str, Optional[int]]:
         """

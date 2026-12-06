@@ -48,14 +48,29 @@ from ai.egress.client import (
     db_engine,
     db_params,
     db_url,
+    set_binding_source,
 )
+from ai.egress.label import NO_BINDING
 
 HEX = '0123456789abcdef0123456789abcdef'
 CONTROL_ID = f'=control/{HEX}'
 TOKEN = 'per-launch-token'
 
+#: The binding a request current in these tests names (its correlationId).
+BINDING = 'b' * 32
+
 #: The proxy's listener port per login protocol in these tests.
 PORTS = {'postgres': 7481, 'mysql': 7482, 'mariadb': 7483}
+
+
+@pytest.fixture
+def bound():
+    """A request is current: the binding source answers :data:`BINDING`, removed after the test."""
+    set_binding_source(lambda: BINDING)
+    try:
+        yield
+    finally:
+        set_binding_source(None)
 
 
 def _endpoints(runtime='spawn', **overrides):
@@ -252,7 +267,8 @@ def test_the_login_survives_the_url_whole_its_slash_escaped():
 
     # "/" in the user part would end the authority: it is escaped there, and the driver gets it back as it was
     assert rendered.startswith(f'postgresql+psycopg2://postgres%2F{HEX}~db_1~write@127.0.0.1:7481/')
-    assert _handed_to_the_driver(engine)['user'] == f'postgres/{HEX}~db_1~write'
+    # outside any request the user names the explicit none (R396): the engine's hook always names a binding part
+    assert _handed_to_the_driver(engine)['user'] == f'postgres/{HEX}~db_1~write/{NO_BINDING}'
 
 
 def test_an_explicit_driver_wins():
@@ -289,15 +305,34 @@ def test_under_spawn_the_token_is_the_password_of_each_connection_as_it_opens(pr
     handed = _handed_to_the_driver(db_engine(_endpoints(), _login(protocol), 'sales'))
 
     assert handed['password'] == TOKEN
-    assert handed['user'] == f'{protocol}/{HEX}~db_1~write'
+    assert handed['user'] == f'{protocol}/{HEX}~db_1~write/{NO_BINDING}'
     assert handed['host'] == '127.0.0.1' and handed['port'] == PORTS[protocol]
 
 
-def test_under_docker_no_hook_is_installed_and_no_password_is_sent():
-    engine = db_engine(_endpoints('docker'), _login(), 'sales')
+@pytest.mark.parametrize('protocol', ['postgres', 'mysql', 'mariadb'])
+def test_under_spawn_a_request_current_names_its_binding_beside_the_token(protocol, bound):
+    handed = _handed_to_the_driver(db_engine(_endpoints(), _login(protocol), 'sales'))
 
-    assert not engine.dialect.dispatch.do_connect
-    assert 'password' not in _handed_to_the_driver(engine)
+    assert handed['password'] == TOKEN
+    assert handed['user'] == f'{protocol}/{HEX}~db_1~write/{BINDING}'
+
+
+def test_under_docker_no_password_and_no_token_is_sent_and_the_user_names_the_binding_part():
+    """Under docker the proxy knows the engine by its address: the one listener names the binding, and nothing else."""
+    engine = db_engine(_endpoints('docker'), _login(), 'sales')
+    handed = _handed_to_the_driver(engine)
+
+    assert len(engine.dialect.dispatch.do_connect) == 1
+    assert 'password' not in handed and 'passwd' not in handed
+    assert TOKEN not in repr(handed)
+    assert handed['user'] == f'postgres/{HEX}~db_1~write/{NO_BINDING}'
+
+
+def test_under_docker_a_request_current_names_its_binding_and_still_no_password(bound):
+    handed = _handed_to_the_driver(db_engine(_endpoints('docker'), _login(), 'sales'))
+
+    assert handed['user'] == f'postgres/{HEX}~db_1~write/{BINDING}'
+    assert 'password' not in handed and TOKEN not in repr(handed)
 
 
 def test_under_spawn_the_hook_is_the_engines_one_do_connect_listener():
@@ -327,7 +362,7 @@ def test_a_raw_connection_gets_the_params_and_under_spawn_the_token_as_password(
         {
             'host': '127.0.0.1',
             'port': 7481,
-            'user': f'postgres/{HEX}~db_1~write',
+            'user': f'postgres/{HEX}~db_1~write/{NO_BINDING}',
             'dbname': 'sales',
             'hostaddr': '127.0.0.1',
             'sslmode': 'disable',
@@ -344,7 +379,9 @@ def test_under_docker_a_raw_connection_sends_no_password():
     calls = []
     db_connect(_endpoints('docker'), _login('mysql'), _recording_connect(calls), 'crm')
 
-    assert calls == [{'host': '127.0.0.1', 'port': 7482, 'user': f'mysql/{HEX}~db_1~write', 'database': 'crm'}]
+    assert calls == [
+        {'host': '127.0.0.1', 'port': 7482, 'user': f'mysql/{HEX}~db_1~write/{NO_BINDING}', 'database': 'crm'}
+    ]
 
 
 @pytest.mark.parametrize(

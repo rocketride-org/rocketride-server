@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV15 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-04T11:34:19.574Z
-// Source commit: aa0a24719ddb09a4f7fdc8987e005ccc8e91bf60
+// Generated:     2026-12-06T17:29:07.305Z
+// Source commit: f4f5e709e860a76ba6ed3017789150647ee212d3
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -219,9 +219,22 @@ export declare class DAPException extends Error {
      */
     readonly field?: string;
     /**
+     * The argument that answers a `TASK_INVALID_ARGUMENT` refusal, when one
+     * does: `secretFields` when a connection update changes where its key
+     * goes, or how safely, without the key. A form keys on this, never on the
+     * message text.
+     */
+    readonly requires?: string;
+    /**
+     * Every argument a `TASK_INVALID_ARGUMENT` refusal names, when it names
+     * several (each field a connection update moved without the key), `field`
+     * being the first: a form marks them all at once.
+     */
+    readonly fields?: string[];
+    /**
      * Wraps a DAP error packet: its `message` becomes the error message, and
-     * its `code`, `hint`, `names`, `missing`, `authUrl`, `pipelineKey` and
-     * `field` are read into typed fields.
+     * its `code`, `hint`, `names`, `missing`, `authUrl`, `pipelineKey`,
+     * `field` and `requires` are read into typed fields.
      *
      * @param dapResult - The server's error packet (or one the SDK built).
      */
@@ -1755,6 +1768,12 @@ export interface CredentialRecord extends CredentialSummary {
     /** How many node choices (any level's, in any agent) name it; `list` answers it. */
     usedBy?: number;
     /**
+     * Where its key goes, on an `update` that carried the key: its plain sending fields (endpoint, region,
+     * host, port, TLS) as the proxy reads them, never a secret, so the person entering the key sees where
+     * it will go. Absent on every other answer.
+     */
+    sendingTo?: Record<string, unknown>;
+    /**
      * Why the proxy will not serve it as it was saved, in words a person reads; absent when it serves it.
      * A credential saved with an address of its own before its type had a fixed one has it. It is
      * still listed, and may still be changed or deleted.
@@ -1778,6 +1797,15 @@ export interface UpdateCredentialParams {
     fields?: Record<string, unknown>;
     /** New secret fields, replacing the old, each non-empty; the keyring seals them together. */
     secretFields?: Record<string, string>;
+    /**
+     * Beside `secretFields` (`{}` included), on a type whose fields decide where
+     * its key goes: those sending fields as the person entering the key sees
+     * them (as `sendingTo` reports them: a default filled, a blank left out),
+     * such as `{ url: 'https://...' }`. The server refuses the key when the
+     * connection will send it anywhere else after this update, and refuses
+     * `secretFields` without it.
+     */
+    destination?: Record<string, unknown>;
     /** Enable or disable it (`auth_required` is the keyring's to set). */
     status?: "active" | "disabled";
     /**
@@ -1802,6 +1830,10 @@ export interface CredentialTargetResult {
     refusal?: string;
     /** What it found, in words a person reads; never a body, a header's value or a secret. */
     message: string;
+    /** A database login's user: the connection's (`write`) or its read-only user (`read`). */
+    tier?: "write" | "read";
+    /** Whether pgvector is installed in the database (a Postgres connection's test). */
+    pgvector?: boolean;
 }
 /** The result of a credential's test: one cheap request the keyring runs against the provider. */
 export interface CredentialTestResult {
@@ -1856,6 +1888,13 @@ export interface CredentialTypeInfo {
     description: string;
     /** Its resolved property definitions, each with its `name` and `path`; `secret` is true on a secret one. */
     fields: Record<string, unknown>[];
+    /** True on a type whose scopes may be patterns (a storage type: `*` is every bucket in the account); absent otherwise. */
+    scopePatterns?: boolean;
+    /**
+     * The paths of the fields that decide where its key goes, or how safely (its endpoint, region, host, port, TLS):
+     * an edit that changes one must send the key again, or `update` refuses it. Absent from a server before it.
+     */
+    sendingFields?: string[];
 }
 /** One level, addressed: a team level names its team. */
 export type ConnectionLevel = {
@@ -1894,6 +1933,8 @@ export interface AgentNode {
     scopes: string[];
     /** The choices made for it. */
     choices: NodeChoices;
+    /** The node's component (`store_postgres`), when the server records it: what a Test for the node checks it needs. */
+    provider?: string;
 }
 /** An agent (a pipeline) with the nodes that need a connection (`agents`). */
 export interface AgentConnections {
@@ -2169,16 +2210,20 @@ export type PipelineTraceLevel = "none" | "metadata" | "summary" | "full";
  * its control. A version deployed before apps recorded their pipes is
  * refused until it is redeployed.
  *
- * In an app on the shell, pass only `pipe`: the client the app gets from
- * `useShellConnection()` or `useClient()` fills `appId` and `version` (the
- * version the shell loaded). Anywhere else, pass all three.
+ * In an app on the shell loaded from a deployed version, pass only `pipe`:
+ * the client the app gets from `useShellConnection()` or `useClient()` fills
+ * `appId` and `version` (the version the shell loaded). A dev preview runs
+ * code from no deployed version, and the server serves only deployed
+ * versions and holds no dev state, so there the app passes `version` itself
+ * (a deployed one); a `local.<slug>` preview has no registry name and runs
+ * its pipes by body only. Anywhere else, pass all three.
  */
 export interface AppPipeRef {
-    /** The app's registry name, `developerId.slug` (filled by the app's client on the shell). */
+    /** The app's registry name, `developerId.slug` (filled by the app's client on the shell, except in a `local.<slug>` preview). */
     appId?: string;
     /** The pipe's path inside the app's deployed source, as the source zip holds it (`pipelines/summarize.pipe`). */
     pipe: string;
-    /** The registry version of the app the caller is served (filled by the app's client on the shell). */
+    /** The registry version of the app the caller is served (filled by the app's client on the shell for an app loaded from a deployed version; a dev preview passes it). */
     version?: number;
 }
 /**
@@ -2286,6 +2331,8 @@ export interface PipeInterfaces {
     rung: "spec" | "me" | "team" | "org" | "public";
     /** The registry version that publication points at; null when your own `spec` control answered (it has none). */
     version: number | null;
+    /** The pipeline's display name, its own `name`; absent when it has none, or on a server that predates it. Show this, never the address. */
+    name?: string;
     /** The answering team on the `team` rung. */
     teamId?: string;
     /** The map. */
@@ -2712,6 +2759,33 @@ export interface LogPlayItem {
 }
 /** The `play()` callback. */
 export type LogPlayCallback = (item: LogPlayItem) => void;
+/**
+ * The state of a stream as of one position: what a view shows for that
+ * moment before any later event arrives.
+ */
+export interface LogSnapshot {
+    /** The position shown (epoch seconds; the wall clock for `'live'`). */
+    position: number;
+    /**
+     * The full task-status snapshot at the position. Null when the stream
+     * holds none there: it has never logged, or the position is before the
+     * first status of the first run.
+     */
+    status: Record<string, unknown> | null;
+}
+/**
+ * Items delivered to the `show()` callback: exactly ONE snapshot first (the
+ * state at the position shown), then every later event in order.
+ */
+export type LogShowItem = {
+    snapshot: LogSnapshot;
+    event?: undefined;
+} | {
+    event: LogEvent;
+    snapshot?: undefined;
+};
+/** The `show()` callback. */
+export type LogShowCallback = (item: LogShowItem) => void;
 /** Options for `client.log.segment()`. */
 export interface LogSegmentParams {
     /** Byte offset to continue from (0 = segment start). */
@@ -4114,7 +4188,7 @@ export interface CredentialBinding {
     status: "bound" | "unbound" | "insufficient" | "unchecked";
     /** Whose connection it is, the level that chose it: present when bound or insufficient (or unbound by `connection_mismatch` or `lists_no_target`). */
     level?: "user" | "team" | "org";
-    /** The connection: present when bound or insufficient (or unbound by `connection_mismatch` or `lists_no_target`). */
+    /** The connection: present when bound or insufficient (or unbound by `connection_mismatch` or `lists_no_target`), except at a team the caller's own `list` does not reach (a dev team read for a key with no home team): then `level` alone. */
     connection?: {
         id: string;
         name: string;
@@ -5589,9 +5663,10 @@ declare class CredentialsApi {
      *
      * @param credentialId - An active connection of one of the person's levels.
      * @param scopes - The targets to test (a node's own); omitted, the connection's own. A pattern among them runs the type's listing test.
+     * @param node - The component the Test runs for (`store_postgres`): a database lacking what it needs (`needs`, pgvector) fails.
      * @returns Whether the provider accepted it, and why not, per target; `available: false` when its type has no test.
      */
-    test(credentialId: string, scopes?: string[]): Promise<CredentialTestResult>;
+    test(credentialId: string, scopes?: string[], node?: string): Promise<CredentialTestResult>;
     /**
      * Adds a connection for the person, a team they administer or their org. A
      * team connection needs `team.admin` on that team, an org connection an org admin.
@@ -6556,6 +6631,102 @@ declare class DeployApi {
  *
  * Create via {@link LogApi.openEventStream}; dispose with
  * {@link closeEventStream}.
+ *
+ * OWNERSHIP: ONE generation, and the last transport call wins.
+ *
+ * The transport calls are `seek(pos)`, `show(pos)`, `play(pos)`, `play()`
+ * (positionless: a resume), `pause()` and `closeEventStream()`. Each takes
+ * the session's one generation the moment it is called (`take()`).
+ * Whatever an earlier call still has in flight compares its own generation
+ * after every await and stops when it is no longer the newest, so a server
+ * answer that arrives late never positions, snapshots, starts or re-pins
+ * anything. The `get*()` reads and `ingestLive()` take nothing.
+ *
+ * What each call does at once, before its first await:
+ *
+ * | call         | the position                | the delivery under way                         |
+ * |--------------|-----------------------------|------------------------------------------------|
+ * | `seek(pos)`  | unchanged until it is read  | stopped; arrivals are kept                     |
+ * | `show(pos)`  | unchanged until it is read  | stopped; arrivals are kept                     |
+ * | `play(pos)`  | unchanged until it is read  | stopped; arrivals are kept                     |
+ * | `play()`     | kept, watermark included    | restarted: ONE loop, the new callback and speed|
+ * | `pause()`    | frozen where it is, unpinned| stopped                                        |
+ * | close        | (the session is unusable)   | stopped                                        |
+ *
+ * and then, only if it is still the newest call: `seek` commits the
+ * position and delivers nothing (the next `play()`/`show()` does);
+ * `show` commits the position, sends its ONE snapshot and starts
+ * delivering, going live where the recording ends; `play(pos)` commits
+ * the position and starts delivering, pausing where a finished recording
+ * ends.
+ *
+ * What a call still in flight does when a later call lands on it. The
+ * later call is the column; every cell is pinned by a test in
+ * `tests/log-stream-show.test.ts`:
+ *
+ * | in flight                                | `seek` / `show` / `play(pos)` | `play()`                  | `pause()`              | close     |
+ * |------------------------------------------|-------------------------------|---------------------------|------------------------|-----------|
+ * | a positioning read (seek, show, play(pos))| commits nothing; a show or play(pos) then never starts | commits nothing: the position stays where the resume found it | commits nothing: the position stays frozen | commits nothing |
+ * | a show positioned (before or inside its snapshot handler) | delivers no event | delivers no event | delivers no event | delivers no event |
+ * | a show's retry (server unreachable)      | cancelled                     | cancelled                 | cancelled              | cancelled |
+ * | a delivery (the history loop, live arrivals, a read's retry) | stopped at once; arrivals are kept and belong to the call that starts the next delivery | restarted with the new callback | stopped | stopped |
+ *
+ * A `seek` and a `play(pos)` have no window of their own after the
+ * position: a seek ends when it commits, and a play(pos) starts delivering
+ * in the same step.
+ *
+ * A read that fails is not a replacement: a show's positioning is tried
+ * again with the generation it took, and a delivery read is made again
+ * from the delivered watermark, each every second until it succeeds or a
+ * later call takes the transport.
+ *
+ * LIVE ARRIVALS: an arrival is delivered directly ONLY when the delivery
+ * loop has nothing left to deliver.
+ *
+ * Every arrival goes into the live bucket first. The delivery loop walks
+ * the recording in the CATALOG's order, from the segment that holds the
+ * next seq, and reaches the bucket LAST. Only when that walk has run out
+ * does the loop hand over (`direct`), and from then on an arrival that is
+ * the very next seq goes straight to the callback. Until then an arrival
+ * waits its turn in the bucket, whatever the loop is doing: not started (a
+ * `play()` whose loop has made no read yet), reading (a positioning read,
+ * the history walk), pacing (timed playback), or waiting to make a failed
+ * read again. Delivered at once it would move the watermark past events
+ * the disk holds and the loop has not delivered yet, and those would never
+ * be delivered. Every transport call ends the direct state together with
+ * the delivery it stops (`take()`), so the next loop starts with its own
+ * walk to finish.
+ *
+ * DISK FIRST: the disk is the record, the wire a faster copy of part of it.
+ *
+ * The server records every event before it sends it, and records more than
+ * it sends (the run-begin and run-end markers; whatever was sent while this
+ * connection was down). So the wire alone cannot be trusted to be complete:
+ *
+ * - in the direct state an arrival is delivered only when it is the very
+ *   next seq. A gap sends the stream back to the delivery loop, which reads
+ *   the disk up to that arrival, delivers what it finds, then the arrival;
+ * - a connection that comes back does the same without waiting for an
+ *   arrival to reveal the gap (none may come: the run may have ended);
+ * - the loop itself delivers a bucket event across a gap only when the
+ *   catalog and the last segment were read AFTER that event arrived: a
+ *   read asked later holds everything recorded before it. It judges that
+ *   on the catalog its own walk used, never on one stored meanwhile;
+ * - a run's end is followed by one more read of the disk a moment later:
+ *   the run-end marker is recorded after the last event sent, so no
+ *   arrival would ever reveal it.
+ *
+ * A gap the disk does not fill either (a seq the server gave an event it
+ * sent to no one) is then crossed. The disk reads a gap asks for are paced
+ * wherever the loop makes them (`CATCH_UP_MS`), so a wire that skips seqs
+ * constantly costs a read per interval; arrivals wait in the bucket
+ * meanwhile and nothing is lost. A stream that is live keeps its playback
+ * clock at now through a catch-up, so a paced playback (speed above 0)
+ * never holds a live event back by the time it sat idle.
+ *
+ * A CALLBACK THAT FAILS does not stop the stream: the failure is reported
+ * through the client's debug channel (`debugMessage`) and delivery goes on
+ * with the next event.
  */
 export declare class LogEventStream {
     /** @param client - Owning client. @param stream - Identity tuple. */
@@ -6569,6 +6740,11 @@ export declare class LogEventStream {
     /**
      * Position the session. Subsequent `get*()` calls answer as of this
      * position; `play()` continues from it.
+     *
+     * A seek only positions: it stops the current delivery at once (events
+     * that arrive meanwhile are kept), and nothing is delivered until the
+     * next `play()` or `show()`. A later transport call supersedes a seek
+     * still reading: it then positions nothing (see OWNERSHIP).
      *
      * @param pos - Epoch seconds, or 'live' to pin to now.
      */
@@ -6625,17 +6801,64 @@ export declare class LogEventStream {
      * @param cb - Receives `{ event }` items.
      */
     play(pos: LogPosition | undefined, speed: number, cb: LogPlayCallback): Promise<void>;
-    /** Freeze the position (unpins live; a later play resumes from here). */
+    /**
+     * Show this time, and play forward: the whole protocol in one call.
+     *
+     * Positions the session at `pos`, delivers ONE snapshot of the state there
+     * (`{ snapshot }`), then every later event (`{ event }`) in order, paced by
+     * `speed`, rolling into live when it catches the wall clock. It works
+     * whether or not a log exists at the position:
+     *
+     * - a stream that has never logged, or a position before its first run,
+     *   gives a snapshot with a null status and then the first run's events
+     *   when one starts;
+     * - a position between two runs gives the state the earlier run ended
+     *   in, then the next run's events when the playback clock reaches them;
+     * - where `play()` pauses at the end of a completed recording, a shown
+     *   stream goes live there, and the next run is delivered as it starts;
+     * - a server that cannot be reached yet is tried again every second,
+     *   and the snapshot arrives once it answers. Nothing is delivered
+     *   before the snapshot, and live events that arrive meanwhile are kept
+     *   and delivered after it, in order;
+     * - a read that fails AFTER the snapshot (the connection dropped) is
+     *   made again every second from the last event delivered: delivery
+     *   resumes there, with no second snapshot.
+     *
+     * Any later transport call (`seek()`, `show()`, `play()`, `pause()`,
+     * `closeEventStream()`) replaces this one: nothing of it reaches its
+     * callback afterwards (see OWNERSHIP).
+     *
+     * @param pos - Epoch seconds, or 'live' for now.
+     * @param speed - 0 = as fast as possible; 0.25/1/10 = time-scaled.
+     * @param cb - Receives one `{ snapshot }`, then `{ event }` items.
+     * @returns When the position was reached and delivery started, or the first attempt failed and a retry is pending.
+     */
+    show(pos: LogPosition, speed: number, cb: LogShowCallback): Promise<void>;
+    /**
+     * Freeze the position (unpins live; a later play resumes from here).
+     *
+     * Frozen means frozen: a show, play or seek still reaching a position
+     * when the pause lands is superseded, so its late answer never moves
+     * the position afterwards (nor starts delivery, nor re-pins to live);
+     * a show's pending retry and a delivery read's retry are dropped too.
+     */
     pause(): void;
     /**
-     * Feed one live event from the host's subscription. While pinned and
-     * playing, it is delivered to the callback immediately (arrival paces
-     * live delivery); otherwise it is retained for later catch-up.
+     * Feed one live event from the host's subscription. It is delivered to
+     * the callback immediately only when the delivery loop has nothing left
+     * to deliver AND it is the very next event (arrival then paces live
+     * delivery); otherwise it is retained and the loop delivers it in its
+     * turn (see LIVE ARRIVALS and DISK FIRST).
+     *
+     * A host's feed is the stream's own, so a body need not name the stream;
+     * but a stamp it does carry must agree with it (its project, source, run
+     * kind, audience, version): an event of another continuum is refused
+     * here as it is on the client's own feed.
      *
      * @param msg - A stamped event message from the live feed.
      */
     ingestLive(msg: LogEvent): void;
-    /** Dispose the session (stops playback, clears caches). */
+    /** Dispose the session (stops playback, clears caches). A second call does nothing. */
     closeEventStream(): void;
 }
 declare class LogApi {
@@ -7172,7 +7395,7 @@ export declare class RocketRideClient extends DAPClient {
      * what its nodes need, under the app's agent key (`app:<appId>/<project_id>`).
      *
      * @param options.pipeline - Pipeline configuration to validate (XOR with app)
-     * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` (on the shell `{ pipe }`)
+     * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` (on the shell, in an app loaded from a deployed version, `{ pipe }`; a dev preview passes `version` itself)
      * @param options.source - Optional override for the source component ID
      * @returns Promise resolving to validation result with errors, warnings,
      *          and resolved component; `credentials` (when any node needs one) says, per node,
@@ -7275,8 +7498,12 @@ export declare class RocketRideClient extends DAPClient {
      * the version shipped, unchanged (see {@link AppPipeRef}). The run uses
      * the connections your organization chose for the app, and a body-sent
      * run of the same app never shares its control. In an app on the shell
-     * pass only `pipe`: the app's client fills `appId` and the version the
-     * shell loaded. No `token` or `appId` option goes with `app`.
+     * loaded from a deployed version, pass only `pipe`: the app's client fills
+     * `appId` and the version the shell loaded. A dev preview has no version
+     * (the server serves only deployed versions and holds no dev state), so
+     * there the app passes `version` itself, a deployed one; a `local.<slug>`
+     * preview has no registry name, so it runs its pipes by body only. No
+     * `token` or `appId` option goes with `app`.
      *
      * @param options - Pipeline execution options
      * @param options.token - Overrides the pipeline-id segment of the task address (the `project_id` of the spec): the run is addressed `developerId.<token>.source`. One segment of letters, digits, `_` and `-`. Not a credential, and NOT the value the result's `token` carries: the developer id and the owner come from the account
@@ -7289,7 +7516,7 @@ export declare class RocketRideClient extends DAPClient {
      * @param options.ttl - Time-to-live in seconds for idle pipelines (optional, server default if not provided; use 0 for no timeout)
      * @param options.pipelineTraceLevel - Trace level: 'none' | 'metadata' | 'summary' | 'full'. When set, captures every lane write and invoke call in the response under '_trace'.
      * @param options.appId - The app this pipeline is run for: its registry name `developerId.slug` (in an app on the shell, the client from `useShellConnection()`/`useClient()` adds it when the call sets none; through `getClient()` pass `useWorkspace().activeAppId` when it is a registry name, and nothing for a `local.<slug>` preview or a first-party app's bare id). Omit it outside an app
-     * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` in place of `pipeline`/`filepath` (on the shell, `{ pipe }`; the app's client fills the rest)
+     * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` in place of `pipeline`/`filepath` (on the shell, in an app loaded from a deployed version, `{ pipe }`: the app's client fills the rest; a dev preview passes `version` itself)
      *
      * @returns Promise resolving to an object whose `token` is the CONTROL ID: an opaque transient handle, valid for the life of the control, that `send()`, `pipe()`, `terminate()`, `getTaskStatus()` and the monitor verbs take. Never persist it: it dies with the control (a terminate, its idle ttl); a restart keeps the control and its id. The task address `developerId.pipelineId[.source]` rides beside it as `address`, and `appId` when the run was started for an app
      * @throws Error if not exactly one of pipeline, filepath or app is provided, if `app` lacks `appId` or `version`, or if `token` or `appId` rides beside `app`
@@ -7355,8 +7582,10 @@ export declare class RocketRideClient extends DAPClient {
      * In an app on the shell, the app's client adds the app's `appId` to a
      * spec call that sets none, as on `use()`. An `app` (an app's own pipe,
      * by reference, as on `use()`) is a spec call the server loads from the
-     * app's version: on the shell pass `{ pipe }` and the app's client fills
-     * `appId` and `version`.
+     * app's version: on the shell, in an app loaded from a deployed version,
+     * pass `{ pipe }` and the app's client fills `appId` and `version`; a dev
+     * preview has no version, so there the app passes `version` itself (as on
+     * `use()`).
      * Data up to `SUBMIT_INLINE_MAX` bytes
      * travels inline in the one request; larger data, and every call with
      * `onSSE`, streams through a pipe on the control the server answered with.
@@ -7376,7 +7605,7 @@ export declare class RocketRideClient extends DAPClient {
      * @param options.env - `ROCKETRIDE_*` overrides (spec calls only)
      * @param options.pipelineTraceLevel - Trace level for this pipeline's requests
      * @param options.appId - The app the spec is run for, `developerId.slug` (spec calls only)
-     * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` (XOR; on the shell `{ pipe }`)
+     * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` (XOR; on the shell, in an app loaded from a deployed version, `{ pipe }`; a dev preview passes `version` itself)
      * @returns The pipe close body plus `token` (the control id: opaque, transient, valid for the life of the control; never persist it), `address`, `resolved`, `team`, `version`, `engineKey`, `converged`, `ignored` and, for a spec run started for an app, `appId`
      * @throws Error when not exactly one of name/pipeline/filepath/app is given, when `app` lacks `appId` or `version` or comes with `appId`, when the retired `team` option is passed, when the server refuses, or when the server does not support `submit`
      *
@@ -7604,6 +7833,30 @@ export declare class RocketRideClient extends DAPClient {
         question: Question;
         onSSE?: (type: string, data: Record<string, unknown>) => Promise<void>;
     }): Promise<PIPELINE_RESULT>;
+    /**
+     * Hear every server event this client receives, beside the caller's own
+     * `onEvent`. For the SDK's own sessions: a `LogEventStream` takes its
+     * stream's live events from here, so a host never has to route them in.
+     *
+     * @param listener - Called synchronously with each event message, in arrival order.
+     * @returns A function that removes the listener.
+     * @internal
+     */
+    subscribeEvents(listener: (message: DAPMessage) => void): () => void;
+    /**
+     * Hear every completed login of this client (the first, and each one
+     * after a dropped connection), beside the caller's own `onConnected`.
+     * For the SDK's own sessions: a `LogEventStream` reads the disk again
+     * for whatever was recorded while the connection was down. It is on
+     * the client's public type (and so in the contract floors) only because
+     * the session is a separate class and has to call it; an application
+     * uses `onConnected`.
+     *
+     * @param listener - Called synchronously once the login is accepted and the monitors are subscribed again.
+     * @returns A function that removes the listener.
+     * @internal
+     */
+    subscribeConnected(listener: () => void): () => void;
     /**
      * Handle incoming events from the RocketRide server.
      */
@@ -13026,6 +13279,8 @@ export declare function createPrefsHub(bus: IPrefsBus): IPrefsHub;
 export declare function usePref<M, K extends keyof M & string>(store: TypedPrefsStore<M>, key: K): M[K] | undefined;
 /** Prefs key: the one ordered toolbar list. */
 export declare const DEV_TOOL_PINS_KEY = "devToolPins";
+/** Marks an entry the host bundle carries (builtin tool or chrome container). */
+export declare const BUILTIN_PIN_PREFIX = "builtin.";
 /**
  * The chrome container id for a pin id — the inverse of {@link pinIdOf}.
  *
@@ -13040,6 +13295,18 @@ export declare function containerIdOf(pinId: string): string;
  * @returns The pins, or an empty list.
  */
 export declare function readDevToolPins(prefs: Record<string, unknown> | undefined): string[];
+/**
+ * Whether a prefs bag holds a toolbar list at all.
+ *
+ * ABSENT is not EMPTY: a stored list, even `[]`, is the person's own. A value
+ * that is not a list (which no writer produces) reads as no list, as
+ * {@link readDevToolPins} reads it as empty.
+ *
+ * @param prefs - A HYDRATED prefs snapshot: a bag whose partition has not
+ *                loaded yet holds no list whatever the file says.
+ * @returns True when the bag carries the list.
+ */
+export declare function hasDevToolPins(prefs: Record<string, unknown> | undefined): boolean;
 /**
  * Reads the list a host shows: the stored one, or, while the workspace has
  * none, today's default with the default store tools added where a first
@@ -13494,6 +13761,19 @@ export interface ClientOpMap extends ShellOpMap {
         pos: number | "live" | null;
         speed: number;
     }, void>;
+    /** "Show this time, and play forward" (the SDK's `LogEventStream.show`):
+     *  ONE `{ snapshot }` item, then `{ event }` items, on the realm's
+     *  `log.event.<sessionId>` op. Resolves once the position is reached and
+     *  delivery started (or a retry is pending), NOT at stream completion.
+     *  `showId` names this show: it is stamped on every item emitted for
+     *  it, so the realm drops items of a show it already replaced that are
+     *  still in flight on the session's one channel. */
+    "client.log.streamShow": ShellOpSpec<{
+        sessionId: string;
+        pos: number | "live";
+        speed: number;
+        showId?: number;
+    }, void>;
     "client.log.streamPause": ShellOpSpec<{
         sessionId: string;
     }, void>;
@@ -13800,6 +14080,13 @@ export interface ExplorerEntry {
     /** Optional unique identifier for the document. */
     documentId?: string;
     /**
+     * The row's display name, when the document names itself (a pipeline's
+     * `name`, as an app's manifest names the app). Absent: the file name,
+     * through {@link ExplorerConfig.displayName}. The path stays in the
+     * row's tooltip.
+     */
+    label?: string;
+    /**
      * Optional child items displayed under this entry when expanded.
      * For pipeline apps: source components.  For other apps: layers, tracks, etc.
      */
@@ -14054,7 +14341,7 @@ export type LayoutNode = LayoutLeaf | LayoutSplit;
 type Public<T> = {
     [K in keyof T]: T[K];
 };
-type LateDocumentsVerbs = "requestCloseEditor" | "requestCloseGroup" | "saveActiveDocument" | "flushPersistence";
+type LateDocumentsVerbs = "requestCloseEditor" | "requestCloseGroup" | "saveActiveDocument" | "flushPersistence" | "destroyed" | "setLabel";
 type DocumentsLike = Omit<Public<Documents>, LateDocumentsVerbs> & Partial<Pick<Public<Documents>, LateDocumentsVerbs>>;
 /** Complete documents model state. */
 export interface DocumentsState {
@@ -14191,6 +14478,12 @@ export declare class Documents {
      */
     getState(): DocumentsState;
     /**
+     * True once destroy() ran: the app tore this instance down (a team
+     * switch, signing out). Its documents leave the state then, but none was
+     * closed, so an editor's save still on its way is kept.
+     */
+    get destroyed(): boolean;
+    /**
      * Returns a single document by URI, or undefined.
      *
      * @param uri - The document URI.
@@ -14281,6 +14574,16 @@ export declare class Documents {
      * @returns Resolves when the save completed (or there was nothing to do).
      */
     saveActiveDocument(): Promise<void>;
+    /**
+     * Set the tab label of every editor showing `uri`, for a document that
+     * names itself (a pipeline's `name`, as an app's manifest names the
+     * app). The URI's file name is the label until this is called; an empty
+     * label goes back to it. A URI with no open editor changes nothing.
+     *
+     * @param uri   - The document URI.
+     * @param label - The display name, or '' for the file name.
+     */
+    setLabel(uri: string, label: string): void;
     /**
      * Force-remove a document and all its editors from state, regardless of
      * dirty status. Used when the backing file has been deleted from disk —
@@ -16909,6 +17212,60 @@ export interface IGridConfigClearDetail {
  * @returns A persistence adapter for one or more DataGrids.
  */
 export declare function createMessageGridPersistence(): IDataGridPersistence;
+type ChatRequest = (text: string, onStatus: ChatStatusSink, turn: ChatTurn) => Promise<TextResult[]>;
+/** Options for a TurnController. */
+export interface TurnControllerOptions {
+    /** The saved conversation to start from. */
+    initialMessages?: ChatMessage[];
+    /** The request for a turn, read when the turn begins, so the host's latest one runs. */
+    request: () => ChatRequest;
+    /** Overrides STOP_GRACE_MS; tests pass 0. */
+    stopGraceMs?: number;
+}
+interface ChatSnapshot {
+    readonly messages: ChatMessage[];
+    readonly phase: ChatTurnPhase;
+    readonly returned: ChatTurnView["returned"];
+    /** The running turn's waiting cards, oldest first; [] when none. */
+    readonly asks: readonly ChatAskView[];
+}
+/** One chat's rows and its single turn slot. */
+export declare class TurnController {
+    constructor(o: TurnControllerOptions);
+    /** Adds a change listener; returns its unsubscribe. */
+    readonly subscribe: (listener: () => void) => (() => void);
+    /** The current rows, phase and hand-back. */
+    readonly snapshot: () => ChatSnapshot;
+    /** The composer's unsent text (`ChatTurnView.draft`), which outlives a composer drawn again. */
+    readonly draft: {
+        get: () => string;
+        set: (text: string) => void;
+    };
+    /** Sends a user message: it opens a turn when the chat is idle, and queues otherwise. */
+    send(text: string): void;
+    /**
+     * Hands every queued message back to the composer and stops the running turn by aborting its
+     * signal. While stopping it still hands back, so teardown's stop leaves nothing to run next.
+     */
+    stop(): void;
+    /**
+     * Answers a waiting card: it leaves the bottom of the thread, its row goes
+     * into the thread (before any queued row), and the request hears the
+     * answer. An id that no longer waits does nothing.
+     *
+     * @param id - The card's id, from the snapshot.
+     * @param answer - The button the user pressed, or the request's own approve().
+     */
+    answerAsk(id: number, answer: Exclude<ChatAskAnswer, "stopped">): void;
+    /** Takes a queued message out and hands its text back to the composer. */
+    editQueued(id: number): void;
+    /** Takes a queued message out. */
+    removeQueued(id: number): void;
+    /** Adds a system row. */
+    addSystemMessage(text: string): void;
+    /** Drops any turn without a closing row and leaves only the welcome row. */
+    clear(welcome: string): void;
+}
 /** A single message in the conversation. */
 export interface ChatMessage {
     /** Unique monotonic ID — never collides even within the same millisecond. */
@@ -16928,6 +17285,13 @@ export interface ChatMessage {
     /** When true, the message renders as an in-thread error Banner instead of a bubble. */
     isError?: boolean;
     /**
+     * On a user row: sent while a turn was running, and not yet taken by it.
+     * Queued rows are always the last rows of the list. A load clears the flag.
+     */
+    queued?: true;
+    /** On a bot row: a card under the bubble, saved with the row. The view shows it; the host's onCardAction handles its links and buttons. */
+    card?: ChatCard;
+    /**
      * Host-drawn content inside the bubble (an upload list, a progress line,
      * a result layout). Plain JSON data, so a conversation saves verbatim;
      * the host draws it through `MessageList`'s `renderBody`. A message whose
@@ -16935,6 +17299,31 @@ export interface ChatMessage {
      */
     body?: ChatMessageBody;
 }
+/** A card under a bot row: how the request that wrote it ended. The shell knows nothing of what it means. */
+export interface ChatCard {
+    /** The colour of its heading. */
+    tone: "success" | "danger" | "info" | "neutral";
+    /** The heading ("Done", "Needs you"). */
+    title: string;
+    /** Short lines under the heading. */
+    lines?: string[];
+    /** Workspace paths, shown as links. */
+    files?: string[];
+    /** Buttons; a disabled one shows but does nothing. */
+    actions?: Array<{
+        id: string;
+        label: string;
+        disabled?: boolean;
+    }>;
+}
+/** A press on a card: one of its file links, or one of its buttons by id. */
+export type ChatCardAction = {
+    kind: "file";
+    path: string;
+} | {
+    kind: "action";
+    id: string;
+};
 /** The data behind a host-drawn bubble body (see {@link ChatMessage.body}). */
 export interface ChatMessageBody {
     /** What the body is, as the host names it (e.g. 'upload', 'answer'). */
@@ -16966,6 +17355,10 @@ export interface IChatViewProps {
     emptySlot?: React$1.ReactNode;
     /** Optional node rendered before the input field (reserved for future attachments). */
     leadingInputSlot?: React$1.ReactNode;
+    /** Turn controls from `useChatMessages().turn`: Stop (and Esc) while a turn runs, and Edit and Remove on queued messages. Without it the view is v0's. */
+    turn?: ChatTurnView;
+    /** Handles a press on a row's card. Without it the card's links and buttons show disabled. */
+    onCardAction?: (messageId: number, action: ChatCardAction) => void;
 }
 /** Options for useChatMessages. */
 export interface UseChatMessagesOptions {
@@ -16976,9 +17369,92 @@ export interface UseChatMessagesOptions {
     /**
      * Injected transport: when provided, sendMessage awaits this instead of the
      * built-in chat API (the `client`/`authToken` arguments are then unused).
-     * Each returned TextResult renders as one bot message.
+     * Each returned TextResult renders as one bot message. The hook always passes a status sink
+     * ({@link ChatStatusSink}) and the running turn; both are typed optional only because v0 is frozen.
      */
-    request?: (text: string) => Promise<TextResult[]>;
+    request?: (text: string, onStatus?: ChatStatusSink, turn?: ChatTurn) => Promise<TextResult[]>;
+    /**
+     * A chat that outlives the component showing it: one conversation drawn again by a layout change,
+     * or shown in two tabs. The hook shows and drives it, makes no controller of its own, and never stops
+     * it; its owner does. Leave it out and the hook makes one (returned as `controller`), which it stops on
+     * unmount unless the caller has passed it back by then. When given, `initialMessages` and `request` are
+     * the controller's own business. Pass the same controller on every render.
+     */
+    controller?: TurnController;
+}
+type ChatStatusSink = (type: string, text: string) => void;
+/** A question for the user's OK, as an injected request asks it. The shell knows nothing of what it means. */
+export interface ChatAskCard {
+    /** The action and its target, in the user's words ("Publish Daybook v3 to everyone"). The answered line repeats it. */
+    readonly title: string;
+    /** What happens, in a sentence or two, shown under the title while the card waits. */
+    readonly detail?: string;
+    /** The label of an "Always allow" button, when the request offers one ("Always allow schedule changes"). */
+    readonly alwaysLabel?: string;
+}
+/** How a card ended. 'stopped': the turn ended first (Stop, the turn settling, a clear, an unmount), so nobody answered it. */
+export type ChatAskAnswer = "approve" | "always" | "deny" | "stopped";
+/** A card the request is waiting on. */
+export interface ChatAsking {
+    /** Settles once, with how the card ended. Never rejects. */
+    readonly answer: Promise<ChatAskAnswer>;
+    /**
+     * Answers approve for the user, when something the request reads changed so
+     * the card no longer needs asking (the user switched the agent to Auto). The
+     * card closes as approved. Does nothing once the card has ended.
+     */
+    approve(): void;
+}
+interface ChatAskView {
+    /** The card's id, for `answerAsk`. */
+    readonly id: number;
+    readonly card: ChatAskCard;
+}
+/**
+ * The running turn, as an injected `request` sees it. Once the turn settles
+ * (its answer or error, or Stop's grace running out) it is inert: the status
+ * sink drops rows and `takeQueued` returns [].
+ */
+export interface ChatTurn {
+    /** The rows before this turn's opening user row: the conversation the turn answers in. */
+    readonly history: readonly ChatMessage[];
+    /** Aborted when the user stops the turn, or the chat stops it: a chat the hook made stops when its component unmounts, and a passed-in controller when its owner stops it. */
+    readonly signal: AbortSignal;
+    /**
+     * Takes the messages the user sent since the turn began (or since the last
+     * take), oldest first. They then belong to this turn and never open one of
+     * their own. Returns [] once the turn is stopping.
+     */
+    takeQueued(): string[];
+    /**
+     * Shows a "Needs your OK" card at the bottom of the thread and waits for
+     * the user. The card is not a row: it lives on the turn, is never saved,
+     * and ends with the turn. Once answered, one status row records it
+     * ("Approved: …", "Denied: …", "Not answered: …"). Asked on a turn that is
+     * stopping or settled, it shows nothing and answers 'stopped' at once.
+     */
+    ask(card: ChatAskCard): ChatAsking;
+}
+type ChatTurnPhase = "idle" | "running" | "stopping";
+interface ChatTurnView {
+    readonly phase: ChatTurnPhase;
+    /** Text handed back to the composer by Stop (every queued message) or Edit (one); a new `id` each time. */
+    readonly returned: {
+        readonly id: number;
+        readonly text: string;
+    } | null;
+    stop(): void;
+    editQueued(id: number): void;
+    removeQueued(id: number): void;
+    /** The cards waiting in the running turn, oldest first. While any waits the typing indicator reads "Waiting for your OK". */
+    readonly asks: readonly ChatAskView[];
+    /** Answers a waiting card (its buttons). An id that no longer waits does nothing, so a click after Stop is ignored. */
+    answerAsk(id: number, answer: Exclude<ChatAskAnswer, "stopped">): void;
+    /** The composer's unsent text, held by the chat, so a composer drawn again by a layout change starts from it. Without it the composer keeps its own. */
+    readonly draft?: {
+        get(): string;
+        set(text: string): void;
+    };
 }
 export interface TextResult {
     text: string;
@@ -16990,7 +17466,9 @@ export interface TextResult {
  * @param props - {@link IChatViewProps}. The composer is disabled whenever
  *   `isConnected` is false; `emptyTitle` / `emptyDescription` configure the
  *   EmptyState for new conversations; `leadingInputSlot` is rendered before the
- *   input (reserved for future attachments).
+ *   input (reserved for future attachments); `turn` adds Stop (and Esc) while
+ *   a turn runs and Edit and Remove on queued messages; `onCardAction` handles
+ *   the links and buttons of a row's card.
  * @returns The chat view element.
  */
 export declare const ChatView: React$1.FC<IChatViewProps>;
@@ -17003,6 +17481,9 @@ interface MessageListProps {
     emptyDescription?: string;
     /** Rich replacement for the stock EmptyState (e.g. example-prompt cards). */
     emptySlot?: React$1.ReactNode;
+    /** Turn controls, for the queued messages' Edit and Remove and the typing label. */
+    turn?: ChatTurnView;
+    onCardAction?: (messageId: number, action: ChatCardAction) => void;
     /** Draws a message's host `body` inside its bubble (see ChatMessage.body). */
     renderBody?: ChatMessageBodyRenderer;
 }
@@ -17019,6 +17500,8 @@ export interface ChatInputFieldProps {
     placeholder?: string;
     /** Optional node rendered before the input field (reserved for attachments). */
     leadingInputSlot?: React$1.ReactNode;
+    /** Turn controls: a Stop button and Esc while a turn runs, text handed back by Stop or Edit lands in the box, and the box keeps its text in `turn.draft` when it has one. */
+    turn?: ChatTurnView;
     /** When true, Send is enabled with no text (e.g. files are attached) and sends ''. */
     allowEmpty?: boolean;
     /** Optional one-line hint under the row (e.g. what the agent takes). */
@@ -17085,15 +17568,23 @@ interface UseChatMessagesReturn {
     sendMessage: (text: string, client: any, authToken: string) => Promise<void>;
     clearMessages: () => void;
     addSystemMessage: (text: string) => void;
+    /** Turn controls for ChatView's `turn` prop: Stop, Edit and Remove on queued messages, and the running turn's waiting cards. */
+    turn: ChatTurnView;
+    /**
+     * The chat this hook drives: the `controller` passed in, or the one the hook made. A caller that
+     * keeps it and passes it back as `controller` keeps the chat, and its running turn, past this
+     * component's unmount.
+     */
+    controller: TurnController;
 }
 /**
- * Manages chat message state and RocketRide API communication.
- *
- * IMPORTANT: always use the internal updateMessages helper — never call
- * setMessages directly. Direct setMessages calls bypass the messagesRef
- * sync and will cause sendMessage to build history from a stale snapshot.
+ * Manages one chat's transcript and its single turn, over a TurnController.
+ * One turn runs at a time: a send during a turn adds a queued message, which
+ * the running request may take and which otherwise runs next. Unmounting
+ * stops a running turn of a controller the hook made; a controller the
+ * caller passes in (`controller`) is the caller's, and only the caller stops it.
  */
-export declare function useChatMessages({ welcomeMessage, initialMessages, request }?: UseChatMessagesOptions): UseChatMessagesReturn;
+export declare function useChatMessages(options?: UseChatMessagesOptions): UseChatMessagesReturn;
 /** Props for the {@link ConnectionCard} component. */
 export interface IConnectionCardProps {
     /** Optional source icon (rendered at 30px, inherits the card's icon colour). */
@@ -18002,6 +18493,12 @@ interface INodeConfigFormProps {
     nodeName?: string;
     /** Expose-chip support; absent → no chips (hosts without a parameters map). Optional. */
     exposure?: INodeConfigExposure;
+    /**
+     * The container's own inline notes, by field path, shown at the field as
+     * its message when the field has none of its own (a connection whose key
+     * must be entered again). Optional.
+     */
+    notes?: Readonly<Record<string, string>>;
 }
 /**
  * Renders the node configuration form.
@@ -18619,10 +19116,17 @@ export interface DesktopAdapter {
      * 'reload-required' when only a fresh boot can register the change.
      */
     applyVersionOverride?(appId: string, moduleId: string, override: DesktopVersionOverride | null): string | void;
-    /** Add a reachable app to the user's desktop (the first-use answer starts a desktop with this). */
-    addApp?(appId: string): void;
-    /** Remove an app from the user's desktop (keeps any subscription). */
-    removeApp?(appId: string): void;
+    /**
+     * Add a reachable app to the user's desktop (the first-use answer starts a
+     * desktop with this). A returned promise that rejects tells the desktop the
+     * add failed, and it names the app to the person.
+     */
+    addApp?(appId: string): void | Promise<void>;
+    /**
+     * Remove an app from the user's desktop (keeps any subscription). The
+     * first-use answer waits for a returned promise; the tile's Remove does not.
+     */
+    removeApp?(appId: string): void | Promise<void>;
     /** Cancel a paid app's subscription (also removes it from the desktop). */
     unsubscribeApp?(appId: string): void;
     /** Subscription status for an app ('past_due' blocks launch). */

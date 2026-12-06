@@ -47,7 +47,7 @@
  * real `openEventStream` for DVR.
  */
 
-import type { TaskEventMessage, TaskEventSession } from './useTaskEvents';
+import type { TaskEventMessage, TaskEventSession, TaskShowItem } from './useTaskEvents';
 
 /**
  * Retained live events. Past this the oldest fifth is dropped in one splice,
@@ -114,10 +114,42 @@ export function createLiveEventStore(): LiveEventStore {
 		let watermark = 0;
 		let sink: Sink | null = null;
 		let attached = true;
+		/**
+		 * Which transport call owns the sink: the stand-in's side of the
+		 * SDK session's OWNERSHIP rule (one generation, the last transport
+		 * call wins). Every seek, show, play, pause and close takes a new
+		 * token, so a show or play still reaching its position when one of
+		 * them lands sees it is stale and delivers nothing: no snapshot,
+		 * and no sink re-installed after a seek, a pause or a close.
+		 */
+		let transport = 0;
 
+		/**
+		 * Move this view's watermark. 'live' means the tail — everything
+		 * already observed counts as delivered. A numeric position rewinds
+		 * to the first retained event at-or-after it, which is as far back
+		 * as a live-only session can honestly go.
+		 */
+		const position = async (pos: number | 'live'): Promise<void> => {
+			if (pos === 'live') {
+				watermark = buffer.length;
+				return;
+			}
+			let index = 0;
+			while (index < buffer.length && eventTimeOf(buffer[index]) < pos) index++;
+			watermark = index;
+		};
+
+		/**
+		 * Hand the sink everything past the watermark. The sink may itself
+		 * take the transport (a seek, a pause, a re-show or a play from
+		 * inside the callback): that ends THIS drain at once, so a cleared
+		 * sink is never called, the watermark the call positioned is left
+		 * where it put it, and a replacement delivers the rest itself.
+		 */
 		const drain = (): void => {
-			if (!sink) return;
-			while (watermark < buffer.length) {
+			const owner = transport;
+			while (sink && owner === transport && watermark < buffer.length) {
 				const message = buffer[watermark];
 				watermark++;
 				sink({ event: message });
@@ -140,19 +172,16 @@ export function createLiveEventStore(): LiveEventStore {
 			},
 
 			/**
-			 * Move this view's watermark. 'live' means the tail — everything
-			 * already observed counts as delivered. A numeric position rewinds
-			 * to the first retained event at-or-after it, which is as far back
-			 * as a live-only session can honestly go.
+			 * Position this view (see `position`). A seek only positions: it
+			 * takes the transport, so delivery stops at once and nothing is
+			 * delivered until the next `play` or `show`. Left installed, the
+			 * sink would get the rewound events replayed by the next ingest,
+			 * and the play that follows the seek would miss them.
 			 */
 			async seek(pos: number | 'live'): Promise<void> {
-				if (pos === 'live') {
-					watermark = buffer.length;
-					return;
-				}
-				let index = 0;
-				while (index < buffer.length && eventTimeOf(buffer[index]) < pos) index++;
-				watermark = index;
+				transport++;
+				sink = null;
+				await position(pos);
 			},
 
 			/**
@@ -181,7 +210,41 @@ export function createLiveEventStore(): LiveEventStore {
 			 * for the hook's next nudge.
 			 */
 			async play(pos: number | 'live' | undefined, _speed: number, cb: Sink): Promise<void> {
-				if (pos !== undefined) await session.seek(pos);
+				const token = ++transport;
+				if (pos !== undefined) {
+					// A play that repositions takes the sink at once: the seek
+					// below rewinds the watermark, and an ingest that landed
+					// while it is awaited (a sibling view feeds the same store)
+					// would otherwise replay those events to the callback this
+					// play replaces, and move the watermark past them. A
+					// positionless play (a resume) has no such gap.
+					sink = null;
+					await position(pos);
+					// A seek, a pause, a close or a later play/show landed meanwhile
+					if (token !== transport) return;
+				}
+				sink = cb;
+				drain();
+			},
+
+			/**
+			 * Show a position and play forward, over what this view has observed:
+			 * one snapshot of the status at the position, then the retained events
+			 * after it and every later arrival. The same contract as the
+			 * server-backed session's `show`, without recorded history.
+			 */
+			async show(pos: number | 'live', _speed: number, cb: (item: TaskShowItem) => void): Promise<void> {
+				const token = ++transport;
+				sink = null;
+				await position(pos);
+				if (token !== transport) return;
+				const status = await session.getStatus();
+				// A pause, a close or a later play/show replaced this show while
+				// it was reaching its position: it delivers nothing
+				if (token !== transport) return;
+				cb({ snapshot: { position: pos === 'live' ? Date.now() / 1000 : pos, status } });
+				// The snapshot handler may itself have replaced the show
+				if (token !== transport) return;
 				sink = cb;
 				drain();
 			},
@@ -213,6 +276,7 @@ export function createLiveEventStore(): LiveEventStore {
 
 			/** Stop delivering to this view; `play` resumes from the watermark. */
 			pause(): void {
+				transport++;
 				sink = null;
 			},
 
@@ -231,6 +295,7 @@ export function createLiveEventStore(): LiveEventStore {
 			 * by whoever owns the stream identity.
 			 */
 			closeEventStream(): void {
+				transport++;
 				sink = null;
 				attached = false;
 				views.delete(handle);

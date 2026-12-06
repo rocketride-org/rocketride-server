@@ -548,7 +548,12 @@ class NodeFiles:
 
     def write(self, path: str, data: bytes) -> None:
         """
-        Write a file, replacing it.
+        Write a file, replacing it whole or not at all.
+
+        The file is replaced only when every byte was sent: a write that fails
+        partway (a chunk the server refused, the channel lost, the node
+        interrupted) is discarded (``discard_write``), the file keeps its old
+        content, and the failure is raised as it was.
 
         Args:
             path: The file inside the scope's .node-storage (it may begin with a scope word).
@@ -559,8 +564,15 @@ class NodeFiles:
             view = memoryview(bytes(data))
             for start in range(0, len(view), _chunk):
                 self.write_chunk(handle, view[start : start + _chunk].tobytes())
-        finally:
-            self.close_write(handle)
+        except BaseException:
+            # Partway: drop what was sent, never commit it. Best-effort, so the node's own failure is what is
+            # raised; a discard that cannot reach the server is done by the binding's end, which discards too
+            try:
+                self.discard_write(handle)
+            except Exception:  # noqa: S110
+                pass
+            raise
+        self.close_write(handle)
 
     def put_json(self, path: str, value: Any) -> int:
         """
@@ -631,6 +643,16 @@ class NodeFiles:
     def close_write(self, handle: str) -> None:
         """Commit and close a file opened with ``open_write``."""
         self._call('fs_close', handle=handle, mode='w')
+
+    def discard_write(self, handle: str) -> None:
+        """
+        Close a file opened with ``open_write`` WITHOUT committing it: the file keeps its old content.
+
+        For a streaming write whose source failed partway: what was written
+        so far never reaches the file. A handle left open is discarded the
+        same way when the call ends.
+        """
+        self._call('fs_discard', handle=handle)
 
     # ---- The tree ----------------------------------------------------------
 

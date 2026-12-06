@@ -138,7 +138,7 @@ ENV_UNREFERENCED = 'ROCKETRIDE_BUILD_ROOT'
 #: server hands it on purpose (``CONST_SUBPROCESS_ENV_NAMES`` in task_engine.py;
 #: ``RR_MOCK`` is the test-mock directory the node-test launcher sets), and
 #: ``RR_BASE_URL``, which the engine's own web server sets to its own address.
-ENGINE_RR_NAMES = frozenset({'RR_CORS_ORIGINS', 'RR_OAUTH_BROKER_URL', 'RR_PROC_PRIVATE', 'RR_MOCK', 'RR_BASE_URL'})
+ENGINE_RR_NAMES = frozenset({'RR_CORS_ORIGINS', 'RR_PROC_PRIVATE', 'RR_MOCK', 'RR_BASE_URL'})
 
 #: The database plumbing the server removes from an engine's environment by name.
 STRIPPED_DB_NAMES = frozenset(

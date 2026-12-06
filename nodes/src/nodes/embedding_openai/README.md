@@ -40,7 +40,7 @@ model name to the OpenAI endpoint and fails at that model's first use, in its pr
 
 ## Configuration
 
-Select the profile used for both document ingestion and question embedding. The wrapper reads the profile’s configured model and token limit, and probes a model with `dummy` the first time it is used, to discover its vector size; account for that one small request per model.
+Select the profile used for both document ingestion and question embedding. The wrapper reads the profile’s configured model. The token limit it windows long inputs by is LangChain's `OpenAIEmbeddings.embedding_ctx_length` (8191 tokens), not the profile's `tokens` value; for the three supported models the two agree. It probes a model with `dummy` the first time it is used, to discover its vector size; account for that one small request per model.
 
 ### Model
 

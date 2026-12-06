@@ -49,6 +49,12 @@ bool ProxySigner::SignRequest(Aws::Http::HttpRequest &request) const {
     request.SetHeaderValue(egress::CredentialHeader, m_label);
     request.SetHeaderValue(egress::EngineHeader, m_token);
 
+    // The binding the request is made for, read as it is sent (R396): the
+    // one current on this thread, or the one a task carried from where it
+    // was submitted (BindingExecutor); NoBinding for engine-level work, so
+    // the request always names a binding part (it is hooked)
+    request.SetHeaderValue(egress::BindingHeader, egress::sentBinding());
+
     // An aws-chunked body with a trailing checksum names its trailer; any
     // other body is sent unhashed
     request.SetHeaderValue(
@@ -148,7 +154,8 @@ ErrorOr<SharedPtr<Aws::S3::S3Client>> IBaseInstance::getClient(
         // IMDS off and a fixed region the SDK asks no instance metadata
         // service, profile or variable for a region; the system proxy is
         // never used (allowSystemProxy is off by default), so the engine's
-        // HTTPS_PROXY, the proxy's CONNECT listener, is never in the way
+        // HTTPS_PROXY (the server's own proxy today, the CONNECT listener
+        // once E8, R77, points it there) is never in the way
         Aws::Client::ClientConfigurationInitValues init;
         init.shouldDisableIMDS = true;
         Aws::Client::ClientConfiguration clientCfg{init};
@@ -184,6 +191,13 @@ ErrorOr<SharedPtr<Aws::S3::S3Client>> IBaseInstance::getClient(
             Aws::Client::RequestChecksumCalculation::WHEN_REQUIRED;
         clientCfg.checksumConfig.responseChecksumValidation =
             Aws::Client::ResponseChecksumValidation::WHEN_REQUIRED;
+
+        // Step 5b: a task the SDK runs on its own threads (an async call)
+        // carries the binding current where it was submitted (R396), so
+        // the signer names it there as on the calling thread. The SDK's
+        // own executor still runs it
+        clientCfg.executor =
+            Aws::MakeShared<BindingExecutor>(AllocTag, clientCfg.executor);
 
         // Step 6: path style (the bucket is the path's first segment, which
         // the connection's rules read), through the proxy signer
@@ -243,10 +257,23 @@ Error IBaseEndpoint::beginEndpoint(OPEN_MODE openMode_) noexcept {
 ///		connection's now, which the node never sees, so the key is the
 ///		buckets the node reaches, sorted (and a target's store path):
 ///		it keys the endpoint's URL and its key store. A node converted
-///		from the old url and access key gets a new key, and so one full
-///		scan
+///		from the old url and access key keeps its old key instead (the
+///		server fills its stateKey), so it neither scans in full again nor
+///		names its objects anew
 //-----------------------------------------------------------------
 Error IBaseEndpoint::getConfigSubKey(Text &key) noexcept {
+    // A converted node keeps its old key (O14/A9), as the old node made it
+    // (base.cpp:173-181 @ ae8ec0dd78): the url and access key the server
+    // filled in, and a target's store path after them. Its delta state and
+    // every object URL stay where they were
+    if (m_storeConfig.stateKey) {
+        if (config.serviceMode == SERVICE_MODE::SOURCE)
+            key = m_storeConfig.stateKey;
+        else
+            key = _ts(m_storeConfig.stateKey, "/", config.storePath);
+        return {};
+    }
+
     auto buckets = m_storeConfig.buckets;
     std::sort(buckets.begin(), buckets.end());
     Text joined;

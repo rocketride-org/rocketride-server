@@ -63,7 +63,7 @@ import json
 import threading
 
 from rocketlib import IInstanceBase, debug, error, monitorUser, warning, tool_function
-from sqlalchemy import MetaData, Table as SQLTable, insert, text
+from sqlalchemy import MetaData, Table as SQLTable, insert
 from sqlalchemy.exc import NoSuchTableError, SQLAlchemyError
 
 from ai.common.schema import Answer, Question, QuestionType
@@ -71,7 +71,12 @@ from ai.common.table import Table
 from ai.common.utils import parse_bool
 from rocketlib.types import IInvokeLLM
 
-from .db_connection import GENERATED_QUERY_IN_TRANSACTION, GeneratedQueryInTransactionError, PipeConnection
+from .db_connection import (
+    GENERATED_QUERY_IN_TRANSACTION,
+    GeneratedQueryInTransactionError,
+    PipeConnection,
+    exec_as_written,
+)
 from .db_global_base import DEFAULT_MAX_EXECUTE_ROWS, DatabaseGlobalBase
 from .sql_safety import is_sql_safe
 
@@ -684,17 +689,18 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
     def _validateExecuteParams(params: Any) -> None:
         """Reject a ``params`` argument that is not an array before anything is dispatched.
 
-        ``to_sqlalchemy_text`` rewrites ``$n`` into a bind by indexing
-        ``params[n - 1]``, so a JSON object raised ``KeyError: 0`` from inside
-        the rewriter -- which told the caller nothing.
+        The binding (``db_connection._execute_bound``) reads ``$n`` as
+        ``params[n - 1]``, so a JSON object would fail from inside it with an
+        error that tells the caller nothing.
 
-        The placeholder range check is ``to_sqlalchemy_text``'s own and applies
-        when ``params`` is non-empty. It is quote-aware -- a ``$n`` inside a
-        string literal, a quoted identifier, a dollar-quoted body or a comment
-        is not a placeholder -- and an index past ``len(params)`` raises
+        The placeholder range check is the binding's own and applies when
+        ``params`` is non-empty. Only a ``$n`` that is code by the dialect's
+        lexical rules is a placeholder -- one inside a string literal, a quoted
+        identifier, a dollar-quoted body or heredoc, or a comment is not -- and
+        an index past ``len(params)`` raises
         ``ValueError('placeholder $n out of range for k param(s)')``. ``None``
-        and an empty list mean "no binds": the rewrite is skipped entirely, so a
-        literal ``$1`` reaches the driver unchanged and the driver's own
+        and an empty list mean "no binds": the statement is sent exactly as
+        written, so a literal ``$1`` reaches the database unchanged and its own
         complaint is what the caller gets back.
         """
         if params is None:
@@ -1246,7 +1252,9 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
             # read-only and time-limited for this one statement
             with self._pipeConnection().generated() as conn, self.IGlobal.read_only_connection(conn) as read_only:
                 # Step 2: the rows are read before the block ends and the read-only session is put back
-                result = read_only.execute(text(query))
+                # Sent as written, never through text(), which reads a :name inside a literal as a bind; on
+                # ClickHouse through the path that carries the block's readonly and time-limit settings
+                result = exec_as_written(read_only, query)
                 rows = result.fetchall()
                 column_names = result.keys()
                 return [dict(zip(column_names, row)) for row in rows]

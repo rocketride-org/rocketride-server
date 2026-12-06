@@ -69,6 +69,9 @@ The model settings (the selector, a custom model id and its token limits) and th
 | OpenAI: o3 Pro | `o3-pro` | 200,000 | 100,000 |
 | OpenAI: o4 Mini High | `o4-mini-high` | 200,000 | 100,000 |
 | OpenAI: GPT-5.2 Chat | `gpt-5.2-chat` | 128,000 | 32,000 |
+| GPT-6.1 Sol | `gpt-6.1-sol` | 1,050,000 | 128,000 |
+| GPT-6 Sol | `gpt-6-sol` | 1,050,000 | 128,000 |
+| GPT-6 Luna | `gpt-6-luna` | 1,050,000 | 128,000 |
 | OpenAI: GPT-6 Astra | `gpt-6-astra` | 1,050,000 | 128,000 |
 | OpenAI: GPT-6 Astra Pro | `gpt-6-astra-pro` | 1,050,000 | 128,000 |
 | Custom model | _(user-specified)_ | editable | editable |

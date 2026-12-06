@@ -24,7 +24,7 @@ The real field is `modelTotalTokens`, and the key nests under the profile.
 **Wrong:** `validate()` rejects unknown field / the limit is ignored.
 **Right:** fetch the schema (`describe_component llm_openai` / the shim), read `Pipe.schema` +
 `dependencies.profile.oneOf`, set
-`{"profile":"openai-4o","openai-4o":{"apikey":"${ROCKETRIDE_OPENAI_KEY}"}}`.
+`{"profile":"openai-4o","openai-4o":{"modelTotalTokens":4096}}`.
 
 ## ❌ Putting the control array on the agent
 > `agent_rocketride` config lists its `llm` and `tools`.
@@ -44,9 +44,9 @@ quote it. Submitted ≠ succeeded.
 **Right:** dismissed = unanswered = STOP. Re-present the cost gate and wait.
 
 ## ❌ Hardcoding a secret
-> `"apikey": "sk-..."`
-**Wrong:** leaks the key; breaks env substitution.
-**Right:** `"apikey": "${ROCKETRIDE_OPENAI_KEY}"` and set the env var.
+> `"apikey": "sk-..."` (or `"apikey": "${ROCKETRIDE_OPENAI_KEY}"`)
+**Wrong:** a literal leaks the key into the pipe file; either way the node no longer takes an `apikey`, so conversion drops it with a warning.
+**Right:** the key is a connection: the user adds it in Settings > Agent Connections and chooses it for the node (over MCP, `list_integrations` gives the setup steps to relay). The config names no key.
 
 ## ❌ Blocking the event loop when running
 > Using `input("Question: ")` or `time.sleep` inside the async run.
