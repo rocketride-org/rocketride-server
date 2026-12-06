@@ -10,7 +10,26 @@ const { exists, readFile } = require('./fs');
 const { isWindows } = require('./platform');
 const { getWindowsToolchain } = require('./toolchain');
 
+/**
+ * How many jobs a C++ build runs at: CMAKE_BUILD_PARALLEL_LEVEL when it names
+ * a usable count, otherwise one per CPU.
+ *
+ * cmake reads that variable itself, but only when nothing on the command line
+ * says otherwise - and getBuildArgs passes `--parallel`, which wins. So a
+ * build started through the builder ignored the variable entirely. Reading it
+ * here is what makes `CMAKE_BUILD_PARALLEL_LEVEL=4 ./builder server:build`
+ * mean what it says, which matters on a shared machine where several builds
+ * run at once.
+ *
+ * The value must be a whole number of at least 1. A fraction, a negative or
+ * anything unparseable is ignored rather than passed on: `--parallel 1.5` and
+ * `--parallel -4` are not job counts. Unset leaves today's behaviour exactly
+ * as it was.
+ */
 function getParallelJobs() {
+	const requested = Number(process.env.CMAKE_BUILD_PARALLEL_LEVEL);
+	if (Number.isInteger(requested) && requested >= 1) return requested;
+
 	return os.cpus().length || 4;
 }
 
