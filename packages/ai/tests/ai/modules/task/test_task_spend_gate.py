@@ -54,15 +54,31 @@ def test_the_credit_check_is_a_channel_command_for_the_whole_run():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('org_id', ['org-1', ''], ids=['org', 'no-org'])
-async def test_eaas_answers_with_what_the_account_says_for_the_tasks_own_org(monkeypatch, org_id):
+async def test_eaas_answers_with_what_the_account_says_for_the_tasks_own_org(monkeypatch):
     check = AsyncMock(return_value=REFUSAL)
     monkeypatch.setattr(ai.account.account, 'check_spend', check)
 
-    reply = await _check_spend(_task(org_id), {}, None)
+    reply = await _check_spend(_task('org-1'), {}, None)
 
-    check.assert_awaited_once_with(org_id)
+    check.assert_awaited_once_with('org-1')
     assert reply.body == {'refusal': REFUSAL}
+
+
+@pytest.mark.asyncio
+async def test_engine_level_work_on_an_engine_with_no_org_is_refused_and_no_limit_is_asked(monkeypatch):
+    """A payer with no org is nobody (R525).
+
+    The old expectation was wrong: it asked the limit of the empty org, which
+    names no paying unit (a SaaS ledger answers that as out of credit, an OSS
+    one as allowed).
+    """
+    check = AsyncMock(return_value=None)
+    monkeypatch.setattr(ai.account.account, 'check_spend', check)
+
+    reply = await _check_spend(_task(''), {}, None)
+
+    assert reply.body == {'refusal': CONST_NO_PAYING_UNIT}
+    check.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -317,6 +333,19 @@ async def test_a_caller_that_names_no_org_is_checked_on_the_bindings_paying_unit
 
     assert reply.body == {'refusal': None}
     assert _asked(ledger) == ['org-a']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('caller_org', [None, 'org-a'], ids=['caller-no-org', 'caller-org'])
+async def test_a_recorded_binding_whose_control_carries_no_org_is_refused_and_no_limit_is_asked(ledger, caller_org):
+    """The control pays; a control with no org names nobody, whatever org its caller is in."""
+    task = _admitted_for(control_org='', caller_org=caller_org)
+    named = {'orgId': caller_org} if caller_org else {}
+
+    reply = await _check_spend(task, {'caller': {**named, 'userId': 'u-a', 'correlationId': CORRELATION}}, None)
+
+    assert reply.body == {'refusal': CONST_NO_PAYING_UNIT}
+    assert _asked(ledger) == []
 
 
 @pytest.mark.asyncio

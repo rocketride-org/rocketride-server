@@ -1508,7 +1508,9 @@ async def _check_spend(task: 'TaskEngine', arguments: Dict[str, Any], data: Opti
     ended), is refused: nobody can be named to pay. Work with no
     ``correlationId`` (a scan source, a listener, a binding the engine opens
     itself) is the engine owner's on a private engine; a SHARED engine has
-    no owner, so it is refused there.
+    no owner, so it is refused there. A payer with no org (a control or an
+    engine that carries none) is refused the same way: no limit is checked
+    on nothing.
 
     The same answer carries the store gate (plan 8.4): a binding whose
     control serves a subscription-priced publication is refused when the
@@ -1546,6 +1548,9 @@ async def _check_spend(task: 'TaskEngine', arguments: Dict[str, Any], data: Opti
             return ChannelReply(body={'refusal': CONST_NO_PAYING_UNIT})
         org_id = task.org_id
         control = task.binding_control(None)
+    # Step 0c: a payer with no org is nobody: no limit is checked on nothing
+    if not org_id:
+        return ChannelReply(body={'refusal': CONST_NO_PAYING_UNIT})
     try:
         # Step 1: the subscription to a paid listing, from the control's own
         # cached verdict (asked once per allow window)
