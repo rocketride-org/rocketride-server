@@ -117,7 +117,8 @@ never from the engine's environment.
 
 The Word, OneDrive, Outlook Mail, and Outlook Calendar tool nodes also accept
 `microsoft.authType: "service"` — an Entra app registration authenticating
-with its own client credentials instead of a signed-in user. This path does
+with its own client credentials, held by a Microsoft 365 users connection in
+Settings > Agent Connections, instead of a signed-in user. This path does
 not depend on the OAuth broker and works today.
 
 :::caution Excel is user OAuth only
@@ -161,20 +162,37 @@ below.
    are tenant-wide and require an admin to consent; the app cannot self-consent.
 4. Under **Certificates & secrets**, create a **client secret** and copy its
    value immediately (it is not shown again).
-5. Fill in the node config:
+5. Add a **Microsoft 365 users** connection in **Settings > Agent
+   Connections** (kept encrypted in the server's keyring) and choose it for
+   the node (for yourself, your team or the workspace). The node holds none
+   of the app's credentials; the connection holds:
+
+   | Connection field | Value |
+   | --- | --- |
+   | Tenant | the Entra tenant (directory) ID, or a domain such as `contoso.onmicrosoft.com` |
+   | Client ID | the app registration's application (client) ID |
+   | Client secret | the client secret value from step 4 |
+   | Users | the user principal names the app may act as |
+
+   The egress proxy trades the secret for a short-lived Graph token and
+   writes it into each request; neither reaches the node.
+6. Fill in the node config:
 
    | Field | Value |
    | --- | --- |
    | `microsoft.authType` | `"service"` |
-   | `microsoft.tenantId` | the Entra tenant (directory) ID |
-   | `microsoft.clientId` | the app registration's application (client) ID |
-   | `microsoft.clientSecret` | the client secret value from step 4 |
-   | `microsoft.userPrincipalName` | the acting user's UPN (email-shaped sign-in name) |
+   | `microsoft.userPrincipalName` | the acting user's UPN (email-shaped sign-in name), one of the connection's users, spelled exactly as the connection lists it |
 
    Application permissions are not scoped to a mailbox or drive by
    themselves — every Graph call the node makes targets
    `/users/{userPrincipalName}` (mail, calendar) or that user's OneDrive, so
    `userPrincipalName` selects whose data the app-only credentials act on.
+   The proxy refuses every call for a user the connection does not list.
+
+   A pipe saved with `microsoft.tenantId`, `microsoft.clientId` and
+   `microsoft.clientSecret` in the node converts with notices naming the
+   tenant and client ID (never the secret): make a Microsoft 365 users
+   connection from them and choose it.
 
 ### App-only limitations
 
