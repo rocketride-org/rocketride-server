@@ -131,6 +131,28 @@ the browser says `No primary key — page order is not guaranteed by the
 database` above the grid rather than letting you find out by seeing a row
 twice.
 
+The total under the grid comes from a `COUNT(*)` over the same `WHERE`. It
+is counted when the table opens, then cached per connection, table, filters
+and search, so turning pages, changing the page size or sorting does not
+count again. The app drops a connection's cached counts after every Run from
+a query editor (a SELECT can write through a function), after any other
+statement it sends that is not a read (the table designer's Apply), whether
+or not the statement succeeded, and when a direct connection is closed.
+Each page reads one row past its end, so the app can tell when a page
+disagrees with the cached total: a page with rows past the total, or one
+that ends before it, counts again. Writes made outside this app while the
+table is open are not seen until then, so the total shown can be out of
+date, but paging to the end and exporting all matching rows still reach
+every row. Close and reopen the table for a fresh count.
+
+Above the grid, `About N rows in the table (catalog estimate)` is the
+engine's own statistic for the whole table, read once when the table opens:
+PostgreSQL's `pg_class.reltuples`, MySQL's `information_schema.TABLES`
+`TABLE_ROWS` (approximate for InnoDB) and ClickHouse's `system.tables`
+`total_rows`. It ignores filters and can lag behind the table. A table
+PostgreSQL has never analysed, a ClickHouse view, and other dialects show no
+estimate.
+
 ## Writing and running queries
 
 A query document is a SQL editor over the results grid.

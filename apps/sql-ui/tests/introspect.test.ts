@@ -41,6 +41,8 @@ interface IFakeSession {
 	statements: string[];
 	/** The bind values each statement rode with, in the same order. */
 	binds: unknown[][];
+	/** Whether each statement was marked a read, in the same order. */
+	reads: boolean[];
 }
 
 /**
@@ -52,18 +54,20 @@ interface IFakeSession {
 function fakeSession(rows: Record<string, unknown>[] = []): IFakeSession {
 	const statements: string[] = [];
 	const binds: unknown[][] = [];
+	const reads: boolean[] = [];
 	const session = {
 		endpoint: { key: 'p:s:n' },
-		execute: async (sql: string, opts?: { params?: unknown[] }): Promise<SqlExecuteResult> => {
+		execute: async (sql: string, opts?: { params?: unknown[]; idempotent?: boolean }): Promise<SqlExecuteResult> => {
 			statements.push(sql);
 			binds.push(opts?.params ?? []);
+			reads.push(opts?.idempotent === true);
 			return { rows, affected_rows: 0 };
 		},
 		getSchema: async () => ({}),
 		refreshSchema: async () => ({}),
 		dialect: async () => 'postgres' as const,
 	} as unknown as SqlSession;
-	return { session, statements, binds };
+	return { session, statements, binds, reads };
 }
 
 // =============================================================================
@@ -78,6 +82,12 @@ describe('fetchForeignKeyNames dialect coverage', () => {
 		assert.match(statements[0]!, /information_schema\.KEY_COLUMN_USAGE/);
 		assert.match(statements[0]!, /TABLE_SCHEMA = DATABASE\(\)/);
 		assert.match(statements[0]!, /REFERENCED_TABLE_NAME IS NOT NULL/);
+	});
+
+	it('marks the foreign-key read a read, so it keeps cached row counts', async () => {
+		const { session, reads } = fakeSession();
+		await fetchForeignKeyNames(session, 'postgres', 'orders');
+		assert.deepEqual(reads, [true]);
 	});
 
 	it('joins through referential_constraints on Postgres and scopes by schema', async () => {
