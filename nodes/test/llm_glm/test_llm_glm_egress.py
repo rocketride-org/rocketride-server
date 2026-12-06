@@ -266,14 +266,14 @@ def _iglobal(monkeypatch, conn_config):
 
 def test_the_iglobal_builds_the_chat_on_the_nodes_connection(monkeypatch):
     account = {'provider': 'zai', 'node': 'llm_1'}
-    monkeypatch.setattr(gateway, '_gateway', _Gateway('http://127.0.0.1:7480' + _BASE))
+    gateway._test_gateway(_Gateway('http://127.0.0.1:7480' + _BASE))
     node = _iglobal(monkeypatch, {'model': 'glm-5.2', 'credential': account})
 
     node.beginGlobal()
     chat = node._chat
     node.endGlobal()
 
-    assert gateway._gateway.accounts == [account]
+    assert gateway._installed().accounts == [account]
     assert chat._llm.openai_api_base == 'http://127.0.0.1:7480' + _BASE
     assert chat._http_client.is_closed and node._chat is None
 
@@ -285,7 +285,7 @@ def test_a_node_with_no_connection_builds_no_chat(monkeypatch):
         def credential(self, account, scopes=()):
             pytest.fail('a node with no connection never reaches the proxy')
 
-    monkeypatch.setattr(gateway, '_gateway', _NoGateway())
+    gateway._test_gateway(_NoGateway())
     monkeypatch.setattr(glm, 'Chat', lambda *args: pytest.fail('no chat without a connection'))
     node = _iglobal(monkeypatch, {'model': 'glm-5.2'})
 

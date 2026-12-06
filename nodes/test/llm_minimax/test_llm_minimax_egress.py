@@ -285,21 +285,21 @@ def _iglobal(monkeypatch, conn_config):
 
 def test_the_iglobal_builds_the_chat_on_the_nodes_connection(monkeypatch):
     account = {'provider': 'minimax', 'node': 'llm_1'}
-    monkeypatch.setattr(gateway, '_gateway', _Gateway('http://127.0.0.1:7480' + _BASE))
+    gateway._test_gateway(_Gateway('http://127.0.0.1:7480' + _BASE))
     glb = _iglobal(monkeypatch, {'model': 'MiniMax-M2', 'credential': account})
 
     glb.beginGlobal()
     chat = glb._chat
     glb.endGlobal()
 
-    assert gateway._gateway.accounts == [account]
+    assert gateway._installed().accounts == [account]
     assert chat._llm.openai_api_base == 'http://127.0.0.1:7480' + _BASE
     assert chat._http_client.is_closed and glb._chat is None
 
 
 def test_a_node_with_no_connection_is_refused(monkeypatch):
     """No connection was chosen, so the control's config carries none: no chat is built, with no key to fall back to."""
-    monkeypatch.setattr(gateway, '_gateway', _Gateway('http://127.0.0.1:7480' + _BASE))
+    gateway._test_gateway(_Gateway('http://127.0.0.1:7480' + _BASE))
     monkeypatch.setattr(minimax, 'Chat', lambda *args: pytest.fail('no chat without a connection'))
     glb = _iglobal(monkeypatch, {'model': 'MiniMax-M2'})
 

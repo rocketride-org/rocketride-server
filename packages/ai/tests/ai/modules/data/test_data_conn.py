@@ -942,9 +942,9 @@ async def test_the_opens_node_code_runs_inside_its_binding(monkeypatch):
     def get_pipe(level):
         # getPipe builds the node globals the binding reaches first: their beginGlobal runs as engine work, with
         # no request current for billing, and names the request that triggered it (R396 step 2 ii)
-        from rocketlib.process import engine_work
+        from rocketlib.process import _engine_work
 
-        with engine_work():
+        with _engine_work():
             began.append(data_conn_mod.trace_binding())
         return pipe
 
@@ -1041,9 +1041,9 @@ async def test_a_borrowed_tool_call_runs_inside_its_binding(monkeypatch):
 
     def get_pipe(level):
         # a node global the borrowed pipe builds: engine work that names the call's request (R396 step 2 ii)
-        from rocketlib.process import engine_work
+        from rocketlib.process import _engine_work
 
-        with engine_work():
+        with _engine_work():
             began.append(data_conn_mod.trace_binding())
         return pipe
 
@@ -1078,7 +1078,7 @@ def test_engine_work_a_step_triggers_names_the_steps_binding_and_what_it_starts_
     import contextvars
     import threading
 
-    from rocketlib.process import engine_work
+    from rocketlib.process import _engine_work
 
     from ai.modules.data import data_conn as data_conn_mod
     from ai.web.metrics import metrics
@@ -1093,7 +1093,7 @@ def test_engine_work_a_step_triggers_names_the_steps_binding_and_what_it_starts_
 
         def step():
             seen.append(data_conn_mod.trace_binding())
-            with engine_work():
+            with _engine_work():
                 # beginGlobal of a node global the write reached first
                 seen.append(data_conn_mod.trace_binding())
                 context = contextvars.copy_context()
@@ -1109,7 +1109,7 @@ def test_engine_work_a_step_triggers_names_the_steps_binding_and_what_it_starts_
     # no step: the idle sweep's endGlobal, a listener's own loop
     previous = metrics._set_current_trace(None)
     try:
-        with engine_work():
+        with _engine_work():
             assert data_conn_mod.trace_binding() == ''
     finally:
         metrics._set_current_trace(previous)
@@ -1130,22 +1130,22 @@ def test_a_thread_a_steps_engine_work_started_names_no_binding_once_the_request_
     import contextvars
     import threading
 
-    from rocketlib.process import engine_work
+    from rocketlib.process import _engine_work
 
     from ai.modules.data import data_conn as data_conn_mod
 
     fake_metrics = MagicMock()
-    fake_metrics.trace_timer = lambda trace_id, name: 0.0
-    fake_metrics.set_current_trace = lambda trace_id: None
+    fake_metrics._trace_timer = lambda trace_id, name: 0.0
+    fake_metrics._set_current_trace = lambda trace_id: None
     fake_metrics.current_trace = lambda: None
-    fake_metrics.report = lambda: {}
-    monkeypatch.setattr(data_conn_mod, 'metrics', fake_metrics)
+    fake_metrics._take_snapshot = lambda: {}
+    monkeypatch.setattr(data_conn_mod, '_metrics', fake_metrics)
     binding = '7' * 32
     contexts = []
 
     def open_sync():
         # getPipe builds a node global: engine work that starts a thread in a copy of its context
-        with engine_work():
+        with _engine_work():
             contexts.append(contextvars.copy_context())
         # the tree is known: its binding is recorded before the step ends
         data_conn_mod._bind_trace(7707, {'correlationId': binding})
@@ -1168,7 +1168,7 @@ def test_a_thread_a_steps_engine_work_started_names_no_binding_once_the_request_
 
         # an open that fails before its tree is bound: the binding ends with its step
         def failed_open():
-            with engine_work():
+            with _engine_work():
                 contexts.append(contextvars.copy_context())
             assert data_conn_mod.trace_binding() == binding
 
@@ -1211,10 +1211,10 @@ def test_record_hold_ends_the_trees_binding_with_the_tree(monkeypatch):
     from ai.modules.data import data_conn as data_conn_mod
 
     fake_metrics = MagicMock()
-    fake_metrics.trace_timer = lambda trace_id, name: 0.0
-    fake_metrics.set_current_trace = lambda trace_id: None
-    fake_metrics.report = lambda: {}
-    monkeypatch.setattr(data_conn_mod, 'metrics', fake_metrics)
+    fake_metrics._trace_timer = lambda trace_id, name: 0.0
+    fake_metrics._set_current_trace = lambda trace_id: None
+    fake_metrics._take_snapshot = lambda: {}
+    monkeypatch.setattr(data_conn_mod, '_metrics', fake_metrics)
     data_conn_mod._bind_trace(7, {'correlationId': 'c' * 32})
     data_conn_mod._bind_trace(8, {'correlationId': 'd' * 32})
     try:

@@ -110,7 +110,7 @@ def _bind_trace(trace_id: Optional[int], caller: Any) -> None:
 # by every step of a request (its open, from before getPipe; a write, a close,
 # a tool call), so engine work that step triggers names it too. A node global
 # is built inside whichever request first touches it, as engine work with no
-# request current for billing (rocketlib.process.engine_work), and its
+# request current for billing (rocketlib.process._engine_work), and its
 # beginGlobal may call its provider (a database node's schema reflection, a
 # store's version check): that call is made for the request that triggered
 # it, whose control the node global belongs to. A thread the global starts
