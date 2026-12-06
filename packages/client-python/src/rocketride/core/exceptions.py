@@ -192,8 +192,9 @@ class DAPException(Exception):
         Machine-readable error code sent by the server, or None.
 
         Task failures carry one (``TASK_NOT_REGISTERED``, ``TASK_AMBIGUOUS``,
-        ``TASK_COMPLETED``, ``TASK_STOPPED``, and ``TASK_ENV_CHANGED`` when a
-        ``use()`` of a pipeline already running with other
+        ``TASK_COMPLETED``, ``TASK_STOPPED`` (also a data request to a task
+        that is stopping), and ``TASK_ENV_CHANGED`` when a ``use()`` of a
+        pipeline already running with other
         ``ROCKETRIDE_*`` values is refused: restart the task to apply them,
         or pass ``use_existing``; that refusal lists the variables in
         ``names``; ``TASK_AUTH_REQUIRED`` when nodes have no connection to

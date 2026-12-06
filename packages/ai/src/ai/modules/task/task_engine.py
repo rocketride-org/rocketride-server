@@ -3214,12 +3214,13 @@ class TaskEngine(DAPBase):
             Response from pipeline's data processing system
 
         Raises:
-            RuntimeError: If task is terminating or connection fails
+            TaskError: ``TASK_STOPPED`` if the task is terminating
+            RuntimeError: If the connection fails
         """
         # Prevent operations during termination (activity is recorded on the
         # control the request came through, by the caller)
         if self._is_terminating:
-            raise RuntimeError('Task is terminating, cannot process data requests')
+            raise TaskError(TaskError.STOPPED, 'Task is terminating, cannot process data requests')
 
         if self._channel_signalled:
             # Outside the lock: the dial the signal started runs under the lock
@@ -3228,6 +3229,14 @@ class TaskEngine(DAPBase):
 
         # No connection yet, or the signalled dial failed: dial here
         async with self._data_lock:
+            # A stop that began while we waited for the channel or the lock
+            # refuses the request before any frame, with the text this path
+            # had before it carried a code: once teardown has cleared the
+            # client, the 'not running' text
+            if self._is_terminating:
+                if not self._data_client:
+                    raise TaskError(TaskError.STOPPED, 'Task is not running, cannot open the data channel')
+                raise TaskError(TaskError.STOPPED, 'Task is terminating, cannot process data requests')
             if not self._data_client:
                 # No token or no launch: the run never started, the runtime is still
                 # starting it, or it was torn down while we waited for the lock

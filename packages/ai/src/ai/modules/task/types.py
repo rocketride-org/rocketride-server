@@ -156,7 +156,8 @@ class TaskError(RuntimeError):
       on any rung the caller may reach — never started, terminated,
       replaced, or the engine restarted and rebuilt its in-memory registry
     - TASK_COMPLETED: the task finished before the request could be served
-    - TASK_STOPPED: the task was stopped or cancelled before the request
+    - TASK_STOPPED: the task was stopped or cancelled before the request,
+      or is shutting down when a data request reaches it
     - TASK_INVALID_ARGUMENT: a request value breaks the grammar — an address
       that is not 2 or 3 dot-free segments, a component or project id with
       a character outside ``[A-Za-z0-9_-]``, an identity carrying ``/``,
