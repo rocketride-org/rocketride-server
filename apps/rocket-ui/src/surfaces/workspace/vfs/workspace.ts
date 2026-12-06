@@ -589,11 +589,11 @@ async function stashForScopeSwitch(outgoing: Workspace): Promise<void> {
 			} catch (err) {
 				// A single unstageable buffer must not strand the switch —
 				// but losing an edit has to be LOUD.
-				console.error(`[workspace] scope switch: failed to stage dirty buffer '${path}' — its unsaved content is lost:`, err);
+				console.log(`[workspace] scope switch: failed to stage dirty buffer '${path}' — its unsaved content is lost:`, err);
 			}
 		}
 	} catch (err) {
-		console.error('[workspace] scope switch: failed to park the outgoing workspace:', err);
+		console.log('[workspace] scope switch: failed to park the outgoing workspace:', err);
 	}
 }
 

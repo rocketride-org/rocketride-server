@@ -515,6 +515,38 @@ test('an asked call runs only after Approve; Deny and Stop run nothing', async (
 	assert.equal(calls.length, 1);
 });
 
+test('the cards of a published deployment name its audience in words: you, team <name> or everyone', async () => {
+	const rows: Array<[method: string, params: unknown[]]> = [
+		['deploy.remove', ['p1', '@me']],
+		['deploy.enable', ['p1', '=team/t1']],
+		['deploy.disable', ['p1', '@public']],
+		['deploy.setSchedule', ['p1', 'cron_1', null, '=team/t1']],
+		['deploy.pauseSchedule', ['p1', 'cron_1', '@me']],
+		['deploy.resumeSchedule', ['p1', 'cron_1', '@Support']],
+		['deploy.run', ['p1', 'webhook_1', '=team/t1']],
+		['deploy.setSourceConfig', ['p1', 'webhook_1', '@public', { traceLevel: 'full' }]],
+	];
+	const { client, calls } = scriptedClient({ ...Object.fromEntries(rows.map(([method]) => [method, {}])), 'deploy.get': { pipelineName: 'Nightly digest' }, 'account.listTeams': [{ id: 't1', name: 'Support' }] });
+	Object.assign(client, { getOrgId: () => 'o1' });
+	const asked = fakeAsk([]);
+	const tool = clientTool(client, asked.ask);
+	for (const [method, params] of rows) await assert.rejects(tool.execute({ method, params }), /declined/, method);
+	assert.ok(calls.every(([method]) => method === 'deploy.get' || method === 'account.listTeams'), 'every denied call stayed off the client');
+	assert.deepEqual(
+		asked.cards.map((card) => card.title),
+		[
+			'Remove Nightly digest from you',
+			'Turn on Nightly digest for team Support',
+			'Turn off Nightly digest for everyone',
+			'Clear the schedule of Nightly digest (cron_1) for team Support',
+			'Pause the schedule of Nightly digest (cron_1) for you',
+			'Resume the schedule of Nightly digest (cron_1) for team Support',
+			'Run Nightly digest (webhook_1) for team Support now',
+			'Change tracing of Nightly digest (webhook_1) for everyone',
+		]
+	);
+});
+
 test('Always allow turns the grant on, and the checked client refuses an asked call nobody announced', async () => {
 	const { client, calls } = scriptedClient({ 'deploy.setSchedule': {}, publishApp: { publish: {} } });
 	const settings = fakeSettings();
@@ -1053,6 +1085,30 @@ test('a save validate fails on a node with no usable connection, naming it and A
 	);
 	// step: warnings and notes alone leave the save valid
 	assert.equal(validateNote({ errors: [], notes: ['llm_1: model is deprecated'] }, (t) => t), '\n\nvalidate: OK\nvalidate notes (these do not fail the check):\n- llm_1: model is deprecated');
+});
+
+test('a save validate leaves out the engine error for a node with no usable connection by its node id when the binding carries no message, so the node shows one line', async () => {
+	// the engine adds its connection findings after every other error, so a node's own config error comes first and stays
+	const { client } = scriptedClient({
+		getServices: { services: CATALOG },
+		validate: {
+			errors: [
+				{ id: 'llm_1', message: 'questions lane has no answer route' },
+				{ id: 'llm_1', message: 'The pipeline needs a credential for openai' },
+				{ id: 'search_1', message: 'The pipeline needs a credential for exa: search:write' },
+			],
+			warnings: [],
+			credentials: [
+				{ id: 'llm_1', provider: 'llm_openai', type: 'openai', status: 'unbound', reason: 'none_chosen' },
+				{ id: 'search_1', provider: 'search_exa', type: 'exa', status: 'insufficient', level: 'team', connection: { id: 'c1', name: 'Exa team' }, missing: ['search:write'] },
+			],
+		},
+	});
+	const ws = new MemoryWorkspace({ 'pipelines/p.pipe': JSON.stringify({ components: TWO_SOURCES.slice(1) }) });
+	assert.deepEqual(await validateSaved(() => client, ws, 'pipelines/p.pipe'), {
+		errors: ['llm_1: questions lane has no answer route', 'llm_1 (llm_openai): no connection it may use; choose a connection in Agent Connections', 'search_1 (search_exa): its connection Exa team lacks search:write; choose a connection in Agent Connections'],
+		notes: [],
+	});
 });
 
 test('a pipeline save that could not validate every source says which one, and never says OK', async () => {

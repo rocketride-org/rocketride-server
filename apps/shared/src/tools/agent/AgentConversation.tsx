@@ -52,13 +52,12 @@
 
 import React, { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import type { CSSProperties } from 'react';
-import { Button, ChatView, ConnectionManager, getClient, useChatMessages, useShellConnection, useWorkspace, commonStyles } from 'shell';
+import { Button, Card, ChatView, ConnectionManager, getClient, useChatMessages, useShellConnection, useWorkspace, commonStyles } from 'shell';
 import type { ChatCardAction, DevToolProps } from 'shell';
 import { AgentWatchSlot } from '../../components/agent-watch/AgentWatchSlot';
 import { AgentSession } from '../../modules/agent/agent';
 import { findAgentHost, type ApprovalControls, type ApprovalMode } from '../../modules/agent/host';
 import { readModelOffers } from '../../modules/agent/modelEngine';
-import { buttonize } from '../../utils/buttonize';
 import { openSettingsAt } from '../pipelines/authRequired';
 import { APPROVAL_MODE_TEXT } from '../toolSettings';
 import { AgentIcon } from './AgentIcon';
@@ -149,13 +148,9 @@ const styles: Record<string, CSSProperties> = {
 		width: '100%',
 		maxWidth: 680,
 	},
-	exampleCard: {
+	// An example card's text, left-aligned inside the centered welcome column.
+	exampleBody: {
 		textAlign: 'left',
-		padding: '12px 14px',
-		borderRadius: 8,
-		border: '1px solid var(--rr-border)',
-		background: 'var(--rr-bg-widget)',
-		cursor: 'pointer',
 	},
 	exampleHeading: {
 		fontSize: 12,
@@ -168,10 +163,12 @@ const styles: Record<string, CSSProperties> = {
 		lineHeight: 1.45,
 		color: 'var(--rr-text-secondary)',
 	},
+	/** A disabled example card: dimmed and showing not-allowed, as the old buttonized card was. */
+	exampleUnavailable: {
+		opacity: 0.5,
+		cursor: 'not-allowed',
+	},
 };
-
-/** Hover treatment for an example card (plain handlers, no CSS classes). */
-const CARD_HOVER_BG = 'var(--rr-bg-list-hover, var(--rr-bg-surface-alt))';
 
 // =============================================================================
 // APPROVAL MODE SWITCH
@@ -273,11 +270,20 @@ export const AgentConversationTool: React.FC<DevToolProps> = ({ docKey }) => {
  * @param props.onPick - Receives the prompt when the card is activated.
  */
 const ExampleCard: React.FC<{ heading: string; prompt: string; disabled?: boolean; onPick: (prompt: string) => void }> = ({ heading, prompt, disabled = false, onPick }) => {
-	const [hovered, setHovered] = useState(false);
+	const card = (
+		<Card onClick={disabled ? undefined : () => onPick(prompt)}>
+			<div style={styles.exampleBody}>
+				<div style={styles.exampleHeading}>{heading}</div>
+				<div style={styles.exampleText}>{prompt}</div>
+			</div>
+		</Card>
+	);
+	if (!disabled) return card;
+	// Raw wrapper: the shell's Card has no disabled state. It keeps the card an unavailable action for screen
+	// readers (role and aria-disabled), says why on hover, and dims it; the card itself takes no onClick
 	return (
-		<div style={{ ...styles.exampleCard, ...(hovered && !disabled ? { background: CARD_HOVER_BG } : {}), ...(disabled ? { opacity: 0.5, cursor: 'default' } : {}) }} onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)} {...buttonize(() => onPick(prompt), !disabled)}>
-			<div style={styles.exampleHeading}>{heading}</div>
-			<div style={styles.exampleText}>{prompt}</div>
+		<div role="button" aria-disabled="true" tabIndex={-1} title="Connect to the server to use an example" style={styles.exampleUnavailable}>
+			{card}
 		</div>
 	);
 };

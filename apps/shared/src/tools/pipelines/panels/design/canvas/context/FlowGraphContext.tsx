@@ -1080,7 +1080,7 @@ export function FlowGraphProvider({ children }: IFlowGraphProviderProps): ReactE
 		guard.n += 1;
 		if (guard.n > 30) {
 			// eslint-disable-next-line no-console
-			console.warn('[FlowGraph] Suppressed runaway canvas reload — project content is not converging on load. Canvas left in its last-loaded state.');
+			console.log('[FlowGraph] Suppressed runaway canvas reload — project content is not converging on load. Canvas left in its last-loaded state.');
 			return;
 		}
 

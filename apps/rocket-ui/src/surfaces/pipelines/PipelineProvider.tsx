@@ -350,7 +350,7 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 					if (opts?.rethrow) throw err;
 					return;
 				}
-				console.error('[PipelineProvider] Save failed:', err);
+				console.log('[PipelineProvider] Save failed:', err);
 				// Surface the failure — a silent catch leaves the user believing
 				// the document was saved.
 				const stale = err instanceof StaleWriteError;
@@ -556,7 +556,7 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 			try {
 				await projectVfs.write(fileRelPath, saved);
 			} catch (err) {
-				console.error('[PipelineProvider] Save-as failed:', err);
+				console.log('[PipelineProvider] Save-as failed:', err);
 				setPipelineError(`Save failed: ${err instanceof Error ? err.message : String(err)}`);
 				// Drop the run intent — a later unrelated save-as must not run it.
 				deferredRunRef.current = null;

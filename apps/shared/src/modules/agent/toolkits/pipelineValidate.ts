@@ -77,14 +77,31 @@ function credentialText(binding: CredentialBinding): string | null {
 }
 
 /**
+ * The indexes of the engine errors that repeat a binding's line: for each node with no usable connection,
+ * the one error naming that node which states it. That is the error whose text the binding carries, else
+ * the last error naming the node, since the engine adds its connection findings after every other error.
+ */
+function repeatedErrors(errors: ValidationResult['errors'], credentials: CredentialBinding[]): Set<number> {
+	const repeated = new Set<number>();
+	for (const binding of credentials) {
+		if (credentialText(binding) === null) continue;
+		const named = errors.flatMap((e, index) => (e.id === binding.id && !repeated.has(index) ? [index] : []));
+		const said = named.find((index) => binding.message !== undefined && errors[index].message === binding.message);
+		const index = said ?? named[named.length - 1];
+		if (index !== undefined) repeated.add(index);
+	}
+	return repeated;
+}
+
+/**
  * One validate result as lines. Errors come first, then a line per node with no usable connection; the
- * engine also states each unbound node as an error, word for word, and that copy is left out. Notes are
- * the warnings, then what the old-format conversion changed.
+ * engine also states each such node as an error, and that copy is left out. Notes are the warnings, then
+ * what the old-format conversion changed.
  */
 function resultLines(result: ValidationResult): { errors: string[]; notes: string[] } {
 	const credentials = result.credentials ?? [];
-	const unbound = credentials.filter((c) => c.status === 'unbound');
-	const errors = result.errors.filter((e) => !unbound.some((c) => c.id === e.id && c.message === e.message)).map(entryText);
+	const repeated = repeatedErrors(result.errors, credentials);
+	const errors = result.errors.filter((_e, index) => !repeated.has(index)).map(entryText);
 	for (const binding of credentials) {
 		const line = credentialText(binding);
 		if (line) errors.push(line);

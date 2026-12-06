@@ -161,7 +161,7 @@ const WorkspaceExplorerProvider: React.FC = () => {
 			} catch (err) {
 				// step: the refusal reaches the USER — a console row is invisible
 				// and the tree would just silently not change
-				console.error('[WorkspaceExplorer] action failed:', action, err);
+				console.log('[WorkspaceExplorer] action failed:', action, err);
 				setNotice(`Could not ${action === 'createFolder' ? 'create the folder' : action === 'createFile' ? 'create the file' : action} "${path}": ${err instanceof Error ? err.message : String(err)}`);
 			}
 		},

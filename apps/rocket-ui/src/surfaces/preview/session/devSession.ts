@@ -635,7 +635,7 @@ export class WebDevSession {
 			this.unsubscribeNotify?.();
 			this.unsubscribeNotify = null;
 			const stack = err instanceof Error ? (err.stack ?? err.message) : String(err);
-			console.error('[appdev] session open FAILED:', stack);
+			console.log('[appdev] session open FAILED:', stack);
 			const message = err instanceof Error ? err.message : String(err);
 			this.pushError(`[open] ${message}`);
 			this.setWatch({ state: 'error', reason: message });
