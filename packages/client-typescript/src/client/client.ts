@@ -49,6 +49,19 @@ const NO_AUTH_HINT =
 // Global counter for generating unique client IDs
 let clientId = 0;
 
+/** The first wait before a refused monitor restore is asked for again (R403); it doubles on each refusal. */
+const MONITOR_RESTORE_RETRY_FIRST_MS = 1000;
+
+/** The longest wait between two asks for a refused monitor restore (R403). */
+const MONITOR_RESTORE_RETRY_MAX_MS = 30_000;
+
+/** One key's pending restore retry (R403): its timer while it waits, its wait, and the restore generation it belongs to. */
+interface MonitorRetry {
+	timer?: ReturnType<typeof setTimeout>;
+	delay: number;
+	generation: number;
+}
+
 /** The refusal of the retired per-call `team` option (plan 11.1 B44); the server words it the same way. */
 const TEAM_OPTION_RETIRED = 'team= is retired: write a rooted address, @<team>/... or =team/<tid>/...';
 
@@ -619,6 +632,17 @@ export class RocketRideClient extends DAPClient {
 
 	/** Reference-counted monitor subscriptions: keyString → Map<eventType, refCount> */
 	private _monitorKeys = new Map<string, Map<string, number>>();
+
+	/**
+	 * The monitor keys whose restore the server refused after a login, each
+	 * waiting to be asked for again (R403): keyString → its retry. One entry
+	 * per key, so a key never has two retries; a retry whose entry is gone or
+	 * replaced stops.
+	 */
+	private _monitorRetries = new Map<string, MonitorRetry>();
+
+	/** Moved on by every monitor restore and every disconnect; a retry from an older one stops (R403). */
+	private _monitorRestoreGeneration = 0;
 
 	/** Lazily-created account API namespace. */
 	private _account?: AccountApi;
@@ -1331,6 +1355,7 @@ export class RocketRideClient extends DAPClient {
 	 */
 	private async _detach(deauthenticate: boolean): Promise<void> {
 		this._clearReconnectTimer();
+		this._cancelMonitorRetries();
 		const operation = this._lifecycleOperation;
 		const ownerGeneration = this._lifecycleGeneration;
 		const inFlight = Boolean(operation && !operation.settled);
@@ -2774,6 +2799,8 @@ export class RocketRideClient extends DAPClient {
 	 * then consults ``_desiredState`` to decide whether to reconnect.
 	 */
 	async onDisconnected(reason: string, hasError: boolean): Promise<void> {
+		// The next login restores every monitor, so no restore retry outlives the connection (R403)
+		this._cancelMonitorRetries();
 		const ownerGeneration = this._lifecycleGeneration;
 		const operation = this._lifecycleOperation;
 		if (operation && this._isCurrentOperation(operation) && !operation.cancellationReason) {
@@ -2841,6 +2868,8 @@ export class RocketRideClient extends DAPClient {
 		// Send merged types to server — rollback on failure
 		try {
 			await this._syncMonitor(key, refCounts);
+			// The server holds this key's subscription now, so a pending restore retry has nothing left to do
+			if (this.isConnected()) this._cancelMonitorRetry(keyStr);
 		} catch (error) {
 			for (const t of types) {
 				const current = refCounts.get(t) ?? 0;
@@ -2881,6 +2910,8 @@ export class RocketRideClient extends DAPClient {
 
 		// Send merged types (or unsubscribe if empty)
 		await this._syncMonitor(key, refCounts);
+		// The sync landed, or nothing is left to restore: a pending restore retry has nothing left to do
+		if (this.isConnected() || refCounts.size === 0) this._cancelMonitorRetry(keyStr);
 
 		// Clean up empty keys
 		if (refCounts.size === 0) {
@@ -2896,6 +2927,7 @@ export class RocketRideClient extends DAPClient {
 	 * shell when an app unmounts so the next app starts with a clean slate.
 	 */
 	async clearAllMonitors(): Promise<void> {
+		this._cancelMonitorRetries();
 		const emptyMap = new Map<string, number>();
 		for (const [keyStr] of this._monitorKeys) {
 			const key = this._monitorStringToKey(keyStr);
@@ -2961,8 +2993,15 @@ export class RocketRideClient extends DAPClient {
 	/**
 	 * Replay all active monitor subscriptions to the server.
 	 * Called automatically after reconnection.
+	 *
+	 * A restore the server refuses is reported on the debug channel as a
+	 * failure and asked for again in the background (R403), so the key does
+	 * not stay without live events until the next login. This restore
+	 * replaces every retry an earlier connection left.
 	 */
 	private async _resubscribeAllMonitors(operation: LoginLifecycleOperation): Promise<void> {
+		this._cancelMonitorRetries();
+		const generation = this._monitorRestoreGeneration;
 		for (const [keyStr, refCounts] of this._monitorKeys) {
 			this._assertCurrentOperation(operation);
 			if (refCounts.size === 0) continue;
@@ -2972,11 +3011,79 @@ export class RocketRideClient extends DAPClient {
 					await this._syncMonitor(key, refCounts);
 				} catch (error) {
 					this._assertCurrentOperation(operation);
-					this.debugMessage(`Failed to resubscribe monitor ${keyStr}: ${error}`);
+					this.debugMessage(`Monitor ${keyStr} was not restored: ${error}; asking again in ${MONITOR_RESTORE_RETRY_FIRST_MS / 1000} s`);
+					this._scheduleMonitorRetry(keyStr, MONITOR_RESTORE_RETRY_FIRST_MS, generation);
 				}
 				this._assertCurrentOperation(operation);
 			}
 		}
+	}
+
+	/**
+	 * Asks for a refused monitor restore again after a wait (R403). Replaces
+	 * any retry the key already has, so one key never has two.
+	 *
+	 * @param keyStr - The key's registry string.
+	 * @param delay - The wait, in ms.
+	 * @param generation - The restore generation the retry belongs to.
+	 */
+	private _scheduleMonitorRetry(keyStr: string, delay: number, generation: number): void {
+		this._cancelMonitorRetry(keyStr);
+		const retry: MonitorRetry = { delay, generation };
+		retry.timer = setTimeout(() => {
+			retry.timer = undefined;
+			void this._retryMonitorRestore(keyStr, retry);
+		}, delay);
+		this._monitorRetries.set(keyStr, retry);
+	}
+
+	/**
+	 * One retry of a refused monitor restore. It stops when its entry was
+	 * cancelled or replaced, when a newer restore or a disconnect moved the
+	 * generation on, when the key was dropped, or when the connection is
+	 * gone. A refusal again waits twice as long (up to
+	 * MONITOR_RESTORE_RETRY_MAX_MS) and asks again.
+	 *
+	 * @param keyStr - The key's registry string.
+	 * @param retry - The retry's entry, as `_monitorRetries` held it when it was scheduled.
+	 */
+	private async _retryMonitorRestore(keyStr: string, retry: MonitorRetry): Promise<void> {
+		const live = (): boolean => this._monitorRetries.get(keyStr) === retry && retry.generation === this._monitorRestoreGeneration;
+		const refCounts = this._monitorKeys.get(keyStr);
+		const key = this._monitorStringToKey(keyStr);
+		if (!live() || !refCounts || refCounts.size === 0 || !key || !this.isConnected()) {
+			if (this._monitorRetries.get(keyStr) === retry) this._monitorRetries.delete(keyStr);
+			return;
+		}
+		try {
+			await this._syncMonitor(key, refCounts);
+			if (!live()) return;
+			this._monitorRetries.delete(keyStr);
+			this.debugMessage(`Monitor ${keyStr} restored on a retry`);
+		} catch (error) {
+			if (!live()) return;
+			const next = Math.min(retry.delay * 2, MONITOR_RESTORE_RETRY_MAX_MS);
+			this.debugMessage(`Monitor ${keyStr} was not restored: ${error}; asking again in ${next / 1000} s`);
+			this._scheduleMonitorRetry(keyStr, next, retry.generation);
+		}
+	}
+
+	/**
+	 * Ends one key's restore retry, if it has one.
+	 *
+	 * @param keyStr - The key's registry string.
+	 */
+	private _cancelMonitorRetry(keyStr: string): void {
+		const retry = this._monitorRetries.get(keyStr);
+		if (!retry) return;
+		if (retry.timer !== undefined) clearTimeout(retry.timer);
+		this._monitorRetries.delete(keyStr);
+	}
+
+	/** Ends every restore retry and moves the generation on, so a retry already asking stops when its answer comes. */
+	private _cancelMonitorRetries(): void {
+		this._monitorRestoreGeneration++;
+		for (const keyStr of Array.from(this._monitorRetries.keys())) this._cancelMonitorRetry(keyStr);
 	}
 
 	/**

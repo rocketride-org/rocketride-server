@@ -49,11 +49,29 @@ Usage:
     await client.set_events(token, ['apaevt_status_upload', 'apaevt_status_processing'])
 """
 
+import asyncio
 import json
 import sys
 from typing import Callable, Dict, Any, Optional, List
 from ..core import DAPClient
 from ..types import EventCallback, ConnectCallback, ConnectErrorCallback, DisconnectCallback
+
+# The first wait, in seconds, before a refused monitor restore is asked for
+# again (R403); it doubles on each refusal
+MONITOR_RESTORE_RETRY_FIRST = 1.0
+
+# The longest wait, in seconds, between two asks for a refused monitor restore (R403)
+MONITOR_RESTORE_RETRY_MAX = 30.0
+
+
+class _MonitorRetry:
+    """One key's pending restore retry (R403): its stop signal and the task that asks."""
+
+    def __init__(self, generation: int) -> None:
+        """Make a retry for one restore generation; the task is attached once it starts."""
+        self.generation = generation
+        self.stop = asyncio.Event()
+        self.task: Optional['asyncio.Task[None]'] = None
 
 
 class EventMixin(DAPClient):
@@ -119,6 +137,14 @@ class EventMixin(DAPClient):
         self._connect_subscribers: List[Callable[[], None]] = []
         # Reference-counted monitor subscriptions: key_string → {event_type: ref_count}
         self._monitor_keys: Dict[str, Dict[str, int]] = {}
+        # The keys whose restore the server refused after a connect, each
+        # waiting to be asked for again (R403): key_string → its retry. One
+        # entry per key, so a key never has two retries; a retry whose entry
+        # is gone or replaced stops.
+        self._monitor_retries: Dict[str, _MonitorRetry] = {}
+        # Moved on by every monitor restore and every disconnect; a retry
+        # from an older one stops (R403)
+        self._monitor_restore_generation = 0
 
     def debug_message(self, msg: str) -> None:
         """Forward debug messages to the user callback (if set) after internal logging."""
@@ -195,8 +221,8 @@ class EventMixin(DAPClient):
         await self._resubscribe_all_monitors()
 
         # The SDK's own sessions first (the monitors have been asked for
-        # again by now; one the server refused is reported and stays
-        # unsubscribed until the next connection): a DVR session reads the
+        # again by now; one the server refused is reported and asked for
+        # again in the background, R403): a DVR session reads the
         # disk for what was recorded while the connection was down. A
         # listener's failure never reaches the connection or the other
         # listeners, and neither does a failure to report it (the debug
@@ -246,6 +272,9 @@ class EventMixin(DAPClient):
 
             client = RocketRideClient(uri, auth, on_disconnected=my_disconnect_handler)
         """
+        # The next connect restores every monitor, so no restore retry
+        # outlives the connection (R403)
+        self._cancel_monitor_retries()
         told, self._caller_connected = self._caller_connected, False
         if told and self._caller_on_disconnected is not None:
             try:
@@ -517,6 +546,10 @@ class EventMixin(DAPClient):
         # Send merged types to server — rollback on failure
         try:
             await self._sync_monitor(key, ref_counts)
+            # The server holds this key's subscription now, so a pending
+            # restore retry has nothing left to do
+            if self.is_connected():
+                self._cancel_monitor_retry(key_str)
         except Exception:
             for t in types:
                 current = ref_counts.get(t, 0)
@@ -553,6 +586,10 @@ class EventMixin(DAPClient):
 
         # Send merged types (or unsubscribe if empty)
         await self._sync_monitor(key, ref_counts)
+        # The sync landed, or nothing is left to restore: a pending restore
+        # retry has nothing left to do
+        if self.is_connected() or not ref_counts:
+            self._cancel_monitor_retry(key_str)
 
         # Clean up empty keys
         if not ref_counts:
@@ -564,6 +601,7 @@ class EventMixin(DAPClient):
         Sends an empty types list for each active monitor key to unsubscribe
         on the server, then clears the local ref-count map.
         """
+        self._cancel_monitor_retries()
         empty: Dict[str, int] = {}
         for key_str in list(self._monitor_keys.keys()):
             key = self._monitor_string_to_key(key_str)
@@ -619,8 +657,15 @@ class EventMixin(DAPClient):
         """
         Replay all active monitor subscriptions to the server.
         Called automatically after reconnection.
+
+        A restore the server refuses is reported on the debug channel as a
+        failure and asked for again in the background (R403), so the key
+        does not stay without live events until the next connection. This
+        restore replaces every retry an earlier connection left.
         """
-        for key_str, ref_counts in self._monitor_keys.items():
+        self._cancel_monitor_retries()
+        generation = self._monitor_restore_generation
+        for key_str, ref_counts in list(self._monitor_keys.items()):
             if not ref_counts:
                 continue
             key = self._monitor_string_to_key(key_str)
@@ -628,7 +673,104 @@ class EventMixin(DAPClient):
                 try:
                     await self._sync_monitor(key, ref_counts)
                 except Exception as e:
-                    self.debug_message(f'Failed to resubscribe monitor {key_str}: {e}')
+                    self.debug_message(
+                        f'Monitor {key_str} was not restored: {e}; asking again in {MONITOR_RESTORE_RETRY_FIRST:g} s'
+                    )
+                    self._schedule_monitor_retry(key_str, generation)
+
+    def _schedule_monitor_retry(self, key_str: str, generation: int) -> None:
+        """
+        Start asking for a refused monitor restore again (R403).
+
+        Replaces any retry the key already has, so one key never has two.
+
+        Args:
+            key_str: The key's registry string.
+            generation: The restore generation the retry belongs to.
+        """
+        self._cancel_monitor_retry(key_str)
+        retry = _MonitorRetry(generation)
+        self._monitor_retries[key_str] = retry
+        retry.task = asyncio.get_running_loop().create_task(self._retry_monitor_restore(key_str, retry))
+
+    async def _monitor_retry_wait(self, delay: float, stop: asyncio.Event) -> bool:
+        """
+        Wait before the next ask for a refused restore (R403).
+
+        Args:
+            delay: The wait, in seconds.
+            stop: Set when the retry is cancelled.
+
+        Returns:
+            True when the retry was cancelled during the wait.
+        """
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=delay)
+            return True
+        except asyncio.TimeoutError:
+            return stop.is_set()
+
+    async def _retry_monitor_restore(self, key_str: str, retry: _MonitorRetry) -> None:
+        """
+        Ask for a refused monitor restore again until it lands (R403).
+
+        Each refusal doubles the wait, up to MONITOR_RESTORE_RETRY_MAX. It
+        stops when its entry was cancelled or replaced, when a newer restore
+        or a disconnect moved the generation on, when the key was dropped,
+        or when the connection is gone.
+
+        Args:
+            key_str: The key's registry string.
+            retry: The retry's entry, as ``_monitor_retries`` held it when it was scheduled.
+        """
+
+        def live() -> bool:
+            return (
+                self._monitor_retries.get(key_str) is retry
+                and retry.generation == self._monitor_restore_generation
+                and not retry.stop.is_set()
+            )
+
+        delay = MONITOR_RESTORE_RETRY_FIRST
+        try:
+            while True:
+                if await self._monitor_retry_wait(delay, retry.stop) or not live():
+                    return
+                ref_counts = self._monitor_keys.get(key_str)
+                key = self._monitor_string_to_key(key_str)
+                if not ref_counts or key is None or not self.is_connected():
+                    return
+                try:
+                    await self._sync_monitor(key, ref_counts)
+                except Exception as e:
+                    if not live():
+                        return
+                    delay = min(delay * 2, MONITOR_RESTORE_RETRY_MAX)
+                    self.debug_message(f'Monitor {key_str} was not restored: {e}; asking again in {delay:g} s')
+                    continue
+                if live():
+                    self.debug_message(f'Monitor {key_str} restored on a retry')
+                return
+        finally:
+            if self._monitor_retries.get(key_str) is retry:
+                self._monitor_retries.pop(key_str, None)
+
+    def _cancel_monitor_retry(self, key_str: str) -> None:
+        """
+        End one key's restore retry, if it has one.
+
+        Args:
+            key_str: The key's registry string.
+        """
+        retry = self._monitor_retries.pop(key_str, None)
+        if retry is not None:
+            retry.stop.set()
+
+    def _cancel_monitor_retries(self) -> None:
+        """End every restore retry and move the generation on, so a retry already asking stops when its answer comes."""
+        self._monitor_restore_generation += 1
+        for key_str in list(self._monitor_retries.keys()):
+            self._cancel_monitor_retry(key_str)
 
     @staticmethod
     def _monitor_key_to_string(key: Dict[str, Any]) -> str:

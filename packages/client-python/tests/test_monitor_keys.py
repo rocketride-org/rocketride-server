@@ -29,6 +29,8 @@ reconnect replays subscriptions through that pair, so an encoder-only
 change would silently drop the team scope after a reconnect.
 """
 
+import asyncio
+
 import pytest
 
 from rocketride.core.dap_client import DAPClient
@@ -50,6 +52,9 @@ class _ClientShell(EventMixin):
         # Deliberately skip DAPClient.__init__ — these tests exercise only
         # the monitor bookkeeping, never the transport.
         self._monitor_keys = {}
+        # The restore-retry registry __init__ would make (R403)
+        self._monitor_retries = {}
+        self._monitor_restore_generation = 0
         self.calls = []
 
     def is_connected(self) -> bool:
@@ -281,3 +286,153 @@ async def test_a_pinned_keys_subscription_sends_its_version():
     client = _ClientShell()
     await client.add_monitor({'project_id': 'p1', 'source': 's1', 'team_id': '=team/t1', 'version': 3}, ['all'])
     assert client.calls[-1] == {'projectId': 'p1', 'source': 's1', 'types': ['all'], 'teamId': '=team/t1', 'version': 3}
+
+
+# ---------------------------------------------------------------------------
+# A refused monitor restore is reported and asked for again (R403)
+# ---------------------------------------------------------------------------
+
+
+class _RetryShell(_ClientShell):
+    """A detached shell whose rrext_monitor answers are scripted and whose retry waits are recorded.
+
+    ``answers`` holds one entry per call, True to accept and False to refuse;
+    a call with none left is accepted. With ``hold`` set, a retry's wait
+    lasts until the retry is cancelled, so a test can act while it waits.
+    """
+
+    def __init__(self, answers):
+        super().__init__()
+        self.answers = list(answers)
+        self.waits = []
+        self.debug = []
+        self.connected = True
+        self.hold = False
+
+    def is_connected(self) -> bool:
+        return self.connected
+
+    async def call(self, command, **kwargs):
+        self.calls.append(kwargs)
+        if self.answers and not self.answers.pop(0):
+            raise RuntimeError('refused')
+
+    def debug_message(self, msg: str) -> None:
+        self.debug.append(msg)
+
+    async def _monitor_retry_wait(self, delay, stop):
+        self.waits.append(delay)
+        if self.hold:
+            await stop.wait()
+            return True
+        await asyncio.sleep(0)
+        return stop.is_set()
+
+
+_KEY = {'token': 'tk-refused'}
+
+
+async def _refused_restore(answers):
+    """A shell holding one monitor whose restore the server refuses, with the retry it left."""
+    shell = _RetryShell([True, False] + list(answers))
+    await shell.add_monitor(_KEY, ['output'])
+    await shell._resubscribe_all_monitors()
+    retry = shell._monitor_retries.get('t:tk-refused')
+    assert retry is not None
+    return shell, retry
+
+
+@pytest.mark.asyncio
+async def test_a_refused_restore_is_reported_and_asked_for_again_with_a_doubling_wait_until_it_lands():
+    shell, retry = await _refused_restore([False, False, True])
+    await retry.task
+    assert shell.waits == [1.0, 2.0, 4.0]
+    # The subscribe, the refused restore, two refused retries and the one that lands
+    assert len(shell.calls) == 5
+    assert all(call == {'token': 'tk-refused', 'types': ['output']} for call in shell.calls)
+    assert shell.debug[0] == 'Monitor t:tk-refused was not restored: refused; asking again in 1 s'
+    assert shell.debug[1:3] == [
+        'Monitor t:tk-refused was not restored: refused; asking again in 2 s',
+        'Monitor t:tk-refused was not restored: refused; asking again in 4 s',
+    ]
+    assert shell.debug[-1] == 'Monitor t:tk-refused restored on a retry'
+    assert shell._monitor_retries == {}
+
+
+@pytest.mark.asyncio
+async def test_the_wait_between_asks_stops_growing_at_30_seconds():
+    shell, retry = await _refused_restore([False] * 7 + [True])
+    await retry.task
+    assert shell.waits == [1.0, 2.0, 4.0, 8.0, 16.0, 30.0, 30.0, 30.0]
+
+
+@pytest.mark.asyncio
+async def test_dropping_the_key_ends_its_retry():
+    shell, retry = await _refused_restore([])
+    shell.hold = True
+    await asyncio.sleep(0)
+    await shell.remove_monitor(_KEY, ['output'])
+    await retry.task
+    # The subscribe, the refused restore and the unsubscribe; no retry asked
+    assert [call['types'] for call in shell.calls] == [['output'], ['output'], []]
+    assert shell._monitor_retries == {}
+
+
+@pytest.mark.asyncio
+async def test_a_retry_stops_when_the_connection_is_gone():
+    shell, retry = await _refused_restore([])
+    shell.connected = False
+    await retry.task
+    assert len(shell.calls) == 2
+    assert shell._monitor_retries == {}
+
+
+@pytest.mark.asyncio
+async def test_a_disconnect_ends_the_retry(monkeypatch):
+    shell, retry = await _refused_restore([])
+    shell.hold = True
+    shell._caller_connected = False
+    shell._caller_on_disconnected = None
+
+    # The transport's own teardown, which this detached shell has nothing for
+    async def nothing(self, *args):
+        return None
+
+    monkeypatch.setattr(DAPClient, 'on_disconnected', nothing)
+    await asyncio.sleep(0)
+    await shell.on_disconnected('lost', True)
+    await retry.task
+    assert len(shell.calls) == 2
+    assert shell._monitor_retries == {}
+
+
+@pytest.mark.asyncio
+async def test_a_later_subscribe_that_lands_ends_the_retry_so_the_key_is_not_asked_for_twice():
+    shell, retry = await _refused_restore([])
+    shell.hold = True
+    await asyncio.sleep(0)
+    await shell.add_monitor(_KEY, ['summary'])
+    await retry.task
+    assert [call['types'] for call in shell.calls] == [['output'], ['output'], ['output', 'summary']]
+    assert shell._monitor_retries == {}
+
+
+@pytest.mark.asyncio
+async def test_a_new_restore_replaces_the_old_retry():
+    shell, retry = await _refused_restore([True])
+    shell.hold = True
+    await asyncio.sleep(0)
+    await shell._resubscribe_all_monitors()
+    await retry.task
+    # The subscribe, the refused restore, and the next connection's restore that lands
+    assert len(shell.calls) == 3
+    assert shell._monitor_retries == {}
+
+
+@pytest.mark.asyncio
+async def test_the_real_wait_ends_early_when_the_retry_is_cancelled():
+    shell = _ClientShell()
+    stop = asyncio.Event()
+    stop.set()
+    assert await EventMixin._monitor_retry_wait(shell, 60.0, stop) is True
+    assert await EventMixin._monitor_retry_wait(shell, 0.001, asyncio.Event()) is False

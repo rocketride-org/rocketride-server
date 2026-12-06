@@ -3211,6 +3211,131 @@ describe('RocketRideClient lifecycle operations', () => {
 		expect(onConnected).toHaveBeenCalledTimes(1);
 	});
 
+	describe('a refused monitor restore (R403)', () => {
+		/**
+		 * Logs in with one monitor whose restore the server refuses, on fake timers.
+		 *
+		 * @param config - Extra client config.
+		 * @returns The client, its socket and the debug lines it reported.
+		 */
+		async function loginWithRefusedRestore(config: ConstructorParameters<typeof RocketRideClient>[0] = {}): Promise<{ client: RocketRideClient; socket: LifecycleBrowserWebSocket; debug: string[] }> {
+			jest.useFakeTimers({ doNotFake: ['queueMicrotask'] });
+			const debug: string[] = [];
+			const client = makeClient({ onDebugMessage: (message) => debug.push(message), ...config });
+			await client.addMonitor({ token: 'refused-monitor' }, ['output']);
+			const login = loginOutcome(client.login('refused-restore-key'));
+			await flushLifecycleMicrotasks();
+			const socket = LifecycleBrowserWebSocket.instances[0];
+			socket.open();
+			await flushLifecycleMicrotasks();
+			socket.respond(lifecycleRequests('auth', socket)[0].message, connectResult('refused-restore'));
+			await flushLifecycleMicrotasks(20);
+			expect(lifecycleRequests('rrext_monitor', socket)).toHaveLength(1);
+			socket.respond(lifecycleRequests('rrext_monitor', socket)[0].message, {}, false);
+			await expect(login).resolves.toMatchObject({ status: 'resolved' });
+			return { client, socket, debug };
+		}
+
+		/** Moves the fake clock on and lets the retry's request go out. */
+		async function advance(ms: number): Promise<void> {
+			jest.advanceTimersByTime(ms);
+			await flushLifecycleMicrotasks(20);
+		}
+
+		it('reports the refusal and asks again with a doubling wait until it lands, then stops', async () => {
+			const { socket, debug } = await loginWithRefusedRestore();
+			expect(debug.some((line) => line.includes('t:refused-monitor was not restored') && line.includes('asking again in 1 s'))).toBe(true);
+
+			await advance(999);
+			expect(lifecycleRequests('rrext_monitor', socket)).toHaveLength(1);
+			await advance(1);
+			expect(lifecycleRequests('rrext_monitor', socket)).toHaveLength(2);
+			expect(lifecycleRequests('rrext_monitor', socket)[1].message.arguments?.types).toEqual(['output']);
+			socket.respond(lifecycleRequests('rrext_monitor', socket)[1].message, {}, false);
+			await flushLifecycleMicrotasks(20);
+			expect(debug.some((line) => line.includes('asking again in 2 s'))).toBe(true);
+
+			await advance(1999);
+			expect(lifecycleRequests('rrext_monitor', socket)).toHaveLength(2);
+			await advance(1);
+			expect(lifecycleRequests('rrext_monitor', socket)).toHaveLength(3);
+			socket.respond(lifecycleRequests('rrext_monitor', socket)[2].message, {});
+			await flushLifecycleMicrotasks(20);
+			expect(debug.some((line) => line.includes('t:refused-monitor restored on a retry'))).toBe(true);
+
+			await advance(120_000);
+			expect(lifecycleRequests('rrext_monitor', socket)).toHaveLength(3);
+		});
+
+		it('caps the wait at 30 s', async () => {
+			const { socket } = await loginWithRefusedRestore();
+			for (const wait of [1_000, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000]) {
+				const before = lifecycleRequests('rrext_monitor', socket).length;
+				await advance(wait - 1);
+				expect(lifecycleRequests('rrext_monitor', socket)).toHaveLength(before);
+				await advance(1);
+				expect(lifecycleRequests('rrext_monitor', socket)).toHaveLength(before + 1);
+				socket.respond(lifecycleRequests('rrext_monitor', socket)[before].message, {}, false);
+				await flushLifecycleMicrotasks(20);
+			}
+		});
+
+		it('stops when the key is dropped', async () => {
+			const { client, socket } = await loginWithRefusedRestore();
+			const removal = client.removeMonitor({ token: 'refused-monitor' }, ['output']);
+			await flushLifecycleMicrotasks(20);
+			const unsubscribe = lifecycleRequests('rrext_monitor', socket)[1];
+			expect(unsubscribe.message.arguments?.types).toEqual([]);
+			socket.respond(unsubscribe.message, {});
+			await removal;
+
+			await advance(120_000);
+			expect(lifecycleRequests('rrext_monitor', socket)).toHaveLength(2);
+		});
+
+		it('stops when the connection drops', async () => {
+			const { socket } = await loginWithRefusedRestore();
+			socket.serverClose(1006, 'lost');
+			await flushLifecycleMicrotasks(20);
+
+			await advance(120_000);
+			expect(lifecycleRequests('rrext_monitor')).toHaveLength(1);
+			expect(LifecycleBrowserWebSocket.instances).toHaveLength(1);
+		});
+
+		it('stops when a later subscribe for the key lands, so the key is never asked for twice', async () => {
+			const { client, socket } = await loginWithRefusedRestore();
+			const add = client.addMonitor({ token: 'refused-monitor' }, ['summary']);
+			await flushLifecycleMicrotasks(20);
+			const subscribe = lifecycleRequests('rrext_monitor', socket)[1];
+			expect(subscribe.message.arguments?.types).toEqual(['output', 'summary']);
+			socket.respond(subscribe.message, {});
+			await add;
+
+			await advance(120_000);
+			expect(lifecycleRequests('rrext_monitor', socket)).toHaveLength(2);
+		});
+
+		it('a reconnect replaces the old retry with its own restore', async () => {
+			const { socket } = await loginWithRefusedRestore({ persist: true });
+			socket.serverClose(1006, 'lost');
+			await flushLifecycleMicrotasks(20);
+			await advance(250);
+			expect(LifecycleBrowserWebSocket.instances).toHaveLength(2);
+			const second = LifecycleBrowserWebSocket.instances[1];
+			second.open();
+			await flushLifecycleMicrotasks();
+			second.respond(lifecycleRequests('auth', second)[0].message, connectResult('refused-restore-again'));
+			await flushLifecycleMicrotasks(20);
+			expect(lifecycleRequests('rrext_monitor', second)).toHaveLength(1);
+			second.respond(lifecycleRequests('rrext_monitor', second)[0].message, {});
+			await flushLifecycleMicrotasks(20);
+
+			await advance(120_000);
+			expect(lifecycleRequests('rrext_monitor')).toHaveLength(2);
+		});
+	});
+
 	it('suppresses downstream publication when an old event resumes after transport replacement', async () => {
 		let releaseSse!: () => void;
 		const sseGate = new Promise<void>((resolve) => {
