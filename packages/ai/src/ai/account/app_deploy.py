@@ -610,7 +610,8 @@ async def handle_app_add(conn: Any, request: Dict[str, Any]) -> Dict[str, Any]:
     Receives ONE zip via the binary ``arguments.data`` frame. The zip carries
     the app's SOURCE (the server owns the build — client-produced binaries
     are never trusted): it is retained at ``<artifact sibling dir>/bundle/``
-    for provenance and unpacked immediately into ``.../v<N>/source/``. The
+    for provenance and unpacked immediately into ``.../v<N>/source/`` (a zip
+    carrying a ``.env`` file is refused whole first, R456). The
     BUILD WORKER (app_build) is enqueued on success and compiles the source
     into ``.../v<N>/dist/`` — entry minting points there, so a version
     serves only once the server has built it. The response returns
@@ -958,8 +959,39 @@ _ZIP_MAX_UNPACKED = 100 * 1024 * 1024  # 100 MB unpacked
 _ZIP_MAX_MANIFEST = 1 * 1024 * 1024  # 1 MB — package.json read before the guard runs
 
 
+def env_file_refusal(entry: str) -> str:
+    """
+    The one refusal for an upload (an app or a pipe bundle) that carries a ``.env`` file (R456).
+
+    Shared by the deploy door (``_zip_guard``) and the build worker, worded
+    as the SDK packers word theirs, so the developer reads the same sentence
+    whichever door refused. The SDK packers honour ``.gitignore``, so an
+    ignored file is a fix as good as a removed one. A credentials file
+    (``.dev.vars``, ``.netrc``; R469) is not a ``.env`` file and is named as
+    what it is.
+
+    Args:
+        entry: The zip entry (or packed path) that ``is_env_file`` refuses.
+
+    Returns:
+        The message, naming the entry.
+    """
+    from ai.account.file_store import is_credentials_file
+
+    if is_credentials_file(entry):
+        return (
+            f'{entry} is a credentials file: uploads never include it. Remove it or add it to .gitignore. '
+            'Credentials live in Agent Connections.'
+        )
+    return (
+        f'{entry} is a .env file: uploads never include .env files. Remove it or add it to .gitignore. '
+        'Credentials live in Agent Connections; public build-time settings do not come from .env files; '
+        "put them in the app's own source (a config module)."
+    )
+
+
 def _zip_guard(archive: Any) -> str:
-    """Reject unsafe archives (traversal, bombs); '' when acceptable.
+    """Reject unsafe archives (traversal, bombs, ':' names, .env files); '' when acceptable.
 
     The unpacked-size cap is measured on the ACTUAL decompressed bytes, not
     the central directory's declared ``file_size`` — that field is
@@ -967,12 +999,32 @@ def _zip_guard(archive: Any) -> str:
     decompress to gigabytes. Each entry is streamed once here under the
     running budget so no registry row is written for a bomb; extraction
     downstream is then bounded by having passed this gate.
+
+    An upload carrying a developer ``.env`` file (``file_store.is_env_file``)
+    is refused whole, before anything is stored (R456): every file of a
+    version's ``source/`` tree is readable by store reviewers, and app
+    credentials live in Agent Connections. Every entry is checked by name
+    before any is decompressed, so the refusal names the file whatever else
+    the zip holds. The guard serves the pipe-bundle door too
+    (``pipe_bundle.read_pipe_bundle``): a hand-made bundle could carry one.
+
+    An entry name holding ``:`` is refused first, for the same reason: the
+    store's path rule (``file_store.normalize_path``) refuses it at the
+    write, which runs after the registry row is allocated, so ``.env::$DATA``
+    or ``.env:x`` would otherwise burn a version number and fail late.
     """
     import zipfile
+
+    from ai.account.file_store import is_env_file
 
     names = archive.namelist()
     if len(names) > _ZIP_MAX_FILES:
         return f'zip contains too many files ({len(names)} > {_ZIP_MAX_FILES})'
+    for name in names:
+        if ':' in name:
+            return f"{name}: a file name may not contain ':'."
+        if is_env_file(name):
+            return env_file_refusal(name)
     total = 0
     for item in archive.infolist():
         name = item.filename.replace('\\', '/')
