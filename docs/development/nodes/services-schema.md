@@ -334,9 +334,10 @@ keep working with none:
   that holds a value: an empty one (`null`, blank text, `[]`, `{}`) stays in
   the tree, unlisted, so the server reads it empty as the node does. A pipe
   an older engine saved with an empty secret listed reads as set on the
-  server and empty in the node: its node says so at start ("<setting> is
-  saved empty: choose a ... connection for this node, or save the pipe
-  again"), and its next save unlists it. Only a setting the schema declares
+  server and empty in the node: its node says so at start, naming the
+  setting and both remedies (a variable that resolves empty is cleared or
+  given a value; a value saved empty is fixed by saving the pipe again),
+  and its next save unlists it. Only a setting the schema declares
   secret is read so: a hand-edited list naming another key changes nothing.
 - **A config that does not resolve** (a pipe being edited) is read as
   stored: each key's root value, else the schema default; a key the schema
