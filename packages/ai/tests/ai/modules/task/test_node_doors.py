@@ -30,6 +30,7 @@ commands through the real channel dispatch with an engine double whose
 caller, and ``TaskEngine``'s own binding records.
 """
 
+import asyncio
 import shutil
 import tempfile
 import time
@@ -626,7 +627,7 @@ async def test_the_folder_itself_is_no_file(files, command):
 async def test_another_controls_handle_cannot_be_used(files):
     engine = _Engine({'c1': (PLAY, ALICE), 'c2': (OTHER_PIPE, ALICE)})
     handle_id = (await _ask(engine, 'fs_open', correlationId='c1', path='a.txt', mode='w'))[0]['handle']
-    with pytest.raises(RuntimeError, match='another connection'):
+    with pytest.raises(RuntimeError, match=f'fs_write: {NOT_THIS_CALLS}'):
         await _ask(engine, 'fs_write', b'x', correlationId='c2', handle=handle_id)
     await _ask(engine, 'fs_close', correlationId='c1', handle=handle_id, mode='w')
 
@@ -637,6 +638,167 @@ async def test_handles_close_with_the_engine(files):
     assert files._shared_write_locks
     await node_doors.release_engine(engine)
     assert not files._shared_write_locks and not files._shared_handles
+
+
+#: One public control that every caller of the publication shares, of any org (DA-6's setting)
+PUBLIC = _control(rung='public', owner_kind='org', userId='', caller_id='')
+
+#: The words a handle another call opened is refused with
+NOT_THIS_CALLS = 'this handle was not opened by this call'
+
+
+async def test_a_handle_answers_only_the_binding_that_opened_it_on_one_shared_control(files):
+    # Doors Audit DA-6: Alice (org-1) and Bob (org-2) call one public
+    # publication on one engine and one control; neither another org's call
+    # nor Alice's own next call may read, write or close her call's handles
+    engine = _Engine({'c-alice': (PUBLIC, ALICE), 'c-bob': (PUBLIC, BOB), 'c-alice-2': (PUBLIC, ALICE)})
+    await _write(engine, 'c-alice', 'secret.txt', b'alice only')
+    read = (await _ask(engine, 'fs_open', correlationId='c-alice', path='secret.txt', mode='r'))[0]['handle']
+    write = (await _ask(engine, 'fs_open', correlationId='c-alice', path='draft.txt', mode='w'))[0]['handle']
+    for cid in ('c-bob', 'c-alice-2'):
+        with pytest.raises(RuntimeError, match=f'fs_read: {NOT_THIS_CALLS}'):
+            await _ask(engine, 'fs_read', correlationId=cid, handle=read)
+        with pytest.raises(RuntimeError, match=f'fs_write: {NOT_THIS_CALLS}'):
+            await _ask(engine, 'fs_write', b'not alice', correlationId=cid, handle=write)
+        with pytest.raises(RuntimeError, match=f'fs_close: {NOT_THIS_CALLS}'):
+            await _ask(engine, 'fs_close', correlationId=cid, handle=write, mode='w')
+        with pytest.raises(RuntimeError, match=f'fs_close: {NOT_THIS_CALLS}'):
+            await _ask(engine, 'fs_close', correlationId=cid, handle=read, mode='r')
+
+    # Alice's call itself still reads, writes and closes through them
+    assert (await _ask(engine, 'fs_read', correlationId='c-alice', handle=read))[1] == b'alice only'
+    await _ask(engine, 'fs_write', b'mine', correlationId='c-alice', handle=write)
+    await _ask(engine, 'fs_close', correlationId='c-alice', handle=write, mode='w')
+    await _ask(engine, 'fs_close', correlationId='c-alice', handle=read, mode='r')
+    assert (files.disk / 'users/alice/files/.node-storage/draft.txt').read_bytes() == b'mine'
+    assert not files._shared_handles
+
+
+async def test_a_bindings_handles_close_when_it_ends_and_no_other_bindings_do(files):
+    engine = _Engine({'c-alice': (PUBLIC, ALICE), 'c-bob': (PUBLIC, BOB)}, engine_id=11)
+    alice = (await _ask(engine, 'fs_open', correlationId='c-alice', path='a.txt', mode='w'))[0]['handle']
+    await _ask(engine, 'fs_write', b'kept', correlationId='c-alice', handle=alice)
+    bob = (await _ask(engine, 'fs_open', correlationId='c-bob', path='b.txt', mode='w'))[0]['handle']
+
+    # Alice's call ends: her handle closes, what she wrote is committed, Bob's stays open
+    await node_doors.release_binding(engine, 'c-alice')
+    assert set(files._shared_handles) == {bob}
+    assert (files.disk / 'users/alice/files/.node-storage/a.txt').read_bytes() == b'kept'
+    with pytest.raises(RuntimeError, match='fs_write: Invalid handle'):
+        await _ask(engine, 'fs_write', b'x', correlationId='c-alice', handle=alice)
+
+    # A binding that opened nothing, or ended twice, is nothing to close; the engine's end closes the rest
+    await node_doors.release_binding(engine, 'c-alice')
+    await node_doors.release_binding(engine, 'never-opened')
+    await node_doors.release_engine(engine)
+    assert not files._shared_handles and not files._shared_write_locks
+
+
+async def test_an_open_still_waiting_on_the_backend_when_its_binding_ends_leaves_no_handle_open(files, monkeypatch):
+    # CodeRabbit on #3754: the handle is registered only after the backend's open returns, so a binding that ends
+    # while the open waits found nothing to close; the open now closes its own handle and says the call has ended
+    engine = _Engine({'c-alice': (PUBLIC, ALICE)}, engine_id=12)
+    parked, go = asyncio.Event(), asyncio.Event()
+    backend = files._store
+    original = backend.open_write
+
+    async def open_write(*args, **kwargs):
+        parked.set()
+        await go.wait()
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(backend, 'open_write', open_write)
+    opening = asyncio.ensure_future(_ask(engine, 'fs_open', correlationId='c-alice', path='late.txt', mode='w'))
+    await parked.wait()
+    await node_doors.release_binding(engine, 'c-alice')
+    go.set()
+    with pytest.raises(RuntimeError, match='fs_open: the call this open belongs to has ended'):
+        await opening
+    assert not files._shared_handles and not files._shared_write_locks
+
+    # The engine still knows the owner: its end is the backstop for anything a binding's end missed
+    assert any(conn.endswith(':c-alice') for conn in node_doors._engine_conns[12])
+    await node_doors.release_engine(engine)
+    assert 12 not in node_doors._engine_conns
+
+
+async def test_a_lock_token_of_one_binding_is_nothing_to_another_orgs_binding_on_one_control(state):
+    # The lease is the physical key's, and each org's call resolves its own
+    # key: Alice's token neither releases nor writes under Bob's lock, nor his hers
+    engine = _Engine({'c-alice': (PUBLIC, ALICE), 'c-bob': (PUBLIC, BOB)})
+    alice = (await _ask(engine, 'state.lock', correlationId='c-alice', key='k'))[0]
+    assert alice['acquired']
+    assert (await _ask(engine, 'state.unlock', correlationId='c-bob', key='k', token=alice['token']))[0] == {
+        'released': False
+    }
+    bob = (await _ask(engine, 'state.lock', correlationId='c-bob', key='k'))[0]
+    assert bob['acquired']
+    with pytest.raises(RuntimeError, match='lock on this key was lost'):
+        await _ask(engine, 'state.put', correlationId='c-bob', key='k', value='not bob', token=alice['token'])
+    assert (await _ask(engine, 'state.unlock', correlationId='c-alice', key='k', token=bob['token']))[0] == {
+        'released': False
+    }
+    assert (await _ask(engine, 'state.lock', correlationId='c-alice', key='k'))[0]['acquired'] is False
+    assert (await _ask(engine, 'state.unlock', correlationId='c-alice', key='k', token=alice['token']))[0] == {
+        'released': True
+    }
+    assert (await _ask(engine, 'state.get', correlationId='c-bob', key='k'))[0] == {'found': False}
+
+
+async def test_a_link_is_a_bearer_link_to_one_file_of_the_calling_bindings_scope_for_an_hour_at_most(
+    files, monkeypatch
+):
+    # fs_geturl's link is a BEARER link: whoever holds it fetches the one file
+    # it names until it expires, with no session. What bounds it: it names
+    # exactly one file, resolved in the scope of the binding that asked (a
+    # binding never mints a link into another caller's folder), and it lives
+    # at most an hour whatever the node asks. A node that keeps a link minted
+    # in Alice's call holds no more than the bytes it could already read in
+    # that call; no door can take back what a node has read.
+    import jwt
+
+    monkeypatch.setenv('RR_BASE_URL', 'https://rr.example')
+    monkeypatch.setenv('RR_SIGNING_KEY', 'test-signing-key-of-thirty-two-bytes')
+    engine = _Engine({'c-alice': (PUBLIC, ALICE), 'c-bob': (PUBLIC, BOB)})
+    await _write(engine, 'c-alice', 'report.txt', b'alice')
+
+    def claim_of(url):
+        assert url.startswith('https://rr.example/task/fetch?token=')
+        return jwt.decode(url.split('token=', 1)[1], 'test-signing-key-of-thirty-two-bytes', algorithms=['HS256'])
+
+    before = int(time.time())
+    alice = claim_of(
+        (await _ask(engine, 'fs_geturl', correlationId='c-alice', path='report.txt', expires_in=86400))[0]['url']
+    )
+    assert alice['path'].replace('\\', '/').endswith('users/alice/files/.node-storage/report.txt')
+    assert before + 3600 <= alice['exp'] <= int(time.time()) + 3600
+
+    # Bob's call naming the same path is linked to his own folder, never Alice's file
+    bob = claim_of((await _ask(engine, 'fs_geturl', correlationId='c-bob', path='report.txt', expires_in=60))[0]['url'])
+    assert bob['path'].replace('\\', '/').endswith('users/bob/files/.node-storage/report.txt')
+    assert bob['exp'] <= int(time.time()) + 60
+
+
+async def test_an_ended_binding_closes_its_handles_through_the_engine(monkeypatch):
+    # TaskEngine.end_binding hands the binding to node_doors.release_binding on the running loop
+    released = []
+
+    async def release_binding(task, correlation_id):
+        released.append((task, correlation_id))
+
+    monkeypatch.setattr(node_doors, 'release_binding', release_binding)
+    engine = _task_engine(['c-play'])
+    engine.admit_binding('cid-alice', 'c-play', ALICE)
+    engine.end_binding('cid-alice')
+    await asyncio.sleep(0)
+    assert released == [(engine, 'cid-alice')]
+
+
+def test_a_binding_ended_with_no_loop_running_leaves_its_handles_to_the_engines_end():
+    engine = _task_engine(['c-play'])
+    engine.admit_binding('cid-alice', 'c-play', ALICE)
+    engine.end_binding('cid-alice')
+    assert engine.binding_control('cid-alice') is None
 
 
 async def test_a_run_with_no_owner_is_refused(files):

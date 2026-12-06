@@ -40,6 +40,7 @@
 import type { IAppBuilderHost, BuildStatusTick } from './types';
 import { appSlugOf, registryIdOf } from 'rocketride';
 import { toVersionInfos, toRungPins, walkDeploymentHistory } from './wire';
+import { currentAccountOf } from '../pipelines/developerRequired';
 import type { WireRailEntry, WirePin, WireHistoryRow } from './wire';
 
 // =============================================================================
@@ -64,10 +65,13 @@ export interface IAppBuilderBus {
 	getClient(): unknown;
 	/** Realm-local event stream (mirror.event → shell:event). */
 	on(event: 'shell:event', listener: (payload: ShellEventPayload) => void): () => void;
-	/** The mirrored account snapshot (retained shell:account topic). Each team
-	 *  carries its server-composed `audience` ('=team/<tid>', plan 2.5); the
-	 *  organization carries its own ('=org/<oid>', C.35) and the caller's org
-	 *  permissions, beside the caller's `sysPermissions`. */
+	/** The manager's account snapshot (the retained shell:account topic in a
+	 *  mirrored realm; the connect-time one at the root). Read through
+	 *  currentAccountOf, which prefers the client's (it carries the server's
+	 *  pushes at the root). Each team carries its server-composed `audience`
+	 *  ('=team/<tid>', plan 2.5); the organization carries its own
+	 *  ('=org/<oid>', C.35) and the caller's org permissions, beside the
+	 *  caller's `sysPermissions`. */
 	getAccountInfo():
 		| {
 				sysPermissions?: string[];
@@ -95,19 +99,11 @@ interface IAppBuilderClient {
 	withdrawApp(appId: string, version: number): Promise<unknown>;
 	replyApp(appId: string, message: string, version?: number): Promise<unknown>;
 	call<T>(command: string, args?: Record<string, unknown>): Promise<T>;
-	developerStatus(options?: { timeout?: number }): Promise<{ developerId: string | null }>;
-	registerDeveloper(developerId: string, options?: { timeout?: number }): Promise<{ developerId?: string } | undefined>;
 	deploy: {
 		history(projectId: string, options?: { page?: number; pageSize?: number }): Promise<unknown>;
 		delete(projectId: string, version: number): Promise<unknown>;
 	};
 }
-
-/** Longest wait for the developer_status lookup (matches the New App wizard's). */
-const DEVELOPER_STATUS_TIMEOUT_MS = 10_000;
-
-/** Longest wait for a register request (matches the New App wizard's; under the bus's 120 s). */
-const DEVELOPER_REGISTER_TIMEOUT_MS = 30_000;
 
 /** Inputs fixed per mounted App Builder surface. */
 export interface IBusAppBuilderHostOptions {
@@ -147,11 +143,11 @@ export function createBusAppBuilderHost(o: IBusAppBuilderHostOptions): Partial<I
 	 * deploy/build event carries it; the files carry only the slug. '' while
 	 * the organization has no developer id (nothing is deployed then).
 	 */
-	const registryId = (): string => registryIdOf(appSlugOf(appId), bus.getAccountInfo()?.organization?.developerId);
+	const registryId = (): string => registryIdOf(appSlugOf(appId), currentAccountOf(bus)?.organization?.developerId);
 	/** The registry name for a verb that needs one, or the claim message. */
 	const needRegistryId = (): string => {
 		const id = registryId();
-		if (!id) throw new Error('Deploying or publishing an app requires a registered developer id, and your organization has none. Claim one on the Deploy tab.');
+		if (!id) throw new Error('Deploying or publishing an app requires a registered developer id, and your organization has none. An org admin registers it on the page RocketRide opens with.');
 		return id;
 	};
 
@@ -215,11 +211,11 @@ export function createBusAppBuilderHost(o: IBusAppBuilderHostOptions): Partial<I
 		},
 		// A team without its audience cannot be a publish target: the client composes none
 		listTeams: async () =>
-			(bus.getAccountInfo()?.organization?.teams ?? []).flatMap((t) => (t.audience ? [{ id: t.id, name: t.name, audience: t.audience }] : [])),
+			(currentAccountOf(bus)?.organization?.teams ?? []).flatMap((t) => (t.audience ? [{ id: t.id, name: t.name, audience: t.audience }] : [])),
 		// The org rung is published by org admins only; the target is the
 		// organisation's audience as the server composed it
 		orgTarget: async () => {
-			const info = bus.getAccountInfo();
+			const info = currentAccountOf(bus);
 			const org = info?.organization;
 			const admin = (org?.permissions ?? []).includes('org.admin') || (info?.sysPermissions ?? []).includes('sys.admin');
 			return admin ? (org?.audience ?? '') : '';
@@ -239,19 +235,6 @@ export function createBusAppBuilderHost(o: IBusAppBuilderHostOptions): Partial<I
 					await client().withdrawApp(needRegistryId(), version);
 				}
 			: undefined,
-		getDeveloperId: async () => {
-			// Bounded like the New App wizard's lookup: a silent server hides the
-			// banner (the caller's catch) instead of holding the request open.
-			const res = await client().developerStatus({ timeout: DEVELOPER_STATUS_TIMEOUT_MS });
-			return res?.developerId ?? '';
-		},
-		registerDeveloper: async (developerId) => {
-			// Bounded like the New App wizard's claim: a stalled server rejects here
-			// (the form shows the error) instead of holding the request open.
-			const res = await client().registerDeveloper(developerId, { timeout: DEVELOPER_REGISTER_TIMEOUT_MS });
-			return res?.developerId ?? developerId;
-		},
-
 		// ── Dashboard + review thread ─────────────────────────────────────────
 		loadHistory: async () =>
 			walkDeploymentHistory(async (page, pageSize) => (await client().deploy.history(needRegistryId(), { page, pageSize })) as { rows?: WireHistoryRow[]; total?: number } | undefined),
