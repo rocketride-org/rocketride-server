@@ -47,11 +47,23 @@ def _resolve(conn_config):
     return resolveConfig(rocketlib.getServiceSchema('elasticsearch'), conn_config)
 
 
+class _Global(IGlobal):
+    """The node's IGlobal with ``server`` settable: the engine's base makes it a read-only property."""
+
+    server = None
+
+
 def _begin_elasticsearch(monkeypatch, conn_config):
-    """Run _begin_elasticsearch on the resolved config with the store stood in; return the IGlobal."""
-    glb = IGlobal.__new__(IGlobal)
+    """
+    Run _begin_elasticsearch on the resolved config with the store stood in; return the IGlobal.
+
+    An Elastic Cloud deployment type asks the server for the node's connection,
+    so ``server`` is a stand-in too.
+    """
+    glb = _Global.__new__(_Global)
     glb.glb = SimpleNamespace(logicalType='elasticsearch', connConfig={})
     glb.IEndpoint = MagicMock()
+    glb.server = MagicMock()
     stub = types.ModuleType('nodes.store_elasticsearch.elasticsearch_store')
     stub.Store = MagicMock()
     monkeypatch.setitem(sys.modules, 'nodes.store_elasticsearch.elasticsearch_store', stub)
@@ -67,9 +79,8 @@ def test_the_default_mode_is_the_vector_store(monkeypatch):
 def test_the_mode_is_shared_by_every_deployment_type(monkeypatch):
     glb = _begin_elasticsearch(monkeypatch, {'mode': 'index'})
     assert glb.mode == MODE_INDEX
-    glb = _begin_elasticsearch(
-        monkeypatch, {'mode': 'index', 'profile': 'cloud-hosted', 'cloud-hosted': {'host': 'h', 'apikey': 'k'}}
-    )
+    # An Elastic Cloud type holds no host, port or key (its cluster is the connection's)
+    glb = _begin_elasticsearch(monkeypatch, {'mode': 'index', 'profile': 'cloud-hosted'})
     assert glb.mode == MODE_INDEX
 
 

@@ -277,6 +277,6 @@ def test_a_node_with_no_connection_is_refused(monkeypatch, no_depends):
     gateway._test_gateway(_Gateway('http://127.0.0.1:7480' + _BASE))
     glb = _iglobal({'model': 'gpt-4o'})
 
-    with pytest.raises(GatewayError, match='no credential'):
+    with pytest.raises(GatewayError, match='has no connection'):
         glb.beginGlobal()
     assert getattr(glb, '_chat', None) is None

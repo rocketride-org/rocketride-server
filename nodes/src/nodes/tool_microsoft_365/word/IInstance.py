@@ -341,11 +341,18 @@ class IInstance(MicrosoftToolInstanceBase):
             'Export a .docx to PDF via Graph server-side conversion and save the result beside the '
             "source file (same folder, source name with '.docx' stripped and '.pdf' appended). Returns "
             'the uploaded PDF file metadata — never the PDF bytes themselves, to avoid returning megabytes '
-            'of content through the tool channel. Requires the write tier (it writes the new PDF file).'
+            'of content through the tool channel. Requires the write tier (it writes the new PDF file). With '
+            "App authentication the source's folder must be in the acting user's own OneDrive."
         ),
     )
     def word_export_pdf(self, args: dict) -> dict:
-        """Export a .docx to PDF and upload it beside the source. Requires the write tier."""
+        """Export a .docx to PDF and upload it beside the source. Requires the write tier.
+
+        With user sign-in the PDF goes to the folder Graph names in the
+        source's ``parentReference.path`` (which may be in another drive, beside
+        a shared item). With App authentication it goes by the folder's item id
+        into the acting user's own drive (:meth:`_own_drive_pdf_destination`).
+        """
         args = normalize_tool_input(args, tool_name='tool_word')
         self._access().require_write('word_export_pdf')
         file = require_str(args, 'file', tool_name='word_export_pdf')
@@ -358,7 +365,47 @@ class IInstance(MicrosoftToolInstanceBase):
         stem = name[:-5] if name.lower().endswith('.docx') else name
         pdf_name = f'{stem}.pdf'
         parent = meta.get('parentReference') or {}
-        parent_path = parent.get('path') or '/drive/root:'
-        dest = f'{base}{parent_path}/{_seg(pdf_name)}:/content'
+        if isinstance(auth, graph_client.ConnectionAuth):
+            dest = self._own_drive_pdf_destination(auth, base, parent, pdf_name)
+        else:
+            parent_path = parent.get('path') or '/drive/root:'
+            dest = f'{base}{parent_path}/{_seg(pdf_name)}:/content'
         data = request(auth, 'PUT', dest, data=pdf_bytes, content_type='application/pdf')
         return clean_item(data)
+
+    @staticmethod
+    def _own_drive_pdf_destination(auth, base: str, parent: dict, pdf_name: str) -> str:
+        """
+        Address the exported PDF beside its source in the acting user's own drive (App authentication).
+
+        The Microsoft 365 users connection lets a node write only into the
+        drive of a user it lists, so the PDF is named by its folder's item id
+        under ``{base}/drive`` (``/drive/items/<parent id>:/<name>:/content``),
+        never by a drive id. The folder must be in that drive: Graph's
+        ``parentReference.driveId`` is compared with the acting user's own
+        drive's id (``GET {base}/drive?$select=id``), and a folder in any
+        other drive (or one Graph names no drive or id for) is refused, so the
+        PDF is never written somewhere else under the same item id.
+
+        Args:
+            auth: The node's connection auth.
+            base: The acting user's Graph base (``/users/<upn>``).
+            parent: The source's ``parentReference`` as Graph returned it.
+            pdf_name: The PDF's file name.
+
+        Returns:
+            The path to PUT the PDF to.
+
+        Raises:
+            ValueError: The source's folder is not in the acting user's own drive.
+        """
+        parent_id = str(parent.get('id') or '')
+        parent_drive = str(parent.get('driveId') or '')
+        own_drive = str(request(auth, 'GET', f'{base}/drive', params={'$select': 'id'}).get('id') or '')
+        if not parent_id or not parent_drive or not own_drive or parent_drive != own_drive:
+            raise ValueError(
+                "word_export_pdf: this document's folder is not in the acting user's own OneDrive, and with "
+                "App authentication the PDF can be saved only there. Copy the document into the acting user's "
+                'OneDrive and export the copy.'
+            )
+        return f'{base}/drive/items/{_seg(parent_id)}:/{_seg(pdf_name)}:/content'
