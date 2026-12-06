@@ -63,7 +63,21 @@ import secrets
 import shlex
 import signal
 from collections import deque
-from typing import TYPE_CHECKING, Awaitable, Callable, Deque, Dict, Any, List, Mapping, NamedTuple, Optional, Tuple
+from typing import (
+    TYPE_CHECKING,
+    Awaitable,
+    Callable,
+    Deque,
+    Dict,
+    Any,
+    Iterable,
+    Iterator,
+    List,
+    Mapping,
+    NamedTuple,
+    Optional,
+    Tuple,
+)
 from tenacity import retry, retry_if_exception, stop_after_attempt, wait_fixed
 
 from rocketlib import debug, warning, args as startup_args
@@ -89,6 +103,17 @@ from ai.account.base import OutOfCreditsError, SubscriptionRequiredError
 from ai.common.dap import DAPBase, DAPClient, TransportWebSocket
 from ai.common.node_config import resolve_node_config
 from ai.common.rocketride_db import DB_PROVIDERS, db_target, dsn_key, exposes_public_endpoint
+from ai.common.secret_names import CONST_SUBPROCESS_ENV_NOT_SECRETS, CONST_SUBPROCESS_ENV_SECRET_WORDS  # noqa: F401
+from ai.common.secret_names import looks_like_a_secret as _looks_like_a_secret
+from ai.common.server_env import (
+    MEDIA_FFMPEG_SETTING,
+    MEDIA_FFMPEG_TIMEOUT_SETTING,
+    OAUTH_BROKER_SETTING,
+    media_ffmpeg,
+    media_ffmpeg_timeout,
+    oauth_broker_url,
+)
+from hosting import MODEL_SERVER_FLAG
 from ai.modules.task import node_store
 from ai.modules.task.pipeflow import apply_pipeflow_event
 from ai.modules.task.run_log import RunLogWriter
@@ -109,6 +134,8 @@ from rocketride import (
 )
 from .dbg_stdio import DbgStdio
 from .launcher import Launch, Launcher, LaunchSpec
+from .launcher.base import CONST_AUTOTERM_FLAG, CONST_ENGINE_SET_ARGS, CONST_LAUNCH_LINE_FLAG
+from .launcher.base import LAUNCH_LINE_VERSION, LaunchLine, check_launch_line, is_secret_egress_key
 from .engine_key import (
     IndexMap,
     index_map_of,
@@ -119,7 +146,13 @@ from .engine_key import (
     written_config_digest,
 )
 from .interfaces import source_kind
-from .pipeline import references_env, resolve_pipeline_env, substituted_env
+from .pipeline import (
+    _holds_engine_env_macro,
+    engine_env_macro_errors,
+    references_env,
+    resolve_pipeline_env,
+    substituted_env,
+)
 from .types import LAUNCH_TYPE, EngineState, TaskError
 from .task_conn import TaskConn
 from . import node_doors, run_log
@@ -197,10 +230,14 @@ class AdmittedBinding(NamedTuple):
         control_key: The registry key of the control the binding runs under.
         caller: The account of the request that opened it; None for a binding
             the server opens with no caller.
+        trace_id: The engine's bare traceId of the request tree the binding
+            opened, once the engine has answered with it (``bind_tree``);
+            the tree is final when the binding ends (R327).
     """
 
     control_key: str
     caller: Optional['AccountInfo']
+    trace_id: Optional[int] = None
 
 
 # Environment the task subprocess inherits from the engine. The engine process
@@ -214,9 +251,11 @@ class AdmittedBinding(NamedTuple):
 # RR_SUBPROCESS_ENV is a comma- or space-separated list of extra names; a
 # trailing '*' passes a prefix ('SLACK_BOT_TOKEN,GH_*'). A bare '*' hands the
 # child the entire environment, which is the pre-allowlist behaviour — only
-# sensible on a single-user install. It lives in the operator-only RR_* tier
-# on purpose: ROCKETRIDE_* is writable by any authenticated client through the
-# account set_env command, so an opt-in there could be flipped by a user.
+# sensible on a single-user install, and refused on a hosted or shared-host
+# engine, as is any prefix that spans a name such an engine never passes
+# (_wide_opt_ins). It lives in the operator-only RR_* tier on purpose:
+# ROCKETRIDE_* is writable by any authenticated client through the account
+# set_env command, so an opt-in there could be flipped by a user.
 CONST_SUBPROCESS_ENV_OPT_IN = 'RR_SUBPROCESS_ENV'
 
 CONST_SUBPROCESS_ENV_NAMES = frozenset(
@@ -278,42 +317,43 @@ CONST_SUBPROCESS_ENV_NAMES = frozenset(
         'PROCESSOR_IDENTIFIER',
         'PROCESSOR_LEVEL',
         'PROCESSOR_REVISION',
-        # RocketRide services the child reaches itself: its own web server's
-        # CORS policy and the OAuth broker the Google/Microsoft nodes dial
-        # directly. The object store, its secret, the public address and the
-        # fetch-URL signing key stay behind: a node's files go through the
-        # server (self.files, plan 5.7), which signs its links, and so does a
-        # node's state, whose store (Redis on a hosted engine) the child never
-        # reaches either.
+        # The RocketRide service the child reaches itself: its own web
+        # server's CORS policy. The OAuth broker (RR_OAUTH_BROKER_URL) and the
+        # media toolkit's FFmpeg (RR_MEDIA_FFMPEG, RR_MEDIA_FFMPEG_TIMEOUT) are
+        # the server's settings, which it hands the task as flags
+        # (LaunchSpec, rocketlib's hosting; R427): a node reads its connection
+        # and its config, never an environment variable. The object store, its
+        # secret, the public address and the fetch-URL signing key stay
+        # behind: a node's files go through the server (self.files, plan 5.7),
+        # which signs its links, and so does a node's state, whose store
+        # (Redis on a hosted engine) the child never reaches either.
         'RR_CORS_ORIGINS',
-        'RR_OAUTH_BROKER_URL',
         # Operator opt-in that makes task processes hide their /proc entries
         # (ai.proc_privacy); non-secret, and tasks must see it to act on it
         'RR_PROC_PRIVATE',
+        # A developer's opt-out that keeps a Linux engine dumpable (R348): the
+        # task's own engine reads it at native start, and ignores it when the
+        # task runs --hosted
+        'RR_DUMPABLE',
         # The test-mock module directory (test servers only): node.py puts it
         # first on sys.path; a pipeline's avoidMocks removes it below
         'RR_MOCK',
-        # Executable override for the media toolkit nodes
-        'MEDIA_TOOLKIT_FFMPEG',
-        # Bare names individual node READMEs document as engine-host fallbacks
-        # for their API keys (directly, or through the vendor SDK's own
-        # default). New nodes should read ROCKETRIDE_* instead. EXA_API_KEY
-        # and CRUSTDATA_API_KEY no longer pass: no node reads them, and the
-        # Exa and Crustdata keys are Agent Connections connections' (R290).
-        'OPENAI_API_KEY',
-        'ELEVENLABS_API_KEY',
-        'RIME_API_KEY',
-        'NOTION_API_KEY',
-        'MEM0_API_KEY',
-        'COGNEE_API_KEY',
-        'HYDRA_DB_API_KEY',
-        'HYDRA_DB_BASE_URL',
-        'HOTDATA_API_KEY',
-        'HOTDATA_WORKSPACE',
-        'HOTDATA_DATABASE_ID',
-        'LASER_CONNECTION_STRING',
-        'XTRACE_API_KEY',
-        'XTRACE_ORG_ID',
+        # Operator-tier billing switch (R389, Rod's decision): '1' charges a
+        # pool item's start-up (its create()) to the request whose take made
+        # it; unset, start-up is unpaid, as today. rocketlib.process reads it
+        # once, as the engine loads it, before any node code runs
+        'RR_POOL_STARTUP_BILLED',
+        # No provider API key passes (R427): a node takes its key from its
+        # connection or its config, never from the engine's environment, and
+        # refuses a blank one in its own words, so no vendor SDK falls back to
+        # its own variable. The bare names this list once carried as
+        # engine-host fallbacks (OPENAI_API_KEY, ELEVENLABS_API_KEY,
+        # RIME_API_KEY, NOTION_API_KEY, MEM0_API_KEY, COGNEE_API_KEY,
+        # HYDRA_DB_API_KEY, HYDRA_DB_BASE_URL, HOTDATA_*, LASER_CONNECTION_STRING,
+        # XTRACE_*; EXA_API_KEY and CRUSTDATA_API_KEY before them, R290) reach
+        # a task only by the operator's RR_SUBPROCESS_ENV opt-in. An engine
+        # still setting HYDRA_DB_BASE_URL is refused before launch
+        # (CONST_ENGINE_ENV_REFUSALS).
     }
 )
 
@@ -329,11 +369,17 @@ CONST_SUBPROCESS_ENV_PREFIXES = (
     # Locale and XDG base dirs
     'LC_',
     'XDG_',
-    # boto3's environment chain (static keys, or the web-identity role
-    # Kubernetes injects), which the AWS nodes fall back to when their own
-    # config names no keys
-    'AWS_',
-    # ML runtime caches and thread tuning
+    # No 'AWS_': boto3's environment chain (static keys, or the web-identity
+    # role Kubernetes injects), which the AWS nodes fall back to when their own
+    # config names no keys, is the engine's identity, and the engine's identity
+    # no longer reaches a task by default (R436). A self-hosted operator opts
+    # names in through RR_SUBPROCESS_ENV (by name, or 'AWS_*'); a hosted or
+    # shared-host engine passes no AWS_* name at all
+    # (CONST_SUBPROCESS_ENV_HOSTED_NEVER_PREFIXES).
+    # ML runtime caches and thread tuning; the Hugging Face tokens among these
+    # names pass only by opt-in (CONST_SUBPROCESS_ENV_HF_TOKENS). On a hosted or
+    # shared-host engine a name these prefixes admit that looks like a secret
+    # does not pass (_looks_like_a_secret)
     'HF_',
     'HUGGINGFACE_',
     'TRANSFORMERS_',
@@ -363,8 +409,18 @@ def _subprocess_env_opt_in(environ: Mapping[str, str]) -> Tuple[frozenset, Tuple
     return frozenset(names), tuple(prefixes)
 
 
+# The server's settings it hands every task as a command-line flag
+# (--oauth-broker=, --media-ffmpeg=, --media-ffmpeg-timeout=; LaunchSpec,
+# rocketlib's hosting; R427). They are flag-only: a node reads its connection
+# and its config, never an environment variable, so no task gets them in its
+# environment either, on any engine, whatever RR_SUBPROCESS_ENV opts in (an
+# exact name, 'RR_*' or a bare '*' would otherwise pass them beside the
+# flags). Joined into CONST_SUBPROCESS_ENV_NEVER below.
+CONST_SUBPROCESS_ENV_FLAG_ONLY = frozenset({OAUTH_BROKER_SETTING, MEDIA_FFMPEG_SETTING, MEDIA_FFMPEG_TIMEOUT_SETTING})
+
 # Engine secrets no task subprocess ever gets, whatever RR_SUBPROCESS_ENV opts
-# in (a prefix such as 'RR_' or a bare '*' would otherwise pass them). The
+# in (a prefix such as 'RR_' or a bare '*' would otherwise pass them), and the
+# flag-only settings above. The
 # datacore grant key would let pipeline code mint a grant for any tenant's
 # database, and the broker token is the provisioner's bearer (RR_DB_BROKER_TOKEN;
 # its URL, RR_DB_BROKER_URL, may carry credentials too).
@@ -374,7 +430,9 @@ def _subprocess_env_opt_in(environ: Mapping[str, str]) -> Tuple[frozenset, Tuple
 # (a harness, another entry point) would otherwise hand the bearer to pipeline
 # code through the ROCKETRIDE_ prefix every task gets. The server's own API key and its
 # MCP credential are what every client presents to this server: pipeline code
-# holding them could act as the server's operator.
+# holding them could act as the server's operator. The rest are the server's
+# own secrets, which no task has any use for: each is read by the server
+# process only (where, at each name).
 CONST_SUBPROCESS_ENV_NEVER = frozenset(
     {
         'RR_DATACORE_GRANT_KEY',
@@ -384,25 +442,340 @@ CONST_SUBPROCESS_ENV_NEVER = frozenset(
         'ROCKETRIDE_DB_BROKER_URL',
         'RR_APIKEY',
         'RR_MCP_ENGINE_AUTH',
+        # The object store's URL (it may carry credentials) and its secret (ai.account.store)
+        'RR_STORE_URL',
+        'RR_STORE_SECRET_KEY',
+        # The fetch-URL signing key (ai.account.file_store, ai.modules.task.fetch)
+        'RR_SIGNING_KEY',
+        # The parameter-token key's secret (CONST_PARAM_TOKEN_SECRET_ENV): the engine decodes for its tasks
+        'RR_PARAM_TOKEN_SECRET',
+        # The hosted server's (the SaaS extension's): its master encryption key, its
+        # database and Redis URLs (both may carry credentials), its Stripe key and
+        # webhook secrets, the MCP proxy's client secret, and the service tokens it
+        # presents to Zitadel, the OAuth Lambda and the model server
+        'RR_ENCRYPTION_KEY',
+        'RR_DB_URL',
+        'RR_REDIS_URL',
+        'RR_STRIPE_SECRET_KEY',
+        'RR_STRIPE_WEBHOOK_SECRET',
+        'RR_STRIPE_CONNECT_WEBHOOK_SECRET',
+        'RR_MCP_PROXY_CLIENT_SECRET',
+        'RR_ZITADEL_SERVICE_TOKEN',
+        'RR_LAMBDA_SERVICE_TOKEN',
+        'RR_MODEL_SERVER_AUTH_TOKEN',
+        # The server's settings a task gets only as flags (CONST_SUBPROCESS_ENV_FLAG_ONLY, above)
+        *CONST_SUBPROCESS_ENV_FLAG_ONLY,
     }
 )
 
 
-def filter_subprocess_env(environ: Mapping[str, str]) -> Dict[str, str]:
+# The engine's Hugging Face tokens. The 'HF_' and 'HUGGINGFACE_' prefixes pass
+# the runtime's non-secret settings (HF_HOME, HF_HUB_CACHE, HF_ENDPOINT,
+# HF_HUB_OFFLINE), but not these: a self-hosted operator opts them in through
+# RR_SUBPROCESS_ENV, by name or by prefix, and a hosted or shared-host engine
+# never passes them (R436).
+CONST_SUBPROCESS_ENV_HF_TOKENS = frozenset(
+    {
+        'HF_TOKEN',
+        'HUGGING_FACE_HUB_TOKEN',
+        'HUGGINGFACE_HUB_TOKEN',
+        'HF_API_TOKEN',
+    }
+)
+
+# The cloud identity the engine itself runs as, and the endpoints that hand
+# it out. On a hosted or shared-host engine the engine's identity is the
+# platform's, and pipeline code holding it could act as the platform in its
+# cloud account (R436), so a name under these prefixes never passes there, not
+# by default, not by an opt-in name, not by an opt-in prefix (a prefix that
+# spans one is refused: _wide_opt_ins). They cover boto3's environment
+# chain (AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN,
+# AWS_SECURITY_TOKEN, AWS_PROFILE, AWS_DEFAULT_PROFILE, AWS_SHARED_CREDENTIALS_FILE,
+# AWS_CONFIG_FILE, AWS_ROLE_ARN, AWS_ROLE_SESSION_NAME, AWS_WEB_IDENTITY_TOKEN_FILE,
+# AWS_CONTAINER_*, AWS_EC2_METADATA_SERVICE_ENDPOINT[_MODE], Bedrock's
+# AWS_BEARER_TOKEN_BEDROCK), Google's (GOOGLE_APPLICATION_CREDENTIALS, the
+# gcloud CLI's CLOUDSDK_*, GCE_METADATA_HOST, GCE_METADATA_IP), Azure's
+# (AZURE_CLIENT_ID, AZURE_CLIENT_SECRET, AZURE_TENANT_ID,
+# AZURE_FEDERATED_TOKEN_FILE, AZURE_CLIENT_CERTIFICATE_PATH, AZURE_USERNAME,
+# AZURE_PASSWORD) and the cluster's API server (KUBERNETES_SERVICE_HOST,
+# KUBERNETES_SERVICE_PORT). AWS_EC2_METADATA_DISABLED goes with its family: it
+# would only ask boto3 not to dial the instance metadata service, which
+# pipeline code can unset; the network is what keeps a task from it. A
+# self-hosted operator opts any of them in as before.
+CONST_SUBPROCESS_ENV_HOSTED_NEVER_PREFIXES = ('AWS_', 'GOOGLE_', 'AZURE_', 'CLOUDSDK_', 'GCE_', 'KUBERNETES_')
+
+# And the names outside those families a hosted or shared-host engine never
+# passes, whatever the opt-in: the Hugging Face tokens, the file one is read
+# from (HF_TOKEN_PATH; the task's environment also turns the implicit token
+# off, CONST_HF_IMPLICIT_TOKEN_ENV), and Azure's managed-identity endpoints
+# (App Service, Functions, Arc, Cloud Shell) with the secret each is called
+# with, and the pip and uv configuration files the engine names (a pip.conf or
+# uv.toml there may hold a credentialed index the URL check never reads).
+CONST_SUBPROCESS_ENV_HOSTED_NEVER = CONST_SUBPROCESS_ENV_HF_TOKENS | {
+    'HF_TOKEN_PATH',
+    'MSI_ENDPOINT',
+    'MSI_SECRET',
+    'IDENTITY_ENDPOINT',
+    'IDENTITY_HEADER',
+    'PIP_CONFIG_FILE',
+    'UV_CONFIG_FILE',
+}
+
+# On a hosted or shared-host engine a name admitted only by a prefix (a
+# default one, ROCKETRIDE_ included, or an operator's opt-in prefix), never by
+# its exact name, does not pass when it looks like a secret
+# (_looks_like_a_secret, ai.common.secret_names: one of its '_'-separated parts
+# starts or ends with one of CONST_SUBPROCESS_ENV_SECRET_WORDS, and it is not
+# one of CONST_SUBPROCESS_ENV_NOT_SECRETS; both lists are imported above, so
+# they stay importable from here). The rule lives in ai.common so the
+# environment a node gives a program it starts (ai.common.child_environment)
+# holds back the same names. Such a name set in the engine's own environment
+# stays with the engine there; an operator passes one by opting it in by its
+# exact name. PWD as a whole name is the working directory, which passes by
+# name (CONST_SUBPROCESS_ENV_NAMES) before this test is reached.
+
+# On a hosted or shared-host engine a task's start is REFUSED in words while
+# a variable it would get holds a URL with userinfo (scheme://user[:password]@
+# in any item of a whitespace- or comma-separated list), WHATEVER its name
+# (PIP_CONSTRAINT, UV_OVERRIDE, HF_ENDPOINT, a ROCKETRIDE_*_URL, ...): naming
+# the variable, never its value; so is the server's start
+# (subprocess_env_refusals). Dropping it would not do: pip and uv would fall
+# back to the public index (a private PIP_EXTRA_INDEX_URL's package names then
+# resolve on PyPI, which is dependency confusion) or go out without the proxy.
+# These names are the ones whose value may also be a URL WITHOUT a scheme,
+# where 'user:password@host:port' carries userinfo too (a proxy), or a list of
+# uv's name=url entries: pip's and uv's package indexes and find-links, uv's
+# Python download mirrors and publish URLs, pip's own proxy and the proxies
+# every HTTP client reads (uv has no proxy variable of its own: it reads
+# these). Each is refused for a credentialed value whether or not it would
+# pass. PIP_TRUSTED_HOST is a host list, not a URL.
+CONST_SUBPROCESS_ENV_URL_NAMES = frozenset(
+    {
+        'PIP_INDEX_URL',
+        'PIP_EXTRA_INDEX_URL',
+        'PIP_FIND_LINKS',
+        'PIP_PROXY',
+        'UV_INDEX_URL',
+        'UV_EXTRA_INDEX_URL',
+        'UV_DEFAULT_INDEX',
+        'UV_INDEX',
+        'UV_FIND_LINKS',
+        'UV_PYTHON_INSTALL_MIRROR',
+        'UV_PYPY_INSTALL_MIRROR',
+        'UV_PUBLISH_URL',
+        'UV_PUBLISH_CHECK_URL',
+        'HTTP_PROXY',
+        'HTTPS_PROXY',
+        'ALL_PROXY',
+        'FTP_PROXY',
+    }
+)
+
+
+def _carries_userinfo(value: str, *, schemeless: bool = True) -> bool:
+    """
+    Whether any URL in a variable's value may carry userinfo (``user:password@``).
+
+    Each item (the value split on whitespace and on commas, a uv ``name=``
+    prefix taken off) counts when the text after its ``://``, or, with
+    ``schemeless``, the whole item when it names no scheme (a proxy), holds an
+    ``@`` ANYWHERE. A password may hold a raw ``/``, ``?`` or ``#`` that a
+    lenient parser reads past (``http://u:p/a?b#c@host/``), so an authority
+    cannot be cut at the first of them, and an ``@`` in a path cannot be told
+    from one ending userinfo. A path that needs one writes it ``%40``.
+
+    Args:
+        value: The variable's value: one URL, or several.
+        schemeless: Count an item without ``://`` too (the URL-valued names,
+            ``CONST_SUBPROCESS_ENV_URL_NAMES``); False for any other variable,
+            whose value may hold an ``@`` that is no URL's (an address).
+
+    Returns:
+        True when an item holds an ``@`` after its scheme.
+    """
+    for item in value.replace(',', ' ').split():
+        # Step 1: a uv 'name=' prefix, when the item starts with one (a name holds no ':' or '/')
+        name, equals, rest = item.partition('=')
+        if equals and name and not any(stop in name for stop in ':/@'):
+            item = rest
+        # Step 2: the text after the scheme, or the whole item without one
+        scheme, separator, after = item.partition('://')
+        if '@' in (after if separator else scheme if schemeless else ''):
+            return True
+    return False
+
+
+def _wide_opt_ins(opt_prefixes: Tuple[str, ...]) -> List[str]:
+    """
+    The refusals for the opt-in prefixes a hosted or shared-host engine would have to narrow.
+
+    A bare ``*``, or a prefix that spans a family or a name such an engine
+    never passes (``'AWS_*'``, ``'A*'``, ``'RR_*'``, ``'GOOGLE*'``,
+    ``'HF_*'``), or lies inside such a family (``'AWS_S3_*'``), is refused in
+    words rather than silently narrowed: the operator learns the task will not
+    get what the entry asks for, and names what it needs one by one instead.
+
+    Args:
+        opt_prefixes: The opt-in's prefixes, upper-cased, without their ``*``.
+
+    Returns:
+        One sentence per such entry, in the opt-in's order.
+    """
+    never = CONST_SUBPROCESS_ENV_NEVER | CONST_SUBPROCESS_ENV_HOSTED_NEVER
+    refusals = []
+    for prefix in opt_prefixes:
+        spans_a_family = any(
+            family.startswith(prefix) or prefix.startswith(family)
+            for family in CONST_SUBPROCESS_ENV_HOSTED_NEVER_PREFIXES
+        )
+        if spans_a_family or any(name.startswith(prefix) for name in never):
+            refusals.append(
+                f"{CONST_SUBPROCESS_ENV_OPT_IN} names '{prefix}*', which on a hosted engine, and for a task on "
+                "the engine's host, covers variables no task there may get (the engine's cloud identity, its "
+                "tokens or the server's own secrets): name the variables the task needs one by one instead."
+            )
+    return refusals
+
+
+#: The database names a task's environment never inherits: ``TaskEngine._build_subprocess_env`` removes each, as
+#: spelled, from what the filter passes, and sets ``ROCKETRIDE_DB_DSNS`` itself from the server's authorization. An
+#: inherited value is no task's, so the credentialed-URL check passes over it as the removal does.
+CONST_SUBPROCESS_ENV_DB_SCRUBBED = frozenset({'ROCKETRIDE_DB_DSNS', 'ROCKETRIDE_DB_DSN', 'ROCKETRIDE_DB_RESOLVE_ERROR'})
+
+
+def _credentialed_urls(environ: Mapping[str, str]) -> List[str]:
+    """
+    The refusals for the variables carrying a URL with userinfo that a hosted or shared-host task would get.
+
+    Every variable such a task would get (``_passing_subprocess_env``) whose value holds
+    ``scheme://user[:password]@`` in any item, whatever its name; and each URL-valued name
+    (``CONST_SUBPROCESS_ENV_URL_NAMES``), passed or not, whose value carries userinfo with or without a scheme.
+
+    Args:
+        environ: The engine process's environment.
+
+    Returns:
+        One sentence per such variable, in the environment's order, naming it as spelled, never its value.
+    """
+    passing = {
+        name: value
+        for name, value in _passing_subprocess_env(environ, hosted_or_shared_host=True).items()
+        if name not in CONST_SUBPROCESS_ENV_DB_SCRUBBED
+    }
+    return [
+        f'{name} holds a URL with a user name or password in it, which on a hosted engine, and for a task on the '
+        "engine's host, no task may get; dropping it would leave the task's package installs on the public "
+        'index, or without the proxy: give the engine one without credentials, or unset it.'
+        for name, value in environ.items()
+        if (name.upper() in CONST_SUBPROCESS_ENV_URL_NAMES and _carries_userinfo(str(value or '')))
+        or (name in passing and _carries_userinfo(str(value or ''), schemeless=False))
+    ]
+
+
+def subprocess_env_refusals(environ: Mapping[str, str]) -> List[str]:
+    """
+    Why a hosted or shared-host engine may start no task with ``environ``: every reason, in words.
+
+    The checks ``filter_subprocess_env`` makes on such an engine before it
+    filters anything: an opt-in prefix it would have to narrow
+    (``_wide_opt_ins``), and a variable it would pass, or a URL-valued one,
+    carrying a URL with userinfo (``_credentialed_urls``). The server asks
+    once at its start on a hosted engine
+    (``ai.common.server_env.check_server_environment``), so a bad
+    entry stops the boot; every task's start asks again, with the same words.
+
+    Args:
+        environ: The engine process's environment.
+
+    Returns:
+        The refusals; empty when a task may start.
+    """
+    _, opt_prefixes = _subprocess_env_opt_in(environ)
+    return _wide_opt_ins(opt_prefixes) + _credentialed_urls(environ)
+
+
+def filter_subprocess_env(environ: Mapping[str, str], *, hosted_or_shared_host: bool) -> Dict[str, str]:
     """Return the subset of ``environ`` a task subprocess may inherit.
 
     Names are matched case-insensitively: Windows treats them that way, and the
     POSIX proxy variables are conventionally lowercase. Original spelling is
-    kept in the result. Names in CONST_SUBPROCESS_ENV_NEVER are never passed.
+    kept in the result. Names in CONST_SUBPROCESS_ENV_NEVER are never passed,
+    on any engine. No ``AWS_*`` name passes by default, and the Hugging Face
+    tokens (CONST_SUBPROCESS_ENV_HF_TOKENS) pass only by the operator's opt-in,
+    never through the default prefixes.
+
+    On a hosted or shared-host engine, whatever the opt-in: no name under
+    CONST_SUBPROCESS_ENV_HOSTED_NEVER_PREFIXES and none in
+    CONST_SUBPROCESS_ENV_HOSTED_NEVER passes; a name admitted only by a prefix
+    does not pass when it looks like a secret (``_looks_like_a_secret``); and
+    the start is refused while an opt-in prefix would have to be narrowed, or
+    a variable the task would get (or a URL-valued name,
+    CONST_SUBPROCESS_ENV_URL_NAMES) carries a URL with userinfo
+    (``subprocess_env_refusals``). A self-hosted engine's task gets what it
+    got before.
+
+    Args:
+        environ: The engine process's environment.
+        hosted_or_shared_host: The engine is hosted, or the task shares its
+            host: the facts that put --hosted and --shared-host on the task's
+            command line (``_is_saas_engine``, ``TaskEngine._shares_host``),
+            never an environment variable. Required: a caller that forgot it
+            must not get the self-hosted rules by default.
+
+    Returns:
+        The names the task gets, with their values.
+
+    Raises:
+        ValueError: On a hosted or shared-host engine, for an opt-in prefix it
+            would have to narrow, naming the entry, and for a variable
+            carrying a URL with userinfo, naming the variable (every one, in
+            one message).
     """
+    # Step 1: on a hosted or shared-host engine, an opt-in it would have to narrow, or a credentialed URL in a
+    # variable the task would get, refuses the start in words
+    if hosted_or_shared_host:
+        refusals = subprocess_env_refusals(environ)
+        if refusals:
+            raise ValueError(' '.join(refusals))
+
+    # Step 2: what passes
+    return _passing_subprocess_env(environ, hosted_or_shared_host=hosted_or_shared_host)
+
+
+def _passing_subprocess_env(environ: Mapping[str, str], *, hosted_or_shared_host: bool) -> Dict[str, str]:
+    """
+    The names ``filter_subprocess_env`` passes, by its rules, before (and without) its refusals.
+
+    Args:
+        environ: The engine process's environment.
+        hosted_or_shared_host: As for ``filter_subprocess_env``.
+
+    Returns:
+        The names the task would get, as spelled, with their values.
+    """
+    # Step 1: the operator's opt-in
     opt_names, opt_prefixes = _subprocess_env_opt_in(environ)
     prefixes = CONST_SUBPROCESS_ENV_PREFIXES + opt_prefixes
+    never = CONST_SUBPROCESS_ENV_NEVER
+    if hosted_or_shared_host:
+        never = never | CONST_SUBPROCESS_ENV_HOSTED_NEVER
+
+    # Step 2: each name, by the rules above
     allowed: Dict[str, str] = {}
     for name, value in environ.items():
         key = name.upper()
-        if key in CONST_SUBPROCESS_ENV_NEVER:
+        if key in never:
             continue
-        if key in CONST_SUBPROCESS_ENV_NAMES or key in opt_names or key.startswith(prefixes):
+        if hosted_or_shared_host and key.startswith(CONST_SUBPROCESS_ENV_HOSTED_NEVER_PREFIXES):
+            continue
+        if key in CONST_SUBPROCESS_ENV_HF_TOKENS:
+            # By the operator's own opt-in only, never through the default HF_/HUGGINGFACE_ prefixes
+            if key in opt_names or key.startswith(opt_prefixes):
+                allowed[name] = value
+            continue
+        if key in CONST_SUBPROCESS_ENV_NAMES or key in opt_names:
+            allowed[name] = value
+        elif key.startswith(prefixes) and not (hosted_or_shared_host and _looks_like_a_secret(key)):
             allowed[name] = value
     return allowed
 
@@ -413,6 +786,18 @@ def filter_subprocess_env(environ: Mapping[str, str]) -> Dict[str, str]:
 # one in its working directory, or the engine's own beside engine.exe, which
 # load_dotenv() reaches walking up from the library's directory.
 CONST_DOTENV_DISABLED_ENV = 'PYTHON_DOTENV_DISABLED'
+
+# Set to '1' in the environment of every task of a hosted or shared-host
+# engine: huggingface_hub (0.36) then attaches no token it finds by itself
+# (HF_TOKEN, or the token file at HF_TOKEN_PATH, by default $HF_HOME/token) to
+# its Hub requests (utils/_headers.py get_token_to_send); a token passed
+# explicitly is still sent. HF_HOME itself still passes, so a token file the
+# platform left in that cache must not ride along on a tenant's downloads. It
+# covers the requests built through build_hf_headers (downloads and most of
+# HfApi), not the few calls that read get_token() themselves (InferenceClient's
+# providers, whoami): those find no environment token there (never passed) and
+# only a file the host left in HF_HOME.
+CONST_HF_IMPLICIT_TOKEN_ENV = 'HF_HUB_DISABLE_IMPLICIT_TOKEN'
 
 
 # Deployment secret the engine derives the parameter token key from. Like the
@@ -439,6 +824,42 @@ def resolve_parameter_tokens(pipeline: Dict[str, Any], environ: Mapping[str, str
     return resolveSecureParameters(pipeline)
 
 
+def _env_macro_refusal(pipeline: Dict[str, Any]) -> Optional[str]:
+    """
+    The first place ``pipeline`` holds the engine's ``$ENV[...]`` macro, as the hosted refusal words it, or None.
+
+    Args:
+        pipeline: The spec as it will run.
+
+    Returns:
+        The refusal (``pipeline.engine_env_macro_errors``), or None.
+    """
+    macros = engine_env_macro_errors(pipeline)
+    return macros[0]['message'] if macros else None
+
+
+def decoded_parameter_refusal(decoded: Dict[str, Any], env: Mapping[str, str]) -> Optional[str]:
+    """
+    On a hosted engine, why a spec whose secure parameters were just decoded is refused, or None (R468 (b)).
+
+    ``hosted_refusal`` reads the spec with its tokens still encoded, so a secure parameter's value is not seen
+    there; this asks again, with the same words, on the spec AFTER ``resolve_parameter_tokens`` decoded them,
+    and its ``${ROCKETRIDE_*}`` placeholders filled from the values the control or the engine runs with (a
+    decoded value may itself be a placeholder). Called wherever the tokens are decoded
+    (``TaskServer._engine_shape``, ``TaskEngine.start_task``).
+
+    Args:
+        decoded: The spec, its tokens decoded.
+        env: The ``ROCKETRIDE_*`` values it runs with.
+
+    Returns:
+        The refusal, or None (always None on a self-hosted engine).
+    """
+    if not _is_saas_engine():
+        return None
+    return _env_macro_refusal(resolve_pipeline_env(decoded, dict(env)))
+
+
 # Nodes a hosted (SaaS) engine refuses to launch. The canvas already hides
 # `nosaas` services, but a pipeline can reach the engine without the canvas,
 # so the engine enforces the same rule itself. Any service built on the MCP
@@ -449,6 +870,383 @@ def resolve_parameter_tokens(pipeline: Dict[str, Any], environ: Mapping[str, str
 # case-insensitive.
 CONST_SAAS_BLOCKED_CAPABILITY = 'nosaas'
 CONST_MCP_CLIENT_NODE_PATH = 'nodes.tool_mcp_client'
+
+# The command-line options a pipeline's own args never set, on EVERY engine,
+# compared by name (before any '='), case-insensitively (the engine's C++
+# options match without regard to case): crash dumps, and every option the
+# engine sets on a task's command line itself (``launcher.base.CONST_ENGINE_SET_ARGS``):
+# --autoterm, --monitor, the task's data channel (--data_port, --data_host,
+# --data_token_sha256) and the server's settings its tasks get as flags (R427:
+# --oauth-broker, --media-ffmpeg, --media-ffmpeg-timeout). The engine's come
+# first and every parser takes the first, but a pipeline's own copy is dropped
+# all the same (on a hosted or shared-host engine it refuses the start, naming
+# it: HOSTED_ENGINE_SET_OPTION_REFUSED): a parser that took the last
+# (``ai.node``'s argparse did) would have let it repoint the data channel, and
+# where the operator set no setting
+# a pipeline's own would name the FFmpeg the media nodes run, or a broker host
+# the Google and Microsoft nodes trust. --hosted and --shared-host may stay:
+# a pipeline adding either only makes its task stricter.
+CONST_OPERATOR_ONLY_ARGS = frozenset({'--dumps'} | CONST_ENGINE_SET_ARGS)
+
+# And a pipeline's own model server (R451) where the engine names one itself,
+# and on a hosted or shared-host engine (the facts behind --hosted and
+# --shared-host, as for R436) always: where the operator named none, it would
+# make the engine's host connect, from inside the platform's network and
+# outside the egress proxy, to an address the tenant chose, and send it every
+# inference's inputs. On a single-tenant self-hosted engine that names none
+# the pipeline's author is the operator, and it stays as it was.
+CONST_SHARED_ENGINE_ONLY_ARGS = CONST_OPERATOR_ONLY_ARGS | {MODEL_SERVER_FLAG.rstrip('=')}
+
+# The engine options a pipeline's own args may set on a hosted or shared-host engine: --trace alone, its value
+# checked by pipeline_arg_refusal. Every shipped caller passes --trace=... only (Rocket UI and VS Code's
+# pipeline debug output, the deploy SDK's debugOut); the SDK docstrings' --verbose and --output-format are read
+# by no engine. Any other option there refuses the start, naming it: among the engine's own C++ options
+# --log.file (the engine log written to a path the pipe names) and --log.*, --paths.*, --args, --pipeline,
+# --python, --java, --tika, --stream and --serviceName. A self-hosted engine takes what it took before.
+CONST_HOSTED_PIPELINE_OPTIONS = frozenset({'--trace'})
+
+#: Why a hosted engine refuses a pipeline's own engine option. Fixed: it names the option, never its value.
+HOSTED_PIPELINE_OPTION_REFUSED = (
+    "The pipeline's arguments set the engine option {option}, which a hosted engine does not take from a "
+    'pipeline: only --trace is taken there.'
+)
+
+#: Why a hosted engine refuses a pipeline's own copy of an option the engine sets itself
+#: (CONST_SHARED_ENGINE_ONLY_ARGS); a self-hosted engine drops it without a word. Names the option, never its value.
+HOSTED_ENGINE_SET_OPTION_REFUSED = (
+    "The pipeline's arguments set the engine option {option}, which the engine sets itself for every task: a "
+    'hosted engine does not take it from a pipeline. Remove it from the arguments.'
+)
+
+#: Why a hosted engine refuses a pipeline argument that is not an option (the engine would run it as another
+#: task file). Fixed: it never quotes the argument.
+HOSTED_PIPELINE_NON_OPTION_REFUSED = (
+    "The pipeline's arguments hold one that is not an engine option (it does not start with '-'), which a hosted "
+    'engine would run as another task file: only --trace is taken there. Remove it from the arguments.'
+)
+
+# The skipped options that carry a value. The engine's C++ options take a
+# value only after '=' (apLib's Options::init), and a token not starting with
+# '-' is another task file it runs (engLib's executeArguments); ``ai.node``'s
+# argparse takes the next token as the value. So one of these written as two
+# tokens ('--media-ffmpeg', '/x'; '--data_host', '10.0.0.9') is skipped with
+# its value token, on every engine. '--dumps', '--autoterm' and '--launch-line' take none.
+CONST_VALUE_ARGS = frozenset(CONST_SHARED_ENGINE_ONLY_ARGS - {'--dumps', CONST_AUTOTERM_FLAG, CONST_LAUNCH_LINE_FLAG})
+
+# A pipeline's own trace level, on a hosted or shared-host engine: the engine
+# makes the value its %trace% variable (engLib/core/init.cpp:136), which its
+# macro expansion substitutes into every string of the task before it looks
+# for $ENV[ (engine-core apLib/util/Vars.hpp), and an unknown level is only a
+# warning in a release build (apLib/log/api.hpp:56-57). So the value is held
+# to the engine's own level names: a comma-separated list (api.hpp:53) of
+# CONST_TRACE_LEVELS, matched without regard to case as the engine matches
+# them, or nothing at all (the engine's release default, apLib/log/api.cpp:51).
+# Stricter than the engine: no item may be empty, padded (the engine trims,
+# api.hpp:37) or a level's number (log/toString.hpp:37-45). Anything else
+# refuses the start.
+CONST_TRACE_ARG = '--trace'
+
+# The engine's trace level names, exactly: the Lvl enum (engine-core
+# apLib/log/Lvl.hpp:33-94), whose names (LvlNames, util/macros.h:96-97, a
+# NoCase string view) a --trace item is looked up in without regard to case
+# (log/toString.hpp:47-50, through mapLogLevel, log/api.hpp:36-39).
+CONST_TRACE_LEVELS = frozenset(
+    {
+        # Special levels
+        'All',
+        'Always',
+        'Error',
+        # apLib
+        'Buffer',
+        'Compress',
+        'Connection',
+        'Crypto',
+        'Data',
+        'Dev',
+        'Factory',
+        'Fatality',
+        'File',
+        'FileStream',
+        'Glob',
+        'HandleTable',
+        'Heap',
+        'Icu',
+        'Init',
+        'Json',
+        'KeyStore',
+        'KeyStoreFile',
+        'KeyStoreNet',
+        'Lines',
+        'Match',
+        'Mount',
+        'Perf',
+        'PerfD',
+        'Permissions',
+        'Regex',
+        'SQLite',
+        'Selections',
+        'Smb',
+        'Snap',
+        'Socket',
+        'StackTrace',
+        'Tag',
+        'Test',
+        'Thread',
+        'Tls',
+        'Usn',
+        'UsnDetails',
+        'Volume',
+        'Work',
+        'WorkExec',
+        'Xml',
+        # engLib jobs
+        'Job',
+        'JobAction',
+        'JobClassify',
+        'JobClassifyFiles',
+        'JobConfigureService',
+        'JobExec',
+        'JobFileScan',
+        'JobScan',
+        'JobIndex',
+        'JobInstance',
+        'JobGenerateKey',
+        'JobMonitorTest',
+        'JobPermissions',
+        'JobPipeline',
+        'JobSearchBatch',
+        'JobServices',
+        'JobSign',
+        'JobStat',
+        'JobSysInfo',
+        'JobTokenize',
+        'JobTransform',
+        'JobUpdateScan',
+        'JobValidate',
+        'JobResidentProcess',
+        # engLib
+        'Azure',
+        'Classify',
+        'ClassifyContext',
+        'ClassifyDetails',
+        'ClassifyDoc',
+        'ClassifyPolicies',
+        'ClassifyResults',
+        'Clr',
+        'DebugProtocol',
+        'DebugOut',
+        'ExtractedMetadata',
+        'ExtractedText',
+        'FileStat',
+        'Framer',
+        'GIL',
+        'Index',
+        'Java',
+        'JavaDetails',
+        'JavaHeap',
+        'Jni',
+        'Jvm',
+        'MemoryBuffer',
+        'Python',
+        'Parse',
+        'ParsedDoc',
+        'Pipe',
+        'Remoting',
+        'StreamDatafile',
+        'StreamDatanet',
+        'StreamZipfile',
+        'StreamZipnet',
+        'ServiceObjectDetail',
+        'Services',
+        'ServiceRocketRide',
+        'ServiceBottom',
+        'ServiceCapture',
+        'ServiceClassify',
+        'ServiceClr',
+        'ServiceCollapse',
+        'ServiceCompression',
+        'ServiceEncryption',
+        'ServiceEndpoint',
+        'ServiceFilesys',
+        'ServiceFilter',
+        'ServiceSmb',
+        'ServiceHash',
+        'ServiceIndexer',
+        'ServiceInput',
+        'ServiceLogger',
+        'ServiceNative',
+        'ServiceNull',
+        'ServiceObjectStore',
+        'ServiceAzureBlob',
+        'ServiceObjectStoreDetails',
+        'ServiceOutput',
+        'ServiceParser',
+        'ServicePermissions',
+        'ServicePipe',
+        'ServiceScan',
+        'ServiceTee',
+        'ServiceTokenize',
+        'ServiceZip',
+        'ServiceSharepoint',
+        'ScanContainers',
+        'ScanObjects',
+        'Search',
+        'WordDb',
+        'Words',
+    }
+)
+
+# The same names lower-cased, for the lookup without regard to case
+_TRACE_LEVELS_LOWER = frozenset(level.lower() for level in CONST_TRACE_LEVELS)
+
+
+def _is_trace_levels(value: str) -> bool:
+    """
+    Whether a ``--trace`` value names engine trace levels only (``CONST_TRACE_LEVELS``).
+
+    Args:
+        value: The text after ``--trace=``.
+
+    Returns:
+        True for nothing at all, or for a comma-separated list of level names in any case; False for anything
+        else (an unknown word, an empty or padded item, a level's number).
+    """
+    return value == '' or all(item.lower() in _TRACE_LEVELS_LOWER for item in value.split(','))
+
+
+def pipeline_arg_refusal(arg: str) -> Optional[str]:
+    """
+    On a hosted or shared-host engine, why one of a pipeline's own arguments refuses the task's start, or None.
+
+    The engine's macro expansion reads its own environment for a ``$ENV[...]``
+    in a variable's value (R468 (b)), and an option becomes such a variable
+    (``--trace`` is ``%trace%``). So an argument that could spell ``$ENV[``
+    (``pipeline._holds_engine_env_macro``) refuses the start, and so does a
+    ``--trace`` value that is not the engine's own trace level names
+    (``CONST_TRACE_LEVELS``, ``_is_trace_levels``). Asked for every token,
+    after the shell split, before any is dropped (``TaskEngine.start_task``),
+    and for the HTTP task's trace parameter (``task_http.task_exec``).
+
+    Args:
+        arg: One token.
+
+    Returns:
+        The refusal, naming the option, never the token's text; or None.
+    """
+    option, equals, value = arg.partition('=')
+    named = f'The pipeline argument {option}' if arg.startswith('-') and equals else 'A pipeline argument'
+    if _holds_engine_env_macro(arg):
+        return (
+            f'{named} holds $ENV[...], which the engine would read from its own environment; a hosted engine '
+            'never takes one. Remove it from the arguments.'
+        )
+    if equals and option.lower() == CONST_TRACE_ARG and not _is_trace_levels(value):
+        return (
+            "The pipeline argument --trace names something that is not one of the engine's trace levels: a "
+            'hosted engine takes only level names (such as debugOut, or debugOut,debugProtocol), separated by '
+            'commas without spaces.'
+        )
+    return None
+
+
+def pipeline_arg_tokens(args: Iterable[str]) -> Iterator[str]:
+    """
+    A pipeline's own arguments as tokens: a quoted string split as a shell splits it; one that will not split, as is.
+
+    Args:
+        args: The pipeline's arguments, as its launch carries them.
+
+    Yields:
+        Each token, in order.
+    """
+    for arg in args:
+        try:
+            yield from shlex.split(arg) if ' ' in arg else [arg]
+        except ValueError:
+            yield arg
+
+
+def hosted_pipeline_args_refusal(args: Iterable[str]) -> Optional[str]:
+    """
+    On a hosted or shared-host engine, why a pipeline's own arguments refuse its launch, or None.
+
+    The whole policy, in the order the launch applies it to each token
+    (``pipeline_arg_tokens``): a token that could read the task's environment
+    through the engine's macros (``pipeline_arg_refusal``); an option the
+    engine sets itself (``CONST_SHARED_ENGINE_ONLY_ARGS``); a token that is
+    not an option (the engine would run it as another task file); an option
+    other than those a pipeline may set (``CONST_HOSTED_PIPELINE_OPTIONS``).
+    ``TaskEngine.start_task`` asks it at launch, and ``TaskServer`` before a
+    new spec is admitted, so a restart a launch would refuse moves nothing.
+    The caller decides whether the engine is hosted or shares its host.
+
+    Args:
+        args: The pipeline's arguments, as its launch carries them.
+
+    Returns:
+        The first refusal, naming the option and never its value, or None.
+    """
+    for token in pipeline_arg_tokens(args):
+        refusal = pipeline_arg_refusal(token)
+        if refusal:
+            return refusal
+        option = token.split('=', 1)[0].lower()
+        if option in CONST_SHARED_ENGINE_ONLY_ARGS:
+            return HOSTED_ENGINE_SET_OPTION_REFUSED.format(option=option)
+        if not token.startswith('-'):
+            return HOSTED_PIPELINE_NON_OPTION_REFUSED
+        if option not in CONST_HOSTED_PIPELINE_OPTIONS:
+            return HOSTED_PIPELINE_OPTION_REFUSED.format(option=option)
+    return None
+
+
+# What EVERY engine refuses before launch, hosted or not: a node whose engine
+# environment still sets a variable the node once read (R427). A node reads
+# its connection and its config, never an environment variable, so each of
+# these would now be ignored, sending the node's calls somewhere the operator
+# did not mean. The variable is read from the engine process's own environment,
+# whether or not RR_SUBPROCESS_ENV would pass it to the task, and the refusal
+# names the component and the variable, never its value. Matching is on the
+# node module, as for the MCP transport. Each row: node module, variable, why.
+CONST_HYDRADB_NODE_PATH = 'nodes.graph_hydradb'
+CONST_ENGINE_ENV_REFUSALS = (
+    (
+        CONST_HYDRADB_NODE_PATH,
+        'HYDRA_DB_BASE_URL',
+        'HYDRA_DB_BASE_URL is set on this engine, but the node no longer reads it: set that endpoint as the '
+        "Custom endpoint of the node's HydraDB connection (Settings > Agent Connections), then unset the "
+        'variable; or unset it to use the public HydraDB API (https://api.hydradb.com)',
+    ),
+    (
+        'nodes.reducto',
+        'REDUCTO_BASE_URL',
+        "REDUCTO_BASE_URL is set in the engine's environment: it chose this node's Reducto endpoint (the EU or "
+        "AU platform, or your own Reducto), which is now the Custom endpoint of the node's Reducto connection "
+        '(Settings > Agent Connections). Set that address there, then unset REDUCTO_BASE_URL; with it unset '
+        'and no Custom endpoint, the node uses https://platform.reducto.ai.',
+    ),
+    (
+        'nodes.twelvelabs',
+        'TWELVELABS_BASE_URL',
+        "TWELVELABS_BASE_URL is set in the engine's environment: the TwelveLabs SDK would send this node's "
+        'requests there instead of through its connection. Another TwelveLabs endpoint is now the Custom '
+        "endpoint of the node's TwelveLabs connection (Settings > Agent Connections): set that address there, "
+        'then unset TWELVELABS_BASE_URL.',
+    ),
+    (
+        'nodes.llamaparse',
+        'LLAMA_CLOUD_BASE_URL',
+        "LLAMA_CLOUD_BASE_URL is set in the engine's environment: it chose this node's LlamaCloud endpoint (the EU "
+        "region, or your own LlamaCloud), which is now the region or the Custom endpoint of the node's LlamaParse "
+        'connection (Settings > Agent Connections). Set it there, then unset LLAMA_CLOUD_BASE_URL.',
+    ),
+)
+
+#: The HydraDB node's public API: DEFAULT_BASE_URL in nodes/src/nodes/graph_hydradb/hydradb_client.py. The engine
+#: does not import the node; a test pins this equal to the node's own. HYDRA_DB_BASE_URL is refused only when it
+#: names another endpoint: the node cannot see which endpoint its connection names, so while the variable names a
+#: private deployment the start is refused rather than risk sending the key's memories to the public API.
+CONST_HYDRADB_DEFAULT_BASE_URL = 'https://api.hydradb.com'
 
 # What the credit gate answers a binding that names no caller on a shared
 # engine: the engine has no owner, so nobody would pay for the work
@@ -562,34 +1360,110 @@ def saas_pipeline_violation(
     return None
 
 
-def hosted_refusal(pipeline: Dict[str, Any]) -> Optional[str]:
+def _hydradb_env_refused(variable: str, environ: Mapping[str, str]) -> bool:
     """
-    Why a hosted engine must refuse ``pipeline``, or None when it may run.
+    Whether HYDRA_DB_BASE_URL refuses a HydraDB component: while it names an endpoint other than the public one.
+
+    The variable chose a private deployment before; the connection's Custom
+    endpoint does now. Neither the server nor the node can see which endpoint
+    the connection names, so while the variable names another endpoint the
+    start is refused rather than risk the key's memories going to the public
+    API. Naming the public API, it refuses nothing.
+
+    Args:
+        variable: The variable's name.
+        environ: The engine process's environment.
+
+    Returns:
+        True when the component must be refused.
+    """
+    legacy = str(environ.get(variable) or '').strip().rstrip('/')
+    return bool(legacy) and legacy != CONST_HYDRADB_DEFAULT_BASE_URL
+
+
+def engine_env_violation(
+    pipeline: Dict[str, Any],
+    get_service: Callable[[str], Any],
+    environ: Mapping[str, str],
+) -> Optional[str]:
+    """
+    Why any engine must refuse ``pipeline`` for a variable set in its own environment, or None.
+
+    Each component whose node module has a row in ``CONST_ENGINE_ENV_REFUSALS``
+    is refused while the row's variable is set (non-empty after strip), the
+    HydraDB row only while it names another endpoint than the public one
+    (``_hydradb_env_refused``).
+
+    Args:
+        pipeline: The spec, its placeholders expanded.
+        get_service: ``rocketlib.getServiceDefinition`` in production.
+        environ: The engine process's environment.
+
+    Returns:
+        The first refusal, naming the component, or None.
+    """
+    for component in pipeline.get('components', []) or []:
+        provider = str(component.get('provider') or '')
+        label = component.get('name') or component.get('id') or provider
+        service = get_service(provider) if provider else None
+        path = str((service or {}).get('path') or '').lower()
+
+        for node_path, variable, sentence in CONST_ENGINE_ENV_REFUSALS:
+            if path != node_path or not str(environ.get(variable) or '').strip():
+                continue
+            if node_path == CONST_HYDRADB_NODE_PATH and not _hydradb_env_refused(variable, environ):
+                continue
+            return f'Node "{label}" ({provider}): {sentence}'
+    return None
+
+
+def hosted_refusal(pipeline: Dict[str, Any], environ: Optional[Mapping[str, str]] = None) -> Optional[str]:
+    """
+    Why the engine must refuse ``pipeline`` before launch, or None when it may run.
+
+    Three checks. On EVERY engine, hosted or not: a node whose engine
+    environment still sets a variable it once read (``engine_env_violation``).
+    On a hosted engine only: no string holds the engine's ``$ENV[...]``
+    macro (``pipeline.engine_env_macro_errors``, R468 (b)), and the hosted
+    policy (nosaas nodes, the stdio MCP transport;
+    ``saas_pipeline_violation``). The name is the hosted policy's, which came
+    first; the server calls it on every control either way.
 
     The server asks on EVERY control before it holds an engine, warm or cold
     (``TaskServer.start_task``): the stdio MCP transport is a per-config
-    question, so an engine's own start cannot answer it for the controls
-    that attach later. A hosted engine's task always shares its host
-    (``TaskEngine._shares_host``).
+    question, and the table a per-node one, so an engine's own start cannot
+    answer them for the controls that attach later. A hosted engine's task always
+    shares its host (``TaskEngine._shares_host``).
 
     Args:
         pipeline: The control's spec, its placeholders expanded.
+        environ: The engine process's environment (default: this process's).
 
     Returns:
         The refusal, or None.
     """
-    if not _is_saas_engine():
-        return None
     from rocketlib import getServiceDefinition
 
     # A node EaaS serves is not in the engine's registry, and the gate must see it too
     # (its config resolves through node_config, which falls back to the node store itself)
-    return saas_pipeline_violation(
-        pipeline,
-        lambda provider: getServiceDefinition(provider) or node_store.served(provider),
-        resolve_node_config,
-        shared_host=True,
-    )
+    def get_service(provider: str) -> Any:
+        return getServiceDefinition(provider) or node_store.served(provider)
+
+    # Step 1: the engine's own environment, on every engine
+    refusal = engine_env_violation(pipeline, get_service, os.environ if environ is None else environ)
+    if refusal or not _is_saas_engine():
+        return refusal
+
+    # Step 2: on a hosted engine (whose tasks all share its host), no string may hold the engine's $ENV[...]
+    # macro, which the engine would expand from the task's own environment (R468 (b)); the pipeline as it
+    # will run, its ${ROCKETRIDE_*} values resolved, so a variable cannot carry one in either. Its secure
+    # parameters are still encoded here: each place that decodes them asks again (decoded_parameter_refusal)
+    refusal = _env_macro_refusal(pipeline)
+    if refusal:
+        return refusal
+
+    # Step 3: the hosted policy
+    return saas_pipeline_violation(pipeline, get_service, resolve_node_config, shared_host=True)
 
 
 def _is_saas_engine() -> bool:
@@ -597,6 +1471,18 @@ def _is_saas_engine() -> bool:
 
     Either signal is enough: the engine's own ``--saas`` launch flag (its argv,
     which no pipeline can reach) or the account provider's ``saas`` capability.
+
+    An account provider that cannot be imported, or whose capabilities cannot
+    be read, fails CLOSED: the engine is treated as hosted. Every caller asks
+    to choose the stricter rule (the hosted policy, the task's --hosted and
+    --shared-host, what its environment and command line may carry), and an
+    engine that cannot tell must not hand a tenant's task the self-hosted
+    rules. This module imports ``ai.account.base`` at load, which runs
+    ``ai.account``'s own start-up, so a working engine reaches this only if
+    its provider's ``capabilities`` raises.
+
+    Returns:
+        True when hosted, or when that cannot be told.
     """
     if '--saas' in startup_args():
         return True
@@ -605,7 +1491,7 @@ def _is_saas_engine() -> bool:
 
         return 'saas' in (getattr(account, 'capabilities', None) or ())
     except Exception:
-        return False
+        return True
 
 
 async def _check_spend(task: 'TaskEngine', arguments: Dict[str, Any], data: Optional[bytes]) -> ChannelReply:
@@ -1668,16 +2554,29 @@ class TaskEngine(DAPBase):
         carries no environment, and it never has DB nodes to authorize: a
         shape with one is owner-qualified (``TaskServer._engine_shape``).
         """
-        subprocess_env = filter_subprocess_env(os.environ)
+        # The engine's cloud identity, its tokens and anything else that looks
+        # like a secret never reach a task of a hosted engine or one on the
+        # engine's host, by the same facts that give the task --hosted and
+        # --shared-host (R436); an opt-in such an engine would have to narrow, or a
+        # credentialed index or proxy, raises here, and the start fails naming it
+        hosted_or_shared_host = _is_saas_engine() or self._shares_host()
+        subprocess_env = filter_subprocess_env(os.environ, hosted_or_shared_host=hosted_or_shared_host)
 
         # No library in the child reads a .env into it (CONST_DOTENV_DISABLED_ENV):
         # its environment is the allowlist and what is added below, whatever
         # the parent's value or an operator's opt-in says
         subprocess_env[CONST_DOTENV_DISABLED_ENV] = '1'
 
-        subprocess_env.pop('ROCKETRIDE_DB_DSNS', None)
-        subprocess_env.pop('ROCKETRIDE_DB_DSN', None)
-        subprocess_env.pop('ROCKETRIDE_DB_RESOLVE_ERROR', None)
+        # Nor does huggingface_hub attach a token it finds by itself on such an
+        # engine (CONST_HF_IMPLICIT_TOKEN_ENV); a self-hosted task keeps what
+        # its engine set
+        if hosted_or_shared_host:
+            subprocess_env[CONST_HF_IMPLICIT_TOKEN_ENV] = '1'
+
+        # No inherited database value (CONST_SUBPROCESS_ENV_DB_SCRUBBED): the map is set below, from the server's own
+        # authorization, or not at all
+        for name in CONST_SUBPROCESS_ENV_DB_SCRUBBED:
+            subprocess_env.pop(name, None)
 
         # Authorize and resolve every database the DB nodes use, server-side
         # (the SaaS account context exists only in this process), and hand
@@ -1764,6 +2663,7 @@ class TaskEngine(DAPBase):
         env: Optional[Dict[str, str]] = None,
         data_path: Optional[str] = None,
         egress: Optional[Dict[str, Any]] = None,
+        line: Optional[LaunchLine] = None,
     ) -> Dict[str, Any]:
         """
         Construct complete task configuration for subprocess: the SHAPE of the spec.
@@ -1784,19 +2684,30 @@ class TaskEngine(DAPBase):
         included (``_self_driven_configs``, which refuses an engine it
         cannot name exactly one such control for).
 
+        The task never carries the launch's secrets (R293, R294): its
+        ``config.env`` is empty and its ``egress`` section keeps the proxy's
+        addresses without the token. They go on ``line``, which the runtime
+        writes to the engine's stdin, and the engine merges them into the task
+        in memory. A task that has them says so with ``launchLine``, and the
+        engine refuses it without its line. A shared engine has no env, but
+        still a token: it gets a line too.
+
         Args:
             pipeline: The pipeline dict as the engine runs it: ``${ROCKETRIDE_*}``
                       placeholders KEPT (plan 6.2). Must not be stored.
             env: The engine's default environment, the referenced
                  ``ROCKETRIDE_*`` values of a private engine's owner (empty on
-                 a shared engine), written beside the spec; a self-driven
-                 engine's configs are filled with these values.
+                 a shared engine), put on ``line``; a self-driven engine's
+                 configs are filled with these values.
             data_path: The engine data directory as the task sees it; the
                       runtime's (``Launcher.task_data_path``), this engine's by default.
             egress: This launch's egress block (``TaskServer.egress_admit``):
-                    the proxy's addresses and the launch's token. None writes
+                    the proxy's addresses and the launch's token. The task
+                    gets the addresses, ``line`` the whole block. None writes
                     no ``egress`` key: no proxy runs, or the runtime is not
                     wired to it yet.
+            line: Receives the secrets the task does not carry. None drops
+                  them (the task is the same either way).
 
         Returns:
             Complete subprocess task configuration
@@ -1857,8 +2768,9 @@ class TaskEngine(DAPBase):
             # shared engine, whose every value rides its control's open. The
             # engine fills no placeholder from it: the server fills every
             # config it sends (an open's, a self-driven engine's here). Never
-            # part of the engine key.
-            'env': {} if self.shared else dict(env or {}),
+            # part of the engine key. Always empty in the file: the values
+            # ride the launch line, and the engine puts them here in memory
+            'env': {},
             # The engine DEFAULT level, for work outside any binding; the
             # per-binding level rides getPipe() (plan 7.4)
             'pipelineTraceLevel': self._pipelineTraceLevel or None,
@@ -1877,11 +2789,22 @@ class TaskEngine(DAPBase):
             'type': 'pipeline',
         }
 
-        # Where the engine reaches its egress proxy and the token that proves
-        # this launch to it (egress proxy plan §2, §3): here and nowhere else,
-        # never the engine's environment
+        # Where the engine reaches its egress proxy (egress proxy plan §2,
+        # §3): the addresses here, the token that proves this launch to it on
+        # the launch line alone, never the engine's environment. The members
+        # held back are the ones egress.cpp masks in a log line
         if egress is not None:
-            task['egress'] = egress
+            task['egress'] = {name: value for name, value in egress.items() if not is_secret_egress_key(name)}
+
+        # The launch's secrets (R293, R294): the whole egress block and a
+        # private engine's env values ride the line; the task only says one
+        # is due, so the engine refuses to run it without
+        env_values = {} if self.shared else dict(env or {})
+        if egress is not None or env_values:
+            task['launchLine'] = LAUNCH_LINE_VERSION
+            if line is not None:
+                line.egress = dict(egress) if egress is not None else None
+                line.env = env_values
         return task
 
     def _self_driven_configs(self, pipeline: Dict[str, Any], env: Optional[Dict[str, str]]) -> Dict[str, Any]:
@@ -2004,6 +2927,7 @@ class TaskEngine(DAPBase):
         data_path: str,
         env: Optional[Dict[str, str]] = None,
         egress: Optional[Dict[str, Any]] = None,
+        line: Optional[LaunchLine] = None,
     ) -> bytes:
         """
         Serialize the task configuration for the runtime.
@@ -2017,11 +2941,13 @@ class TaskEngine(DAPBase):
             data_path: The engine data directory as the task sees it.
             env: The engine's default environment (see ``_default_env``).
             egress: This launch's egress block, or None (see ``_build_task``).
+            line: Receives the launch's secrets, which the task file never
+                  carries (see ``_build_task``).
 
         Returns:
             The task file, UTF-8 encoded.
         """
-        pipeline_task = self._build_task(pipeline, env, data_path, egress)
+        pipeline_task = self._build_task(pipeline, env, data_path, egress, line)
         return (json.dumps(pipeline_task, indent=2) + '\n\n').encode('utf-8')
 
     def _is_debugging(self) -> bool:
@@ -2310,6 +3236,11 @@ class TaskEngine(DAPBase):
                 self._data_client = await self._dial()
                 self._data_connected.set()
             client = self._data_client
+            # The wire traceId's prefix of the launch this client belongs to,
+            # read with it: a relaunch while the request is out must not give
+            # its answer the new launch's prefix (bind_tree would then take
+            # the old launch's counter for the new one's)
+            launch_prefix = self.trace_ref(0)[:-1]
 
         # Get the arguments
         args = data.get('arguments', {})
@@ -2356,8 +3287,8 @@ class TaskEngine(DAPBase):
         # An open answers with the binding's bare trace counter; the caller
         # gets the wire traceId (plan 7.4) - the same string its events carry
         body = response.get('body')
-        if isinstance(body, dict) and isinstance(body.get('traceId'), int):
-            body['traceId'] = self.trace_ref(body['traceId'])
+        if isinstance(body, dict) and isinstance(body.get('traceId'), int) and not isinstance(body['traceId'], bool):
+            body['traceId'] = f'{launch_prefix}{body["traceId"]}'
         return response
 
     async def release_globals(self, global_key: str) -> bool:
@@ -2428,15 +3359,126 @@ class TaskEngine(DAPBase):
                 server opens with no caller.
         """
         self._bindings[correlation_id] = AdmittedBinding(control_key, caller)
+        # The metrics learn it from the server's own record: it is one request
+        # of that control, counted under who the control is now, so the count
+        # survives the control being gone by the report. An admitted binding
+        # makes no CPU billable: only a frame in flight does (request_in_flight)
+        if self._task_metrics is not None:
+            self._task_metrics.open_binding(control_key, self._attribute_control(control_key))
+
+    def bind_tree(self, correlation_id: str, trace_ref: Any) -> None:
+        """
+        Record the request tree a binding opened, as the engine answered its open or its tool call (R327).
+
+        The server's own map from a binding to its tree: when the binding
+        ends (``end_binding``), its tree is final in the metrics. A tree
+        never closes on the snapshot's own ``closed`` mark, which node code
+        can set on any tree. A tree id of another launch is not this
+        engine's tree and is ignored; a binding that already ended has its
+        tree ended at once.
+
+        Args:
+            correlation_id: The binding's request id.
+            trace_ref: The tree the engine answered with: the wire traceId
+                (``trace_ref``), or the engine's bare counter.
+        """
+        # Step 1: one of THIS launch's trees, or nothing
+        trace_id = self._own_trace(trace_ref)
+        if trace_id is None:
+            return
+
+        # Step 2: on the binding while it is open; a binding already ended ends its tree now
+        binding = self._bindings.get(correlation_id)
+        if binding is not None:
+            self._bindings[correlation_id] = binding._replace(trace_id=trace_id)
+        elif self._task_metrics is not None:
+            self._task_metrics.end_tree(trace_id)
+
+    def _own_trace(self, trace_ref: Any) -> Optional[int]:
+        """
+        The engine's bare traceId a tree reference names, when it is one of this launch's.
+
+        Args:
+            trace_ref: A wire traceId (``{nodeId}.{engineId}.{n}``) or a bare counter.
+
+        Returns:
+            The bare counter, or None for another launch's id or anything else.
+        """
+        if isinstance(trace_ref, bool):
+            return None
+        if isinstance(trace_ref, int):
+            return trace_ref
+        if not isinstance(trace_ref, str):
+            return None
+        prefix = self.trace_ref(0)[:-1]
+        rest = trace_ref[len(prefix) :] if trace_ref.startswith(prefix) else ''
+        return int(rest) if rest.isascii() and rest.isdigit() else None
 
     def end_binding(self, correlation_id: str) -> None:
         """
-        Forget a binding that closed (or never opened): its nodes reach no state or files after this.
+        Forget a binding that closed (or never opened): its nodes reach no state or files after this, and its tree is final.
+
+        The tree the binding opened (``bind_tree``) is final in the metrics
+        from here (R327): the server's end of the binding, never the
+        snapshot's own mark, closes it.
+
+        The file handles the binding's nodes opened through ``self.files``
+        close with it (DA-6): a handle lives no longer than its binding.
 
         Args:
             correlation_id: The binding's request id.
         """
-        self._bindings.pop(correlation_id, None)
+        binding = self._bindings.pop(correlation_id, None)
+        if binding is not None and binding.trace_id is not None and self._task_metrics is not None:
+            self._task_metrics.end_tree(binding.trace_id)
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            # No loop (a synchronous teardown): the engine's end closes every handle (release_engine)
+            return
+        loop.create_task(self._release_binding(correlation_id))
+
+    async def _release_binding(self, correlation_id: str) -> None:
+        """
+        Close one ended binding's file handles, never raising into the loop.
+
+        Args:
+            correlation_id: The binding's request id.
+        """
+        try:
+            await node_doors.release_binding(self, correlation_id)
+        except Exception as e:
+            self.debug_message(f'Error closing the binding file handles: {e}')
+
+    @contextlib.contextmanager
+    def request_in_flight(self, control_key: str) -> Iterator[None]:
+        """
+        Bracket one request the server sends this engine, from the send to the answer: the engine is busy meanwhile.
+
+        Billing's measure of work in progress (R190): a sample of the engine's
+        CPU is billable only while a request the server forwarded is in
+        flight, and a shared engine's control weighs in the split, and is
+        bounded, by its in-flight time (``TaskMetrics.request_began``). The
+        server's own await brackets it, per control and engine, so no word
+        from the engine (a pipe it reaped idle, a binding nobody ended) can
+        make an idle engine look busy. The metrics the bracket opened on are
+        the ones it closes on, so an engine relaunched meanwhile never
+        unbalances the next launch's.
+
+        Args:
+            control_key: The registry key of the control the request came through.
+
+        Yields:
+            Nothing: the body is the send and its answer.
+        """
+        metrics = self._task_metrics
+        if metrics is not None:
+            metrics.request_began(control_key)
+        try:
+            yield
+        finally:
+            if metrics is not None:
+                metrics.request_ended(control_key)
 
     def bindings_of(self, control_key: str) -> int:
         """
@@ -2494,6 +3536,46 @@ class TaskEngine(DAPBase):
             return self._server.control_by_key(next(iter(self._holds)))
         except TaskError:
             return None
+
+    def binding_control_key(self, correlation_id: Any) -> Optional[str]:
+        """
+        The key of the control a binding of THIS engine works for, safe to ask from another thread (R396).
+
+        ``binding_control``'s answer for the egress proxy, which asks on its
+        own thread for every request with a label (``TaskServer._egress_binding``):
+        the label's control must be the binding's, so node code serving one
+        holder of the engine never spends another holder's credential. It
+        only reads: one lookup in the bindings, or one copy of the holds'
+        keys (a single C-level step the server's loop cannot tear, where
+        iterating the holds could meet a change of their size). It takes no
+        lock and never waits.
+
+        Args:
+            correlation_id: The binding the egress request names (its
+                ``correlationId``); empty for engine-level work.
+
+        Returns:
+            The control's key (its ``=control/<hex>`` id): an open binding's
+            control. Engine-level work, and work naming a binding that is not
+            open here (one that has ended: a client or a connection kept past
+            its request; one never minted here), speaks for the one control
+            holding a private engine. None on a shared engine and on one more
+            than one control holds: there such work speaks for nobody.
+            Reading a binding that is not open as engine-level work is no
+            weaker than reading it as none, which any request may name.
+        """
+        # Step 1: a binding EaaS sent is its control's while it is open
+        if correlation_id and isinstance(correlation_id, str):
+            binding = self._bindings.get(correlation_id)
+            if binding is not None:
+                return binding.control_key
+
+        # Step 2: engine-level work (and work past its binding) speaks for the
+        # one control holding a private engine, and nobody else
+        holders = list(self._holds)
+        if self.shared or len(holders) != 1:
+            return None
+        return holders[0]
 
     def binding_caller(self, correlation_id: Any) -> Optional['AccountInfo']:
         """
@@ -2616,6 +3698,11 @@ class TaskEngine(DAPBase):
         """
         # Block new operations (e.g. data requests) during teardown
         self._is_terminating = True
+
+        # This run's end is on its way: a server stop that finds its writers
+        # now lets this teardown write its own outcome (end_live_runs)
+        for writer in list(self._run_logs.values()):
+            writer.mark_ending()
 
         # What the run was before it ended decides what it becomes: a crash
         # after RUNNING leaves holders dormant, an end before it is a start
@@ -3177,10 +4264,29 @@ class TaskEngine(DAPBase):
         except Exception as e:
             self.debug_message(f'Unexpected error in status update loop: {e}')
 
+    def _run_numbered(self, numbered: Optional[Callable[[Dict[str, Any]], None]], body: Any) -> None:
+        """
+        Run a ``_forward_task_event`` caller's ``numbered`` step, never at the event's cost.
+
+        The step is the caller's (the trace analytics): a failure in it is
+        reported, and the event is still recorded and delivered.
+
+        Args:
+            numbered: The caller's step, or None.
+            body: The event body with its final seq.
+        """
+        if numbered is None or not isinstance(body, dict):
+            return
+        try:
+            numbered(body)
+        except Exception as e:
+            self.debug_message(f"The step that follows an event's numbering failed; the event is delivered: {e}")
+
     async def _forward_task_event(
         self,
         type: EVENT_TYPE,
         message: Dict[str, Any] = None,
+        numbered: Optional[Callable[[Dict[str, Any]], None]] = None,
     ):
         """
         Deliver one engine event to the controls it belongs to (plan 7.5), or to the ops stream.
@@ -3195,6 +4301,10 @@ class TaskEngine(DAPBase):
         Args:
             type: Event category for routing.
             message: Event payload.
+            numbered: Called with the body once its continuum seq is final
+                (it may be numbered again here, Step 4) and before anything
+                is broadcast: a caller's state that names the seq (the trace
+                analytics) is then current before any send can suspend.
         """
         # Step 1: the identity every task-scoped body carries (project_id +
         # source, the run classification) so clients filter uniformly by body
@@ -3223,6 +4333,7 @@ class TaskEngine(DAPBase):
         targets = self._route(type, event_name, body if isinstance(body, dict) else {})
         if not targets:
             self.stamp_log_event(message)
+            self._run_numbered(numbered, body)
             await self._emit_ops(event_name, body)
             return
 
@@ -3235,11 +4346,25 @@ class TaskEngine(DAPBase):
         # Step 4: the continuum stamps, numbered above everything the receiving
         # continua recorded (another engine may append to a shared one while
         # this control drains). Idempotent: events stamped at ingress or at
-        # their build site pass through unchanged
-        for writer in writers.values():
-            if writer is not None:
-                self.raise_log_seq_floor(writer.last_seq + 1)
+        # their build site pass through unchanged, with one exception. An
+        # event BUILT before its continuum was opened (build_event numbers at
+        # once, and a new engine counts from 1) carries a seq the continuum
+        # already recorded: the first status of every run of a restored
+        # stream was written as seq 1, in the middle of a stream thousands
+        # of events long, and a reader's seq-ordered search then lost it. It
+        # is numbered again here, the delivery point, before any log or any
+        # client has seen it
+        # Above everything OFFERED to the continua, not only recorded: a
+        # status a writer sampled away was still delivered under its seq
+        recorded_through = max(
+            (writer.last_offered_seq for writer in writers.values() if writer is not None), default=0
+        )
+        self.raise_log_seq_floor(recorded_through + 1)
+        if isinstance(body, dict) and isinstance(body.get('logSeq'), int) and body['logSeq'] <= recorded_through:
+            del body['logSeq']
         self.stamp_log_event(message)
+        # The caller's step that needs the FINAL seq, before anything below awaits
+        self._run_numbered(numbered, body)
 
         # Step 5: one copy per receiving control, carrying its controlId (the
         # control's key string, ALB seam 3) and ITS identity, appended to THAT
@@ -3323,6 +4448,9 @@ class TaskEngine(DAPBase):
             return
         body['project_id'] = control.project_id or body.get('project_id')
         body['source'] = control.source or body.get('source')
+        # The control's full address, rung and version: what a client matches
+        # the run to its own pipeline by (project and source are not unique)
+        body.update(control.run_identity())
         body['runKind'] = control.run_kind or body.get('runKind')
         if control.teamId:
             body['teamId'] = control.teamId
@@ -3771,6 +4899,10 @@ class TaskEngine(DAPBase):
             self.debug_message(f'Run-log setup failed for {key} (its run continues unlogged): {e}')
             return None
         self._run_logs[key] = writer
+        # Opened after this engine's teardown began (its marking pass is past):
+        # its end is still the teardown's to write (RunLogWriter.mark_ending)
+        if self._is_terminating:
+            writer.mark_ending()
         return writer
 
     def _update_status(self, message: Dict[str, Any]) -> None:
@@ -4011,12 +5143,23 @@ class TaskEngine(DAPBase):
             # Build the derived flow event; build_event assigns its continuum
             # seq. It inherits the source trace message's time.
             flow = self.build_event('apaevt_flow', body=body, event_time=(message.get('body') or {}).get('eventTime'))
-            # Accumulate run analytics from the derived flow (its body carries
-            # the stamped eventTime, and for 'begin' its logSeq is the trace's
-            # permanent identity).
-            self._accumulate_analytics(operation, pipe_id, component_name, pipes, flow['body'])
-            # Forward off the event
-            await self._forward_task_event(EVENT_TYPE.FLOW, flow)
+
+            def fold(numbered: Dict[str, Any]) -> None:
+                """
+                Accumulate run analytics from the flow as it is DELIVERED.
+
+                Called once its seq is final and before any broadcast awaits:
+                for 'begin' the logSeq recorded and sent is the trace's
+                permanent identity (slowestDocs[].beginSeq names that seq),
+                and a stalled send can no longer let a status go out without
+                this trace. The status is marked dirty after the fold.
+                """
+                self._accumulate_analytics(operation, pipe_id, component_name, pipes, numbered)
+                self._status_updated = True
+
+            # Forward off the event: its delivery may number it again
+            # (_forward_task_event, Step 4), and folds it then
+            await self._forward_task_event(EVENT_TYPE.FLOW, flow, numbered=fold)
         # Handle real-time node-to-UI SSE messages (pass-through, no status tracking)
         elif event_type == 'apaevt_sse':
             await self._forward_task_event(EVENT_TYPE.SSE, message)
@@ -4338,15 +5481,24 @@ class TaskEngine(DAPBase):
         the holds again on their next request, and one naming a control this
         engine no longer holds is refused (egress proxy plan §3).
 
+        The control's bindings here end with its hold: a drain lets go only
+        once none is open, so what is left is a binding the server never
+        heard end (a pipe the engine reaped idle). Its nodes reach no state or
+        files after this, and its request tree is final (``end_binding``).
+        Billing's busy never read it: a binding makes nothing busy
+        (``request_in_flight``).
+
         Args:
             control_key: The releasing control's registry key.
 
         Returns:
             The number of holds that remain.
         """
-        # Step 1: the hold, if the control had one here
+        # Step 1: the hold, if the control had one here, and every binding of the control
         held = control_key in self._holds
         self._holds.pop(control_key, None)
+        for correlation_id in [cid for cid, binding in self._bindings.items() if binding.control_key == control_key]:
+            self.end_binding(correlation_id)
 
         # Step 2: a hold that went is what the proxy's cache must not outlive,
         # and what the metrics forget once everything it used is posted
@@ -4529,13 +5681,14 @@ class TaskEngine(DAPBase):
         engine key holds the app, so every control here runs for it). A
         SHARED engine has no owner: it reports no identity and writes no
         remainder debit. Its callers' cost rides their usage rows (plan 8.3):
-        each request's own tree, and at every report each control's share of
-        the engine's CPU (its own child processes' CPU, then the rest by its
-        requests' thread CPU). The CPU of the ``getPipe`` call itself (the
-        credit gate, and on a fresh slot the node module's first import and
-        the native ``beginFilterInstance``) runs before the request's
-        stopwatch: it is in that rest, split by share, when another pipe is
-        out, and unmeasured when none is (R101).
+        each request's own GPU, and at every report each control's share of
+        the engine's CPU while a request was in flight, as the server
+        measures the process tree, split by the requests' thread CPU
+        (``TaskMetrics._bill_cpu``). The CPU of the ``getPipe`` call itself
+        (the credit gate, and on a fresh slot the node module's first import
+        and the native ``beginFilterInstance``) runs before the request's
+        stopwatch, inside its open's frame: it is in the window's unmeasured
+        remainder, split by share (R101).
 
         Returns:
             The keyword arguments naming the engine to its metrics.
@@ -4551,6 +5704,60 @@ class TaskEngine(DAPBase):
             'source_name': self._status.name or self.source or '',
             'debit_remainder': not self.shared,
         }
+
+    def _runs_own_source(self, pipeline: Optional[Dict[str, Any]]) -> bool:
+        """
+        Whether this private engine runs its own source's run: its whole run, after service-up, is busy (``TaskMetrics``).
+
+        A source that drives itself (``self_driven``) and is not a listener
+        is a ``scan``: it reads on its own from service-up until it ends, and
+        nothing of it passes through a request the server forwards, so the
+        run itself is the server's measure of work in progress. A request
+        source's work arrives as requests the server forwards
+        (``request_in_flight``). The kind is the entry source's declared
+        ``sourceKind``, read by the one rule (``source_kind``) from the same
+        catalog ``component_facts`` reads.
+
+        THE LISTENER SWITCH (R190, open with Rod): a listener (Discord,
+        Telegram, a webhook loop) handles its messages on bindings it opens
+        itself, inside the engine, which the server never forwards, so with
+        this False neither its loop nor its message handling is ever busy:
+        a private listener engine's CPU is not billed (today's behaviour,
+        kept until Rod rules; the egress proxy's usage for it still is,
+        ``add_control_usage``). Rod's option (a), a listener billed like a
+        scan, is the ``!= 'listener'`` test below dropped.
+
+        Args:
+            pipeline: The pipeline as this start launches it, its ``${…}``
+                references resolved (``resolve_pipeline_env``): the stored
+                spec can name its provider through a variable
+                (``${ROCKETRIDE_SOURCE}``), which names no definition, and a
+                listener read that way would be billed its idle CPU as a scan.
+
+        Returns:
+            True for a private engine whose entry source is a ``scan``.
+        """
+        if self.shared or not self.self_driven:
+            return False
+        entry = next(
+            (
+                component
+                for component in (pipeline or {}).get('components', []) or []
+                if str(component.get('id')) == str(self.source)
+            ),
+            None,
+        )
+        if entry is None:
+            return False
+        provider = str(entry.get('provider') or '')
+        try:
+            from rocketlib import getServiceDefinition
+
+            service = getServiceDefinition(provider) or node_store.served(provider) or {}
+        except Exception as e:  # noqa: BLE001 - a source that cannot be read is judged by its bindings alone
+            self.debug_message(f'Could not read the source kind of "{self.source}": {e}')
+            return False
+        return source_kind(service) != 'listener'
 
     async def start_task(self, *, credential: Optional[str] = None) -> None:
         """
@@ -4621,7 +5828,7 @@ class TaskEngine(DAPBase):
             # The engine's default environment (a private engine's owner values;
             # nothing on a shared one), loaded at this start only, and the
             # engine's VIEW of the spec for the checks below. Neither is
-            # stored on self: secrets live in the task file and nowhere else.
+            # stored on self: secrets live in the launch line and nowhere else.
             default_env = await self._default_env(self._pipeline)
             resolved = resolve_pipeline_env(self._pipeline, default_env)
 
@@ -4637,13 +5844,15 @@ class TaskEngine(DAPBase):
             # Check it - throws on error
             self._check_pipeline(resolved)
 
-            # The hosted policy, on the environment this start actually loaded:
-            # the server checked the control's snapshot, and a private engine
-            # reads its owner's values again here (a variable changed in
-            # between must not slip a refused node or transport through). A
-            # shared engine's spec is its SHAPE (every config emptied), which
-            # cannot answer a per-config question such as the MCP transport;
-            # the server checks every control's own config before it holds it
+            # The pre-launch refusals (the engine's own environment on every
+            # engine, the hosted policy on a hosted one), on the environment
+            # this start actually loaded: the server checked the control's
+            # snapshot, and a private engine reads its owner's values again
+            # here (a variable changed in between must not slip a refused node
+            # or transport through). A shared engine's spec is its SHAPE (every
+            # config emptied), which cannot answer a per-config question such as
+            # the MCP transport or the HydraDB endpoint; the server checks every
+            # control's own config before it holds it
             if not self.shared:
                 refusal = hosted_refusal(resolved)
                 if refusal:
@@ -4665,18 +5874,35 @@ class TaskEngine(DAPBase):
             # in the task file the writer fills with the values this start
             # loaded (_self_driven_configs). The default env written beside
             # the spec is not read to fill a config. Parameter tokens the
-            # subprocess has no key for are decoded.
+            # subprocess has no key for are decoded. On a hosted engine the
+            # decoded values, filled from this start's values, are checked for
+            # the engine's $ENV[...] macro again, which the check above could
+            # not see inside a token (R468 (b))
             spec = resolve_parameter_tokens(copy.deepcopy(self._pipeline))
+            refusal = decoded_parameter_refusal(spec, default_env)
+            if refusal:
+                raise ValueError(refusal)
 
             # The egress proxy's addresses and this launch's token (egress proxy
             # plan §3), registered before the task file is written; from here
             # on any end of the run revokes it (_terminated). Held only in this
-            # local and the task file, never on self. None without a proxy or
-            # under a runtime not wired to it yet
+            # local and the launch line, never on self or in the task file.
+            # None without a proxy or under a runtime not wired to it yet
             egress = self._server.egress_admit(self, self._launcher.name)
 
-            # Serialize it for the runtime
-            task_file = self._task_file_bytes(spec, self._launcher.task_data_path, env=default_env, egress=egress)
+            # Serialize it for the runtime: the task file without a secret,
+            # and the launch line the runtime writes to the engine's stdin
+            # with the token and the env values (R293, R294)
+            line = LaunchLine()
+            task_file = self._task_file_bytes(
+                spec, self._launcher.task_data_path, env=default_env, egress=egress, line=line
+            )
+            launch_line = line.encode() if line.due else None
+
+            # A runtime that cannot deliver the line, or a line over its cap,
+            # refuses the start here, before anything is placed or launched:
+            # the secrets have nowhere else to go
+            check_launch_line(self._launcher, launch_line)
 
             # The nodes it names that the server does not carry go on disk first: the run's start-up scan
             # loads them. Every control that attaches later runs this engine's spec, so its nodes are these
@@ -4684,9 +5910,13 @@ class TaskEngine(DAPBase):
                 await asyncio.to_thread(node_store.place, resolved)
             except Exception as e:
                 raise RuntimeError(f"Refusing to run: could not get the pipeline's nodes ({e})") from e
+            # Whether the run's own source is a scan, read from what is
+            # launched: a provider named through ${…} is only known resolved.
+            # The answer alone is kept, never the resolved spec
+            own_source = self._runs_own_source(resolved)
             # Let the copies go out of scope (the token's only other copy is
-            # task_file, dropped once the runtime has it)
-            del resolved, spec, default_env, egress
+            # launch_line, dropped once the runtime has it)
+            del resolved, spec, default_env, egress, line
 
             # VS Code subprocess debugging goes through the python shim (subprocess runtime)
             debug_attach = self._is_debugging() and self._get_attach_subprocesses()
@@ -4697,21 +5927,48 @@ class TaskEngine(DAPBase):
             self._data_token = secrets.token_urlsafe(32)
             token_sha256 = hashlib.sha256(self._data_token.encode('utf-8')).hexdigest()
 
-            def _user_args():
-                """A pipeline's own arguments, a quoted string split as a shell would split it."""
-                for arg in self._launch_args.get('args', []):
-                    try:
-                        yield from shlex.split(arg) if ' ' in arg else [arg]
-                    except ValueError as e:
-                        self.debug_message(f'Failed to parse engine arg {arg!r}: {e}, using as-is')
-                        yield arg
-
             # The end of the command line; the runtime puts its own part in front
             child_args: List[str] = []
-            for arg in _user_args():
-                # Crash dumps are the operator's call, so a pipeline's own --dumps is skipped
-                if arg.split('=', 1)[0].lower() != '--dumps':
-                    child_args.append(arg)
+            # Crash dumps, and every option the engine sets on the task's command line, are the
+            # operator's call (CONST_OPERATOR_ONLY_ARGS): a pipeline's own --dumps, --autoterm,
+            # --monitor, --data_port, --data_host, --data_token_sha256, --oauth-broker,
+            # --media-ffmpeg or --media-ffmpeg-timeout is skipped, so a pipe can neither repoint
+            # the task's data channel nor name the FFmpeg the media nodes run, or a broker host
+            # the Google and Microsoft nodes trust, where the operator set none. Its own
+            # --modelserver is skipped where the engine names one (R451). On a hosted or
+            # shared-host engine each of these (--modelserver always) REFUSES the start in
+            # words naming the option, never its value, and so does every token not starting
+            # with '-': the engine runs one as another task file (engLib's executeArguments),
+            # a file the tenant names on the platform's host
+            hosted_or_shared_host = _is_saas_engine() or self._shares_host()
+            user_args = self._launch_args.get('args', [])
+
+            # Step 0: on a hosted or shared-host engine the whole policy (hosted_pipeline_args_refusal) refuses
+            # the start in words; past it, every token is an option a pipeline may set there
+            if hosted_or_shared_host:
+                refusal = hosted_pipeline_args_refusal(user_args)
+                if refusal:
+                    raise ValueError(refusal)
+
+            engine_modelserver = self._server._config.get('modelserver')
+            skipped = (
+                CONST_SHARED_ENGINE_ONLY_ARGS
+                if hosted_or_shared_host or engine_modelserver
+                else CONST_OPERATOR_ONLY_ARGS
+            )
+            value_follows = False
+            for arg in pipeline_arg_tokens(user_args):
+                # Step 1: the value token of a skipped option written as two tokens goes with it
+                if value_follows:
+                    value_follows = False
+                    if not arg.startswith('-'):
+                        continue
+                # Step 2: a skipped option; one of CONST_VALUE_ARGS without its '=' takes the next token
+                option = arg.split('=', 1)[0].lower()
+                if option in skipped:
+                    value_follows = '=' not in arg and option in CONST_VALUE_ARGS
+                    continue
+                child_args.append(arg)
 
             # The engine's own options: --dumps always, trace unless the caller set one
             for arg in startup_args():
@@ -4748,14 +6005,20 @@ class TaskEngine(DAPBase):
                     token_sha256=token_sha256,
                     env=subprocess_env,
                     args=child_args,
-                    modelserver=self._server._config.get('modelserver'),
+                    modelserver=engine_modelserver,
+                    # The server's own settings its tasks need, as flags (R427): read
+                    # from this process's environment, never passed in the task's
+                    oauth_broker=oauth_broker_url(),
+                    media_ffmpeg=media_ffmpeg(),
+                    media_ffmpeg_timeout=media_ffmpeg_timeout(),
                     # Tell the task it runs under a hosted engine, and on its host (see CONST_HOSTED_CHILD_FLAG)
                     hosted=_is_saas_engine(),
                     shared_host=self._shares_host(),
                     debug_attach=debug_attach,
+                    launch_line=launch_line,
                 )
             )
-            del task_file
+            del task_file, launch_line
 
             # A stop that arrived while the runtime started the task found
             # nothing to end: end the task here
@@ -4803,6 +6066,7 @@ class TaskEngine(DAPBase):
                     attribute=self._attribute_trace,
                     attribute_control=self._attribute_control,
                     own_pipes=bool(self.self_driven),
+                    own_source=own_source,
                     ops=self._emit_ops,
                     **self._metrics_identity(),
                 )

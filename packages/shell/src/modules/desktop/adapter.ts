@@ -95,14 +95,23 @@ export function createShellDesktopAdapter(): DesktopAdapter {
 		getVersionOverride: getAppVersionOverride,
 		applyVersionOverride: applyAppVersionOverride,
 
-		addApp(appId: string): void {
+		async addApp(appId: string): Promise<void> {
+			// A failed add reaches the caller: the first-use answer names the
+			// starter apps that did not land, so the person can add them from
+			// the Catalog instead of finding them silently missing. With no
+			// client the add was never sent, which is such a failure too
 			const client = ConnectionManager.getInstance().getClient();
-			if (client) void client.call('rrext_app', { subcommand: 'desktop_add', appId }).catch(() => {});
+			if (!client) throw new Error(`desktop_add ${appId}: not connected`);
+			await client.call('rrext_app', { subcommand: 'desktop_add', appId });
 		},
-		removeApp(appId: string): void {
+		async removeApp(appId: string): Promise<void> {
 			const client = ConnectionManager.getInstance().getClient();
-			// A failed removal leaves the tile; say why rather than drop it
-			if (client) void client.call('rrext_app', { subcommand: 'desktop_remove', appId }).catch((err) => console.log(`[desktop] desktop_remove ${appId} failed:`, err));
+			if (!client) return;
+			// A failed removal leaves the tile; say why rather than drop it.
+			// Logged and settled here, not rethrown: the tile's Remove ignores
+			// the result, and a rethrow would surface there as an unhandled
+			// rejection
+			await client.call('rrext_app', { subcommand: 'desktop_remove', appId }).catch((err) => console.log(`[desktop] desktop_remove ${appId} failed:`, err));
 		},
 
 		unsubscribeApp(appId: string): void {

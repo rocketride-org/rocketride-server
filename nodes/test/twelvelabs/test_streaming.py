@@ -36,6 +36,8 @@ class _Capture:
     def __init__(self, listeners=('text',)):
         self.texts = []
         self._listeners = listeners
+        # The object the stream belongs to: its name words the driver's too-large refusal
+        self.currentObject = SimpleNamespace(hasName=True, name='clip.mp4')
 
     def hasListener(self, lane):  # noqa: N802 (engine method name)
         return lane in self._listeners
@@ -50,12 +52,12 @@ def _instance(monkeypatch, *, response='fake response', listeners=('text',)):
 
     calls = []
 
-    def _fake_process_video(client, video_path, instructions):
+    def _fake_process_video(client, video_path, instructions, name=''):
         # Read the file now, while it still exists, to prove the bytes already
         # landed on disk at submission time (not held only in a Python list).
         with open(video_path, 'rb') as f:
             data = f.read()
-        calls.append({'client': client, 'path': video_path, 'instructions': instructions, 'data': data})
+        calls.append({'client': client, 'path': video_path, 'instructions': instructions, 'data': data, 'name': name})
         return response
 
     monkeypatch.setattr(driver_module, 'process_video', _fake_process_video)
@@ -86,6 +88,8 @@ def test_video_is_streamed_to_disk_not_buffered_in_a_list(monkeypatch):
         inst.writeVideo(AVI_ACTION.END, 'video/mp4', b'')
 
         assert inst.driver_calls[0]['data'] == big_chunk + b'chunk-two'
+        # The object's name reaches the driver, which words a too-large refusal with it
+        assert inst.driver_calls[0]['name'] == 'clip.mp4'
         assert inst.instance.texts == ['fake response']
     finally:
         # A failed assertion above would otherwise leave the 2 MB temp file on
@@ -266,13 +270,74 @@ def test_a_failed_objects_stream_is_deleted_not_submitted(monkeypatch):
     assert not os.path.exists(tmp_path)
 
 
+def test_a_stream_past_the_upload_limit_stops_being_written_and_is_refused_at_its_end(monkeypatch):
+    """Past the driver's limit chunks are counted, not written; END refuses with its sentence and deletes the file."""
+    import twelvelabs.twelvelabs_driver as driver_module
+
+    inst = _instance(monkeypatch)
+    # A real 200 MB stream is not needed: the limit is lowered to 10 bytes
+    monkeypatch.setattr(driver_module, 'MAX_UPLOAD_BYTES', 10)
+
+    inst.writeVideo(AVI_ACTION.BEGIN, 'video/mp4', b'')
+    tmp_path = inst._tmp_path
+    try:
+        inst.writeVideo(AVI_ACTION.WRITE, 'video/mp4', b'123456')
+        inst.writeVideo(AVI_ACTION.WRITE, 'video/mp4', b'789012')  # passes the limit: counted, not written
+        inst.writeVideo(AVI_ACTION.WRITE, 'video/mp4', b'345678')
+        assert inst._tmp_file.tell() == 6, 'nothing past the limit may be written to disk'
+
+        with pytest.raises(ValueError) as refused:
+            inst.writeVideo(AVI_ACTION.END, 'video/mp4', b'')
+
+        # The sentence is the driver's, with the object's name and every byte the stream carried
+        assert str(refused.value) == driver_module.too_large_message('clip.mp4', 18)
+        assert inst.driver_calls == [] and inst.instance.texts == []
+        assert not os.path.exists(tmp_path), "the refused stream's temp file must be deleted"
+    finally:
+        inst.close()
+
+
+def test_a_stream_exactly_at_the_upload_limit_is_written_whole_and_submitted(monkeypatch):
+    """The limit itself is allowed: every byte up to it is written and the video goes to the driver."""
+    import twelvelabs.twelvelabs_driver as driver_module
+
+    inst = _instance(monkeypatch)
+    monkeypatch.setattr(driver_module, 'MAX_UPLOAD_BYTES', 10)
+
+    inst.writeVideo(AVI_ACTION.BEGIN, 'video/mp4', b'')
+    inst.writeVideo(AVI_ACTION.WRITE, 'video/mp4', b'12345')
+    inst.writeVideo(AVI_ACTION.WRITE, 'video/mp4', b'67890')
+    inst.writeVideo(AVI_ACTION.END, 'video/mp4', b'')
+
+    assert [call['data'] for call in inst.driver_calls] == [b'1234567890']
+    assert inst.instance.texts == ['fake response']
+
+
+def test_a_new_stream_counts_from_zero(monkeypatch):
+    """The byte count is the stream's own: a stream after a refused one is not refused for its predecessor's bytes."""
+    import twelvelabs.twelvelabs_driver as driver_module
+
+    inst = _instance(monkeypatch)
+    monkeypatch.setattr(driver_module, 'MAX_UPLOAD_BYTES', 10)
+
+    inst.writeVideo(AVI_ACTION.BEGIN, 'video/mp4', b'')
+    inst.writeVideo(AVI_ACTION.WRITE, 'video/mp4', b'x' * 11)
+    with pytest.raises(ValueError):
+        inst.writeVideo(AVI_ACTION.END, 'video/mp4', b'')
+
+    inst.writeVideo(AVI_ACTION.BEGIN, 'video/mp4', b'')
+    inst.writeVideo(AVI_ACTION.WRITE, 'video/mp4', b'small')
+    inst.writeVideo(AVI_ACTION.END, 'video/mp4', b'')
+    assert [call['data'] for call in inst.driver_calls] == [b'small']
+
+
 def test_a_driver_error_propagates_and_still_deletes_the_temp_file(monkeypatch):
     """The README promises cleanup even when process_video fails - nothing pinned that before."""
     inst = _instance(monkeypatch)
 
     import twelvelabs.twelvelabs_driver as driver_module
 
-    def _raise(client, video_path, instructions):
+    def _raise(client, video_path, instructions, name=''):
         raise RuntimeError('boom')
 
     monkeypatch.setattr(driver_module, 'process_video', _raise)

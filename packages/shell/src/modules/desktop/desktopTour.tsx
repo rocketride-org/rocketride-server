@@ -38,7 +38,7 @@ import { Activity, Check, Home, LayoutGrid, MousePointer2, PlusCircle } from 'lu
 import { RocketRideMark } from '../../components/RocketRideMark';
 import type { IGuidedTourCard, IGuidedTourStop } from '../../components/guided-tour/GuidedTour';
 import type { FirstUseMode } from '../../components/workspace/firstUse';
-import { START_APPS } from './firstUseApps';
+import { START_APPS, startAppName } from './firstUseApps';
 import type { DesktopApp } from './types';
 
 // =============================================================================
@@ -58,12 +58,12 @@ const ICON = 22;
 /** What the tour says about each app a builder's desktop starts with, and the name to use until its tile is on the page. */
 const BUILDER_TILES: Record<string, { name: string; text: string; icon: React.ReactNode }> = {
 	'rocketride.pipeBuilder': {
-		name: 'Rocket Builder',
+		name: startAppName('rocketride.pipeBuilder'),
 		text: 'Where you design, run and deploy your agents. Click the tile to open it.',
 		icon: <RocketRideMark size={ICON} color="var(--rr-text-primary)" />,
 	},
 	'rocketride.monitor': {
-		name: 'Server Monitor',
+		name: startAppName('rocketride.monitor'),
 		text: 'Your dashboard: connections, tasks and activity as they happen. Click the tile to open it.',
 		icon: <Activity size={ICON} />,
 	},
@@ -196,7 +196,7 @@ export function desktopTour({ mode, apps, menuAppId, canAdd, name, hostStops }: 
 		finish: {
 			title: 'You\u2019re all set',
 			text: hasBuilder
-				? `Open ${nameOf(builderId, 'Rocket Builder')} to start your first agent.`
+				? `Open ${nameOf(builderId, startAppName(builderId))} to start your first agent.`
 				: canAdd
 					? 'Pick any tile to begin. Add more from the Catalog whenever you like.'
 					: 'Pick any tile to begin.',

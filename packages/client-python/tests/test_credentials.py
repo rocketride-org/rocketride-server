@@ -259,13 +259,14 @@ async def test_update_sends_the_credential_and_only_the_changes_given_and_return
 
 
 @pytest.mark.asyncio
-async def test_update_sends_a_rename_new_fields_and_new_secret_fields_apart():
+async def test_update_sends_a_rename_new_fields_and_new_secret_fields_apart_with_their_destination():
     fake = FakeClient(RECORD)
     await CredentialsApi(fake).update(
         'row-1',
         name='renamed',
         fields={'url': 'https://q2.example.com'},
         secret_fields={'apikey': 'k2'},
+        destination={'url': 'https://q2.example.com'},
     )
     assert fake.calls[0][1] == {
         'subcommand': 'update',
@@ -273,6 +274,7 @@ async def test_update_sends_a_rename_new_fields_and_new_secret_fields_apart():
         'name': 'renamed',
         'fields': {'url': 'https://q2.example.com'},
         'secretFields': {'apikey': 'k2'},
+        'destination': {'url': 'https://q2.example.com'},
     }
 
 
@@ -296,3 +298,33 @@ async def test_delete_sends_the_credential_and_returns_none():
     fake = FakeClient({'id': 'row-1'})
     assert await CredentialsApi(fake).delete('row-1') is None
     assert fake.calls == [('rrext_credentials', {'subcommand': 'delete', 'credentialId': 'row-1'})]
+
+
+def test_a_not_required_member_is_optional_on_every_supported_python():
+    """
+    A member marked NotRequired is an optional key, the rest required.
+
+    Guards Python 3.10, the client's declared minimum: there, typing's TypedDict takes typing_extensions'
+    NotRequired as a required key, so ``__optional_keys__`` came back empty. It passes on 3.11 and later
+    either way. CredentialTargetResult is checked, and CredentialRecord, which inherits CredentialSummary.
+    """
+    from rocketride.types.credentials import CredentialRecord, CredentialTargetResult
+
+    assert CredentialTargetResult.__optional_keys__ == {'scope', 'status', 'code', 'refusal', 'tier', 'pgvector'}
+    assert CredentialTargetResult.__required_keys__ == {'ok', 'message'}
+    assert CredentialRecord.__optional_keys__ == {'usedBy', 'problem', 'sendingTo'}
+    assert CredentialRecord.__required_keys__ == {
+        'id',
+        'scope',
+        'scopeId',
+        'scopeName',
+        'type',
+        'name',
+        'origin',
+        'status',
+        'fields',
+        'scopes',
+        'createdAt',
+        'updatedAt',
+        'canEdit',
+    }

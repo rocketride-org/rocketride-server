@@ -37,6 +37,7 @@ import json
 import socket
 import threading
 import time
+import types
 import zlib
 from urllib.parse import parse_qs, urlencode
 
@@ -52,9 +53,12 @@ from ai.egress import http_relay
 from ai.egress.core import ProxyCore
 from ai.egress.credential_types import CredentialTypes
 from ai.egress.destination import DestinationRefused
+from ai.egress.flows import FLOWS, TokenFlow, register
 from ai.egress.http_relay import _PublicBackend, create_http_app, create_upstream_client
 from ai.egress.identity import CachedIdentity, EngineRef, Grant, IdentityError
 from ai.egress.label import Label
+from ai.egress.rules import parse_body_target
+from ai.egress.task_identity import NOT_BOUND_REFUSAL
 from ai.egress.usage import MAX_JSON
 
 from .types_fixture import BEARER, bearer, fixture_schemas, kind, login, types_of
@@ -67,6 +71,9 @@ RULED_PIPE_LABEL = str(Label(CONTROL, 'dealsruled'))
 BOT_LABEL = str(Label(CONTROL, 'bot'))
 STORE_LABEL = str(Label(CONTROL, 'store'))
 ENGINE_TOKEN = 'engine-token-1'
+
+#: The binding (a request's correlationId) the stand-in identity refuses: another holder's request (R396).
+FOREIGN_BINDING = 'b' * 32
 
 #: The connections' secrets: long enough for the relay to keep them out of response headers.
 OPENAI_KEY = 'sk-REAL-openai-key'
@@ -151,6 +158,9 @@ class _Identity:
     def __init__(self, origin: str) -> None:
         self.origin = origin
         self.peers = []
+        self.bindings = []
+        self.carriers = []
+        self.hooked = []
 
     async def engine_for(self, token, peer):
         self.peers.append(peer)
@@ -193,6 +203,15 @@ class _Identity:
         if label.account not in accounts:
             raise IdentityError(403, 'unknown_account', 'No such account')
         return accounts[label.account]
+
+    async def admits(self, engine, label):
+        # The cache asks it before every grant (R396): it records the binding
+        # each request named, and refuses the one the binding tests name
+        self.bindings.append(engine.binding)
+        self.carriers.append(engine.carrier)
+        self.hooked.append(engine.hooked)
+        if engine.binding == FOREIGN_BINDING:
+            raise IdentityError(403, 'not_bound', NOT_BOUND_REFUSAL)
 
 
 def _upstream(state):
@@ -370,6 +389,66 @@ def test_the_real_key_replaces_every_credential_the_engine_sent(stack):
         assert gone not in seen['headers']
     assert seen['headers']['x-custom'] == 'kept'
     assert seen['raw_path'] == '/echo/models'
+
+
+def test_the_binding_reaches_the_identity_and_never_the_upstream(stack):
+    # R396: the request's x-rr-binding is what the identity checks the label
+    # against; like the label and the token it is the proxy's, never the provider's
+    stack['identity'].bindings.clear()
+    headers = {**_hooks(), 'x-rr-binding': 'a' * 32}
+    seen = httpx.get(f'{stack["proxy"]}/h/openai/echo/models', headers=headers, timeout=10).json()
+    assert seen['headers']['authorization'] == f'Bearer {OPENAI_KEY}'
+    assert 'x-rr-binding' not in seen['headers']
+    assert stack['identity'].bindings == ['a' * 32]
+    # the request's carrier is the type its path names (R396)
+    assert stack['identity'].carriers[-1] == 'openai'
+
+    # with no binding part, the identity is asked about an unhooked request ('', not hooked)
+    stack['identity'].bindings.clear()
+    stack['identity'].hooked.clear()
+    httpx.get(f'{stack["proxy"]}/h/openai/echo/models', headers=_hooks(), timeout=10)
+    assert (stack['identity'].bindings, stack['identity'].hooked) == ([''], [False])
+
+
+@pytest.mark.parametrize(
+    ('sent', 'binding', 'hooked'),
+    [
+        pytest.param({'x-rr-binding': 'a' * 32}, 'a' * 32, True, id='bound'),
+        pytest.param({'x-rr-binding': '-'}, '', True, id='explicit-none'),
+        pytest.param({}, '', False, id='no-part'),
+    ],
+)
+def test_the_prefixed_route_maps_each_binding_part_to_its_state(stack, sent, binding, hooked):
+    # R396: a binding, the explicit none (a hook outside any request) and no part (unhooked) reach the identity apart
+    identity = stack['identity']
+    identity.bindings.clear()
+    identity.hooked.clear()
+    response = httpx.get(f'{stack["proxy"]}/h/openai/echo/models', headers={**_hooks(), **sent}, timeout=10)
+    assert response.status_code == 200
+    assert (identity.bindings, identity.hooked) == ([binding], [hooked])
+    # the marker is the proxy's, never the provider's
+    assert 'x-rr-binding' not in response.json()['headers']
+
+
+def test_a_label_inside_another_holders_binding_is_refused_even_from_the_cache(stack):
+    # R396: the grant for this label is cached by the request before; the
+    # binding is asked again, so another holder's request is refused all the same
+    hits = stack['state']['hits']
+    httpx.get(f'{stack["proxy"]}/h/openai/echo/models', headers=_hooks(), timeout=10)
+    response = httpx.get(
+        f'{stack["proxy"]}/h/openai/echo/models', headers={**_hooks(), 'x-rr-binding': FOREIGN_BINDING}, timeout=10
+    )
+    assert response.status_code == 403
+    assert response.json() == {'error': 'not_bound', 'message': NOT_BOUND_REFUSAL}
+    assert stack['state']['hits'] == hits + 1
+
+
+@pytest.mark.parametrize('binding', ['has/slash', 'has~tilde', 'x' * 65])
+def test_a_malformed_binding_is_a_401(stack, binding):
+    response = httpx.get(
+        f'{stack["proxy"]}/h/openai/echo/models', headers={**_hooks(), 'x-rr-binding': binding}, timeout=10
+    )
+    assert (response.status_code, response.json()['error']) == (401, 'bad_credential')
 
 
 def test_a_header_byte_outside_ascii_reaches_the_upstream_as_the_engine_sent_it(stack):
@@ -791,11 +870,15 @@ def test_a_key_echoed_as_its_query_placement_wrote_it_never_reaches_the_engine(s
         ('1234567', 'api_key=1234567; Path=/', True),
         ('ab cd', 'x=ab+cd', True),
         (SHORT_KEY, f'https://cb.example/done?state=1&token={SHORT_KEY}', True),
+        # a short base64 form keeps its padding, echoed whole or assigned (CodeRabbit #3741 round 3, 4812701627)
+        ('ab', 'Basic YWI=', True),
+        ('ab', 'x-echo=YWI=; Path=/', True),
         # never inside a longer token
         (SHORT_KEY, f'req-{SHORT_KEY}', False),
         (SHORT_KEY, f'req-{SHORT_KEY}-9', False),
         (SHORT_KEY, f'{SHORT_KEY}5', False),
         ('1234567', 'api_key=12345678; Path=/', False),
+        ('ab', 'Basic YWIx', False),
         # an empty secret matches nothing
         ('', '', False),
         ('', 'a, , b', False),
@@ -1117,6 +1200,56 @@ def test_a_path_with_a_query_or_fragment_mark_in_it_is_refused(scope_paths):
 
 # ==== Where a body names targets (bodyTargets) ==============================================
 
+#: A keyspace entry that takes two commands only (as Astra DB's), the second naming a target.
+_KEYSPACE_ENTRY = parse_body_target(
+    {'url': '^/k$', 'method': 'POST', 'members': ['list', 'create'], 'paths': ['/create/name']}, 'entry'
+)
+
+#: The type a refusal names; check_body reads only its name.
+_KEYSPACE_TYPE = types.SimpleNamespace(name='ks')
+
+
+@pytest.mark.parametrize(
+    'body', [b'{"list": {}}', b'{"create": {"name": "a"}}', b'{"list": 1, "create": {"name": "a"}}']
+)
+def test_a_body_holding_only_listed_members_goes_on(body):
+    http_relay.check_body(_KEYSPACE_TYPE, [_KEYSPACE_ENTRY], ['a'], body)
+
+
+@pytest.mark.parametrize(
+    'body, named',
+    [
+        (b'{"drop": {"name": "secret-value"}}', 'drop'),
+        (b'{"list": {}, "drop": {}}', 'drop'),
+        # the name only, escaped and cut: never a value
+        (json.dumps({'\x07x': 1}).encode(), '\\u0007x'),
+        (('{"' + 'n' * 100 + '": 1}').encode(), 'n' * 64 + '...'),
+    ],
+)
+def test_a_member_the_entry_does_not_list_is_refused_by_its_name_only(body, named):
+    with pytest.raises(http_relay.Refused) as refused:
+        http_relay.check_body(_KEYSPACE_TYPE, [_KEYSPACE_ENTRY], ['a'], body)
+    assert str(refused.value) == f'The ks credential does not allow a body with the member "{named}"'
+    assert 'secret-value' not in str(refused.value)
+
+
+@pytest.mark.parametrize('body', [b'', b'[]', b'[["list", {}]]', b'"list"', b'null', b'1'])
+def test_a_body_that_is_not_an_object_is_refused_under_members(body):
+    with pytest.raises(http_relay.Refused, match='with a JSON object body only'):
+        http_relay.check_body(_KEYSPACE_TYPE, [_KEYSPACE_ENTRY], ['a'], body)
+
+
+def test_an_entry_without_members_takes_any_body_as_before():
+    entry = parse_body_target({'url': '^/k$', 'method': 'POST', 'paths': ['/create/name']}, 'entry')
+    for body in (b'', b'{"drop": {}}', b'{"create": {"name": "a"}}'):
+        http_relay.check_body(_KEYSPACE_TYPE, [entry], ['a'], body)
+
+
+def test_a_listed_member_still_names_only_granted_targets():
+    with pytest.raises(http_relay.Refused, match='naming that target'):
+        http_relay.check_body(_KEYSPACE_TYPE, [_KEYSPACE_ENTRY], ['a'], b'{"create": {"name": "b"}}')
+
+
 #: A query on a collection the qd grant holds; its grant holds "a" and "b".
 QUERY = '/h/qdrant/collections/a/points/query'
 
@@ -1382,6 +1515,106 @@ def test_a_request_no_entry_matches_streams_as_before(stack):
     assert response.status_code == 200 and response.json()['body'] == 'not json either'
 
 
+#: The counting flow's name, and the token it mints.
+COUNTING_FLOW = 'body-targets-counting-flow'
+COUNTED_TOKEN = 'minted-REAL-token'
+
+
+class _CountingFlow(TokenFlow):
+    """A token flow that mints COUNTED_TOKEN from the connection's apikey and counts each mint."""
+
+    name = COUNTING_FLOW
+    required = frozenset({'apikey'})
+    secret = frozenset({'apikey'})
+    provides = frozenset({'accessToken'})
+
+    def __init__(self) -> None:
+        self.mints = 0
+
+    async def fields(self, grant, client):
+        self.mints += 1
+        return {'accessToken': COUNTED_TOKEN}
+
+
+@pytest.fixture
+def counting_flow():
+    """The counting flow, registered for the test and taken out after."""
+    made = _CountingFlow()
+    previous = FLOWS.get(made.name)
+    register(made)
+    try:
+        yield made
+    finally:
+        if previous is None:
+            FLOWS.pop(made.name, None)
+        else:
+            FLOWS[made.name] = previous
+
+
+@pytest.mark.parametrize(
+    'collection, status, mints, reached',
+    [
+        # a body naming a collection the grant does not hold: refused before the token is minted (R291)
+        ('payroll', 403, 0, 0),
+        # one naming a collection it holds: minted once, and sent with the minted token
+        ('a', 200, 1, 1),
+    ],
+    ids=['refused-mints-nothing', 'allowed-mints-once'],
+)
+def test_a_body_a_token_flow_type_refuses_is_refused_before_the_token_is_minted(
+    counting_flow, collection, status, mints, reached
+):
+    """A bodyTargets refusal comes before the mint, so a refused body costs no token (or, for Google, no signature)."""
+    received = []
+
+    async def upstream(request):
+        received.append(request)
+        return httpx.Response(200, stream=httpx.ByteStream(b'{"ok": true}'))
+
+    class Identity:
+        async def engine_for(self, token, peer):
+            return EngineRef('e-counting')
+
+        async def grant(self, engine, label, name):
+            return Grant(
+                label.control_id, label.account, name, 'https://api.example.com', {'apikey': OPENAI_KEY}, (), {}, ('a',)
+            )
+
+    schema = kind(
+        [{'type': 'header', 'name': 'authorization', 'value': 'Bearer $accessToken'}],
+        'https://api.example.com',
+        ('apikey', 'accessToken'),
+        scoped=True,
+        token=COUNTING_FLOW,
+        allow=[{'url': '^/collections/($scopes)/'}],
+        bodyTargets=[
+            {'url': '^/collections/[^/]+/points/query/?$', 'method': 'POST', 'paths': ['/lookup_from/collection']}
+        ],
+    )
+    for prop in schema['properties']:
+        if prop['name'] == 'accessToken':
+            prop['secret'] = True
+
+    async def go():
+        hooks = {'x-rr-credential': LABEL, 'x-rr-engine': ENGINE_TOKEN}
+        body = json.dumps({'query': [1], 'lookup_from': {'collection': collection}}).encode()
+        async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as client:
+            app = create_http_app(identity=Identity(), types=types_of(t=schema), client=client)
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url='http://proxy.test'
+            ) as engine:
+                return await engine.post('/h/t/collections/a/points/query', headers=hooks, content=body)
+
+    response = asyncio.run(go())
+    assert response.status_code == status
+    assert counting_flow.mints == mints
+    assert len(received) == reached
+    if status == 403:
+        assert response.json()['error'] == 'request_not_allowed'
+    else:
+        assert received[0].headers['authorization'] == f'Bearer {COUNTED_TOKEN}'
+
+
 def test_an_allow_rule_on_the_keys_header_judges_the_key_sent_not_the_engines_value(stack):
     # the engine's own x-api-key would pass the rule, but the relay sends the
     # connection's key in that header: the rule judges that key
@@ -1483,13 +1716,75 @@ def test_an_unreachable_upstream_is_a_502_from_the_proxy():
 
 
 @pytest.mark.parametrize(
-    'scheme, reason',
+    'hold, status, code',
+    [(False, 502, 'upstream_broken'), (True, 504, 'upstream_slow')],
+    ids=['closed after the request', 'silent after the request'],
+)
+def test_a_provider_that_took_the_request_is_told_apart_from_one_never_reached(monkeypatch, hold, status, code):
+    """
+    Egres's parity point (db_hotdata): a node retries a POST only when nothing reached the provider.
+
+    upstream_unreachable and upstream_timeout say nothing went out (safe to send again);
+    upstream_broken and upstream_slow say the request had begun to, and may have been acted on.
+    """
+    import threading
+
+    from ai.egress import http_relay as relay_module
+
+    monkeypatch.setattr(relay_module, 'upstream_timeout', lambda ctype: httpx.Timeout(5.0, read=0.5))
+    listener = socket.create_server(('127.0.0.1', 0))
+    release = threading.Event()
+
+    def serve():
+        conn, _ = listener.accept()
+        with conn:
+            data = b''
+            while bytes((13, 10, 13, 10)) not in data:
+                chunk = conn.recv(65536)
+                if not chunk:
+                    return
+                data += chunk
+            if hold:
+                release.wait(10)  # the request went out; no answer comes
+
+    threading.Thread(target=serve, daemon=True).start()
+    core = ProxyCore(workers=1)
+    core.start()
+    try:
+
+        async def make_client():
+            return create_upstream_client(http2=False)
+
+        client = core.call(make_client(), 5)
+        try:
+            app = create_http_app(
+                identity=_Identity(f'http://127.0.0.1:{listener.getsockname()[1]}'), types=TYPES, client=client
+            )
+            port = core.add_http_app('http', app, '127.0.0.1').port
+            # trust_env off: a proxy in this machine's environment never takes the loopback request
+            # away from the relay (CodeRabbit #3741 round 2, 4808983868)
+            response = httpx.get(
+                f'http://127.0.0.1:{port}/h/openai/v1/models', headers=_hooks(), timeout=20, trust_env=False
+            )
+            assert (response.status_code, response.json()['error']) == (status, code)
+        finally:
+            # closed on its own loop whether the assertion passed or not, before the core stops
+            # (CodeRabbit #3741 round 2, 4808983872)
+            core.call(client.aclose(), 5)
+    finally:
+        release.set()
+        core.stop()
+        listener.close()
+
+
+@pytest.mark.parametrize(
+    'scheme, reason, code',
     [
-        ('https', 'loopback'),  # TLS, but an address the cloud's proxy must not reach
-        ('http', 'TLS only'),  # the key would cross the network in the clear
+        ('https', 'loopback', 'loopback_address'),  # TLS, but an address the cloud's proxy must not reach
+        ('http', 'TLS only', 'plain_http'),  # the key would cross the network in the clear
     ],
 )
-def test_a_public_only_proxy_refuses_an_account_origin_aimed_inward(stack, scheme, reason):
+def test_a_public_only_proxy_refuses_an_account_origin_aimed_inward(stack, scheme, reason, code, caplog):
     # the stand-in provider listens on loopback, as a metadata or cluster
     # service would sit on an address an account must not name
     port = int(stack['identity'].origin.rsplit(':', 1)[1])
@@ -1512,6 +1807,13 @@ def test_a_public_only_proxy_refuses_an_account_origin_aimed_inward(stack, schem
         assert response.status_code == 403
         assert response.json()['error'] == 'destination_refused'
         assert reason in response.json()['message']
+        # The connection's name and the class; never the address it reaches (R493)
+        assert response.json()['message'].startswith('openai: the proxy does not reach its destination: ')
+        assert '127.0.0.1' not in response.json()['message']
+        # ... and its class as a stable code, in the body and the header (what a node branches on)
+        assert response.json()['reason'] == code == response.headers['x-rr-proxy-reason']
+        # The operator's log keeps the whole refusal, its address among it
+        assert any('127.0.0.1' in record.getMessage() for record in caplog.records)
         assert stack['state']['hits'] == before
         core.call(client.aclose(), 5)
     finally:
@@ -1551,6 +1853,48 @@ def test_a_public_only_connection_opens_to_the_address_it_checked():
     assert asyncio.run(backend.connect_tcp('provider.example', 443)) == 'stream'
     assert lookups == ['provider.example']
     assert connections.hosts == ['93.184.216.34']
+
+
+def test_a_names_addresses_share_one_connect_timeout_never_each_the_whole_of_it():
+    """A3: three dead addresses take the connect timeout once, each given what is left of it."""
+    # The loop's clock is the test's: each dial spends exactly 0.15 s of it, so
+    # no scheduling delay can spend the budget before the third (CodeRabbit
+    # #3741 round 3, 4812701702), and elapsed time is read from the same clock
+    clock = [1000.0]
+
+    class Dead(httpcore.AsyncNetworkBackend):
+        def __init__(self):
+            self.hosts = []
+            self.timeouts = []
+
+        async def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
+            self.hosts.append(host)
+            self.timeouts.append(timeout)
+            # each fails well inside what it is given, so every address is dialled (CodeRabbit
+            # #3741 round 2, 4808983881: one spending its whole budget left a single dial, and
+            # the comparison below passed on nothing)
+            clock[0] += min(0.15, timeout)
+            raise httpcore.ConnectTimeout(f'{host} did not answer')
+
+    addresses = ['93.184.216.34', '93.184.216.35', '93.184.216.36']
+
+    def resolve(host, port, type=0):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, '', (address, port)) for address in addresses]
+
+    dead = Dead()
+    backend = _PublicBackend(resolver=resolve, inner=dead)
+
+    async def connect():
+        asyncio.get_running_loop().time = lambda: clock[0]
+        await backend.connect_tcp('provider.example', 443, timeout=0.6)
+
+    with pytest.raises(httpcore.ConnectTimeout):
+        asyncio.run(connect())
+    assert clock[0] - 1000.0 <= 0.6
+    # every address, in order, each given what was left: never the whole timeout again
+    assert dead.hosts == addresses
+    assert dead.timeouts == pytest.approx([0.6, 0.45, 0.3])
+    assert all(later <= earlier - 0.1 for earlier, later in zip(dead.timeouts, dead.timeouts[1:]))
 
 
 def test_a_public_only_connection_to_a_private_answer_is_never_opened():
@@ -1656,3 +2000,69 @@ def test_a_public_only_connect_gets_what_the_lookup_left_of_the_timeout():
     asyncio.run(backend.connect_tcp('provider.example', 443, timeout=1.0))
     assert connections.hosts == ['93.184.216.34']
     assert 0 < connections.timeouts[0] <= 0.85
+
+
+def test_a_by_name_check_that_goes_direct_connects_to_the_addresses_it_checked_within_the_same_timeout():
+    # The operator's proxy resolves by name, but this name resolves here to an address NO_PROXY
+    # names: it is connected to at the address that check passed, never resolved a second time
+    # (CodeRabbit #3741 round 3, 4812701633: a second lookup could fail, or answer otherwise),
+    # and the connect gets what the one lookup left of the timeout
+    from ai.egress.upstream_proxy import UpstreamProxy
+
+    lookups = []
+
+    def slow(host, port, type=0):
+        lookups.append(host)
+        time.sleep(0.2)
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, '', ('93.184.216.34', port))]
+
+    proxy = UpstreamProxy('HTTPS_PROXY', 'http', '127.0.0.1', 1, no_proxy=('93.184.216.0/24',), by_name=True)
+    connections = _Connections()
+    backend = _PublicBackend(resolver=slow, inner=connections, proxy=proxy)
+    asyncio.run(backend.connect_tcp('provider.example', 443, timeout=1.0))
+    assert lookups == ['provider.example'] and connections.hosts == ['93.184.216.34']
+    # the lookup spent from the one timeout: the connect gets what is left after it
+    assert 0 < connections.timeouts[0] <= 0.85
+
+
+@pytest.mark.parametrize('status, ends', [(407, True), (403, True), (None, True), ('timeout', True), (502, False)])
+def test_a_proxy_refusing_a_tunnel_for_its_own_reasons_ends_the_attempt_before_the_next_address(
+    monkeypatch, status, ends
+):
+    """CodeRabbit #3741 rounds 3 and 4: a 407, a 403, a statusless failure or a timeout never lets a later address go direct.
+
+    A failure with no status is the operator's HTTPS proxy failing TLS verification; a timeout is the
+    proxy not answering (ProxyTunnelTimeout). The later address here is a private one, which goes direct.
+    """
+    from ai.egress.upstream_proxy import ProxyTunnelError, ProxyTunnelTimeout, UpstreamProxy
+
+    tunnelled = []
+
+    async def refused(proxy, inner, target, port, timeout, roots, socket_options):
+        tunnelled.append(target)
+        if status == 'timeout':
+            raise ProxyTunnelTimeout('the proxy at http://127.0.0.1:1 did not answer the tunnel')
+        if status is None:
+            raise ProxyTunnelError('the proxy at https://127.0.0.1:1 failed TLS verification')
+        raise ProxyTunnelError(f'the proxy at http://127.0.0.1:1 refused the tunnel: {status}', status)
+
+    monkeypatch.setattr(http_relay, 'tunnel_httpcore', refused)
+
+    def resolve(host, port, type=0):
+        # a public address (through the proxy) first, then a private one (direct)
+        return [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, '', (address, port)) for address in ('93.184.216.34', '10.0.0.5')
+        ]
+
+    connections = _Connections()
+    proxy = UpstreamProxy('HTTPS_PROXY', 'http', '127.0.0.1', 1)
+    backend = _PublicBackend(resolver=resolve, inner=connections, allow_private=True, proxy=proxy)
+    if ends:
+        expected = {None: 'TLS verification', 'timeout': 'did not answer'}.get(status, str(status))
+        with pytest.raises((ProxyTunnelError, ProxyTunnelTimeout), match=expected):
+            _connect(backend, 'provider.example')
+        assert connections.hosts == []
+    else:
+        assert _connect(backend, 'provider.example') == 'stream'
+        assert connections.hosts == ['10.0.0.5']
+    assert tunnelled == ['93.184.216.34']

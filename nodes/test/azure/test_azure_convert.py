@@ -113,6 +113,8 @@ def test_a_saved_pipe_keeps_its_account_as_the_label_and_derives_its_containers(
         'parameters': {'account': 'contosodata'},
         'containers': ['archive', 'reports'],
         'include': ['reports/2026/*', 'archive/q1', 'reports/2025'],
+        # A9: the old endpoint key, kept while the connection is for that account
+        'stateKey': {'key': 'contosodata/blob.core.windows.net', 'store': ['contosodata.blob.core.windows.net']},
     }
     messages = _messages(result.warnings)
     assert ACCOUNT.format('contosodata') in messages
@@ -184,9 +186,53 @@ def test_a_storage_account_name_is_a_valid_label(node, account):
     assert _resolves(schema, {'parameters': {'account': account}, 'containers': ['reports']}) is None
 
 
+#: The shared cases (testdata/contracts/state_key_cases.json): the engine's nodetest reads the same table.
+_STATE_CASES = [
+    case
+    for case in json.loads((REPO / 'testdata' / 'contracts' / 'state_key_cases.json').read_text(encoding='utf-8'))[
+        'cases'
+    ]
+    if case['service'] == 'azure'
+]
+
+
+@pytest.mark.parametrize('case', _STATE_CASES, ids=[case['name'] for case in _STATE_CASES])
+def test_a_converted_node_keeps_the_old_key_while_its_connection_is_for_that_account(node, case):
+    """A9: the old key named every object URL: account name, "/", suffix (blob.cpp:102-109 @ a4a7e1e2c2)."""
+    from ai.egress.keyring import AccountRef
+    from ai.modules.task.task_convert import state_key_rule
+    from ai.modules.task.task_credentials import fill_state_key
+
+    result, kept = _convert(node, {'parameters': case['parameters'], 'include': ['reports/*']})
+    assert not result.errors, result.errors
+    connection = AccountRef(
+        row_id='row-1',
+        scope='user',
+        provider='azure_blob',
+        name='Store',
+        origin=case['connection']['origin'],
+        fields={'account': case['old']['accountName']},
+        scopes=(),
+    )
+
+    key = fill_state_key(kept['stateKey'], connection, state_key_rule('azure'))
+
+    assert key == case['stateKey']
+    if key is not None:
+        assert key == f'{case["old"]["accountName"]}/{case["old"]["endpointSuffix"]}'
+
+
+def test_a_pipe_with_no_account_name_never_ran_so_has_no_old_key(node):
+    result, kept = _convert(node, {'parameters': {'accountKey': 'k'}, 'include': ['reports/*']})
+    assert 'stateKey' not in kept
+
+
 def test_a_pipe_with_no_paths_converts_with_no_containers(node):
     # The start then refuses it (an empty scope field), naming the field
     result, kept = _convert(node, {'parameters': {'accountName': 'acct', 'accountKey': 'k'}})
     assert not result.errors
-    assert kept == {'parameters': {'account': 'acct'}}
+    assert kept == {
+        'parameters': {'account': 'acct'},
+        'stateKey': {'key': 'acct/blob.core.windows.net', 'store': ['acct.blob.core.windows.net']},
+    }
     assert not any('reads the containers' in message for message in _messages(result.warnings))

@@ -100,6 +100,12 @@ elseif(ROCKETRIDE_PLAT_MAC)
     target_link_libraries(engLib PUBLIC "${ROCKETRIDE_JDK_DIR}/lib/libjli.dylib")
 endif()
 
+# The content hash of the engine headers, compiled into the layout stamp node
+# modules are checked against at load (R394); every node module computes the
+# same one (rocketride_add_node)
+include(${CMAKE_CURRENT_LIST_DIR}/../../cmake/engine-abi.cmake)
+rocketride_engine_abi(engLib PUBLIC)
+
 if(NOT TARGET engLib.lib)
     # Process its precompiled headers (only if engLib is not prebuilt)
     rocketride_pch(engLib PCH ${CMAKE_CURRENT_LIST_DIR}/headers.h)
