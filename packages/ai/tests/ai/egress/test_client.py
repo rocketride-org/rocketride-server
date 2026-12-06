@@ -54,6 +54,7 @@ from ai.egress.client import (
     http_client,
     login_with_binding,
     proxy_refusal,
+    proxy_refusal_reason,
     sent_binding,
     set_binding_source,
     shared_ssl_context,
@@ -677,6 +678,20 @@ def test_proxy_refusal_reads_the_proxys_sentence_and_nothing_from_a_provider():
     # a provider's own answer, even one shaped like the proxy's, is not the proxy's
     assert proxy_refusal(httpx.Response(403, json={'error': 'x', 'message': 'provider says no'})) is None
     assert proxy_refusal(None) is None
+
+
+def test_a_destination_refusals_stable_code_is_read_from_the_body_or_the_header_and_nothing_else():
+    # R493: a node branches on the code, never on the sentence's words
+    refused = {'x-rr-proxy': 'refused'}
+    body = {'error': 'destination_refused', 'message': 'echo: ...', 'reason': 'plain_http_public'}
+    assert proxy_refusal_reason(httpx.Response(403, headers=refused, json=body)) == 'plain_http_public'
+    # an answer with no body (a HEAD's): the header carries it
+    head = httpx.Response(403, headers={**refused, 'x-rr-proxy-reason': 'loopback_address'})
+    assert proxy_refusal_reason(head) == 'loopback_address'
+    # a refusal that is not a destination's carries none; a provider's answer is never the proxy's
+    assert proxy_refusal_reason(httpx.Response(403, headers=refused, json={'error': 'request_not_allowed'})) is None
+    assert proxy_refusal_reason(httpx.Response(403, json=body)) is None
+    assert proxy_refusal_reason(None) is None
 
 
 def test_proxy_refusal_reads_the_header_of_an_answer_with_no_body():

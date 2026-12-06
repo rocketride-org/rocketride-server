@@ -1212,7 +1212,12 @@ class _Stream:
                         raise
         except DestinationRefused as refused:
             self.traffic.status = 403
-            raise _Refusal(PERMISSION_DENIED, str(refused)) from None
+            # The node is told the class and the connection's name, never a host or an address (R493); the
+            # operator's log keeps the whole refusal (the host, the address it resolved to), as the ruling says
+            _log.warning('The egress proxy refused the %s connection: %s', provider.name, refused)
+            raise _Refusal(
+                PERMISSION_DENIED, f'{provider.name}: the proxy does not reach its destination: {refused.kind}'
+            ) from None
         except asyncio.TimeoutError:
             self.traffic.status = 504
             raise _Refusal(UNAVAILABLE, f'{provider.name} could not be reached in time') from None
@@ -1698,7 +1703,11 @@ class _Upstream:
             )
         )
         if not secure and not all(is_private(address) for address in addresses):
-            raise DestinationRefused(f'The proxy sends a key to a public address over TLS only, not to http://{host}')
+            raise DestinationRefused(
+                f'The proxy sends a key to a public address over TLS only, not to http://{host}',
+                'the proxy sends a key to a public address over TLS only, not over plain http',
+                'plain_http_public',
+            )
 
         # Step 2: connect to a checked address, never to the name again: direct, or
         # through the operator's proxy with CONNECT to that very address (R368)
