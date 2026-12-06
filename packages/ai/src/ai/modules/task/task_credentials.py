@@ -47,6 +47,14 @@ proxy reads it for the type's rules. :func:`credential_decl` is the one place
 that reads the block and enforces the spec's loader rules for scopes (§2),
 every fixed name and map value one the type's scopes field takes included.
 
+A block may carry ``"when": {"<root setting>": ["value", ...]}``: the
+declaration then applies only to a node whose resolved config holds, for
+every listed setting, one of its values, so one auth mode of a node runs on a
+connection while its other modes need none. :func:`node_credential` is the
+one door to that decision (:func:`applies`), for rule 6's scan, a run's
+requirements, a validation and a start: a node it rules out is a node whose
+service declares no credential.
+
 A field a scope reads holds a literal value in the ``.pipe``, never
 ``${...}`` (§2 rule 6): a scope is what the ``.pipe`` says, the same for every
 caller and every call, and validate computes it from the ``.pipe`` alone. A
@@ -331,6 +339,11 @@ class CredentialDecl:
         needs: What the node needs of its database (``needs``,
             :data:`KNOWN_NEEDS`): a connection's Test run for the node fails
             a database that lacks it.
+        when: ``(root config key, its values)`` pairs (``when``): the
+            declaration applies only to a node whose resolved config holds,
+            for every key, one of its values, None standing for a key that
+            is absent or empty (:func:`applies`); none applies it to every
+            node of the service, as a block without ``when`` always did.
     """
 
     type: str
@@ -341,6 +354,7 @@ class CredentialDecl:
     matches: Tuple[Tuple[str, str], ...] = ()
     patterns: bool = field(default=False, compare=False)
     needs: Tuple[str, ...] = field(default=(), compare=False)
+    when: Tuple[Tuple[str, Tuple[Optional[str], ...]], ...] = ()
 
 
 def _short_name(value: Any, what: str) -> str:
@@ -498,7 +512,11 @@ def credential_decl(
             with no scopes field (its targets could never be allowed), or a
             scope field that is missing, a parameter or under a selector
             that is one, or a map that does not cover its enum. A block
-            asking no scope of a type with no scopes field is valid.
+            asking no scope of a type with no scopes field is valid. A
+            ``when`` that is not a non-empty object of root setting to a
+            non-empty list of distinct entries, each non-empty text or null,
+            or that names a setting or a value the node's schema does not
+            have (:func:`read_when`).
     """
     # Step 1: no block, no credential; one block, an object (two credentials is open item O3)
     block = (service or {}).get(CREDENTIALS_BLOCK)
@@ -588,7 +606,9 @@ def credential_decl(
     ctype = table.get(kind)
     patterns = ctype is not None and ctype.scope_patterns
     needs = _read_needs(block.get('needs'), kind, ctype)
-    return CredentialDecl(kind, tuple(scopes), rule, login, matches, patterns, needs)
+    # No member is no when; an explicit null is refused by read_when, as the engine's checkWhen refuses it
+    when = read_when(block['when'], schema) if 'when' in block else ()
+    return CredentialDecl(kind, tuple(scopes), rule, login, matches, patterns, needs, when)
 
 
 #: What a node may declare it needs of its database, and the login protocol that can meet each.
@@ -631,6 +651,100 @@ def _read_needs(raw: Any, kind: str, ctype: Any) -> Tuple[str, ...]:
                 f'"{CREDENTIALS_BLOCK}.needs" names {need}, which only a {protocol} connection has, not a {kind} one'
             )
     return tuple(raw)
+
+
+def read_when(
+    raw: Any, schema: Optional[Mapping[str, Any]], where: str = f'"{CREDENTIALS_BLOCK}.when"'
+) -> Tuple[Tuple[str, Tuple[Optional[str], ...]], ...]:
+    """
+    A ``when``: the root settings, and the values of each, under which it holds.
+
+    A credentials block's (its declaration applies) and a conditional
+    ``legacy.dropped`` entry's (its key is dropped, ``task_convert``) are
+    read here alike. Equality against a list, of root settings only: no
+    expression, no nesting. A null in a list (None) is one more value: the
+    setting absent or empty once resolved (:func:`when_holds`). The engine
+    checks a credentials block's shape (services.cpp, checkWhen); whether
+    each key is a root setting of the node, and each text one its enum
+    lists, is the server's check, which sees the node's schema.
+
+    Args:
+        raw: The ``when`` as authored.
+        schema: The node's engine-resolved schema; None checks the shape only.
+        where: What the refusal names it as.
+
+    Returns:
+        ``(key, values)`` pairs, in the block's order.
+
+    Raises:
+        ValueError: Not a non-empty object; a key with no name; a value that
+            is not a non-empty list of distinct entries, each non-empty text
+            or null; a key that is no setting of the node, one that is not
+            at its root, or one that is a parameter (a call could switch the
+            mode after the connection was decided); a text its setting's
+            enum does not list; a text for a setting that never holds one
+            (a boolean, number, array or object); any list but ``[null]``
+            for a secret setting. An explicit null (``"when": null``) is
+            refused, as the engine's checkWhen refuses it; a block with no
+            ``when`` member is read by its caller as none.
+    """
+    if not isinstance(raw, Mapping) or not raw:
+        raise ValueError(f"{where} is an object of the node's root setting to the values it holds for")
+    index = _index_schema(dict(schema)) if schema is not None else None
+    pairs: List[Tuple[str, Tuple[Optional[str], ...]]] = []
+    for key, values in raw.items():
+        if not isinstance(key, str) or not key:
+            raise ValueError(f'{where} names a setting with no name')
+        if (
+            not isinstance(values, list)
+            or not values
+            or not all(value is None or (isinstance(value, str) and value) for value in values)
+            or len(set(values)) != len(values)
+        ):
+            raise ValueError(f'{where} gives "{key}" no list of values, each non-empty text or null, and each once')
+        if index is not None:
+            # A root leaf: declared at the root, under no selector's branch
+            leaf = index.leaves.get(key)
+            if leaf is None or key not in index.children.get('', set()) or index.branch_of(key) is not None:
+                if any(other.name == key for other in index.leaves.values()):
+                    raise ValueError(
+                        f'{where} names "{key}", which is not at the root of the node\'s settings: '
+                        'when reads root settings only'
+                    )
+                raise ValueError(f'{where} names "{key}", which is no setting of the node')
+            # Decided from the node's config at a validation and a start: a call's
+            # value would switch the mode after the connection was decided
+            if key in _param_paths(schema.get('params')):
+                raise ValueError(
+                    f'{where} names "{key}", which is a parameter: '
+                    'a when setting must be configuration, which no call can set'
+                )
+            # A secret setting is lifted into the pipe's encrypted secureParameters once it is
+            # saved, and the server never decrypts: only whether it is set can be read
+            if leaf.descriptor.get('secret') is True and values != [None]:
+                raise ValueError(
+                    f'{where} gives "{key}" {values!r}, but "{key}" is a secret setting, which a saved pipe '
+                    'keeps encrypted: only [null] (whether it is set) can be listed'
+                )
+            # A setting that never holds text never equals one
+            kind = leaf.descriptor.get('type')
+            if isinstance(kind, str) and kind in _NO_TEXT_TYPES and any(value is not None for value in values):
+                raise ValueError(
+                    f'{where} gives "{key}" a text, but "{key}" is {"an" if kind[0] in "aeiou" else "a"} {kind} setting, which never holds one: '
+                    'only null (whether it is set) can be listed'
+                )
+            listed = _enum_values(leaf.descriptor.get('enum'))
+            if listed is not None:
+                # A null is the setting left empty, which no enum lists
+                for value in values:
+                    if value is not None and value not in listed:
+                        raise ValueError(f'{where} gives "{key}" {value!r}, which is not one of its values')
+        pairs.append((key, tuple(values)))
+    return tuple(pairs)
+
+
+#: The setting types whose value is never text: a ``when`` lists only null for them.
+_NO_TEXT_TYPES = frozenset({'boolean', 'number', 'integer', 'array', 'object'})
 
 
 def _read_matches(raw: Any, kind: str, ctype: Any, resolved: Any) -> Tuple[Tuple[str, str], ...]:
@@ -745,6 +859,283 @@ def service_credential(provider: str) -> Optional[CredentialDecl]:
     return credential_decl(service, node_config.node_schema(provider))
 
 
+def declaration_problems(services: Mapping[str, Any], schema_of: Callable[[str], Any]) -> List[str]:
+    """
+    Each service whose credentials block breaks a loader rule, checked when the services are loaded.
+
+    The engine checks a block's shape when it loads a definition; the rules
+    that need the node's schema (a ``when`` key a root setting that is no
+    parameter, its values of the setting's enum and type, a scope's field)
+    are this module's (:func:`credential_decl`). The loaders (the catalog,
+    the node store) run them here once per load and log each problem, so a
+    bad declaration is reported when it arrives, not only by the validation
+    or the start of a pipeline that uses it.
+
+    Args:
+        services: Provider -> the service definition as authored.
+        schema_of: Provider -> the node's engine-resolved schema, or None.
+
+    Returns:
+        One sentence per service that breaks a rule (:func:`declared_wrongly`).
+    """
+    problems: List[str] = []
+    for provider, service in services.items():
+        if not isinstance(service, Mapping) or CREDENTIALS_BLOCK not in service:
+            continue
+        try:
+            credential_decl(service, schema_of(provider))
+        except ValueError as exc:
+            problems.append(declared_wrongly(provider, exc))
+        except Exception:
+            # The credential types could not be read (no egress catalogue here): a run reads them again
+            continue
+    return problems
+
+
+#: A ``when``: ``(root setting, its values)`` pairs (:func:`read_when`).
+When = Tuple[Tuple[str, Tuple[Optional[str], ...]], ...]
+
+
+def _stored_when_values(
+    when: When, provider: str, stored: Mapping[str, Any], schema: Optional[Mapping[str, Any]] = None
+) -> Dict[str, Any]:
+    """
+    Each key ``when`` reads, for a config that does not resolve: its root value as stored, else its schema default.
+
+    A key the schema declares with no default and the config does not set
+    is empty, as the resolver would read it (None). A key the config holds
+    as an explicit null is empty too, with no schema to read: the config
+    says it is empty. Only a key neither the config nor the schema says
+    anything of (absent from the config, no schema to read) is left out: it
+    cannot be determined.
+
+    Args:
+        when: The ``when`` pairs.
+        provider: The component's provider.
+        stored: The component's config as the pipeline stores it.
+        schema: The node's resolved schema; the engine's for ``provider`` when None.
+
+    Returns:
+        ``{key: value}`` for each key the config or the schema determines.
+    """
+    try:
+        if schema is None:
+            schema = node_config.node_schema(provider)
+        index = _index_schema(dict(schema)) if isinstance(schema, Mapping) else None
+    except Exception:
+        index = None
+    values: Dict[str, Any] = {}
+    for key, _listed in when:
+        value = stored.get(key)
+        leaf = index.leaves.get(key) if index is not None else None
+        if value is None and leaf is not None:
+            value = leaf.descriptor.get('default')
+        # An explicit null in the config is known empty even with no schema; only an absent key is unknown
+        if value is not None or leaf is not None or key in stored:
+            values[key] = value
+    return values
+
+
+#: A ``when`` key's value that cannot be known before the run (:func:`when_holds`).
+_UNKNOWN = object()
+
+
+def _empty(value: Any) -> bool:
+    """
+    Whether a resolved setting's value is empty, as a null in ``when`` names it.
+
+    None, an empty object or list, and text that is empty or whitespace
+    only: the resolver keeps a string as stored (only a ``secret`` field of
+    a credential type is trimmed, R376), and a node reads whitespace as no
+    value, so whitespace is empty here too.
+    """
+    if value is None:
+        return True
+    if isinstance(value, str):
+        return not value.strip()
+    if isinstance(value, (list, tuple, Mapping)):
+        return len(value) == 0
+    return False
+
+
+def applies(decl: CredentialDecl, provider: str, stored: Any) -> bool:
+    """
+    Whether a node's declaration applies to it: its ``when`` holds on the node's config (:func:`when_holds`).
+
+    Args:
+        decl: The node's declaration (:func:`service_credential`).
+        provider: The component's provider.
+        stored: The component's config as the pipeline stores it.
+
+    Returns:
+        True when the declaration applies to the node; always for one without ``when``.
+    """
+    return when_holds(decl.when, provider, stored)
+
+
+def secured_paths(config: Any) -> FrozenSet[str]:
+    """
+    The paths a stored config holds encrypted: its ``secureParameters.secure`` list (plain text, never decrypted).
+
+    Args:
+        config: A component's config as stored.
+
+    Returns:
+        The dotted paths; none when the config holds no well-formed block.
+    """
+    block = config.get('secureParameters') if isinstance(config, Mapping) else None
+    listed = block.get('secure') if isinstance(block, Mapping) else None
+    return frozenset(path for path in listed if isinstance(path, str)) if isinstance(listed, list) else frozenset()
+
+
+def _secret_settings(provider: str, schema: Optional[Mapping[str, Any]], keys: Iterable[str]) -> FrozenSet[str]:
+    """
+    The keys among ``keys`` that the node's schema declares ``"secret": true`` at the root.
+
+    Only such a setting's path is listed in ``secureParameters.secure`` by the engine's
+    encrypt, so only its listing says the setting is set.
+
+    Args:
+        provider: The component's provider.
+        schema: The node's resolved schema; the engine's for ``provider`` when None.
+        keys: The ``when``'s keys.
+
+    Returns:
+        Those keys; none when no schema can be read (a listing then counts for nothing, so
+        the declaration applies: fail closed).
+    """
+    if schema is None:
+        try:
+            schema = node_config.node_schema(provider)
+        except Exception:
+            schema = None
+    if not isinstance(schema, Mapping):
+        return frozenset()
+    index = _index_schema(dict(schema))
+    found = set()
+    for key in keys:
+        leaf = index.leaves.get(key)
+        if leaf is not None and leaf.descriptor.get('secret') is True:
+            found.add(key)
+    return frozenset(found)
+
+
+def when_holds(when: When, provider: str, stored: Any, schema: Optional[Mapping[str, Any]] = None) -> bool:
+    """
+    Whether a ``when`` holds on a node's config: the one place that decides one.
+
+    A credentials block's ``when`` (:func:`applies`, whether the node needs
+    a connection) and a conditional ``legacy.dropped`` entry's (whether the
+    converter drops its key) are decided here alike. No ``when`` holds,
+    read from nothing, as before ``when`` existed. One holds when the
+    node's resolved config (its defaults with the config's values, the
+    environment not filled in) holds, for every key it lists, one of that
+    key's values: a null among them (None) is held by a key absent from the
+    resolved config or empty there (:func:`_empty`). A config that does not
+    resolve (a pipeline being edited, or an old one the converter reads as
+    the old node did) is read as stored: each key's root value, else its
+    schema default. A value the config sets from the environment
+    (``${ROCKETRIDE_X}``, kept unexpanded) is a set value like any other,
+    compared as its text: never empty, so a null does not hold for it, and
+    no enum value is it (a Slack pipe reading its webhook URL from a
+    variable is in webhook mode). A key the schema declares with no default
+    that the config does not set is empty, resolved or not. Only a key whose
+    value cannot be determined at all (the config does not resolve, holds
+    no value for it, and no schema declares it) is unknown: it counts as holding one
+    of its values, so the ``when`` holds unless another key's known value
+    rules it out, and a node that may need a connection is asked for one,
+    a key that may be the connection's secret is dropped (fail closed).
+
+    A key a saved pipe holds encrypted (a ``"secret": true`` setting the
+    engine lifted into ``secureParameters``: named in its ``secure`` list,
+    absent from the tree) is PRESENT: an opaque set value, never null or
+    empty, equal to no text. The server never decrypts, and the node reads
+    the decrypted value, so a Slack pipe saved with its webhook URL stays in
+    webhook mode. :func:`read_when` lets a secret setting list only null. A
+    key the schema does not declare secret is never read so (the engine lists
+    none: a hand-edited list cannot turn a declaration off), and the engine
+    leaves an EMPTY secret in the tree unlisted, so the server reads it empty
+    as the node does.
+
+    Args:
+        when: The ``when`` pairs (:func:`read_when`).
+        provider: The component's provider.
+        stored: The component's config: as the pipeline stores it, or as the converter reads an old one.
+        schema: The node's resolved schema to resolve against (the
+            converter's); the engine's for ``provider`` when None.
+
+    Returns:
+        True when the ``when`` holds; always for none.
+    """
+    # Step 1: no "when": it holds, nothing resolved
+    if not when:
+        return True
+
+    # Step 2: the node's resolved config, the environment not filled in (a
+    # ${...} is its text); a key the resolved config does not hold is empty
+    config = dict(stored) if isinstance(stored, Mapping) else {}
+    missing: Any = None
+    try:
+        if schema is None:
+            view = node_config.resolve_node_config(provider, dict(config))
+        else:
+            from rocketlib import IJson, resolveConfig
+
+            view = resolveConfig(dict(schema), IJson.toDict(dict(config)))
+        values: Mapping[str, Any] = view.to_dict()
+    except Exception:
+        # Step 3: a config that does not resolve: each key as stored, else
+        # its default; a key with neither cannot be determined
+        values, missing = _stored_when_values(when, provider, config, schema), _UNKNOWN
+
+    # Step 4: each key whose value is determined holds one of its values. A secret key
+    # the config holds encrypted (named in secureParameters.secure, its tree holding none,
+    # as the engine's decrypt restores it) is set: opaque, never empty, no text. Only a
+    # key the schema declares secret: the engine lists no other, so a list naming one
+    # was edited by hand, and never turns a declaration off
+    secured = secured_paths(config) & _secret_settings(provider, schema, [key for key, _listed in when])
+    for key, listed in when:
+        if key in secured and key not in config:
+            return False
+        value = values.get(key, missing)
+        if value is _UNKNOWN:
+            continue
+        if _empty(value):
+            if None not in listed:
+                return False
+        elif value not in listed:
+            return False
+    return True
+
+
+def node_credential(provider: str, stored: Any) -> Optional[CredentialDecl]:
+    """
+    What one node of a pipeline declares of its credential: its service's declaration, when it applies to the node.
+
+    The door every per-node reader goes through (rule 6's scan, a run's
+    requirements, a validation and a start), so whether a node needs a
+    connection is decided in one place (:func:`applies`). A node whose
+    declaration does not apply is a node whose service declares none: no
+    connection is asked of it or refused for it, it is in no requirement,
+    and a call it makes to ``self.server.credential()`` is refused in words.
+
+    Args:
+        provider: The component's provider.
+        stored: The component's config as the pipeline stores it.
+
+    Returns:
+        The declaration, or None when the service declares none, is unknown,
+        or its ``when`` rules the node out.
+
+    Raises:
+        ValueError: The service's block breaks a loader rule.
+    """
+    decl = service_credential(provider)
+    if decl is None or not applies(decl, provider, stored):
+        return None
+    return decl
+
+
 def declared_names(type_name: str, providers: Iterable[str]) -> FrozenSet[str]:
     """
     Every scope name a node of these services declares for one credential type: its fixed names and its maps' names.
@@ -764,6 +1155,8 @@ def declared_names(type_name: str, providers: Iterable[str]) -> FrozenSet[str]:
     """
     names: Set[str] = set()
     for provider in providers:
+        # Per service, never per node (no config is read): a service whose
+        # "when" applies its declaration to some nodes only still names its scopes
         try:
             decl = service_credential(provider)
         except ValueError:
@@ -916,7 +1309,11 @@ def env_scope_refusals(nodes: Iterable[Tuple[str, Any, Any]]) -> Dict[str, Scope
         if not isinstance(node_id, str) or not isinstance(provider, str) or node_id in refused:
             continue
         try:
-            decl = service_credential(provider)
+            decl = node_credential(provider, stored)
+        except ValueError as exc:
+            # The checks after this scan refuse it; never skipped in silence
+            warning(declared_wrongly(provider, exc))
+            continue
         except Exception:
             continue
         if decl is None or all(isinstance(scope, str) for scope in decl.scopes):
@@ -1463,6 +1860,9 @@ def pipeline_requirements(pipeline: Mapping[str, Any]) -> List[Dict[str, Any]]:
     """
     The requirements of a pipeline as submitted (``rrext_validate``): one per node whose service declares a credential.
 
+    A node whose declaration does not apply to it (``when``,
+    :func:`node_credential`) needs none and is not listed.
+
     Read on the server's loop, as :func:`resolve_credentials` reads a
     control's, from the ``.pipe`` alone: a scope field is a literal (rule 6),
     so no caller's environment is read. A node whose declaration or config
@@ -1484,13 +1884,15 @@ def pipeline_requirements(pipeline: Mapping[str, Any]) -> List[Dict[str, Any]]:
         provider = component.get('provider')
         if not isinstance(node_id, str) or not node_id or not isinstance(provider, str) or node_id in found:
             continue
+        stored = component.get('config')
         try:
-            decl = service_credential(provider)
-        except ValueError:
+            decl = node_credential(provider, stored)
+        except ValueError as exc:
+            # No requirement can be read from it: said in the validation's and the start's words
+            warning(declared_wrongly(provider, exc))
             continue
         if decl is None:
             continue
-        stored = component.get('config')
         try:
             scopes = read_scopes(decl, provider, stored if isinstance(stored, dict) else {}, node_id)
         except Exception:
@@ -1702,16 +2104,16 @@ async def check_credentials(
             # Refused for a scope set from the environment (rule 6); its entry, if its
             # service needs a credential, says so, with no error beyond rule 6's
             try:
-                decl = service_credential(provider)
+                decl = node_credential(provider, component.get('config'))
             except ValueError:
                 decl = None
             if decl is not None and node_id not in entries:
                 _unchecked(binding(node_id, provider, decl), 'scope_from_environment')
             continue
 
-        # Step 1: the block (V1)
+        # Step 1: the block (V1), when it applies to this node (``when``)
         try:
-            decl = service_credential(provider)
+            decl = node_credential(provider, component.get('config'))
         except ValueError as exc:
             errors.append({'id': node_id, 'message': declared_wrongly(provider, exc)})
             continue
@@ -2115,9 +2517,9 @@ async def resolve_credentials(control: 'TaskControl', value_of: Optional[Credent
                 field=node_id,
             )
 
-        # Step 2: only a node whose service declares a credential has one
+        # Step 2: only a node whose service declares a credential, that applies to it, has one
         try:
-            decl = service_credential(provider)
+            decl = node_credential(provider, stored)
         except ValueError as exc:
             raise ValueError(declared_wrongly(provider, exc)) from None
         if decl is None:

@@ -56,11 +56,19 @@ import sys
 import threading
 from functools import lru_cache
 from types import SimpleNamespace
-from typing import Any, Dict, Tuple
+from typing import Any, Dict, Optional, Tuple
 
 import httpx
 
-from .client import PLACEHOLDER_KEY, Credential, EgressAuth, EgressRequestsAuth, _origin, proxy_refusal
+from .client import (
+    PLACEHOLDER_KEY,
+    Credential,
+    EgressAuth,
+    EgressRequestsAuth,
+    _origin,
+    proxy_error_code,
+    proxy_refusal,
+)
 
 
 # ==== An SDK's own threads carry the request (R396) ==============================
@@ -139,8 +147,13 @@ class ProxyRefused(PermissionError):
     ``{"error": code, "message": sentence}`` is not that shape
     (google-api-core then fails on it with an ``AttributeError`` that names
     nothing). The sentence names the connection's type and what was refused,
-    never a key, a label or a value.
+    never a key, a label or a value. ``code`` is the proxy's error code
+    (:func:`~ai.egress.client.proxy_error_code`), so a caller can tell a
+    request that never left the proxy from one the provider may have acted on
+    (:data:`~ai.egress.client.SENT_ERROR_CODES`); None when it gave none.
     """
+
+    code: Optional[str] = None
 
 
 #: No timeout given: the client keeps httpx's own default (and the SDK sends its own per request).
@@ -377,7 +390,9 @@ def sdk_requests_session(credential: Credential) -> Any:
         # The proxy's refusal raised in its own words, before the SDK misreads its body
         reason = proxy_refusal(response)
         if reason is not None:
-            raise ProxyRefused(reason)
+            refused = ProxyRefused(reason)
+            refused.code = proxy_error_code(response)
+            raise refused
         return response
 
     session = _ProxyOnlySession()

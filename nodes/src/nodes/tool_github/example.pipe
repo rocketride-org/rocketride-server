@@ -85,7 +85,6 @@
       "name": "GitHub",
       "config": {
         "type": "tool_github",
-        "token": "${ROCKETRIDE_GITHUB_TOKEN}",
         "defaultRepo": "rocketride-org/rocketride-server",
         "readOnly": true
       },
