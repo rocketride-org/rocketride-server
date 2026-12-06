@@ -26,14 +26,26 @@ The SDK clients aimed at the egress proxy (ai.egress.sdk) and the chat mixin
 built on them (ai.common.egress_chat): what every converted node shares (E3a).
 """
 
+import json
 import ssl
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
 
 import httpx
 import pytest
 
 from ai.common.egress_chat import EgressChat
 from ai.egress.client import PLACEHOLDER_KEY, Credential
-from ai.egress.sdk import chat_openai_kwargs, sdk_http2_clients, sdk_http_client, sdk_http_clients
+from ai.egress.sdk import (
+    OffProxyRequest,
+    ProxyRefused,
+    chat_openai_kwargs,
+    sdk_http2_clients,
+    sdk_http_client,
+    sdk_http_clients,
+    sdk_requests_session,
+)
 
 PROXY = 'http://127.0.0.1:5571/h/deepseek/v1'
 LABEL = 'ctl~acct~scope'
@@ -284,3 +296,87 @@ def test_close_closes_the_client_every_sdk_client_sends_through(credential):
     chat._egress_begin(credential)
     chat.close()
     assert chat._http_client.is_closed
+
+
+# ==== The requests session (google-cloud-storage) ================================
+
+
+class _Proxy:
+    """A local server standing in for the proxy: 200 for /ok, the proxy's refusal for /refused; it records each request."""
+
+    def __init__(self) -> None:
+        self.seen = []
+        owner = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                return None
+
+            def do_GET(self):  # noqa: N802 - the http.server hook's name
+                owner.seen.append((self.path, {k.lower(): v for k, v in self.headers.items()}))
+                if self.path.endswith('/refused'):
+                    body = json.dumps(
+                        {'error': 'scope_refused', 'message': 'The google_storage connection does not list "x"'}
+                    )
+                    self.send_response(403)
+                    self.send_header('x-rr-proxy', 'refused')
+                else:
+                    body = json.dumps({'ok': True})
+                    self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body.encode())
+
+        self.server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.url = f'http://127.0.0.1:{self.server.server_address[1]}/h/google_storage'
+
+    def close(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+
+def test_the_requests_session_sends_to_the_proxy_only_with_its_hooks_and_raises_a_refusal_in_its_words():
+    proxy = _Proxy()
+    credential = Credential(url=proxy.url, key=LABEL, verify=ssl.create_default_context(), token=TOKEN)
+    session = sdk_requests_session(credential)
+    try:
+        # A request for the proxy carries the label and the engine's token; the environment's proxies are not trusted
+        assert session.get(f'{proxy.url}/ok').json() == {'ok': True}
+        path, headers = proxy.seen[0]
+        assert path == '/h/google_storage/ok' and credential.headers().items() <= headers.items()
+        assert session.trust_env is False
+
+        # The proxy's refusal is raised in its own words, before an SDK reads a body it was not written for
+        with pytest.raises(ProxyRefused, match='does not list "x"'):
+            session.get(f'{proxy.url}/refused')
+
+        # Another origin is never sent to, and the error names the origin only (not the path or query)
+        with pytest.raises(OffProxyRequest, match=r'https://storage\.googleapis\.com:443') as off:
+            session.get('https://storage.googleapis.com/download/storage/v1/b/b/o/secret-name?alt=media')
+        assert 'secret-name' not in str(off.value)
+        assert len(proxy.seen) == 2
+        # A PermissionError, never a ConnectionError an SDK would retry
+        assert not isinstance(off.value, ConnectionError)
+    finally:
+        session.close()
+        proxy.close()
+
+
+def test_the_requests_session_uses_the_hops_context_and_never_loads_a_ca_file_into_it():
+    context = ssl.create_default_context()
+    credential = Credential(url='https://proxy.example:7480/h/google_storage', key=LABEL, verify=context, token=TOKEN)
+    session = sdk_requests_session(credential)
+    try:
+        adapter = session.get_adapter('https://proxy.example:7480/')
+        assert adapter.poolmanager.connection_pool_kw['ssl_context'] is context
+        # requests' own bundle (certifi) is never set on a connection: urllib3 would load it INTO the shared context
+        conn = SimpleNamespace(cert_reqs=None, ca_certs='certifi.pem', ca_cert_dir='certs')
+        adapter.cert_verify(conn, 'https://proxy.example:7480/x', True, None)
+        assert (conn.cert_reqs, conn.ca_certs, conn.ca_cert_dir) == ('CERT_REQUIRED', None, None)
+        # Even asked not to verify, it verifies: the context decides, never the caller
+        adapter.cert_verify(conn, 'https://proxy.example:7480/x', False, None)
+        assert conn.cert_reqs == 'CERT_REQUIRED'
+    finally:
+        session.close()

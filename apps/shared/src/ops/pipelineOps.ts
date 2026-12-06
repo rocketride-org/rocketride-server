@@ -21,6 +21,7 @@
 import type { ShellOpMap, ShellOpSpec } from 'shell/src/ops/busOps';
 import type { IMintedEndpointKey } from '../tools/pipelines/components/pipeline-actions/endpointKey';
 import type { NewPipelineIdentity } from '../tools/pipelines/types';
+import type { TaskRunRef } from '../tools/pipelines/sidebar/types';
 
 /**
  * What `host.pipeline.load` answers: the document's full boot state. The
@@ -30,7 +31,9 @@ import type { NewPipelineIdentity } from '../tools/pipelines/types';
  * `doc` kinds: a document URI for the editor, or `task:<projectId>.<sourceId>`
  * (split on the LAST dot; the source is one dot-free component id)
  * for the readonly live-task viewer (the StatusProvider replacement) — the
- * host fetches that pipeline off the running task.
+ * host fetches that pipeline off the running task. A task the opener named
+ * by its address is `task:<address>` (one viewer per run), and the host
+ * keeps which run that is.
  */
 export interface PipelineLoadPayload {
 	project?: unknown;
@@ -96,8 +99,11 @@ export interface PipelineHostOpMap extends ShellOpMap {
 	'host.pipeline.openLink': ShellOpSpec<{ url: string }, void>;
 	/** Opens a node's front end (plan §3.6): the dev-tool panel of `appId`
 	 *  bound to the running control's `address` and the node `nodeId`
-	 *  (document key `<address>/<nodeId>`). No URL, no credential. */
-	'host.pipeline.openTool': ShellOpSpec<{ appId: string; address: string; nodeId: string }, void>;
+	 *  (document key `<address>/<nodeId>`). No URL, no credential. `doc` is
+	 *  the pipeline document the button was pressed in, for a host that reads
+	 *  the pipeline's name for the tab title from its own copy of it (the
+	 *  extension); without it the title is the address. */
+	'host.pipeline.openTool': ShellOpSpec<{ appId: string; address: string; nodeId: string; doc?: string }, void>;
 	/** Mints the owner's scoped API key for one endpoint address (`task.data`,
 	 *  that address, the home team; plan §2.4) — answered by the host that
 	 *  holds the client. A host that cannot mint keys (OSS) rejects. */
@@ -105,9 +111,6 @@ export interface PipelineHostOpMap extends ShellOpMap {
 	/** The org's developer id ('' when none is claimed yet) — the address
 	 *  namespace every pipeline needs (plan §2.1). */
 	'host.pipeline.developerId': ShellOpSpec<Record<string, never>, { developerId: string }>;
-	/** Claims the org's developer id (org admins; the server refuses others);
-	 *  answers the id as registered. */
-	'host.pipeline.registerDeveloper': ShellOpSpec<{ developerId: string }, { developerId: string }>;
 	/** The New Pipeline form's identity: developer id, create target, names in use (plan §2.1, §9). */
 	'host.pipeline.newIdentity': ShellOpSpec<Record<string, never>, NewPipelineIdentity>;
 	/** Creates the bundle `pipelines/<name>/<name>.pipe` with `project_id: <name>`,
@@ -140,9 +143,12 @@ export interface PipelineHostOpMap extends ShellOpMap {
 	/** Runs a .pipe FILE (stamping invariant + restart-on-save policy applied
 	 *  host-side), optionally one source (emitOp). */
 	'host.pipeline.runFile': ShellOpSpec<{ fsPath: string; sourceId?: string }, void>;
-	/** Stops a running source by project identity (emitOp). */
-	'host.pipeline.stopSource': ShellOpSpec<{ projectId: string; sourceId: string }, void>;
+	/** Stops a running source (emitOp). `run` names the run to stop when the
+	 *  row knows it (its control id, its address): project and source alone
+	 *  select the CALLER's run of them, which is another run when the row is
+	 *  some other address's (taskFold's controlIdOfRun). */
+	'host.pipeline.stopSource': ShellOpSpec<{ projectId: string; sourceId: string; run?: TaskRunRef }, void>;
 	/** Opens the readonly live-task viewer for a running task this workspace
-	 *  has no file for (emitOp). */
-	'host.pipeline.openStatus': ShellOpSpec<{ projectId: string; sourceId: string; displayName?: string }, void>;
+	 *  has no file for (emitOp): the task `run` names, when the row knows it. */
+	'host.pipeline.openStatus': ShellOpSpec<{ projectId: string; sourceId: string; displayName?: string; run?: TaskRunRef }, void>;
 }

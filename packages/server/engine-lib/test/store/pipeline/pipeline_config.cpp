@@ -28,39 +28,87 @@ using namespace engine::store::pipeline;
 //-----------------------------------------------------------------------------
 // Publish-time encryption is keyed by the leaf PATH the service definition
 // registers and walks the component config itself as the root of the stored
-// tree (plan section 5.6.2): a root secret (deepl's "apikey") sits directly
-// under config, a branch secret (chroma's "cloud.apikey", flagged on
-// vector.apikey and referenced only in the cloud branch) under its branch
+// tree (plan section 5.6.2): a root secret (a fixture's "apikey") sits
+// directly under config, a branch secret (the other fixture's "cloud.apikey",
+// flagged secret and referenced only in the cloud branch) under its branch
 // block. A secret under the UNSELECTED branch block is kept in the file, so
-// it is a stored secret and is lifted too
+// it is a stored secret and is lifted too.
+//
+// Both secrets are fixture services', seen by this test's calls only: the
+// shipped nodes that held one (chroma and weaviate under a branch, tool_deepl
+// at the root) move their keys to a connection as they convert (R121, R290),
+// after which no shipped node is left holding the secret to lift
 //-----------------------------------------------------------------------------
 namespace {
+const auto BRANCH_SECRET_SERVICES = R"([{
+    "title": "fixture_branch_secret",
+    "protocol": "fixture_branch_secret://",
+    "path": "nodes.fixture_branch_secret",
+    "prefix": "fixture_branch_secret",
+    "register": "filter", "node": "python", "classType": ["text"],
+    "capabilities": [], "lanes": {"text": ["text"]},
+    "icon": "data:image/svg+xml;base64,PHN2Zy8+",
+    "propertyDefinitions": {
+        "fixture_branch_secret.cloud.host": { "type": "string", "title": "Host" },
+        "fixture_branch_secret.local.host": { "type": "string", "title": "Host", "default": "localhost" },
+        "fixture_branch_secret.apikey": { "type": "string", "title": "API key", "secret": true }
+    },
+    "properties": [
+        {
+            "name": "profile",
+            "title": "Host type",
+            "type": "string",
+            "default": "local",
+            "enum": {
+                "local": { "title": "Local", "properties": ["fixture_branch_secret.local.host"] },
+                "cloud": {
+                    "title": "Cloud",
+                    "properties": ["fixture_branch_secret.cloud.host", "fixture_branch_secret.apikey"]
+                }
+            }
+        }
+    ]
+}, {
+    "title": "fixture_root_secret",
+    "protocol": "fixture_root_secret://",
+    "path": "nodes.fixture_root_secret",
+    "prefix": "fixture_root_secret",
+    "register": "filter", "node": "python", "classType": ["text"],
+    "capabilities": [], "lanes": {"text": ["text"]},
+    "icon": "data:image/svg+xml;base64,PHN2Zy8+",
+    "propertyDefinitions": {
+        "fixture_root_secret.apikey": { "type": "string", "title": "API key", "secret": true },
+        "fixture_root_secret.targetLang": { "type": "string", "title": "Target language" }
+    },
+    "properties": ["fixture_root_secret.apikey", "fixture_root_secret.targetLang"]
+}])"_json;
+
 const auto SECURE_PIPELINE = R"({
     "pipeline": {
-        "source": "chroma_1",
+        "source": "branch_1",
         "version": 1,
         "components": [
             {
-                "id": "chroma_1",
-                "provider": "chroma",
+                "id": "branch_1",
+                "provider": "fixture_branch_secret",
                 "config": {
                     "profile": "cloud",
-                    "cloud": { "host": "api.trychroma.com", "apikey": "k-cloud" },
+                    "cloud": { "host": "cloud.example.com", "apikey": "k-cloud" },
                     "local": { "host": "localhost" }
                 }
             },
             {
-                "id": "chroma_2",
-                "provider": "chroma",
+                "id": "branch_2",
+                "provider": "fixture_branch_secret",
                 "config": {
                     "profile": "local",
                     "local": { "host": "localhost" },
-                    "cloud": { "host": "api.trychroma.com", "apikey": "k-unsel" }
+                    "cloud": { "host": "cloud.example.com", "apikey": "k-unsel" }
                 }
             },
             {
-                "id": "deepl_1",
-                "provider": "tool_deepl",
+                "id": "root_1",
+                "provider": "fixture_root_secret",
                 "config": { "apikey": "k-root", "targetLang": "DE" }
             }
         ]
@@ -69,25 +117,28 @@ const auto SECURE_PIPELINE = R"({
 }  // namespace
 
 TEST_CASE("PipelineConfig::secureParameters") {
-    PipelineConfig config(SECURE_PIPELINE);
+    // The fixture service, for this test's calls; both nodes must be loaded
+    // for the registrations to exist
+    auto scope = IServices::withCustomServices(BRANCH_SECRET_SERVICES);
+    REQUIRE_NO_ERROR(scope);
+    REQUIRE_NO_ERROR(IServices::getServiceDefinition("fixture_branch_secret"));
+    REQUIRE_NO_ERROR(IServices::getServiceDefinition("fixture_root_secret"));
 
-    // Both nodes must be loaded for the registrations to exist
-    REQUIRE_NO_ERROR(IServices::getServiceDefinition("chroma"));
-    REQUIRE_NO_ERROR(IServices::getServiceDefinition("tool_deepl"));
+    PipelineConfig config(SECURE_PIPELINE);
 
     REQUIRE_NO_ERROR(config.encrypt());
 
-    auto &chroma = config.components()[0]["config"];
+    auto &branch = config.components()[0]["config"];
     auto &unselected = config.components()[1]["config"];
-    auto &deepl = config.components()[2]["config"];
+    auto &root = config.components()[2]["config"];
 
     SECTION("a branch secret is lifted from its nested position") {
-        REQUIRE_FALSE(chroma["cloud"].isMember("apikey"));
-        REQUIRE(chroma["cloud"]["host"] == "api.trychroma.com");
-        REQUIRE(chroma["local"]["host"] == "localhost");
-        REQUIRE(chroma["secureParameters"]["secure"].size() == 1u);
-        REQUIRE(chroma["secureParameters"]["secure"][0] == "cloud.apikey");
-        REQUIRE(chroma["secureParameters"]["token"].isString());
+        REQUIRE_FALSE(branch["cloud"].isMember("apikey"));
+        REQUIRE(branch["cloud"]["host"] == "cloud.example.com");
+        REQUIRE(branch["local"]["host"] == "localhost");
+        REQUIRE(branch["secureParameters"]["secure"].size() == 1u);
+        REQUIRE(branch["secureParameters"]["secure"][0] == "cloud.apikey");
+        REQUIRE(branch["secureParameters"]["token"].isString());
     }
 
     SECTION("a secret under the unselected branch block is lifted too") {
@@ -97,9 +148,9 @@ TEST_CASE("PipelineConfig::secureParameters") {
     }
 
     SECTION("a root secret is lifted from directly under config") {
-        REQUIRE_FALSE(deepl.isMember("apikey"));
-        REQUIRE(deepl["targetLang"] == "DE");
-        REQUIRE(deepl["secureParameters"]["secure"][0] == "apikey");
+        REQUIRE_FALSE(root.isMember("apikey"));
+        REQUIRE(root["targetLang"] == "DE");
+        REQUIRE(root["secureParameters"]["secure"][0] == "apikey");
     }
 
     SECTION("no plaintext secret remains anywhere in the tree") {
@@ -115,23 +166,23 @@ TEST_CASE("PipelineConfig::secureParameters") {
 
     SECTION("decrypt restores every secret at its position") {
         REQUIRE_NO_ERROR(config.decrypt());
-        REQUIRE(chroma["cloud"]["apikey"] == "k-cloud");
+        REQUIRE(branch["cloud"]["apikey"] == "k-cloud");
         REQUIRE(unselected["cloud"]["apikey"] == "k-unsel");
-        REQUIRE(deepl["apikey"] == "k-root");
+        REQUIRE(root["apikey"] == "k-root");
     }
 
     SECTION("decrypt does not overwrite an updated value unless asked") {
-        chroma["cloud"]["apikey"] = "rotated";
+        branch["cloud"]["apikey"] = "rotated";
         REQUIRE_NO_ERROR(config.decrypt());
-        REQUIRE(chroma["cloud"]["apikey"] == "rotated");
+        REQUIRE(branch["cloud"]["apikey"] == "rotated");
         REQUIRE_NO_ERROR(config.decrypt(true));
-        REQUIRE(chroma["cloud"]["apikey"] == "k-cloud");
+        REQUIRE(branch["cloud"]["apikey"] == "k-cloud");
     }
 
     SECTION("a malformed secure section is a validation error at the root") {
-        chroma["secureParameters"].removeMember("token");
+        branch["secureParameters"].removeMember("token");
         REQUIRE_ERROR(config.validate(), Ec::InvalidParam,
-                      "Component chroma_1 config: 'secureParameters' must "
+                      "Component branch_1 config: 'secureParameters' must "
                       "have a 'token' string");
     }
 }
@@ -142,8 +193,10 @@ TEST_CASE("PipelineConfig::secureParameters") {
 // plaintext secret, and the stored form it returns decrypts back
 //-----------------------------------------------------------------------------
 TEST_CASE("PipelineConfig::secureParameters::validateRoundTrip") {
-    REQUIRE_NO_ERROR(IServices::getServiceDefinition("chroma"));
-    REQUIRE_NO_ERROR(IServices::getServiceDefinition("tool_deepl"));
+    auto scope = IServices::withCustomServices(BRANCH_SECRET_SERVICES);
+    REQUIRE_NO_ERROR(scope);
+    REQUIRE_NO_ERROR(IServices::getServiceDefinition("fixture_branch_secret"));
+    REQUIRE_NO_ERROR(IServices::getServiceDefinition("fixture_root_secret"));
 
     auto response = validatePipelineOrComponent(SECURE_PIPELINE);
     REQUIRE_NO_ERROR(response);
@@ -177,6 +230,96 @@ TEST_CASE("PipelineConfig::secureParameters::validateRoundTrip") {
         REQUIRE(config.components()[1]["config"]["cloud"]["apikey"] ==
                 "k-unsel");
         REQUIRE(config.components()[2]["config"]["apikey"] == "k-root");
+    }
+}
+
+namespace {
+// Resolve a one-component pipeline whose secure token (base64) is `tokenB64`,
+// lifting the names already in `root`'s secure array; returns the resolved
+// component config. Shared by the no-expansion cases below.
+json::Value resolveSecureToken(json::Value root, const Text &tokenB64) {
+    root["pipeline"]["components"][0]["config"]["secureParameters"]["token"] =
+        tokenB64;
+    PipelineConfig config(_mv(root));
+    REQUIRE_NO_ERROR(config.resolveSecureParameters());
+    return config.components()[0]["config"];
+}
+
+// Sets an env var for the life of the scope, then restores it (so a failed
+// REQUIRE still restores, unlike a plain pair of setEnv calls).
+struct EnvScope {
+    Text key;
+    Text saved;
+    EnvScope(TextView k, TextView v) noexcept : key(k), saved(plat::env(k)) {
+        plat::setEnv(k, v);
+    }
+    ~EnvScope() { plat::setEnv(key, saved); }
+};
+
+// A one-component pipeline with a secure section lifting the given names; its
+// token is filled in per case. The provider is unregistered on purpose:
+// validateComponent checks structure only, so no service fixture is needed.
+const auto SECURE_APIKEY = R"({"pipeline":{"version":1,"components":[{"id":"c1",
+    "provider":"any_provider","config":{"secureParameters":{
+    "secure":["apikey"],"token":""}}}]}})"_json;
+const auto SECURE_VARS = R"({"pipeline":{"version":1,"components":[{"id":"c1",
+    "provider":"any_provider","config":{"secureParameters":{
+    "secure":["vars"],"token":""}}}]}})"_json;
+}  // namespace
+
+//-----------------------------------------------------------------------------
+// Decrypted secure-parameter content is parsed as plain DATA (json::parseData),
+// so a stored value comes back exactly as written. Parsed with the
+// vars-bootstrapping json::parse, that content was instead expanded against
+// this process's own environment, which parameter content must never reach.
+//
+// These cases are the regression guard. A deployment secret is set so both
+// token formats are exercised, and a marker variable is set so that an
+// expansion, if one ever came back, would surface in the resolved config: each
+// case asserts it does not, and that the value survives byte for byte. The twin
+// decode site (endpoint.config.cpp decryptParameters) parses the same way.
+//-----------------------------------------------------------------------------
+TEST_CASE("PipelineConfig::secureParameters::noEnvExpansion") {
+    EnvScope secret(crypto::ParamTokenSecretEnv, "deployment-secret-value");
+    EnvScope marker("MARKER_PROBE", "server-only-ABC123");
+
+    const auto plaintext =
+        R"({"vars":{"leak":"$ENV[MARKER_PROBE]"},"apikey":"%leak%"})"_tv;
+
+    SECTION("an original-format token does not expand") {
+        auto token = crypto::paramTokenEncrypt(plaintext, {});
+        REQUIRE_NO_ERROR(token);
+        REQUIRE_FALSE(crypto::isVersionedParamToken(*token));
+
+        auto cfg = resolveSecureToken(SECURE_APIKEY,
+                                      crypto::base64Encode(InputData{*token}));
+        // Byte for byte: the macro is not substituted, the env is not read
+        REQUIRE(cfg["apikey"] == "%leak%");
+        REQUIRE_FALSE(cfg.stringify().contains("server-only-ABC123"));
+        REQUIRE_FALSE(cfg.isMember("secureParameters"));
+    }
+
+    SECTION("a versioned token does not expand either") {
+        auto token =
+            crypto::paramTokenEncrypt(plaintext, "deployment-secret-value");
+        REQUIRE_NO_ERROR(token);
+        REQUIRE(crypto::isVersionedParamToken(*token));
+
+        auto cfg = resolveSecureToken(SECURE_APIKEY,
+                                      crypto::base64Encode(InputData{*token}));
+        REQUIRE(cfg["apikey"] == "%leak%");
+        REQUIRE_FALSE(cfg.stringify().contains("server-only-ABC123"));
+    }
+
+    SECTION("a vars object in the token is lifted as data, not bootstrapped") {
+        auto token = crypto::paramTokenEncrypt(
+            R"({"vars":{"leak":"$ENV[MARKER_PROBE]"}})"_tv, {});
+        REQUIRE_NO_ERROR(token);
+
+        auto cfg = resolveSecureToken(SECURE_VARS,
+                                      crypto::base64Encode(InputData{*token}));
+        REQUIRE(cfg["vars"]["leak"] == "$ENV[MARKER_PROBE]");
+        REQUIRE_FALSE(cfg.stringify().contains("server-only-ABC123"));
     }
 }
 
@@ -302,6 +445,26 @@ TEST_CASE("PipelineConfig") {
         }
 
         REQUIRE(pipeline["version"] == IServices::VERSION);
+    }
+
+    SECTION("provider:removed:outlook") {
+        // The two test-only Outlook services were removed: a pipeline
+        // naming one, or "outlook" (which a version 0 pipeline upgraded
+        // to one), is refused in words that say so
+        auto &component = pipeline["components"][4];
+        const Text id = component["id"].asString();
+        for (const auto *provider :
+             {"outlook-enterprise", "outlook-personal", "outlook",
+              "Outlook-Enterprise", "OUTLOOK"}) {
+            INFO(provider);
+            component["provider"] = provider;
+            REQUIRE_ERROR(
+                config.validate(), Ec::InvalidParam,
+                _ts("Component ", id, " names provider ", provider,
+                    ": the Outlook Enterprise and Outlook Personal sources "
+                    "were removed; remove the component from the pipeline")
+                    .c_str());
+        }
     }
 
     SECTION("source:missing:optional") {

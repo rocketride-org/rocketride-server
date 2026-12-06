@@ -27,10 +27,17 @@
 """
 GoHighLevel REST API v2 client.
 
-Thin wrapper around requests that handles auth, the per-operation ``Version`` header,
-rate-limit retries, error parsing and pagination. Every tool method in IInstance calls
-through here. The module is deliberately framework-free (no ``ai.common`` import) so the
-stubbed unit suite can exercise it without the engine.
+Thin wrapper around a requests session that handles the per-operation ``Version``
+header, rate-limit retries, error parsing and pagination. Every tool method in IInstance
+calls through here. The module is deliberately framework-free (no ``ai.common`` import)
+so the stubbed unit suite can exercise it without the engine.
+
+The node holds no token. Every call goes through the control's session on its
+``gohighlevel`` connection at the egress proxy (``IGlobal.session``, built by
+``ai.egress.sdk.sdk_requests_session``, which sends to the proxy's origin only) and is
+addressed under the connection's URL (``IGlobal.base_url``, GoHighLevel's API at the
+proxy). The proxy writes the connection's Private Integration Token into each request's
+``Authorization: Bearer`` header, so no request here carries one.
 
 Spec baseline: GoHighLevel/highlevel-api-docs @ 0af86a4 (2026-06-19). Re-diff the specs on
 any vendor SDK or spec upgrade: breaking changes have shipped in minor SDK releases.
@@ -75,10 +82,17 @@ from typing import Any
 import requests
 from tenacity import RetryCallState, Retrying, retry_if_exception_type, stop_after_attempt, wait_exponential
 
-#: The only ``servers[].url`` across all 83 spec files. There is no white-label API host:
-#: white-label domains serve the browser OAuth consent screen, not the API.
-BASE_URL = 'https://services.leadconnectorhq.com'
+#: Each attempt's timeout, in seconds. GoHighLevel's one API host
+#: (https://services.leadconnectorhq.com, the only ``servers[].url`` across all 83 spec
+#: files; white-label domains serve the browser OAuth consent screen, not the API) is the
+#: ``gohighlevel`` connection type's origin now, not this module's.
 DEFAULT_TIMEOUT = 30
+
+#: Where a converted node's key is fixed: its connection, never a field of its own.
+CONNECTION_FIX = 'check the connection chosen for this node in Agent Connections'
+
+#: A token GoHighLevel refused (a 401 that complains about the credential).
+KEY_REFUSED = f'GoHighLevel: GoHighLevel refused the key: {CONNECTION_FIX}'
 
 #: ``Version`` header values. Both are required by the spec on every operation, with a
 #: single-value enum per operation, so neither is a user-facing setting.
@@ -196,12 +210,19 @@ _RL_DAILY_REMAINING = 'x-ratelimit-daily-remaining'
 #: timestamp produces a sleep of roughly 55 years.
 _RL_DAILY_RESET = 'x-ratelimit-daily-reset'
 
-_REDACTED = '[redacted]'
-
 #: Cap for message text taken from an unstructured body. GoHighLevel sits behind a CDN, so a
 #: 502 or 503 is an HTML gateway page rather than JSON, and the whole page would otherwise
 #: become the exception message an agent reads.
 MAX_ERROR_CHARS = 200
+
+#: The shapes of an error body's structured fields that are shown as GoHighLevel wrote them.
+#: The sanitizer redacts any run of 24 or more key characters, which would erase a 24-character
+#: record id or a ``CONVERSATIONS_CONVERSATION_ALREADY_EXISTS`` code, the way forward an error
+#: body carries; a Private Integration Token (``pit-`` and a UUID) has neither shape, nor has
+#: anything with a separator. A value of any other shape is sanitized like the prose.
+_ID_SHAPE = re.compile(r'^[A-Za-z0-9]{1,40}$')
+_CODE_SHAPE = re.compile(r'^[A-Z][A-Z0-9_]{0,99}$')
+_TRACE_SHAPE = re.compile(r'^[0-9A-Fa-f-]{1,64}$')
 
 
 class GoHighLevelAPIError(ValueError):
@@ -221,8 +242,20 @@ class GoHighLevelAPIError(ValueError):
         trace_id: str = '',
         canonical_code: str = '',
         details: dict[str, str] | None = None,
+        *,
+        plain: bool = False,
     ):
-        super().__init__(f'GoHighLevel API {status_code}: {message}')
+        """
+        Args:
+            status_code: The HTTP status.
+            message: GoHighLevel's message with this module's hints, or this node's own sentence when ``plain``.
+            trace_id: GoHighLevel's ``traceId``, if the body carried one.
+            canonical_code: GoHighLevel's ``canonicalCode``, if the body carried one.
+            details: The ids the error body named.
+            plain: The message is a whole sentence of this node's (a refused key), shown as it is
+                rather than after ``GoHighLevel API <status>:``.
+        """
+        super().__init__(message if plain else f'GoHighLevel API {status_code}: {message}')
         self.status_code = status_code
         self.message = message
         self.trace_id = trace_id
@@ -238,46 +271,49 @@ class RateLimitError(Exception):
 
 
 # ---------------------------------------------------------------------------
-# Credential hygiene
+# Provider text
 # ---------------------------------------------------------------------------
 
 
-def _redact(text: Any, token: str) -> str:
-    """Replace the credential with a placeholder anywhere it appears in an error message.
+def _shown(text: Any, limit: int | None = None) -> str:
+    """GoHighLevel's (or the proxy's) words, safe to show an agent: no URL, host or key, one line.
 
-    This covers error messages only: :func:`_raise_ghl_error`, the unparseable-body branch of
-    :func:`call_envelope` and its ``RequestException`` wrapper. Success payloads are returned
-    verbatim, because walking every response body to find a string GoHighLevel has no reason
-    to echo would cost a full traversal per call.
+    The node holds no token to mask, so an echoed one is caught by shape instead
+    (``ai.common.egress_chat.sanitize_provider_message``: a bearer value, a labelled key, a
+    known key prefix, any run of 24 or more key characters).
 
-    The one place a success payload can carry the credential back is the raw ``request``
-    escape hatch, which takes a caller-supplied path and returns the whole response. That tool
-    is the consumer of :func:`redact_payload`, and it must call it before returning.
+    Args:
+        text: The text.
+        limit: A cap below the sanitizer's own, applied after it, so a cut never leaves part
+            of a key behind.
+
+    Returns:
+        The sanitized text; empty when nothing is left.
     """
-    out = '' if text is None else str(text)
-    secret = (token or '').strip()
-    if secret and len(secret) >= 8:
-        out = out.replace(secret, _REDACTED)
-    return out
+    # Imported here: the stubbed unit suite loads this module without the engine's packages
+    from ai.common.egress_chat import sanitize_provider_message
+
+    # The whole text: the sanitizer bounds its own scan, and drops a word its cut splits; a cut
+    # made here first would hand it a key's leading fragment as a whole word
+    shown = sanitize_provider_message('' if text is None else str(text))
+    if limit is not None and len(shown) > limit:
+        # A placeholder the cut split in two (``<redac``) would read as GoHighLevel's text
+        cut = re.sub(r'<[a-z]*$', '', shown[: limit - 1]).rstrip()
+        shown = f'{cut}…'
+    return shown
 
 
-def redact_payload(payload: Any, token: str) -> Any:
-    """Strip the credential out of a decoded success payload, structure preserved.
+def _field_shown(value: str, shape: re.Pattern) -> str:
+    """A structured error field as GoHighLevel wrote it when it has its own shape, else sanitized.
 
-    For the raw ``request`` tool, which returns a whole undeclared response to the agent.
-    Every other tool projects a known key allowlist, so nothing unexpected reaches the agent
-    and none of them needs this.
+    Args:
+        value: The field's text.
+        shape: The field's shape (:data:`_ID_SHAPE`, :data:`_CODE_SHAPE`, :data:`_TRACE_SHAPE`).
+
+    Returns:
+        The text to show.
     """
-    secret = (token or '').strip()
-    if not secret or len(secret) < 8:
-        return payload
-    if isinstance(payload, str):
-        return payload.replace(secret, _REDACTED)
-    if isinstance(payload, dict):
-        return {redact_payload(key, secret): redact_payload(value, secret) for key, value in payload.items()}
-    if isinstance(payload, (list, tuple)):
-        return [redact_payload(item, secret) for item in payload]
-    return payload
+    return value if shape.match(value) else _shown(value)
 
 
 # ---------------------------------------------------------------------------
@@ -453,8 +489,10 @@ def _error_message(payload: Any, resp: requests.Response) -> str:
     read by :func:`error_details` rather than here.
 
     An unknown path answers 404 with an empty body, so the fall-through to ``reason`` is a
-    real path rather than a defensive one. Both fall-throughs are capped: an unstructured body
-    here is a CDN error page, not a message anyone wants in full.
+    real path rather than a defensive one. Both fall-throughs are sanitized, then capped: an
+    unstructured body here is a CDN error page, not a message anyone wants in full, and a
+    cut made before the sanitizer could leave part of a key behind. The structured prose is
+    returned as GoHighLevel wrote it, for :func:`_raise_ghl_error` to classify and sanitize.
     """
     if isinstance(payload, dict):
         for key in ('message', 'msg', 'error', 'detail'):
@@ -464,8 +502,8 @@ def _error_message(payload: Any, resp: requests.Response) -> str:
     else:
         text = _stringify(payload)
         if text:
-            return text[:MAX_ERROR_CHARS]
-    return (resp.text or '').strip()[:MAX_ERROR_CHARS] or (resp.reason or '').strip() or 'unknown error'
+            return _shown(text, MAX_ERROR_CHARS)
+    return _shown((resp.text or '').strip(), MAX_ERROR_CHARS) or (resp.reason or '').strip() or 'unknown error'
 
 
 def _looks_like_a_credential_complaint(lowered: str) -> bool:
@@ -480,14 +518,46 @@ def _looks_like_a_credential_complaint(lowered: str) -> bool:
     return any(marker in lowered for marker in _CREDENTIAL_401_MARKERS)
 
 
+def _classify_401(lowered: str) -> str:
+    """Name what a GoHighLevel 401 is really about, from its lowercased message.
+
+    Four of its shapes are not a bad credential at all (see the README's "A 401 is not
+    always a credential problem"), so only the last answer, ``credential``, may send anyone
+    to the connection.
+
+    Args:
+        lowered: The 401's message, lowercased ('' for none).
+
+    Returns:
+        ``scope``, ``parameter``, ``timeout``, ``not_credential`` or ``credential``.
+    """
+    if 'not authorized for this scope' in lowered:
+        return 'scope'
+    if 'e01 - unauthorized request' in lowered:
+        return 'parameter'
+    if 'timed out' in lowered or 'timeout' in lowered:
+        return 'timeout'
+    if not _looks_like_a_credential_complaint(lowered):
+        return 'not_credential'
+    return 'credential'
+
+
 def _guidance(status_code: int, message: str) -> str:
-    """Turn a known-misleading vendor message into one that names the real cause."""
+    """Turn a known-misleading vendor message into one that names the real cause.
+
+    Args:
+        status_code: The HTTP status.
+        message: GoHighLevel's message.
+
+    Returns:
+        The hint, or '' when the message needs none.
+    """
     lowered = (message or '').lower()
     if status_code == 403:
         if 'does not have access to this location' in lowered:
             return (
-                'the token is probably fine and locationId is missing or mismatched: set '
-                'gohighlevel.locationId to the sub-account this Private Integration Token belongs to'
+                "the token is probably fine and locationId is missing or mismatched: set the node's "
+                "Location ID to the sub-account the connection's Private Integration Token belongs to"
             )
         if 'forbidden resource' in lowered:
             return (
@@ -495,24 +565,25 @@ def _guidance(status_code: int, message: str) -> str:
                 'cannot call it, so no configuration change will grant access'
             )
     if status_code == 401:
-        if 'not authorized for this scope' in lowered:
+        kind = _classify_401(lowered)
+        if kind == 'scope':
             return (
                 'the token authenticates but is missing a scope this operation requires; scopes are '
                 'edited on the Private Integration itself and existing tokens keep working after an edit'
             )
-        if 'e01 - unauthorized request' in lowered:
+        if kind == 'parameter':
             return (
                 'some endpoints answer 401 for a missing required parameter rather than a bad token, '
                 'for example GET /users/search requires companyId; the same call answers 422 naming the '
                 'parameter once locationId is supplied, so add the parameters before touching the token'
             )
-        if 'timed out' in lowered or 'timeout' in lowered:
+        if kind == 'timeout':
             return (
                 'this is an upstream timeout wearing a 401 rather than a credential problem: the gateway in '
                 'front of the API was captured answering 401 with the body "Command timed out", so retry the '
                 'call rather than rotating anything'
             )
-        if not _looks_like_a_credential_complaint(lowered):
+        if kind == 'not_credential':
             # Only claim a credential problem when the body actually complains about one.
             # GoHighLevel's 401 covers a missing parameter and a gateway failure too, and
             # sending someone to rotate a working token over either costs them the afternoon.
@@ -522,19 +593,30 @@ def _guidance(status_code: int, message: str) -> str:
                 'mis-cased path, for example /locations/customvalues instead of /locations/customValues'
             )
         return (
-            'the token may be invalid, expired or revoked, and a rotated Private Integration Token keeps '
-            'working for exactly 7 days before it stops with no warning; a mis-cased path also answers 401 '
-            'here rather than 404, for example /locations/customvalues instead of /locations/customValues'
+            "the connection's Private Integration Token may be invalid, expired or revoked, and a rotated "
+            'token keeps working for exactly 7 days before it stops with no warning; a mis-cased path also '
+            'answers 401 here rather than 404, for example /locations/customvalues instead of '
+            '/locations/customValues'
         )
     return ''
 
 
-def _raise_ghl_error(resp: requests.Response, token: str = '') -> None:
+def _raise_ghl_error(resp: requests.Response) -> None:
     """Parse a GoHighLevel error response and raise GoHighLevelAPIError.
 
     The status code always comes from the HTTP response. The body's own ``statusCode`` can
     disagree with it (``POST /contacts/`` with only a locationId answers HTTP 400 with a body
     saying 422), so nothing here or downstream may branch on the body field.
+
+    A 401 that is about the credential leads with :data:`KEY_REFUSED`, which names the
+    connection, and drops GoHighLevel's own words: the token is the connection's, and the
+    node no longer holds it, so it could not mask one a body echoed back.
+
+    Args:
+        resp: The answer that is not a success.
+
+    Raises:
+        GoHighLevelAPIError: Always.
     """
     try:
         payload = resp.json()
@@ -542,15 +624,23 @@ def _raise_ghl_error(resp: requests.Response, token: str = '') -> None:
         payload = None
 
     status_code = resp.status_code
-    message = _error_message(payload, resp)
+    said = _error_message(payload, resp)
+    key_refused = status_code == 401 and _classify_401(said.lower()) == 'credential'
 
     trace_id = ''
     canonical_code = ''
     details: dict[str, str] = {}
     if isinstance(payload, dict):
-        trace_id = _stringify(payload.get(_TRACE_KEY))
-        canonical_code = _stringify(payload.get(_CANONICAL_CODE_KEY))
-        details = {key: _redact(value, token) for key, value in error_details(payload).items()}
+        # GoHighLevel's structured fields, each kept when it has its own shape, else sanitized
+        trace_id = _field_shown(_stringify(payload.get(_TRACE_KEY)), _TRACE_SHAPE)
+        canonical_code = _field_shown(_stringify(payload.get(_CANONICAL_CODE_KEY)), _CODE_SHAPE)
+        details = {
+            _field_shown(key, _ID_SHAPE): _field_shown(value, _ID_SHAPE)
+            for key, value in error_details(payload).items()
+        }
+
+    # GoHighLevel's prose, classified above as written and shown sanitized
+    message = _shown(said) or 'unknown error'
 
     # Facts the body carried, ahead of the advice this module adds. An id in an error body is
     # the way out of the error ("Conversation already exists" plus the id of the conversation
@@ -563,18 +653,21 @@ def _raise_ghl_error(resp: requests.Response, token: str = '') -> None:
     # header is on every response, so appending it unconditionally would put "the burst window
     # allows 25 requests per 10s" on every 404 and every 422 the agent ever sees. The daily
     # branch is worth surfacing on any status, because nothing succeeds until that bucket resets.
-    candidates = [_guidance(status_code, message)]
+    candidates = [_guidance(status_code, said)]
     if status_code == 429 or daily_budget_exhausted(resp.headers):
         candidates.append(_rate_limit_hint(resp.headers))
 
     hints = facts + [hint for hint in candidates if hint]
+    if key_refused:
+        # GoHighLevel's words never lead (see the docstring); the sentence and the hints do
+        message = KEY_REFUSED
     if hints:
         joined = '; '.join(hints)
         message = f'{message} ({joined})'
     if trace_id:
         message = f'{message} [traceId: {trace_id}]'
 
-    raise GoHighLevelAPIError(status_code, _redact(message, token), trace_id, canonical_code, details)
+    raise GoHighLevelAPIError(status_code, message, trace_id, canonical_code, details, plain=key_refused)
 
 
 # ---------------------------------------------------------------------------
@@ -582,12 +675,56 @@ def _raise_ghl_error(resp: requests.Response, token: str = '') -> None:
 # ---------------------------------------------------------------------------
 
 
+def _not_answered(exc: requests.RequestException) -> str:
+    """
+    Name a request that got no answer, in one sentence with a fixed classification.
+
+    Args:
+        exc: The transport failure.
+
+    Returns:
+        ``GoHighLevel: could not reach GoHighLevel (<timed out | TLS refused | unreachable>): ...``,
+        never a host, a URL or the transport's own text (which names the proxy's address).
+    """
+    if isinstance(exc, requests.exceptions.Timeout):
+        reason = 'timed out'
+    elif isinstance(exc, requests.exceptions.SSLError):
+        reason = 'TLS refused'
+    else:
+        reason = 'unreachable'
+    return f'GoHighLevel: could not reach GoHighLevel ({reason}): {CONNECTION_FIX}'
+
+
+def _proxy_refused(exc: PermissionError) -> str:
+    """
+    Name a request the egress session would not complete, without a value.
+
+    The session raises ``ProxyRefused`` for the proxy's own refusal (no connection chosen, a
+    call the connection does not allow, GoHighLevel unreachable from the proxy), whose text is
+    the proxy's sentence: the connection's type and what was refused, never a value. It
+    raises ``OffProxyRequest`` for a redirect away from the proxy, whose text names the
+    other origin, so that one is a fixed sentence.
+
+    Args:
+        exc: What the session raised.
+
+    Returns:
+        The sentence.
+    """
+    # Imported here: the stubbed unit suite loads this module without the engine's packages
+    from ai.egress.sdk import ProxyRefused
+
+    if isinstance(exc, ProxyRefused):
+        return f'GoHighLevel request refused by the egress proxy: {_shown(str(exc))}'
+    return 'GoHighLevel request not sent: GoHighLevel redirected it away from the egress proxy'
+
+
 def call_envelope(
-    token: str,
+    session: requests.Session,
     method: str,
     path: str,
     *,
-    base_url: str = BASE_URL,
+    base_url: str,
     params: dict | None = None,
     body: dict | None = None,
     files: dict | None = None,
@@ -596,7 +733,7 @@ def call_envelope(
     version: str | None = None,
     timeout: int = DEFAULT_TIMEOUT,
 ) -> Any:
-    """Make an authenticated GoHighLevel API call and return the parsed response body.
+    """Make a GoHighLevel API call through the connection's session and return the parsed response body.
 
     ``version`` overrides the header derived from the path; pass it for a path
     :func:`version_for` does not classify. With ``raw=True`` the undecoded body is returned
@@ -605,11 +742,31 @@ def call_envelope(
     Trailing slashes in ``path`` are load-bearing (``POST /contacts/``, ``POST /opportunities/``,
     ``GET /calendars/`` and others all carry one) and are passed through untouched. Path casing
     is passed through untouched as well: GoHighLevel answers a mis-cased path with a 401.
+
+    No ``Authorization`` header is sent: the egress proxy writes the connection's token.
+
+    Args:
+        session: The control's session on its connection at the egress proxy (``IGlobal.session``).
+        method: The HTTP method.
+        path: The API path, such as ``/contacts/``.
+        base_url: GoHighLevel's API at the proxy (``IGlobal.base_url``, the connection's URL).
+        params: The query parameters; a None value is left out.
+        body: The JSON body.
+        files: Multipart files (the body is then not sent as JSON).
+        form: Form fields (the body is then not sent as JSON).
+        raw: Return the undecoded body.
+        version: The ``Version`` header, when the path's own is not the operation's.
+        timeout: Each attempt's timeout, in seconds.
+
+    Returns:
+        The parsed body (``{}`` for none), or the raw bytes with ``raw``.
+
+    Raises:
+        GoHighLevelAPIError: GoHighLevel answered with an error, or a success that is not JSON.
+        ValueError: The request got no answer, or the egress proxy refused it.
     """
-    credential = (token or '').strip()
     headers = {
         'Accept': 'application/json',
-        'Authorization': f'Bearer {credential}',
         'Version': version or version_for(path),
     }
     send_json = body is not None and files is None and form is None
@@ -621,7 +778,7 @@ def call_envelope(
 
     def _attempt() -> Any:
         try:
-            resp = requests.request(
+            resp = session.request(
                 method.upper(),
                 url,
                 headers=headers,
@@ -632,14 +789,17 @@ def call_envelope(
                 timeout=timeout,
             )
         except requests.RequestException as exc:
-            raise ValueError(_redact(f'GoHighLevel request failed: {exc}', token)) from exc
+            # The transport's own text names the proxy's address: it stays on the cause
+            raise ValueError(_not_answered(exc)) from exc
+        except PermissionError as exc:
+            raise ValueError(_proxy_refused(exc)) from exc
 
         if not resp.ok:
             # Retry the burst limit, but never the daily one: it resets in about 24h, so
             # backing off inside a pipeline run cannot help.
             if _is_rate_limited(resp) and not daily_budget_exhausted(resp.headers):
                 raise RateLimitError(resp)
-            _raise_ghl_error(resp, token)
+            _raise_ghl_error(resp)
 
         if raw:
             return resp.content
@@ -650,8 +810,8 @@ def call_envelope(
         try:
             payload = resp.json()
         except ValueError as exc:
-            text = _redact(resp.text, token)
-            raise GoHighLevelAPIError(resp.status_code, f'response was not JSON: {text[:MAX_ERROR_CHARS]}') from exc
+            shown = _shown(resp.text, MAX_ERROR_CHARS)
+            raise GoHighLevelAPIError(resp.status_code, f'response was not JSON: {shown}') from exc
 
         # No success-flag check here. GoHighLevel has no response envelope: the flag is
         # absent from nearly every payload, and where it exists it is spelled three
@@ -706,10 +866,10 @@ def call_envelope(
             reraise=True,
         )(_attempt)
     except RateLimitError as exc:
-        _raise_ghl_error(exc.response, token)
+        _raise_ghl_error(exc.response)
 
 
-def call(token: str, method: str, path: str, **kwargs: Any) -> Any:
+def call(session: requests.Session, method: str, path: str, **kwargs: Any) -> Any:
     """Make a GoHighLevel API call and return the parsed payload.
 
     This is near-identity by design and the absence of an unwrap here is the point, not an
@@ -718,8 +878,21 @@ def call(token: str, method: str, path: str, **kwargs: Any) -> Any:
     ``events``, ``GET /calendars/resources/{type}`` answers a bare array and
     ``GET /calendars/{id}/free-slots`` answers a map keyed by date. Each tool names its own
     key. The only normalisation is a JSON ``null`` body becoming an empty dict.
+
+    Args:
+        session: The control's session on its connection at the egress proxy.
+        method: The HTTP method.
+        path: The API path.
+        **kwargs: As for :func:`call_envelope` (``base_url`` is required).
+
+    Returns:
+        The parsed payload, ``{}`` for a JSON ``null``, or the raw bytes with ``raw``.
+
+    Raises:
+        GoHighLevelAPIError: As for :func:`call_envelope`.
+        ValueError: As for :func:`call_envelope`.
     """
-    payload = call_envelope(token, method, path, **kwargs)
+    payload = call_envelope(session, method, path, **kwargs)
     if kwargs.get('raw'):
         return payload
     return {} if payload is None else payload

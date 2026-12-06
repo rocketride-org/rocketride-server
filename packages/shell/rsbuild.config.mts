@@ -136,6 +136,8 @@ export default defineConfig(({ command }) => {
 					// engine-served; the artifact cookie that gates them is minted
 					// by the engine's POST /artifacts/session (connection.ts primes it).
 					'/apps/': { target: 'http://localhost:5565' },
+					// /client/docs and /client/shell are engine routes that rocket-ui fetches.
+					'/client/': { target: 'http://localhost:5565' },
 					'/pipelines/': { target: 'http://localhost:5565' },
 					'/artifacts/session': { target: 'http://localhost:5565' },
 					'/marketplace': { target: 'http://localhost:5565' },

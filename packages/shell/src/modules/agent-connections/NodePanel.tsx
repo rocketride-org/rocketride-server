@@ -46,10 +46,11 @@ import { ConfirmDialog } from '../../components/modal/ConfirmDialog';
 import { commonStyles } from '../../themes/styles';
 
 import { credentialTypeLabel, errorMessage } from './connectionForm';
-import type { IAgent, IAgentConnectionsContext, IAgentNode, IConnection, IConnectionType, INodeChoiceChange } from './api';
+import type { IAgent, IAgentConnectionsContext, IAgentNode, IConnection, IConnectionTestResult, IConnectionType, INodeChoiceChange } from './api';
+import { ConnectionTestView } from './ConnectionTestView';
 import { ConnectionPanel, RECORD_PANEL_WIDTH } from './ConnectionPanel';
 import type { IConnectionActions } from './ConnectionPanel';
-import { connectionIndex, connectionSummary, connectionsOwnedBy, draftChanges, draftDirty, draftOf, nodePanelSections, rebaseDraft, scopeWords, sectionCaption, sectionMissing, unlistedAdditions, withChoice } from './model';
+import { connectionIndex, connectionSummary, connectionsOwnedBy, draftChanges, draftDirty, draftOf, nodePanelSections, nodeTestTarget, rebaseDraft, resolveChoices, scopeWords, sectionCaption, sectionMissing, unlistedAdditions, withChoice } from './model';
 import type { ChoiceDraft, INodePanelSection } from './model';
 import { TypeTile } from './TypeTile';
 
@@ -121,6 +122,18 @@ const styles = {
 		fontSize: 12.5,
 	} as CSSProperties,
 
+	// "Test for this node": the verb, its hint and its outcome.
+	nodeTest: {
+		marginTop: 16,
+		display: 'flex',
+		flexDirection: 'column',
+		gap: 8,
+	} as CSSProperties,
+
+	nodeTestHint: {
+		...commonStyles.textMuted,
+	} as CSSProperties,
+
 	bannerGap: {
 		marginTop: 12,
 	} as CSSProperties,
@@ -187,6 +200,17 @@ export function NodePanel({ agent, node, ctx, connections, types, actions, onClo
 	const byId = useMemo(() => connectionIndex(all), [all]);
 	const dirty = draftDirty(draft, saved);
 
+	// The connection the node uses for the person, from its saved choices: what "Test for this node" tests
+	const resolution = useMemo(() => resolveChoices(node.choices, ctx, byId, node.type), [node.choices, ctx, byId, node.type]);
+	// A Test's result with the target it tested (nodeTestTarget): shown only while it is the target now
+	const [nodeTest, setNodeTest] = useState<{ target: string; result: IConnectionTestResult } | null>(null);
+	const target = resolution ? nodeTestTarget(resolution.connection.id, node.scopes, node.provider) : null;
+	// The target now, read when a Test answers: an answer for another target is dropped
+	const currentTarget = useRef(target);
+	currentTarget.current = target;
+	const shownTest = nodeTest && nodeTest.target === target ? nodeTest.result : null;
+	const [testing, setTesting] = useState(false);
+
 	// Once the page's list holds an added connection the list speaks for it: the copy here retires,
 	// so a later load without it (deleted elsewhere) does not bring it back
 	useEffect(() => {
@@ -219,6 +243,28 @@ export function NodePanel({ agent, node, ctx, connections, types, actions, onClo
 		} finally {
 			setBusy(false);
 		}
+	};
+
+	/**
+	 * Test for this node, on demand: the connection the node uses, for the targets the node
+	 * reaches and, once the server records the node's component, what the node needs.
+	 */
+	const handleNodeTest = async (): Promise<void> => {
+		if (!resolution || testing || target === null) return;
+		const tested = target;
+		setTesting(true);
+		setNodeTest(null);
+		let result: IConnectionTestResult;
+		try {
+			result = await actions.test({ connectionId: resolution.connection.id, scopes: node.scopes, ...(node.provider ? { node: node.provider } : {}) });
+		} catch (caught) {
+			// A test that could not run reads as a failed one, in the same words
+			result = { ok: false, message: errorMessage(caught) };
+		} finally {
+			setTesting(false);
+		}
+		// An answer for a target the panel no longer tests (another connection saved meanwhile) is dropped
+		if (currentTarget.current === tested) setNodeTest({ target: tested, result });
 	};
 
 	/** Cancel: a dirty draft asks first. */
@@ -293,7 +339,7 @@ export function NodePanel({ agent, node, ctx, connections, types, actions, onClo
 					const own = connectionsOwnedBy(all, node.type, section.level);
 					const value = draft[section.key] ?? '';
 					const caption = sectionCaption(section, draft, ctx, byId, node.type);
-					const missing = sectionMissing(section, draft, node, byId);
+					const missing = sectionMissing(section, draft, node, byId, type);
 					return (
 						<div key={section.key} style={styles.section(index === 0)}>
 							<div style={styles.heading}>{section.heading}</div>
@@ -327,6 +373,20 @@ export function NodePanel({ agent, node, ctx, connections, types, actions, onClo
 						</div>
 					);
 				})}
+
+				{/* On demand only: the connection the node uses, tested for what the node reaches */}
+				{resolution && (
+					<div style={styles.nodeTest}>
+						<div>
+							<Button variant="secondary" small disabled={busy || testing} onClick={() => void handleNodeTest()}>
+								{testing ? 'Testing…' : 'Test for this node'}
+							</Button>
+						</div>
+						<span style={styles.nodeTestHint}>{`Tests ${resolution.connection.name} for what this node reaches.`}</span>
+						{shownTest && <ConnectionTestView typeLabel={type.label} result={shownTest} />}
+						{shownTest && !node.provider && <span style={styles.nodeTestHint}>Run the agent once to check what this node needs.</span>}
+					</div>
+				)}
 
 				{error && (
 					<div style={styles.bannerGap}>

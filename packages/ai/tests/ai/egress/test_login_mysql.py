@@ -1288,6 +1288,12 @@ async def test_a_wire_flag_the_driver_did_not_ask_for_is_not_needed():
             'The database asks for an authentication method the lane does not support',
         ),
         ('no_tls', 1045, 'The database does not offer TLS, which the connection requires'),
+        # E10: sslmode prefer with a client certificate: TLS is required, never a plaintext login without it
+        (
+            'no_tls_client_cert',
+            1045,
+            'The connection has a client certificate, so the server must use TLS; it answered without TLS',
+        ),
         ('unreachable', 1045, 'The database at localhost:{port} does not answer'),
     ],
 )
@@ -1309,6 +1315,8 @@ async def test_each_refusal_reaches_pymysql(case, errno, expected):
         fake.auth = 'ed25519'
     elif case == 'no_tls':
         options['tls'] = _unverified('require')
+    elif case == 'no_tls_client_cert':
+        options['tls'] = TlsPolicy('prefer', _unverified('prefer').context, 'localhost', client_cert=True)
     elif case == 'unreachable':
         with socket.socket() as probe:
             probe.bind(('127.0.0.1', 0))
@@ -1320,6 +1328,9 @@ async def test_each_refusal_reaches_pymysql(case, errno, expected):
         assert stack.lane.open_sessions() == 0
     if case in ('wrong_token', 'empty_password'):
         assert stack.lane.authorized == []
+    if case in ('no_tls', 'no_tls_client_cert'):
+        # Refused at the greeting: no handshake response (the user, the password's proof) reached the database
+        assert fake.seen == []
 
 
 @pytest.mark.parametrize(

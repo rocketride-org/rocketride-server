@@ -685,6 +685,39 @@ class S3Store(IStore):
                     pass
             raise StorageError(f'Failed to finalize upload for {filename}: {e}') from e
 
+    async def discard_write(self, filename: str, context) -> None:
+        """
+        Drop the upload uncommitted: the object keeps the content it had before the open.
+
+        Below the first 5 MB nothing has reached S3 (the bytes wait in the
+        buffer), so dropping the buffer is all. Past it a multipart upload was
+        started: it is aborted, so its parts are never completed into the
+        object and stop being stored.
+
+        Args:
+            filename: Relative path to the file.
+            context: The context from ``open_write``.
+
+        Raises:
+            StorageError: If the abort fails. The object is untouched either way; the parts
+                then stay until the bucket's rule for incomplete multipart uploads removes them.
+        """
+        context['buffer'].clear()
+        upload_id = context.get('upload_id')
+        if upload_id is None:
+            return
+        try:
+            await asyncio.to_thread(
+                self._get_client().abort_multipart_upload,
+                Bucket=self._bucket,
+                Key=context['key'],
+                UploadId=upload_id,
+            )
+        except Exception as e:
+            raise StorageError(f'Failed to abort the upload of {filename}: {e}') from e
+        context['upload_id'] = None
+        context['parts'] = []
+
     async def open_read(self, filename: str) -> dict:
         """Get file size via head_object for ranged reads."""
         try:

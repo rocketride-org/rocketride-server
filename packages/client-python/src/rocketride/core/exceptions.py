@@ -50,10 +50,10 @@ Usage:
         # Handle any other RocketRide errors
 """
 
-from typing import Any, Dict, List, Optional, Tuple, TypedDict
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote
 
-from typing_extensions import NotRequired
+from typing_extensions import NotRequired, TypedDict
 
 #: The Settings section of the Agent Connections group's landing: where a
 #: ``TASK_AUTH_REQUIRED`` refusal sends a person when it names no agent. The
@@ -278,6 +278,32 @@ class DAPException(Exception):
         """
         field = self.dap_result.get('field')
         return field if isinstance(field, str) and field else None
+
+    @property
+    def requires(self) -> Optional[str]:
+        """
+        The argument that answers a ``TASK_INVALID_ARGUMENT`` refusal, when one does, or None.
+
+        ``secretFields`` when a connection update changes where its key goes,
+        or how safely, without the key. A form keys on this, never on the
+        message text.
+        """
+        requires = self.dap_result.get('requires')
+        return requires if isinstance(requires, str) and requires else None
+
+    @property
+    def fields(self) -> Optional[List[str]]:
+        """
+        Every argument a ``TASK_INVALID_ARGUMENT`` refusal names, when it names several, or None.
+
+        Each field a connection update moved without the key; ``field`` is
+        the first. A form marks them all at once.
+        """
+        fields = self.dap_result.get('fields')
+        if not isinstance(fields, list):
+            return None
+        named = [name for name in fields if isinstance(name, str) and name]
+        return named or None
 
 
 class RocketRideException(DAPException):

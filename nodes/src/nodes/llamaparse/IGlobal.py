@@ -28,18 +28,23 @@ The parse configuration (simple or advanced, the parse mode, the vision
 model, the prompt fragment, the spreadsheet switch, the raw advanced block)
 is each call's. ``LlamaParse`` binds those values at construction, so the
 IGlobal keeps a small bounded cache of clients keyed by the call's settings,
-built on first use; the API key and the parse lock are the IGlobal's.
+built on first use; the connection and the parse lock are the IGlobal's.
+
+The node holds no key: its service declares a ``llamaparse`` credential, so
+the server resolves the connection the caller's levels chose, and every
+client is built on that connection's URL at the egress proxy with a
+placeholder key; the proxy writes the connection's key into each request.
 
 One IGlobal serves every caller whose resolved configuration is identical,
 possibly in different organizations, and what it keeps is safe to share
-among them. The API key is configuration, not a parameter, so every sharer's
-key is the same one. A cached client is reached only by a call whose parse
-settings are identical to the ones it was built from, so it is exactly the
-client that call would build. And no request changes a cached client: the
-longer timeouts of a large file and the page limit a retry drops go on a
-per-request copy (``parser.request_client``).
+among them. A cached client is reached only by a call whose parse settings
+are identical to the ones it was built from, so it is exactly the client
+that call would build. And no request changes a cached client: the request's
+own HTTP client, the longer timeouts of a large file and the page limit a
+retry drops go on a per-request copy (``parser.request_client``).
 """
 
+import hashlib
 import os
 import threading
 from collections import OrderedDict
@@ -57,21 +62,26 @@ MAX_PARSERS = 4
 
 
 class IGlobal(IGlobalBase):
-    """Global state: the API key, the parse lock and the LlamaParse clients the calls have asked for."""
+    """Global state: the connection, the parse lock and the LlamaParse clients the calls have asked for."""
 
     # Private variables for internal use
     _parserLock: threading.Lock
 
     def beginGlobal(self):
-        """Install the dependencies and keep the account key; the clients are built per configuration."""
+        """
+        Install the dependencies and take the node's connection; the clients are built per configuration.
+
+        Raises:
+            GatewayError: This engine has no egress proxy, or the node has no connection.
+        """
         debug('LlamaParse Global: Starting global initialization')
         from depends import depends
 
         requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt'
         depends(requirements)
 
-        # The resolved config: the API key is required by the schema
-        self._api_key = self.config.api_key
+        # The connection's URL and label at the proxy; no key is in either
+        self._credential = self.server.credential()
 
         # Parsing is serialised on the parse lock; the cache has its own
         self._parserLock = threading.Lock()
@@ -100,19 +110,20 @@ class IGlobal(IGlobalBase):
             The cached or newly built ``Parser``.
 
         Raises:
-            RuntimeError: The call's advanced block is not a JSON object, or the client cannot be built.
+            RuntimeError: The call's advanced block is not a JSON object or sets an
+                option the node does not pass, or the client cannot be built.
         """
         # Step 1: the client library and the parser wrapper, imported when a call first needs them
         from llama_parse import LlamaParse
 
-        from .parser import Parser, llama_parse_args
+        from .parser import Parser, llama_parse_args, refused_values
 
-        # Step 2: the cache key is the call's parse configuration. The API key is
-        # left out on purpose: it is configuration, not a parameter, and the engine
-        # shares an IGlobal only between identical resolved configurations, so it is
-        # the same for every call of every caller here, and leaving it out keeps the
-        # secret out of the cache's keys
-        key = tuple(sorted((name, repr(value)) for name, value in settings.items() if name != 'api_key'))
+        # Step 2: the cache key is the call's parse configuration, each value by its digest:
+        # the advanced block may hold a secret (options.SECRET_OPTIONS), which the cache's
+        # keys must not keep in the clear
+        key = tuple(
+            sorted((name, hashlib.sha256(repr(value).encode('utf-8')).hexdigest()) for name, value in settings.items())
+        )
         with self._cacheLock:
             # Step 3: a configuration seen before reuses its client
             parser = self._parsers.get(key)
@@ -120,26 +131,28 @@ class IGlobal(IGlobalBase):
                 self._parsers.move_to_end(key)
                 return parser
 
-            # Step 4: a new configuration builds its client from the call's settings and the IGlobal's key
-            parser_args = llama_parse_args(settings, self._api_key)
+            # Step 4: a new configuration builds its client from the call's settings on the IGlobal's connection
+            parser_args = llama_parse_args(settings, self._credential)
             debug(f'LlamaParse Global: Creating LlamaParse instance with args: {list(parser_args)}')
             try:
                 llama_parse = LlamaParse(**parser_args)
             except Exception as e:
-                raise RuntimeError(f'LlamaParse Global: Error creating LlamaParse instance: {e}') from e
+                # The SDK's validation error quotes each refused value, and the block may hold a
+                # secret: the sentence names the options only, and the error is not chained
+                raise RuntimeError(f'LlamaParse: {refused_values(e)}') from None
 
             # Step 5: keep it for later calls with the same configuration, the least
             # recently used going past the bound. Nothing is shared through the
             # endpoint bag, which every IGlobal of the engine sees, and no request
             # changes the cached client (a request's own values go on a copy)
-            parser = Parser(settings.node.provider, settings, llama_parse, self.process)
+            parser = Parser(settings.node.provider, settings, llama_parse, self.process, self._credential)
             self._parsers[key] = parser
             while len(self._parsers) > MAX_PARSERS:
                 self._parsers.popitem(last=False)
             return parser
 
     def endGlobal(self):
-        """Drop every client and the account key."""
+        """Drop every client and the connection."""
         debug('LlamaParse Global: Starting global cleanup')
         self._parsers = None
-        self._api_key = ''
+        self._credential = None

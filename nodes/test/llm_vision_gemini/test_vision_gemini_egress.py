@@ -153,7 +153,7 @@ def test_the_config_holds_no_key():
 def test_a_node_with_no_connection_builds_no_client(monkeypatch):
     """No connection, no client: the node fails closed, with no key of its own to fall back on."""
     monkeypatch.setitem(sys.modules, 'depends', SimpleNamespace(depends=lambda _requirements: None))
-    monkeypatch.setattr(rocketlib.gateway, '_gateway', SimpleNamespace(credential=lambda account, scopes=(): None))
+    rocketlib.gateway._test_gateway(SimpleNamespace(credential=lambda account, scopes=(): None))
     glb = SimpleNamespace(IEndpoint=SimpleNamespace(endpoint=SimpleNamespace(bag={})), server=rocketlib.NodeServer())
 
     with pytest.raises(rocketlib.GatewayError, match='no credential'):

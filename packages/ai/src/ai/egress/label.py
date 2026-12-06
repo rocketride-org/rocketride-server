@@ -37,7 +37,20 @@ the server refuses a credential to such a node when the control starts.
 It is not a secret. The proxy honours a label only together with the calling
 engine's proof (its per-launch token, and under docker and k8s its address),
 so a copy that lands in a log, a trace or an error message is worthless
-anywhere else.
+anywhere else. Beside it every hooked request names its binding part
+(``x-rr-binding``, or the login user's last part): the ``correlationId`` of
+the request the engine is serving, or :data:`NO_BINDING` when none is. One
+engine may hold several controls, so a request that names a binding is
+served only when that binding is a live request of the label's own control
+on the calling engine, and refused (403 ``not_bound``) otherwise (R396). A
+request that names no binding (the explicit none, or no binding part at all)
+is not checked against a request: on a private engine exactly one control
+holds, it is that control's work; anywhere else it is served on the engine's
+hold of the label's control alone and counted apart by state
+(``task_identity.unbound_accepted``). Each state has a switch that refuses it
+there (``task_identity.NONE_REFUSED``, ``UNHOOKED_REFUSED``), both off; a
+carrier in ``task_identity.UNBOUND_CARRIERS`` (a signing SDK's session-token
+lane) is served even with a switch on.
 
 Every character in a label is URL-unreserved (``A-Z a-z 0-9 - . _ ~``),
 because a label is carried in header values, URL path segments, the AWS
@@ -51,7 +64,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import Iterable, Tuple
+from typing import Iterable, Optional, Tuple
 
 #: The prefix every control id carries (``task_control.CONTROL_ID_PREFIX``).
 #: Repeated here, not imported, so this package stays standalone until it is
@@ -72,7 +85,32 @@ CREDENTIAL_HEADER = 'x-rr-credential'
 #: The header the base classes' hooks carry the engine's per-launch token in.
 ENGINE_HEADER = 'x-rr-engine'
 
+#: The header the hooks carry the binding in: the server-minted
+#: ``correlationId`` of the request the egress request is made for (R396).
+#: A named binding must be a live request of the label's own control on the
+#: calling engine, so node code serving one holder of a shared engine cannot
+#: spend another holder's credential under its own request's binding. A
+#: request naming no binding is served on the hold alone and counted, as the
+#: module says. Never sent upstream.
+BINDING_HEADER = 'x-rr-binding'
+
+#: Between a login lane user's label and its binding: ``<type>/<label>/<binding>``.
+#: A driver's login carries nothing but the user, so the binding rides there.
+BINDING_SEPARATOR = '/'
+
+#: The binding part a hooked request names when no request is current where
+#: it is made (engine-level work: a listener's own loop, a scan, a node global
+#: being built). Every hook always names a binding part, this value when it
+#: has no binding, so the proxy tells a hooked request doing engine-level work
+#: (this value) from an unhooked one (no binding part at all): node code that
+#: built its client without the gateway's hooks. Never a binding: a
+#: ``correlationId`` is 32 hex digits (``uuid4().hex``), and
+#: :func:`parse_binding` reads this value before the binding grammar. The C++
+#: twin is ``egress::NoBinding`` (R396).
+NO_BINDING = '-'
+
 _CONTROL = re.compile(r'[0-9a-f]{32}')
+_BINDING = re.compile(r'[A-Za-z0-9_-]{1,64}')
 _ACCOUNT = re.compile(r'[A-Za-z0-9_-]{1,64}')
 _SCOPE = re.compile(r'[a-z0-9_]{1,64}')
 
@@ -186,3 +224,40 @@ def parse_label(text: str) -> Label:
 
     # Step 2: an empty scope part asks for everything the approval holds
     return Label(control, account, tuple(scopes.split(SCOPE_SEPARATOR)) if scopes else ())
+
+
+def parse_binding(text: Optional[str]) -> Optional[str]:
+    """
+    Read the binding part a request names beside its label (R396), in one of three states.
+
+    The binding is the server-minted ``correlationId`` of the request the
+    engine was serving when it made the egress request. A hooked request
+    always names a binding part: the binding, or :data:`NO_BINDING` for
+    engine-level work (a listener's own loop, a scan, a node global being
+    built). A request with no binding part was made without the hooks (a
+    node's own client built from ``db_url()`` or ``Credential.headers()``):
+    it is unhooked, its own lane (``task_identity.UNHOOKED_REFUSED``).
+
+    The grammar: absent or empty is no part; exactly :data:`NO_BINDING`
+    (``-``) is the explicit none, read before the binding grammar, which
+    ``-`` alone would otherwise match; anything else must be 1 to 64
+    letters, digits, ``-`` or ``_`` (``[A-Za-z0-9_-]{1,64}``).
+
+    Args:
+        text: The binding part's text, or None when the request carries none.
+
+    Returns:
+        None for no binding part (unhooked), ``''`` for the explicit none
+        (hooked engine-level work), else the binding.
+
+    Raises:
+        LabelError: The text is neither :data:`NO_BINDING` nor 1 to 64
+            letters, digits, ``-`` or ``_``. The message never quotes it.
+    """
+    if text is None or text == '':
+        return None
+    if text == NO_BINDING:
+        return ''
+    if not isinstance(text, str) or not _BINDING.fullmatch(text):
+        raise LabelError('A binding is "-" for none, or 1 to 64 letters, digits, "-" or "_"')
+    return text

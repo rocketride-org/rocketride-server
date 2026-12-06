@@ -96,6 +96,8 @@ class _Writer:
 
     def __init__(self, chapter: int) -> None:
         self.last_seq = chapter
+        # What it was offered: the same as what it recorded, unless a test says otherwise
+        self.last_offered_seq = chapter
         self.chapter_begin_seq = chapter
         self.appended: list = []
 
@@ -815,3 +817,214 @@ async def test_a_snapshot_queued_behind_the_connections_order_is_judged_by_the_c
     await asyncio.wait_for(subscribing, 5)
 
     listener.send_event.assert_not_awaited()
+
+
+# =============================================================================
+# THE NUMBER OF AN EVENT BUILT BEFORE ITS CONTINUUM WAS OPENED
+# =============================================================================
+
+
+@pytest.mark.asyncio
+async def test_an_event_built_before_its_continuum_opened_is_numbered_after_what_it_recorded(catalog, engines):
+    """A new engine counts from 1: the first event it builds for a restored stream takes the stream's next seq."""
+    # A control whose continuum already holds 5000 events, found only when the event is forwarded
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    engine = control.task
+    writer = _Writer(5000)
+
+    async def run_log_for(key):
+        """The control's restored continuum."""
+        return writer
+
+    engine._run_log_for = run_log_for
+    ts.broadcast_task_event = AsyncMock()
+
+    # The engine builds its event (and numbers it) before the continuum is known
+    began = engine.build_event(
+        'apaevt_task', body={'action': 'begin', 'name': 'x', 'projectId': 'docBrain'}, id=engine.id
+    )
+    assert began['body']['logSeq'] <= 5000
+    await engine._forward_task_event(EVENT_TYPE.TASK, began)
+
+    # Recorded and delivered above everything the continuum holds, never inside it
+    assert [event['body']['logSeq'] for event in writer.appended] == [5001]
+    sent = [call.kwargs['event']['body']['logSeq'] for call in ts.broadcast_task_event.await_args_list]
+    assert sent == [5001]
+    # And the engine's next event follows it
+    following = engine.build_event('apaevt_task', body={'action': 'x'}, id=engine.id)
+    assert following['body']['logSeq'] == 5002
+
+
+@pytest.mark.asyncio
+async def test_an_event_numbered_above_its_continuum_keeps_its_number(catalog, engines):
+    """The stamp stays idempotent where it may: an event already above what the continuum recorded is not renumbered."""
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    engine = control.task
+    writer = _Writer(3)
+
+    async def run_log_for(key):
+        """The control's continuum, three events long."""
+        return writer
+
+    engine._run_log_for = run_log_for
+    ts.broadcast_task_event = AsyncMock()
+    engine.raise_log_seq_floor(40)
+
+    began = engine.build_event(
+        'apaevt_task', body={'action': 'begin', 'name': 'x', 'projectId': 'docBrain'}, id=engine.id
+    )
+    built_as = began['body']['logSeq']
+    await engine._forward_task_event(EVENT_TYPE.TASK, began)
+
+    assert built_as >= 40
+    assert [event['body']['logSeq'] for event in writer.appended] == [built_as]
+
+
+@pytest.mark.asyncio
+async def test_an_event_is_numbered_above_what_its_continuum_was_offered_not_only_recorded(catalog, engines):
+    """A status the writer sampled away was still delivered under its seq: the next event is numbered above it (R419)."""
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    engine = control.task
+    writer = _Writer(3)
+    writer.last_offered_seq = 9
+
+    async def run_log_for(key):
+        """The control's continuum: three events recorded, nine offered."""
+        return writer
+
+    engine._run_log_for = run_log_for
+    ts.broadcast_task_event = AsyncMock()
+
+    began = engine.build_event(
+        'apaevt_task', body={'action': 'begin', 'name': 'x', 'projectId': 'docBrain'}, id=engine.id
+    )
+    await engine._forward_task_event(EVENT_TYPE.TASK, began)
+    assert [event['body']['logSeq'] for event in writer.appended] == [10]
+
+
+@pytest.mark.asyncio
+async def test_a_traces_identity_in_the_analytics_is_the_seq_its_begin_was_delivered_under(catalog, engines):
+    """A flow begin numbered again on delivery: the analytics keep the seq that was recorded and sent, never the one it was built with."""
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    engine = control.task
+    writer = _Writer(5000)
+
+    async def run_log_for(key):
+        """The control's restored continuum."""
+        return writer
+
+    engine._run_log_for = run_log_for
+    # What the analytics hold when the flow is first broadcast: a send that
+    # stalls there must not let a status go out without this trace
+    seen_at_broadcast = []
+
+    async def broadcast(**kwargs):
+        seen_at_broadcast.append(dict(engine._an_open_by_pipe.get(7) or {}))
+
+    ts.broadcast_task_event = AsyncMock(side_effect=broadcast)
+    engine._status_updated = False
+
+    await engine.on_event(
+        {
+            'type': 'event',
+            'event': 'apaevt_trace',
+            'body': {'op': 'begin', 'pipeId': 7, 'componentId': 'parse', 'trace': {}},
+        }
+    )
+
+    flows = [event for event in writer.appended if event.get('event') == 'apaevt_flow']
+    assert [event['body']['logSeq'] for event in flows] == [5001]
+    assert engine._an_open_by_pipe[7]['beginSeq'] == 5001
+    assert seen_at_broadcast and seen_at_broadcast[0].get('beginSeq') == 5001
+    assert engine._status_updated is True
+
+
+@pytest.mark.asyncio
+async def test_a_numbered_step_that_raises_never_costs_the_event(catalog, engines):
+    """The caller's step after the numbering fails: the event is still recorded and delivered."""
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    engine = control.task
+    writer = _Writer(3)
+
+    async def run_log_for(key):
+        """The control's continuum."""
+        return writer
+
+    engine._run_log_for = run_log_for
+    ts.broadcast_task_event = AsyncMock()
+
+    def fails(body):
+        raise KeyError('the analytics fold failed')
+
+    began = engine.build_event(
+        'apaevt_task', body={'action': 'begin', 'name': 'x', 'projectId': 'docBrain'}, id=engine.id
+    )
+    await engine._forward_task_event(EVENT_TYPE.TASK, began, numbered=fails)
+    assert [event['body']['logSeq'] for event in writer.appended] == [4]
+    assert ts.broadcast_task_event.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_a_pinned_controls_copies_carry_its_version_and_pinned_and_an_unpinned_ones_do_not(catalog, engines):
+    """What keeps a pinned DVR stream from going quiet (R402): every copy of its run's events names the version, pinned."""
+    ts = _server()
+    pinned = await _start(ts, _pipeline())
+    unpinned = await _start(ts, _copy())
+    assert pinned.task is unpinned.task
+    engine = pinned.task
+    # Both serve version 3 of a team publication; only one was called as :3
+    for control, is_pinned in ((pinned, True), (unpinned, False)):
+        control.rung = 'team'
+        control.version = 3
+        control.pinned = is_pinned
+    ts.broadcast_task_event = AsyncMock()
+
+    await engine._forward_task_event(
+        EVENT_TYPE.OUTPUT, engine.build_event('output', body={'category': 'console', 'output': 'a line'})
+    )
+    await engine._forward_task_event(
+        EVENT_TYPE.SUMMARY, engine.build_event('apaevt_status_update', id=engine.id, body={'state': 2})
+    )
+
+    copies = {}
+    for call in ts.broadcast_task_event.await_args_list:
+        copies.setdefault(call.kwargs['key'], []).append(call.kwargs['event'])
+    for event in copies[pinned.key]:
+        assert (event['body']['version'], event['body'].get('pinned'), event['body']['rung']) == (3, True, 'team'), (
+            event['event']
+        )
+    for event in copies[unpinned.key]:
+        assert event['body']['version'] == 3 and 'pinned' not in event['body'], event['event']
+    assert {event['event'] for event in copies[pinned.key]} == {'output', 'apaevt_status_update'}
+
+
+# =============================================================================
+# A SERVER STOPPED PROPERLY COMPLETES ITS LIVE RUNS' RECORDINGS
+# =============================================================================
+
+
+@pytest.mark.asyncio
+async def test_a_server_stop_completes_the_live_runs_recordings_first_and_goes_on_when_that_fails(monkeypatch):
+    """shutdown() ends the live runs (run_log.end_live_runs) before it stops anything, and a failure there never stops it."""
+    ts = _server()
+    order = []
+
+    async def end_runs(**kwargs):
+        """The run-log close, failing as a store that is already gone would."""
+        order.append('runs')
+        raise RuntimeError('the store is gone')
+
+    async def stop_egress():
+        order.append('egress')
+
+    monkeypatch.setattr(task_server_module, 'end_live_runs', end_runs)
+    ts._stop_egress = stop_egress
+
+    await asyncio.wait_for(ts.shutdown(), 5)
+
+    assert order == ['runs', 'egress']

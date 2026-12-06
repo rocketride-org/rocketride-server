@@ -95,10 +95,12 @@ Pipeline configurations may contain `${ROCKETRIDE_*}` template variables. Any st
 ```env
 ROCKETRIDE_APIKEY=your-api-key
 ROCKETRIDE_URI=https://api.rocketride.ai
-ROCKETRIDE_OPENAI_KEY=sk-...
+ROCKETRIDE_SUPPORT_PROMPT=You answer questions about our product.
 ```
 
-**A field a credential scope reads is never a variable.** A node that reaches a service through a connection (Qdrant) is scoped by fields its `services.json` names, such as Qdrant's `collection`. Write the value in: the server refuses `${...}` there with `TASK_INVALID_ARGUMENT` ("a scope field must be a literal"), at start, restart and validate. The service's server and key are the connection's, chosen in Settings > Agent Connections:
+**A provider key is a connection, not a variable.** The LLM and embedding nodes, Qdrant and the other converted nodes reach their service through a connection, chosen in Settings > Agent Connections; their config has no key field, and an `apikey` written there is dropped on conversion with a warning. Only a node that still declares its own key field (its schema names one, e.g. `tool_masky`) takes it as `${ROCKETRIDE_*}`.
+
+**A field a credential scope reads is never a variable.** A node that reaches a service through a connection is scoped by fields its `services.json` names, such as Azure Blob Storage's `containers`. Write the value in: the server refuses `${...}` there with `TASK_INVALID_ARGUMENT` ("a scope field must be a literal"), at start, restart and validate. A scope chosen per call is the exception: Qdrant's `collection` is granted from the connection's whole list, so it may be a per-call parameter, and the proxy judges each request's collection. The service's server and key are the connection's, chosen in Settings > Agent Connections:
 
 ```json
 {
@@ -124,7 +126,7 @@ result = await client.use(filepath='pipeline.pipe')
 - Preserves the original pipeline configuration object
 - Supports quoted and unquoted values in `.env` file
 - Ignores comments and empty lines in `.env` file
-- Per-call overrides: `use(..., env={'ROCKETRIDE_OPENAI_KEY': 'sk-other'})` merges over the `.env` values
+- Per-call overrides: `use(..., env={'ROCKETRIDE_SUPPORT_PROMPT': 'Answer in French.'})` merges over the `.env` values
 - Never in a field a credential scope reads (a collection): there the value is written in
 - The stored pipeline keeps its placeholders: `get_task_pipeline()` returns the UNRESOLVED pipeline, so secrets never come back over the wire
 
@@ -335,6 +337,7 @@ answer = await client.submit(app=app, data='Summarize this')
 
 - `pipe` is the file's path in the app's deployed source: from the app's own folder (`pipelines/summarize.pipe`), or, for a file an `appManifest.include` brings in from outside it, its path from the workspace root the app was packed from.
 - `version` must be a version the server serves you right now (the same check that decides whether the app's bundle loads for you; a subscription app's version needs the subscription). Anything else is refused with one message for a version that is not served to you and one that does not exist.
+- Only deployed versions run by reference: the server holds no dev state, so an app's unpublished workspace has no version to name. A dev preview (App Builder) that runs by reference names a deployed version itself, and runs that version's pipe; a `local.<slug>` preview has no registry name and runs its pipes by body only. A call without `appId` or `version` is refused before any request with a `ValueError` that says what to pass.
 - The server runs the pipe only when it is one the version recorded at deploy and its bytes are unchanged; otherwise the call is refused (`TASK_INVALID_ARGUMENT`, `field: 'app'`, for a pipe the version did not ship). A version deployed before apps recorded their pipes is refused by reference until it is redeployed; a run that sends its pipeline (`use(pipeline=..., app_id=...)`) keeps working.
 - The run is a spec run for the app (`address` in the app's namespace, `appId` in the result), with its own control: `use_existing` attaches only to a by-reference control of that app, never to a body-sent one. `restart()` refuses it (its pipeline is the app's version's): terminate it and `use(app=...)` again.
 - `source`, `use_existing`, `ttl`, `threads`, `args`, `env` and `pipelineTraceLevel` apply as on any spec call; `token` and `app_id` are refused beside `app`.
@@ -812,8 +815,19 @@ session.close_event_stream()
 - `async get_trace(trace_id: int) -> LogTraceDetail` — one trace's complete event set. **Identity contract:** a trace is identified by its BEGIN event's continuum seq (flow events' `body.id` is a reused pipe slot and cannot name a trace). Raises `KeyError` when no trace begins at that seq or it fell below the retention horizon.
 - `async play(pos: Optional[LogPosition], speed: float, cb: Callable) -> None` — stream reconstructed events to `cb`, in order, strictly after the seed watermark. `pos` optionally seeks first (`None` = play from the current position). `speed`: 0 = as fast as possible; 0.25/1/10 = time-scaled (1 = real time). `cb` receives `{'event': <event dict>}` items. Auto-pins to live on catching up; while pinned, delivery follows arrival.
 - `pause() -> None` — freeze the position (unpins live; a later `play()` resumes here).
-- `ingest_live(msg) -> None` — feed one live event from your own monitor subscription into the session (the session also registers its own monitors on `seek()`; use this when your host owns the event routing). Non-stamped events are ignored.
+- `ingest_live(msg) -> None` — feed one live event from your own monitor subscription into the session (the session registers its own monitor when it is created, or with its first position or play when it was created outside a running event loop; use this when your host owns the event routing). Non-stamped events are ignored.
 - `close_event_stream() -> None` — dispose the session (stops playback, clears caches). The session is unusable afterwards.
+- `async show(pos: LogPosition, speed: float, cb: Callable) -> None` — **the one call**, "show this time, and play forward": it does `seek`, the status seed and `play` for you. `cb` receives exactly one `{'snapshot': {'position', 'status'}}` first (the state at `pos`; `status` is `None` when nothing is logged there), then `{'event': ...}` items in order, rolling into live. It works whether or not a log exists at `pos` (a stream that never logged gives a `None` status, then the first run's events when one starts); where `play()` pauses at the end of a finished recording, a shown stream goes live there; a server that cannot be reached yet is retried every second, and nothing is delivered before the snapshot. A read that fails after the snapshot (the connection dropped) is made again every second from the last event delivered, with no second snapshot. **The last transport call wins:** `seek`, `show`, `play` (with or without a position), `pause` and `close_event_stream` each take the session's one generation when called, and whatever an earlier call still has in flight (a position being read, a show before its snapshot, a pending retry) stops, so a late server answer never positions, snapshots or starts anything. `seek(pos)`, `show(pos)` and `play(pos)` stop the current delivery at once and keep what arrives for the delivery that follows; after a bare `seek` nothing is delivered until the next `play()`/`show()`. `play(None, speed, cb)` keeps the position and restarts delivery with the new callback, so after a `pause()` it resumes a shown stream. **Events arrive in order, once each:** a live event is handed to the callback as it lands only when delivery has caught up with the recording; while the session is still reading (a position, the history, a read being made again after a failure), it waits and is delivered in its turn, after everything recorded before it. **The log is the record; the connection is a faster copy of part of it:** once live, an event is handed over as it lands only when it is the very next one; when the connection skipped something (it dropped for a while; the server only records the run-begin and run-end markers and never sends them), the session reads the log first and delivers what was missed, then the arrival. A connection that comes back does the same without waiting for an event to reveal the gap, so the end of a run that finished while you were disconnected still arrives. When gaps keep coming, the session starts at most four such catch-ups a second (each reads the end of the log and, when it has to, the catalog) and holds the arrivals meanwhile; nothing is lost. A run's end is followed by one more read of the log about a second later, so the run-end marker (recorded after the last event sent) arrives on a live stream too. **A callback that raises does not stop the stream:** the item counts as delivered, the failure is reported through the client's debug output (`on_debug_message`), and delivery continues with the next event. `cb` may be an `async def`: each call is scheduled (the stream does not wait for it), and one that raises is reported the same way. The session takes its own stream's live events from the client (its monitor is registered through the client's own ref-counted `add_monitor`, so a reconnect subscribes it again), so `ingest_live` is only for a host whose transport cannot hand them over; it drops duplicates, and an event whose stamps (project, source, run kind, audience, version) say it belongs to another stream. `close_event_stream()` may be called more than once.
+
+```python
+def on_item(item):
+    if 'snapshot' in item:
+        render(item['snapshot']['status'])   # once, first
+    else:
+        append(item['event'])                # every later event, in order
+
+await session.show('live', 0, on_item)       # or an epoch-seconds float
+```
 
 ## 8. Events & Monitoring
 
@@ -1110,7 +1124,7 @@ Account management: profile, API keys, organization, members, teams, and server-
 
 ```python
 new_key = await client.account.create_key(name='ci-runner')
-await client.account.set_env('team', {'ROCKETRIDE_OPENAI_KEY': 'sk-...'}, scope_id=team_id)
+await client.account.set_env('team', {'ROCKETRIDE_MASKY_KEY': 'mky_...'}, scope_id=team_id)  # a node that still takes its own key
 ```
 
 #### What members can do vs admins
@@ -1158,6 +1172,50 @@ Billing and subscription operations: plans, checkout, portal, and compute credit
 - `async get_payouts(org_id: str) -> list[Payout]` — the org's monthly payouts as a publisher, newest first.
 - `async get_shares(app_id: str) -> PublicationShares` — the revenue shares in force for a name the caller's org publishes (`{appId, usageSharePct, developerSharePct}`); any member of the publisher org.
 - `async get_usage_by_publication(org_id: str, since: str | None = None, until: str | None = None) -> list[PublicationUsage]` — the org's OWN named-pipe usage per publication served (`pipe`, `rung`, `team`, `teamName`, `version`, `requestCount`, `credits`), descending; `since`/`until` are ISO datetimes bounding the UTC days counted; never other orgs' calls.
+
+### `client.credentials` (Agent Connections)
+
+The person's keyring, as Settings > Agent Connections uses it; no call ever returns a secret. `async types() -> list[CredentialTypeInfo]` (each `{type, label, description, fields, sendingFields}`: `sendingFields` names the fields that decide where the type's key goes, `[]` for a fixed-origin type) · `async list(*, type=None, scope=None, status=None) -> list[CredentialRecord]` (each with `id`, `type`, `fields`, `canEdit`, ...) · `async create(*, type, scope, name, secret_fields, fields=None, team_id=None)` · `async update(credential_id, *, name=None, fields=None, secret_fields=None, destination=None, status=None, scopes_loaded=None) -> CredentialRecord` · `async delete(credential_id)` · `async allow(credential_id, scopes)` · `async test(credential_id, scopes=None)` · `async choose(agent_key, node_id, changes)` · `async agents()` · `async context()`. `create` needs no `destination`.
+
+#### Updating a connection's key
+
+An `update` that sends `secret_fields` (a new key, or `{}` to clear one) must also send `destination`: the connection's sending fields as you read them, `{field: value}`. The server refuses the key when the connection will send it anywhere else after this update, so a member who moved the connection after you read it never receives your key. When the same update writes `fields` (they replace the connection's fields whole), `destination` is where the connection will send the key after it: the sending fields among those new `fields`, and for one left blank what the connection reads there then: the URL, region or labels of the origin it was saved with, as `list()` shows them for a connection saved before its type had the field, otherwise the field's default. A type with no sending fields (`sendingFields == []`) needs none; `{}` is accepted there.
+
+An `update` whose `fields` change a sending field of a connection that holds a key, without a new key, is refused: `field` `'fields.url'` (the first such field; `fields` names every one) and `requires` `'secret_fields'`, "Changing url needs the key entered again: a connection's key goes only where it was entered for". Nothing was written. Send the key again in `secret_fields` (with `destination` stating the new place); `{}` does not satisfy it, since clearing the key would leave the new place for the next key to go to unseen. A connection that holds no key moves without one.
+
+A script must read the connection, take its sending fields (named by `types()`, valued by `list()`; one the row leaves blank is read as its declared default, the `default` of its entry in the type's `fields`, so take that), check they point where it means the key to go, and send them back as `destination`. Echoing them unchecked states whatever someone else last set: a script that reads the connection and sends its fields back unchecked gets no protection from this rule. Check the address before you send a key, as the example below does.
+
+```python
+from rocketride.core.exceptions import CommandException
+
+row = next(c for c in await client.credentials.list() if c['id'] == connection_id)
+kind = next(t for t in await client.credentials.types() if t['type'] == row['type'])
+# Each sending field as the server reads it: the row's value, or its declared default when the row leaves it blank
+defaults = {f['path']: f.get('default') for f in kind['fields'] if 'path' in f}
+destination = {}
+for n in kind.get('sendingFields', []):
+    value = row['fields'].get(n)
+    value = defaults.get(n) if value in (None, '') else value
+    if value not in (None, ''):
+        destination[n] = value
+# EVERY sending field must be what you approved, not only the URL, defaults included: an unexpected caCertificate
+# would let whoever holds that CA stand in for the server. Here the key goes to this URL, with no CA of its own.
+if destination != {'url': 'https://qdrant.example.com'}:
+    raise RuntimeError(f'connection points at {destination}')
+try:
+    updated = await client.credentials.update(connection_id, secret_fields={'apikey': new_key}, destination=destination)
+    print('key goes to', updated['sendingTo'])
+except CommandException as e:
+    if e.code == 'TASK_INVALID_ARGUMENT' and e.requires == 'destination':
+        print(e.field, e.fields, e)  # read the connection again; see below
+    raise
+```
+
+The refusals (`CommandException`, `code` `TASK_INVALID_ARGUMENT`; the words name fields, never values). Only a missing `destination` and a connection that points elsewhere carry `requires` `'destination'`; a `destination` of the wrong shape carries `field` alone:
+
+- no `destination` (`requires` `'destination'`): `field` `'destination'`, "Say where this key goes: read the connection (credentials list) and send destination with its sending fields (credentials types names them as sendingFields), as you checked them";
+- not an object, or naming a field that is not a sending field (no `requires`: fix the call): `field` `'destination'`, "destination is an object of the connection's sending fields by name" / "destination names apikey: no field deciding where a qdrant connection's key goes, which are url, caCertificate";
+- not where the connection points (it was moved after you read it; `requires` `'destination'`): `field` `'destination.url'`, `fields` `['destination.url', ...]`, "This key would go elsewhere than you see: the connection's url is not what destination says. Read the connection again, check where it points, and send the key again with its sending fields as destination". Nothing was written: read the connection again, check it, and resend.
 
 ## 12. Dashboard & Tasks
 
