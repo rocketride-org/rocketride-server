@@ -472,7 +472,12 @@ Error PipelineConfig::decryptSection(json::Value &section,
     auto decryptedValues = crypto::paramTokenDecrypt(*encryptedValues);
     if (!decryptedValues) return decryptedValues.ccode();
 
-    auto secureValues = json::parse(decryptedValues->toTextView());
+    // Plain DATA, never the vars subsystem: a secure value is returned exactly
+    // as stored. Parsed with the vars-bootstrapping parse(), the decrypted
+    // content's %name% / $ENV[...] was expanded against this process's own
+    // environment, which parameter content must never reach. A secret that
+    // literally contains those sequences now comes back byte for byte.
+    auto secureValues = json::parseData(decryptedValues->toTextView());
     if (!secureValues) return secureValues.ccode();
 
     // Restore secure parameters into the config parameters
