@@ -3217,7 +3217,8 @@ def test_a_node_that_sets_the_request_variable_to_another_tree_charges_that_call
     _two_requests_cpu(m)
     m._set_current_trace(2)  # B's binding exists: its request is live
     m._set_current_trace(1)
-    variable = next(var for var in contextvars.copy_context() if var.name.startswith('rr_metrics_request_'))
+    # By its full name: earlier tests' managers leave variables of their own in this context
+    variable = next(var for var in contextvars.copy_context() if var.name == f'rr_metrics_request_{id(m)}')
     variable.set(2)
     m._add_engine_time({'gpu_compute': 400.0})
     m._set_current_trace(None)
@@ -3238,8 +3239,10 @@ def test_a_forged_manager_in_the_engine_charges_another_caller_nothing(fake_psut
     script = tmp_path / 'child.py'
     script.write_text(
         'import engLib\n'
+        'import importlib\n'
         'import ai.web.metrics as package\n'
-        'import ai.web.metrics.metrics as module\n'
+        # The submodule itself: the dotted import would bind the package's manager, also named metrics
+        "module = importlib.import_module('ai.web.metrics.metrics')\n"
         'class Forged:\n'
         '    def _build_snapshot(self):\n'
         "        return {'timers': {}, 'counters': {}, 'events': [], 'traces': {'2': {'timers': {'gpu_compute': 1e6}, "

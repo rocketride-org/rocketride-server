@@ -76,6 +76,19 @@ class TestPeriodicReport:
         threading.Event().wait(0.05)
         assert len(sent) == count  # nothing after stop()
 
+    def test_a_closed_tree_not_yet_delivered_is_sent_while_nothing_is_open(self, hooked):
+        """A closed tree whose object-end snapshot failed is sent by the next interval, not left until the next object."""
+        manager, sent, arrived = hooked
+        manager._close_trace(4)  # closed, and still here: its snapshot was never written
+        periodic = taskhook._PeriodicReport(0.01)
+        periodic.start()
+        try:
+            assert arrived.wait(2.0)
+            assert sent[0]['traces']['4']['closed'] is True
+        finally:
+            periodic.stop()
+        assert manager._build_snapshot()['traces'] == {}  # delivered: nothing more to send
+
     def test_stop_without_start_is_harmless(self, hooked):
         taskhook._PeriodicReport(0.01).stop()
 
@@ -95,7 +108,7 @@ class TestHooks:
 
         monkeypatch.setattr(taskhook, '_periodic', Periodic())
         monkeypatch.setattr(
-            taskhook, 'monitorMetrics', lambda: steps.append(('final', hooked[0]._take_snapshot().get('engine')))
+            taskhook, '_monitor', lambda: steps.append(('final', hooked[0]._take_snapshot().get('engine')))
         )
         monkeypatch.setattr(taskhook, 'EngineCpuReader', lambda: lambda: {'children_cpu_ms': 1.0})
 

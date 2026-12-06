@@ -2129,6 +2129,10 @@ class _OneRequestMeter:
     def release(self, request):
         pass
 
+    def take_excluded(self):
+        # The pool's maker runs metered (rocketlib.process._metered), which takes this first
+        return 0.0
+
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('exit', ['idle_reap', 'disconnect'])

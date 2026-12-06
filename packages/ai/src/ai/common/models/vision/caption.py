@@ -40,7 +40,7 @@ import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
-from ai.web.metrics import metrics as _metrics  # the engine's own reference (R389)
+from ai.web.metrics import _metrics  # the engine's own reference, never the public name (R389)
 from ai.common.utils.image_utils import image_to_bytes
 from ai.common.utils.cuda_utils import pick_torch_device, pick_torch_dtype, model_gpu_gb
 from ..base import BaseLoader, get_model_server_address, ModelClient
@@ -339,12 +339,21 @@ class Captioner:
         """
         result: List[Optional[str]] = [None]
         error: List[Optional[BaseException]] = [None]
+        # The request this call works for, read here: on a request step's
+        # thread the engine's step mark wins over any context node code runs
+        # this call in (one captured under another request), and the worker
+        # is a step of that request, so its GPU time lands there alone (R389)
+        request = _metrics._current()
 
         def _work():
+            step = _metrics._begin_step(request) if request is not None else None
             try:
                 result[0] = self._infer_local(image, task)
             except BaseException as exc:  # propagated to the caller after join
                 error[0] = exc
+            finally:
+                if step is not None:
+                    _metrics._end_step(step)
 
         # The worker runs in a copy of this context: the request it works for
         # rides it, so the GPU time _infer_local books lands on that request

@@ -362,7 +362,23 @@ def _node_names(table: Dict[str, Any]) -> int:
     return sum(1 for name in table if not is_engine_name(name))
 
 
-def _plain_event(value: Any, depth: int = 0) -> Any:
+class _EventTooLarge(Exception):
+    """An event found, while it was copied, to take more than ``CONST_EVENTS_BYTES`` as JSON: it can never be held."""
+
+
+def _spend(budget: List[int], size: int) -> None:
+    """
+    Take ``size`` bytes from an event's budget (a one-item list); past zero, the event cannot fit.
+
+    Raises:
+        _EventTooLarge: The budget is spent.
+    """
+    budget[0] -= size
+    if budget[0] < 0:
+        raise _EventTooLarge()
+
+
+def _plain_event(value: Any, depth: int = 0, budget: Optional[List[int]] = None) -> Any:
     """
     A deep, plain copy of an event value the engine can write as JSON.
 
@@ -370,31 +386,42 @@ def _plain_event(value: Any, depth: int = 0) -> Any:
     was recorded; checked, so nothing in it stops a snapshot (R389). Bounded:
     a string is cut at ``CONST_EVENT_STRING_MAX`` characters and a list or
     dict keeps its first ``CONST_EVENT_BREADTH`` items, so no event of
-    innocent data is refused for its size.
+    innocent data is refused for its size. The copy stops as soon as the
+    fewest bytes its JSON could take pass ``budget``: one list repeated in
+    every position fits the depth and breadth bounds and still copies and
+    writes into gigabytes.
 
     Args:
         value: The value.
         depth: How deeply it is nested.
+        budget: The bytes left, a one-item list shared by the whole copy;
+            None for ``CONST_EVENTS_BYTES``.
 
     Returns:
         The copy: None, a bool, an int, a float, a str, a list or a dict.
 
     Raises:
         ValueError: Something in it the engine cannot write.
+        _EventTooLarge: Its JSON would take more than the budget.
     """
+    if budget is None:
+        budget = [_EVENTS_BYTES]
     if depth > _EVENT_DEPTH:
         raise ValueError(f'an event nests at most {_EVENT_DEPTH} levels')
     if value is None or isinstance(value, bool):
+        _spend(budget, 4)
         return value
     if isinstance(value, numbers.Integral):
         number = int(value)
         if abs(number) > _COUNTER_MAX:
             raise ValueError(f'an event holds whole numbers up to {_COUNTER_MAX} either way')
+        _spend(budget, 1)
         return number
     if isinstance(value, numbers.Real):
         real = float(value)
         if not math.isfinite(real):
             raise ValueError('an event holds finite numbers only')
+        _spend(budget, 1)
         return real
     if isinstance(value, str):
         # The plain string itself, cut to its bound: a str subclass decides nothing
@@ -403,16 +430,20 @@ def _plain_event(value: Any, depth: int = 0) -> Any:
             str.encode(text, 'utf-8')
         except UnicodeEncodeError:
             raise ValueError('an event holds valid UTF-8 strings only') from None
+        _spend(budget, len(text) + 2)
         return text
     if isinstance(value, (list, tuple)):
-        return [_plain_event(item, depth + 1) for _, item in zip(range(_EVENT_BREADTH), value)]
+        _spend(budget, 2)
+        return [_plain_event(item, depth + 1, budget) for _, item in zip(range(_EVENT_BREADTH), value)]
     if isinstance(value, dict):
+        _spend(budget, 2)
         plain = {}
         for _, (key, item) in zip(range(_EVENT_BREADTH), value.items()):
             name = _valid_name(key)
             if name is None:
                 raise ValueError(f'an event key is a string of 1 to {_NAME_MAX} characters, valid UTF-8')
-            plain[name] = _plain_event(item, depth + 1)
+            _spend(budget, len(name) + 3)
+            plain[name] = _plain_event(item, depth + 1, budget)
         return plain
     raise ValueError(f'an event holds None, booleans, numbers, strings, lists and dicts, not {type(value).__name__}')
 
@@ -957,6 +988,20 @@ class MetricsManager:
         with self._lock:
             return any(not bucket['closed'] for bucket in self._traces.values())
 
+    def _has_undelivered_traces(self) -> bool:
+        """
+        Whether any request tree is still here: open, or closed and not yet carried by a written snapshot.
+
+        The engine's alone (R389): the periodic snapshot sends while this
+        holds, so a closed tree whose snapshot could not be written is sent
+        again while the engine is idle, not only when the next object ends.
+
+        Returns:
+            True while a tree's bucket remains.
+        """
+        with self._lock:
+            return bool(self._traces)
+
     def _trace_timer(self, trace_id: int, name: str) -> float:
         """
         The milliseconds booked under ``name`` for one request tree so far.
@@ -1185,7 +1230,13 @@ class MetricsManager:
         """
         if not isinstance(data, dict):
             raise ValueError(f'an event is a dict, not {type(data).__name__}')
-        plain = _plain_event(data)
+        try:
+            plain = _plain_event(data)
+        except _EventTooLarge:
+            # Too large to hold even alone: left out as soon as that is known, never copied whole
+            with self._lock:
+                self._drop_events(1)
+            return
         size = len(json.dumps(plain, ensure_ascii=False).encode('utf-8'))
         with self._lock:
             if len(self._events) >= _EVENTS_MAX or self._events_bytes + size > _EVENTS_BYTES:

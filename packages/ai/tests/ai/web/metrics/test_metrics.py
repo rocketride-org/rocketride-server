@@ -240,8 +240,8 @@ class TestReset:
         m._count_engine('gpu_inference_count', 5)
         m.event({'test': True})
 
-        # Verify they're populated
-        report = m._take_snapshot()
+        # Verify they're populated; built, not written, so the event stays for _reset() to clear
+        report = m._build_snapshot()
         assert len(report['timers']) > 0
         assert len(report['counters']) > 0
         assert len(report['events']) > 0

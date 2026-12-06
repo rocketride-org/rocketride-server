@@ -1087,9 +1087,22 @@ class TestPools:
         scope.close()
         assert worker.poll() is not None
 
-    def test_start_up_is_unpaid_by_default(self, meter):
-        """Today's billing is the default (R389): RR_POOL_STARTUP_BILLED unset, create() is charged to no request."""
-        assert process._POOL_STARTUP_BILLED is False
+    def test_the_switch_unset_reads_unpaid(self, tmp_path):
+        """Today's billing is the default (R389): an engine started with RR_POOL_STARTUP_BILLED unset reads it unpaid."""
+        script = tmp_path / 'child.py'
+        script.write_text(
+            "from rocketlib import process\nprint(f'BILLED {process._POOL_STARTUP_BILLED!r}', flush=True)\n",
+            encoding='utf-8',
+        )
+        env = {name: value for name, value in os.environ.items() if name != process.CONST_POOL_STARTUP_BILLED_ENV}
+        done = subprocess.run(
+            [sys.executable, str(script)], capture_output=True, env=env, timeout=180, text=True, errors='replace'
+        )
+        assert 'BILLED False' in done.stdout.splitlines(), done.stdout + done.stderr
+
+    def test_start_up_is_unpaid_with_the_switch_off(self, meter, monkeypatch):
+        """With the switch off (its default), create() is charged to no request, whatever this test process was started with."""
+        monkeypatch.setattr(process, '_POOL_STARTUP_BILLED', False)
 
         def create():
             _burn(0.1)
@@ -1153,6 +1166,63 @@ class TestPoolRules:
         scope.close()
         assert process.pool_create_overruns == 2
         assert len(warned) == 1 and 'still running' in warned[0]
+
+    def test_a_create_that_raises_timeout_error_is_its_own_failure_not_an_overrun(self, meter, monkeypatch):
+        """On Python 3.11+ a future's timeout is the builtin TimeoutError: create() raising it at once is no overrun."""
+        monkeypatch.setattr(process, 'pool_create_overruns', 0)
+
+        def create():
+            raise TimeoutError('the model server did not answer')
+
+        scope = process.PoolScope(shared=False)
+        scope.define_pool('w', create=create, max_items=1)
+        with pytest.raises(TimeoutError, match='did not answer'):
+            scope.get('w', timeout=5)
+        assert process.pool_create_overruns == 0
+        scope.close()
+
+    def test_a_billed_creates_cpu_is_booked_before_the_take_returns(self, meter, monkeypatch):
+        """The item is handed over only after create()'s CPU is booked: the take's request carries it as get returns."""
+        monkeypatch.setattr(process, '_POOL_STARTUP_BILLED', True)
+        book = meter.add_time_to
+
+        def slow_booking(request, timers):
+            time.sleep(0.3)  # the maker's booking lands late
+            book(request, timers)
+
+        monkeypatch.setattr(meter, 'add_time_to', slow_booking)
+
+        def create():
+            _burn(0.05)
+            return _Thing()
+
+        scope = process.PoolScope(shared=False)
+        scope.define_pool('w', create=create, max_items=1)
+        meter.request.set(19)
+        item = scope.get('w', timeout=5)
+        assert meter.total(19, 'cpu_thread') >= 40.0
+        scope.put('w', item, discard=True)
+        scope.close()
+
+    def test_a_thread_started_in_begin_global_cannot_define_a_pool_after_it(self, meter):
+        """The window closes with beginGlobal: a thread that copied its context then is refused once it has ended."""
+        go = threading.Event()
+        outcome = []
+
+        def later():
+            go.wait(5)
+            try:
+                process.PoolScope(shared=False).define_pool('late', create=_Thing, max_items=1)
+                outcome.append('defined')
+            except RuntimeError:
+                outcome.append('refused')
+
+        with process._defining_pools():  # as beginGlobal runs
+            worker = process.MeteredThread(later)
+            worker.start()
+        go.set()
+        worker.join(5)
+        assert outcome == ['refused']
 
 
 # ============================================================================

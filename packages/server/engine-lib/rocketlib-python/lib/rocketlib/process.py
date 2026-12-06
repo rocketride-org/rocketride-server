@@ -217,8 +217,12 @@ def _set_meter(meter: Optional[ProcessMeter]) -> None:
     _meter = meter if meter is not None else _NoMeter()
 
 
-#: True while a node global's ``beginGlobal`` runs (rocketlib.filters): the only place a pool is defined (R389)
-_IN_BEGIN_GLOBAL: contextvars.ContextVar[bool] = contextvars.ContextVar('rr_in_begin_global', default=False)
+#: The window of the block running now, open while a node global's ``beginGlobal`` runs (rocketlib.filters): the
+#: only place a pool is defined (R389). A one-item list the block closes as it ends, so a thread or executor work
+#: that copied this context while the block ran (``self.process.thread``) is refused once it has ended
+_IN_BEGIN_GLOBAL: contextvars.ContextVar[Optional[List[bool]]] = contextvars.ContextVar(
+    'rr_in_begin_global', default=None
+)
 
 
 @contextmanager
@@ -235,10 +239,13 @@ def _defining_pools(allowed: bool = True) -> Iterator[None]:
     Args:
         allowed: Whether a pool may be defined inside the block.
     """
-    token = _IN_BEGIN_GLOBAL.set(allowed)
+    window = [allowed]
+    token = _IN_BEGIN_GLOBAL.set(window)
     try:
         yield
     finally:
+        # Closed for every context copied from the block, not only this one
+        window[0] = False
         _IN_BEGIN_GLOBAL.reset(token)
 
 
@@ -1039,8 +1046,8 @@ class ProcessPool:
         charged to no request and its processes are charged only what they
         use from this take on. Set: ``create()`` runs charged to this take's
         request, and its processes are charged everything they used, start-up
-        included. Either way ``create()`` may take at most
-        ``CONST_POOL_CREATE_SECONDS``.
+        included. Either way a ``create()`` still running after
+        ``CONST_POOL_CREATE_SECONDS`` is named and waited for, never failed.
 
         Args:
             timeout: Seconds to wait for a free item; None waits as long as it takes.
@@ -1051,8 +1058,7 @@ class ProcessPool:
             The item.
 
         Raises:
-            TimeoutError: No item was free in time, or ``create()`` ran past
-                ``CONST_POOL_CREATE_SECONDS``.
+            TimeoutError: No item was free in time.
             RuntimeError: The pool is closed, or closed while the item was made.
             ValueError: ``create()`` returned an object that is already out.
         """
@@ -1190,7 +1196,7 @@ class ProcessPool:
 
     def _make(self, request: Optional[int]) -> _Item:
         """
-        Make an item, ``create()`` charged to ``request`` (None: to no request), within ``CONST_POOL_CREATE_SECONDS``.
+        Make an item, ``create()`` charged to ``request`` (None: to no request).
 
         It is made on a thread of its own, not on the metered pool: a caller
         that is itself a worker of that pool must never wait for a free one.
@@ -1204,26 +1210,29 @@ class ProcessPool:
         A ``create()`` still running after ``CONST_POOL_CREATE_SECONDS`` is
         named (logged once per pool, counted in ``pool_create_overruns``) and
         waited for: a slow legitimate load (a cold model download) is never
-        failed (R389).
+        failed (R389). The item is handed over only once the CPU ``create()``
+        used is booked, so the take's request carries it before the take
+        returns.
 
         Args:
             request: The request ``create()`` is charged to, or None.
         """
         made: Future = Future()
+        item: List[_Item] = []
 
         def make() -> None:
             procs: List[MeteredPopen] = []
             token = _CAPTURE.set(procs)
             try:
-                made.set_result(_Item(self._create(), procs))
-            except BaseException as e:
+                item.append(_Item(self._create(), procs))
+            except BaseException:
                 # A create() that failed after starting processes: nothing
                 # else holds them, so they are ended before its slot is freed
                 try:
                     _close_procs(procs)
                 except Exception:
                     pass
-                made.set_exception(e)
+                raise
             finally:
                 _CAPTURE.reset(token)
 
@@ -1232,12 +1241,35 @@ class ProcessPool:
         # what create() books (a model's GPU) is the taker's request's too,
         # and the thread's CPU is booked to it (R389, Rod's item 58)
         context = contextvars.copy_context() if request is not None else contextvars.Context()
-        maker = threading.Thread(target=_metered(make, request, context), name=f'rr-pool-{self.name}', daemon=True)
+        metered = _metered(make, request, context)
+
+        def maker_run() -> None:
+            # _metered books create()'s CPU as it returns: the outcome is set after, never before
+            try:
+                metered()
+            except BaseException as e:
+                if not item:
+                    made.set_exception(e)
+                    return
+                # The item was made and only its booking failed: the take still gets it
+                made.set_result(item[0])
+                from .engine import warning
+
+                warning(f'Pool "{self.name}": booking the CPU create() used failed: {e}')
+                return
+            made.set_result(item[0])
+
+        maker = threading.Thread(target=maker_run, name=f'rr-pool-{self.name}', daemon=True)
         maker.start()
         # The caller waits for the item, which burns no CPU, for so long
         try:
             return made.result(timeout=CONST_POOL_CREATE_SECONDS)
         except FutureTimeoutError:
+            # Done after all: create() itself raised TimeoutError (on Python
+            # 3.11+ the same class), its own failure, or it finished just as
+            # the wait ran out. Its own outcome either way, no overrun
+            if made.done():
+                return made.result()
             # Named, never failed: a slow legitimate create() (a cold model
             # download) runs on, and the take waits for its item
             global pool_create_overruns
@@ -1387,7 +1419,8 @@ class PoolScope:
                 engine pool of this name has another ``max_items``.
             RuntimeError: Not in ``beginGlobal``.
         """
-        if not _IN_BEGIN_GLOBAL.get():
+        window = _IN_BEGIN_GLOBAL.get()
+        if window is None or not window[0]:
             raise RuntimeError(f'Pool "{name}": pools are defined in beginGlobal, and nowhere else')
         with self._lock:
             pool = self._pools.get(name)

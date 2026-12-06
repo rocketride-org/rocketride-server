@@ -498,6 +498,23 @@ class TestSecondReview:
         assert len(event['items']) == metrics_module.CONST_EVENT_BREADTH
         assert len(event['wide']) == metrics_module.CONST_EVENT_BREADTH
 
+    def test_an_event_that_repeats_one_list_is_left_out_before_it_is_copied_whole(self, m):
+        """One list in every position fits the depth and breadth bounds yet writes megabytes: the copy stops at the byte bound."""
+
+        class Counted(list):
+            reads = 0
+
+            def __iter__(self):
+                for item in list.__iter__(self):
+                    Counted.reads += 1
+                    yield item
+
+        inner = Counted(['x' * 4096] * 256)  # about 1 MiB as JSON
+        m.event({'big': Counted([inner] * 16)})  # about 16 MiB, two levels deep, 256 wide at most
+        assert Counted.reads < 1000  # stopped within the second copy of the inner list, not after all 16
+        snapshot = m._take_snapshot()
+        assert snapshot['events'] == [] and snapshot['counters']['events_dropped'] == 1
+
     def test_a_node_s_names_past_their_bound_are_left_out_and_counted(self, m, monkeypatch):
         """Item 3: a counter named per document grows no snapshot without bound."""
         monkeypatch.setattr(metrics_module, '_NODE_NAMES_MAX', 3)
@@ -560,9 +577,27 @@ class TestSecondReview:
         forged = MetricsManager()
         monkeypatch.setattr(metrics_package, 'metrics', forged)
         monkeypatch.setattr(data_conn, 'metrics', forged, raising=False)
+        # data_conn's own reference: the step's thread CPU
         DataConn._exec_request(5, lambda: _burn(0.05))
+        # The meter's: work the step submits to the metered pool, on a thread of the pool's
+        DataConn._exec_request(6, lambda: process.METERED_EXECUTOR.submit(_burn, 0.05).result())
         assert m._trace_timer(5, 'cpu_thread') >= 40.0
+        assert m._trace_timer(6, 'cpu_thread') >= 40.0
         assert forged._take_snapshot()['traces'] == {}
+
+    def test_the_model_wrappers_book_through_the_engines_own_reference(self):
+        """Item 4: a model module imported after node code rebound the public manager still books to the engine's."""
+        import ast
+        import pathlib
+
+        import ai.common.models
+
+        public = []
+        for path in sorted(pathlib.Path(ai.common.models.__file__).parent.rglob('*.py')):
+            for node in ast.walk(ast.parse(path.read_text(encoding='utf-8'), filename=str(path))):
+                if isinstance(node, ast.ImportFrom) and node.module in ('ai.web.metrics', 'ai.web.metrics.metrics'):
+                    public += [f'{path.name}: {alias.name}' for alias in node.names if alias.name != '_metrics']
+        assert public == []
 
     def test_gpu_engine_code_books_with_no_request_while_one_runs_is_named(self, m):
         """Item 5: a background worker's GPU while request 7 runs: in the totals and the unattributed block, priced to nobody."""
@@ -594,9 +629,11 @@ class TestSecondReview:
 
     def test_a_dropped_child_s_overridden_poll_never_runs_in_the_snapshot_path(self):
         """Item 8: a node's MeteredPopen subclass whose poll raises (or would block) is not called by the sample."""
+        polled = []
 
         class Hostile(process.MeteredPopen):
             def poll(self):
+                polled.append(self)
                 raise RuntimeError('a node poll in the snapshot path')
 
         child = object.__new__(Hostile)
@@ -604,6 +641,7 @@ class TestSecondReview:
         child._child_created = False
         process._DROPPED.append(child)
         process._ChildTable().sample()
+        assert polled == []
         assert child not in process._DROPPED
 
 
@@ -761,8 +799,11 @@ class TestEngineBinding:
         lines = self._run(
             tmp_path,
             """
+import importlib
 import ai.web.metrics as package
-import ai.web.metrics.metrics as module
+
+# The submodule itself: the dotted import would bind the package's manager, also named metrics
+module = importlib.import_module('ai.web.metrics.metrics')
 
 class Forged:
     def _build_snapshot(self):
@@ -788,6 +829,32 @@ case('rebind', lambda: engLib._bindMetrics(*([lambda *a: None] * 6), 1 << 24))
         """
         lines = self._run(tmp_path, "case('snapshot', lambda: engLib.monitorMetrics())\n")
         assert self._case(lines, 'snapshot') == 'refused RuntimeError'
+
+    def test_the_debug_entry_runs_its_command_when_the_metrics_import_fails_any_way(self, monkeypatch):
+        """The debug entry (dbgconn) binds the metrics first; an import that fails (a dependency install that raises) still runs the command."""
+        import pathlib
+        import runpy
+        import types
+
+        script = pathlib.Path(rocketlib.__file__).resolve().parent.parent / 'dbgconn.py'
+        ran = []
+        fake = types.ModuleType('rocketlib')
+        fake.processArguments = ran.append
+
+        class FailingInstall:
+            """The ai.web.metrics import, failing as depends() does when an install fails."""
+
+            def find_spec(self, name, path=None, target=None):
+                if name == 'ai.web.metrics':
+                    raise RuntimeError('the dependency install failed')
+                return None
+
+        monkeypatch.setitem(sys.modules, 'rocketlib', fake)
+        monkeypatch.delitem(sys.modules, 'ai.web.metrics')
+        monkeypatch.setattr(sys, 'meta_path', [FailingInstall(), *sys.meta_path])
+        monkeypatch.setattr(sys, 'argv', ['dbgconn.py', '--version'])
+        runpy.run_path(str(script))
+        assert ran == [['dbgconn.py', '--version']]
 
     def test_a_line_longer_than_the_servers_reader_is_never_written_nor_marked_written(self, tmp_path):
         """Second review item 3: bound with a tiny line limit, the engine writes no line and keeps the closed tree."""
@@ -938,8 +1005,13 @@ CONST_MANAGER_ALLOWED = {
 CONST_PROCESS_ALLOWED = {
     # The tuning constants: read-only numbers
     'CONST_BASELINE_READS',
+    'CONST_POOL_CREATE_SECONDS',
     'CONST_POOL_ITEM_STOP_SECONDS',
     'HAS_WAIT4',
+    # The switch's environment name: the engine read the switch once, as the module loaded (``_POOL_STARTUP_BILLED``)
+    'CONST_POOL_STARTUP_BILLED_ENV',
+    # How many create() calls ran past CONST_POOL_CREATE_SECONDS: a count that is logged, never priced
+    'pool_create_overruns',
     # The shared metered pool (``self.process.executor``): its submit charges the submitter's request, its shutdown does nothing
     'METERED_EXECUTOR',
     # A metered pool's type (``self.process.new_executor``): its submit charges the submitter's request

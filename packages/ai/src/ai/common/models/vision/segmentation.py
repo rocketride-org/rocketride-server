@@ -41,7 +41,7 @@ import os
 import time
 from typing import Any, Dict, List, Optional, Tuple, Union
 
-from ai.web.metrics import metrics as _metrics  # the engine's own reference (R389)
+from ai.web.metrics import _metrics  # the engine's own reference, never the public name (R389)
 from ai.common.utils.image_utils import image_to_bytes
 from ai.common.utils.cuda_utils import pick_torch_device, model_gpu_gb
 from ..base import BaseLoader, get_model_server_address, ModelClient

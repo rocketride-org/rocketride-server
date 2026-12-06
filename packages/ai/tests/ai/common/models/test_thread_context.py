@@ -8,6 +8,7 @@ fix and sweep the package for any thread or executor started without it.
 """
 
 import ast
+import contextvars
 import pathlib
 
 import ai.common.models
@@ -117,3 +118,22 @@ def test_the_caption_watchdog_runs_inference_in_the_callers_context(monkeypatch)
         metrics._set_current_trace(previous)
 
     assert seen == [42]
+
+
+def test_the_caption_watchdog_books_to_the_step_in_a_context_captured_under_another_request(monkeypatch):
+    """Node code runs caption() in request B's captured context during A's step: the GPU time is A's, never B's (R389)."""
+    seen = []
+    captioner = Captioner.__new__(Captioner)
+    monkeypatch.setattr(
+        captioner, '_infer_local', lambda image, task: seen.append(metrics.current_trace()) or 'a cat', raising=False
+    )
+    previous = metrics._set_current_trace(43)  # request B's binding, captured by node code
+    captured = contextvars.copy_context()
+    metrics._set_current_trace(previous)
+    step = metrics._begin_step(44)  # request A's step on this thread
+    try:
+        assert captured.run(captioner._caption_local, object(), 'caption') == 'a cat'
+    finally:
+        metrics._end_step(step)
+
+    assert seen == [44]

@@ -79,7 +79,7 @@ from .metrics import metrics as _metrics
 
 
 class _PeriodicReport:
-    """A snapshot every ``interval`` seconds while a request tree is open, on a thread of its own."""
+    """A snapshot every ``interval`` seconds while a request tree is not yet delivered, on a thread of its own."""
 
     def __init__(self, interval: float) -> None:
         """
@@ -112,14 +112,15 @@ class _PeriodicReport:
 
     def _run(self, stop: threading.Event) -> None:
         """
-        Send a snapshot each interval while a request tree is open, until stopped.
+        Send a snapshot each interval while a request tree is open or not yet delivered, until stopped.
 
         Args:
             stop: Set to end the loop.
         """
         while not stop.wait(self._interval):
-            # Nothing is open: the object-end snapshots already carry everything
-            if not _metrics.has_open_traces():
+            # Every tree delivered: the object-end snapshots already carried
+            # everything. A closed tree whose snapshot failed is sent again here
+            if not _metrics._has_undelivered_traces():
                 continue
             try:
                 # The linked child processes' CPU so far, booked to their requests
