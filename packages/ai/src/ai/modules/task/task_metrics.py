@@ -219,6 +219,12 @@ class ControlUsage:
             request's own figures post its GPU alone
             (``TaskMetrics._trace_priced``).
         shown_custom: The same, for every other metered name.
+        advisory: Every count added for it from outside the snapshot
+            (``add_control_usage``: the egress proxy's LLM tokens and egress
+            bytes), by counter name, for as long as the entry lives: what its
+            own status shows as ``advisoryUsage`` (R520). Counts, never
+            tokens: they only grow, and pricing never reads them (it reads
+            ``counters``, which each report empties).
         ended: Its control released this engine: the entry is dropped once
             everything it used is posted.
     """
@@ -230,6 +236,7 @@ class ControlUsage:
     counters: Dict[str, float] = field(default_factory=dict)
     shown: Dict[str, float] = field(default_factory=dict)
     shown_custom: Dict[str, float] = field(default_factory=dict)
+    advisory: Dict[str, int] = field(default_factory=dict)
     ended: bool = False
 
 
@@ -1522,7 +1529,9 @@ class TaskMetrics:
 
         The next billing report converts it at the rates (allow-listed names
         only, ``_priced``) and posts it under the control's paying unit with
-        ``requests=0``. A control this engine has not yet
+        ``requests=0``. The counters are also kept, as counts, in what the
+        control's own status shows (``ControlUsage.advisory``, R520), whether
+        or not a rate prices them. A control this engine has not yet
         seen a request of (a listener whose own loop calls its provider, R90)
         is booked under the control's own attribution (``attribute_control``);
         the usage is dropped only when nobody can say who the control is.
@@ -1546,6 +1555,11 @@ class TaskMetrics:
             control.timers[name] = control.timers.get(name, 0.0) + float(value)
         for name, value in (counters or {}).items():
             control.counters[name] = control.counters.get(name, 0.0) + float(value)
+            # Shown as measured, never priced from here; a count that is not positive adds nothing to a figure
+            # that only grows
+            count = int(value)
+            if count > 0:
+                control.advisory[name] = control.advisory.get(name, 0) + count
         return True
 
     def _control(self, usage: TraceUsage) -> ControlUsage:
@@ -1962,6 +1976,35 @@ class TaskMetrics:
             1,
         )
         return body
+
+    def control_advisory(self, control_key: str) -> Optional[Dict[str, int]]:
+        """
+        The counts measured for one control on this engine so far, by counter name (R520).
+
+        The egress proxy's LLM tokens and egress bytes, as ``add_control_usage``
+        booked them: shown, never charged. Each holder sees its own control's
+        counts only, the engine's owner included, so nothing crosses an org.
+
+        Args:
+            control_key: The control's registry key.
+
+        Returns:
+            A copy of the counts, or None when the control has no entry here.
+        """
+        control = self._controls.get(control_key)
+        return dict(control.advisory) if control is not None else None
+
+    def all_control_advisory(self) -> Dict[str, Dict[str, int]]:
+        """
+        The counts of every control still on this engine, as ``control_advisory`` shows each.
+
+        Read with ``all_control_tokens`` once the final report is through, so a
+        control's status keeps its counts after the metrics are gone.
+
+        Returns:
+            ``{control_key: {counter name: count}}``.
+        """
+        return {key: dict(control.advisory) for key, control in self._controls.items()}
 
     def all_control_tokens(self) -> Dict[str, Dict[str, Any]]:
         """

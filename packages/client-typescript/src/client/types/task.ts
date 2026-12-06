@@ -330,6 +330,14 @@ export interface TASK_STATUS {
 	/** Cumulative token usage for CPU, memory, GPU (100 tokens = $1.00) */
 	tokens: TASK_TOKENS;
 
+	/**
+	 * Counts measured for this caller and not charged, by counter name (R520): the egress proxy's LLM tokens
+	 * (`llm.input:<provider>:<model>`, `llm.output`, `llm.cache_read`, `llm.cache_write`) and egress bytes
+	 * (`egress.bytes_in:<provider>`, `egress.bytes_out`). Cumulative for the run like `tokens`; only the
+	 * caller's own control, never an engine-wide total. Absent from an older server.
+	 */
+	advisoryUsage?: Record<string, number>;
+
 	// Run analytics (server-accumulated from trace events while tracing is
 	// enabled; empty when pipelineTraceLevel is 'none'). Computed at the
 	// supervisor where every event is born, so status-at-position reads are

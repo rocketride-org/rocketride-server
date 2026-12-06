@@ -288,6 +288,7 @@ def test_a_shared_engines_holder_sees_its_own_tokens_never_the_engines_sum():
         is_live=True,
         shared=True,
         control_tokens=lambda key: own if key == 'ctrl-a' else None,
+        control_advisory=lambda key: None,
         get_status=lambda: SimpleNamespace(model_dump=lambda: {'tokens': {'total': 9.0}}),
     )
     control.engine_starting = False
@@ -299,6 +300,42 @@ def test_a_shared_engines_holder_sees_its_own_tokens_never_the_engines_sum():
     control.task.shared = False
     assert control.own_tokens() is None
     assert control.project_status({'tokens': {'total': 9.0}}, shared=False, tokens=own)['tokens'] == {'total': 9.0}
+
+
+@pytest.mark.parametrize('shared', [True, False], ids=['shared', 'private'])
+def test_every_holder_sees_only_its_own_measured_counts_the_engines_owner_included(shared):
+    """R520: ``advisoryUsage`` is the holder's own control's counts on a shared engine and a private one alike.
+
+    There is no engine-wide map: a shared engine serves callers of other
+    orgs, and nothing crosses an org. Whatever the engine's body carries
+    under the name is replaced, and a control with nothing kept shows ``{}``.
+    """
+    counts = {'ctrl-a': {'llm.input:openai:gpt-4o': 1500}, 'ctrl-b': {'egress.bytes_in:openai': 4096}}
+    engine_body = {'tokens': {'total': 9.0}, 'advisoryUsage': {'llm.input:openai:gpt-4o': 999999}}
+    task = SimpleNamespace(
+        dormant_reason=None,
+        state=None,
+        is_live=True,
+        shared=shared,
+        control_tokens=lambda key: None,
+        control_advisory=lambda key: counts.get(key),
+        get_status=lambda: SimpleNamespace(model_dump=lambda: dict(engine_body)),
+    )
+    views = {}
+    for key in ('ctrl-a', 'ctrl-b', 'ctrl-c'):
+        control = TaskControl()
+        control.key = key
+        control.task = task
+        control.engine_starting = False
+        views[key] = control.status_view()['advisoryUsage']
+        assert control.project_status(dict(engine_body), shared, advisory=counts.get(key))['advisoryUsage'] == (
+            counts.get(key) or {}
+        )
+
+    assert views == {'ctrl-a': counts['ctrl-a'], 'ctrl-b': counts['ctrl-b'], 'ctrl-c': {}}
+    # The body handed out is a copy: changing it changes nothing kept
+    views['ctrl-a']['llm.input:openai:gpt-4o'] = 0
+    assert counts['ctrl-a'] == {'llm.input:openai:gpt-4o': 1500}
 
 
 def test_project_status_expands_the_notes_placeholders_with_the_controls_own_address():

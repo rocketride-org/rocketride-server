@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV15 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-06T06:36:54.188Z
-// Source commit: da92b220a3fb99ffbb1f3ce3b4e51da80a95ae1d
+// Generated:     2026-12-06T18:22:26.410Z
+// Source commit: 3cfb8e82b890bbdbdd9a1cd2665ba08d0856f0dd
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -4565,6 +4565,13 @@ export interface TASK_STATUS {
     metrics: TASK_METRICS;
     /** Cumulative token usage for CPU, memory, GPU (100 tokens = $1.00) */
     tokens: TASK_TOKENS;
+    /**
+     * Counts measured for this caller and not charged, by counter name (R520): the egress proxy's LLM tokens
+     * (`llm.input:<provider>:<model>`, `llm.output`, `llm.cache_read`, `llm.cache_write`) and egress bytes
+     * (`egress.bytes_in:<provider>`, `egress.bytes_out`). Cumulative for the run like `tokens`; only the
+     * caller's own control, never an engine-wide total. Absent from an older server.
+     */
+    advisoryUsage?: Record<string, number>;
     /** Per-component timing accumulated this run (requires tracing). */
     componentStats?: Record<string, TASK_STATUS_COMPONENT_STAT>;
     /** The 10 slowest completions this run, slowest first (requires tracing). */

@@ -501,7 +501,10 @@ class MonitorCommands(DAPConn):
                             event='apaevt_status_update',
                             id=control.id,
                             body=control.project_status(
-                                control.task.get_status().model_dump(), control.task.shared, control.own_tokens()
+                                control.task.get_status().model_dump(),
+                                control.task.shared,
+                                control.own_tokens(),
+                                control.own_advisory(),
                             ),
                         )
                 elif project_id is not None and source is not None:

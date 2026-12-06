@@ -3524,6 +3524,78 @@ def test_llm_egress_and_cpu_memory_post_nothing_while_cpu_time_gpu_time_and_gpu_
     assert status.tokens.custom == {} and tm.control_tokens('a')['custom'] == {}
 
 
+# ---------------------------------------------------------------------------
+# R520: the egress proxy's counts, kept for each control's own status and never priced
+# ---------------------------------------------------------------------------
+
+
+def _known_controls(tm, *keys):
+    """Controls the engine can name though none of their trees reached a snapshot (a listener's own loop, R90)."""
+    tm._attribute_control = lambda key: _owned_by(key) if key in keys else None
+
+
+@pytest.mark.parametrize('shared', [True, False], ids=['shared', 'private'])
+def test_the_proxys_counts_grow_across_reports_and_a_rate_row_on_them_still_posts_nothing(
+    fake_psutil, no_gpu, monkeypatch, shared
+):
+    """R520 (Status's condition): the counts only grow while the metrics live, and pricing never reads them.
+
+    Each count name has a rate row, and two reports run: nothing is posted,
+    no owner line names them, no token field shows them, and the control's
+    own counts hold everything the proxy added, while the pricing buffer
+    (``counters``) is empty after each report.
+    """
+    rates = {**_TEST_BILLING_RATES, _LLM_INPUT: 0.001, _EGRESS_IN: 0.001}
+    monkeypatch.setattr(sys.modules['ai.account'].account.get_billing_rates, 'return_value', rates)
+    tm, status, posts = _engine_metrics(fake_psutil, {}, shared=shared)
+    _known_controls(tm, 'a')
+
+    assert tm.add_control_usage('a', counters={_LLM_INPUT: 1500, _EGRESS_IN: 4096}) is True
+    first = _report(tm, monkeypatch)
+    assert tm.control_advisory('a') == {_LLM_INPUT: 1500, _EGRESS_IN: 4096}
+    assert tm._controls['a'].counters == {}
+
+    tm.add_control_usage('a', counters={_LLM_INPUT: 500})
+    second = _report(tm, monkeypatch)
+    assert tm.control_advisory('a') == {_LLM_INPUT: 2000, _EGRESS_IN: 4096}
+    assert tm._controls['a'].counters == {}
+
+    assert posts == []
+    lines = {call.kwargs['description'] for debit in (first, second) for call in debit.await_args_list}
+    assert not lines & {_LLM_INPUT, _EGRESS_IN}, lines
+    assert status.tokens.custom == {} and tm.control_tokens('a')['custom'] == {}
+
+
+def test_a_count_that_is_not_positive_adds_nothing_to_what_only_grows(fake_psutil, no_gpu):
+    tm, _status = _make_metrics(fake_psutil)
+    _known_controls(tm, 'a')
+    tm.add_control_usage('a', counters={_LLM_INPUT: 10})
+    tm.add_control_usage('a', counters={_LLM_INPUT: 0, _EGRESS_IN: -5})
+    assert tm.control_advisory('a') == {_LLM_INPUT: 10}
+
+
+def test_each_control_reads_only_its_own_counts_and_a_copy_of_them(fake_psutil, no_gpu):
+    """Nothing crosses a control (so nothing crosses an org): a holder's counts are its own, and handed out as copies."""
+    tm, _status = _make_metrics(fake_psutil)
+    _known_controls(tm, 'a', 'b')
+    tm.add_control_usage('a', counters={_LLM_INPUT: 7})
+    tm.add_control_usage('b', counters={_EGRESS_IN: 9})
+
+    assert tm.control_advisory('a') == {_LLM_INPUT: 7}
+    assert tm.control_advisory('b') == {_EGRESS_IN: 9}
+    assert tm.control_advisory('nobody') is None
+    tm.control_advisory('a')[_LLM_INPUT] = 1000
+    tm.all_control_advisory()['b'][_EGRESS_IN] = 1000
+    assert tm.all_control_advisory() == {'a': {_LLM_INPUT: 7}, 'b': {_EGRESS_IN: 9}}
+
+
+def test_counts_dropped_for_a_control_nobody_can_name_are_counted_nowhere(fake_psutil, no_gpu):
+    tm, _status = _make_metrics(fake_psutil)
+    _known_controls(tm, 'a')
+    assert tm.add_control_usage('nobody', counters={_LLM_INPUT: 7}) is False
+    assert tm.all_control_advisory() == {}
+
+
 def test_a_private_owner_is_never_debited_the_rounding_of_its_callers_usage(fake_psutil, no_gpu, monkeypatch):
     """CodeRabbit (#3750, APKhc): 0.05 tokens of GPU posted to a caller leave the owner's GPU line at zero.
 
