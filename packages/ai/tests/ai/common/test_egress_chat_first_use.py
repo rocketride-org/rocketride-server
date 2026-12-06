@@ -677,6 +677,9 @@ _REVIEW_PROBES = [
     # A URL with a labelled secret in its query goes whole as a URL, its tail with it
     ('see https://api.example.com/v1?token=abcd1234efgh&x=1 now', 'see <url> now'),
     ('https://github.com/o/r?token=ghp_secret', '<url>'),
+    # A labelled value that is a URL goes whole as a URL, a signed query with it (CodeRabbit #3749 round 2)
+    ('token=https://api.example.com/check?x=1&sig=ab12cd', 'token=<url>'),
+    ('key: https://a.example.com/x?y=1&secret=zz9', 'key: <url>'),
     # A quoted secret broken by a line, or with no closing quote: to the next quote, or the whole rest
     ('token "abc def\nghi" end', 'token "<redacted>" end'),
     ('secret "unterminated value with words and https://x.example/path', 'secret "<redacted>'),
