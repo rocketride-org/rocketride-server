@@ -5431,14 +5431,15 @@ TEST_CASE("store::Services::secretFieldsRemaining") {
     // credentials empties this list; the removal opens when it is empty.
     // ms-sharepointcpp is a C++ endpoint whose secret sits under
     // parameters., which a walk of resolved properties does not reach
+    // 48 paths, measured on the v3 tip a94fc79ed5 (after #3765, which moved
+    // eight onto connections). The conversion to credentials empties this
+    // list; the removal of the sealing opens when it is empty
     const std::vector<Text> allowed = {
         "aparavi_aql password",
         "db_arango token.token",
         "db_arango userpass.password",
         "db_clickhouse password",
         "discord parameters.botToken",
-        "elasticsearch cloud-hosted.apikey",
-        "elasticsearch cloud-serverless.apikey",
         "graph_falkordb password",
         "graph_falkordb url.url",
         "graph_neo4j token.token",
@@ -5456,7 +5457,6 @@ TEST_CASE("store::Services::secretFieldsRemaining") {
         "text-output parameters.password",
         "tool_butterbase bearer",
         "tool_daytona apikey",
-        "tool_excel service.clientSecret",
         "tool_git ssh.sshKey",
         "tool_git ssh.sshPassphrase",
         "tool_git token.token",
@@ -5477,16 +5477,11 @@ TEST_CASE("store::Services::secretFieldsRemaining") {
         "tool_n8n bearer.webhookToken",
         "tool_n8n header.webhookHeaderValue",
         "tool_n8n jwt.webhookToken",
-        "tool_onedrive service.clientSecret",
         "tool_oura token",
-        "tool_outlook_calendar service.clientSecret",
-        "tool_outlook_mail service.clientSecret",
         "tool_pipedrive apiToken",
         "tool_redis password",
-        "tool_slack token",
         "tool_slack webhookUrl",
         "tool_tenki apikey",
-        "tool_word service.clientSecret",
         "weaviate cloud.apikey",
     };
 
