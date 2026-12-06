@@ -1191,19 +1191,22 @@ API_KEY_TOOLS = {
     ),
     'twelvelabs': (
         [
-            (POST, '/v1.3/indexes', ''),
-            (POST, '/v1.3/tasks', ''),
+            (POST, '/v1.3/assets', ''),
             (POST, '/v1.3/analyze', ''),
-            (GET, '/v1.3/tasks/6634d4b8', ''),
-            (DELETE, '/v1.3/indexes/6634d4b8', ''),
+            (GET, '/v1.3/assets/6634d4b8', ''),
+            (DELETE, '/v1.3/assets/6634d4b8', ''),
         ],
         [
-            (GET, '/v1.3/indexes'),
-            (GET, '/v1.3/indexes/x'),
-            (DELETE, '/v1.3/tasks/x'),
+            # the index and task calls the node no longer makes (R305)
+            (POST, '/v1.3/indexes'),
+            (POST, '/v1.3/tasks'),
+            (GET, '/v1.3/tasks/6634d4b8'),
+            (DELETE, '/v1.3/indexes/6634d4b8'),
+            (GET, '/v1.3/assets'),
+            (PUT, '/v1.3/assets/x'),
             (POST, '/v1.3/search'),
-            (POST, '/v1x3/tasks'),  # the version's "." is a dot, never "any character"
-            (POST, '/v1.2/tasks'),
+            (POST, '/v1x3/assets'),  # the version's "." is a dot, never "any character"
+            (POST, '/v1.2/assets'),
         ],
     ),
     'bland': (
@@ -1249,7 +1252,7 @@ def test_an_api_key_tool_type_refuses_a_path_or_method_it_does_not_list(name, me
         ('v0', POST, '/v1/chats/../messages'),
         ('bland', GET, '/v1/calls/..'),
         ('apify', GET, '/v2/actors/%2e%2e'),
-        ('twelvelabs', GET, '/v1.3/tasks/.'),
+        ('twelvelabs', GET, '/v1.3/assets/.'),
     ],
 )
 def test_an_api_key_tool_path_with_a_dot_segment_is_refused_before_any_rule(name, method, path):

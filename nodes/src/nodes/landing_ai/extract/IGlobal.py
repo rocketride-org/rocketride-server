@@ -23,7 +23,7 @@
 
 from rocketlib import IGlobalBase, debug
 
-from ..landing_ai_base import ensure_dependencies
+from ..landing_ai_base import ensure_dependencies, require_api_key
 
 
 class IGlobal(IGlobalBase):
@@ -35,8 +35,17 @@ class IGlobal(IGlobalBase):
         self._extractor = None
 
     def beginGlobal(self):
-        """Install dependencies and build the shared extractor instance from the resolved config."""
+        """
+        Install dependencies and build the shared extractor instance from the resolved config.
+
+        Raises:
+            ValueError: The node has no API key.
+        """
         debug('Landing.ai Extract Global: starting global initialization')
+
+        # Save time no longer calls ADE, so a node without a key is refused here,
+        # at start, before anything is installed or any client is built
+        require_api_key(self.config, 'Landing.ai Extract')
 
         ensure_dependencies()
 

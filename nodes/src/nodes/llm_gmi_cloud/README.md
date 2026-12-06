@@ -15,18 +15,15 @@ Connects GMI Cloud-hosted models to a pipeline via an OpenAI-compatible API. Use
 as an `llm` invoke connection for agents and other nodes that need an LLM, or wire
 it directly through the question and answer lanes.
 
-Built on **langchain-openai's `ChatOpenAI`** client pointed at the GMI Cloud endpoint,
-with `temperature` fixed at `0`. Rate-limit and connection errors are treated as
-retryable; authentication and other API errors are mapped to friendly messages
-(e.g. `Invalid API key.`).
+Built on **langchain-openai's `ChatOpenAI`** client pointed at GMI Cloud's `/v1` API
+through the egress proxy, on the node's GMI Cloud connection; the connection names the
+endpoint host (see Authentication). `temperature` is fixed at `0`. Rate-limit and
+connection errors are treated as retryable; every error is mapped to one fixed sentence
+(see Error handling).
 
-Two safety behaviors are enforced on the endpoint URL: it must use **HTTPS**, and the
-hostname must be `gmi-serving.com` or a subdomain of it (an SSRF guard on user-supplied
-endpoints). This is checked at save time, and again before the node first builds the
-client of an endpoint, when a call first reaches it. An API key is
-required. Shared models pin the shared endpoint `https://api.gmi-serving.com/v1`;
-deploy-on-demand models require an endpoint URL, and the Custom model's endpoint
-defaults to the shared one.
+When the node configuration is validated, the node checks it against its schema (and
+warns about a model id that looks like a vision model); it no longer test-calls GMI Cloud:
+a connection's key is tested in Agent Connections.
 
 ## Lanes
 
@@ -36,94 +33,136 @@ defaults to the shared one.
 
 ## Configuration
 
-Choose a model from the **Model** selector for a shared or deployed model. Each listed
-model pins its model id and context limit; shared models also pin the shared endpoint,
-so most pipelines only need an API key. The default is **DeepSeek V3**
-(`deepseek-ai/DeepSeek-V3-0324`).
+Choose a model from the **Model** selector, then choose a connection (see
+Authentication); the connection holds the key and names the endpoint host, for every
+model. Each listed model pins its model id and context limit. The default is
+**DeepSeek V3** (`deepseek-ai/DeepSeek-V3-0324`).
 
-The model settings (the selector, a custom model id and its token limits) are per-call parameters: a pipeline can expose them in its `parameters` map, and each call then sends its own values to the same running node, which builds its client once from the key and binds the call's values onto each request. A caller may choose the model and its limits; an LLM may not, through a tool call. Each model names its own endpoint, checked against gmi-serving.com when a call first reaches it.
+The model settings (the selector, a custom model id and its token limits) are per-call parameters: a pipeline can expose them in its `parameters` map, and each call then sends its own values to the same running node, which builds its client once from its connection and binds the call's values onto each request. A caller may choose the model and its limits; an LLM may not, through a tool call. Every call goes to the connection's one endpoint host, so a call may choose only among the models that host serves.
 
 ### Models
 
-| Model | Model id | Context tokens | Output tokens |
-| ----- | -------- | -------------- | ------------- |
-| DeepSeek V3 **(default)** | `deepseek-ai/DeepSeek-V3-0324` | 163,840 | — |
-| Llama 4 Scout | `meta-llama/Llama-4-Scout-17B-16E-Instruct` | 1,048,576 | — |
-| Llama 4 Maverick | `meta-llama/Llama-4-Maverick-17B-128E-Instruct-FP8` | 1,048,576 | — |
-| Qwen3 235B | `Qwen/Qwen3-235B-A22B-FP8` | 131,072 | — |
-| Qwen3 32B | `Qwen/Qwen3-32B-FP8` | 131,072 | — |
-| Qwen3 30B | `Qwen/Qwen3-30B-A3B` | 131,072 | — |
-| Qwen3 Coder 480B | `Qwen/Qwen3-Coder-480B-A35B-Instruct-FP8` | 131,072 | — |
-| DeepSeek V3.2 | `deepseek-ai/DeepSeek-V3.2` | 163,840 | — |
-| DeepSeek R1 | `deepseek-ai/DeepSeek-R1` | 131,072 | — |
-| DeepSeek R1 Distill 32B | `deepseek-ai/DeepSeek-R1-Distill-Qwen-32B` | 131,072 | — |
-| DeepSeek R1 Distill 1.5B | `deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B` | 131,072 | — |
-| DeepSeek Prover V2 | `deepseek-ai/DeepSeek-Prover-V2-671B` | 131,072 | — |
-| GPT-5.2 | `openai/gpt-5.2` | 128,000 | — |
-| GPT-5.1 | `openai/gpt-5.1` | 128,000 | — |
-| GPT-5 | `openai/gpt-5` | 128,000 | — |
-| GPT-4o | `openai/gpt-4o` | 128,000 | — |
-| Claude Opus 4.5 | `anthropic/claude-opus-4.5` | 200,000 | — |
-| Claude Sonnet 4.5 | `anthropic/claude-sonnet-4.5` | 200,000 | — |
-| Gemini 3.1 Pro | `google/gemini-3.1-pro-preview` | 128,000 | — |
-| Gemini 3 Flash | `google/gemini-3-flash-preview` | 128,000 | — |
-| Gemini 3.1 Flash Lite | `google/gemini-3.1-flash-lite-preview` | 128,000 | — |
-| Custom model | _(user-specified)_ | editable | editable |
+| Model | Model id | Context tokens | Output tokens | Served on |
+| ----- | -------- | -------------- | ------------- | --------- |
+| DeepSeek V3 **(default)** | `deepseek-ai/DeepSeek-V3-0324` | 163,840 | — | serverless API |
+| Llama 4 Scout | `meta-llama/Llama-4-Scout-17B-16E-Instruct` | 1,048,576 | — | dedicated deployment |
+| Llama 4 Maverick | `meta-llama/Llama-4-Maverick-17B-128E-Instruct-FP8` | 1,048,576 | — | dedicated deployment |
+| Qwen3 235B | `Qwen/Qwen3-235B-A22B-FP8` | 131,072 | — | dedicated deployment |
+| Qwen3 32B | `Qwen/Qwen3-32B-FP8` | 131,072 | — | dedicated deployment |
+| Qwen3 30B | `Qwen/Qwen3-30B-A3B` | 131,072 | — | dedicated deployment |
+| Qwen3 Coder 480B | `Qwen/Qwen3-Coder-480B-A35B-Instruct-FP8` | 131,072 | — | dedicated deployment |
+| DeepSeek V3.2 | `deepseek-ai/DeepSeek-V3.2` | 163,840 | — | serverless API |
+| DeepSeek R1 | `deepseek-ai/DeepSeek-R1` | 131,072 | — | serverless API |
+| DeepSeek R1 Distill 32B | `deepseek-ai/DeepSeek-R1-Distill-Qwen-32B` | 131,072 | — | dedicated deployment |
+| DeepSeek R1 Distill 1.5B | `deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B` | 131,072 | — | dedicated deployment |
+| DeepSeek Prover V2 | `deepseek-ai/DeepSeek-Prover-V2-671B` | 131,072 | — | serverless API |
+| GPT-5.2 | `openai/gpt-5.2` | 128,000 | — | serverless API |
+| GPT-5.1 | `openai/gpt-5.1` | 128,000 | — | serverless API |
+| GPT-5 | `openai/gpt-5` | 128,000 | — | serverless API |
+| GPT-4o | `openai/gpt-4o` | 128,000 | — | serverless API |
+| Claude Opus 4.5 | `anthropic/claude-opus-4.5` | 200,000 | — | serverless API |
+| Claude Sonnet 4.5 | `anthropic/claude-sonnet-4.5` | 200,000 | — | serverless API |
+| Gemini 3.1 Pro | `google/gemini-3.1-pro-preview` | 128,000 | — | serverless API |
+| Gemini 3 Flash | `google/gemini-3-flash-preview` | 128,000 | — | serverless API |
+| Gemini 3.1 Flash Lite | `google/gemini-3.1-flash-lite-preview` | 128,000 | — | serverless API |
+| Custom model | _(user-specified)_ | editable | editable | the connection's host |
 
 The listed models pin no output limit, so replies are capped at the node's default of
 4,096 tokens.
 
-### Endpoint URL
-
-Deploy-on-demand models require the endpoint supplied by the GMI Cloud console.
-The URL must use HTTPS and its hostname must be `gmi-serving.com` or a subdomain;
-other hosts are rejected. Shared models pin the shared endpoint
-`https://api.gmi-serving.com/v1`.
-
 ### Custom model
 
 Select **Custom model** to provide a GMI Cloud model id, its context limit (16,384 by
-default), its output limit (4,096 when left empty), and a **Server URL**
-(`https://api.gmi-serving.com/v1` by default). Open-weight identifiers use
-`org/model-name`, such as `deepseek-ai/DeepSeek-R1`; proxied identifiers use
-`provider/model-name`, such as `openai/gpt-4o`.
+default) and its output limit (4,096 when left empty). It is served on the connection's
+endpoint host, like every model. Open-weight identifiers use `org/model-name`, such as
+`deepseek-ai/DeepSeek-R1`; proxied identifiers use `provider/model-name`, such as
+`openai/gpt-4o`.
 
 ## Authentication
 
-Provide a GMI Cloud API key in the **API Key** field. That is sufficient for
-shared-tier models. For deploy-on-demand models, deploy the model in the
-[GMI Cloud console](https://console.gmicloud.ai) and also provide the unique
-endpoint URL.
+The node has no `apikey` or endpoint URL field and holds no key. Its service declares a
+`gmi` credential, so the key is the one held by an **Agent Connections** connection of
+the GMI Cloud type: add one in Settings → Agent Connections with your GMI Cloud API key
+and the endpoint host, then choose it for the node (for yourself, your team or the
+workspace).
+
+**The connection's endpoint host picks where requests go.** It is the part of the
+endpoint URL before `.gmi-serving.com` (up to three labels); the type appends
+`.gmi-serving.com` and the `/v1` path, so no connection reaches outside gmi-serving.com:
+
+| Models | Endpoint host | Requests go to |
+|--------|---------------|----------------|
+| Serverless API models (the default) | `api` (or empty) | `https://api.gmi-serving.com/v1` |
+| A dedicated deployment's models | the deployment's own, `x` for `https://x.gmi-serving.com/v1` | `https://x.gmi-serving.com/v1` |
+
+The deploy-on-demand models (Llama, Qwen and the DeepSeek R1 Distill models) need a
+dedicated deployment: deploy the model in the [GMI Cloud console](https://console.gmicloud.ai)
+and make a connection whose endpoint host is that deployment's. A pipeline that uses
+serverless models and a dedicated deployment uses one node (and one connection) for each:
+the two connections hold the same GMI Cloud key, each with its own endpoint host. (Before
+connections, one node picked the host per call from the call's model; a connection pins one.)
+
+The node reaches GMI Cloud through the egress proxy, which writes the connection's key into
+each request; the node's client carries only a placeholder key. A pipeline started with no
+connection chosen for the node is refused with `TASK_AUTH_REQUIRED` naming the node ("no
+connection chosen"). A pipe saved before connections existed still opens: the `apikey` and
+`serverbase` it stored are dropped when it is converted, with a warning naming them and
+another naming the endpoint the pipe used, so choose a connection whose endpoint host is
+that endpoint's. Only the endpoint host is kept: the connection reaches
+`https://<endpoint host>.gmi-serving.com/v1`, so a stored path other than `/v1` (such as
+`/serve/v1`), a port (such as `:8443`), or a host of more than three labels before
+gmi-serving.com is not kept, and the warning says so. GMI's documentation does not show a
+dedicated endpoint's URL (the console does); if yours has a path other than /v1, a port,
+or more than three labels before gmi-serving.com, the connection cannot reach it yet
+(R465). A `serverbase` off gmi-serving.com was a server of the pipe's own (the
+node never ran on one): that pipe is refused with "this node now reaches only GMI Cloud's
+API (a host under gmi-serving.com); for your own server use the OpenAI-compatible node
+with an OpenAI-compatible connection", and moves to `llm_openai_api` with an
+OpenAI-compatible connection to that server.
 
 ## Notes
 
-### Model tiers
+### Error handling
 
-Shared models are available immediately at the shared endpoint with an API key.
-The Llama, Qwen, and R1 Distill models are deploy-on-demand and require an endpoint
-created in the GMI Cloud console. The Custom model accepts any GMI Cloud model id,
-token limit, and endpoint URL directly.
+A call that fails for a known reason is shown as one sentence that names the cause and
+where to fix it, never a host or a key. Every answer but a 401 carries GMI Cloud's own
+message on one line of at most 300 characters, with any URL or host replaced by `<url>` /
+`<host>` and anything shaped like a key, whole or masked (such as `sk-...abcd`), by
+`<redacted>`; the whole error stays in the log:
+
+- A refused key (HTTP 401): "GMI Cloud: GMI Cloud refused the key: check the connection
+  chosen for this node in Agent Connections". GMI Cloud's message is never shown here: a
+  401 only says the key is wrong, and its body can echo the key.
+- A refusal of the key's access (HTTP 403): the same sentence, then GMI Cloud's message in
+  parentheses, which says whether the key, its plan, its region or the account was refused.
+- A model the endpoint does not serve (HTTP 404): "GMI Cloud: the model does not exist at
+  GMI Cloud: check the node's Model, and that the endpoint host of the connection chosen
+  for this node in Agent Connections serves it (<GMI Cloud's message>)".
+- A timeout, a refused TLS handshake or an unreachable host: "GMI Cloud: could not reach
+  GMI Cloud (timed out)", "(TLS refused)" or "(unreachable)", then "check the connection
+  chosen for this node in Agent Connections".
+- A request the egress proxy itself refused (no connection chosen, a rule): "GMI Cloud: "
+  and the proxy's own sentence, which names the connection's type and what was refused.
+- A rate limit: "GMI Cloud: GMI Cloud is limiting requests (rate limit): <GMI Cloud's
+  message>", or "try again later" when it gave none.
+- Any other API error, a 400 or a 5xx, names its HTTP status and GMI Cloud's message: "GMI
+  Cloud: GMI Cloud answered with an error (HTTP 400): <GMI Cloud's message>", or "the run
+  log holds its message" when it gave none.
+
+Rate-limit and connection errors (timeouts included) are retried first, and the sentence
+is shown once the retries are spent; the others fail at once.
 
 ### Save-time validation
 
-When the node configuration is saved, it is validated against the live API:
-
-- The configuration is first checked against the schema: a missing API key, or a
-  missing endpoint URL on a deploy-on-demand model, is rejected there, since both
-  fields are required.
-- The endpoint URL is checked for HTTPS and the `gmi-serving.com` domain.
-- If the model name looks like a vision/multimodal model (contains `vl`, `vision`,
-  `visual`, or `multimodal`), a warning is raised suggesting a vision node instead, and
-  the API probe is skipped, since vision models may reject text-only requests.
-- Otherwise a 1-token chat request probes the API to confirm both the API key and the
-  model's existence. An HTTP 429 (rate limit) during the probe means the key was accepted
-  and is treated as valid. Other API errors surface as warnings with the HTTP status,
-  provider error type, and message.
+When the node configuration is saved, it is checked against its schema: an unlisted model,
+or a Custom model with no model id, is rejected there. If the model id looks like a
+vision/multimodal model (contains `vl`, `vision`, `visual`, or `multimodal`), a warning
+suggests a vision node instead. Nothing is sent to GMI Cloud.
 
 ### Model sync
 
-The `sync_models` tooling has a provider for this node (`llm_gmi_cloud`,
-`ROCKETRIDE_GMI_CLOUD_KEY`) that reads GMI Cloud's own model list.
+The `sync_models` tooling has a provider for this node (`llm_gmi_cloud`) that reads GMI
+Cloud's own model list with a GMI Cloud key of its own.
 
 Token limits come from GMI Cloud itself, with one exception: for the models GMI
 resells rather than hosts (`openai/…`, `anthropic/…`, `google/…`), the vendor's

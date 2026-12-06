@@ -54,16 +54,17 @@ Default: **Pinecone Serverless Dense Index** (`serverless-dense`).
 
 ## Configuration
 
-Choose the profile that matches the target index, then provide the API key and collection name. New indexes use the selected profile; an existing index is checked against it during the save-time probe. The profile selection matters at creation time, while the key and collection select which existing Pinecone resource this node connects to.
+Choose the profile that matches the target index, then provide the API key and collection name. New indexes use the selected profile; an existing index is checked against it on the store's first call to Pinecone. The profile selection matters at creation time, while the key and collection select which existing Pinecone resource this node connects to.
 
 ### Index profile
 
 `Pinecone Serverless Dense Index` is the default profile and creates an index
 with the driver's serverless specification; `Pinecone Pod-Based Index` uses its
 pod-based specification. Select the one that matches an index you already have,
-or the kind of index you intend the node to create. The save-time probe compares
-an existing index's specification with the selected profile and warns if they do
-not agree; change the profile rather than assuming the node can change the
+or the kind of index you intend the node to create. On the store's first call
+to Pinecone, the node compares an existing index's specification with the
+selected profile once and warns if they do not agree; the store keeps using the
+index as it is. Change the profile rather than assuming the node can change the
 existing index's deployment type.
 
 ### Collection
@@ -78,11 +79,24 @@ Retrieval Score (`score`, default `0.7`) is the minimum converted score a semant
 
 ### API key
 
-The API key is trimmed before the Pinecone client is created. It is needed both
-to open the store and for the save-time probe that lists indexes. Rotate or
-replace it when authentication fails rather than changing the collection name;
-the probe can also reveal a key that reaches Pinecone but cannot inspect the
-chosen index. Keep one key per intended service boundary when the node should
+The API key is trimmed before the Pinecone client is created, and a key of
+blank spaces stops the node at start with "Pinecone: no API key: set the node's
+API key." Saving the node never contacts Pinecone: a save checks the settings'
+shape, the collection name and that the key is not an unfilled reference, and
+warns about a key of blank spaces in the same words. The key is first used by
+the store's first call, which names a refused key as "Pinecone: Pinecone refused
+the key: check the node's API key" and a service it cannot reach as "Pinecone:
+could not reach Pinecone (unreachable): check this server's network access to
+Pinecone" (or `timed out` / `TLS refused` in place of `unreachable`). Every later
+call to the index (query, upsert, update, delete) names the same failures in the
+same words. Any other answer, a 403 included (Pinecone sends it for a valid key
+whose roles, quota or a deletion-protection setting refuse the operation), reads
+"Pinecone: Pinecone answered with an error (HTTP 403): " followed by Pinecone's
+own explanation, with any address or key in it removed; a failure with no answer
+from Pinecone reads "Pinecone: the call to Pinecone failed (" with the error's
+kind and its words. The full error stays in the run log.
+Rotate or replace the key when authentication fails rather than changing the
+collection name. Keep one key per intended service boundary when the node should
 not see every index available to a broader application credential.
 
 ### Tool Server Name
@@ -91,7 +105,7 @@ The tool-server name defaults to `pinecone` and labels this store in tool-respon
 
 ## Authentication
 
-Set the API key for the selected Pinecone profile. The runtime creates its client with that key, and the save-time probe uses it to list indexes and check an existing index's deployment mode.
+Set the API key for the selected Pinecone profile. The runtime creates its client with that key; the store's first call uses it to find the index and, once, to compare an existing index's deployment mode with the profile. Saving the node does not use the key.
 
 ## Notes
 
