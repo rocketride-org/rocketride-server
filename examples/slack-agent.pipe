@@ -75,9 +75,7 @@
       "provider": "tool_slack",
       "name": "Slack",
       "config": {
-        "type": "tool_slack",
-        "token": "${ROCKETRIDE_SLACK_TOKEN}",
-        "webhookUrl": ""
+        "type": "tool_slack"
       },
       "ui": {
         "position": {

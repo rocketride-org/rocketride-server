@@ -10,9 +10,12 @@
 			"default": "service",
 			"readonly": true,
 			"enum": {
+				// The app's tenant, client ID and secret are a Microsoft 365 users
+				// connection's (the services' "credentials" block, when authType is
+				// service): the node keeps only the user it acts as
 				"service": {
 					"title": "App (client credentials)",
-					"properties": ["microsoft.tenantId", "microsoft.clientId", "microsoft.clientSecret", "microsoft.userPrincipalName"]
+					"properties": ["microsoft.userPrincipalName"]
 				},
 				"user": {
 					"title": "User",
@@ -24,26 +27,10 @@
 			"title": "Login with Microsoft",
 			"type": "oauth2"
 		},
-		"microsoft.tenantId": {
-			"type": "string",
-			"title": "Tenant ID",
-			"description": "Enter your Microsoft Entra ID tenant (directory) ID.\n\nFound in the Azure portal under Microsoft Entra ID > Overview."
-		},
-		"microsoft.clientId": {
-			"type": "string",
-			"title": "Client ID",
-			"description": "Application (client) ID of your Entra app registration."
-		},
-		"microsoft.clientSecret": {
-			"type": "string",
-			"title": "Client Secret",
-			"description": "Client secret of your Entra app registration. The app needs Microsoft Graph application permissions for this service, with admin consent granted.",
-			"secret": true
-		},
 		"microsoft.userPrincipalName": {
 			"type": "string",
 			"title": "Acting User (UPN)",
-			"description": "User principal name (e-mail) the app acts as. App-only Graph calls target /users/{upn}; this is required for App authentication."
+			"description": "User principal name (e-mail) the app acts as. App-only Graph calls target /users/{upn}; this is required for App authentication. It must be one of the users the node's Microsoft 365 users connection lists, spelled exactly as the connection spells it (Settings > Agent Connections)."
 		}
 	}
 }
