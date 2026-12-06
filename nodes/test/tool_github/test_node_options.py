@@ -15,23 +15,25 @@ import pytest
 
 from rocketlib.config import ConfigError
 
+from ._fake_github import connected
 from ._stubs import conn_config, scoped_stubs
 
 ALLOWED = ['graphql', 'repo_tree', 'label_list']
 
 
 def _begin(cfg):
-    """Begin a control on the stored config ``cfg`` (a PAT is added) and return one call's options.
+    """Begin a control on the stored config ``cfg`` (a PAT node on its connection) and return one call's options.
 
     The options are params: a call with no params of its own reads the stored values.
     """
-    with scoped_stubs({'token': 'ghp_options', **cfg}):
+    with scoped_stubs(cfg):
         from tool_github.IGlobal import IGlobal
         from tool_github.IInstance import IInstance
 
         glb = IGlobal()
         glb.glb = types.SimpleNamespace(logicalType='tool_github', connConfig=conn_config())
-        glb.beginGlobal()
+        with connected(IGlobal):
+            glb.beginGlobal()
         inst = IInstance()
         inst.IGlobal = glb
         return inst._options()
@@ -181,12 +183,13 @@ def test_a_bad_graphql_allow_mutations_fails_at_start_naming_the_field(raw):
 
 def test_the_control_config_refuses_every_option():
     """The options are params: the control's config never serves them, a call's settings do."""
-    with scoped_stubs({'token': 'ghp_options'}):
+    with scoped_stubs():
         from tool_github.IGlobal import IGlobal
 
         glb = IGlobal()
         glb.glb = types.SimpleNamespace(logicalType='tool_github', connConfig=conn_config())
-        glb.beginGlobal()
+        with connected(IGlobal):
+            glb.beginGlobal()
         options = ('defaultRepo', 'readOnly', 'tools', 'graphqlAllowMutations', 'graphqlMaxResponseBytes')
         for key in (*options, 'rateLimitBudgetSeconds', 'rateLimitMaxRetries'):
             with pytest.raises(ConfigError):
