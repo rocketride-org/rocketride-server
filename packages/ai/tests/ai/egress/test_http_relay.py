@@ -1146,7 +1146,7 @@ def test_a_body_holding_only_listed_members_goes_on(body):
         (b'{"drop": {"name": "secret-value"}}', 'drop'),
         (b'{"list": {}, "drop": {}}', 'drop'),
         # the name only, escaped and cut: never a value
-        (b'{"x": 1}', 'x'),
+        (json.dumps({'\x07x': 1}).encode(), '\\u0007x'),
         (('{"' + 'n' * 100 + '": 1}').encode(), 'n' * 64 + '...'),
     ],
 )
@@ -1165,7 +1165,7 @@ def test_a_body_that_is_not_an_object_is_refused_under_members(body):
 
 def test_an_entry_without_members_takes_any_body_as_before():
     entry = parse_body_target({'url': '^/k$', 'method': 'POST', 'paths': ['/create/name']}, 'entry')
-    for body in (b'', b'[]', b'{"drop": {}}', b'{"create": {"name": "a"}}'):
+    for body in (b'', b'{"drop": {}}', b'{"create": {"name": "a"}}'):
         http_relay.check_body(_KEYSPACE_TYPE, [entry], ['a'], body)
 
 

@@ -646,10 +646,12 @@ import nodes.test_crash.IInstance as middle
 CHAIN = {CHAIN!r}
 begun = []
 whole = threading.Event()
+release = threading.Event()
 
 def begin(self):
     begun.append(1)
-    time.sleep(0.5)
+    # Held until the test lets it finish: the node stays half built while the second thread waits
+    release.wait(30)
     whole.set()
 
 middle.IInstance.beginInstance = begin
@@ -663,8 +665,11 @@ node = pipe.next
 while node.pipeType.id != 'test_crash_1':
     node = node.next
 seen = {{}}
+calling = threading.Event()
 
 def touch(name):
+    if name == 'second':
+        calling.set()
     instance = node.pyInstance
     seen[name] = (whole.is_set(), id(instance))
 
@@ -674,18 +679,26 @@ while not begun:
     time.sleep(0.01)
 second = threading.Thread(target=touch, args=('second',))
 second.start()
+# The second thread is in its touch while the build is held: it must still be waiting when the build is let go
+calling.wait(10)
+time.sleep(0.5)
+early = 'second' in seen
+release.set()
 first.join()
 second.join()
 same = seen['first'][1] == seen['second'][1]
-print(f'RESULT {{len(begun)}} {{seen["first"][0]}} {{seen["second"][0]}} {{same}}', flush=True)
+print(f'RESULT {{len(begun)}} {{seen["first"][0]}} {{seen["second"][0]}} {{same}} {{early}}', flush=True)
 target.putPipe(pipe)
 loader.endLoad()
 """,
         check=True,
     )
-    begun, first_whole, second_whole, same = next(line for line in lines if line.startswith('RESULT ')).split()[1:]
-    # Built once; each thread had it whole when its touch returned; the same IInstance
+    result = next(line for line in lines if line.startswith('RESULT '))
+    begun, first_whole, second_whole, same, early = result.split()[1:]
+    # Built once; the second touch did not return while the build was held;
+    # each thread had it whole when its touch returned; the same IInstance
     assert begun == '1'
+    assert early == 'False'
     assert first_whole == 'True' and second_whole == 'True'
     assert same == 'True'
 
