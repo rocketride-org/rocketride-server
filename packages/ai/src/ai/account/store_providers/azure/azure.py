@@ -587,6 +587,24 @@ class AzureBlobStore(IStore):
         except Exception as e:
             raise StorageError(f'Failed to finalize upload for {filename}: {e}') from e
 
+    async def discard_write(self, filename: str, context) -> None:
+        """
+        Drop the upload uncommitted: the blob keeps the content it had before the open.
+
+        Nothing is called on Azure. A staged block is not part of the blob
+        until a block list naming it is committed, and none will be:
+        uncommitted blocks expire on their own (Azure garbage-collects them a
+        week after the blob's last Put Block, or at its next commit, which
+        discards every uncommitted block). The buffer and the block ids are
+        dropped here.
+
+        Args:
+            filename: Relative path to the file.
+            context: The context from ``open_write``.
+        """
+        context['buffer'].clear()
+        context['block_ids'].clear()
+
     async def open_read(self, filename: str) -> dict:
         """Get blob properties for ranged reads."""
         try:

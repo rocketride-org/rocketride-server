@@ -624,12 +624,16 @@ class AppPipeRef:
         version: The registry version the pipe was loaded from.
         path: The pipe's zip-relative path in that version's source.
         project_id: The pipe's ``project_id``, as the version recorded it.
+        org_id: The org whose store tree serves the version: the app's
+            publisher, which may not be the caller's (a public app); ''
+            when not known.
     """
 
     app_id: str
     version: int
     path: str
     project_id: str
+    org_id: str = ''
 
 
 # ==== The rung table ===========================================================
@@ -1457,9 +1461,14 @@ class TaskControl:
                 entry = entries[index] = {}
             entry[CREDENTIAL_KEY] = copy.deepcopy(credential.value)
             # Deferred: task_credentials reads the egress types, which this module's importers need not load
+            from .task_convert import state_key_rule
             from .task_credentials import fill_state_key
 
-            key = fill_state_key(pin, credential.account) if pin is not None else None
+            key = (
+                fill_state_key(pin, credential.account, state_key_rule(component.get('provider')))
+                if pin is not None
+                else None
+            )
             if key is not None:
                 entry[STATE_KEY_FIELD] = key
         return entries

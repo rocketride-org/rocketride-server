@@ -151,6 +151,7 @@ from .credential_types import (
     credential_types,
     held_fields,
     host_labels,
+    login_port,
     one_of_problem,
     trimmed_placed_fields,
     trimmed_secrets,
@@ -975,10 +976,11 @@ def _login_origin(ctype: CredentialType, fields: Mapping[str, str]) -> str:
         )
 
     # Step 2: the port field, a whole number in range (a number field may come
-    # back as 5432.0, a JSON number read as a float: whole ones only)
+    # back as 5432.0, a JSON number read as a float: whole ones only), read as
+    # a key guard compares it (login_port)
     not_address = IdentityError(403, 'bad_origin', f"The {ctype.name} connection's host and port are not an address")
-    port = _whole_port(port_text)
-    if port is None:
+    port = login_port(port_text)
+    if not port:
         raise not_address
 
     # Step 3: the host, or a postgres connection's host list (as libpq reads
@@ -1003,29 +1005,6 @@ def _login_origin(ctype: CredentialType, fields: Mapping[str, str]) -> str:
 
 #: The most hosts a postgres connection's host list may name
 MAX_LOGIN_HOSTS = 8
-
-
-def _whole_port(text: str) -> Optional[int]:
-    """
-    A port written as text: a whole number from 1 to 65535 (``5432`` or ``5432.0``).
-
-    Args:
-        text: The text.
-
-    Returns:
-        The port; None for anything else.
-    """
-    try:
-        port = int(text)
-    except ValueError:
-        try:
-            number = float(text)
-        except ValueError:
-            return None
-        if not number.is_integer():
-            return None
-        port = int(number)
-    return port if 1 <= port <= 65535 else None
 
 
 def _login_address(item: str, default_port: int) -> Optional[str]:
@@ -1058,8 +1037,8 @@ def _login_address(item: str, default_port: int) -> Optional[str]:
         ipv6 = False
     else:
         bare, ipv6 = item, ':' in item
-    port = _whole_port(port_text) if port_text else default_port
-    if not bare or port is None or _BAD_HOST.search(bare):
+    port = login_port(port_text) if port_text else default_port
+    if not bare or not port or _BAD_HOST.search(bare):
         return None
     if ipv6:
         try:

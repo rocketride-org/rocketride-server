@@ -221,6 +221,9 @@
 		// key was a secret of the pipe, so the server fills it from the run's S3 connection, whose
 		// accessKeyId is a plain field. The key named every object URL and the delta state, so a
 		// converted node keeps it while its connection is for that store (an unset url was AWS)
+		// A value set from a ${ROCKETRIDE_*} variable stays a reference in the pin, with no store: a
+		// run fills it as it fills every node's config, and the store comes from that key (the old
+		// node keyed by the value the server filled in, so an unchanged value keeps the old key)
 		"stateKey": {
 			"key": "{parameters.url}/{=accessKeyId}",
 			"store": "{parameters.url}",

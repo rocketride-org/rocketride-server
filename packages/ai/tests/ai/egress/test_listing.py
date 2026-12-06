@@ -41,7 +41,7 @@ from ai.egress import http_relay as http_relay_module
 from ai.egress.http_relay import create_http_app
 from ai.egress.identity import EngineRef, Grant
 from ai.egress.label import Label
-from ai.egress.listing import LISTINGS, MAX_LISTING, ListingError, filter_listing
+from ai.egress.listing import LISTINGS, MAX_DEPTH, MAX_LISTING, ListingError, filter_listing
 from ai.egress.rules import query_pairs, scopes_admit
 
 from .types_fixture import fixture_schemas, types_of
@@ -141,6 +141,21 @@ def test_a_page_that_filters_to_nothing_still_leads_to_the_next():
     body = filter_listing(AZURE, AZURE_ANSWER, _admits('archive-*'))
     root = ElementTree.fromstring(body)
     assert list(root.iter('Container')) == [] and root.findtext('NextMarker') == '/acct/secrets'
+
+
+def _nested(levels):
+    """S3's answer with an element nested in its Owner so the deepest is that many levels down, the root at 1."""
+    inner = levels - 2
+    return S3_ANSWER.replace(b'<DisplayName>me</DisplayName>', b'<a>' * inner + b'</a>' * inner)
+
+
+def test_an_answer_nested_past_the_bound_is_refused_and_one_at_it_is_read():
+    # Written back, a deep tree would run ElementTree's recursive writer into a RecursionError (a 500)
+    with pytest.raises(ListingError, match='nests deeper than a listing does'):
+        filter_listing(S3, _nested(5000), _admits('*'))
+    with pytest.raises(ListingError, match='nests deeper than a listing does'):
+        filter_listing(S3, _nested(MAX_DEPTH + 1), _admits('*'))
+    assert _names(filter_listing(S3, _nested(MAX_DEPTH), _admits('*'))) == ['logs-2026', 'payroll', 'logs-2025']
 
 
 def test_star_keeps_every_entry():
@@ -301,6 +316,21 @@ def test_a_listing_is_filtered_on_the_worker_pool_never_the_proxys_loop(monkeypa
     assert response.status_code == 200 and _names(response.content) == ['logs-2026', 'logs-2025']
     # asyncio.run ran the loop on this thread: the filter ran on another
     assert len(threads) == 1 and threads[0] != threading.get_ident()
+
+
+@pytest.mark.parametrize('status', [201, 203, 206])
+def test_a_listing_answered_with_another_2xx_is_never_relayed_unfiltered(status):
+    # A 206 is part of a listing, none to filter whole: refused, never relayed as it came
+    response, _ = _listed(('logs-*',), whole_list=True, answer=_answer(status, S3_ANSWER))
+    assert (response.status_code, response.json()['error']) == (502, 'listing_unreadable')
+    assert f'the answer is a {status}, not the whole listing' in response.json()['message']
+    assert b'payroll' not in response.content
+
+
+def test_a_listing_nested_too_deep_is_refused_through_the_relay():
+    response, _ = _listed(('*',), whole_list=True, answer=_answer(200, _nested(5000)))
+    assert (response.status_code, response.json()['error']) == (502, 'listing_unreadable')
+    assert 'nests deeper than a listing does' in response.json()['message']
 
 
 def test_an_error_answer_is_relayed_as_it_is():

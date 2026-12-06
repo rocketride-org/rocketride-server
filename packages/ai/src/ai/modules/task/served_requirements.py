@@ -89,8 +89,20 @@ _REQUIREMENT_KEYS = ('node_id', 'type', 'scopes', 'title', 'pipeline')
 
 _locks: Dict[Tuple[str, str], asyncio.Lock] = {}
 _epochs: Dict[Tuple[str, str], int] = {}
-_run_started: Set[Tuple[str, str]] = set()
-_tasks: Set['asyncio.Task[None]'] = set()
+#: (org, artifact, publisher) whose first run's recompute SUCCEEDED in this process; a failed one is tried again
+_run_started: Set[Tuple[str, str, str]] = set()
+#: (org, artifact, publisher) whose first run's recompute is under way, so concurrent first runs start one
+_run_pending: Set[Tuple[str, str, str]] = set()
+#: (org, artifact, publisher) whose last recompute left out a version only because the caller's org held no
+#: subscription: such a run is never marked done, so the caller's next run after subscribing gets its rows
+_run_withheld: Set[Tuple[str, str, str]] = set()
+#: How many serve changes each (publisher, artifact) has had: a first run's recompute that one overtook
+#: (it read the versions served before it) is never marked done
+_serve_gens: Dict[Tuple[str, str], int] = {}
+_tasks: Set['asyncio.Task[Any]'] = set()
+
+#: Every key of an app: one of its served versions names no pipes (deployed before R303)
+_EVERY_KEY = '*'
 
 
 def _lock(slot: Tuple[str, str]) -> asyncio.Lock:
@@ -106,6 +118,9 @@ def reset() -> None:
     _locks.clear()
     _epochs.clear()
     _run_started.clear()
+    _run_pending.clear()
+    _run_withheld.clear()
+    _serve_gens.clear()
 
 
 # ==== The served versions =========================================================
@@ -130,32 +145,74 @@ def artifact_of_key(key: str) -> Optional[str]:
     return key
 
 
-async def _served(org_id: str, artifact_id: str) -> Tuple[str, Dict[int, int]]:
+async def _served(
+    org_id: str, artifact_id: str, *, public_only: bool = False, caller_org: str = ''
+) -> Tuple[str, Dict[int, int], bool]:
     """
-    The artifact's kind and its served versions, each with how many audiences serve it.
+    The artifact's kind, its served versions (each with how many audiences serve it), and whether one was withheld.
+
+    The third value is True when a version that would serve was left out only because the caller's org
+    holds no subscription: the rows written from this are complete for now, not for good (the caller
+    may subscribe), so a run is never marked done on them (:func:`on_run`).
+
+    Args:
+        org_id: The publisher's org.
+        artifact_id: The registry name.
+        public_only: Count only the publisher's ``@public`` rows: the one rung
+            that reaches a caller in another org (``pipe_deploy.resolve_pins``
+            Step 3). A version served to the publisher's own team, org or a
+            person is never a cross-org caller's, so its nodes, titles and
+            scope names are never written into that caller's rows.
+        caller_org: The run's org, when ``public_only``: a public version of a
+            subscription app (``app_rows.needs_subscription``) counts only when
+            that org holds the subscription (``account.has_subscription``, the
+            question ``app_deploy.org_subscribed`` asks for the bundle gate); a
+            free version beside it always counts.
 
     Raises:
-        Exception: The registry could not be read (never read as "nothing served").
+        Exception: The registry, or a subscription, could not be read (never
+            read as "nothing served" or "not subscribed").
     """
     from ai.account import account
-    from ai.account.app_rows import serving_block_of
+    from ai.account.app_rows import needs_subscription, serving_block_of
     from ai.account.audience import PUBLIC_AUDIENCE, audience_of_fields
     from ai.account.pipe_deploy import pipe_serving_block_of
 
     kind = (await account.deployments_kinds(org_id, [artifact_id])).get(artifact_id) or 'pipe'
     served: Dict[int, int] = {}
+    subscribed: Optional[bool] = None
+    withheld = False
     for row in await account.publish_of_app(org_id, kind, artifact_id):
         version = row.get('version')
         if not isinstance(version, int):
             continue
+        public = audience_of_fields(row.get('audience') or {}) == PUBLIC_AUDIENCE
+        if public_only and not public:
+            continue
+        # A version that cannot serve counts for nothing, so its subscription is never asked: a failed lookup
+        # for a disabled version must not stop the versions that do serve from being written
         if kind == 'app':
             blocked = serving_block_of(row, bool(account.review_ladder))
         else:
-            public = audience_of_fields(row.get('audience') or {}) == PUBLIC_AUDIENCE
             blocked = pipe_serving_block_of(row.get('state') or '', row.get('artifactState') or '', public=public)
-        if not blocked:
-            served[version] = served.get(version, 0) + 1
-    return kind, served
+        if blocked:
+            continue
+        # A subscription app's version, for a caller outside its publisher: only with the
+        # subscription, as the bundle gate serves it (the row's org is the publisher's)
+        if (
+            public_only
+            and kind == 'app'
+            and needs_subscription({**row, 'orgId': row.get('orgId') or org_id}, caller_org)
+        ):
+            if subscribed is None:
+                # Asked directly, never through org_subscribed, which reads a failed lookup as "no":
+                # a failure raises, so the rows stay and the run's next start asks again
+                subscribed = bool(await account.has_subscription(caller_org, artifact_id))
+            if not subscribed:
+                withheld = True
+                continue
+        served[version] = served.get(version, 0) + 1
+    return kind, served, withheld
 
 
 def _needs(pipeline: Any) -> List[Dict[str, Any]]:
@@ -166,23 +223,57 @@ def _needs(pipeline: Any) -> List[Dict[str, Any]]:
     return pipeline_requirements(convert_pipeline(flat).pipeline)
 
 
-async def _pipe_needs(org_id: str, pipe_id: str, versions: Iterable[int]) -> Dict[str, Dict[int, List[Dict[str, Any]]]]:
-    """``{key: {version: needs}}`` of a pipe's served versions: one key, the pipe's own."""
+def _needs_or_none(read: Any, what: str) -> Optional[List[Dict[str, Any]]]:
+    """
+    :func:`_needs` of one served version, or None when that version cannot be read (logged by type only).
+
+    One version whose bytes do not parse or convert must not make every other
+    served version of the artifact unreadable: it is left out, and its key is
+    then never emptied on its account (review M4).
+    """
+    try:
+        return _needs(read() if callable(read) else read)
+    except Exception as exc:
+        warning(f'The needs of {what} could not be read: {type(exc).__name__}; that version is left out')
+        return None
+
+
+async def _pipe_needs(
+    org_id: str, pipe_id: str, versions: Iterable[int]
+) -> Tuple[Dict[str, Dict[int, List[Dict[str, Any]]]], Set[str]]:
+    """
+    ``({key: {version: needs}}, unknown keys)`` of a pipe's served versions: one key, the pipe's own.
+
+    A version whose stored pipeline cannot be read is left out, and the pipe's
+    key is returned as unknown: never emptied because of it.
+    """
     from ai.account import account
 
     found: Dict[int, List[Dict[str, Any]]] = {}
+    unknown: Set[str] = set()
     for version in versions:
-        found[version] = _needs(await account.deployments_artifact(org_id, pipe_id, version))
-    return {pipe_id: found}
+        stored = await account.deployments_artifact(org_id, pipe_id, version)
+        needs = _needs_or_none(stored, f'version {version} of {pipe_id}')
+        if needs is None:
+            unknown.add(pipe_id)
+            continue
+        found[version] = needs
+    return {pipe_id: found}, unknown
 
 
-async def _app_needs(org_id: str, app_id: str, versions: Iterable[int]) -> Dict[str, Dict[int, List[Dict[str, Any]]]]:
+async def _app_needs(
+    org_id: str, app_id: str, versions: Iterable[int]
+) -> Tuple[Dict[str, Dict[int, List[Dict[str, Any]]]], Set[str]]:
     """
-    ``{key: {version: needs}}`` of an app's served versions: one key per pipe each recorded.
+    ``({key: {version: needs}}, unknown keys)`` of an app's served versions: one key per pipe each recorded.
 
     A pipe's bytes are read from the version's source tree, and used only when
     they are the bytes the version recorded (as a by-reference run reads
-    them). A version deployed before apps recorded their pipes (R303) has none.
+    them). What cannot be read is UNKNOWN, never empty (review M2), so its rows
+    are kept: a version deployed before apps recorded their pipes (R303), which
+    names none, makes every key of the app unknown (:data:`_EVERY_KEY`); a
+    pipe whose bytes are not the ones recorded, or do not parse, makes its own
+    key unknown.
     """
     from ai.account.app_deploy import recorded_pipes, registry_entry_of
     from ai.account.deployment_backend import artifact_content_dir
@@ -190,6 +281,7 @@ async def _app_needs(org_id: str, app_id: str, versions: Iterable[int]) -> Dict[
     from .app_pipe import read_store_bytes
 
     found: Dict[str, Dict[int, List[Dict[str, Any]]]] = {}
+    unknown: Set[str] = set()
     for version in versions:
         entry = await registry_entry_of(org_id, app_id, version)
         if entry is None:
@@ -197,16 +289,27 @@ async def _app_needs(org_id: str, app_id: str, versions: Iterable[int]) -> Dict[
             # pipes, which would clear the app's rows because the lookup failed
             raise LookupError(f'version {version} of {app_id} could not be read from the registry')
         artifact_path = str(entry.get('artifactPath') or '')
-        for record in recorded_pipes(entry) or []:
+        records = recorded_pipes(entry)
+        if records is None:
+            # Deployed before R303: its pipes are not named, so no key of the app is known to be empty
+            unknown.add(_EVERY_KEY)
+            continue
+        for record in records:
             project_id = record.get('projectId')
             if not isinstance(project_id, str) or not project_id or not artifact_path:
                 continue
+            key = app_key_for(app_id, project_id)
             raw = await read_store_bytes(f'{artifact_content_dir(artifact_path)}/source/{record.get("path")}')
             if hashlib.sha256(raw).hexdigest() != record.get('sha256'):
                 warning(f'A pipe of version {version} of {app_id} is not the file it shipped: its needs are not read')
+                unknown.add(key)
                 continue
-            found.setdefault(app_key_for(app_id, project_id), {})[version] = _needs(json.loads(raw))
-    return found
+            needs = _needs_or_none(lambda raw=raw: json.loads(raw), f'a pipe of version {version} of {app_id}')
+            if needs is None:
+                unknown.add(key)
+                continue
+            found.setdefault(key, {})[version] = needs
+    return found, unknown
 
 
 def merged(by_version: Mapping[int, List[Dict[str, Any]]], audiences: Mapping[int, int]) -> List[Dict[str, Any]]:
@@ -238,31 +341,42 @@ def merged(by_version: Mapping[int, List[Dict[str, Any]]], audiences: Mapping[in
 # ==== The recompute ===============================================================
 
 
-async def recompute(org_id: str, artifact_id: str) -> None:
+async def recompute(org_id: str, artifact_id: str, served_org: str = '') -> None:
     """
     Write the artifact's keys' rows from its served versions, whole; a key nothing serves loses its rows.
 
-    A registry that cannot be read writes nothing: rows are never cleared
-    because the store was down.
+    The served versions are the PUBLISHER's (``served_org``): an org B member
+    who runs org A's public pipe gets rows in B, read from what A serves
+    (review M1). A registry that cannot be read writes nothing: rows are never
+    cleared because the store was down. A key one of whose served versions
+    could not be read is never EMPTIED on its account (unknown is not empty,
+    review M2/M4): its rows are replaced only by what the readable versions
+    give, and kept when they give nothing.
 
     Args:
-        org_id: The publishing org.
+        org_id: The org whose rows are written: the run's org.
         artifact_id: The pipe's or the app's registry name.
+        served_org: The org that publishes the artifact; the run's own org when empty.
     """
     backend = keyring_backend()
     if backend is None or not org_id or not artifact_id:
         return
+    publisher = served_org or org_id
 
-    # Step 1: what is served, and each served version's needs per key
-    kind, audiences = await _served(org_id, artifact_id)
+    # Step 1: what the publisher serves THIS org, and each served version's needs per key: in
+    # another org, only its @public versions (a team-only version is never the caller's)
+    kind, audiences, withheld = await _served(
+        publisher, artifact_id, public_only=publisher != org_id, caller_org=org_id
+    )
     if kind == 'app':
-        wanted = await _app_needs(org_id, artifact_id, sorted(audiences))
+        wanted, unknown = await _app_needs(publisher, artifact_id, sorted(audiences))
         prefix = f'{APP_KEY_PREFIX}{artifact_id}/'
     else:
-        wanted = await _pipe_needs(org_id, artifact_id, sorted(audiences))
+        wanted, unknown = await _pipe_needs(publisher, artifact_id, sorted(audiences))
         prefix = None
 
-    # Step 2: written per key, only when it changed; a key no longer served is emptied
+    # Step 2: written per key, only when it changed; a key no longer served is emptied,
+    # unless a served version that could not be read may still need it
     def write() -> None:
         held: Dict[str, List[Dict[str, Any]]] = {}
         for row in backend.requirements(org_id=org_id):
@@ -274,24 +388,37 @@ async def recompute(org_id: str, artifact_id: str) -> None:
         keys = set(wanted) | set(held) | ({artifact_id} if prefix is None else set())
         for key in sorted(keys):
             rows = merged(wanted.get(key, {}), audiences)
+            if not rows and key in held and (_EVERY_KEY in unknown or key in unknown):
+                continue
             if rows != held.get(key, []):
                 backend.put_requirements(org_id=org_id, pipeline_key=key, nodes=rows)
 
     await asyncio.to_thread(write)
 
+    # Step 3: the rows of (org, artifact) are now this publisher's, whole. They are keyed by name, not by
+    # publisher, so a run of ANOTHER publisher's same-named artifact marked done no longer has its rows in
+    # place: it recomputes on its next run. And rows written with a version withheld for want of a
+    # subscription are not this run's for good (the caller may subscribe): on_run does not mark it done
+    for slot in [slot for slot in _run_started if slot[:2] == (org_id, artifact_id) and slot[2] != publisher]:
+        _run_started.discard(slot)
+    if withheld:
+        _run_withheld.add((org_id, artifact_id, publisher))
+    else:
+        _run_withheld.discard((org_id, artifact_id, publisher))
 
-async def _recompute_ordered(org_id: str, artifact_id: str) -> None:
+
+async def _recompute_ordered(org_id: str, artifact_id: str, served_org: str = '') -> None:
     """:func:`recompute` under the artifact's lock, again while a serve change came in during it."""
     slot = (org_id, artifact_id)
     async with _lock(slot):
         while True:
             seen = _epochs.get(slot, 0)
-            await recompute(org_id, artifact_id)
+            await recompute(org_id, artifact_id, served_org)
             if _epochs.get(slot, 0) == seen:
                 return
 
 
-async def on_serve_change(org_id: str, artifact_id: str, action: str = '') -> None:
+async def on_serve_change(org_id: str, artifact_id: str, action: str = '', served_org: str = '') -> bool:
     """
     A serve change of an artifact (deploy, publish, review, build, removal): its keys' rows are recomputed.
 
@@ -299,23 +426,50 @@ async def on_serve_change(org_id: str, artifact_id: str, action: str = '') -> No
     list. A failure is logged by its type only.
 
     Args:
-        org_id: The org.
+        org_id: The org whose rows are written.
         artifact_id: The registry name the change was to.
         action: The change, as the deploy event names it; a run's own events change nothing served.
+        served_org: The org that publishes the artifact; ``org_id`` when empty.
+
+    Returns:
+        True when the rows were recomputed (or there was nothing to do), False when the recompute failed.
     """
     if action in _NOT_SERVING or not org_id or not artifact_id:
-        return
+        return True
     slot = (org_id, artifact_id)
     _epochs[slot] = _epochs.get(slot, 0) + 1
-    await _recompute_logged(org_id, artifact_id)
+    return await _recompute_logged(org_id, artifact_id, served_org)
 
 
-async def _recompute_logged(org_id: str, artifact_id: str) -> None:
-    """:func:`_recompute_ordered`, its failure logged by type only, never raised."""
+async def _recompute_logged(org_id: str, artifact_id: str, served_org: str = '') -> bool:
+    """:func:`_recompute_ordered`, its failure logged by type only, never raised; True when it succeeded."""
     try:
-        await _recompute_ordered(org_id, artifact_id)
+        await _recompute_ordered(org_id, artifact_id, served_org)
     except Exception as exc:
         warning(f'The requirements of {artifact_id!r} were not recomputed: {type(exc).__name__}')
+        return False
+    return True
+
+
+def _forget_runs(artifact_id: str, publisher: str) -> None:
+    """
+    Forget that runs of a publisher's artifact recomputed, in every org, so each org's next run recomputes again.
+
+    A serve change recomputes only the publisher's own rows. An org that ran
+    the artifact (a public pipe or app) recomputed its rows from what the
+    publisher served at its first run, and was marked done; without this it
+    would keep a withdrawn or changed version's node titles and scope names
+    until the process restarts. A first run still recomputing may have read
+    what was served before this change: the publisher's serve generation
+    moves on, so that run is not marked done when it ends (:func:`on_run`).
+
+    Args:
+        artifact_id: The registry name the change was to.
+        publisher: The org whose serve changed.
+    """
+    _serve_gens[(publisher, artifact_id)] = _serve_gens.get((publisher, artifact_id), 0) + 1
+    for slot in [slot for slot in _run_started if slot[1] == artifact_id and slot[2] == publisher]:
+        _run_started.discard(slot)
 
 
 def schedule_serve_change(org_id: str, artifact_id: str, action: str = '') -> None:
@@ -336,13 +490,16 @@ def schedule_serve_change(org_id: str, artifact_id: str, action: str = '') -> No
         return
     slot = (org_id, artifact_id)
     _epochs[slot] = _epochs.get(slot, 0) + 1
+    # Another org that ran this publisher's artifact kept rows from what it served then:
+    # its next run recomputes them, never a withdrawn version's titles and scope names
+    _forget_runs(artifact_id, org_id)
     task = asyncio.get_running_loop().create_task(_recompute_logged(org_id, artifact_id))
     # A reference held until it ends, so the loop never drops a task still running
     _tasks.add(task)
     task.add_done_callback(_tasks.discard)
 
 
-async def on_run(org_id: str, key: str) -> None:
+async def on_run(org_id: str, key: str, served_org: str = '') -> None:
     """
     A run or validation of a published or app key: its rows recomputed once in this process, bounded.
 
@@ -350,19 +507,47 @@ async def on_run(org_id: str, key: str) -> None:
     pipeline published before this server has rows without a redeploy, and
     rows an older server's runs wrote are replaced. The run waits at most
     :data:`RUN_BOUND` seconds and never fails over it; the recompute goes on.
+    A key counts as done only when its recompute SUCCEEDED (review M3): one
+    that failed (the registry down) is tried again on the key's next run.
 
     Args:
-        org_id: The run's org.
+        org_id: The run's org, whose rows are written.
         key: The run's pipeline key; a dev key does nothing here.
+        served_org: The org that publishes the key (a run of another org's
+            public pipe: its deployment's org); ``org_id`` when empty.
     """
     artifact_id = artifact_of_key(key)
     if artifact_id is None or not org_id:
         return
-    slot = (org_id, artifact_id)
-    if slot in _run_started:
+    # By publisher too: a validation that recorded under the caller's own org (or another
+    # publisher) never marks done the recompute a run of another org's artifact needs
+    slot = (org_id, artifact_id, served_org or org_id)
+    if slot in _run_started or slot in _run_pending:
         return
-    _run_started.add(slot)
-    task = asyncio.ensure_future(on_serve_change(org_id, artifact_id, 'run-start'))
+    _run_pending.add(slot)
+    # The publisher's serve generation before the recompute reads what it serves
+    serves = (served_org or org_id, artifact_id)
+    generation = _serve_gens.get(serves, 0)
+
+    def settled(done: 'asyncio.Task[bool]') -> None:
+        # Marked done only on success, only when the publisher's serve did not change meanwhile (the
+        # recompute may have read the versions served before it), and only when no version was withheld
+        # for want of a subscription (the caller may subscribe); else the key is the next run's
+        _run_pending.discard(slot)
+        if (
+            not done.cancelled()
+            and done.exception() is None
+            and done.result()
+            and _serve_gens.get(serves, 0) == generation
+            and slot not in _run_withheld
+        ):
+            _run_started.add(slot)
+
+    task = asyncio.ensure_future(on_serve_change(org_id, artifact_id, 'run-start', served_org))
+    task.add_done_callback(settled)
+    # A reference held until it ends: after the bound below only this keeps it (review M5)
+    _tasks.add(task)
+    task.add_done_callback(_tasks.discard)
     try:
         await asyncio.wait_for(asyncio.shield(task), RUN_BOUND)
     except asyncio.TimeoutError:
