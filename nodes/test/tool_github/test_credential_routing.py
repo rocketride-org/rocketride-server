@@ -287,18 +287,21 @@ def test_dot_segments_on_the_envelope_path_are_a_result(github):
 
 @pytest.mark.parametrize('name', ['a..b.md', '..foo', 'a.b', '...', 'x%2Fy', 'dir/'])
 def test_names_that_are_not_dot_segments_are_sent_as_given(github, name):
-    # Dots inside a name are not a segment; x%2Fy is sent as given, and GitHub reads it as x/y.
+    # Dots inside a name are not a segment; x%2Fy is sent as given directly to GitHub (a map's
+    # credential), which reads it as x/y. On the connection it is sent as x/y (test_connection.py).
     path = f'/repos/acme/app/contents/docs/{name}'
     github.routes[('GET', path)] = response({'content': '', 'path': name})
-    with real_node({'token': 'ghp_node'}) as inst:
+    with real_node({'credentialMap': {'acme/*': 'ghp_node'}}) as inst:
         assert dispatch(inst, 'file_get', {'repo': 'acme/app', 'path': f'docs/{name}'})['found'] is True
     assert [call.path for call in github.calls] == [path]
 
 
 def test_a_ref_with_a_slash_is_sent_encoded_and_allowed(github):
+    # Sent directly to GitHub (a map's credential); on the connection the ref is resolved
+    # to its SHA first (test_connection.py)
     path = '/repos/acme/app/git/trees/release%2Fnext'
     github.routes[('GET', path)] = response({'sha': 'abc', 'truncated': False, 'tree': []})
-    with real_node({'token': 'ghp_node'}) as inst:
+    with real_node({'credentialMap': {'acme/*': 'ghp_node'}}) as inst:
         result = dispatch(inst, 'repo_tree', {'repo': 'acme/app', 'ref': 'release/next'})
     assert result['status'] == 200
     assert [call.path for call in github.calls] == [path]
@@ -329,7 +332,12 @@ def _kinds(pem):
     """(config, preparation, secrets the fake echoes) per credential kind; ``bearer`` is echoed too."""
     other_app = app(pem, '999', '77')
     return {
-        'node-pat': ({'token': SENTINEL_PAT}, None, [SENTINEL_PAT]),
+        # The node's own PAT is read beside a map only (without one the node holds none)
+        'node-pat': (
+            {'token': SENTINEL_PAT, 'credentialMap': {'beta/*': SENTINEL_OTHER}},
+            None,
+            [SENTINEL_PAT, SENTINEL_OTHER],
+        ),
         'map-pat': (
             {'credentialMap': {'acme/*': SENTINEL_MAP_PAT, 'beta/*': SENTINEL_OTHER}},
             None,
@@ -447,7 +455,7 @@ def test_an_error_without_a_secret_is_raised_unchanged(github):
 
 def test_a_secret_only_in_a_chained_error_is_redacted(github):
     """The chain is walked: a clean message over a cause that holds the token is replaced, unchained."""
-    with real_node({'token': SENTINEL_PAT}) as inst:
+    with real_node({'token': SENTINEL_PAT, 'credentialMap': {'beta/*': SENTINEL_OTHER}}) as inst:
         error = ValueError('request failed')
         error.__cause__ = RuntimeError(f'token endpoint said Bearer {SENTINEL_PAT}')
         safe = inst._safe_error(error)
@@ -820,7 +828,7 @@ def test_a_second_401_is_returned_as_github_sent_it(github, rsa_private_key_pem)
 
 def test_a_401_with_a_token_the_node_cannot_replace_is_not_retried(github):
     github.routes[LANGUAGES] = _revoked(SENTINEL_PAT)
-    with real_node({'token': SENTINEL_PAT}) as inst:
+    with real_node({'token': SENTINEL_PAT, 'credentialMap': {'beta/*': SENTINEL_OTHER}}) as inst:
         result = dispatch(inst, 'repo_languages', {'repo': 'acme/api'})
     assert result['status'] == 401
     assert _sequence(github, 0) == [LANGUAGES]

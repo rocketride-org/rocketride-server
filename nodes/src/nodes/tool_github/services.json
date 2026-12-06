@@ -15,17 +15,19 @@
 	//
 	// Optional:
 	//		Local property definitions. The authentication method is the selector: the
-	//		PAT branch carries the token, the App branch the app id, private key and
+	//		PAT branch reaches GitHub through the node's GitHub connection (see
+	//		"credentials"), the App branch carries the app id, private key and
 	//		installation id. A credentialMap adds per-repository credentials as rows;
-	//		with one, the node's own credential is optional (the node checks that).
+	//		with one, the PAT branch reaches GitHub with the rows and, for the
+	//		repositories no row names, its own token (optional, the node checks that),
+	//		and no connection.
 	//
 	"propertyDefinitions": {
 		"github.token": {
 			"type": "string",
-			"title": "Personal Access Token",
-			"description": "GitHub PAT with repo, issues, pull_requests, and workflows scopes. Use a fine-grained token scoped to only the repos you need.",
-			"secret": true,
-			"env": "ROCKETRIDE_GITHUB_TOKEN"
+			"title": "Personal Access Token (with a credential map)",
+			"description": "Read only when the credential map has rows: the token for the repositories no row names (a * row replaces it). Without a credential map the node holds no token: it reaches GitHub through its GitHub connection (Settings > Agent Connections), and this field is not read.",
+			"secret": true
 		},
 		"github.appId": {
 			"type": "string",
@@ -208,7 +210,7 @@
 			"name": "authType",
 			"type": "string",
 			"title": "Authentication method",
-			"description": "Personal Access Token is simplest for individual/dev use. GitHub App auth mints short-lived, auto-rotating installation tokens, recommended for unattended pipelines against an org's repos.",
+			"description": "Personal Access Token is simplest for individual/dev use: the token is held by a GitHub connection (Settings > Agent Connections), never by the node, unless a credential map is set. GitHub App auth mints short-lived, auto-rotating installation tokens, recommended for unattended pipelines against an org's repos.",
 			"default": "pat",
 			"enum": {
 				"pat": {
@@ -230,6 +232,30 @@
 		"github.rateLimitBudgetSeconds",
 		"github.rateLimitMaxRetries"
 	],
+	//
+	// Optional:
+	//		The connection this node reaches GitHub with in Personal Access Token
+	//		mode: a keyring connection of the shared "github" type
+	//		(core/services.credentials.json), which holds the token. The node's
+	//		config names none and holds no token: each level (a person, a team,
+	//		the workspace) chooses a connection for the node, and the egress proxy
+	//		writes its token into each request as Authorization: Bearer. "when"
+	//		applies the declaration only to a PAT node with no credential map: a
+	//		GitHub App node, and a PAT node with a map (its rows hold their own
+	//		credentials, and its token serves the repositories no row names), reach
+	//		GitHub directly, as they always have, and ask for no connection.
+	//
+	"credentials": {
+		"type": "github",
+		"when": { "authType": ["pat"], "credentialMap": [null] }
+	},
+	//
+	// Optional:
+	//		A pipe saved with a token and no credential map converts: the token is
+	//		dropped with a warning (a person chooses a connection for the node).
+	//		With a credential map the token is kept and read as before, and no
+	//		notice names it. GitHub App settings and the map's rows are kept.
+	//
 	"legacy": {
 		"selector": "profile",
 		"default": "default",
@@ -251,6 +277,17 @@
 				"rateLimitMaxRetries": 3
 			}
 		},
-		"dropped": []
+		"dropped": [{ "key": "token", "when": { "credentialMap": [null] } }],
+		"warn": [
+			// The token is never named, but its loss is: a secret rule (no {value})
+			// tells every pipe that stored one, an old profile included, whose
+			// dropped keys otherwise go without a word. A map pipe keeps its token
+			// (the entry's "when" is false), so no notice names it there
+			{
+				"key": "token",
+				"secret": true,
+				"message": "tool_github no longer holds a personal access token without a credential map: the token this pipe stored, its own or a variable's, is not read. Create a GitHub connection with that token and choose it for this node (Settings > Agent Connections). GitHub App settings and credential map rows are kept."
+			}
+		]
 	}
 }
