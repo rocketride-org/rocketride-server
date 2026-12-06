@@ -719,3 +719,44 @@ TEST_CASE("PipelineConfig") {
         }
     }
 }
+
+//-----------------------------------------------------------------------------
+// A secureParameters block of the wrong SHAPE must fail the config, not the
+// process. json::Value::operator[] throws on a non-object and asString()
+// throws on an object; decryptSection is noexcept, and a throw out of a
+// noexcept function is std::terminate. A block of "x" was PROVEN to abort the
+// process that read it, through rocketlib.validatePipeline, which is the
+// server's own; the other shapes reach the same unchecked index or convert.
+// validateSecureParameters checks these shapes too, which is why this went
+// unnoticed, but validatePipeline collects that error and calls decrypt()
+// anyway (validate_pipeline.cpp:279-285), so the check belongs here as well.
+//-----------------------------------------------------------------------------
+TEST_CASE("PipelineConfig::secureParameters::malformedBlockRefused") {
+    struct Shape {
+        const char *what;
+        json::Value block;
+        const char *says;
+    };
+    const std::vector<Shape> shapes = {
+        {"the block is a string", R"("x")"_json,
+         "'secureParameters' must be an object"},
+        {"the block is an array", R"([1])"_json,
+         "'secureParameters' must be an object"},
+        {"secure is not an array", R"({"secure":"nope","token":"t"})"_json,
+         "'secureParameters.secure' must be an array"},
+        {"token is not a string", R"({"secure":[],"token":{}})"_json,
+         "'secureParameters.token' must be a string"},
+    };
+
+    for (const auto &shape : shapes) {
+        // The provider is unregistered on purpose: the shape is refused
+        // before anything needs a definition
+        json::Value component =
+            R"({"id":"c1","provider":"any_provider","config":{}})"_json;
+        component["config"]["secureParameters"] = shape.block;
+
+        INFO(shape.what);
+        REQUIRE_ERROR(PipelineConfig::decryptComponent(component),
+                      Ec::InvalidParam, shape.says);
+    }
+}
