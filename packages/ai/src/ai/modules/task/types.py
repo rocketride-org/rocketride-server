@@ -218,11 +218,15 @@ class TaskError(RuntimeError):
         ENV_CHANGED: ('names',),
         AUTH_REQUIRED: ('missing', 'pipelineKey', 'authUrl'),
         # The argument refused, by its NAME (``name``, ``scopes``, a node's id),
-        # never its value: a form shows the refusal at that field (R307). A
-        # refusal for something the account LACKS (not a malformed value)
-        # says what it requires: ``requires: 'developerId'`` is an
-        # organization with no developer id, offered the registration
-        INVALID_ARGUMENT: ('field', 'requires'),
+        # never its value: a form shows the refusal at that field (R307). And,
+        # where a refusal is met by sending another argument or by something
+        # the account lacks, which one (``requires``: ``secretFields`` when a
+        # credential update moves where its key goes, T1; ``developerId`` for
+        # an organization with no developer id, offered the registration), so
+        # a form acts on it without reading the prose. ``fields`` lists every
+        # argument a refusal names when it names several (T1: each field an
+        # update moved), ``field`` the first
+        INVALID_ARGUMENT: ('field', 'fields', 'requires'),
     }
 
     def __init__(self, code: str, message: str, **fields: Any):
@@ -331,12 +335,36 @@ def session_standing(info: Any) -> Tuple[Any, ...]:
     )
 
 
+def standing_holds(conn: Any, standing: Tuple[Any, ...]) -> bool:
+    """
+    Whether the connection's session is still the principal a handler snapshotted (R324).
+
+    False while a replacing ``auth`` is ending the previous session
+    (``_session_transition``): the old ``_account_info`` stays in place until
+    its handles are closed, and that cleanup can wait on a store write, so a
+    handler resuming in that window would otherwise still match the ending
+    session's standing and act on its authority. Once the switch completes,
+    a refresh of the same person with the same rights matches again.
+
+    Args:
+        conn: The connection (a ``TaskConn``).
+        standing: ``session_standing(conn._account_info)`` as the handler
+            read it before its first await.
+
+    Returns:
+        True when no replacement is in progress and the standing is unchanged.
+    """
+    if getattr(conn, '_session_transition', False):
+        return False
+    return session_standing(getattr(conn, '_account_info', None)) == standing
+
+
 def require_standing(conn: Any, standing: Tuple[Any, ...], message: str) -> None:
     """
     Refuse unless the connection's session is still the principal a handler snapshotted (R324).
 
     Unlike ``require_session``, a refresh of the same person's session with
-    the same rights passes: see ``session_standing``.
+    the same rights passes once it has completed: see ``standing_holds``.
 
     Args:
         conn: The connection (a ``TaskConn``).
@@ -345,9 +373,10 @@ def require_standing(conn: Any, standing: Tuple[Any, ...], message: str) -> None
         message: The refusal: that the session changed, and what stands.
 
     Raises:
-        SessionChanged: Another principal holds the connection, or none does.
+        SessionChanged: Another principal holds the connection, none does,
+            or a replacing ``auth`` is still ending the snapshotted session.
     """
-    if session_standing(getattr(conn, '_account_info', None)) != standing:
+    if not standing_holds(conn, standing):
         raise SessionChanged(message)
 
 

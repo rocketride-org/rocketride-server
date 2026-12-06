@@ -1980,8 +1980,11 @@ def create_http_app(
         async def filtered(listing: Listing, raw: List[Tuple[bytes, bytes]]) -> Response:
             # Read whole, up to its bound and unencoded, then each entry no
             # pattern names dropped (listing.filter_listing); its new length
-            # written. A listing that cannot be filtered is never relayed
+            # written. A listing that cannot be filtered is never relayed,
+            # nor a 2xx that is no whole listing (a 206's part of one)
             try:
+                if response.status_code != 200:
+                    raise ListingError(f'the answer is a {response.status_code}, not the whole listing')
                 encoding = response.headers.get('content-encoding', '').strip().lower()
                 if encoding not in ('', 'identity'):
                     raise ListingError('the answer is encoded')
@@ -2055,8 +2058,9 @@ def create_http_app(
                     'response_withheld',
                     f"The {provider.name} response was withheld: a header needed to read it held the connection's key",
                 )
-            # The account's listing, answered: read whole and filtered to what the grant's patterns name
-            if listing is not None and response.status_code == 200:
+            # The account's listing, answered: read whole and filtered to what the grant's patterns name.
+            # Every 2xx: one that is not a 200 is refused there, never relayed unfiltered
+            if listing is not None and 200 <= response.status_code < 300:
                 return await filtered(listing, raw)
             relayed = _RelayedResponse(body(), release, status_code=response.status_code)
             relayed.raw_headers = raw

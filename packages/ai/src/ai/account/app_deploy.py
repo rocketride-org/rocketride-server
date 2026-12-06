@@ -265,9 +265,9 @@ class _Session:
         the same rights is not a change: a verb that spans it goes on, as
         it did before R324.
         """
-        from ai.modules.task.types import session_standing
+        from ai.modules.task.types import standing_holds
 
-        return session_standing(getattr(self._conn, '_account_info', None)) != self._standing
+        return not standing_holds(self._conn, self._standing)
 
     def refused(self, request: Dict[str, Any]) -> Dict[str, Any]:
         """

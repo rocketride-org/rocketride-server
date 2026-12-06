@@ -1173,6 +1173,50 @@ Billing and subscription operations: plans, checkout, portal, and compute credit
 - `async get_shares(app_id: str) -> PublicationShares` — the revenue shares in force for a name the caller's org publishes (`{appId, usageSharePct, developerSharePct}`); any member of the publisher org.
 - `async get_usage_by_publication(org_id: str, since: str | None = None, until: str | None = None) -> list[PublicationUsage]` — the org's OWN named-pipe usage per publication served (`pipe`, `rung`, `team`, `teamName`, `version`, `requestCount`, `credits`), descending; `since`/`until` are ISO datetimes bounding the UTC days counted; never other orgs' calls.
 
+### `client.credentials` (Agent Connections)
+
+The person's keyring, as Settings > Agent Connections uses it; no call ever returns a secret. `async types() -> list[CredentialTypeInfo]` (each `{type, label, description, fields, sendingFields}`: `sendingFields` names the fields that decide where the type's key goes, `[]` for a fixed-origin type) · `async list(*, type=None, scope=None, status=None) -> list[CredentialRecord]` (each with `id`, `type`, `fields`, `canEdit`, ...) · `async create(*, type, scope, name, secret_fields, fields=None, team_id=None)` · `async update(credential_id, *, name=None, fields=None, secret_fields=None, destination=None, status=None, scopes_loaded=None) -> CredentialRecord` · `async delete(credential_id)` · `async allow(credential_id, scopes)` · `async test(credential_id, scopes=None)` · `async choose(agent_key, node_id, changes)` · `async agents()` · `async context()`. `create` needs no `destination`.
+
+#### Updating a connection's key
+
+An `update` that sends `secret_fields` (a new key, or `{}` to clear one) must also send `destination`: the connection's sending fields as you read them, `{field: value}`. The server refuses the key when the connection will send it anywhere else after this update, so a member who moved the connection after you read it never receives your key. When the same update writes `fields` (they replace the connection's fields whole), `destination` is where the connection will send the key after it: the sending fields among those new `fields`, and for one left blank what the connection reads there then: the URL, region or labels of the origin it was saved with, as `list()` shows them for a connection saved before its type had the field, otherwise the field's default. A type with no sending fields (`sendingFields == []`) needs none; `{}` is accepted there.
+
+An `update` whose `fields` change a sending field of a connection that holds a key, without a new key, is refused: `field` `'fields.url'` (the first such field; `fields` names every one) and `requires` `'secret_fields'`, "Changing url needs the key entered again: a connection's key goes only where it was entered for". Nothing was written. Send the key again in `secret_fields` (with `destination` stating the new place); `{}` does not satisfy it, since clearing the key would leave the new place for the next key to go to unseen. A connection that holds no key moves without one.
+
+A script must read the connection, take its sending fields (named by `types()`, valued by `list()`; one the row leaves blank is read as its declared default, the `default` of its entry in the type's `fields`, so take that), check they point where it means the key to go, and send them back as `destination`. Echoing them unchecked states whatever someone else last set: a script that reads the connection and sends its fields back unchecked gets no protection from this rule. Check the address before you send a key, as the example below does.
+
+```python
+from rocketride.core.exceptions import CommandException
+
+row = next(c for c in await client.credentials.list() if c['id'] == connection_id)
+kind = next(t for t in await client.credentials.types() if t['type'] == row['type'])
+# Each sending field as the server reads it: the row's value, or its declared default when the row leaves it blank
+defaults = {f['path']: f.get('default') for f in kind['fields'] if 'path' in f}
+destination = {}
+for n in kind.get('sendingFields', []):
+    value = row['fields'].get(n)
+    value = defaults.get(n) if value in (None, '') else value
+    if value not in (None, ''):
+        destination[n] = value
+# EVERY sending field must be what you approved, not only the URL, defaults included: an unexpected caCertificate
+# would let whoever holds that CA stand in for the server. Here the key goes to this URL, with no CA of its own.
+if destination != {'url': 'https://qdrant.example.com'}:
+    raise RuntimeError(f'connection points at {destination}')
+try:
+    updated = await client.credentials.update(connection_id, secret_fields={'apikey': new_key}, destination=destination)
+    print('key goes to', updated['sendingTo'])
+except CommandException as e:
+    if e.code == 'TASK_INVALID_ARGUMENT' and e.requires == 'destination':
+        print(e.field, e.fields, e)  # read the connection again; see below
+    raise
+```
+
+The refusals (`CommandException`, `code` `TASK_INVALID_ARGUMENT`; the words name fields, never values). Only a missing `destination` and a connection that points elsewhere carry `requires` `'destination'`; a `destination` of the wrong shape carries `field` alone:
+
+- no `destination` (`requires` `'destination'`): `field` `'destination'`, "Say where this key goes: read the connection (credentials list) and send destination with its sending fields (credentials types names them as sendingFields), as you checked them";
+- not an object, or naming a field that is not a sending field (no `requires`: fix the call): `field` `'destination'`, "destination is an object of the connection's sending fields by name" / "destination names apikey: no field deciding where a qdrant connection's key goes, which are url, caCertificate";
+- not where the connection points (it was moved after you read it; `requires` `'destination'`): `field` `'destination.url'`, `fields` `['destination.url', ...]`, "This key would go elsewhere than you see: the connection's url is not what destination says. Read the connection again, check where it points, and send the key again with its sending fields as destination". Nothing was written: read the connection again, check it, and resend.
+
 ## 12. Dashboard & Tasks
 
 Server-state snapshots and paginated task/connection views. These require the `task.monitor` permission (or wildcard `*`); a denied call raises `RuntimeError`.

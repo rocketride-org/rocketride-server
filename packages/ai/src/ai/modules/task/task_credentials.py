@@ -1500,7 +1500,9 @@ def pipeline_requirements(pipeline: Mapping[str, Any]) -> List[Dict[str, Any]]:
     return list(found.values())
 
 
-async def record_requirements(org_id: str, key: str, nodes: List[Dict[str, Any]], user_id: Any = None) -> None:
+async def record_requirements(
+    org_id: str, key: str, nodes: List[Dict[str, Any]], user_id: Any = None, served_org: str = ''
+) -> None:
     """
     Record a pipeline's requirements in the keyring, when they differ from what it holds.
 
@@ -1528,6 +1530,10 @@ async def record_requirements(org_id: str, key: str, nodes: List[Dict[str, Any]]
         nodes: Its requirements (:func:`requirement`), in pipeline order;
             none removes what was recorded. Read for a dev key only.
         user_id: The person who validated or ran the pipeline; read only for a dev key.
+        served_org: The org that PUBLISHES a published key, when it is not the
+            run's own (a member of org B running org A's public pipe: the
+            deployment's org). Its served versions are read there, and the
+            rows written for ``org_id`` (review M1). Empty: the run's own org.
     """
     backend = keyring_backend()
     if backend is None or not org_id:
@@ -1536,7 +1542,7 @@ async def record_requirements(org_id: str, key: str, nodes: List[Dict[str, Any]]
         from .served_requirements import on_run
 
         try:
-            await on_run(org_id, key)
+            await on_run(org_id, key, served_org)
         except Exception as exc:
             # The type only: a keyring's error may name a row
             warning(f'The requirements of {key!r} were not recomputed: {type(exc).__name__}')
@@ -1923,7 +1929,7 @@ def _plain_field(type_name: str, name: str) -> bool:
     return bool(found) and not any(prop.get('secret') is True for prop in found)
 
 
-def fill_state_key(pin: Any, account: AccountRef) -> Optional[str]:
+def fill_state_key(pin: Any, account: AccountRef, rule: Any) -> Optional[str]:
     """
     The old endpoint key a converted store node runs with, from its pin and its run's connection (O14/A9).
 
@@ -1931,12 +1937,14 @@ def fill_state_key(pin: Any, account: AccountRef) -> Optional[str]:
     ``_Component.state_key``), which named the node's delta state and the
     authority of every object URL it produced. The pin holds while the run's
     connection is for the store the key belongs to: the host (and a port
-    other than 80 or 443) of the origin the proxy sends its requests to (its
+    other than 80 or 443, and a base path: ``task_convert.store_pattern``,
+    the one normalisation both sides use) of the origin the proxy sends its requests to (its
     endpoint field, else its saved origin:
     :func:`~ai.egress.task_identity.routed_origin`) matches one of the pin's
-    ``store`` patterns, exactly or as a ``.suffix``. A connection for another
-    store gets no key, so the node keys by its connection and scans in full
-    once, as a change of the old url did.
+    ``store`` patterns, exactly or as a ``.suffix``; on AWS's own domains a
+    suffix holds only for an S3 service endpoint (``task_convert.store_holds``).
+    A connection for another store gets no key, so the node keys by its
+    connection and scans in full once, as a change of the old url did.
 
     A ``{=field}`` placeholder is filled from the connection's fields. THE
     ONE EXCEPTION to "the engine never sees the connection": the S3 key held
@@ -1947,36 +1955,62 @@ def fill_state_key(pin: Any, account: AccountRef) -> Optional[str]:
     other field (:data:`_STATE_FIELDS`), or a field the type declares
     ``"secret": true``, is never filled, and the pin then gives no key.
 
+    The pin itself must be one the conversion makes (:func:`~.task_convert.converter_pin`
+    against the node's own ``legacy.stateKey`` rule): it sits in the node's
+    config, which a pipe's author can write, and the key it fills is the
+    endpoint's subkey: the authority of every object URL the node makes and
+    the service's ``key`` (``IServiceEndpoint::getConfig``). The converted
+    store nodes (objstore, azure) declare no ``sync`` capability, so the
+    engine never opens its key store under that subkey (endpoint.cpp, only
+    for SYNC endpoints): a key reaches no state another caller holds. A pin
+    of the author's own making (another store's key, store patterns wider
+    than the key's own store) still gives no key, and a log line says so.
+
+    A pin with no ``store`` was kept from a ``${ROCKETRIDE_*}`` variable
+    (``task_convert._Component.state_key_deferred``). It arrives filled by
+    the run's own substitution, as every node's config is, and its store is
+    the one the rule makes from that key (``task_convert.pin_store``): while
+    the variable holds the value the old node ran with, the key is the old
+    one; an unset variable gives no key.
+
     Args:
-        pin: The node's stored pin: ``{"key": template, "store": [patterns]}``.
+        pin: The node's pin as the run filled it: ``{"key": template, "store": [patterns]}``,
+            or ``{"key": template}`` for one kept from a variable.
         account: The keyring row the node runs on (its non-secret fields only).
+        rule: The node's ``legacy.stateKey`` rule (``task_convert.state_key_rule``).
 
     Returns:
-        The key, or None when the pin is malformed, the connection is for
-        another store, or a placeholder names a field that is not the access
+        The key, or None when the pin is malformed or not one the conversion
+        makes, the connection is for another store, or a placeholder names a field that is not the access
         key ID, or is secret, unknown or empty.
     """
     if not isinstance(pin, Mapping):
         return None
-    template, patterns = pin.get('key'), pin.get('store')
-    if not isinstance(template, str) or not template or not isinstance(patterns, list):
+    template = pin.get('key')
+    if not isinstance(template, str) or not template:
+        return None
+    # A pin kept from a variable (no store) reaches here as the run's own substitution filled it
+    # (TaskControl.caller_config): a reference still in it names a variable this run does not set
+    if '${' in template:
+        warning('A stored endpoint key pin names a variable this run does not set; the node keys by its connection')
+        return None
+    from .task_convert import PIN_NOT_CONVERTERS, pin_store
+
+    patterns = pin_store(rule, pin)
+    if patterns is None:
+        warning(PIN_NOT_CONVERTERS)
         return None
 
     # Step 1: the store the key belongs to, judged by where the proxy sends the connection's
     # requests (a connection saved with its endpoint in a field and no origin of its own included)
     from ai.egress.task_identity import routed_origin
 
-    from .task_convert import store_pattern
+    from .task_convert import store_holds, store_pattern
 
     ctype = credential_types().get(account.provider)
     routed = routed_origin(account, ctype) if ctype is not None else None
     store = store_pattern(routed if routed is not None else account.origin)
-    if not store or not any(
-        isinstance(pattern, str)
-        and pattern
-        and (store == pattern or (pattern.startswith('.') and store.endswith(pattern)))
-        for pattern in patterns
-    ):
+    if not store or not any(store_holds(store, pattern) for pattern in patterns):
         return None
 
     # Step 2: the connection's plain fields the key holds; a secret one never
@@ -2114,7 +2148,16 @@ async def resolve_credentials(control: 'TaskControl', value_of: Optional[Credent
     overlong = overlong_key(key)
     if resolved_nodes and overlong:
         raise TaskError(TaskError.INVALID_ARGUMENT, overlong, field='project_id')
-    await record_requirements(control.orgId, key, needs, control.userId)
+    # The run's org gets the rows; a published pipe's served versions are its publisher's (review M1).
+    # A by-reference app run is a spec run with no deployment: its publisher is the org whose store
+    # tree served the version (AppPipeRef.org_id), so another org's public app pipe gets rows too
+    if control.deployment is not None:
+        publisher = control.deployment.org_id
+    elif control.by_reference is not None:
+        publisher = control.by_reference.org_id
+    else:
+        publisher = ''
+    await record_requirements(control.orgId, key, needs, control.userId, served_org=publisher)
 
     for node_id, decl, scopes, value, stored in resolved_nodes:
         # Step 6: the row the ladder gives the person for it, kept with its
