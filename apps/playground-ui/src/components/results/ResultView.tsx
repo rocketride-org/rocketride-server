@@ -20,9 +20,9 @@ import React, { useState, type CSSProperties } from 'react';
 import { Button, DataGrid, TabControl, ToggleGroup, commonStyles } from 'shell';
 import type { GridColumnDefinition, ViewMenu } from 'shell';
 import { friendlyName } from '../../core/friendly';
-import { cellText, firstRecord, lanesOf } from '../../core/results';
-import type { ResultLane } from '../../core/results';
-import type { AnswerFile, ResultBody } from '../../core/model';
+import { cellText, firstRecord, lanesOf } from 'shared/explorer/pipe/results';
+import type { ResultLane } from 'shared/explorer/pipe/results';
+import type { AnswerFile, ResultBody } from 'shared/explorer/pipe/model';
 import { LaneView, laneLabel } from './LaneView';
 
 // =============================================================================

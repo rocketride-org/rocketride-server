@@ -13,7 +13,7 @@ it. Apps import from the barrel, `shared/explorer`.
 | Export | What it is |
 |---|---|
 | `ExplorerEndpoint` | One node of a pipe: `key` (`${address}:${nodeId}`), `address`, `pipelineName`, `nodeId`, `nodeName`, optional `provider`. |
-| `ExplorerClient` | `Pick<RocketRideClient, 'tool' \| 'interfaces'>`, the client slice an explorer calls. |
+| `ExplorerClient` | `Pick<RocketRideClient, 'tool' \| 'interfaces' \| 'pipe'>`, the client slice an explorer calls. |
 | `endpointKey`, `endpointFromChoice` | Build the key, or the endpoint of a `PipePicker` choice. |
 | `createExplorerSession(client, endpoint, options)` | `invoke(tool, input, { idempotent? })`: one tool borrow on the endpoint's address. |
 
@@ -139,6 +139,15 @@ re-announces it. Mount `LiveRegion` once per app. Errors belong in the
 shell's `Banner`, which announces assertively.
 
 `StatementStrip({ runs, selected, onSelect, formatLabel })` draws one button per statement of a multi-statement run (`index`, `outcome`, optional `startLine`/`endLine`); SQL passes `formatRunLabel`.
+
+## Send, sources, model and results
+
+`explorer/pipe/` holds what Playground (`apps/playground-ui`) uses to talk to
+an agent: `model.ts` (agent, source and chat-body shapes), `sources.ts` (what
+each source takes, from `interfaces()`), `send.ts` (`sendTyped`, `sendFile`,
+`runLimited`, `failureOf`) and `results.ts` (reading a close body into lanes).
+The send helpers take `Pick<ExplorerClient, 'pipe'>`. These modules are not
+in the barrel: import them by deep path, `shared/explorer/pipe/<file>`.
 
 ## Tests
 

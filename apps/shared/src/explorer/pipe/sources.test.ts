@@ -4,15 +4,15 @@
 // =============================================================================
 
 /**
- * Sources and what they take (core/sources.ts), over the contract read's
+ * Sources and what they take (sources.ts), over the contract read's
  * `sources` as the server describes the webhook, telegram, filesys and S3
  * nodes from their service declarations.
  */
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { connectionKey, describeSources, otherWaysIn, pickSource, takesFile, takesHint, wayHint, wayName, waysIn } from '../src/core/sources';
-import type { SourceLike, SourceMap } from '../src/core/sources';
+import { connectionKey, describeSources, otherWaysIn, pickSource, takesFile, takesHint, wayHint, wayName, waysIn } from './sources';
+import type { SourceLike, SourceMap } from './sources';
 
 // What the server says about each node, from nodes/src/nodes/*/services*.json.
 const SOURCES: Record<string, Omit<SourceLike, 'nodeId' | 'name'>> = {
