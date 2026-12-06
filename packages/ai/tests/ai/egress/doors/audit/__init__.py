@@ -1,6 +1,6 @@
 # =============================================================================
 # MIT License
-# Copyright (c) 2026 Aparavi Software AG
+# Copyright (c) 2024 RocketRide Inc.
 #
 # Permission is hereby granted, free of charge, to any person obtaining a copy
 # of this software and associated documentation files (the "Software"), to deal
@@ -21,29 +21,4 @@
 # SOFTWARE.
 # =============================================================================
 
-"""Whether a Kimi branch's serverbase points at the Moonshot cloud API.
-
-Shared by the client (key format check) and the validator (probe routing), so
-it stays stdlib-only: the validator is imported in CONFIG mode.
-"""
-
-from urllib.parse import urlparse
-
-#: The Moonshot API hosts: api.moonshot.ai (international) and api.moonshot.cn
-#: (mainland China).
-MOONSHOT_API_HOSTS = ('api.moonshot.ai', 'api.moonshot.cn')
-
-
-def is_moonshot_api(serverbase: str) -> bool:
-    """
-    Return True when ``serverbase`` is the Moonshot API, judged by its host name.
-
-    A local server whose path or query happens to carry ``api.moonshot``
-    (``http://vllm.lan/api.moonshot/v1``) is not the API.
-
-    Args:
-        serverbase: The resolved branch serverbase URL.
-    """
-    # Stripped here so the client and the validator judge a padded URL the same way
-    host = (urlparse((serverbase or '').strip()).hostname or '').lower()
-    return host in MOONSHOT_API_HOSTS
+"""The doors audit (2026-12-05): attacks on the doors, each an executable test; a failing test is a finding."""

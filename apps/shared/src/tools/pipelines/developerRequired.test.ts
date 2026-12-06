@@ -4,14 +4,16 @@
 // =============================================================================
 
 /**
- * A Play in an organization with no developer id is an offer to register,
- * and starts nothing.
+ * An organization with no developer id: what is known of it, what the
+ * gate shows (pass, loading, blocked), where the account is read from, and
+ * the refusal a run without one is told apart by.
  */
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { developerOffer, developerOfferOf, developerStateOf, isDeveloperRequiredRefusal, lacksDeveloperId, noteRegistered, REGISTER_DEVELOPER_ID } from './developerRequired';
+import { currentAccountOf, developerGateOf, developerStateOf, isDeveloperRequiredRefusal, isValidDeveloperId, lacksDeveloperId, noteRegistered } from './developerRequired';
+import type { IPlayAccount } from './developerRequired';
 
 test('noteRegistered: an id just registered is the organization\'s before the account push arrives, and only that organization\'s', () => {
 	const stale = { organization: { id: 'org-registered', developerId: '', permissions: ['org.admin'] } };
@@ -81,28 +83,84 @@ test('isDeveloperRequiredRefusal: the code and what the account requires decide,
 	assert.equal(isDeveloperRequiredRefusal(null), false);
 });
 
-test('developerOffer: an admin, or a viewer the host cannot place, is offered the registration itself', () => {
-	for (const canRegister of [true, undefined]) {
-		const offer = developerOffer('My Pipe', canRegister);
-		assert.equal(offer.title, 'Register a developer id');
-		assert.equal(offer.confirmLabel, REGISTER_DEVELOPER_ID);
-		assert.match(offer.message, /^My Pipe cannot run yet: your organization has no developer id\./);
-		assert.match(offer.message, /cannot be changed afterwards/);
-	}
+// ── developerGateOf: pass, loading or blocked ───────────────────────────────
+
+/** A SaaS account for the gate, with its organization. */
+function saas(organization: IPlayAccount['organization']): IPlayAccount {
+	return { capabilities: ['saas'], organization };
+}
+
+test('developerGateOf: not connected passes, whatever the account says (offline editing keeps working)', () => {
+	assert.deepEqual(developerGateOf({ connected: false, account: saas({ id: 'org-offline', developerId: '', permissions: ['org.admin'] }) }), { state: 'pass', canRegister: undefined });
+	assert.deepEqual(developerGateOf({ connected: false, account: undefined }), { state: 'pass', canRegister: undefined });
 });
 
-test('developerOffer: a member is told who registers it, and is offered no form', () => {
-	const offer = developerOffer('My Pipe', false);
-	assert.equal(offer.canRegister, false);
-	assert.equal(offer.confirmLabel, 'OK');
-	assert.match(offer.message, /An organization admin registers it once; ask yours/);
+test('developerGateOf: connected with no account delivered yet is loading (no product UI before the account is known)', () => {
+	assert.deepEqual(developerGateOf({ connected: true, account: undefined }), { state: 'loading', canRegister: undefined });
+	assert.deepEqual(developerGateOf({ connected: true, account: null }), { state: 'loading', canRegister: undefined });
 });
 
-test('developerOffer: a pipeline with no name is "This pipeline"', () => {
-	assert.match(developerOffer('  ', true).message, /^This pipeline cannot run yet/);
+test('developerGateOf: OSS passes, even with an empty id (it has no developer ids to set)', () => {
+	assert.equal(developerGateOf({ connected: true, account: { capabilities: ['oss'], organization: { id: 'local', developerId: '', permissions: ['org.admin'] } } }).state, 'pass');
+	assert.equal(developerGateOf({ connected: true, account: { organization: { id: 'local', developerId: '', permissions: ['org.admin'] } } }).state, 'pass');
 });
 
-test('developerOfferOf: the refusal becomes the offer; any other failure stays the usual error', () => {
-	assert.equal(developerOfferOf(REFUSAL, 'My Pipe', true)?.title, 'Register a developer id');
-	assert.equal(developerOfferOf(new Error('boom'), 'My Pipe', true), null);
+test('developerGateOf: SaaS with no organization passes (nothing to register for, no admin to name; the server refuses its runs)', () => {
+	assert.deepEqual(developerGateOf({ connected: true, account: saas(null) }), { state: 'pass', canRegister: undefined });
+	assert.deepEqual(developerGateOf({ connected: true, account: { capabilities: ['saas'] } }), { state: 'pass', canRegister: undefined });
+});
+
+test('developerGateOf: SaaS with an id set passes', () => {
+	assert.equal(developerGateOf({ connected: true, account: saas({ id: 'org-gate-set', developerId: 'acme', permissions: [] }) }).state, 'pass');
+});
+
+test('developerGateOf: SaaS with an empty id is blocked; an admin may register, a member may not', () => {
+	const admin = developerGateOf({ connected: true, account: saas({ id: 'org-gate-admin', name: 'Acme Labs', developerId: '', permissions: ['org.admin'] }) });
+	assert.deepEqual(admin, { state: 'blocked', canRegister: true, organizationId: 'org-gate-admin', organizationName: 'Acme Labs' });
+	const member = developerGateOf({ connected: true, account: saas({ id: 'org-gate-member', developerId: null, permissions: ['task.run'] }) });
+	assert.deepEqual(member, { state: 'blocked', canRegister: false, organizationId: 'org-gate-member' });
+});
+
+test('developerGateOf: SaaS with the key absent waits on developer_status, then an id passes and none is the gate', () => {
+	const absent = saas({ id: 'org-gate-absent', permissions: ['org.admin'] });
+	assert.deepEqual(developerGateOf({ connected: true, account: absent }), { state: 'loading', canRegister: true, organizationId: 'org-gate-absent', awaitingStatusOf: 'org-gate-absent' });
+	assert.equal(developerGateOf({ connected: true, account: absent, statusAnswer: 'acme' }).state, 'pass');
+	// None, or a lookup that failed (the watch files it as ''): the gate, and the server decides at Register
+	assert.deepEqual(developerGateOf({ connected: true, account: absent, statusAnswer: '' }), { state: 'blocked', canRegister: true, organizationId: 'org-gate-absent' });
+});
+
+test('developerGateOf: an id registered here opens the gate before the account push names it', () => {
+	const stale = saas({ id: 'org-gate-registered', developerId: '', permissions: ['org.admin'] });
+	assert.equal(developerGateOf({ connected: true, account: stale }).state, 'blocked');
+	noteRegistered('org-gate-registered', 'acme_labs');
+	assert.equal(developerGateOf({ connected: true, account: stale }).state, 'pass');
+});
+
+test('developerGateOf: an id registered here opens the gate when the account omits the key, whatever developer_status said', () => {
+	const absent = saas({ id: 'org-gate-absent-registered', permissions: ['org.admin'] });
+	assert.equal(developerGateOf({ connected: true, account: absent, statusAnswer: '' }).state, 'blocked');
+	noteRegistered('org-gate-absent-registered', 'acme_labs');
+	assert.equal(developerGateOf({ connected: true, account: absent, statusAnswer: '' }).state, 'pass');
+});
+
+// ── currentAccountOf: the client's account first (it carries the pushes) ─────
+
+test("currentAccountOf: the client's account wins over the manager's connect-time snapshot", () => {
+	const pushed = { organization: { developerId: 'acme' } };
+	const snapshot = { organization: { developerId: '' } };
+	assert.equal(currentAccountOf({ getClient: () => ({ getAccountInfo: () => pushed }), getAccountInfo: () => snapshot }), pushed);
+});
+
+test("currentAccountOf: the manager's snapshot answers while there is no client, or the client holds none", () => {
+	const snapshot = { organization: { developerId: '' } };
+	assert.equal(currentAccountOf({ getClient: () => null, getAccountInfo: () => snapshot }), snapshot);
+	assert.equal(currentAccountOf({ getClient: () => ({ getAccountInfo: () => undefined }), getAccountInfo: () => snapshot }), snapshot);
+	assert.equal(currentAccountOf({ getClient: () => null, getAccountInfo: () => undefined }), undefined);
+});
+
+// ── isValidDeveloperId: the gate's client-side shape check ───────────────────
+
+test('isValidDeveloperId: lowercase letters and underscores, starting with a letter', () => {
+	for (const ok of ['acme', 'acme_labs', 'a']) assert.equal(isValidDeveloperId(ok), true, ok);
+	for (const bad of ['Acme', '_acme', 'acme-labs', 'acme1', '', 'ac me']) assert.equal(isValidDeveloperId(bad), false, bad);
 });

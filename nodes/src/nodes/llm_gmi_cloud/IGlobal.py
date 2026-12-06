@@ -29,12 +29,25 @@ from ai.common.chat import ChatBase
 
 
 class IGlobal(IGlobalBase):
-    """Global handler for the GMI Cloud LLM node."""
+    """
+    The control's GMI Cloud chat.
+
+    The node holds no key and no endpoint: its service declares a ``gmi``
+    credential, so the server resolves the connection its caller's levels
+    chose (which names the endpoint host under gmi-serving.com), and the chat
+    reaches GMI Cloud through the egress proxy, which writes the connection's
+    key into each request.
+    """
 
     _chat: Optional[ChatBase] = None
 
     def beginGlobal(self):
-        """Initialize the GMI Cloud chat client."""
+        """
+        Build the control's chat on the node's connection at the egress proxy.
+
+        Raises:
+            GatewayError: This engine has no egress proxy, or the node has no connection.
+        """
         from depends import depends  # type: ignore
 
         requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt'
@@ -43,10 +56,14 @@ class IGlobal(IGlobalBase):
         from .gmi_cloud import Chat
 
         bag = self.IEndpoint.endpoint.bag
-        # The endpoint is the call's model branch's: the chat checks its host
-        # when it builds that endpoint's client
-        self._chat = Chat(self.config.node.provider, self.config, bag)
+
+        # The connection's URL and label at the proxy; no key is in either
+        credential = self.server.credential()
+
+        self._chat = Chat(self.config.node.provider, self.config, bag, credential)
 
     def endGlobal(self):
-        """Release the chat client."""
-        self._chat = None
+        """Close the chat's clients and let it go."""
+        chat, self._chat = getattr(self, '_chat', None), None
+        if chat is not None:
+            chat.close()

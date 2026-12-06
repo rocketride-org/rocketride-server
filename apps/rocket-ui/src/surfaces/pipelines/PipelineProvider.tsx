@@ -58,9 +58,7 @@ import type { IAuthOffer } from 'shared/tools/pipelines/authRequired';
 import { AuthRequiredMessage } from 'shared/tools/pipelines/components/AuthRequiredMessage';
 import { openToolDocKey, openToolDocument, openToolTitle } from 'shared/tools/pipelines/components/pipeline-actions/openTool';
 import { play } from 'shared/tools/pipelines/playClient';
-import { developerStateOf, noteRegistered } from 'shared/tools/pipelines/developerRequired';
-import type { IDeveloperOffer } from 'shared/tools/pipelines/developerRequired';
-import { DeveloperRequiredDialog } from 'shared/tools/pipelines/components/DeveloperRequiredDialog';
+import { developerStateOf } from 'shared/tools/pipelines/developerRequired';
 import { assertExternalUrl } from 'shared/ops/hostOps';
 import { isShortId, pipeStemOf } from 'shared/tools/pipelines/sidebar/bundles';
 import type { NewPipelineIdentity } from 'shared/tools/pipelines/components/NewPipelineForm';
@@ -230,9 +228,6 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 	// A Play the server refused because nodes have no connection they may
 	// use: the offer to choose them in Settings › Agent Connections
 	const [authOffer, setAuthOffer] = useState<IAuthOffer | null>(null);
-	// A Play in an organization with no developer id: the offer to register
-	// one, in place of a run (nothing started)
-	const [developerOffer, setDeveloperOffer] = useState<IDeveloperOffer | null>(null);
 
 	/** Answers the run waiting on a prompt, once: true when it started, false when it did not. */
 	const settleRun = useCallback((started: boolean) => {
@@ -459,15 +454,14 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 				// it with the account's developer id (acme.<pipe>.<source>), not
 				// the Builder's (an app's client would stamp rocketride.pipeBuilder).
 				// An organization with no developer id has no name to run under:
-				// Play starts nothing there and offers the registration (play)
+				// Play starts nothing there and the error dialog says where the
+				// id is registered (play)
 				const shared = getClient();
 				const account = developerStateOf((shared ?? client).getAccountInfo());
 				return play({
 					appClient: client,
 					sharedClient: shared,
 					developerId: account.developerId,
-					pipelineName: pipeName,
-					canRegister: account.canRegister,
 					start: (runner) =>
 						runner.use({
 							pipeline: target,
@@ -477,11 +471,7 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 							...(taskArgs.length > 0 ? { args: taskArgs } : {}),
 							...(ttl !== undefined ? { ttl } : {}),
 						}),
-				}).then((outcome) => {
-					if (!outcome.offer) return true;
-					setDeveloperOffer(outcome.offer);
-					return false;
-				}, refusedRun);
+				}).then(() => true, refusedRun);
 			} else if (action === 'stop') {
 				return client
 					.getTaskToken({ projectId: pid, source })
@@ -706,22 +696,6 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 		[client, isConnected]
 	);
 
-	/** Developer-id onboarding (plan §2.1): claim the org's id on this
-	 *  connection's client; the server refuses anyone but an org admin. */
-	const handleRegisterDeveloper = useCallback(
-		async (developerId: string): Promise<string> => {
-			if (!client || !isConnected) throw new Error('Not connected to server');
-			// The organization this registration is for, before the call
-			const organizationId = client.getAccountInfo()?.organization?.id;
-			const res = await client.registerDeveloper(developerId);
-			const registered = typeof res.developerId === 'string' ? res.developerId : developerId;
-			// Play reads it before the account push arrives (noteRegistered)
-			noteRegistered(organizationId, registered);
-			return registered;
-		},
-		[client, isConnected]
-	);
-
 	// ── New Pipeline form (plan §2.1, §9) ─────────────────────────────────────
 	/** Names already taken under pipelines/: top-level folders and pipe stems. */
 	const handleNewPipelineIdentity = useCallback(async (): Promise<NewPipelineIdentity> => {
@@ -851,9 +825,6 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 			openLink: handleOpenLink,
 			openTool: handleOpenTool,
 			createEndpointKey: handleCreateEndpointKey,
-			// The shell identity already carries the org's developer id here;
-			// only the claim needs the host (plan §2.1).
-			registerDeveloper: handleRegisterDeveloper,
 			// The New Pipeline form: an untitled document with no id yet.
 			newPipelineIdentity: handleNewPipelineIdentity,
 			createPipeline: handleCreatePipeline,
@@ -865,7 +836,7 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 			openFile: handleOpenFile,
 			exportDocument: handleExport,
 		}),
-		[documentTitle, fileStem, isDirty, isNew, isReadonly, doc, initialViewState, onViewStateChangeProp, onContentChanged, handleSave, performSave, filename, pipeline, handlePublish, runAction, isSubscribed, promptSubscribe, handleOpenLink, handleOpenTool, handleCreateEndpointKey, handleRegisterDeveloper, handleNewPipelineIdentity, handleCreatePipeline, handleCancelNew, handleReadFile, handleReadImageDataUri, handleWriteFile, handleOpenFile, handleExport]
+		[documentTitle, fileStem, isDirty, isNew, isReadonly, doc, initialViewState, onViewStateChangeProp, onContentChanged, handleSave, performSave, filename, pipeline, handlePublish, runAction, isSubscribed, promptSubscribe, handleOpenLink, handleOpenTool, handleCreateEndpointKey, handleNewPipelineIdentity, handleCreatePipeline, handleCancelNew, handleReadFile, handleReadImageDataUri, handleWriteFile, handleOpenFile, handleExport]
 	);
 
 	// --- Render --------------------------------------------------------------
@@ -907,10 +878,6 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 					onCancel={() => setAuthOffer(null)}
 				/>
 			)}
-			{/* A Play in an organization with no developer id: what is missing
-			    and the registration itself. Nothing was started; Play again
-			    once the id is registered. */}
-			{developerOffer && <DeveloperRequiredDialog offer={developerOffer} onRegister={handleRegisterDeveloper} onClose={() => setDeveloperOffer(null)} />}
 			{pipelineError && !staleSave && <ConfirmDialog title="Pipeline Error" message={pipelineError} confirmLabel="OK" onConfirm={() => setPipelineError(null)} onCancel={() => setPipelineError(null)} />}
 			{pipelineError && staleSave && (
 				<ConfirmDialog

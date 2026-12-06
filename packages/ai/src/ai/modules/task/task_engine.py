@@ -2465,10 +2465,31 @@ class TaskEngine(DAPBase):
         """
         Forget a binding that closed (or never opened): its nodes reach no state or files after this.
 
+        The file handles the binding's nodes opened through ``self.files``
+        close with it (DA-6): a handle lives no longer than its binding.
+
         Args:
             correlation_id: The binding's request id.
         """
         self._bindings.pop(correlation_id, None)
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            # No loop (a synchronous teardown): the engine's end closes every handle (release_engine)
+            return
+        loop.create_task(self._release_binding(correlation_id))
+
+    async def _release_binding(self, correlation_id: str) -> None:
+        """
+        Close one ended binding's file handles, never raising into the loop.
+
+        Args:
+            correlation_id: The binding's request id.
+        """
+        try:
+            await node_doors.release_binding(self, correlation_id)
+        except Exception as e:
+            self.debug_message(f'Error closing the binding file handles: {e}')
 
     def bindings_of(self, control_key: str) -> int:
         """

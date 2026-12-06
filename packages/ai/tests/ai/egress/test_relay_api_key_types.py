@@ -68,7 +68,8 @@ CALLS = {
         ('GET', '/v2/users/me'),
     ),
     'reducto': ('authorization', f'Bearer {SECRET}', ('POST', '/parse'), ('POST', '/extract')),
-    'twelvelabs': ('x-api-key', SECRET, ('GET', '/v1.3/tasks/6634d4b8'), ('GET', '/v1.3/indexes')),
+    # an asset's status allowed; the index and task calls the node no longer makes refused (R305)
+    'twelvelabs': ('x-api-key', SECRET, ('GET', '/v1.3/assets/6634d4b8'), ('GET', '/v1.3/tasks/6634d4b8')),
     # the raw key, with no Bearer: what Bland's API takes
     'bland': ('authorization', SECRET, ('POST', '/v1/calls/c-1234/analyze'), ('DELETE', '/v1/calls/c-1234')),
     'v0': ('authorization', f'Bearer {SECRET}', ('POST', '/v1/chats/abc/messages'), ('GET', '/v1/chats')),
@@ -187,13 +188,13 @@ def test_a_tool_call_the_types_rules_refuse_never_reaches_the_provider(name):
 
 
 def test_a_twelvelabs_multipart_upload_larger_than_a_chunk_reaches_the_provider_whole():
-    # A video task's upload: 1 MiB of file in a multipart body, streamed in 64 KiB chunks
+    # A video asset's direct upload: 1 MiB of file in a multipart body, streamed in 64 KiB chunks
     boundary = 'r290-boundary-0123456789'
     video = bytes(range(256)) * 4096
     body = (
         (
-            f'--{boundary}\r\nContent-Disposition: form-data; name="index_id"\r\n\r\n6634d4b8\r\n'
-            f'--{boundary}\r\nContent-Disposition: form-data; name="video_file"; filename="clip.mp4"\r\n'
+            f'--{boundary}\r\nContent-Disposition: form-data; name="method"\r\n\r\ndirect\r\n'
+            f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="clip.mp4"\r\n'
             'Content-Type: video/mp4\r\n\r\n'
         ).encode()
         + video
@@ -206,10 +207,10 @@ def test_a_twelvelabs_multipart_upload_larger_than_a_chunk_reaches_the_provider_
             yield body[start : start + 64 * 1024]
 
     headers = {'x-api-key': PLACEHOLDER, 'content-type': f'multipart/form-data; boundary={boundary}'}
-    response, seen = asyncio.run(_relay('twelvelabs', 'POST', '/v1.3/tasks', headers, chunks()))
+    response, seen = asyncio.run(_relay('twelvelabs', 'POST', '/v1.3/assets', headers, chunks()))
     assert response.status_code == 200
     ((sent, received),) = seen
-    assert str(sent.url) == 'https://api.twelvelabs.io/v1.3/tasks'
+    assert str(sent.url) == 'https://api.twelvelabs.io/v1.3/assets'
     assert len(received) == len(body) and hashlib.sha256(received).digest() == hashlib.sha256(body).digest()
     assert sent.headers['content-type'] == f'multipart/form-data; boundary={boundary}'
     assert sent.headers.get_list('x-api-key') == [SECRET]

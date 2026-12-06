@@ -295,12 +295,9 @@ def test_a_bad_table_name_is_reported_and_nothing_is_probed(node, monkeypatch):
     psycopg2.connect.assert_not_called()
 
 
-def test_with_the_connection_bound_the_probe_logs_in_through_the_lane(node, monkeypatch):
+def test_with_the_connection_bound_a_save_still_opens_nothing(node, monkeypatch):
+    """R418: a save runs on the server's event loop, so the bound connection is not opened; the store's open checks it."""
     _, _, _, psycopg2 = node
 
     assert _validate(node, monkeypatch, {CREDENTIAL_KEY: login(), 'collection': 'docs', 'database': 'sales'}) == []
-    kwargs = psycopg2.connect.call_args.kwargs
-    assert (kwargs['dbname'], kwargs['connect_timeout'], kwargs['password']) == ('sales', 3, TOKEN)
-    cursor = psycopg2.connect.return_value.cursor.return_value.__enter__.return_value
-    assert [call.args[0] for call in cursor.execute.call_args_list] == ['SELECT 1', 'SELECT NULL::vector']
-    psycopg2.connect.return_value.close.assert_called_once_with()
+    psycopg2.connect.assert_not_called()
