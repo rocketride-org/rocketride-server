@@ -77,9 +77,19 @@ class FakeCredentials:
         self.calls: List[Dict[str, Any]] = []
 
     def __enter__(self) -> 'FakeCredentials':
-        """Install the stand-in as the process's data channel."""
+        """
+        Install the stand-in as the process's data channel, in a test run only.
+
+        Raises:
+            RuntimeError: Outside a pytest run. A production engine also ignores a channel installed after its
+                own (the engine keeps the reference it took at install), so the stand-in answers nothing there.
+        """
+        import sys
+
         from rocketlib import doors
 
+        if 'pytest' not in sys.modules:
+            raise RuntimeError('FakeCredentials stands in for the credential fetch in a test run only')
         self._previous = doors._channel
         doors.setNodeChannel(self._request)
         return self

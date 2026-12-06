@@ -3735,6 +3735,8 @@ class TaskServer(DAPBase):
         if not isinstance(enabled, bool):
             raise EgressStartError('the "egress.enabled" setting must be true or false')
         if not enabled:
+            # The credential fetch mints without the proxy: its address rules are the defaults (public only)
+            credential_mint.configure(allow_private=False, extra_refused=[])
             debug('The egress proxy is turned off by the server config')
             return
         allow_private = settings.get('allow_private')
@@ -3877,6 +3879,12 @@ class TaskServer(DAPBase):
         if message.sender == self._bus_sender:
             return
 
+        # Step 1b: the credential fetch's own token flows drop the row too, whether or not a proxy runs
+        try:
+            credential_mint.forget_row(message.payload['row_id'])
+        except Exception as e:
+            warning(f'The credential fetch did not apply a keyring row forget: {type(e).__name__}')
+
         # Step 2: no proxy (stopped, or never started), nothing to drop
         service = self._egress
         if service is None:
@@ -3912,6 +3920,12 @@ class TaskServer(DAPBase):
 
     async def _stop_egress(self) -> None:
         """Stop the egress proxy, if one runs; every token it knows dies with it, and the keyring this server registered."""
+        # Step 0: the credential fetch's mint client and its own token flows
+        try:
+            await credential_mint.aclose()
+        except Exception as e:
+            warning(f'The credential fetch mint client did not close cleanly: {type(e).__name__}')
+
         # Step 1: the keyring this server registered goes with it; one an
         # extension registered stays theirs
         self._unregister_default_keyring()
@@ -4239,6 +4253,12 @@ class TaskServer(DAPBase):
         """
         if not row_id:
             return
+
+        # Step 0: the credential fetch's own token flows, which mint outside the proxy
+        try:
+            credential_mint.forget_row(row_id)
+        except Exception as e:
+            warning(f'The credential fetch did not forget keyring row {row_id}: {type(e).__name__}')
 
         # Step 1: this process's proxy, before the command answers
         service = self._egress

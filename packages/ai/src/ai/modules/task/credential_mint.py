@@ -33,7 +33,7 @@ loop, where the fetch is answered.
 """
 
 import asyncio
-from typing import Dict, Iterable, Optional, Tuple
+from typing import Any, Dict, Iterable, Optional, Tuple
 
 import httpx
 
@@ -86,9 +86,64 @@ def mint_client() -> httpx.AsyncClient:
     return client
 
 
+#: The handler's own token flows, one per flow name and event loop, and the loop each belongs to. The egress
+#: proxy's flows (``ai.egress.flows.FLOWS``) run on the proxy's own loop and thread, and a flow keeps loop-bound
+#: state (each mint's slot holds an ``asyncio.Lock``), so the handler never shares them
+_flows: Dict[Tuple[int, str], Any] = {}
+_flow_loops: Dict[int, asyncio.AbstractEventLoop] = {}
+
+
+def handler_flow(flow: Any) -> Any:
+    """
+    The handler's own instance of a type's token flow, on the running loop: built on first use from the flow's class.
+
+    Args:
+        flow: The type's flow, as its credential type names it (the proxy's instance).
+
+    Returns:
+        A flow of the same class and name that only the handler uses.
+    """
+    loop = asyncio.get_running_loop()
+    key = (id(loop), flow.name)
+    own = _flows.get(key)
+    if own is None:
+        cls = type(flow)
+        try:
+            # A flow named per scope set (Google's service-account flows) takes its name; others take none
+            own = cls(flow.name)
+        except TypeError:
+            own = cls()
+        _flows[key] = own
+        _flow_loops[id(loop)] = loop
+    return own
+
+
+def forget_row(row_id: str) -> None:
+    """
+    Drop what the handler's flows kept from a keyring row that was deleted or changed (as the proxy's flows do, R320).
+
+    Called from the keyring command's worker thread and the server bus's thread, never from a flow's loop, so each
+    forget is handed to the loop its flow belongs to.
+
+    Args:
+        row_id: The row's id.
+    """
+    for (loop_id, _name), flow in list(_flows.items()):
+        loop = _flow_loops.get(loop_id)
+        if loop is None or loop.is_closed():
+            continue
+        try:
+            loop.call_soon_threadsafe(flow.forget_row, row_id)
+        except RuntimeError:
+            # The loop is closing: nothing it kept outlives it
+            pass
+
+
 async def aclose() -> None:
-    """Close the mint's clients (the server's shutdown)."""
+    """Close the mint's clients and drop the handler's flows (the server's shutdown)."""
     clients = list(_clients.values())
     _clients.clear()
+    _flows.clear()
+    _flow_loops.clear()
     for client in clients:
         await client.aclose()

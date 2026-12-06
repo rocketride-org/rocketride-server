@@ -3308,11 +3308,10 @@ class TaskEngine(DAPBase):
         if client.did_fail(response):
             code = response.get('code')
             message = response.get('message', 'Data request failed')
-            # An error a node raised can quote a credential its fetch handed out: masked before the caller sees
-            # it, by the control the frame was stamped for (every control's values when it names none)
-            caller = args.get('_caller') if isinstance(args.get('_caller'), dict) else {}
+            # An error a node raised can quote a credential a fetch handed out: masked before the caller sees it,
+            # with the values of the controls this engine holds (never another engine's)
             if isinstance(message, str):
-                message = credential_scrub.mask(message, caller.get('controlId') or None)
+                message = credential_scrub.mask(message, list(getattr(self, '_holds', ())))
             if code == OutOfCreditsError.code:
                 raise OutOfCreditsError(message)
             if code == SubscriptionRequiredError.code:
@@ -3843,7 +3842,9 @@ class TaskEngine(DAPBase):
 
         # The file handles its nodes opened through self.files close with it
         # (plan 5.7): a node that died mid-write leaves no lock behind; its
-        # bindings end with it
+        # bindings end with it, and so do their credential fetch counts
+        for correlation_id in list(self._bindings):
+            await node_credentials.release_binding(self, correlation_id)
         self._bindings.clear()
         try:
             await node_doors.release_engine(self)
@@ -4431,10 +4432,6 @@ class TaskEngine(DAPBase):
                     copy['late'] = True
                 if event_name == 'apaevt_status_update':
                     copy = self._project_status(key, copy)
-                # A log, trace or error event of this control's run masks every credential its fetches handed out,
-                # in its run log and to its watchers alike; an output or data event is never altered
-                if event_name in credential_scrub.MASKED_EVENTS:
-                    copy = credential_scrub.mask_value(copy, key)
                 # The engine names components by stack index; this control's
                 # copy, and its run log, name them as its user wrote them
                 if event_name == 'apaevt_flow':
@@ -5050,6 +5047,11 @@ class TaskEngine(DAPBase):
         # Extract event details
         event_type = message.get('event', '')
         body = message.get('body', {})
+
+        # A log, trace, error, engine output or exit message masks every credential a fetch handed out for a
+        # control this engine holds, here, before anything stores, rebuilds or forwards it: the status, the run
+        # log, the watchers and the operations stream all see the masked text. Node output data is never masked
+        credential_scrub.mask_event(event_type, body, list(getattr(self, '_holds', ())))
 
         # A trace id from the engine is its bare counter, an integer, which
         # _forward_task_event prefixes with this engine's id, so it can name a

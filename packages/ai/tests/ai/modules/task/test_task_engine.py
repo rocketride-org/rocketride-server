@@ -5331,6 +5331,8 @@ async def test_an_engine_error_quoting_a_handed_out_credential_reaches_the_calle
     t._is_terminating = False
     t._data_lock = asyncio.Lock()
     t._provider = None
+    # The engine holds the control the value was handed out for: only its own controls' values mask its text
+    t._holds = {'=control/c1': 0}
     client = MagicMock(name='data-client')
     client.dap_request = AsyncMock(
         return_value={'success': False, 'code': code, 'message': f'auth failed for {secret}'}

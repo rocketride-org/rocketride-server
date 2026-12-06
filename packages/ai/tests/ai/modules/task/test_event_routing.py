@@ -546,55 +546,105 @@ async def test_a_claim_names_the_publication_that_answered(catalog, engines, eng
 
 
 # =============================================================================
-# CREDENTIAL MASKING (credential call design §3)
+# CREDENTIAL MASKING (credential call design §3): through the engine's real ingest (on_event)
 # =============================================================================
 
 #: A credential a fetch handed out for the control's run
 HANDED_OUT = 'sk-live-HANDED-OUT-0123456789'
 
 
+def _everything_sent(*mocks):
+    """Every broadcast the captured mocks were awaited with, as one text."""
+    return '\n'.join(repr(call) for mock in mocks for call in mock.await_args_list)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ('event', 'field'),
-    [('apaevt_status_error', 'message'), ('apaevt_status_warning', 'message'), ('apaevt_trace', 'trace')],
+    ('event', 'body'),
+    [
+        ('apaevt_status_error', {'message': f'connect failed with key {HANDED_OUT}'}),
+        ('apaevt_status_warning', {'message': f'retrying with key {HANDED_OUT}'}),
+        ('apaevt_status_message', {'message': f'using key {HANDED_OUT}'}),
+        ('apaevt_status_info', {'info': {'endpoint': 'x', 'note': f'key {HANDED_OUT}'}}),
+        ('apaevt_trace', {'op': 'enter', 'pipeId': 1, 'componentId': 0, 'trace': {'data': f'key {HANDED_OUT}'}}),
+        ('output', {'output': f'Traceback: AuthError({HANDED_OUT!r})'}),
+    ],
+    ids=['error', 'warning', 'message', 'info', 'trace-as-flow', 'engine-output'],
 )
-async def test_a_log_trace_or_error_event_masks_a_handed_out_credential_in_what_its_control_receives(
-    catalog, engines, event, field
+async def test_a_log_trace_or_error_from_the_engine_is_masked_before_anything_keeps_or_sends_it(
+    catalog, engines, event, body
 ):
     from ai.modules.task import credential_scrub
 
     ts = _server()
     control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'local_tool', 'config': {}}))
-    task_events, _ops = _capture(ts)
+    task_events, ops = _capture(ts)
     _unlogged(control.task)
     credential_scrub.register_values(control.key, 'cid-1', [HANDED_OUT])
     try:
-        await control.task._forward_task_event(
-            EVENT_TYPE.DETAIL, {'event': event, 'body': {field: f'connect failed with key {HANDED_OUT}'}}
-        )
+        await control.task.on_event({'event': event, 'body': dict(body)})
     finally:
         credential_scrub.release_control(control.key)
 
-    delivered = repr(task_events.await_args)
-    assert HANDED_OUT not in delivered
-    assert 'connect failed with key ***' in delivered
+    sent = _everything_sent(task_events, ops)
+    kept = repr((control.task._status.errors, control.task._status.warnings, control.task._status.status))
+    kept += repr((control.task.info, control.task._status_trace))
+    assert HANDED_OUT not in sent and HANDED_OUT not in kept
+    assert '***' in sent + kept
 
 
 @pytest.mark.asyncio
-async def test_an_output_event_holding_a_handed_out_credential_is_delivered_unaltered(catalog, engines):
-    """Masking never alters node output or data: a value equal to a secret may be legitimate data (§3)."""
+async def test_an_exit_message_is_masked_where_it_is_kept(catalog, engines):
     from ai.modules.task import credential_scrub
 
     ts = _server()
     control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'local_tool', 'config': {}}))
-    task_events, _ops = _capture(ts)
+    _capture(ts)
     _unlogged(control.task)
+    control.task._update_completion_status = MagicMock()
+    control.task._close_run_log = MagicMock()
+    control.task._stop_reason = None
     credential_scrub.register_values(control.key, 'cid-1', [HANDED_OUT])
     try:
-        await control.task._forward_task_event(
-            EVENT_TYPE.DETAIL, {'event': 'apaevt_sse', 'body': {'type': 'text', 'data': {'text': HANDED_OUT}}}
-        )
+        await control.task.on_event({'event': 'apaevt_exit', 'body': {'exitCode': 1, 'message': f'auth {HANDED_OUT}'}})
     finally:
         credential_scrub.release_control(control.key)
 
-    assert HANDED_OUT in repr(task_events.await_args)
+    assert control.task._status.exitMessage == 'auth ***'
+
+
+@pytest.mark.asyncio
+async def test_an_engine_level_error_on_a_shared_engine_reaches_ops_masked(catalog, engines):
+    """A shared engine's engine-level error has no tree, so it goes to the operations stream: masked there too."""
+    from ai.modules.task import credential_scrub
+
+    ts = _server()
+    a, _b = await _two_holders(ts, shared=True)
+    task_events, ops = _capture(ts)
+    _unlogged(a.task)
+    credential_scrub.register_values(a.key, 'cid-1', [HANDED_OUT])
+    try:
+        await a.task.on_event({'event': 'apaevt_status_error', 'body': {'message': f'key {HANDED_OUT}'}})
+    finally:
+        credential_scrub.release_control(a.key)
+
+    assert ops.await_count >= 1
+    assert HANDED_OUT not in _everything_sent(task_events, ops)
+
+
+@pytest.mark.asyncio
+async def test_a_data_event_holding_a_handed_out_credential_is_delivered_unaltered(catalog, engines):
+    """Masking never alters node output data: a value equal to a secret may be legitimate data (§3)."""
+    from ai.modules.task import credential_scrub
+
+    ts = _server()
+    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'local_tool', 'config': {}}))
+    task_events, ops = _capture(ts)
+    _unlogged(control.task)
+    credential_scrub.register_values(control.key, 'cid-1', [HANDED_OUT])
+    try:
+        await control.task.on_event({'event': 'apaevt_sse', 'body': {'type': 'text', 'data': {'text': HANDED_OUT}}})
+    finally:
+        credential_scrub.release_control(control.key)
+
+    assert HANDED_OUT in _everything_sent(task_events, ops)

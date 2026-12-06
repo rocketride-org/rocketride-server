@@ -33,8 +33,12 @@ for. Nothing in the request is trusted for identity:
    refused as an unknown one. A request naming no binding is engine-level work (a listener, a scan),
    answered only on an engine that drives itself, as the control's own.
 2. The node must be in the control's pipeline, and its declaration (``when`` included) must name the type.
+   The engine sends the binding's id with every fetch made on a binding's pipe, so a fetch naming none comes
+   from an endpoint (credential call §4.0).
 3. The row is the one today's egress proxy serves (parity): the choice ladder's result for the control's one
-   caller, recorded when the control started (``control.credentials``), read as it is now with today's
+   caller, recorded when the control started (``control.credentials``). Every control runs for exactly one
+   caller (``TaskControl.caller_id``; on the team and org rungs the caller is part of the control's key), so the
+   binding's caller (``binding_caller``) is that caller and is not read separately. The row is read as it is now with today's
    checks (``grant_for_row``: the row's revision, its scopes, a row saved with an origin of its own, its
    ``oneOf`` and Basic rules).
 4. The fields: a login type's granted tier only (its user and password, never both tiers'); a type with a
@@ -51,7 +55,7 @@ from typing import TYPE_CHECKING, Any, Deque, Dict, List, Mapping, Optional, Seq
 
 from rocketlib import debug
 
-from .credential_scrub import register_values
+from .credential_scrub import basic_form, register_values
 from .fetch_token import FETCH_TOKEN_KEY, token_matches
 from .task_channel import ChannelRefused, ChannelReply, register_channel_command
 
@@ -243,14 +247,15 @@ async def _minted_fields(ctype: Any, grant: Any) -> Dict[str, str]:
     """
     from ai.egress.flows import FlowError
 
-    from .credential_mint import mint_client
+    from .credential_mint import handler_flow, mint_client
 
-    flow = ctype.token_flow
+    # The handler's own instance of the flow: the proxy's runs on the proxy's loop (credential_mint)
+    flow = handler_flow(ctype.token_flow)
     try:
         minted = await flow.fields(grant, mint_client())
     except FlowError as e:
-        # The flow's sentence names no secret (FlowError's contract); its code says which
-        raise _refused('token_failed', str(e)) from None
+        # The flow's sentence names no secret (FlowError's contract); its own code says which failure
+        raise _refused('token_failed', f'{e} ({e.code})') from None
     fields = {name: value for name, value in {**grant.fields, **grant.secrets}.items() if name not in flow.secret}
     fields.update(minted)
     return fields
@@ -338,7 +343,10 @@ async def _answer(task: 'TaskEngine', arguments: Mapping[str, Any]) -> ChannelRe
 
     # Step 6: every secret handed out is masked in this control's logs, traces and errors from now on
     secret_names = set(grant.secrets) | {'password', 'accessToken'}
-    register_values(control.key, binding, [value for name, value in fields.items() if name in secret_names])
+    handed = [value for name, value in fields.items() if name in secret_names]
+    # A user and password also appear as an HTTP Basic header's base64 of user:password
+    basic = basic_form(fields.get('user') or fields.get('username'), fields.get('password'))
+    register_values(control.key, binding, handed + ([basic] if basic else []))
 
     return ChannelReply(body={'type': type_name, 'fields': fields, 'targets': list(grant.targets), 'expires': None})
 
