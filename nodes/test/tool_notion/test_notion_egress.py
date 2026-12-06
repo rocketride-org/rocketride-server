@@ -131,21 +131,42 @@ def test_the_config_holds_no_key():
         resolveConfig(rocketlib.getServiceSchema(_LOGICAL_TYPE), {'apikey': 'secret_REAL-key'})
 
 
-def test_a_pipe_saved_with_a_key_converts_with_one_warning():
-    stored = {'apikey': '${ROCKETRIDE_NOTION_APIKEY}'}
+#: The notice a pipe that stored a secret gets, naming none of it (legacy.warn, "secret": true).
+_SECRET_NOTICE = (
+    'tool_notion no longer holds a Notion integration secret: the secret this pipe stored, its own or a '
+    "variable's, is not read. Create a Notion connection with that secret and choose it for this node "
+    '(Settings > Agent Connections)'
+)
+
+
+def _converted(stored):
     pipeline = {
         'name': 'N',
         'project_id': 'n',
         'components': [{'id': 'c1', 'provider': _LOGICAL_TYPE, 'name': 'N', 'config': stored}],
     }
+    return convert_pipeline(pipeline)
 
-    result = convert_pipeline(pipeline)
+
+def test_a_pipe_saved_with_a_key_converts_with_the_removal_and_the_connection_notice():
+    result = _converted({'apikey': '${ROCKETRIDE_NOTION_APIKEY}'})
 
     assert not result.errors and result.touched
     assert result.pipeline['components'][0]['config'] == {}
     assert [w['message'] for w in result.warnings] == [
-        f'removed apikey, which {_LOGICAL_TYPE} no longer takes; the rest of its config is kept as written'
+        f'removed apikey, which {_LOGICAL_TYPE} no longer takes; the rest of its config is kept as written',
+        _SECRET_NOTICE,
     ]
+
+
+def test_an_old_profile_pipe_that_stored_a_key_is_told_too():
+    """An old profile's dropped keys go without the removal warning: the secret notice still reaches it."""
+    result = _converted({'profile': 'default', 'default': {'apikey': 'secret_REAL-key'}})
+
+    assert not result.errors
+    messages = [w['message'] for w in result.warnings]
+    assert _SECRET_NOTICE in messages
+    assert not any('secret_REAL-key' in message for message in messages)
 
 
 # =============================================================================

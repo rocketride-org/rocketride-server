@@ -206,6 +206,9 @@ and stores no value is judged as holding that one. To tell a profile-shaped pipe
 that its key was dropped, give the key a warn rule marked `"secret": true`: its
 fixed message (no `{value}`, which a secret rule may not name) is given once to
 any config, current or old, whose key holds a value, and names nothing of it.
+Like every warn rule it reads only the blocks that take effect: a key held in a
+profile the pipe does not select is removed with the converter's own warning,
+which names the keys it removed from such blocks, not with this notice.
 
 ## `credentials`: the node's connection type, and every place a type is pinned
 
