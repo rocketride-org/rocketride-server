@@ -1335,6 +1335,27 @@ async def test_start_authorizes_the_resolved_pipeline(monkeypatch, components, e
     assert default_env == env
 
 
+def _without_credentialed_urls(monkeypatch):
+    """
+    Take out of this process's environment every variable a hosted start refuses for a URL with userinfo.
+
+    The argv tests start a hosted task from the runner's own environment, which a developer's credentialed
+    ``PIP_INDEX_URL`` (or a proxy with a password) would make refuse before the spawn the test asserts on. Each
+    package index, find-links and proxy name (``CONST_SUBPROCESS_ENV_URL_NAMES``), and any variable whose value
+    holds an ``@``, is removed for the test; the refusal tests set such values themselves.
+
+    Args:
+        monkeypatch: The test's monkeypatch, which restores every removed variable.
+    """
+    import os
+
+    import ai.modules.task.task_engine as engine
+
+    for name, value in list(os.environ.items()):
+        if name.upper() in engine.CONST_SUBPROCESS_ENV_URL_NAMES or '@' in value:
+            monkeypatch.delenv(name, raising=False)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ('saas', 'startup', 'user', 'passed'),
@@ -1399,6 +1420,9 @@ async def test_start_passes_only_the_operators_options(monkeypatch, saas, startu
     # The operator set none of the settings its tasks get as flags, so only a pipeline's own could appear
     for setting in ('RR_OAUTH_BROKER_URL', 'RR_MEDIA_FFMPEG', 'RR_MEDIA_FFMPEG_TIMEOUT'):
         monkeypatch.delenv(setting, raising=False)
+    # And no runner variable makes the hosted start refuse before the spawn
+    _without_credentialed_urls(monkeypatch)
+    monkeypatch.delenv('RR_SUBPROCESS_ENV', raising=False)
     t = _env_task(pipeline={'components': [{'id': 'src', 'provider': 'tools'}]})
     t.source = 'src'
     t._env_source = AsyncMock(return_value={})
@@ -1465,6 +1489,9 @@ async def test_a_hosted_engine_takes_only_trace_from_a_pipelines_own_options(mon
     monkeypatch.setattr(engine, 'startup_args', lambda: [])
     for setting in ('RR_OAUTH_BROKER_URL', 'RR_MEDIA_FFMPEG', 'RR_MEDIA_FFMPEG_TIMEOUT'):
         monkeypatch.delenv(setting, raising=False)
+    # No runner variable makes the hosted start refuse for another reason first
+    _without_credentialed_urls(monkeypatch)
+    monkeypatch.delenv('RR_SUBPROCESS_ENV', raising=False)
     t = _env_task(pipeline={'components': [{'id': 'src', 'provider': 'tools'}]})
     t.source = 'src'
     t._env_source = AsyncMock(return_value={})
@@ -1593,6 +1620,8 @@ async def _start_argv(monkeypatch, *, saas, user, modelserver='localhost:5590', 
     monkeypatch.setenv('RR_MEDIA_FFMPEG', _ENGINE_SET['--media-ffmpeg'])
     monkeypatch.setenv('RR_MEDIA_FFMPEG_TIMEOUT', _ENGINE_SET['--media-ffmpeg-timeout'])
     monkeypatch.delenv('RR_SUBPROCESS_ENV', raising=False)
+    # A controlled environment: no runner variable (a credentialed PIP_INDEX_URL) refuses a hosted start first
+    _without_credentialed_urls(monkeypatch)
     t = _env_task(pipeline=pipeline or {'components': [{'id': 'src', 'provider': 'tools'}]})
     t.source = 'src'
     t._env_source = AsyncMock(return_value={})
@@ -2141,6 +2170,53 @@ def test_filter_subprocess_env_no_longer_passes_the_server_settings_or_the_hydra
         hosted_or_shared_host=False,
     )
     assert env == {'PATH': '/usr/bin', 'HF_HOME': '/cache/hf'}
+
+
+#: The server's settings a task gets only as flags (task_engine CONST_SUBPROCESS_ENV_FLAG_ONLY), with a value each
+_FLAG_ONLY = {
+    'RR_OAUTH_BROKER_URL': 'https://broker.example',
+    'RR_MEDIA_FFMPEG': '/opt/ffmpeg',
+    'RR_MEDIA_FFMPEG_TIMEOUT': '30',
+}
+
+
+@pytest.mark.parametrize(
+    'opt_in',
+    [
+        # By exact name
+        'RR_OAUTH_BROKER_URL,RR_MEDIA_FFMPEG,RR_MEDIA_FFMPEG_TIMEOUT',
+        'rr_oauth_broker_url rr_media_ffmpeg rr_media_ffmpeg_timeout',
+        # By wildcard
+        'RR_*',
+        'RR_MEDIA*',
+        '*',
+    ],
+)
+def test_a_self_hosted_opt_in_never_puts_a_flag_only_setting_in_a_tasks_environment(opt_in):
+    """R427: the OAuth broker and FFmpeg reach a task as flags only; an operator's opt-in, by exact name or by
+    wildcard, never also puts them in its environment, and an unrelated opt-in still passes.
+    """
+    env = filter_subprocess_env(
+        {'PATH': '/usr/bin', 'RR_OTHER': 'x', **_FLAG_ONLY, 'RR_SUBPROCESS_ENV': f'{opt_in} RR_OTHER'},
+        hosted_or_shared_host=False,
+    )
+    assert not set(env) & set(_FLAG_ONLY)
+    assert env['RR_OTHER'] == 'x'
+
+
+def test_a_hosted_opt_in_never_puts_a_flag_only_setting_in_a_tasks_environment():
+    """R427: by exact name a hosted engine passes none of them either; a wildcard spanning one refuses the start
+    (it would have to be narrowed), naming the entry.
+    """
+    exact = filter_subprocess_env(
+        {'PATH': '/usr/bin', **_FLAG_ONLY, 'RR_SUBPROCESS_ENV': ','.join(_FLAG_ONLY)}, hosted_or_shared_host=True
+    )
+    assert exact == {'PATH': '/usr/bin'}
+
+    with pytest.raises(ValueError, match=r"names 'RR_MEDIA\*'"):
+        filter_subprocess_env(
+            {'PATH': '/usr/bin', **_FLAG_ONLY, 'RR_SUBPROCESS_ENV': 'RR_MEDIA*'}, hosted_or_shared_host=True
+        )
 
 
 # What a hosted or shared-host engine never passes, per family, kept here rather than read from the code
@@ -2699,7 +2775,10 @@ def test_a_known_setting_the_secret_rule_catches_passes_by_its_name(monkeypatch)
     environ = {name: 'x' for name in names}
     assert filter_subprocess_env(environ, hosted_or_shared_host=True) == environ
 
-    monkeypatch.setattr(engine, 'CONST_SUBPROCESS_ENV_NOT_SECRETS', frozenset())
+    # The rule lives in ai.common.secret_names (the MCP child's environment uses it too), so its list is patched there
+    import ai.common.secret_names as secret_names
+
+    monkeypatch.setattr(secret_names, 'CONST_SUBPROCESS_ENV_NOT_SECRETS', frozenset())
     assert all(engine._looks_like_a_secret(name) for name in names)
     assert filter_subprocess_env(environ, hosted_or_shared_host=True) == {}
 

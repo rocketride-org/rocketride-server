@@ -63,7 +63,21 @@ import secrets
 import shlex
 import signal
 from collections import deque
-from typing import TYPE_CHECKING, Awaitable, Callable, Deque, Dict, Any, List, Mapping, NamedTuple, Optional, Tuple
+from typing import (
+    TYPE_CHECKING,
+    Awaitable,
+    Callable,
+    Deque,
+    Dict,
+    Any,
+    Iterable,
+    Iterator,
+    List,
+    Mapping,
+    NamedTuple,
+    Optional,
+    Tuple,
+)
 from tenacity import retry, retry_if_exception, stop_after_attempt, wait_fixed
 
 from rocketlib import debug, warning, args as startup_args
@@ -89,7 +103,16 @@ from ai.account.base import OutOfCreditsError, SubscriptionRequiredError
 from ai.common.dap import DAPBase, DAPClient, TransportWebSocket
 from ai.common.node_config import resolve_node_config
 from ai.common.rocketride_db import DB_PROVIDERS, db_target, dsn_key, exposes_public_endpoint
-from ai.common.server_env import media_ffmpeg, media_ffmpeg_timeout, oauth_broker_url
+from ai.common.secret_names import CONST_SUBPROCESS_ENV_NOT_SECRETS, CONST_SUBPROCESS_ENV_SECRET_WORDS  # noqa: F401
+from ai.common.secret_names import looks_like_a_secret as _looks_like_a_secret
+from ai.common.server_env import (
+    MEDIA_FFMPEG_SETTING,
+    MEDIA_FFMPEG_TIMEOUT_SETTING,
+    OAUTH_BROKER_SETTING,
+    media_ffmpeg,
+    media_ffmpeg_timeout,
+    oauth_broker_url,
+)
 from hosting import MODEL_SERVER_FLAG
 from ai.modules.task import node_store
 from ai.modules.task.pipeflow import apply_pipeflow_event
@@ -377,8 +400,18 @@ def _subprocess_env_opt_in(environ: Mapping[str, str]) -> Tuple[frozenset, Tuple
     return frozenset(names), tuple(prefixes)
 
 
+# The server's settings it hands every task as a command-line flag
+# (--oauth-broker=, --media-ffmpeg=, --media-ffmpeg-timeout=; LaunchSpec,
+# rocketlib's hosting; R427). They are flag-only: a node reads its connection
+# and its config, never an environment variable, so no task gets them in its
+# environment either, on any engine, whatever RR_SUBPROCESS_ENV opts in (an
+# exact name, 'RR_*' or a bare '*' would otherwise pass them beside the
+# flags). Joined into CONST_SUBPROCESS_ENV_NEVER below.
+CONST_SUBPROCESS_ENV_FLAG_ONLY = frozenset({OAUTH_BROKER_SETTING, MEDIA_FFMPEG_SETTING, MEDIA_FFMPEG_TIMEOUT_SETTING})
+
 # Engine secrets no task subprocess ever gets, whatever RR_SUBPROCESS_ENV opts
-# in (a prefix such as 'RR_' or a bare '*' would otherwise pass them). The
+# in (a prefix such as 'RR_' or a bare '*' would otherwise pass them), and the
+# flag-only settings above. The
 # datacore grant key would let pipeline code mint a grant for any tenant's
 # database, and the broker token is the provisioner's bearer (RR_DB_BROKER_TOKEN;
 # its URL, RR_DB_BROKER_URL, may carry credentials too).
@@ -421,6 +454,8 @@ CONST_SUBPROCESS_ENV_NEVER = frozenset(
         'RR_ZITADEL_SERVICE_TOKEN',
         'RR_LAMBDA_SERVICE_TOKEN',
         'RR_MODEL_SERVER_AUTH_TOKEN',
+        # The server's settings a task gets only as flags (CONST_SUBPROCESS_ENV_FLAG_ONLY, above)
+        *CONST_SUBPROCESS_ENV_FLAG_ONLY,
     }
 )
 
@@ -479,67 +514,16 @@ CONST_SUBPROCESS_ENV_HOSTED_NEVER = CONST_SUBPROCESS_ENV_HF_TOKENS | {
 
 # On a hosted or shared-host engine a name admitted only by a prefix (a
 # default one, ROCKETRIDE_ included, or an operator's opt-in prefix), never by
-# its exact name, does not pass when it looks like a secret: one of its
-# '_'-separated parts STARTS or ENDS with one of these words (so a part that
-# is one, whole, or one followed by digits). So HUGGINGFACE_API_KEY,
-# HF_AUTH_TOKEN, NVIDIA_API_KEY, UV_PUBLISH_TOKEN, UV_INDEX_<NAME>_PASSWORD,
-# a ROCKETRIDE_*_KEY, *_APIKEY, *_KEY2, *_AUTHORIZATION, *_AUTHKEY,
-# *_SECRETKEYBASE, *_OPENAIKEY or *_BOTTOKEN set in the engine's own
-# environment stay with the engine there. A word only in the middle of a part
-# (BYPASSED) is no match; a known setting of the prefixed families the rule
-# would catch passes by its name (CONST_SUBPROCESS_ENV_NOT_SECRETS), and an
-# operator passes any other one by opting it in by its exact name.
-# PWD as a whole name is the working directory, which passes by name
-# (CONST_SUBPROCESS_ENV_NAMES) before this test is reached.
-CONST_SUBPROCESS_ENV_SECRET_WORDS = frozenset(
-    {
-        'TOKEN',
-        'TOKENS',
-        'AUTHTOKEN',
-        'APITOKEN',
-        'ACCESSTOKEN',
-        'SESSIONTOKEN',
-        'BEARER',
-        'KEY',
-        'KEYS',
-        'APIKEY',
-        'APIKEYS',
-        'ACCESSKEY',
-        'SECRETKEY',
-        'PRIVATEKEY',
-        'SECRET',
-        'SECRETS',
-        'CLIENTSECRET',
-        'PASSWORD',
-        'PASSWORDS',
-        'PASSWD',
-        'PASS',
-        'PASSPHRASE',
-        'PWD',
-        'CREDENTIAL',
-        'CREDENTIALS',
-        'CREDS',
-        'AUTH',
-    }
-)
-
-# The known settings of the prefixed families that the words above catch and
-# are no secret, so they still pass a hosted or shared-host engine (each a name
-# the code base or a runtime it ships reads; found by matching every name of
-# those families in this repository and the SaaS one against the rule).
-CONST_SUBPROCESS_ENV_NOT_SECRETS = frozenset(
-    {
-        # Hugging Face tokenizers' thread switch: TOKENIZERS starts with TOKEN
-        'TOKENIZERS_PARALLELISM',
-        # tiktoken's encoding cache directory: TIKTOKEN ends with TOKEN
-        'TIKTOKEN_CACHE_DIR',
-        # pip's and uv's choice of keyring helper ('auto', 'subprocess', 'disabled'): KEYRING starts with KEY
-        'PIP_KEYRING_PROVIDER',
-        'UV_KEYRING_PROVIDER',
-        # The keyring library's backend class name: KEYRING starts with KEY
-        'PYTHON_KEYRING_BACKEND',
-    }
-)
+# its exact name, does not pass when it looks like a secret
+# (_looks_like_a_secret, ai.common.secret_names: one of its '_'-separated parts
+# starts or ends with one of CONST_SUBPROCESS_ENV_SECRET_WORDS, and it is not
+# one of CONST_SUBPROCESS_ENV_NOT_SECRETS; both lists are imported above, so
+# they stay importable from here). The rule lives in ai.common so the
+# environment a node gives a program it starts (ai.common.child_environment)
+# holds back the same names. Such a name set in the engine's own environment
+# stays with the engine there; an operator passes one by opting it in by its
+# exact name. PWD as a whole name is the working directory, which passes by
+# name (CONST_SUBPROCESS_ENV_NAMES) before this test is reached.
 
 # On a hosted or shared-host engine a task's start is REFUSED in words while
 # a variable it would get holds a URL with userinfo (scheme://user[:password]@
@@ -577,26 +561,6 @@ CONST_SUBPROCESS_ENV_URL_NAMES = frozenset(
         'FTP_PROXY',
     }
 )
-
-
-def _looks_like_a_secret(key: str) -> bool:
-    """
-    Whether a prefix-admitted name looks like a secret (``CONST_SUBPROCESS_ENV_SECRET_WORDS``).
-
-    Args:
-        key: The name, upper-cased.
-
-    Returns:
-        True when one of its ``_``-separated parts starts or ends with a secret word, and it is not a known
-        non-secret (``CONST_SUBPROCESS_ENV_NOT_SECRETS``).
-    """
-    if key in CONST_SUBPROCESS_ENV_NOT_SECRETS:
-        return False
-    return any(
-        part.startswith(word) or part.endswith(word)
-        for part in key.split('_')
-        for word in CONST_SUBPROCESS_ENV_SECRET_WORDS
-    )
 
 
 def _carries_userinfo(value: str, *, schemeless: bool = True) -> bool:
@@ -1164,6 +1128,57 @@ def pipeline_arg_refusal(arg: str) -> Optional[str]:
             'hosted engine takes only level names (such as debugOut, or debugOut,debugProtocol), separated by '
             'commas without spaces.'
         )
+    return None
+
+
+def pipeline_arg_tokens(args: Iterable[str]) -> Iterator[str]:
+    """
+    A pipeline's own arguments as tokens: a quoted string split as a shell splits it; one that will not split, as is.
+
+    Args:
+        args: The pipeline's arguments, as its launch carries them.
+
+    Yields:
+        Each token, in order.
+    """
+    for arg in args:
+        try:
+            yield from shlex.split(arg) if ' ' in arg else [arg]
+        except ValueError:
+            yield arg
+
+
+def hosted_pipeline_args_refusal(args: Iterable[str]) -> Optional[str]:
+    """
+    On a hosted or shared-host engine, why a pipeline's own arguments refuse its launch, or None.
+
+    The whole policy, in the order the launch applies it to each token
+    (``pipeline_arg_tokens``): a token that could read the task's environment
+    through the engine's macros (``pipeline_arg_refusal``); an option the
+    engine sets itself (``CONST_SHARED_ENGINE_ONLY_ARGS``); a token that is
+    not an option (the engine would run it as another task file); an option
+    other than those a pipeline may set (``CONST_HOSTED_PIPELINE_OPTIONS``).
+    ``TaskEngine.start_task`` asks it at launch, and ``TaskServer`` before a
+    new spec is admitted, so a restart a launch would refuse moves nothing.
+    The caller decides whether the engine is hosted or shares its host.
+
+    Args:
+        args: The pipeline's arguments, as its launch carries them.
+
+    Returns:
+        The first refusal, naming the option and never its value, or None.
+    """
+    for token in pipeline_arg_tokens(args):
+        refusal = pipeline_arg_refusal(token)
+        if refusal:
+            return refusal
+        option = token.split('=', 1)[0].lower()
+        if option in CONST_SHARED_ENGINE_ONLY_ARGS:
+            return HOSTED_ENGINE_SET_OPTION_REFUSED.format(option=option)
+        if not token.startswith('-'):
+            return HOSTED_PIPELINE_NON_OPTION_REFUSED
+        if option not in CONST_HOSTED_PIPELINE_OPTIONS:
+            return HOSTED_PIPELINE_OPTION_REFUSED.format(option=option)
     return None
 
 
@@ -5730,15 +5745,6 @@ class TaskEngine(DAPBase):
             self._data_token = secrets.token_urlsafe(32)
             token_sha256 = hashlib.sha256(self._data_token.encode('utf-8')).hexdigest()
 
-            def _user_args():
-                """A pipeline's own arguments, a quoted string split as a shell would split it."""
-                for arg in self._launch_args.get('args', []):
-                    try:
-                        yield from shlex.split(arg) if ' ' in arg else [arg]
-                    except ValueError as e:
-                        self.debug_message(f'Failed to parse engine arg {arg!r}: {e}, using as-is')
-                        yield arg
-
             # The end of the command line; the runtime puts its own part in front
             child_args: List[str] = []
             # Crash dumps, and every option the engine sets on the task's command line, are the
@@ -5753,6 +5759,15 @@ class TaskEngine(DAPBase):
             # with '-': the engine runs one as another task file (engLib's executeArguments),
             # a file the tenant names on the platform's host
             hosted_or_shared_host = _is_saas_engine() or self._shares_host()
+            user_args = self._launch_args.get('args', [])
+
+            # Step 0: on a hosted or shared-host engine the whole policy (hosted_pipeline_args_refusal) refuses
+            # the start in words; past it, every token is an option a pipeline may set there
+            if hosted_or_shared_host:
+                refusal = hosted_pipeline_args_refusal(user_args)
+                if refusal:
+                    raise ValueError(refusal)
+
             engine_modelserver = self._server._config.get('modelserver')
             skipped = (
                 CONST_SHARED_ENGINE_ONLY_ARGS
@@ -5760,32 +5775,17 @@ class TaskEngine(DAPBase):
                 else CONST_OPERATOR_ONLY_ARGS
             )
             value_follows = False
-            for arg in _user_args():
-                # Step 0: on a hosted or shared-host engine, a token that could read the task's environment through
-                # the engine's macros ($ENV[...], a --trace that is no trace level) refuses the start in words
-                refusal = pipeline_arg_refusal(arg) if hosted_or_shared_host else None
-                if refusal:
-                    raise ValueError(refusal)
+            for arg in pipeline_arg_tokens(user_args):
                 # Step 1: the value token of a skipped option written as two tokens goes with it
                 if value_follows:
                     value_follows = False
                     if not arg.startswith('-'):
                         continue
-                # Step 2: a skipped option; one of CONST_VALUE_ARGS without its '=' takes the next token. On a
-                # hosted or shared-host engine it refuses the start instead, naming it
+                # Step 2: a skipped option; one of CONST_VALUE_ARGS without its '=' takes the next token
                 option = arg.split('=', 1)[0].lower()
                 if option in skipped:
-                    if hosted_or_shared_host:
-                        raise ValueError(HOSTED_ENGINE_SET_OPTION_REFUSED.format(option=option))
                     value_follows = '=' not in arg and option in CONST_VALUE_ARGS
                     continue
-                # Step 3: on a hosted or shared-host engine, options only, and only those a pipeline may set
-                # (CONST_HOSTED_PIPELINE_OPTIONS): any other token refuses the start, naming the option
-                if hosted_or_shared_host:
-                    if not arg.startswith('-'):
-                        raise ValueError(HOSTED_PIPELINE_NON_OPTION_REFUSED)
-                    if option not in CONST_HOSTED_PIPELINE_OPTIONS:
-                        raise ValueError(HOSTED_PIPELINE_OPTION_REFUSED.format(option=option))
                 child_args.append(arg)
 
             # The engine's own options: --dumps always, trace unless the caller set one

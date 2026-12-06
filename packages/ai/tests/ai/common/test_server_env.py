@@ -168,6 +168,13 @@ _BAD_BROKER_URLS = [
     'https://hunter2@broker.example',
     'ftp://broker.example',
     'https://[2001:db8::1/oauth',
+    # A malformed port fails where the other malformed URLs do, at the server's start
+    'https://broker.example:notaport/oauth',
+    'https://broker.example:99999/oauth',
+    # A query or a fragment would reach every task's command line; the consumers use only the host
+    'https://broker.example/oauth?token=hunter2',
+    'https://broker.example/oauth#hunter2',
+    'https://broker.example?',
 ]
 
 

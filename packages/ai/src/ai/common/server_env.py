@@ -162,10 +162,11 @@ def oauth_broker_url(environ: Optional[Mapping[str, str]] = None) -> Optional[st
     The operator's self-hosted OAuth broker (``RR_OAUTH_BROKER_URL``), for every task's ``--oauth-broker=``.
 
     The Google and Microsoft nodes trust the broker's host with the tokens of
-    the accounts they connect, so only an https URL with a host and no
-    userinfo is accepted: a plain-http one would carry those tokens in the
-    clear, and a user name or password in it would reach every task's command
-    line.
+    the accounts they connect, so only an https URL with a host, a valid port
+    when it names one, no userinfo, and no query or fragment is accepted: a
+    plain-http one would carry those tokens in the clear, and a user name or
+    password, or a query or fragment (the consumers use only the host), would
+    reach every task's command line.
 
     Args:
         environ: The environment to read (default: this process's).
@@ -174,22 +175,34 @@ def oauth_broker_url(environ: Optional[Mapping[str, str]] = None) -> Optional[st
         The URL, or None when unset or blank.
 
     Raises:
-        ValueError: The URL is not https, names no host, or carries a user
-            name or password; the message names the setting, never its value.
+        ValueError: The URL is not https, names no host, has a malformed port,
+            carries a user name or password, or carries a query or a fragment;
+            the message names the setting, never its value.
     """
     # Step 1: the setting, stripped; unset or blank is no broker
     url = _task_setting(OAUTH_BROKER_SETTING, environ)
     if url is None:
         return None
 
-    # Step 2: https, a host, no userinfo (urlsplit refuses a malformed one, such as an unclosed IPv6 bracket)
+    # Step 2: https, a host, a valid port, no userinfo, no query or fragment (urlsplit refuses a malformed URL,
+    # such as an unclosed IPv6 bracket, and reading the port refuses a non-numeric or out-of-range one)
     try:
         parts = urlsplit(url)
-        valid = parts.scheme.lower() == 'https' and bool(parts.hostname) and '@' not in parts.netloc
+        _ = parts.port
+        valid = (
+            parts.scheme.lower() == 'https'
+            and bool(parts.hostname)
+            and '@' not in parts.netloc
+            and '?' not in url
+            and '#' not in url
+        )
     except ValueError:
         valid = False
     if not valid:
-        raise ValueError(f'{OAUTH_BROKER_SETTING} must be an https URL with a host and no user name or password in it')
+        raise ValueError(
+            f'{OAUTH_BROKER_SETTING} must be an https URL with a host and no user name, password, query or fragment '
+            'in it'
+        )
     return url
 
 

@@ -184,7 +184,8 @@ def engine_env_macro_errors(pipeline: Dict[str, Any]) -> list:
     the task process's value of NAME: on a hosted engine, whatever the platform left in a task's
     environment. Keys and values are both read, at any depth, in the whole pipeline (components, their
     config and secure parameters, and the pipeline's own fields), each named by its component and path,
-    never by its text.
+    never by its text: a key that holds the macro is named ``<key N>`` (its 0-based position in its
+    mapping), in its own entry and in the path of everything under it.
 
     Args:
         pipeline: The pipeline dict, as written or with its placeholders resolved.
@@ -199,9 +200,12 @@ def engine_env_macro_errors(pipeline: Dict[str, Any]) -> list:
             if _holds_engine_env_macro(value):
                 errors.append({'id': owner, 'message': ENGINE_ENV_MACRO_REFUSED.format(where=f'{owner}: {path}')})
         elif isinstance(value, dict):
-            for key, item in value.items():
-                child = f'{path}.{key}' if path else str(key)
-                if isinstance(key, str) and _holds_engine_env_macro(key):
+            for position, (key, item) in enumerate(value.items()):
+                # A key holding the macro is named by its position, never its text, here and below it
+                matched = isinstance(key, str) and _holds_engine_env_macro(key)
+                segment = f'<key {position}>' if matched else str(key)
+                child = f'{path}.{segment}' if path else segment
+                if matched:
                     errors.append({'id': owner, 'message': ENGINE_ENV_MACRO_REFUSED.format(where=f'{owner}: {child}')})
                 walk(item, owner, child)
         elif isinstance(value, (list, tuple)):

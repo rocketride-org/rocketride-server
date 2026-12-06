@@ -56,9 +56,17 @@ inherit the engine's full environment, only an allowlist:
   `ROCKETRIDE_` is the pipelines' and the clients' namespace; the engine's own
   settings are `RR_` names, which a task does not get unless listed below.
 - what nodes and the task itself use directly: `RR_CORS_ORIGINS`,
-  `RR_PROC_PRIVATE`, `RR_DUMPABLE` and `RR_MOCK` (test servers only). No
-  provider API key passes (such as `OPENAI_API_KEY`): a node takes its key from
-  its connection or its settings, never from the environment.
+  `RR_PROC_PRIVATE`, `RR_DUMPABLE` and `RR_MOCK` (test servers only). A bare
+  provider variable (such as `OPENAI_API_KEY`) is not on the list: on a
+  self-hosted engine it reaches a task only when the operator names it in
+  `RR_SUBPROCESS_ENV`. A `ROCKETRIDE_` key the engine sets (such as
+  `ROCKETRIDE_OPENAI_KEY`) reaches a self-hosted task with that namespace, for
+  a pipeline to reference as `${ROCKETRIDE_OPENAI_KEY}`; a hosted engine drops
+  a prefixed name that looks like a secret.
+
+  Separately from what a task's environment holds, the built-in nodes never
+  read it for a credential: a node takes its key from its connection or its
+  settings.
   The object store and its secret, the engine's address, its API key and the
   fetch-URL signing key stay in the engine: a task's files and state go
   through it.

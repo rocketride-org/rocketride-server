@@ -86,8 +86,8 @@ _NATIVE_READ = re.compile(
     r'\b(?:std::)?(?:getenv|secure_getenv|_wgetenv|_dupenv_s|_wdupenv_s|GetEnvironmentVariable\w*)\s*\([^)\n]*\)?'
 )
 
-#: C and C++ comments, line and block.
-_NATIVE_COMMENT = re.compile(r'//[^\n]*|/\*.*?\*/', re.DOTALL)
+#: The prefixes that make a C++ string literal raw (``R"delimiter(...)delimiter"``).
+_RAW_PREFIXES = frozenset({'R', 'u8R', 'uR', 'UR', 'LR'})
 
 # ==== Readers ====================================================================
 
@@ -98,9 +98,10 @@ def _python_reads(source: str) -> List[Tuple[int, str]]:
 
     A read is ``os.environ`` (and the other ``os`` names) through any name the
     module is bound to (``import os``, ``import os as o``, ``import os.path``),
-    ``getattr(os, 'environ')``, those names imported from ``os``, an
-    ``expandvars`` (``$NAME`` from the environment), pydantic's ``BaseSettings``,
-    and any import of a library whose job is to read the environment
+    ``getattr(os, 'environ')``, those names imported from ``os``, the path
+    modules' ``expandvars`` (``$NAME`` from the environment; ``os.path``,
+    ``posixpath``, ``ntpath``, never another object's method of that name),
+    pydantic's ``BaseSettings``, and any import of a library whose job is to read the environment
     (``dotenv``, ``environs``, ``decouple``, ``pydantic_settings``). The text is
     the whole call when the read is called (``os.getenv(NAME)``), else the read
     itself, so an exemption names one read.
@@ -117,13 +118,24 @@ def _python_reads(source: str) -> List[Tuple[int, str]]:
     def text(node: ast.AST) -> str:
         return ast.get_source_segment(source, called.get(id(node), node)) or ''
 
-    # Step 1: every name the os module is bound to: import os, import os as o, import os.path (which binds os)
-    bound = set()
+    # Step 1: every name the os module is bound to: import os, import os as o, import os.path (which binds os);
+    # and every name a path module is bound to: import posixpath, import os.path as p, from os import path
+    bound, paths = set(), set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
                 if alias.name == 'os' or (alias.asname is None and alias.name.split('.')[0] == 'os'):
                     bound.add(alias.asname or 'os')
+                elif alias.name in _PATH_MODULES and (alias.asname or '.' not in alias.name):
+                    paths.add(alias.asname or alias.name)
+        elif isinstance(node, ast.ImportFrom) and node.module == 'os' and not node.level:
+            paths.update(alias.asname or alias.name for alias in node.names if alias.name == 'path')
+
+    def is_path_module(owner: ast.AST) -> bool:
+        """Whether ``owner`` names a path module: ``os.path`` through a bound ``os``, or a bound path name."""
+        if isinstance(owner, ast.Attribute):
+            return owner.attr == 'path' and isinstance(owner.value, ast.Name) and owner.value.id in bound
+        return isinstance(owner, ast.Name) and owner.id in paths
 
     # Step 2: the reads
     reads = []
@@ -131,7 +143,7 @@ def _python_reads(source: str) -> List[Tuple[int, str]]:
         if isinstance(node, ast.Attribute):
             if node.attr in _OS_ENVIRONMENT and isinstance(node.value, ast.Name) and node.value.id in bound:
                 reads.append((node.lineno, text(node)))
-            elif node.attr == 'expandvars':
+            elif node.attr == 'expandvars' and is_path_module(node.value):
                 reads.append((node.lineno, text(node)))
         elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == 'getattr':
             target, *rest = node.args or [None]
@@ -159,6 +171,64 @@ def _python_reads(source: str) -> List[Tuple[int, str]]:
     return sorted(reads)
 
 
+def _token_before(source: str, index: int) -> str:
+    """The identifier or number that ends right before ``index`` (empty when none), digit separators included."""
+    start = index
+    while start > 0 and (source[start - 1].isalnum() or source[start - 1] in "_.'"):
+        start -= 1
+    return source[start:index]
+
+
+def _without_native_comments(source: str) -> str:
+    """
+    A C or C++ source with its comments removed and its string and character literals kept.
+
+    The source is scanned once, so a ``//`` or ``/*`` inside a literal (a URL) is
+    text, not a comment. A removed comment keeps its newlines, so every line
+    number stays the file's own. Raw string literals (``R"(...)"``) and digit
+    separators (``30'000``) are read as C++ reads them.
+
+    Args:
+        source: The file's text.
+
+    Returns:
+        The text with each comment replaced by its newlines.
+    """
+    kept = []
+    index, size = 0, len(source)
+    while index < size:
+        char, following = source[index], source[index + 1 : index + 2]
+        if char == '/' and following == '/':
+            # Step 1: a line comment runs to its newline, which stays
+            end = source.find('\n', index)
+            index = size if end < 0 else end
+        elif char == '/' and following == '*':
+            # Step 2: a block comment runs to its close, and leaves its newlines
+            end = source.find('*/', index + 2)
+            end = size if end < 0 else end + 2
+            kept.append('\n' * source.count('\n', index, end))
+            index = end
+        elif char == '"' and _token_before(source, index) in _RAW_PREFIXES:
+            # Step 3: a raw string ends at its own delimiter; backslashes and quotes inside are text
+            opening = source.find('(', index)
+            closing = -1 if opening < 0 else source.find(')' + source[index + 1 : opening] + '"', opening)
+            end = size if closing < 0 else closing + opening - index + 1
+            kept.append(source[index:end])
+            index = end
+        elif char == '"' or (char == "'" and not _token_before(source, index)[:1].isdigit()):
+            # Step 4: a string or character literal ends at its unescaped quote (or its line's end)
+            end = index + 1
+            while end < size and source[end] not in (char, '\n'):
+                end += 2 if source[end] == '\\' else 1
+            end = min(end + 1, size)
+            kept.append(source[index:end])
+            index = end
+        else:
+            kept.append(char)
+            index += 1
+    return ''.join(kept)
+
+
 def _native_reads(source: str) -> List[Tuple[int, str]]:
     """
     The reads of the environment in a C or C++ source, comments removed: each one's line and text.
@@ -169,8 +239,7 @@ def _native_reads(source: str) -> List[Tuple[int, str]]:
     Returns:
         Each read's line and text (the call, with its arguments when they are on its line), in order.
     """
-    # A removed comment keeps its newlines, so every line number stays the file's own
-    code = _NATIVE_COMMENT.sub(lambda match: '\n' * match.group(0).count('\n'), source)
+    code = _without_native_comments(source)
     return [(code.count('\n', 0, match.start()) + 1, match.group(0)) for match in _NATIVE_READ.finditer(code)]
 
 
@@ -236,6 +305,8 @@ EXEMPT_VALIDATORS: Dict[str, str] = {
     'rocketride_vector/IValidator.py': 'the doors replace this node',
     # requests is loaded with the URL-pattern helper (scrape_fetch); the validator sends nothing
     'scraper_beautifulsoup/IValidator.py': 'requests loads with scrape_fetch; nothing is sent',
+    # Recorded for a follow-up: the validator's config check imports node_config, which imports github_client
+    'tool_github/IValidator.py': 'node_config.py loads github_client.py, which imports jwt, requests and tenacity',
 }
 
 
@@ -249,7 +320,9 @@ def _imports(path: Path, any_depth: bool) -> List[str]:
             (module scope, its ``if`` and ``try`` blocks, class bodies), not inside a function.
 
     Returns:
-        The module names, ``nodes.``-qualified for an import relative to the file.
+        The module names, ``nodes.``-qualified for an import relative to the file. A ``from`` import names
+        its package and, for each imported name that is a submodule of the nodes tree, that submodule too
+        (``from . import node_config`` loads ``node_config.py``, not only the package's ``__init__.py``).
     """
     tree = ast.parse(path.read_text(encoding='utf-8'))
     package = path.parent.relative_to(NODES.parent).as_posix().split('/')
@@ -264,9 +337,16 @@ def _imports(path: Path, any_depth: bool) -> List[str]:
             elif isinstance(child, ast.ImportFrom):
                 if child.level:
                     base = package[: len(package) - (child.level - 1)]
-                    found.append('.'.join(base + ([child.module] if child.module else [])))
+                    module = '.'.join(base + ([child.module] if child.module else []))
                 else:
-                    found.append(child.module or '')
+                    module = child.module or ''
+                found.append(module)
+                # An imported name that is a submodule loads that submodule as well as the package
+                found.extend(
+                    f'{module}.{alias.name}'
+                    for alias in child.names
+                    if alias.name != '*' and _module_file(f'{module}.{alias.name}') is not None
+                )
             visit(child)
 
     visit(tree)
@@ -342,6 +422,8 @@ def test_every_validator_exemption_still_loads_one():
         ('import os\nx = getattr(os, "environ")\n', [2]),
         ('import os\nx = os.path.expandvars("$A")\n', [2]),
         ('from os.path import expandvars\n', [1]),
+        ('from os import path\nx = path.expandvars("$A")\n', [2]),
+        ('import posixpath as pp\nx = pp.expandvars("$A")\n', [2]),
         ('from pydantic import BaseSettings\n', [1]),
         ('from pydantic_settings import BaseSettings\n', [1]),
         ('import environs\n', [1]),
@@ -351,6 +433,8 @@ def test_every_validator_exemption_still_loads_one():
         ('import other\nx = other.environ\n', []),
         ('import os.path as p\nx = p.join("a")\n', []),
         ('from pydantic import BaseModel\n', []),
+        # Another object's expandvars method reads nothing
+        ('class Other:\n    def expandvars(self, x):\n        return x\n\ny = Other().expandvars("x")\n', []),
     ],
 )
 def test_the_python_reader_finds_reads_and_only_reads(source, lines):
@@ -370,7 +454,30 @@ def test_a_read_is_named_by_its_text_so_an_exemption_covers_one_read_only():
         ('int main() {\n  char *v = getenv("A");\n}\n', [2]),
         ('// std::getenv("A") in a comment\n/* getenv("B")\n */ int x;\n', []),
         ('/* a\n b */\nauto v = _dupenv_s(&p, &n, "A");\n', [3]),
+        # A // or /* inside a literal is text, not a comment: the read after it is seen
+        ('const char *url = "https://example.com"; auto *v = getenv("A");\n', [1]),
+        ('char q = \'"\'; // getenv("A") "\nauto *v = getenv("B");\n', [2]),
+        ('auto s = R"(a "// b)"; auto *v = getenv("A");\n', [1]),
+        ('const char *p = "/*"; auto *v = getenv("A"); // "*/"\n', [1]),
+        # A digit separator opens no character literal
+        ('int t = 30\'000; // getenv("A")\nauto *v = getenv("B");\n', [2]),
     ],
 )
 def test_the_native_reader_finds_reads_and_only_reads(source, lines):
     assert [line for line, _ in _native_reads(source)] == lines
+
+
+def test_a_from_import_of_a_submodule_follows_the_submodule(tmp_path, monkeypatch):
+    """``from . import node_config`` loads ``node_config.py``: the traversal reaches it, not only ``__init__.py``."""
+    package = tmp_path / 'nodes' / 'sample'
+    package.mkdir(parents=True)
+    (package / '__init__.py').write_text('', encoding='utf-8')
+    (package / 'node_config.py').write_text('import requests\n', encoding='utf-8')
+    (package / 'IValidator.py').write_text(
+        'def validate():\n    from . import node_config, missing\n', encoding='utf-8'
+    )
+    monkeypatch.setitem(globals(), 'NODES', tmp_path / 'nodes')
+
+    # The package stays; the existing submodule is added; a name that is no submodule is not
+    assert _imports(package / 'IValidator.py', True) == ['nodes.sample', 'nodes.sample.node_config']
+    assert _validator_loads(package / 'IValidator.py') == ['requests']

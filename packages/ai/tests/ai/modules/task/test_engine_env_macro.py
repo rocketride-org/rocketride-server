@@ -54,8 +54,8 @@ def _pipeline(config):
         ({'apikey': '%trace%ENV[ROCKETRIDE_OPENAI_KEY]'}, 'config.apikey'),
         ({'apikey': '$E%x%V[ROCKETRIDE_OPENAI_KEY]'}, 'config.apikey'),
         ({'apikey': '$%a%%b%[ROCKETRIDE_OPENAI_KEY]'}, 'config.apikey'),
-        # A key as well as a value
-        ({_MACRO: 'x'}, f'config.{_MACRO}'),
+        # A key as well as a value, named by its position in its mapping, never its text
+        ({_MACRO: 'x'}, 'config.<key 0>'),
     ],
 )
 def test_every_form_of_the_macro_is_found_and_named_by_its_place_never_its_value(config, path):
@@ -64,6 +64,17 @@ def test_every_form_of_the_macro_is_found_and_named_by_its_place_never_its_value
     assert errors and errors[0]['id'] == 'llm_1'
     assert errors[0]['message'] == ENGINE_ENV_MACRO_REFUSED.format(where=f'llm_1: {path}')
     assert 'ROCKETRIDE_OPENAI_KEY]' not in errors[0]['message'].replace(path, '')
+
+
+def test_a_value_under_a_key_holding_the_macro_is_named_by_the_keys_position_never_its_text():
+    """A key that holds the macro is ``<key N>`` in its own entry and in the path of everything under it."""
+    errors = engine_env_macro_errors(_pipeline({'model': 'gpt', _MACRO: {'token': _MACRO}}))
+
+    assert [error['message'] for error in errors] == [
+        ENGINE_ENV_MACRO_REFUSED.format(where='llm_1: config.<key 1>'),
+        ENGINE_ENV_MACRO_REFUSED.format(where='llm_1: config.<key 1>.token'),
+    ]
+    assert all('ROCKETRIDE_OPENAI_KEY' not in error['message'] for error in errors)
 
 
 def test_the_pipelines_own_fields_are_read_too():

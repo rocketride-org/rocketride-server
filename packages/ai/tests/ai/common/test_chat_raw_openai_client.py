@@ -56,9 +56,10 @@ def test_a_model_without_a_key_gets_the_keyless_key(environment, key):
 
 def test_the_key_the_model_holds_is_passed_as_is(environment):
     """The happy path: a real ChatOpenAI's key and base URL reach the raw client unchanged."""
-    from langchain_openai import ChatOpenAI
+    # LangChain is optional here: without it this test skips and the SDK-only tests still run
+    langchain_openai = pytest.importorskip('langchain_openai')
 
-    llm = ChatOpenAI(model='m', base_url=_BASE_URL, api_key='node-key')
+    llm = langchain_openai.ChatOpenAI(model='m', base_url=_BASE_URL, api_key='node-key')
     client = _chat(llm).raw_openai_client()
 
     assert client.api_key == 'node-key'

@@ -67,6 +67,7 @@ from ..task_convert import convert_pipeline
 from ..types import SessionChanged, session_standing
 from ..pipeline import (
     MultipleSourcesError,
+    _holds_engine_env_macro,
     engine_env_macro_errors,
     resolve_implied_source,
     resolve_pipeline_env,
@@ -211,6 +212,60 @@ def _restored_diagnostics(
                 diagnostic['id'] = ids[entry['id']]
             restored[kind].append(diagnostic)
     return restored
+
+
+def _resolved_env_macro_errors(submitted: Dict[str, Any], env: Dict[str, str]) -> list:
+    """
+    Where a pipeline holds the engine's ``$ENV[...]`` macro only once its ``${ROCKETRIDE_*}`` references resolve.
+
+    A hosted start checks the pipeline as it will run (``task_engine.hosted_refusal`` on
+    ``resolve_pipeline_env``), so a reference whose value holds the macro refuses the run. Each string is
+    resolved by that same function, and the walk is ``engine_env_macro_errors``'s, over a copy that keeps the
+    SUBMITTED keys and component names: an error names the field or reference as written, never the resolved
+    text. A key whose resolved form holds the macro takes that form in the copy, where it is named by its
+    position only. A place the submitted text already holds the macro is left to the submitted pass.
+
+    Args:
+        submitted: The pipeline as submitted (its references unresolved).
+        env: The values its references resolve from (the validation's merged environment).
+
+    Returns:
+        Error entries ``{id, message}`` the submitted pass does not give; empty when none.
+    """
+
+    def resolved(text: str) -> str:
+        """``text`` with its references resolved as the start resolves them."""
+        return resolve_pipeline_env({'text': text}, env)['text']
+
+    def copy_resolved(value: Any) -> Any:
+        """``value`` with its strings resolved and its keys as submitted, unless a key resolves to the macro."""
+        if isinstance(value, str):
+            return resolved(value)
+        if isinstance(value, dict):
+            out = {}
+            for key, item in value.items():
+                after = resolved(key) if isinstance(key, str) else key
+                out[after if isinstance(after, str) and _holds_engine_env_macro(after) else key] = copy_resolved(item)
+            return out
+        if isinstance(value, (list, tuple)):
+            return [copy_resolved(item) for item in value]
+        return value
+
+    # Step 1: the copy, each component named as submitted (a reference in an id or a provider is refused by
+    # validate_placeholders, and its resolved text must not name the component here)
+    probe = copy_resolved(submitted)
+    components = submitted.get('components')
+    probed = probe.get('components')
+    if isinstance(components, list) and isinstance(probed, list):
+        for before, after in zip(components, probed):
+            if isinstance(before, dict) and isinstance(after, dict):
+                for field in ('id', 'provider'):
+                    if field in before:
+                        after[field] = before[field]
+
+    # Step 2: what the resolved values add to what the submitted text already gives
+    own = {entry['message'] for entry in engine_env_macro_errors(submitted)}
+    return [entry for entry in engine_env_macro_errors(probe) if entry['message'] not in own]
 
 
 def _can_validate_echo(pipeline: Dict[str, Any]) -> bool:
@@ -634,19 +689,28 @@ class MiscCommands(DAPConn):
                 data['errors'] = list(data.get('errors') or []) + config_errors
             # Placeholders: only ROCKETRIDE_* names, only in config values (plan
             # 6.2). Checked on the SUBMITTED text, so the message names what the
-            # author wrote and is never templated; both payload forms are checked
+            # author wrote and is never templated; both payload forms are checked,
+            # the single component moved into the list (and only there, so a
+            # check that walks the whole pipeline names it once, by its id)
             as_pipeline = (
                 submitted
                 if 'components' in submitted
-                else {**submitted, 'components': [submitted.get('component') or {}]}
+                else {
+                    **{key: value for key, value in submitted.items() if key != 'component'},
+                    'components': [submitted.get('component') or {}],
+                }
             )
             placeholder_errors = validate_placeholders(as_pipeline)
             # A hosted engine refuses the engine's $ENV[...] macro at every start (R468 (b),
-            # task_engine.hosted_refusal), so its validate says so first
+            # task_engine.hosted_refusal), so its validate says so first: in the text as written, and in
+            # what its references resolve to (the start checks the resolved pipeline), each named as
+            # submitted, never by the resolved text
             from ..task_engine import _is_saas_engine  # deferred: task_engine loads this command package
 
             if _is_saas_engine():
                 placeholder_errors = placeholder_errors + engine_env_macro_errors(as_pipeline)
+                if substituted:
+                    placeholder_errors = placeholder_errors + _resolved_env_macro_errors(as_pipeline, merged_env)
             if placeholder_errors:
                 data = dict(data)
                 data['errors'] = list(data.get('errors') or []) + placeholder_errors

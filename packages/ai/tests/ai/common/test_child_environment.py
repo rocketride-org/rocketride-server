@@ -25,11 +25,14 @@
 A process a node starts gets the OS basics and the node's own settings, nothing else of the engine's.
 
 ``child_environment`` copies only the names a process needs to start, sets
-``PYTHONUNBUFFERED=1``, then applies the node's setting last, so it wins.
+``PYTHONUNBUFFERED=1``, then applies the node's setting last, so it wins. The
+task's database credential map, and a tooling name that looks like a secret,
+never pass by their prefix.
 """
 
 import pytest
 
+import ai.common.child_environment as child_environment_module
 from ai.common.child_environment import child_environment
 
 # ==== Constants ==================================================================
@@ -94,6 +97,38 @@ def test_names_match_case_insensitively_and_keep_their_spelling():
     }
 
 
+def test_the_tasks_database_credential_map_never_passes_by_its_prefix():
+    # ROCKETRIDE_DB_DSNS is the engine's per-task database credentials, not a value of the pipelines' namespace
+    env = child_environment(environ={**ENGINE, 'ROCKETRIDE_DB_DSNS': '{"k": "postgres://u:p@h/db"}'})
+    assert 'ROCKETRIDE_DB_DSNS' not in env and env['ROCKETRIDE_APIKEY'] == 'rr-key'
+
+
+def test_the_tasks_database_credential_map_passes_when_the_node_names_it():
+    env = child_environment({'ROCKETRIDE_DB_DSNS': '{"k": "mine"}'}, {'ROCKETRIDE_DB_DSNS': '{"k": "engine"}'})
+    assert env['ROCKETRIDE_DB_DSNS'] == '{"k": "mine"}'
+
+
+@pytest.mark.parametrize(
+    'name',
+    ['UV_PUBLISH_TOKEN', 'UV_INDEX_PRIVATE_PASSWORD', 'UV_PUBLISH_PASSWORD', 'PIP_AUTH_TOKEN', 'PYTHON_API_KEY'],
+)
+def test_a_tooling_name_that_looks_like_a_secret_does_not_pass(name):
+    # The same rule the hosted task filter uses (ai.common.secret_names)
+    assert name not in child_environment(environ={name: 'x'})
+
+
+@pytest.mark.parametrize(
+    'name', ['UV_KEYRING_PROVIDER', 'PIP_KEYRING_PROVIDER', 'PYTHON_KEYRING_BACKEND', 'UV_CACHE_DIR', 'PIP_INDEX_URL']
+)
+def test_a_tooling_setting_that_is_no_secret_passes(name):
+    assert child_environment(environ={name: 'x'})[name] == 'x'
+
+
+def test_a_secret_shaped_rocketride_name_still_passes():
+    # The default MCP server reads the pipelines' own ROCKETRIDE_ keys; only the DSN map is held back
+    assert child_environment(environ={'ROCKETRIDE_OPENAI_KEY': 'sk'})['ROCKETRIDE_OPENAI_KEY'] == 'sk'
+
+
 def test_the_default_environment_is_the_process_s(monkeypatch):
     monkeypatch.setenv('OPENAI_API_KEY', 'sk-provider')
     monkeypatch.setenv('PYTHONIOENCODING', 'utf-8')
@@ -110,6 +145,18 @@ def test_the_nodes_setting_is_applied_last_and_wins():
     assert env['PATH'] == '/opt/mcp/bin'
     assert env['PYTHONUNBUFFERED'] == '0'
     assert 'AWS_SECRET_ACCESS_KEY' not in env
+
+
+def test_on_windows_the_nodes_setting_replaces_an_inherited_name_of_any_case(monkeypatch):
+    monkeypatch.setattr(child_environment_module, '_NAMES_IGNORE_CASE', True)
+    env = child_environment({'Path': r'C:\mcp\bin'}, {'PATH': r'C:\Windows', 'HOME': r'C:\Users\engine'})
+    assert env == {'Path': r'C:\mcp\bin', 'HOME': r'C:\Users\engine', 'PYTHONUNBUFFERED': '1'}
+
+
+def test_on_posix_names_of_different_case_stay_two_variables(monkeypatch):
+    monkeypatch.setattr(child_environment_module, '_NAMES_IGNORE_CASE', False)
+    env = child_environment({'Path': '/opt/mcp/bin'}, {'PATH': '/usr/bin'})
+    assert env == {'PATH': '/usr/bin', 'Path': '/opt/mcp/bin', 'PYTHONUNBUFFERED': '1'}
 
 
 def test_the_nodes_values_pass_as_text():
