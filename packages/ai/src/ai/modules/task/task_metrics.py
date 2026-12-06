@@ -2084,17 +2084,17 @@ class TaskMetrics:
         opened = self._open_totals()
         self._open_controls = set(opened)
         deltas: Dict[str, Dict[str, float]] = {}
-        seen: Dict[str, Dict[str, float]] = {}
+        control_seen: Dict[str, Dict[str, float]] = {}
         for key, control in self._controls.items():
             running = opened.get(key, {})
             now = {name: control.closed.get(name, 0.0) + running.get(name, 0.0) for name in CONST_SPLIT_TIMERS}
             deltas[key] = {name: now[name] - control.seen.get(name, 0.0) for name in CONST_SPLIT_TIMERS}
-            seen[key] = now
+            control_seen[key] = now
 
         def commit_window() -> None:
             # The window and what each control has seen of it, taken together
             self._take_window(busy_ms, in_flight_ms, requests)
-            for key, now in seen.items():
+            for key, now in control_seen.items():
                 self._controls[key].seen = now
 
         # Step 2: usage added from outside the snapshot, at the rates. What is
