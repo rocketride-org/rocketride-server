@@ -2453,6 +2453,13 @@ class TaskMetrics:
                 # caller was charged meanwhile
                 if amount <= 0 and description not in self._debited:
                     continue
+                # Marked before the write: a positive write the ledger commits
+                # and that is then cancelled (the stop's cancel of a report
+                # still writing) or fails on its answer still gets its zero
+                # replacement, never a stale row that bills the owner twice
+                # (APKhi). A line never written takes a harmless zero then
+                if amount > 0:
+                    self._debited.add(description)
                 idem_key = f'task:{self.billing_run_id}:{description}'
                 await account.apply_debit(
                     org_id=self.org_id,
@@ -2470,11 +2477,9 @@ class TaskMetrics:
                     # does not take app_id yet (test_debit_contract.py)
                     app_id=self.app_id or None,
                 )
-                # Bookkept only once the write is through: a zero replacement
-                # that failed stays eligible for the next report
-                if amount > 0:
-                    self._debited.add(description)
-                else:
+                # Cleared only once a zero replacement is through: one that
+                # failed stays eligible for the next report
+                if amount <= 0:
                     self._debited.discard(description)
         except Exception as e:
             # Unbilled usage until the next report replaces the row: an operator must see it

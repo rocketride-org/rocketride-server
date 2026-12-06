@@ -1433,6 +1433,43 @@ def test_a_failed_engine_debit_is_logged_as_an_error(fake_psutil, no_gpu, monkey
     assert len(errors) == 1 and 'ledger down' in errors[0]
 
 
+def test_a_positive_debit_the_ledger_committed_before_its_cancel_still_gets_its_zero_replacement(
+    fake_psutil, no_gpu, monkeypatch
+):
+    """CodeRabbit (#3750, APKhi): the stop cancels a report while its first positive owner line is written.
+
+    The ledger commits the row, then the cancel lands before the call
+    returns. On the code before, the line was marked only after the call
+    returned, so a later report that brings it to zero skipped the zero
+    replacement and the stale positive row stayed: the owner billed for
+    usage its callers were charged.
+    """
+    import sys
+
+    tm, _ = _make_metrics(fake_psutil)
+    tm.org_id, tm.user_id, tm.team_id, tm.billing_run_id = 'org-1', 'user-1', 'team-1', 'run-1'
+    tm._subprocess_timers['gpu_compute'] = 1000.0  # 5 tokens at 0.005 tokens/ms
+    ledger = {}
+    cancel = {'on': True}
+
+    async def apply_debit(**row):
+        ledger[row['description']] = row['amount']  # committed
+        if cancel['on']:
+            raise asyncio.CancelledError()  # the stop's cancel, landing before the call returns
+
+    monkeypatch.setattr(sys.modules['ai.account'].account, 'apply_debit', apply_debit)
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(tm._report_to_billing_system())
+    assert ledger == {'gpu_inference': 5.0}
+
+    # Every ms of that GPU was a caller's: the owner's line is now zero, and the row is replaced
+    cancel['on'] = False
+    tm._attributed['tokens'] = 5.0
+    asyncio.run(tm._report_to_billing_system())
+    assert ledger['gpu_inference'] == 0.0
+
+
 def test_a_zero_replacement_stays_eligible_until_its_write_succeeds(fake_psutil, no_gpu, monkeypatch):
     """A line an earlier report charged is written as ZERO once attribution empties it; a failed zero write is
     retried by the next report, so the owner's old debit never outlives the callers' charge.
