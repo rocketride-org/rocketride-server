@@ -1,7 +1,9 @@
 """Tests for the MCP client's environment variables and allowed-tools list.
 
 - ``env`` (stdio transport) reaches the server process, so a server that reads
-  its API key from the environment can be configured in the node.
+  its API key from the environment can be configured in the node. Nothing else
+  of the engine's environment does: the server gets the OS basics it needs to
+  start (``ai.common.child_environment``) and the node's ``env``, which wins.
 - ``allowedTools`` limits the tools the agent sees; a call to any other tool
   is refused as unknown and never sent to the server. It is a per-call
   parameter: the instance reads it from the call's settings and the control's
@@ -67,7 +69,7 @@ try:
     from _tool_mcp_client_under_test import IGlobal as iglobal_module  # noqa: E402
     from _tool_mcp_client_under_test.IGlobal import IGlobal, ToolUnavailableError, parse_allowed_tools  # noqa: E402
     from _tool_mcp_client_under_test.IInstance import IInstance  # noqa: E402
-    from _tool_mcp_client_under_test.mcp_stdio_client import McpToolDef  # noqa: E402
+    from _tool_mcp_client_under_test.mcp_stdio_client import McpStdioClient, McpToolDef  # noqa: E402
 finally:
     # The names added to a rocketlib loaded before come off it again (the node's modules keep what they imported),
     # then the three core entries are put back, so no stub outlives the import; the node's modules stay cached only
@@ -80,6 +82,8 @@ finally:
             sys.modules.pop(_name, None)
         else:
             sys.modules[_name] = _mod
+
+from ai.common.child_environment import child_environment  # noqa: E402
 
 STUB_SERVER = os.path.join(os.path.dirname(__file__), 'stub_mcp_server.py')
 
@@ -345,6 +349,45 @@ def test_env_reaches_the_stdio_server(monkeypatch, tmp_path):
         assert sorted(g._tools_by_original) == ['from_env']
     finally:
         g.endGlobal()
+
+
+class _Launched(Exception):
+    pass
+
+
+def test_the_stdio_server_gets_only_the_os_basics_and_the_nodes_env(monkeypatch):
+    # The engine's settings and keys never reach the server; the node's env does, and wins
+    monkeypatch.setattr(sys, 'argv', [a for a in sys.argv if a != '--shared-host'])
+    for name, value in {
+        'OPENAI_API_KEY': 'sk-provider',
+        'RR_OAUTH_BROKER_URL': 'https://broker.example',
+        'AWS_PROFILE': 'engine',
+        'AWS_SECRET_ACCESS_KEY': 'aws-secret',
+        'ROCKETRIDE_APIKEY': 'rr-key',
+        'PYTHONIOENCODING': 'utf-8',
+    }.items():
+        monkeypatch.setenv(name, value)
+    launched = {}
+
+    def _popen(cmd, **kwargs):
+        launched.update(kwargs, cmd=cmd)
+        raise _Launched()
+
+    node_env = {'AWS_PROFILE': 'mcp', 'TOKEN': 'abc'}
+    process = types.SimpleNamespace(popen=_popen)
+    client = McpStdioClient(command='server', args=['--stdio'], env=node_env, process=process)
+    with pytest.raises(_Launched):
+        client.start()
+
+    env = launched['env']
+    assert launched['cmd'] == ['server', '--stdio']
+    assert env == child_environment(node_env)
+    assert env['AWS_PROFILE'] == 'mcp' and env['TOKEN'] == 'abc' and env['PYTHONUNBUFFERED'] == '1'
+    assert env['PYTHONIOENCODING'] == 'utf-8' and 'PATH' in {name.upper() for name in env}
+    # The pipelines' namespace passes: the node's own default server (rocketride_mcp) reads its URI and key there
+    assert env['ROCKETRIDE_APIKEY'] == 'rr-key'
+    for name in ('OPENAI_API_KEY', 'RR_OAUTH_BROKER_URL', 'AWS_SECRET_ACCESS_KEY'):
+        assert name not in env
 
 
 def test_allowed_tools_filter_the_server_catalog_and_name_missing_tools(monkeypatch):

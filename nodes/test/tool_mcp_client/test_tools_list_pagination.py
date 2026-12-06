@@ -419,13 +419,15 @@ class TestTransportsFollowPagination:
 
 
 @pytest.fixture
-def paged_stub_client(tmp_path, monkeypatch):
+def paged_stub_client(tmp_path):
     tools = [{'name': f'tool_{i}', 'description': f'tool {i}', 'inputSchema': {'type': 'object'}} for i in range(3)]
     path = tmp_path / 'tools.json'
     path.write_text(json.dumps(tools))
-    monkeypatch.setenv('STUB_MCP_TOOLS_FILE', str(path))
-    monkeypatch.setenv('STUB_MCP_PAGE_SIZE', '1')
-    c = mcp_stdio_client.McpStdioClient(command=sys.executable, args=[STUB_SERVER], timeout_s=10.0, process=_PROCESS)
+    # The stub server inherits nothing from this process: its settings go in the node's env
+    env = {'STUB_MCP_TOOLS_FILE': str(path), 'STUB_MCP_PAGE_SIZE': '1'}
+    c = mcp_stdio_client.McpStdioClient(
+        command=sys.executable, args=[STUB_SERVER], env=env, timeout_s=10.0, process=_PROCESS
+    )
     c.start()
     try:
         yield c
@@ -441,14 +443,13 @@ class TestStdioStubPagination:
         result = paged_stub_client.call_tool(name='tool_2', arguments={})
         assert result['content'][0]['text'] == 'called tool_2'
 
-    def test_tool_listed_again_on_a_later_page_is_refused_over_stdio(self, tmp_path, monkeypatch):
+    def test_tool_listed_again_on_a_later_page_is_refused_over_stdio(self, tmp_path):
         tools = [{'name': name, 'inputSchema': {'type': 'object'}} for name in ('tool_0', 'tool_1', 'tool_0')]
         path = tmp_path / 'tools.json'
         path.write_text(json.dumps(tools))
-        monkeypatch.setenv('STUB_MCP_TOOLS_FILE', str(path))
-        monkeypatch.setenv('STUB_MCP_PAGE_SIZE', '1')
+        env = {'STUB_MCP_TOOLS_FILE': str(path), 'STUB_MCP_PAGE_SIZE': '1'}
         client = mcp_stdio_client.McpStdioClient(
-            command=sys.executable, args=[STUB_SERVER], timeout_s=10.0, process=_PROCESS
+            command=sys.executable, args=[STUB_SERVER], env=env, timeout_s=10.0, process=_PROCESS
         )
         client.start()
         try:

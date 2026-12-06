@@ -406,16 +406,17 @@ class TestRefreshOutcomes:
 
 
 @pytest.fixture
-def live_tools_file(tmp_path, monkeypatch):
+def live_tools_file(tmp_path):
     path = tmp_path / 'tools.json'
     path.write_text(json.dumps([{'name': 'echo_tool', 'description': 'echo', 'inputSchema': {'type': 'object'}}]))
-    monkeypatch.setenv('STUB_MCP_TOOLS_FILE', str(path))
     return path
 
 
 @pytest.fixture
 def stub_client(live_tools_file):
-    c = McpStdioClient(command=sys.executable, args=[STUB_SERVER], timeout_s=10.0, process=_PROCESS)
+    # The stub server inherits nothing from this process: its settings go in the node's env
+    env = {'STUB_MCP_TOOLS_FILE': str(live_tools_file)}
+    c = McpStdioClient(command=sys.executable, args=[STUB_SERVER], env=env, timeout_s=10.0, process=_PROCESS)
     c.start()
     try:
         yield c
@@ -424,13 +425,12 @@ def stub_client(live_tools_file):
 
 
 @pytest.fixture
-def paged_stub_client(tmp_path, monkeypatch):
+def paged_stub_client(tmp_path):
     tools = [{'name': f'tool_{i}', 'description': f'tool {i}', 'inputSchema': {'type': 'object'}} for i in range(3)]
     path = tmp_path / 'tools.json'
     path.write_text(json.dumps(tools))
-    monkeypatch.setenv('STUB_MCP_TOOLS_FILE', str(path))
-    monkeypatch.setenv('STUB_MCP_PAGE_SIZE', '1')
-    c = McpStdioClient(command=sys.executable, args=[STUB_SERVER], timeout_s=10.0, process=_PROCESS)
+    env = {'STUB_MCP_TOOLS_FILE': str(path), 'STUB_MCP_PAGE_SIZE': '1'}
+    c = McpStdioClient(command=sys.executable, args=[STUB_SERVER], env=env, timeout_s=10.0, process=_PROCESS)
     c.start()
     try:
         yield c
