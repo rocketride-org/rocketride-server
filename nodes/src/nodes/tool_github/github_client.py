@@ -184,13 +184,90 @@ DEFAULT_TIMEOUT = 30
 APP_JWT_TTL_SECONDS = 570
 
 
+#: The headers every GitHub API request sends: media type and API version.
+_API_HEADERS = {
+    'Accept': 'application/vnd.github+json',
+    'X-GitHub-Api-Version': '2022-11-28',
+}
+
+
 def _auth_headers(token: str) -> dict:
-    """The headers every GitHub API request sends: bearer auth, media type, API version."""
-    return {
-        'Authorization': f'Bearer {token}',
-        'Accept': 'application/vnd.github+json',
-        'X-GitHub-Api-Version': '2022-11-28',
-    }
+    """The headers a request sent directly to GitHub carries: bearer auth, media type, API version."""
+    return {'Authorization': f'Bearer {token}', **_API_HEADERS}
+
+
+class ProxyRefusal(ValueError):
+    """The egress proxy refused a request on the node's connection, or it would have left the proxy.
+
+    Never sent to GitHub, so never a rate limit and never a write's unknown outcome. The
+    message is fixed text and the proxy's own sentence, which names the connection's type
+    and what was refused, never a key, a label, a path or a value.
+    """
+
+
+_REFUSED = 'GitHub request refused by the egress proxy'
+_OFF_PROXY = (
+    'GitHub request not sent: it was redirected away from the egress proxy, and this node reaches '
+    'GitHub only through its connection.'
+)
+
+
+class ConnectionRoute(str):
+    """The "token" a call on the node's GitHub connection carries: the proxy's session and the connection's URL.
+
+    Empty as text: it is no secret, so every redaction of the node's tokens skips it, and
+    it never becomes an Authorization header. ``_send`` sends a request that carries it
+    through the session (``ai.egress.sdk.sdk_requests_session``) to
+    ``base_url + path``, where the egress proxy writes the connection's token into it. A
+    request GitHub redirects (a renamed repository's ``/repositories/<id>/...``) is
+    pointed back at the proxy by the relay, so it is judged by the connection's rules too.
+    """
+
+    session: Any
+    base_url: str
+
+    def __new__(cls, session: Any, base_url: str) -> ConnectionRoute:
+        route = super().__new__(cls, '')
+        route.session = session
+        route.base_url = base_url.rstrip('/')
+        return route
+
+    def send(self, method: str, path: str, **kwargs) -> requests.Response:
+        """Send one request through the proxy; its refusal raises ``ProxyRefusal``, before any answer is read."""
+        # The engine's, imported where they are used: the stubbed unit suite loads this module without them
+        from ai.egress.client import proxy_refusal
+        from ai.egress.sdk import OffProxyRequest, ProxyRefused
+
+        reason = None
+        try:
+            resp = self.session.request(method, self.base_url + path, headers=dict(_API_HEADERS), **kwargs)
+        except ProxyRefused as exc:
+            reason = str(exc)
+            resp = None
+        except OffProxyRequest:
+            resp = None
+        if resp is None:
+            # Raised outside the handler, so nothing is chained: an OffProxyRequest names
+            # where the redirect pointed, which is not repeated
+            raise ProxyRefusal(_OFF_PROXY if reason is None else f'{_REFUSED}: {reason}')
+        # The session's hook raises the proxy's refusal; read here as well, so a refusal
+        # (a 403) can never reach the rate-limit reader, whichever session sent it
+        reason = proxy_refusal(resp)
+        if reason is not None:
+            resp.close()
+            raise ProxyRefusal(f'{_REFUSED}: {reason}')
+        return resp
+
+
+def _send(token: str, method: str, path: str, **kwargs) -> requests.Response:
+    """Send one request with ``token``: through the egress proxy for the node's connection, else directly to GitHub.
+
+    A credentialMap row and a GitHub App reach GitHub directly with their bearer token,
+    as they always have; only ``ConnectionRoute`` goes through the proxy.
+    """
+    if isinstance(token, ConnectionRoute):
+        return token.send(method, path, **kwargs)
+    return requests.request(method, BASE_URL + path, headers=_auth_headers(token), **kwargs)
 
 
 def load_app_private_key(pem_text: str):
@@ -346,18 +423,18 @@ def _exchange(
 
     Used by ``call``, which returns the body; the envelope tools use ``request_with_backoff``.
     A rate limit is retried (at most three attempts with bounded waits); any other
-    non-2xx answer raises ``GitHubAPIError``, and a transport failure ``ValueError``.
+    non-2xx answer raises ``GitHubAPIError``, and a transport failure ``ValueError``. On the
+    node's connection a refusal by the egress proxy raises ``ProxyRefusal`` (a ``ValueError``)
+    before the answer is read, so it is never taken for a rate limit and never retried.
     """
-    headers = _auth_headers(token)
-
-    url = BASE_URL + _checked_path(path)
+    checked = _checked_path(path)
 
     def _attempt() -> requests.Response:
         try:
-            resp = requests.request(
+            resp = _send(
+                token,
                 method.upper(),
-                url,
-                headers=headers,
+                checked,
                 params={k: v for k, v in (params or {}).items() if v is not None},
                 json=body,
                 timeout=DEFAULT_TIMEOUT,
@@ -693,7 +770,8 @@ def request_with_backoff(
     while True:
         token = credential() if callable(credential) else credential
         try:
-            resp = requests.request(method.upper(), BASE_URL + path, headers=_auth_headers(token), **kwargs)
+            # A refusal by the egress proxy raises ProxyRefusal here, before _rate_limit reads the answer
+            resp = _send(token, method.upper(), path, **kwargs)
             content = _read_body(resp, max_bytes)
         except requests.RequestException:
             raise ValueError('GitHub request failed') from None
@@ -933,7 +1011,8 @@ def request_result(
             _with_retry_after(result, exc)
     except AuthenticationFailed:
         result = failure_result(AUTH_FAILURE)
-    except UnsafePathError as exc:
+    except (UnsafePathError, ProxyRefusal) as exc:
+        # Neither was sent to GitHub: a write's outcome is known (not applied)
         result = failure_result(str(exc))
     except (ValueError, requests.RequestException):
         result = failure_result(_TRANSPORT_FAILURE if method.upper() == 'GET' else _WRITE_TRANSPORT_FAILURE)
@@ -989,6 +1068,9 @@ def graphql_result(
         result = _with_retry_after(error, exc)
     except AuthenticationFailed:
         result = failure_result(AUTH_FAILURE)
+    except ProxyRefusal as exc:
+        # Refused by the egress proxy, so never sent: no mutation ran
+        result = failure_result(str(exc))
     except (ValueError, requests.RequestException):
         result = failure_result(_graphql_transport_failure(may_write))
     else:
