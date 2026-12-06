@@ -35,7 +35,7 @@ from types import SimpleNamespace
 import pytest
 
 from ai.account.models import AccountInfo
-from ai.modules.task.types import SessionChanged, require_standing, session_standing
+from ai.modules.task.types import SessionChanged, require_standing, session_standing, standing_holds
 
 
 def _session(**changes):
@@ -126,3 +126,47 @@ def test_require_standing_refuses_only_another_principal():
     conn._account_info = None
     with pytest.raises(SessionChanged, match='changed'):
         require_standing(conn, standing, 'changed')
+
+
+def test_a_replacement_in_progress_holds_no_standing_until_it_completes():
+    # A replacing auth sets _session_transition and keeps the old _account_info until its handles
+    # are closed: a handler resuming in that window must not act on the ending session's standing
+    conn = SimpleNamespace(_account_info=_session(), _session_transition=False)
+    standing = session_standing(conn._account_info)
+    assert standing_holds(conn, standing)
+
+    conn._session_transition = True
+    assert not standing_holds(conn, standing)
+    with pytest.raises(SessionChanged, match='changed'):
+        require_standing(conn, standing, 'changed')
+
+    # The switch completes as a refresh of the same person with the same rights: it holds again
+    conn._account_info = _session(auth='rr_refreshed_token')
+    conn._session_transition = False
+    assert standing_holds(conn, standing)
+    require_standing(conn, standing, 'changed')
+
+
+def test_a_replacement_in_progress_is_judged_by_its_named_successor():
+    # R324: once a replacing auth names its successor (_replaced_by, before its first await), the
+    # successor decides: a re-auth by the same person with the same rights keeps the answer, and a
+    # different principal is refused, although the old _account_info is still installed
+    conn = SimpleNamespace(_account_info=_session(), _session_transition=True)
+    standing = session_standing(conn._account_info)
+
+    conn._replaced_by = session_standing(_session(auth='rr_refreshed_token'))
+    assert standing_holds(conn, standing)
+    require_standing(conn, standing, 'changed')
+
+    conn._replaced_by = session_standing(_session(userId='user-2'))
+    assert not standing_holds(conn, standing)
+    with pytest.raises(SessionChanged, match='changed'):
+        require_standing(conn, standing, 'changed')
+
+
+def test_a_connection_without_the_transition_flag_compares_the_standing_alone():
+    conn = SimpleNamespace(_account_info=_session())
+    standing = session_standing(conn._account_info)
+    assert standing_holds(conn, standing)
+    conn._account_info = _session(userId='user-2')
+    assert not standing_holds(conn, standing)

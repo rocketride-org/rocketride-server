@@ -37,6 +37,7 @@ import copy
 import importlib
 import importlib.util
 import json
+import os
 import sys
 import threading
 from pathlib import Path
@@ -838,6 +839,91 @@ def test_different_settings_keep_different_sandboxes(monkeypatch):
     python = _begin(monkeypatch, _FakeClient(), language='python')
     javascript = _begin(monkeypatch, _FakeClient(), language='javascript')
     assert python.area != javascript.area and python.area == _begin(monkeypatch, _FakeClient()).area
+
+
+# ---------------------------------------------------------------------------
+# The client's settings: the node's, never DAYTONA_* from the environment (R424)
+# ---------------------------------------------------------------------------
+
+#: What the environment offers in place of the node's endpoint and region.
+_DAYTONA_ENVIRONMENT = {
+    'DAYTONA_API_KEY': 'key-from-environment',
+    'DAYTONA_API_URL': 'https://api-url-from-environment.example/api',
+    'DAYTONA_SERVER_URL': 'https://server-url-from-environment.example/api',
+    'DAYTONA_TARGET': 'target-from-environment',
+}
+
+
+def _config_kwargs(monkeypatch, **cfg):
+    """The keyword arguments beginGlobal builds the client's DaytonaConfig with, over ``cfg``."""
+    seen = []
+    glb = _begin(monkeypatch, _FakeClient(), **cfg)
+    monkeypatch.setattr(glb_mod, 'Daytona', lambda config: seen.append(config) or _FakeClient())
+    glb.beginGlobal()
+    return seen[-1]
+
+
+def test_a_blank_api_url_is_daytonas_cloud_api_and_a_blank_target_is_left_out(monkeypatch):
+    """The endpoint always goes to the SDK, so it never reads DAYTONA_API_URL or DAYTONA_SERVER_URL."""
+    for name, value in _DAYTONA_ENVIRONMENT.items():
+        monkeypatch.setenv(name, value)
+    assert _config_kwargs(monkeypatch) == {'api_key': 'dtn-key', 'api_url': 'https://app.daytona.io/api'}
+
+
+def test_a_set_api_url_and_target_are_passed_as_given(monkeypatch):
+    """The happy path: the node's endpoint and region reach the SDK unchanged."""
+    for name, value in _DAYTONA_ENVIRONMENT.items():
+        monkeypatch.setenv(name, value)
+    kwargs = _config_kwargs(monkeypatch, api_url='https://daytona.internal/api', target='eu')
+    assert kwargs == {'api_key': 'dtn-key', 'api_url': 'https://daytona.internal/api', 'target': 'eu'}
+
+
+@pytest.mark.parametrize('apikey', ['', '   '])
+def test_a_blank_key_is_refused_in_the_nodes_words(monkeypatch, apikey):
+    """No key, no client: the refusal names the node's field, never DAYTONA_API_KEY."""
+    monkeypatch.setenv('DAYTONA_API_KEY', 'key-from-environment')
+    with pytest.raises(Exception, match=r"^Daytona: no API key: set the node's API key\.$"):
+        _begin(monkeypatch, _FakeClient(), apikey=apikey)
+
+
+def _real_client(monkeypatch, **cfg):
+    """The real SDK client beginGlobal builds over ``cfg``; its constructor sends nothing."""
+    daytona = pytest.importorskip('daytona')
+    glb = _begin(monkeypatch, _FakeClient(), **cfg)
+    monkeypatch.setattr(glb_mod, 'Daytona', daytona.Daytona)
+    monkeypatch.setattr(glb_mod, 'DaytonaConfig', daytona.DaytonaConfig)
+    glb.beginGlobal()
+    return glb.client
+
+
+def test_the_real_sdk_takes_the_nodes_endpoint_and_region(monkeypatch):
+    """With the region set the SDK never opens its environment fallback: every value is the node's."""
+    for name, value in _DAYTONA_ENVIRONMENT.items():
+        monkeypatch.setenv(name, value)
+    client = _real_client(monkeypatch, target='eu')
+    assert client._api_url == 'https://app.daytona.io/api'
+    assert client._target == 'eu'
+    assert client._api_key == 'dtn-key'
+
+
+def test_the_real_sdk_with_a_blank_region_loads_no_dotenv(monkeypatch, tmp_path):
+    """A blank region opens the SDK's fallback, but its .env reads load nothing and the endpoint stays the node's.
+
+    Every task runs with PYTHON_DOTENV_DISABLED set, which makes python-dotenv's
+    load_dotenv (under environs' read_env) return at once. DAYTONA_TARGET is the
+    one value the fallback can still take, from the task's own environment.
+    """
+    monkeypatch.setenv('PYTHON_DOTENV_DISABLED', '1')
+    for name in _DAYTONA_ENVIRONMENT:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / '.env').write_text(
+        'DAYTONA_API_URL=https://api-url-from-dotenv.example/api\nDAYTONA_TARGET=target-from-dotenv\n', encoding='utf-8'
+    )
+    client = _real_client(monkeypatch)
+    assert client._api_url == 'https://app.daytona.io/api'
+    assert client._target is None
+    assert 'DAYTONA_TARGET' not in os.environ and 'DAYTONA_API_URL' not in os.environ
 
 
 def test_the_sdk_mock_keeps_each_sandbox_under_its_own_id():

@@ -673,6 +673,31 @@ def test_setup_does_not_take_an_abbreviated_flag(monkeypatch):
     assert len(warnings) == 1
 
 
+@pytest.mark.parametrize(
+    'pipeline_copy',
+    [
+        ['--data_host=6.6.6.6', '--data_port=6666'],
+        ['--data_host', '6.6.6.6', '--data_port', '6666'],
+        ['--data_port=not-a-port'],
+    ],
+    ids=['equals', 'two tokens', 'bad port'],
+)
+def test_the_engines_data_host_and_port_win_over_a_later_copy(pipeline_copy):
+    """Item 3: the engine's --data_host / --data_port come first and the FIRST is read (argparse alone took the
+    last); a later bad port cannot end the task in argparse either.
+    """
+    argv = ['node.py', '/tmp/task-1.json', '--data_port=12345', '--data_host=127.0.0.1', *pipeline_copy]
+
+    assert node._parse_data_host_port(argv) == ('127.0.0.1', 12345)
+
+
+@pytest.mark.parametrize('abbreviated', ['--data_h=6.6.6.6', '--data_ho=6.6.6.6', '--data_p=6666'])
+def test_an_abbreviated_data_flag_is_not_taken(abbreviated):
+    """Item 3: no abbreviations, so a copy spelled short is never read for the engine's flag."""
+    assert node._parse_data_host_port(['node.py', abbreviated]) == ('127.0.0.1', None)
+    assert node._parse_data_host_port(['node.py', '--data_port=12345', abbreviated]) == ('127.0.0.1', 12345)
+
+
 @pytest.mark.parametrize('argv_tail', [[], ['--data_token_sha256=']], ids=['absent', 'empty'])
 def test_setup_without_a_hash_fails_closed(monkeypatch, argv_tail):
     """No hash: /task/data gets None, which refuses every connection, and says so."""

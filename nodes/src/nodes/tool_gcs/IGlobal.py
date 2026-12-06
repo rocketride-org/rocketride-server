@@ -42,7 +42,8 @@ as before; none of the calls the node makes sends it.
 node: the client is built with the connection's URL, which wins over both,
 so nothing goes around the proxy. An emulator or a private endpoint is the
 connection's Custom endpoint now (``credential.customEndpoint``, which may
-carry a base path), and the node says so at start when either is set.
+carry a base path). The node reads no environment variable (R427); the
+README names the two and says where the address goes.
 """
 
 from __future__ import annotations
@@ -50,7 +51,7 @@ from __future__ import annotations
 import os
 from typing import Any, Optional
 
-from rocketlib import IGlobalBase, debug, warning
+from rocketlib import IGlobalBase, debug
 
 from depends import depends
 
@@ -64,15 +65,6 @@ try:
     from google.cloud import storage
 except ImportError:
     storage = None
-
-#: The environment variables that rerouted google-cloud-storage before the proxy.
-EMULATOR_VARIABLES = ('STORAGE_EMULATOR_HOST', 'API_ENDPOINT_OVERRIDE')
-
-#: The start's warning for one of them: named with its value, an address, never a secret.
-EMULATOR_MOVED = (
-    "{name} is set in this engine's environment ({value}): it no longer reroutes tool_gcs. "
-    "Set that address as the Custom endpoint of the node's Google Cloud Storage connection (Settings > Agent Connections)"
-)
 
 
 def project_of(config: Any) -> Optional[str]:
@@ -107,17 +99,11 @@ class IGlobal(IGlobalBase):
 
         from ai.egress.sdk import sdk_requests_session
 
-        # Step 1: a variable that rerouted the SDK before is not honoured: say where it pointed
-        for name in EMULATOR_VARIABLES:
-            value = os.environ.get(name)
-            if value:
-                warning(EMULATOR_MOVED.format(name=name, value=value))
-
-        # Step 2: the connection at the proxy, and a session that sends only there
+        # Step 1: the connection at the proxy, and a session that sends only there
         credential = self.server.credential()
         self.session = sdk_requests_session(credential)
 
-        # Step 3: the SDK on its JSON API, aimed at the proxy. The connection's URL
+        # Step 2: the SDK on its JSON API, aimed at the proxy. The connection's URL
         # wins over both variables; no key and no token reach the node
         self.client = storage.Client(
             project=project_of(self.config),

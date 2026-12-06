@@ -3,7 +3,7 @@ import sys
 import asyncio
 import threading
 import time
-from typing import Optional, Tuple, Any
+from typing import Any, List, Optional, Tuple
 
 # Remove auto-added script directory to avoid import conflicts with the ai package
 if sys.path and (sys.path[0].endswith('ai') or sys.path[0].endswith('ai\\') or sys.path[0].endswith('ai/')):
@@ -92,17 +92,34 @@ def _stop_event_loop():
         _loop_thread = None
 
 
-def _parse_data_host_port() -> Tuple[str, Optional[int]]:
+def _parse_data_host_port(argv: Optional[List[str]] = None) -> Tuple[str, Optional[int]]:
     """Parse ``--data_host`` / ``--data_port`` from ``sys.argv``.
 
-    Returns ``data_port=None`` when the flag is absent — caller decides
-    whether that's an error.
+    The FIRST occurrence of each wins, as for ``--data_token_sha256``: the
+    engine's come before any pipeline args (``launcher.base.task_argv``), and
+    the engine drops a pipeline's own copy besides (task_engine
+    ``CONST_OPERATOR_ONLY_ARGS``). argparse alone takes the LAST, which would
+    let a pipeline's ``--data_host`` repoint the task's data channel. No
+    abbreviations (``--data_h=`` is not taken for ``--data_host``), and the
+    port is read as text so a later bad copy cannot end the task in argparse.
+
+    Args:
+        argv: The command line (default: ``sys.argv``).
+
+    Returns:
+        ``(data_host, data_port)``; ``data_port`` is None when the flag is absent
+        (the caller decides whether that is an error).
+
+    Raises:
+        ValueError: The first ``--data_port`` is not an integer.
     """
-    parser = argparse.ArgumentParser(add_help=False)
-    parser.add_argument('--data_host', type=str, default='127.0.0.1')
-    parser.add_argument('--data_port', type=int, default=None)
-    args, _unknown = parser.parse_known_args(sys.argv)
-    return args.data_host, args.data_port
+    parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    parser.add_argument('--data_host', type=str, action='append', default=None)
+    parser.add_argument('--data_port', type=str, action='append', default=None)
+    args, _unknown = parser.parse_known_args(sys.argv if argv is None else argv)
+    host = (args.data_host or ['127.0.0.1'])[0]
+    port = (args.data_port or [None])[0]
+    return host, None if port is None else int(port)
 
 
 def _parse_data_token_sha256() -> Optional[str]:

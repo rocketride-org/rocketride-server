@@ -19,9 +19,9 @@ characters, such as code, may count low.
 The node prepends a cross-region inference prefix to the model ID based on the
 configured AWS region: `eu.` for `eu*` regions, `apac.` for `ap*` regions, and `us.`
 otherwise (for example, `meta.llama3-3-70b-instruct-v1:0` becomes
-`us.meta.llama3-3-70b-instruct-v1:0` in `us-east-1`). The runtime client adds the
-prefix to every model ID, including IDs that are ARNs or already carry a `us.` /
-`eu.` / `apac.` prefix.
+`us.meta.llama3-3-70b-instruct-v1:0` in `us-east-1`). A model ID that is an ARN, or
+already names an inference profile (`us.`, `us-gov.`, `eu.`, `apac.`, `jp.`, `au.`,
+`ca.` or `global.`), is called as given, never prefixed a second time.
 
 Saving the node checks only its settings (the model ID's shape and the token limits)
 and never calls AWS. Credential, model and region problems show on the pipeline's
@@ -80,8 +80,8 @@ provider-prefixed model ID (for example,
 (256,000 by default) and its output limit (4,096 when left empty; raise it for models
 that reason before answering). Bare model names without a provider prefix produce a
 save-time warning. The save-time check also accepts an ARN for a custom or provisioned
-model, but the runtime client prefixes every model ID with the region prefix, so an ARN
-does not reach Bedrock unchanged. See the
+model, which reaches Bedrock unchanged, as does an ID that already names an inference
+profile. See the
 [Bedrock model IDs reference](https://docs.aws.amazon.com/bedrock/latest/userguide/model-ids.html)
 for available identifiers.
 

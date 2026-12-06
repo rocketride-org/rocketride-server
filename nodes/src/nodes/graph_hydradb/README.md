@@ -113,11 +113,11 @@ saved with an API URL still opens: the conversion drops it and names it, so the
 connection can be given that endpoint, and drops the stored key without naming
 it. Its notice says the key, whether the pipe held its own or read it from the
 account variable `ROCKETRIDE_GRAPH_HYDRADB_APIKEY`, is now the connection's: that
-variable no longer supplies the node's key. An engine that still sets
-`HYDRA_DB_BASE_URL` to an endpoint other than the public one refuses to start
-the node, naming that endpoint, as it refused before at the default API URL: the
-node cannot see which endpoint its connection names, so it never risks sending
-memories to the public API. Set that address as the connection's Custom
+variable no longer supplies the node's key. While the engine's environment
+still sets `HYDRA_DB_BASE_URL` to an endpoint other than the public one, a pipe
+holding the node is refused before it starts, naming the variable (the server
+checks it; the node reads no environment variable): neither can see which
+endpoint the connection names, so memories are never risked on the public API. Set that address as the connection's Custom
 endpoint, then unset the variable (or unset it to use the public API).
 
 A redirect is followed only on the connection itself (a trailing slash, another

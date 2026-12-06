@@ -30,8 +30,144 @@ from typing import Any, Dict, Optional
 from ai.common.chat import ChatBase
 from ai.common.config import check_credential_resolved
 from ai.common.llm_native_stream import PROMPT_CACHE_PREFIX_VAR, apply_prompt_cache_breakpoint
+from botocore.config import Config
 from langchain_aws import ChatBedrock
 from packaging.version import InvalidVersion, Version
+
+#: Why the node will not start without both AWS keys: a blank one would leave the
+#: credentials to boto3's default chain (the environment, ~/.aws, the instance role).
+NO_AWS_KEYS = "Amazon Bedrock: no AWS key: set the node's Access key and Secret key."
+
+#: The boto3 client settings every model object is built with. Signing with the node's
+#: keys is chosen in code, so botocore never prefers an AWS_BEARER_TOKEN_BEDROCK from
+#: the environment over them, and the endpoint is AWS's own for the region, never one
+#: an AWS_ENDPOINT_URL* variable or the shared config file names.
+_CLIENT_CONFIG = Config(auth_scheme_preference='sigv4', ignore_configured_endpoint_urls=True)
+
+#: The Bedrock runtime endpoint the model objects call: None, AWS's own for the region, everywhere but
+#: in this node's tests, which set it on the module they load to reach a local stand-in for Bedrock. Nothing
+#: the node reads (no setting, no environment variable) can change it.
+_ENDPOINT_URL: Optional[str] = None
+
+#: The cross-region inference-profile prefixes Bedrock names a model with. A model id that already
+#: carries one, or an ARN, is called as given; any other id gets the region's prefix.
+_PROFILE_PREFIXES = ('us.', 'us-gov.', 'eu.', 'apac.', 'jp.', 'au.', 'ca.', 'global.')
+
+
+def _bedrock_model_id(model: str, prefix: str) -> str:
+    """
+    The model id to call: as given when it is an ARN or already names an inference profile, else prefixed.
+
+    Args:
+        model: The call's model, as the node's settings name it.
+        prefix: The cross-region prefix of the node's region (``us.``, ``eu.``, ``apac.``).
+
+    Returns:
+        The id Bedrock is called with, never prefixed twice (``us.us.``, ``us.arn:``).
+    """
+    if model.startswith('arn:') or model.startswith(_PROFILE_PREFIXES):
+        return model
+    return prefix + model
+
+
+# ==== First use: what AWS refused, in one sentence per kind ========================
+#
+# Save time no longer calls Bedrock (R418), so the first call is where a refused key, a region that is no
+# region, a model the region lacks, throttling, a timeout or an unreachable endpoint shows. Each is named in
+# one fixed sentence saying which of the node's fields to check; AWS's own text and the endpoint URL never
+# reach it, and stay on the raised error's cause (and in the log ChatBase already wrote).
+
+#: The key AWS does not accept: unknown, a wrong secret, a bad or expired signature.
+FIRST_USE_KEY_REFUSED = "Amazon Bedrock: AWS refused the key: check the node's Access key and Secret key."
+#: A key AWS accepts that may not call this model.
+FIRST_USE_ACCESS_DENIED = (
+    'Amazon Bedrock: the key may not use this model: give its IAM user Bedrock access, and enable the model '
+    "in the Bedrock console for the node's Region."
+)
+#: A region botocore does not know.
+FIRST_USE_UNKNOWN_REGION = "Amazon Bedrock: the node's Region is not an AWS region: check the node's Region."
+#: A model id Bedrock does not serve in the region, or not on demand there.
+FIRST_USE_MODEL_UNAVAILABLE = (
+    "Amazon Bedrock: the model is not available in this region: check the node's Model and Region."
+)
+#: Throttling or a quota.
+FIRST_USE_THROTTLED = (
+    "Amazon Bedrock: AWS throttled the request: try again shortly, or raise the account's Bedrock quota."
+)
+#: No answer in time.
+FIRST_USE_TIMED_OUT = (
+    "Amazon Bedrock: Bedrock did not answer in time: try again, and check the node's Region and the network."
+)
+#: No connection at all, TLS refused included.
+FIRST_USE_UNREACHABLE = "Amazon Bedrock: could not reach Bedrock: check the node's Region and the network."
+
+_KEY_REFUSED_CODES = frozenset(
+    {
+        'UnrecognizedClientException',
+        'InvalidSignatureException',
+        'InvalidClientTokenId',
+        'SignatureDoesNotMatch',
+        'IncompleteSignature',
+        'ExpiredTokenException',
+    }
+)
+_THROTTLED_CODES = frozenset({'ThrottlingException', 'TooManyRequestsException', 'ServiceQuotaExceededException'})
+
+#: The words of a ValidationException that is about the model id (unknown, or not served on demand there).
+_MODEL_VALIDATION_WORDS = ('model identifier', 'on-demand throughput', 'inference profile')
+
+
+def _first_use_sentence(error: BaseException) -> Optional[str]:
+    """
+    The one sentence a failed Bedrock call is shown as, or None when it is none of the kinds named here.
+
+    langchain-aws re-raises some botocore errors wrapped, so the cause chain is walked.
+
+    Args:
+        error: What the model call raised.
+
+    Returns:
+        The sentence, or None.
+    """
+    from botocore.exceptions import (
+        ClientError,
+        ConnectTimeoutError,
+        EndpointConnectionError,
+        InvalidRegionError,
+        NoRegionError,
+        ReadTimeoutError,
+        SSLError,
+    )
+
+    seen = set()
+    current: Optional[BaseException] = error
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, (InvalidRegionError, NoRegionError)):
+            return FIRST_USE_UNKNOWN_REGION
+        # The timeouts and SSLError are connection errors too, so they are tested first
+        if isinstance(current, (ConnectTimeoutError, ReadTimeoutError)):
+            return FIRST_USE_TIMED_OUT
+        if isinstance(current, (SSLError, EndpointConnectionError)):
+            return FIRST_USE_UNREACHABLE
+        if isinstance(current, ClientError):
+            details = (getattr(current, 'response', None) or {}).get('Error') or {}
+            code = str(details.get('Code') or '')
+            if code in _KEY_REFUSED_CODES:
+                return FIRST_USE_KEY_REFUSED
+            if code == 'AccessDeniedException':
+                return FIRST_USE_ACCESS_DENIED
+            if code in _THROTTLED_CODES:
+                return FIRST_USE_THROTTLED
+            message = str(details.get('Message') or '').lower()
+            if code == 'ResourceNotFoundException' or (
+                code == 'ValidationException' and any(words in message for words in _MODEL_VALIDATION_WORDS)
+            ):
+                return FIRST_USE_MODEL_UNAVAILABLE
+            return None
+        current = current.__cause__ or current.__context__
+    return None
+
 
 # Claude 3 models on Bedrock that accept a cache marker. Every Claude from 4 on does.
 # The other Claude 3 models and Claude 2 reject the request with a ValidationException,
@@ -182,6 +318,11 @@ class Chat(ChatBase):
         check_credential_resolved(provider, 'accessKey', self._access_key)
         check_credential_resolved(provider, 'secretKey', self._secret_key)
 
+        # Both keys or no chat: a blank one would let boto3 find credentials of its own
+        # (the environment, ~/.aws, the instance role) and sign with those (R424)
+        if not str(self._access_key or '').strip() or not str(self._secret_key or '').strip():
+            raise ValueError(NO_AWS_KEYS)
+
         # Get the AWS region, save it
         self.region = config.get('region')
 
@@ -200,7 +341,7 @@ class Chat(ChatBase):
     def _llm_for(self) -> ChatBedrock:
         """Return the ``_ChatBedrock`` of this call's model and output window (keyed cache)."""
         call = self.call
-        model_id = self._model_prefix + call.model
+        model_id = _bedrock_model_id(call.model, self._model_prefix)
         return self._keyed_handle(
             ('llm', model_id, call.output_tokens), lambda: self._build(model_id, call.output_tokens)
         )
@@ -216,11 +357,18 @@ class Chat(ChatBase):
         # Step 1: the clients of an object already built with these credentials and region, if any
         credentials = (self._access_key, self._secret_key, self.region)
         shared = self._clients.get(credentials)
-        # Step 2: the model object; without shared clients it opens its own
+        # Step 2: the model object; without shared clients it opens its own. The session
+        # token and the Bedrock API key are given as None: left out, langchain-aws reads
+        # AWS_SESSION_TOKEN and AWS_BEARER_TOKEN_BEDROCK, and that bearer token would be
+        # used instead of the node's keys
         llm = _ChatBedrock(
             model=model_id,
             aws_access_key_id=self._access_key,
             aws_secret_access_key=self._secret_key,
+            aws_session_token=None,
+            api_key=None,
+            config=_CLIENT_CONFIG,
+            endpoint_url=_ENDPOINT_URL,
             region=self.region,
             temperature=0,
             max_tokens=output_tokens,
@@ -232,6 +380,24 @@ class Chat(ChatBase):
         if shared is None:
             self._clients[credentials] = (llm.client, llm.bedrock_client)
         return llm
+
+    def map_exception(self, error: Exception) -> Exception:
+        """
+        Name what AWS refused, and which of the node's fields to check, in one fixed sentence (R418).
+
+        Args:
+            error: What the model call raised.
+
+        Returns:
+            A ValueError with the sentence, caused by ``error``; the base's mapping of ``error`` when it is
+            none of the kinds named here.
+        """
+        sentence = _first_use_sentence(error)
+        if sentence is None:
+            return super().map_exception(error)
+        mapped = ValueError(sentence)
+        mapped.__cause__ = error
+        return mapped
 
     def call_kwargs(self) -> Dict[str, Any]:
         """Return nothing to bind: the cached object already carries the call's model and output window."""

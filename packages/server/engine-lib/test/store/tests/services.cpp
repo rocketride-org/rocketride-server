@@ -3408,6 +3408,9 @@ TEST_CASE("store::Services::credentialTypes") {
             {R"js("$")js"_json,
              "has a \"customOrigin\" that is not \"$field\""},
             {R"js(7)js"_json, "has a \"customOrigin\" that is not \"$field\""},
+            // present, even null, is checked: never read as absent
+            {R"js(null)js"_json,
+             "has a \"customOrigin\" that is not \"$field\""},
             {R"js("$nope")js"_json, "reads $nope, which is none of its fields"},
             {R"js("$apikey")js"_json,
              "has a \"customOrigin\" that reads $apikey, a field with "
