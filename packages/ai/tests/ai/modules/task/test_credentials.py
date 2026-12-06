@@ -2494,7 +2494,7 @@ async def test_an_unbound_node_says_why_by_code_with_the_errors_own_sentence(sto
     # Each sentence is the error's own, and the errors are what they always were
     assert [entry['message'] for entry in check.bindings] == [entry['message'] for entry in check.errors]
     assert [entry['message'] for entry in check.errors] == [
-        f'The pipeline needs a credential for "store_1" (qdrant: {REASON_NOT_CHOSEN})',
+        f'The pipeline needs a credential for "store_1" (qdrant: {REASON_NOT_CHOSEN}: choose a Qdrant connection)',
         f'The pipeline needs a credential for "store_2" (qdrant: {REASON_CHOICE_UNUSABLE})',
         f'The pipeline needs a credential for "store_3" (qdrant: {REASON_CHOICE_UNUSABLE})',
     ]
@@ -2511,7 +2511,7 @@ async def test_no_connection_of_the_type_is_its_own_code(stores):
     finally:
         set_keyring_backend(None)
     assert [(entry['status'], entry['reason']) for entry in check.bindings] == [('unbound', 'no_connection_of_type')]
-    assert REASON_NONE in check.errors[0]['message']
+    assert 'no Qdrant connection yet: create one' in check.errors[0]['message']
 
 
 @pytest.mark.asyncio
@@ -2834,3 +2834,36 @@ async def test_the_connection_id_comes_from_the_keyring_and_none_without_one(mon
     assert await task_credentials.connection_id_of('row-1') is None
     monkeypatch.setattr(task_credentials, 'keyring_backend', lambda: None)
     assert await task_credentials.connection_id_of('row-1') is None
+
+
+@pytest.mark.parametrize(
+    ('reason', 'said'),
+    [
+        # The two a person fixes by choosing or creating a connection: what to do, by the type's label
+        (REASON_NOT_CHOSEN, 'no connection chosen: choose a Qdrant connection'),
+        (REASON_NONE, 'no Qdrant connection yet: create one'),
+        # The rest as they are
+        (REASON_CHOICE_UNUSABLE, REASON_CHOICE_UNUSABLE),
+        (REASON_NEEDS_ACCESS, REASON_NEEDS_ACCESS),
+        (REASON_NO_KEYRING, REASON_NO_KEYRING),
+    ],
+)
+def test_the_refusal_says_what_to_do_by_the_types_label_and_names_no_place(reason, said):
+    """The sentence a person reads; the entry's reason stays machine-readable, and no menu path is named."""
+    from ai.modules.task import task_credentials
+
+    entry = {'node': 'store_1', 'type': 'qdrant', 'reason': reason}
+
+    assert task_credentials.missing_text(entry) == f'"store_1" (qdrant: {said})'
+    assert entry['reason'] == reason
+    assert 'Settings' not in task_credentials.missing_text(entry)
+
+
+def test_a_type_with_no_label_is_named_by_its_own_name(monkeypatch):
+    from ai.modules.task import task_credentials
+
+    monkeypatch.setattr(task_credentials, 'credential_types', lambda: {})
+
+    assert task_credentials.missing_text({'node': 'x_1', 'type': 'nosuchtype', 'reason': REASON_NOT_CHOSEN}) == (
+        '"x_1" (nosuchtype: no connection chosen: choose a nosuchtype connection)'
+    )

@@ -258,7 +258,7 @@ def test_with_no_connection_chosen_the_store_is_refused(node):
     _, IGlobal, _, psycopg2 = node
     iglobal = bound(IGlobal, LOGICAL_TYPE, {'collection': 'docs'})
     with gateway():
-        with pytest.raises(rocketlib.GatewayError, match='no credential'):
+        with pytest.raises(rocketlib.GatewayError, match='has no connection'):
             iglobal._open_store(LOGICAL_TYPE, _settings(), {})
 
     psycopg2.connect.assert_not_called()

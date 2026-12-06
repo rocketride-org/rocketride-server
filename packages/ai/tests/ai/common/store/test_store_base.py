@@ -8,8 +8,8 @@ lifecycle with a stubbed ``IEndpoint``/``glb``; a call's settings are the resolv
 params overlaid, as ``IInstance.settings`` builds them. The config is the real
 resolver's view of a converted definition registered with the engine: the
 chroma node (its server and key a connection's, its tenant and database
-configuration, no tool switches), the elasticsearch node (a selector that
-defaults to its self-managed branch, with the key on its cloud branches) and
+configuration, no tool switches), the weaviate node (a selector that
+defaults to its local branch, with the key on its cloud branch) and
 the RocketRide vector node (both tool switches declared, off by default).
 
 The behaviors pinned here are the ones a regression in this shared file could
@@ -86,7 +86,7 @@ def _make(conn_config=None, logical_type='chroma', cls=_TestableGlobal, store=No
     Chroma is the reference: a store whose collection is a per-call
     parameter and whose tenant and database are configuration (its server
     and key are its keyring connection's, as qdrant's and milvus's are). The
-    tests of a key still in a node's config use elasticsearch (``_keyed``).
+    tests of a key still in a node's config use weaviate (``_keyed``).
     """
     g = cls(store=store if store is not None else _FakeStore())
     g.IEndpoint = SimpleNamespace(endpoint=SimpleNamespace(bag={'bag': 1}))
@@ -407,18 +407,18 @@ class _KeyedGlobal(_TestableGlobal):
 
 
 def _cloud(apikey):
-    return {'profile': 'cloud-hosted', 'cloud-hosted': {'host': 'search.example.com', 'apikey': apikey}}
+    return {'profile': 'cloud', 'cloud': {'host': 'search.example.com', 'apikey': apikey}}
 
 
 def _keyed(conn_config, cls=_KeyedGlobal):
-    """A global on the elasticsearch node, whose key is still its own config (on its cloud branches)."""
-    return _make(conn_config, logical_type='elasticsearch', cls=cls)
+    """A global on the weaviate node, whose key is still its own config (on its cloud branch)."""
+    return _make(conn_config, logical_type='weaviate', cls=cls)
 
 
 def test_an_unfilled_key_stops_the_store_before_it_opens():
-    g = _keyed(_cloud('${ROCKETRIDE_ELASTICSEARCH_KEY}'))
+    g = _keyed(_cloud('${ROCKETRIDE_WEAVIATE_KEY}'))
 
-    with pytest.raises(UnresolvedCredentialError, match='no variable named ROCKETRIDE_ELASTICSEARCH_KEY was found'):
+    with pytest.raises(UnresolvedCredentialError, match='no variable named ROCKETRIDE_WEAVIATE_KEY was found'):
         g.beginGlobal()
     assert not g.opened, 'the driver opened a connection with the placeholder as its key'
 
@@ -433,8 +433,8 @@ def test_a_filled_key_opens_the_store():
 
 
 def test_a_branch_without_the_credential_is_not_checked():
-    """The self-managed branch has no key; ``_credentials`` reads nothing and the store opens."""
-    g = _keyed({'profile': 'self-managed'})
+    """The local branch has no key; ``_credentials`` reads nothing and the store opens."""
+    g = _keyed({'profile': 'local'})
 
     g.beginGlobal()
     g.store_for(_call(g))
