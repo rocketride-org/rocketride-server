@@ -261,6 +261,6 @@ def test_a_node_with_no_connection_is_refused_before_it_builds_a_client(monkeypa
     # A node whose config holds no connection's value gets the unbound server
     glb = _global(NodeServer())
 
-    with pytest.raises(GatewayError, match='no credential'):
+    with pytest.raises(GatewayError, match='has no connection'):
         glb.beginGlobal()
     assert getattr(glb, '_chat', None) is None

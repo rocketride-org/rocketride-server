@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Mapping
 
 from ai.common.utils import decode_data_url
 
@@ -70,6 +71,22 @@ def _text(value) -> str:
     return '' if value is None else str(value).strip()
 
 
+def _empty(value) -> bool:
+    """Whether a setting is empty as the service's credentials ``when`` reads a null.
+
+    None, text that is empty or whitespace only, and an empty list or object: the
+    server's rule (``task_credentials._empty``), so the node uses its connection
+    exactly when the server gave it one.
+    """
+    if value is None:
+        return True
+    if isinstance(value, str):
+        return not value.strip()
+    if isinstance(value, (list, tuple, Mapping)):
+        return len(value) == 0
+    return False
+
+
 # ==== Auth ===================================================================
 
 
@@ -78,7 +95,10 @@ def read_auth(cfg) -> dict:
 
     ``cfg`` is the node's ``ConfigView``: the selected ``authType`` branch is
     flattened beside the options, so the other branch's leaves are absent and
-    read as ``None``. Returns ``{'authType': 'pat', 'token': ...}`` or
+    read as ``None``. A PAT node with no credential map holds no token: it
+    returns ``{'authType': 'pat', 'connection': True}`` and the node reaches
+    GitHub through its connection, its ``token`` never read. Otherwise returns
+    ``{'authType': 'pat', 'token': ...}`` or
     ``{'authType': 'app', 'appId': ..., 'privateKeyPem': ..., 'installationId': ...}``
     (installation ID ``''`` to find it per repository), plus
     ``'credentialMap': CredentialMap`` when one is set. With a map the node
@@ -89,7 +109,13 @@ def read_auth(cfg) -> dict:
     # The selector is validated by the schema: an unknown value never gets here.
     auth_type = cfg.authType
 
-    credential_map = read_credential_map(cfg.get('credentialMap'))
+    raw_map = cfg.get('credentialMap')
+    if auth_type == 'pat' and _empty(raw_map):
+        # The service's credentials "when" (authType pat, credentialMap empty) holds:
+        # the server resolved the node's connection, and the node holds no token
+        return {'authType': 'pat', 'connection': True}
+
+    credential_map = read_credential_map(raw_map)
     if credential_map is None:
         return _read_node_credential(cfg, auth_type)
     given = [name for name in _NODE_FIELDS[auth_type] if _text(cfg.get(name))]
