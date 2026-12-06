@@ -107,6 +107,18 @@ public:
         auto mon = ccode;
         Monitor::exit(_mv(mon));
 
+        // The exit has begun, whatever this call goes on to do: a real stderr
+        // nobody reads must not hold the teardown (R352 item 9). The mark goes
+        // here, above both returns below, because neither of them reaches the
+        // one further down: a second exit() returns at once, and a hidden exit
+        // code returns before the frame is written. The engine's teardown then
+        // runs java::deinit(), python::deinit() and task::deinit() BEFORE
+        // monitor::deinit() would set the mark (core/init.cpp), and the stderr
+        // forwarder gives up only once the exit has begun — so without this,
+        // anything those three write to a full pipe with no reader blocks the
+        // shutdown for good.
+        sink::exitBegun();
+
         // If this has already been called once, bail
         if (m_exitCalled.exchange(true)) return ccode;
 
@@ -115,9 +127,7 @@ public:
 
         // The node output written before the exit goes out before its frame,
         // the C runtime's buffers included (R352), and none after it: the
-        // frame is the last line. The exit has begun: a real stderr nobody
-        // reads no longer holds it (R352 item 9)
-        sink::exitBegun();
+        // frame is the last line
         sink::settle(1000);
         sink::close();
 
