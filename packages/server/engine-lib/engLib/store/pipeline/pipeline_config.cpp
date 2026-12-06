@@ -482,6 +482,11 @@ Error PipelineConfig::decryptSection(json::Value &section,
     auto secureValues = json::parseData(decryptedValues->toTextView());
     if (!secureValues) return secureValues.ccode();
 
+    // The decoded content is read by member name, so it must be an object
+    if (!secureValues->isObject())
+        return APERR(Ec::InvalidParam,
+                     "'secureParameters.token' must hold an object");
+
     // Restore secure parameters into the config parameters
     for (const auto &jname : secureNames) {
         // Validate the secure name to be a string and exist in the secure

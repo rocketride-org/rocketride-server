@@ -69,6 +69,11 @@ Error decryptParameters(json::Value &service) noexcept {
     if (!res) return res.ccode();
     auto secureValues = *res;
 
+    // The decoded content is read by member name, so it must be an object
+    if (!secureValues.isObject())
+        return APERR(Ec::InvalidParam,
+                     "'secureParameters.token' must hold an object");
+
     // Extract each from the config
     for (auto &param : (*serviceInfo)->secureParameters) {
         // Get the key and flags from the parameter specs

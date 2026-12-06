@@ -721,15 +721,11 @@ TEST_CASE("PipelineConfig") {
 }
 
 //-----------------------------------------------------------------------------
-// A secureParameters block of the wrong SHAPE must fail the config, not the
-// process. json::Value::operator[] throws on a non-object and asString()
-// throws on an object; decryptSection is noexcept, and a throw out of a
-// noexcept function is std::terminate. A block of "x" was PROVEN to abort the
-// process that read it, through rocketlib.validatePipeline, which is the
-// server's own; the other shapes reach the same unchecked index or convert.
-// validateSecureParameters checks these shapes too, which is why this went
-// unnoticed, but validatePipeline collects that error and calls decrypt()
-// anyway (validate_pipeline.cpp:279-285), so the check belongs here as well.
+// A secureParameters block of the wrong shape fails the config. json::Value
+// reads a member only from an object and a string only from a string, so each
+// shape is checked where it is read, and the decoded content is checked before
+// it is read by name. validateSecureParameters checks the block's own shapes,
+// but it is not the only entry to a decrypt, so the checks live here as well.
 //-----------------------------------------------------------------------------
 TEST_CASE("PipelineConfig::secureParameters::malformedBlockRefused") {
     struct Shape {
@@ -737,7 +733,15 @@ TEST_CASE("PipelineConfig::secureParameters::malformedBlockRefused") {
         json::Value block;
         const char *says;
     };
-    const std::vector<Shape> shapes = {
+
+    // A token in the original format holding the given content
+    const auto sealing = [](TextView content) {
+        auto token = crypto::paramTokenEncrypt(content, {});
+        REQUIRE_NO_ERROR(token);
+        return crypto::base64Encode(InputData{*token});
+    };
+
+    std::vector<Shape> shapes = {
         {"the block is a string", R"("x")"_json,
          "'secureParameters' must be an object"},
         {"the block is an array", R"([1])"_json,
@@ -747,6 +751,14 @@ TEST_CASE("PipelineConfig::secureParameters::malformedBlockRefused") {
         {"token is not a string", R"({"secure":[],"token":{}})"_json,
          "'secureParameters.token' must be a string"},
     };
+
+    // A well-formed block whose decoded content is not an object: it is read
+    // by member name, so it has to be one
+    json::Value contentNotObject = R"({"secure":["apikey"],"token":""})"_json;
+    contentNotObject["token"] = sealing(R"([1])"_tv);
+    shapes.push_back({"the decoded content is not an object",
+                      _mv(contentNotObject),
+                      "'secureParameters.token' must hold an object"});
 
     for (const auto &shape : shapes) {
         // The provider is unregistered on purpose: the shape is refused
