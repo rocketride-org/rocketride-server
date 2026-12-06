@@ -48,7 +48,10 @@ to 10 tries of its own. What a failure that lasts costs, before the object
 
 A SharePoint stat whose lookup fails (no client, or a request that failed or
 ran out of retries) fails that one object, and the task goes on with the
-next; only Graph's own answer that the item is not there reports it deleted.
+next. Only Graph's answer reports it deleted: Graph's own "not there" (404),
+or an item Graph finds in another folder than the one it was stored under (it
+was moved), which is reported deleted from the stored path. A file renamed in
+place still reads as present under its old name (R405).
 
 <!-- ROCKETRIDE:GENERATED:PARAMS START -->
 <!-- ROCKETRIDE:GENERATED:PARAMS END -->
