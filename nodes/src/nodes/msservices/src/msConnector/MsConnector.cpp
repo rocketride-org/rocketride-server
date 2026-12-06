@@ -85,27 +85,22 @@ void MsNode::updateConfig(std::shared_ptr<MsConfig> msConfig) noexcept {
 
 //-----------------------------------------------------------------
 /// @details
-///		request oAuth token from MS
-///	@param[in]	updateTokenExpireAt
-///		Flag that specifies if `expire at` should be updated.
-///		Using a trick here: first time `requestToken` is called from
-///`beginEndpoint`, 		and at this stage, key-value storage is not
-/// initialized (it is initialized later, 		in the same `beginEndpoint`). To
-/// force update of key-value storage, do not update 		`expire at` field
-/// during first call, so on the next time, when expire time is checked,
-/// generate new token and put newly obtained refresh token (if any) into
-/// key-value storage.
+///		request oAuth token from MS: the application's own
+///		(client credentials), for its tenant
 ///	@returns
 ///		Error
 //------------------------------------------------------------------
-Error MsNode::requestToken(bool updateTokenExpireAt) noexcept {
-    static const Text REFRESH_TOKEN_KEY{"refreshToken"};
+Error MsNode::requestToken() noexcept {
+    // The sign-in and Graph endpoints, both before any secret is sent: a test
+    // stand-in that is not loopback refuses the client (msEndpoint)
+    auto signIn = msEndpoint("RR_TEST_MS_LOGIN_URL", GRAPH_API_OAUTH_ENDPOINT);
+    if (!signIn) return signIn.ccode();
+    auto graph = msEndpoint("RR_TEST_MS_GRAPH_URL", GRAPH_API_ENDPOINT);
+    if (!graph) return graph.ccode();
 
     Text url;
     url.append(
-        GRAPH_API_OAUTH_ENDPOINT +
-        (m_msConfig->m_isEnterprise ? m_msConfig->m_tenantId : "common"_t) +
-        "/oauth2/v2.0/token"_t);
+        *signIn + m_msConfig->m_tenantId + "/oauth2/v2.0/token"_t);
 
     {
         // acquire lock
@@ -116,30 +111,9 @@ Error MsNode::requestToken(bool updateTokenExpireAt) noexcept {
             if (!m_msConfig->isValid())
                 return APERR(Ec::Empty, "Credentials not found!");
 
-            Text refreshToken = m_msConfig->m_refreshToken;
-
-            // check value stored in key-value storage
-            keystore::KeyStorePtr keyStore{nullptr};
-            if (!m_msConfig->m_isEnterprise && m_parentEndpoint) {
-                if (keyStore = m_parentEndpoint->getKeyStore()) {
-                    auto ccode = keyStore->getSecureValue(REFRESH_TOKEN_KEY);
-                    if (ccode.hasValue()) {
-                        const auto &storedValue = ccode.value();
-                        auto splitted = storedValue.split("/");
-                        if (splitted.size() >= 2 &&
-                            splitted[0] == m_msConfig->m_refreshTokenHash)
-                            refreshToken = splitted[1];
-                    }
-                }
-            }
-
             Text body{"client_id=" + m_msConfig->m_clientId +
                       "&client_secret=" + m_msConfig->m_clientSecret};
-            body.append(
-                m_msConfig->m_isEnterprise
-                    ? "&grant_type=client_credentials&scope=.default"_t
-                    : "&grant_type=refresh_token&scope=https%3A%2F%2Fgraph.microsoft.com%2F.default+offline_access+openid+profile&refresh_token="_t +
-                          urlEncode(refreshToken));
+            body.append("&grant_type=client_credentials&scope=.default"_t);
 
             http_headers headers;
             http_response response;
@@ -153,8 +127,7 @@ Error MsNode::requestToken(bool updateTokenExpireAt) noexcept {
                                  "Credential failed, please check");
 
                 // init the expiry time
-                if (updateTokenExpireAt)
-                    m_msConfig->m_expires_at = std::time(0);
+                m_msConfig->m_expires_at = std::time(0);
 
                 response = ccode.value();
                 if (!(response.status_code() == status_codes::OK)) {
@@ -174,35 +147,36 @@ Error MsNode::requestToken(bool updateTokenExpireAt) noexcept {
                 response,
                 [](http_response &res) { return res.extract_json(); });
 
-            web::json::object object = value.as_object();
-
-            if (object[U_STRING_T("access_token")].is_null() ||
-                object[U_STRING_T("expires_in")].is_null() ||
-                object[U_STRING_T("token_type")].is_null()) {
+            // The sign-in's answer: an object with the token, its lifetime
+            // and its type, each of its own type, checked before it is read
+            if (auto ccode = graphObject(value, "the sign-in")) return ccode;
+            if (!value.has_string_field(U_STRING_T("access_token")) ||
+                !value.has_number_field(U_STRING_T("expires_in")) ||
+                !value.has_string_field(U_STRING_T("token_type"))) {
                 return APERR(Ec::NotFound, "Credential failed, please check");
             }
 
-            // store refresh token in keystore if needed
-            if (keyStore && hasField(object, "refresh_token")) {
-                Text newRefreshToken =
-                    object.at(U_STRING_T("refresh_token")).as_string();
-                keyStore->setSecureValue(
-                    REFRESH_TOKEN_KEY,
-                    m_msConfig->m_refreshTokenHash + "/" + newRefreshToken);
-            }
+            // The token's lifetime, a whole number of seconds above 0 (3599.0
+            // is 3599): one already over, or one an int cannot hold, is a
+            // failed sign-in, before the token is kept
+            const int lifetime = graphInteger(value, "expires_in");
+            if (lifetime <= 0)
+                return APERR(Ec::NotFound,
+                             "Credential failed, please check: the sign-in's "
+                             "token lifetime is not a number of seconds "
+                             "above 0");
 
             oauth2_token token;
-            token.set_access_token(
-                object[U_STRING_T("access_token")].as_string());
-            token.set_expires_in(object[U_STRING_T("expires_in")].as_integer());
-            token.set_token_type(object[U_STRING_T("token_type")].as_string());
+            token.set_access_token(graphText(value, "access_token"));
+            token.set_expires_in(lifetime);
+            token.set_token_type(graphText(value, "token_type"));
 
             int64_t expiry = token.expires_in();
             // expire our token 5 minutes before actual expiry, 300 sec = 5 min
             // this is to make sure that we do not fail during a request
             int64_t expiresIn =
                 expiry > EARLY_REQUEST ? expiry - EARLY_REQUEST : expiry;
-            if (updateTokenExpireAt) m_msConfig->m_expires_at += expiresIn;
+            m_msConfig->m_expires_at += expiresIn;
 
             oauth2_config m_oauth2_config(
                 m_msConfig->m_clientId, m_msConfig->m_clientSecret,
@@ -212,8 +186,8 @@ Error MsNode::requestToken(bool updateTokenExpireAt) noexcept {
         }
         // lock released
     }
-    m_api.reset(new http_client(U_STRING_T(GRAPH_API_ENDPOINT),
-                                m_msConfig->m_http_config));
+    m_api.reset(
+        new http_client(U_STRING_T(*graph), m_msConfig->m_http_config));
     return {};
 }
 
@@ -263,7 +237,15 @@ ErrorOr<const http_response> MsNode::request(
         http_request req(mtd);
         utility::string_t urlMessages = utility::string_t() + U_STRING_T(url);
         req.headers() = header;
-        req.set_request_uri(urlMessages);
+        // A URL built from what Graph handed back (an id, a stored delta
+        // token) may not parse: cpprest throws, and this is noexcept. Its
+        // error never names the URL, which may hold a delta token
+        try {
+            req.set_request_uri(urlMessages);
+        } catch (...) {
+            return APERR(Ec::InvalidUrl,
+                         "A Microsoft Graph request's URL does not parse");
+        }
         auto reqCcode = request(req);
         if (reqCcode.hasCcode()) {
             waitBeforeNextRequest();
@@ -304,7 +286,15 @@ ErrorOr<const http_response> MsNode::request(
         http_request req(mtd);
         utility::string_t urlMessages = utility::string_t() + U_STRING_T(url);
         req.headers() = header;
-        req.set_request_uri(urlMessages);
+        // A URL built from what Graph handed back (an id, a stored delta
+        // token) may not parse: cpprest throws, and this is noexcept. Its
+        // error never names the URL, which may hold a delta token
+        try {
+            req.set_request_uri(urlMessages);
+        } catch (...) {
+            return APERR(Ec::InvalidUrl,
+                         "A Microsoft Graph request's URL does not parse");
+        }
         req.set_body(body);
         auto reqCcode = request(req);
         if (reqCcode.hasCcode()) {
@@ -445,156 +435,6 @@ ErrorOr<const http_response> MsNode::requestWithCallBack(
     return {};
 }
 
-//-----------------------------------------------------------------
-/// @details
-///		Get user id of the user
-///	@param[in]	user
-///		user name
-///	@returns
-///		user id
-//------------------------------------------------------------------
-ErrorOr<Text> MsNode::getUserId(const Text &user) noexcept {
-    if (!m_api) return APERR(Ec::RequestFailed, "Client not initialized");
-
-    if (m_msConfig->m_expires_at <= std::time(0))
-        if (auto ccode = requestToken()) return ccode;
-
-    const RequestCallBack requestCallBack =
-        [this, &user]() -> ErrorOr<const http_response> {
-        return request(methods::GET, Text("users/") + Text(user));
-    };
-
-    auto ccode = requestWithCallBack(requestCallBack, CODE_FOR_OK_OR_NOT_FOUND,
-                                     MS_MAX_RETRIES);
-    if (ccode.hasCcode())
-        return MONERR(warning, Ec::Warning, "User not found", user);
-
-    http_response response = ccode.value();
-    if (response.status_code() != status_codes::OK) {
-        return APERR(Ec::Failed,
-                     "Request failed with error code:", response.status_code());
-    }
-
-    web::json::value value = extract_data<web::json::value>(
-        response, [](http_response &res) { return res.extract_json(); });
-
-    return value[U_STRING_T("id")].as_string();
-}
-
-//-----------------------------------------------------------------
-/// @details
-///		Get user id of the user
-///	@param[in]	user
-///		user name
-///	@returns
-///		user id
-//------------------------------------------------------------------
-ErrorOr<Text> MsNode::getUserMailAddress(const Text &userId) noexcept {
-    if (!m_api) return APERR(Ec::RequestFailed, "Client not initialized");
-    if (m_msConfig->m_expires_at <= std::time(0))
-        if (auto ccode = requestToken()) return ccode;
-
-    const RequestCallBack requestCallBack =
-        [this, &userId]() -> ErrorOr<const http_response> {
-        return request(methods::GET,
-                       Text("users/") + Text(userId) +
-                           Text("?$select=mail,userPrincipalName,identities"));
-    };
-
-    auto ccode = requestWithCallBack(requestCallBack, CODE_FOR_OK_OR_NOT_FOUND,
-                                     MS_MAX_RETRIES);
-    if (ccode.hasCcode())
-        return MONERR(warning, Ec::Warning, "User not found", userId);
-
-    http_response response = ccode.value();
-    if (response.status_code() != status_codes::OK) {
-        return APERR(Ec::Failed,
-                     "Request failed with error code:", response.status_code());
-    }
-
-    try {
-        // Extract JSON data
-        web::json::value value = extract_data<web::json::value>(
-            response, [](http_response &res) { return res.extract_json(); });
-
-        // Check if the JSON contains the "mail" field
-        if (value.has_field(U_STRING_T("mail")) &&
-            !value[U_STRING_T("mail")].is_null()) {
-            return value[U_STRING_T("mail")].as_string();
-        }
-
-        if (value.has_field(U_STRING_T("identities")) &&
-            value[U_STRING_T("identities")].is_array()) {
-            web::json::array identities =
-                value[U_STRING_T("identities")].as_array();
-            for (web::json::value &identity : identities) {
-                if (identity.has_field(U_STRING_T("signInType")) &&
-                    identity[U_STRING_T("signInType")].as_string() ==
-                        U_STRING_T("emailAddress") &&
-                    identity.has_field(U_STRING_T("issuerAssignedId"))) {
-                    return identity[U_STRING_T("issuerAssignedId")].as_string();
-                }
-            }
-        }
-
-        if (value.has_field(U_STRING_T("userPrincipalName")) &&
-            !value[U_STRING_T("userPrincipalName")].is_null()) {
-            return value[U_STRING_T("userPrincipalName")].as_string();
-        } else {
-            return MONERR(warning, Ec::Warning, "User email not found", userId);
-        }
-    } catch (const std::exception &e) {
-        // Capture and log detailed exception info
-        return MONERR(warning, Ec::Warning,
-                      "JSON extraction or parsing failed:", e.what());
-    } catch (...) {
-        // Log unknown errors for additional insights
-        return MONERR(warning, Ec::Warning,
-                      "An unknown error occurred during JSON extraction");
-    }
-}
-
-//-----------------------------------------------------------------
-/// @details
-///		get all users
-///	@returns
-///		list of all the users
-//------------------------------------------------------------------
-ErrorOr<const std::list<Text>> MsNode::getAllUsers() noexcept {
-    if (!m_api) return APERR(Ec::RequestFailed, "Client not initialized");
-
-    if (m_msConfig->m_expires_at <= std::time(0))
-        if (auto ccode = requestToken()) return ccode;
-
-    std::list<Text> users;
-
-    http_headers header;
-    header.add(U_STRING_T("Prefer"), U_STRING_T("odata.maxpagesize=1000"));
-
-    // get all values, with nextLinks
-    auto ccode = m_msConfig->m_isEnterprise
-                     ? requestValues(methods::GET, Text("users/"), header)
-                     : requestValue(methods::GET, Text("me/"), header);
-    if (ccode.hasCcode()) return ccode.ccode();
-
-    MsContainer values = ccode.value();
-    if (values.getStatusCode() != status_codes::OK) {
-        return APERR(Ec::Failed,
-                     "Request failed with error code:", values.getStatusCode());
-    }
-
-    for (const auto &allValues : values.getValues()) {
-        for (const auto &user : allValues) {
-            if (hasField(user, "userPrincipalName")) {
-                users.push_back(
-                    user.at(U_STRING_T("userPrincipalName")).as_string());
-            }
-        }
-    }
-
-    return users;
-}
-
 MsContainer::MsContainer() noexcept : m_syncToken() {}
 
 MsContainer::MsContainer(Text syncToken,
@@ -692,6 +532,73 @@ Error MsNode::checkAndWait(http_response &response, int &retries) noexcept {
     return {};
 }
 
+//-----------------------------------------------------------------
+/// @details
+///		A listing's error when a page after its first failed:
+///		Ec::ShortRead with its cause, so the scan reports it rather than
+///		succeed with the pages before it
+///	@param[in]	ccode
+///		The page's error
+//------------------------------------------------------------------
+static Error listingCutShort(const Error &ccode) noexcept {
+    return APERR(Ec::ShortRead,
+                 "A Microsoft Graph listing stopped part way: a page after "
+                 "the first failed:",
+                 ccode.message());
+}
+
+//-----------------------------------------------------------------
+/// @details
+///		A request's URL as an error may name it: the value of each
+///		token= parameter (token, deltatoken, $deltatoken, $skiptoken) is
+///		replaced, since a delta token is the listing's state and a
+///		message is logged
+///	@param[in]	url
+///		The URL, absolute or relative
+//------------------------------------------------------------------
+static Text redactedUrl(TextView url) noexcept {
+    Text redacted;
+    size_t at = 0;
+    while (at < url.size()) {
+        const auto token = url.find("token=", at);
+        if (token == TextView::npos) {
+            redacted += url.substr(at);
+            break;
+        }
+        const auto value = token + sizeof("token=") - 1;
+        redacted += url.substr(at, value - at);
+        redacted += "<redacted>";
+        const auto end = url.find('&', value);
+        at = end == TextView::npos ? url.size() : end;
+    }
+    return redacted;
+}
+
+//-----------------------------------------------------------------
+/// @details
+///		A listing's error when its next link names a page it already
+///		read, or it runs past MS_MAX_PAGES pages: it would never end, or
+///		hand a page's entries out again
+//------------------------------------------------------------------
+static Error listingNeverEnds() noexcept {
+    return APERR(Ec::ShortRead,
+                 "A Microsoft Graph listing stopped part way: its next link "
+                 "named a page already read, or it ran past",
+                 MS_MAX_PAGES, "pages");
+}
+
+//------------------------------------------------------------------
+/// @details
+///		A listing's error when a page names a next link that is not a
+///		string: the listing goes on past it, so it cannot end there
+///	@param[in]	url
+///		The listing's URL, its tokens redacted
+//------------------------------------------------------------------
+static Error nextLinkMalformed(TextView url) noexcept {
+    return APERR(Ec::InvalidJson, "Microsoft Graph's answer to", url,
+                 "names a next link that is not a string");
+}
+
 //------------------------------------------------------------------
 /// @details
 ///		get values from a http_request and callback with values
@@ -721,10 +628,15 @@ ErrorOr<MsContainer> MsNode::requestValuesWithCallBack(
     auto ccode = requestWithCallBack(
         requestCallBack, CODE_FOR_OK_OR_NOT_FOUND_WITH_DELTA, MS_MAX_RETRIES);
 
-    // Error or response code is NOTFOUND
-    if (ccode.hasCcode() ||
-        ccode.value().status_code() == web::http::status_codes::NotFound)
-        return MONERR(warning, Ec::Warning, "Items not found", url);
+    // Graph's 404 is "not there" (Ec::NotFound); a first page that failed
+    // (its retries spent) is the listing's error, which the scan reports:
+    // it was an empty success before
+    if (ccode.hasCcode())
+        return MONERR(warning, Ec::Warning, "A Microsoft Graph listing failed:",
+                      ccode.ccode().message());
+    if (ccode.value().status_code() == web::http::status_codes::NotFound)
+        return MONERR(warning, Ec::NotFound, "Items not found",
+                      redactedUrl(url));
 
     http_response response = ccode.value();
 
@@ -735,44 +647,65 @@ ErrorOr<MsContainer> MsNode::requestValuesWithCallBack(
         return msContainer;
     }
 
-    // Get json data
+    // Get json data: a listing page, its shape checked before it is read
     web::json::value responseValue = extract_data<web::json::value>(
         response, [](http_response &res) { return res.extract_json(); });
 
-    web::json::array values = responseValue[U_STRING_T("value")].as_array();
-    msContainer.pushValues(values);
-    // callback
-    if (auto callbackCcode = callback(msContainer)) {
-        MONERR(warning, Ec::Warning, "Call back failed");
-        msContainer.cleanValues();
-    }
-    // get next link values
-    while (responseValue.has_field(U_STRING_T("@odata.nextLink"))) {
-        // check if config has expired
-        if (m_msConfig->m_expires_at <= std::time(0))
-            if (auto ccode = requestToken()) {
-                callback(msContainer);
-                return msContainer;
-            }
+    auto values = graphValues(responseValue, redactedUrl(url));
+    if (!values) return values.ccode();
+    msContainer.pushValues(*values);
+    // callback, then the page is done: left in the container, its entries
+    // were handed out again with the next page's. A page the callback
+    // refuses (an entry it cannot name, say) is the listing's error, never
+    // logged and passed over, and no delta token is kept for it
+    if (auto callbackCcode = callback(msContainer)) return callbackCcode;
+    msContainer.cleanValues();
+    // get next link values: every link followed is kept, so one naming any
+    // page already read (not only the page just read) stops the listing
+    std::set<utility::string_t> fetchedLinks;
+    size_t pages = 1;
+    while (responseValue.has_string_field(U_STRING_T("@odata.nextLink"))) {
+        // A next link naming a page already read, or a listing past
+        // MS_MAX_PAGES pages, would never end or hand a page out again
+        const auto nextLink = graphText(responseValue, "@odata.nextLink");
+        if (!fetchedLinks.insert(nextLink).second || ++pages > MS_MAX_PAGES)
+            return listingNeverEnds();
 
-        http_client tempClient(
-            responseValue[U_STRING_T("@odata.nextLink")].as_string(),
-            getHttpConfig());
+        // check if config has expired: a sign-in that fails here stops the
+        // listing part way, an error, never the pages before it as success
+        if (m_msConfig->m_expires_at <= std::time(0))
+            if (auto ccode = requestToken()) return listingCutShort(ccode);
+
+        // A next link that is not an http(s) URL stops the listing part way
+        auto tempClient =
+            graphClient(nextLink, "a next page's link", getHttpConfig());
+        if (!tempClient) return listingCutShort(tempClient.ccode());
         const RequestCallBack requestCallBackNextLink =
             [this, &tempClient]() -> ErrorOr<const http_response> {
-            return request(tempClient, methods::GET);
+            return request(**tempClient, methods::GET);
         };
 
-        // make a request and check for codes OK, NOTFOUND
-        auto ccode = requestWithCallBack(
-            requestCallBackNextLink, CODE_FOR_OK_OR_NOT_FOUND, MS_MAX_RETRIES);
+        // make a request and check for codes OK, NOTFOUND, GONE
+        auto ccode = requestWithCallBack(requestCallBackNextLink,
+                                         CODE_FOR_OK_OR_NOT_FOUND_WITH_DELTA,
+                                         MS_MAX_RETRIES);
 
-        // Error or response code is NOTFOUND
-        if (ccode.hasCcode() ||
-            ccode.value().status_code() == web::http::status_codes::NotFound) {
-            MONERR(warning, Ec::Warning, "Items not found",
-                   responseValue[U_STRING_T("@odata.nextLink")].as_string());
-            break;
+        // A page after the first that fails, or that Graph no longer has,
+        // stops the listing as an error: a scan that reached part of its
+        // listing never reports success
+        if (ccode.hasCcode()) return listingCutShort(ccode.ccode());
+        if (ccode.value().status_code() == web::http::status_codes::NotFound)
+            return APERR(Ec::ShortRead,
+                         "A Microsoft Graph listing stopped part way: its "
+                         "next page was not found (HTTP 404)");
+        // Graph no longer holds the listing's cursor (410): the listing is
+        // started again without its token, as for a first page's 410 (the
+        // caller asks again from the start); it was retried 10 times, 15 s
+        // apart, then failed
+        if (ccode.value().status_code() == status_codes::Gone) {
+            msContainer.setStatusCode(status_codes::Gone);
+            msContainer.setIsDelta(false);
+            return msContainer;
         }
         http_response responseNextLink = ccode.value();
 
@@ -780,22 +713,20 @@ ErrorOr<MsContainer> MsNode::requestValuesWithCallBack(
             responseNextLink,
             [](http_response &res) { return res.extract_json(); });
 
-        web::json::array nextLinkValues =
-            responseValue[U_STRING_T("value")].as_array();
-        msContainer.pushValues(nextLinkValues);
+        auto nextLinkValues = graphValues(responseValue, redactedUrl(url));
+        if (!nextLinkValues) return listingCutShort(nextLinkValues.ccode());
+        msContainer.pushValues(*nextLinkValues);
 
-        // callback
-        if (auto callbackCcode = callback(msContainer)) {
-            MONERR(warning, Ec::Warning, "Call back failed");
-            msContainer.cleanValues();
-            // break the loop, entries failed to be added.
-            break;
-        }
+        // callback: a page it refuses stops the listing part way, and no
+        // delta token is kept (it was, on the last page, before)
+        if (auto callbackCcode = callback(msContainer))
+            return listingCutShort(callbackCcode);
         msContainer.cleanValues();
     }
-    if (responseValue.has_field(U_STRING_T("@odata.deltaLink"))) {
-        Text deltaLink(
-            responseValue[U_STRING_T("@odata.deltaLink")].as_string());
+    if (graphNextLinkMalformed(responseValue))
+        return listingCutShort(nextLinkMalformed(redactedUrl(url)));
+    if (responseValue.has_string_field(U_STRING_T("@odata.deltaLink"))) {
+        Text deltaLink(graphText(responseValue, "@odata.deltaLink"));
         auto test = deltaLink.slice(deltaKey);
         msContainer.setSyncToken(Text(test.second));
     }
@@ -822,52 +753,66 @@ ErrorOr<MsContainer> MsNode::requestValues(const method &mtd, Text url,
     auto ccode = requestWithCallBack(requestCallBack, CODE_FOR_OK_WITH_DELTA,
                                      MS_MAX_RETRIES);
     if (ccode.hasCcode())
-        return MONERR(warning, Ec::Warning, "Items not found", url);
+        return MONERR(warning, Ec::Warning, "Items not found",
+                      redactedUrl(url));
 
     http_response response = ccode.value();
     msContainer.setStatusCode(response.status_code());
     if (response.status_code() == status_codes::Gone) {
         return msContainer;
     }
+    // A listing page, its shape checked before it is read
     web::json::value responseValue = extract_data<web::json::value>(
         response, [](http_response &res) { return res.extract_json(); });
 
-    web::json::array values = responseValue[U_STRING_T("value")].as_array();
-    msContainer.pushValues(values);
-    while (responseValue.has_field(U_STRING_T("@odata.nextLink"))) {
-        // check if config has expired
-        if (m_msConfig->m_expires_at <= std::time(0))
-            if (auto ccode = requestToken()) {
-                return msContainer;
-            }
+    auto values = graphValues(responseValue, redactedUrl(url));
+    if (!values) return values.ccode();
+    msContainer.pushValues(*values);
+    // Every link followed is kept: one naming any page already read stops
+    // the listing
+    std::set<utility::string_t> fetchedLinks;
+    size_t pages = 1;
+    while (responseValue.has_string_field(U_STRING_T("@odata.nextLink"))) {
+        // A next link naming a page already read, or a listing past
+        // MS_MAX_PAGES pages, would never end or list a page again
+        const auto nextLink = graphText(responseValue, "@odata.nextLink");
+        if (!fetchedLinks.insert(nextLink).second || ++pages > MS_MAX_PAGES)
+            return listingNeverEnds();
 
-        http_client tempClient(
-            responseValue[U_STRING_T("@odata.nextLink")].as_string(),
-            getHttpConfig());
+        // check if config has expired: a sign-in that fails here stops the
+        // listing part way, an error, never the pages before it as success
+        if (m_msConfig->m_expires_at <= std::time(0))
+            if (auto ccode = requestToken()) return listingCutShort(ccode);
+
+        // A next link that is not an http(s) URL stops the listing part way
+        auto tempClient =
+            graphClient(nextLink, "a next page's link", getHttpConfig());
+        if (!tempClient) return listingCutShort(tempClient.ccode());
         const RequestCallBack requestCallBackNextLink =
             [this, &tempClient]() -> ErrorOr<const http_response> {
-            return request(tempClient, methods::GET);
+            return request(**tempClient, methods::GET);
         };
 
         auto ccode = requestWithCallBack(requestCallBackNextLink, CODE_FOR_OK,
                                          MS_MAX_RETRIES);
-        if (ccode.hasCcode()) {
-            MONERR(warning, Ec::Warning, "Items not found");
-            break;
-        }
+        // A page after the first that fails is the listing's error, never a
+        // short list
+        if (ccode.hasCcode()) return listingCutShort(ccode.ccode());
         http_response responseNextLink = ccode.value();
 
         responseValue = extract_data<web::json::value>(
             responseNextLink,
             [](http_response &res) { return res.extract_json(); });
 
-        web::json::array nextLinkValues =
-            responseValue[U_STRING_T("value")].as_array();
-        msContainer.pushValues(nextLinkValues);
+        auto nextLinkValues = graphValues(responseValue, redactedUrl(url));
+        if (!nextLinkValues) return listingCutShort(nextLinkValues.ccode());
+        msContainer.pushValues(*nextLinkValues);
     }
-    if (responseValue.has_field(U_STRING_T("@odata.deltaLink"))) {
-        Text deltaLink(
-            responseValue[U_STRING_T("@odata.deltaLink")].as_string());
+    // A next link of another type: never a short list taken as complete
+    if (graphNextLinkMalformed(responseValue))
+        return listingCutShort(nextLinkMalformed(redactedUrl(url)));
+    if (responseValue.has_string_field(U_STRING_T("@odata.deltaLink"))) {
+        Text deltaLink(graphText(responseValue, "@odata.deltaLink"));
         auto test = deltaLink.slice(deltaKey);
         msContainer.setSyncToken(Text(test.second));
     }
@@ -906,6 +851,7 @@ ErrorOr<MsContainer> MsNode::requestValue(const method &, Text url,
 
     web::json::value responseValue = extract_data<web::json::value>(
         response, [](http_response &res) { return res.extract_json(); });
+    if (auto ccode = graphObject(responseValue, redactedUrl(url))) return ccode;
 
     // create array of 1, MsContainer works with array
     web::json::value values = web::json::value::array(1);

@@ -38,11 +38,14 @@
 //     stacking return (an Add from a section selects the new connection);
 //   - the connection panel's title, footer verbs, field config, test
 //     verdict and the create / update it sends;
+//   - a storage connection's reach: named buckets, or every bucket in the
+//     account ("*", an on/off control), with the words its label and
+//     help read in;
 //   - row words: summary, used-by, status dot, delete confirmation.
 // =============================================================================
 
 import type { ServiceProperty } from 'rocketride';
-import { dottedNames, flattenLeaves, getAtPath, selectorBranches, setAtPath } from '../../components/node-config/model';
+import { deleteAtPath, dottedNames, flattenLeaves, getAtPath, isFlagged, isReachable, selectorBranches, setAtPath } from '../../components/node-config/model';
 import type { IConfigTree } from '../../components/node-config/model';
 
 import { buildCreateInput } from './connectionForm';
@@ -122,6 +125,14 @@ export interface ITestVerb {
 	hint: string | null;
 }
 
+/** The server's refusal of an update that moves a key without it: the field it names, and its sentence. */
+export interface IKeyAgainRefusal {
+	/** The field the refusal names (`url`), as a sending field the form did not know. */
+	paths: string[];
+	/** The server's sentence, shown as it is. */
+	sentence: string;
+}
+
 /** The connection panel's footer verbs. */
 export interface IFooterVerbs {
 	/** Delete, left (edit only). */
@@ -152,6 +163,36 @@ export const UNUSABLE_CAPTION = 'The connection chosen here can no longer be use
 
 /** Beside a disabled Test while a saved connection has unsaved edits: Test checks what is saved. */
 export const SAVE_BEFORE_TEST_HINT = 'Save your changes first: Test checks the saved connection.';
+
+/**
+ * The words of the form's own note on a key field when a sending field moves
+ * (the server's refusal begins with the same: "Changing <field> needs the key
+ * entered again: ..."). The refusal itself is told by its marker
+ * (`KEY_AGAIN_REQUIRES`), never by these words.
+ */
+const KEY_AGAIN_WORDS = 'needs the key entered again';
+
+/**
+ * What the server's refusal of a moved key says it requires (`rrext_credentials`
+ * `update`, the wire's `requires` beside `field`; `DAPException.requires`).
+ */
+const KEY_AGAIN_REQUIRES = 'secretFields';
+
+/**
+ * What the server's refusal of a key's stated destination says it requires
+ * (`rrext_credentials` `update`: none stated, a bad shape, or a place the
+ * connection no longer sends to; `DAPException.requires`).
+ */
+const DESTINATION_REQUIRES = 'destination';
+
+/** The words before where a reloaded connection sends its key. */
+const POINTS_TO_PREFIX = 'Where it sends its key now: ';
+
+/** The code of a refused argument (`TASK_INVALID_ARGUMENT`), which the key's refusal is. */
+const INVALID_ARGUMENT = 'TASK_INVALID_ARGUMENT';
+
+/** The argument prefix of a refused field (`fields.url`). */
+const FIELDS_PREFIX = 'fields.';
 
 // =============================================================================
 // LEVELS
@@ -408,6 +449,20 @@ export function decidingChoice(choices: INodeChoices, ctx: IAgentConnectionsCont
  * @param type - The node's credential type.
  * @returns The resolution, or null when nothing resolves.
  */
+/**
+ * What a node's "Test for this node" tested: the connection, the node's scopes and its provider, as one
+ * key. A result is shown only while the panel would test the same target again, so a result never sits
+ * under another connection (a Save that picks another) or a changed scope list.
+ *
+ * @param connectionId - The connection tested.
+ * @param scopes - The scopes the node reaches.
+ * @param provider - The node's component, when the server records it.
+ * @returns The key; equal for the same target, different for any change.
+ */
+export function nodeTestTarget(connectionId: string, scopes: readonly string[] | undefined, provider: string | undefined): string {
+	return JSON.stringify([connectionId, [...(scopes ?? [])].sort(), provider ?? '']);
+}
+
 export function resolveChoices(choices: INodeChoices, ctx: IAgentConnectionsContext, byId: ReadonlyMap<string, IConnection>, type: string): IResolution | null {
 	const deciding = decidingChoice(choices, ctx);
 	const connection = deciding ? usableConnection(deciding.connectionId, byId, type) : undefined;
@@ -419,14 +474,19 @@ export function resolveChoices(choices: INodeChoices, ctx: IAgentConnectionsCont
  * rule for a run (`needs additional access`). The server always says what a
  * connection allows, and one that lists nothing allows nothing; only a
  * connection with no `grants` at all (a stand-in's) is taken to allow anything.
+ * On a type that takes patterns (a storage type), `*` covers every bucket
+ * ({@link scopeAdmitted}); on any other type each is a name, allowed only by
+ * itself.
  *
  * @param connection - The connection.
  * @param node - The node.
+ * @param type - The connection's type, when known (whether it takes patterns).
  * @returns The missing scopes, in the node's order.
  */
-export function missingScopes(connection: IConnection, node: Pick<IAgentNode, 'scopes'>): string[] {
-	if (!connection.grants) return [];
-	return node.scopes.filter((scope) => !connection.grants!.includes(scope));
+export function missingScopes(connection: IConnection, node: Pick<IAgentNode, 'scopes'>, type: IConnectionType | undefined): string[] {
+	const grants = connection.grants;
+	if (!grants) return [];
+	return node.scopes.filter((scope) => !scopeAdmitted(grants, scope, type?.scopePatterns === true));
 }
 
 /**
@@ -471,15 +531,16 @@ export function unusableWords(level: LevelRef, ctx: IAgentConnectionsContext): s
  * @param node - The node.
  * @param ctx - The caller.
  * @param byId - Connections by id.
+ * @param types - The credential types (whether the node's takes patterns).
  * @returns The status.
  */
-export function nodeRowStatus(node: IAgentNode, ctx: IAgentConnectionsContext, byId: ReadonlyMap<string, IConnection>): NodeRowStatus {
+export function nodeRowStatus(node: IAgentNode, ctx: IAgentConnectionsContext, byId: ReadonlyMap<string, IConnection>, types: readonly IConnectionType[]): NodeRowStatus {
 	// Nothing chosen; a choice that can no longer be used; one without the node's access; or set, with whence
 	const deciding = decidingChoice(node.choices, ctx);
 	if (!deciding) return { kind: 'not_set' };
 	const resolved = resolveChoices(node.choices, ctx, byId, node.type);
 	if (!resolved) return { kind: 'unusable', level: deciding.level };
-	const missing = missingScopes(resolved.connection, node);
+	const missing = missingScopes(resolved.connection, node, types.find((candidate) => candidate.type === node.type));
 	if (missing.length > 0) return { kind: 'needs_access', connection: resolved.connection, missing };
 	return { kind: 'set', connection: resolved.connection, from: fromWords(resolved.level, ctx) };
 }
@@ -490,10 +551,11 @@ export function nodeRowStatus(node: IAgentNode, ctx: IAgentConnectionsContext, b
  * @param agent - The agent.
  * @param ctx - The caller.
  * @param byId - Connections by id.
+ * @param types - The credential types (whether a node's takes patterns).
  * @returns The count.
  */
-export function agentProblemCount(agent: IAgent, ctx: IAgentConnectionsContext, byId: ReadonlyMap<string, IConnection>): number {
-	return agent.nodes.filter((node) => nodeRowStatus(node, ctx, byId).kind !== 'set').length;
+export function agentProblemCount(agent: IAgent, ctx: IAgentConnectionsContext, byId: ReadonlyMap<string, IConnection>, types: readonly IConnectionType[]): number {
+	return agent.nodes.filter((node) => nodeRowStatus(node, ctx, byId, types).kind !== 'set').length;
 }
 
 /**
@@ -649,13 +711,14 @@ export function sectionCaption(section: INodePanelSection, draft: ChoiceDraft, c
  * @param draft - The draft.
  * @param node - The node.
  * @param byId - Connections by id.
+ * @param type - The node's credential type, when known (whether it takes patterns).
  * @returns The connection and its missing scopes, or null when nothing is missing.
  */
-export function sectionMissing(section: INodePanelSection, draft: ChoiceDraft, node: IAgentNode, byId: ReadonlyMap<string, IConnection>): { connection: IConnection; missing: string[] } | null {
+export function sectionMissing(section: INodePanelSection, draft: ChoiceDraft, node: IAgentNode, byId: ReadonlyMap<string, IConnection>, type: IConnectionType | undefined): { connection: IConnection; missing: string[] } | null {
 	// Only the section's OWN choice is checked: an inherited one is its owner's to allow
 	const connection = usableConnection(draft[section.key], byId, node.type);
 	if (!connection) return null;
-	const missing = missingScopes(connection, node);
+	const missing = missingScopes(connection, node, type);
 	return missing.length > 0 ? { connection, missing } : null;
 }
 
@@ -796,17 +859,215 @@ function sameFields(a: Record<string, unknown>, b: Record<string, unknown>): boo
 }
 
 /**
+ * The words beside a secret field when an edit moves where its key goes.
+ *
+ * @param moved - The sending fields the edit changes.
+ * @returns `Changing <field>[ and <field>] needs the key entered again`.
+ */
+export function keyAgainNote(moved: readonly string[]): string {
+	return `Changing ${moved.join(' and ')} ${KEY_AGAIN_WORDS}`;
+}
+
+/**
+ * Whether a value reads as none: missing, null or blank text (the server then
+ * reads the field's declared default).
+ *
+ * @param value - The value.
+ * @returns True when blank.
+ */
+function isBlank(value: unknown): boolean {
+	return value === undefined || value === null || (typeof value === 'string' && value.trim() === '');
+}
+
+/**
+ * Where a connection with these fields sends its key, as the server's
+ * `sendingTo` reports it and its `destination` takes it: each sending field's
+ * value, a blank read as its declared default, one still blank left out. The
+ * values go as the form holds them: the server normalizes a stated value as
+ * it normalizes the fields an update writes, and keeps one stated exactly as
+ * the connection holds it.
+ *
+ * @param values - The fields: those the update writes, else those the connection holds.
+ * @param fields - The type's fields (their defaults), or null when unknown.
+ * @param sending - The type's sending fields.
+ * @returns `{field: value}`.
+ */
+export function sendingDestination(values: Record<string, unknown>, fields: ServiceProperty[] | null, sending: readonly string[]): Record<string, unknown> {
+	const defaults = new Map(flattenLeaves(fields ?? []).map((entry) => [entry.path, entry.property.default]));
+	const destination: Record<string, unknown> = {};
+	for (const name of new Set(sending)) {
+		const value = isBlank(values[name]) ? defaults.get(name) : values[name];
+		if (!isBlank(value)) destination[name] = value;
+	}
+	return destination;
+}
+
+/**
+ * Where a connection sends its key now, in words: its sending fields by
+ * title, after a reload that followed a refused destination.
+ *
+ * @param connection - The connection as reloaded.
+ * @param fields - The type's fields, or null when unknown.
+ * @param sending - The type's sending fields.
+ * @returns `Where it sends its key now: Server https://...`, or '' when no sending field holds a value.
+ */
+export function pointsToWords(connection: IConnection, fields: ServiceProperty[] | null, sending: readonly string[]): string {
+	const titles = new Map(flattenLeaves(fields ?? []).map((entry) => [entry.path, String(entry.property.title ?? entry.path)]));
+	const parts = Object.entries(sendingDestination(connection.fields, fields, sending)).map(([name, value]) => `${titles.get(name) ?? name} ${typeof value === 'string' ? value : JSON.stringify(value)}`);
+	return parts.length > 0 ? `${POINTS_TO_PREFIX}${parts.join(', ')}` : '';
+}
+
+/**
+ * The server's refusal of a key's stated destination, read from what the
+ * update threw by its marker (`requires: 'destination'`), never its words:
+ * none stated, a bad shape, or a place the connection no longer sends to
+ * (another member moved it after the form loaded).
+ *
+ * @param error - What the update threw.
+ * @returns The server's sentence, or null for any other failure.
+ */
+export function destinationRefusal(error: unknown): string | null {
+	if (!(error instanceof Error)) return null;
+	const { code, requires } = error as Error & { code?: unknown; requires?: unknown };
+	return code === INVALID_ARGUMENT && requires === DESTINATION_REQUIRES ? error.message : null;
+}
+
+/**
+ * The sending fields an edit changes, on a connection holding a secret: the
+ * fields deciding where its key goes, or how safely, whose value differs
+ * between what the connection holds and what the form would save. As the
+ * server compares them: per field, and a value missing, null or blank is the
+ * field's declared default, so a default the connection never stored changes
+ * nothing. Which fields send is the server's (`IConnectionType.sendingFields`);
+ * none known, none change.
+ *
+ * @param connection - The connection as saved.
+ * @param fields - The type's fields, or null when unknown.
+ * @param config - The values now.
+ * @param sending - The type's sending fields, by path.
+ * @returns The changed ones, in the type's field order.
+ */
+export function sendingChanges(connection: IConnection, fields: ServiceProperty[] | null, config: IConfigTree, sending: readonly string[]): string[] {
+	// A connection holding no secret has no key to move; unknown fields or sending fields change nothing known
+	if (!fields || sending.length === 0 || connection.secretsSet.length === 0) return [];
+	const input = buildCreateInput({ type: connection.type, level: connection.level, name: connection.name, properties: fields, config });
+	const leaves = flattenLeaves(fields);
+	const defaults = new Map(leaves.map((entry) => [entry.path, entry.property.default]));
+
+	/** A field's value as the server reads it: blank is the default. */
+	const value = (held: Record<string, unknown>, path: string): string => {
+		const found = held[path];
+		return JSON.stringify((isBlank(found) ? defaults.get(path) : found) ?? null);
+	};
+
+	// The type's order first, then any the fields do not list
+	const wanted = new Set(sending);
+	const ordered = [...new Set([...leaves.map((entry) => entry.path).filter((path) => wanted.has(path)), ...sending])];
+	return ordered.filter((path) => value(connection.fields, path) !== value(input.fields, path));
+}
+
+/**
+ * The secret fields on the branches the form has chosen: where the key is
+ * entered again.
+ *
+ * @param fields - The type's fields.
+ * @param config - The values now.
+ * @returns Each one's path, and whether its type requires it.
+ */
+function reachableSecrets(fields: ServiceProperty[], config: IConfigTree): Array<{ path: string; required: boolean }> {
+	const leaves = flattenLeaves(fields);
+	const byPath = new Map(leaves.map((entry) => [entry.path, entry]));
+	const dotted = dottedNames(fields);
+	return leaves.filter((entry) => isFlagged(entry.property, 'secret') && isReachable(config, entry, byPath, dotted)).map((entry) => ({ path: entry.path, required: isFlagged(entry.property, 'required') }));
+}
+
+/**
+ * The inline notes on the secret fields while an edit moves where the key
+ * goes: each secret field on the chosen branches says the key is needed again.
+ *
+ * @param connection - The connection as saved.
+ * @param fields - The type's fields, or null when unknown.
+ * @param config - The values now.
+ * @param sending - The type's sending fields, with any a refusal named.
+ * @param sentence - The server's sentence, after it refused; else the form's own words.
+ * @returns The notes by secret path; none when no sending field changes.
+ */
+export function keyAgainNotes(connection: IConnection, fields: ServiceProperty[] | null, config: IConfigTree, sending: readonly string[], sentence?: string): Record<string, string> {
+	const moved = sendingChanges(connection, fields, config, sending);
+	if (!fields || moved.length === 0) return {};
+	const note = sentence ?? keyAgainNote(moved);
+	return Object.fromEntries(reachableSecrets(fields, config).map((secret) => [secret.path, note]));
+}
+
+/**
+ * The form's values with every secret typed this time taken out, everything
+ * else as it is: a key the server refused to send where the connection now
+ * points is entered again, after the person has checked the address, never
+ * kept in the form for a later save. Every branch's secrets, not only the
+ * chosen ones: a key typed on a branch the form has since left would
+ * otherwise go out when the person switches back to it.
+ *
+ * @param fields - The type's fields, or null when unknown.
+ * @param config - The values now.
+ * @returns The values without a typed secret (a kept, masked one stays).
+ */
+export function withoutTypedSecrets(fields: ServiceProperty[] | null, config: IConfigTree): IConfigTree {
+	if (!fields) return config;
+	const dotted = dottedNames(fields);
+	let next = config;
+	// A grant (oauth2) is a secret as a save seals and sends it (buildCreateInput)
+	for (const { path } of flattenLeaves(fields).filter((entry) => isFlagged(entry.property, 'secret') || entry.property.type === 'oauth2')) {
+		// Only a secret typed this time is text in the config: a kept one is the masked marker
+		if (typeof getAtPath(next, path, dotted) === 'string') next = deleteAtPath(next, path, dotted);
+	}
+	return next;
+}
+
+/**
+ * The server's refusal of an update that moves a key without it, read from
+ * what the update threw: a refused `fields.<field>` argument that says it
+ * requires the secret fields (the wire's `requires`, never its words). The edit
+ * stays in the form; every field it names joins the sending fields, so the form
+ * asks for the key once: the wire's `fields` lists every moved field
+ * (`DAPException.fields`), and `field` the first, all a server before it sends.
+ *
+ * @param error - What the update threw.
+ * @returns The fields and the sentence, or null for any other failure.
+ */
+export function keyAgainRefusal(error: unknown): IKeyAgainRefusal | null {
+	if (!(error instanceof Error)) return null;
+	const { code, field, fields, requires } = error as Error & { code?: unknown; field?: unknown; fields?: unknown; requires?: unknown };
+	if (code !== INVALID_ARGUMENT || requires !== KEY_AGAIN_REQUIRES || typeof field !== 'string' || !field.startsWith(FIELDS_PREFIX)) return null;
+	// Every moved field when the server names them all, else the one it names
+	const named = Array.isArray(fields) && fields.length > 0 ? fields : [field];
+	const paths = named.filter((name): name is string => typeof name === 'string' && name.startsWith(FIELDS_PREFIX)).map((name) => name.slice(FIELDS_PREFIX.length));
+	return { paths: paths.length > 0 ? paths : [field.slice(FIELDS_PREFIX.length)], sentence: error.message };
+}
+
+/**
  * The update from the form: only what changed. A secret kept (not replaced)
  * is never sent; a replaced one is. For a type with scopes, the `scopes`
- * field (what the connection allows) travels among the fields.
+ * field (what the connection allows) travels among the fields. An edit that
+ * changes a sending field of a connection holding a secret carries the key
+ * again: the secret fields typed go with it, and one its type requires, not
+ * typed, holds the save with the note the form shows. One its type does not
+ * require, left blank, sends no secret fields at all, so a key the connection
+ * holds is never cleared: the server takes the move of a connection holding
+ * none, and refuses one holding a key, whose sentence the form then shows.
+ * Every key sent on a type with sending fields states its `destination`:
+ * those fields as this update leaves them (its own fields when it writes
+ * some, else the connection's as loaded), so a key never follows a move
+ * someone else made after the form loaded.
  *
  * @param connection - The connection as saved.
  * @param name - The name now.
  * @param fields - The type's fields, or null when unknown (then only the name can change).
  * @param config - The values now.
+ * @param sending - The type's sending fields (`IConnectionType.sendingFields`), with any a refusal named; none by default.
  * @returns The changes, or null when nothing changed.
+ * @throws Error - With {@link keyAgainNote}'s words, when a sending field changes and a required key is not typed.
  */
-export function buildConnectionUpdate(connection: IConnection, name: string, fields: ServiceProperty[] | null, config: IConfigTree): IUpdateConnectionInput | null {
+export function buildConnectionUpdate(connection: IConnection, name: string, fields: ServiceProperty[] | null, config: IConfigTree, sending: readonly string[] = []): IUpdateConnectionInput | null {
 	const changes: IUpdateConnectionInput = {};
 	// Step 1: the name, trimmed as the keyring keeps it
 	if (name.trim() !== connection.name) changes.name = name.trim();
@@ -822,6 +1083,148 @@ export function buildConnectionUpdate(connection: IConnection, name: string, fie
 		// Only a secret typed this time is in the config as text: the kept ones are not
 		const replaced = Object.fromEntries(Object.entries(input.secretFields).filter(([path]) => typeof getAtPath(config, path, dottedNames(fields)) === 'string'));
 		if (Object.keys(replaced).length > 0) changes.secretFields = replaced;
+
+		// Step 3: a move of where the key goes needs a required key typed; what is typed already goes (Step 2), and an
+		// optional one left blank sends none, never an empty set that would clear a key the connection holds
+		const moved = changes.fields ? sendingChanges(connection, fields, config, sending) : [];
+		if (moved.length > 0 && reachableSecrets(fields, config).some((secret) => secret.required && !(secret.path in replaced))) throw new Error(keyAgainNote(moved));
+
+		// Step 4: a key sent states where the person sees it go, on a type with sending fields: the fields this
+		// update writes, else those the connection holds as loaded
+		if (changes.secretFields !== undefined && sending.length > 0) changes.destination = sendingDestination(changes.fields ?? connection.fields, fields, sending);
 	}
 	return Object.keys(changes).length > 0 ? changes : null;
+}
+
+// =============================================================================
+// A STORAGE CONNECTION'S REACH
+// =============================================================================
+
+/** The connection's reach on a type that takes patterns: the buckets it names, or every one in the account. */
+export type ScopeChoice = 'named' | 'every';
+
+/** What the reach's label and help call one scope and several: `bucket` / `buckets`, `container` / `containers`. */
+export interface IScopeWords {
+	/** One (`bucket`). */
+	one: string;
+	/** Several (`buckets`). */
+	many: string;
+}
+
+/** The scopes field's path: what a connection allows (the server reads it as the connection's scopes). */
+const SCOPES_PATH = 'scopes';
+
+/** The scope that names every bucket in the account. */
+export const EVERY_SCOPE = '*';
+
+/**
+ * What a type's scopes are called, from its scopes field: its title for
+ * several (`Buckets`) and its item's for one (`Bucket`), in lower case.
+ *
+ * @param fields - The type's fields.
+ * @returns The words, or null when the type has no scopes field with both titles.
+ */
+export function scopeWordsOf(fields: readonly ServiceProperty[] | null): IScopeWords | null {
+	const field = (fields ?? []).find((candidate) => candidate.path === SCOPES_PATH) as (ServiceProperty & { title?: string; item?: { title?: string } }) | undefined;
+	const many = field?.title?.trim().toLowerCase();
+	const one = field?.item?.title?.trim().toLowerCase();
+	return many && one ? { one, many } : null;
+}
+
+/**
+ * The reach a form holds, on a type that takes patterns: every bucket when
+ * its scopes hold `*` (it names every one, whatever else is listed), else
+ * the buckets it names.
+ *
+ * @param type - The connection's type.
+ * @param config - The form's config.
+ * @returns The choice, or null when the type takes no patterns or has no scopes field.
+ */
+export function scopeChoiceOf(type: IConnectionType | undefined, config: IConfigTree): ScopeChoice | null {
+	if (!type?.scopePatterns || !scopeWordsOf(type.fields)) return null;
+	const scopes = config[SCOPES_PATH];
+	return Array.isArray(scopes) && scopes.includes(EVERY_SCOPE) ? 'every' : 'named';
+}
+
+/**
+ * The reach's on/off control's label, in the type's words: on is every
+ * bucket in the account, off the buckets the list names.
+ *
+ * @param words - What a scope is called.
+ * @returns `Every bucket in the account` (`Every container in the account`).
+ */
+export function everyScopeLabel(words: IScopeWords): string {
+	return `Every ${words.one} in the account`;
+}
+
+/**
+ * The control's help line, in the type's words: what on reaches, and that off lists them.
+ *
+ * @param words - What a scope is called.
+ * @returns `This connection may reach any bucket the key can. Leave off to list buckets.`
+ */
+export function everyScopeHelp(words: IScopeWords): string {
+	return `This connection may reach any ${words.one} the key can. Leave off to list ${words.many}.`;
+}
+
+/**
+ * The form's config with a reach chosen: every bucket is `["*"]`; the named
+ * buckets are the ones it named before every bucket was chosen (none for a
+ * connection that held only `*`).
+ *
+ * @param config - The config now.
+ * @param choice - The reach chosen.
+ * @param named - The buckets it named before (kept by the panel while every bucket is chosen).
+ * @returns The new config.
+ */
+export function withScopeChoice(config: IConfigTree, choice: ScopeChoice, named: readonly unknown[]): IConfigTree {
+	return { ...config, [SCOPES_PATH]: choice === 'every' ? [EVERY_SCOPE] : named.filter((scope) => scope !== EVERY_SCOPE) };
+}
+
+/**
+ * The fields the form draws: all of them, or, while every bucket is chosen,
+ * all but the scopes list (the control, on, stands in its place).
+ *
+ * @param fields - The type's fields.
+ * @param choice - The reach, or null when the type takes no patterns.
+ * @returns The fields.
+ */
+export function formFieldsFor(fields: readonly ServiceProperty[], choice: ScopeChoice | null): ServiceProperty[] {
+	return choice === 'every' ? fields.filter((field) => field.path !== SCOPES_PATH) : [...fields];
+}
+
+/**
+ * The named buckets the panel keeps aside while every bucket is chosen: the
+ * ones it kept, then each other one the scopes name (never `*`), once. A
+ * saved connection opens with the ones it names beside `*`, and a save that
+ * comes back with one added meanwhile (an Allow elsewhere) keeps that too,
+ * so turning every bucket off drops nothing the person did not see.
+ *
+ * @param kept - The ones kept so far.
+ * @param scopes - The scopes a config holds (any value; only a list names any).
+ * @returns The ones to keep.
+ */
+export function keptScopes(kept: readonly unknown[], scopes: unknown): unknown[] {
+	const next = kept.filter((scope) => scope !== EVERY_SCOPE);
+	if (Array.isArray(scopes)) for (const scope of scopes) if (scope !== EVERY_SCOPE && !next.includes(scope)) next.push(scope);
+	return next;
+}
+
+/**
+ * Whether what a connection allows admits one scope, as far as the panel can
+ * tell without the server's pattern rule: a scope it lists, or, on a type
+ * that takes patterns, `*` (every bucket in the account, the one pattern the
+ * panel writes). A connection listing a narrower pattern (`logs-*`, set
+ * through the API) is judged by the server alone (`rules.scopes_admit`); the
+ * panel does not copy that rule, so it may show such a scope as missing
+ * while a run is admitted.
+ *
+ * @param allowed - What the connection allows.
+ * @param target - The scope a node needs.
+ * @param patterns - The type takes patterns (`scopePatterns`); else each is a name.
+ * @returns True when admitted.
+ */
+export function scopeAdmitted(allowed: readonly string[], target: string, patterns: boolean): boolean {
+	if (allowed.includes(target)) return true;
+	return patterns && allowed.includes(EVERY_SCOPE);
 }

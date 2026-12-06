@@ -33,7 +33,6 @@ from __future__ import annotations
 
 import importlib
 import importlib.util
-import os
 import sys
 import types
 from contextlib import contextmanager
@@ -401,6 +400,13 @@ def connected(rerank_pkg, monkeypatch):
 
 
 class TestIGlobal:
+    @pytest.fixture(autouse=True)
+    def _no_installer(self, monkeypatch):
+        """``beginGlobal`` declares its requirements; a stand-in ``depends`` keeps the real installer from running."""
+        stub = types.ModuleType('depends')
+        stub.depends = lambda requirements: None
+        monkeypatch.setitem(sys.modules, 'depends', stub)
+
     def _make_iglobal(self, iglobal_mod, config=None):
         """An IGlobal on the stored config ``config`` (the resolver supplies the rest)."""
         iglobal = iglobal_mod.IGlobal()
@@ -458,20 +464,19 @@ class TestIGlobal:
         settings = iglobal._resolved()
         assert (settings.model, settings.top_n, settings.min_score) == expected
 
-    def test_mock_mode_skips_dependency_install(self, rerank_pkg):
+    def test_the_requirements_are_declared_whatever_the_environment_says(self, rerank_pkg, monkeypatch):
+        """R427: the node reads no environment variable, so RR_MOCK no longer skips ``depends``."""
         iglobal_mod, _ = rerank_pkg
         iglobal = self._make_iglobal(iglobal_mod)
+        declared = []
+        stub = types.ModuleType('depends')
+        stub.depends = declared.append
+        monkeypatch.setitem(sys.modules, 'depends', stub)
+        monkeypatch.setenv('RR_MOCK', 'nodes/test/mocks')
 
-        # _ensure_dependencies imports ``depends`` lazily. Confirm that
-        # RR_MOCK short-circuits before that import even runs.
-        with patch.dict(os.environ, {'RR_MOCK': 'nodes/test/mocks'}, clear=False):
-            # Hide depends from sys.modules so an attempted import would fail.
-            saved_depends = sys.modules.pop('depends', None)
-            try:
-                iglobal._ensure_dependencies()  # should not raise
-            finally:
-                if saved_depends is not None:
-                    sys.modules['depends'] = saved_depends
+        iglobal._ensure_dependencies()
+
+        assert len(declared) == 1 and declared[0].replace('\\', '/').endswith('rerank_cohere/requirements.txt')
 
     def test_end_global_closes_and_clears_reranker(self, rerank_pkg):
         iglobal_mod, _ = rerank_pkg

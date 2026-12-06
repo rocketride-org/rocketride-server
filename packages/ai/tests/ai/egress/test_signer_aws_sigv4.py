@@ -46,8 +46,8 @@ from botocore.awsrequest import AWSRequest
 from botocore.credentials import Credentials
 
 from ai.egress.http_relay import create_http_app
-from ai.egress.identity import EngineRef, Grant, IdentityError
-from ai.egress.label import Label, parse_label
+from ai.egress.identity import SIGNING_CARRIER, EngineRef, Grant, IdentityError
+from ai.egress.label import ENGINE_HEADER, Label, parse_label
 from ai.egress.signers import SIGNERS, SigningError, register
 from ai.egress.signers.aws_sigv4 import SIGNER, AwsSigV4
 
@@ -552,7 +552,19 @@ def _s3_types():
     )
 
 
-async def _relay(method, path, *, headers, content=None, origin=AWS, session=None, targets=('my-bucket',)):
+async def _relay(
+    method,
+    path,
+    *,
+    headers,
+    content=None,
+    origin=AWS,
+    session=None,
+    targets=('my-bucket',),
+    whole_list=False,
+    carriers=None,
+    engines=None,
+):
     """
     One request from the engine through the relay, to a stand-in S3 that checks its signature.
 
@@ -601,9 +613,22 @@ async def _relay(method, path, *, headers, content=None, origin=AWS, session=Non
             return EngineRef('e9')
 
         async def grant(self, engine, label, name):
+            if carriers is not None:
+                carriers.append(engine.carrier)
+            if engines is not None:
+                engines.append(engine)
             secrets = {'secretAccessKey': SECRET, **({'sessionToken': session} if session else {})}
             fields = {'endpoint': origin, 'region': region, 'accessKeyId': ACCESS}
-            return Grant(label.control_id, label.account, name, origin, secrets, fields=fields, targets=targets)
+            return Grant(
+                label.control_id,
+                label.account,
+                name,
+                origin,
+                secrets,
+                fields=fields,
+                targets=targets,
+                whole_list=whole_list,
+            )
 
     client = httpx.AsyncClient(transport=StandInS3())
     app = raw_paths(create_http_app(identity=Identity(), types=_s3_types(), client=client))
@@ -703,6 +728,44 @@ def test_a_get_is_signed_as_botocore_signs_it_and_the_engines_token_stays_behind
     _assert_clean(sent)
     assert _named(sent['headers'], 'x-amz-security-token') == []  # no session token: none at all
     assert _named(sent['headers'], 'x-amz-date') == [STAMP]
+
+
+def test_the_session_token_lane_is_its_own_carrier_and_the_engine_header_lane_is_the_types(signer):
+    # R396: a signing SDK (a node's own boto3) carries the engine's token as its session token and cannot name a
+    # binding, so its carrier is the lane, served on its hold where it names none; the C++ signer sends x-rr-engine
+    # and is carried by its type, which names its binding and is held to it
+    carriers = []
+    response, _ = asyncio.run(_relay('GET', '/h/s3/my-bucket/k', headers=_engine_headers(), carriers=carriers))
+    assert response.status_code == 200
+    headers = {**_engine_headers(token=None), ENGINE_HEADER: ENGINE_TOKEN}
+    response, _ = asyncio.run(_relay('GET', '/h/s3/my-bucket/k', headers=headers, carriers=carriers))
+    assert response.status_code == 200
+    assert carriers == [SIGNING_CARRIER, 's3']
+
+
+@pytest.mark.parametrize(
+    ('sent', 'binding', 'hooked'),
+    [
+        pytest.param({'x-rr-binding': 'a' * 32}, 'a' * 32, True, id='bound'),
+        pytest.param({'x-rr-binding': '-'}, '', True, id='explicit-none'),
+        pytest.param({}, '', False, id='no-part'),
+    ],
+)
+def test_the_session_token_lane_reads_the_binding_part_botocore_names_and_never_signs_or_forwards_it(
+    signer, sent, binding, hooked
+):
+    # R401: botocore's before-send hook names the binding part after signing; the proxy reads it as any lane does,
+    # drops it with the engine's signature (CREDENTIAL_SHAPED), and signs only host, x-amz-*, content-md5/-type
+    engines = []
+    response, seen = asyncio.run(
+        _relay('GET', '/h/s3/my-bucket/k', headers={**_engine_headers(), **sent}, engines=engines)
+    )
+    assert response.status_code == 200
+    ((engine,), (upstream,)) = (engines, seen)
+    assert (engine.carrier, engine.binding, engine.hooked) == (SIGNING_CARRIER, binding, hooked)
+    assert upstream['matched'] and _named(upstream['headers'], 'x-rr-binding') == []
+    signed = _named(upstream['headers'], 'authorization')[0].split('SignedHeaders=')[1].split(',')[0]
+    assert 'x-rr-binding' not in signed.split(';')
 
 
 def test_a_put_streams_its_unhashed_body_with_its_length(signer):
@@ -823,6 +886,24 @@ def test_a_restore_is_refused_and_never_reaches_the_provider(signer):
 
 
 @pytest.mark.parametrize(
+    'whole_list, sentence',
+    [
+        # a per-call node's grant is the connection's whole list: the connection is the one to add it
+        (True, 'The s3 connection does not list "other"'),
+        # a configured node's grant is its own targets: its connection may well list "other"
+        (False, 'This node is not set to reach "other"'),
+    ],
+)
+def test_a_bucket_outside_the_grant_is_worded_by_the_list_it_is_missing_from(signer, whole_list, sentence):
+    response, seen = asyncio.run(
+        _relay('GET', '/h/s3/other/k', headers=_engine_headers(), targets=('my-bucket',), whole_list=whole_list)
+    )
+    assert response.status_code == 403 and response.json()['error'] == 'request_not_allowed'
+    assert sentence in response.json()['message'] and 'my-bucket' not in response.json()['message']
+    assert seen == []
+
+
+@pytest.mark.parametrize(
     'method, path',
     [
         # the bucket: listed (v2 and v1), located and checked
@@ -926,6 +1007,10 @@ def test_a_body_signed_in_chunks_is_refused_before_it_is_sent(signer):
         # a fully qualified name's trailing dot names the same host
         'https://s3.us-east-1.amazonaws.com.',
         MINIO,
+        # an interface endpoint (AWS PrivateLink): its "bucket." is a literal label, not a bucket
+        'https://bucket.vpce-0123456789abcdef-abcd1234.s3.us-east-1.vpce.amazonaws.com',
+        'https://bucket.vpce-01ab-cd23.s3.eu-west-2.vpce.amazonaws.com',
+        'https://bucket.vpce-01ab-cd23.s3.cn-north-1.vpce.amazonaws.com.cn',
         # another store behind a reverse proxy at a path (O5): plain segments
         MINIO + '/s3',
         MINIO + '/s3/',
@@ -947,6 +1032,12 @@ def test_a_service_endpoint_is_an_origin_the_signer_takes(origin):
         'https://b.s3.dualstack.us-east-1.amazonaws.com',
         # the same with a trailing dot, which must not pass as another store's host
         'https://bucket-b.s3.us-east-1.amazonaws.com.',
+        # an access point's or S3 Control's interface endpoint, and a real bucket on one
+        'https://accesspoint.vpce-01ab-cd23.s3.us-east-1.vpce.amazonaws.com',
+        'https://control.vpce-01ab-cd23.s3.us-east-1.vpce.amazonaws.com',
+        'https://my-bucket.bucket.vpce-01ab-cd23.s3.us-east-1.vpce.amazonaws.com',
+        # an interface endpoint with a path
+        'https://bucket.vpce-01ab-cd23.s3.us-east-1.vpce.amazonaws.com/other',
         # a path in front of every request's bucket, on AWS's own domains
         'https://s3.us-east-1.amazonaws.com/other-bucket',
         'https://s3.amazonaws.com/s3',
@@ -961,6 +1052,58 @@ def test_a_service_endpoint_is_an_origin_the_signer_takes(origin):
 def test_a_bucket_host_or_an_endpoint_with_a_path_is_refused(origin):
     with pytest.raises(SigningError):
         AwsSigV4().check_origin(origin, {})
+
+
+def test_an_interface_endpoint_is_signed_for_the_region_its_host_names(signer):
+    # AWS checks the scope against the endpoint's region: a connection saying us-east-1 signs for eu-west-2 here
+    vpce = 'https://bucket.vpce-01ab-cd23.s3.eu-west-2.vpce.amazonaws.com'
+    seen = []
+
+    class Recording(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request):
+            # The Authorization sent, and the one botocore writes for eu-west-2 at the same instant:
+            # the scope alone would pass with a signing key derived for us-east-1
+            target = request.extensions.get('target', request.url.raw_path).decode('ascii')
+            url = f'{request.url.scheme}://{request.url.netloc.decode("ascii")}{target}'
+            expected = _botocore(
+                request.method,
+                url,
+                list(request.headers.multi_items()),
+                request.headers.get('x-amz-content-sha256'),
+                region='eu-west-2',
+            )
+            seen.append((request.headers['authorization'], expected))
+            return httpx.Response(200, stream=httpx.ByteStream(b'<ok/>'))
+
+    async def go():
+        class Identity:
+            async def engine_for(self, token, peer):
+                return EngineRef('e9')
+
+            async def grant(self, engine, label, name):
+                fields = {'endpoint': vpce, 'region': 'us-east-1', 'accessKeyId': ACCESS}
+                return Grant(
+                    label.control_id,
+                    label.account,
+                    name,
+                    vpce,
+                    {'secretAccessKey': SECRET},
+                    fields=fields,
+                    targets=('my-bucket',),
+                )
+
+        async with httpx.AsyncClient(transport=Recording()) as client:
+            app = create_http_app(identity=Identity(), types=_s3_types(), client=client)
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url='http://proxy.test'
+            ) as engine:
+                return await engine.get('/h/s3/my-bucket/k', headers=_engine_headers())
+
+    response = asyncio.run(go())
+    assert response.status_code == 200
+    ((authorization, expected),) = seen
+    assert '/eu-west-2/s3/aws4_request' in authorization and 'us-east-1' not in authorization
+    assert authorization == expected
 
 
 def test_a_store_behind_a_reverse_proxy_gets_its_prefix_signed_before_the_bucket(signer):

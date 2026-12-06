@@ -36,7 +36,7 @@ import type { BuiltinToolServices } from 'shared/tools/core';
 import AppBuilderProvider from '../AppBuilderProvider';
 import { NewAppWizard } from 'shared/tools/appdev/views/new-app/NewAppWizard';
 import { createBusNewAppWizardHost } from 'shared/tools/appdev/views/new-app/newAppWizardBusHost';
-import { APPDEV_DIR } from './appStore';
+import { APPDEV_DIR, parseBuilderDocKey } from './appStore';
 
 // The ONE bus wizard host (host.appdev.* — served by this host's root realm,
 // ops/appdevOps.ts); only the phrasing is this host's.
@@ -45,9 +45,12 @@ const WIZARD_HOST = createBusNewAppWizardHost({
 	noWorkspaceNote: 'Connect to a server first — the app is scaffolded into your store.',
 });
 
-/** The App Builder body: one app's screen, or the wizard when unbound. */
-const Builder: React.FC<{ appId: string | null }> = ({ appId }) =>
-	appId ? <AppBuilderProvider uri={`app:${appId}`} /> : <NewAppWizard host={WIZARD_HOST} />;
+/** The App Builder body: one app's screen (by id, or by id and folder: builderDocKey), or the wizard when unbound. */
+const Builder: React.FC<{ appId: string | null }> = ({ appId }) => {
+	if (!appId) return <NewAppWizard host={WIZARD_HOST} />;
+	const key = parseBuilderDocKey(appId);
+	return <AppBuilderProvider uri={`app:${key.appId}`} folder={key.folder} />;
+};
 
 /** This host's appdevFrames seam value (module-stable identity). */
 export const appdevFrames: NonNullable<BuiltinToolServices['appdevFrames']> = {

@@ -273,21 +273,21 @@ def _iglobal(conn_config):
 
 def test_the_iglobal_builds_the_chat_on_the_nodes_connection(monkeypatch):
     account = {'provider': 'dashscope', 'node': 'llm_1'}
-    monkeypatch.setattr(gateway, '_gateway', _Gateway('http://127.0.0.1:7480' + _BASE))
+    gateway._test_gateway(_Gateway('http://127.0.0.1:7480' + _BASE))
     glb = _iglobal({'model': 'qwen-flash', 'credential': account})
 
     glb.beginGlobal()
     chat = glb._chat
     glb.endGlobal()
 
-    assert gateway._gateway.accounts == [account]
+    assert gateway._installed().accounts == [account]
     assert chat._llm.openai_api_base == 'http://127.0.0.1:7480' + _BASE
     assert chat._http_client.is_closed and glb._chat is None
 
 
 def test_a_node_with_no_connection_is_refused(monkeypatch):
     """No connection was chosen, so the control's config carries none: no chat is built, with no key to fall back to."""
-    monkeypatch.setattr(gateway, '_gateway', _Gateway('http://127.0.0.1:7480' + _BASE))
+    gateway._test_gateway(_Gateway('http://127.0.0.1:7480' + _BASE))
     glb = _iglobal({'model': 'qwen-flash'})
 
     with pytest.raises(GatewayError, match='no credential'):
@@ -337,6 +337,10 @@ def test_a_connection_of_another_region_reaches_that_hosts_compatible_mode_api()
 
         async def grant(self, engine, label, provider):
             return Grant(label.control_id, label.account, 'dashscope', intl, {'apikey': key}, (), {'url': intl})
+
+        async def admits(self, engine, label):
+            # The cache asks it before every grant (R396): the tests' engine holds its label's control
+            return None
 
     async def upstream_client():
         return httpx.AsyncClient(transport=httpx.MockTransport(answer))

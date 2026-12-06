@@ -507,7 +507,7 @@ class TestPublish:
             return []
 
         monkeypatch.setattr(cmd_deploy, 'write_pipe_content', written_then_replaced)
-        with pytest.raises(SessionChanged, match='session changed.*deploy it again'):
+        with pytest.raises(SessionChanged, match='session changed after the version was added, so it was not deployed'):
             await conn._deploy_add_pipe({}, {'pipeline': PIPE, 'deployTo': '=team/team-1'})
 
         # The version, its 'ready' state and its audit row are the deploying session's alone
@@ -2095,6 +2095,9 @@ class TestSessionReplacedMidHandler:
             await conn.on_rrext_deploy({'arguments': {'subcommand': 'add', 'pipeline': PIPE}})
         assert 'store down' not in str(err.value) and 'version' not in str(err.value)
         assert err.value.__cause__ is None and err.value.__suppress_context__
+        # The version was stored before the write failed: never "nothing was changed", never a plain resend
+        assert 'nothing was changed' not in str(err.value)
+        assert 'read the deployment to see what stands' in str(err.value)
         # The failed-state flip still ran, as the session that stored the version
         assert [(c.args[3], c.args[4]['userId']) for c in account_stub.set_artifact_state.await_args_list] == [
             ('failed', 'user-1')
@@ -2124,6 +2127,33 @@ class TestSessionReplacedMidHandler:
         account_stub.deployments_deploy.assert_not_awaited()
 
     @pytest.mark.asyncio
+    async def test_a_handler_that_may_write_and_answers_after_a_replacement_never_says_to_send_it_again(
+        self, account_stub
+    ):
+        """A writing subcommand's answer after another principal took the connection is refused, pointing at what
+        stands: it may have written before it answered (an error it returned included), so a resend could write twice.
+        A read's refusal still says to send it again.
+        """
+        from ai.modules.task.types import SessionChanged
+
+        conn = _session_conn()
+
+        async def wrote_then_answered(request, args):
+            _replace_session(conn)
+            return {'ok': False, 'error': 'the audit write failed after the version was stored'}
+
+        conn._deploy_subcommand_handlers['add'] = wrote_then_answered
+        with pytest.raises(SessionChanged) as err:
+            await conn.on_rrext_deploy({'arguments': {'subcommand': 'add', 'pipeline': PIPE}})
+        assert 'read the deployment to see what stands' in str(err.value)
+        assert 'send it again' not in str(err.value).replace('before sending it again', '')
+
+        conn = _session_conn()
+        conn._deploy_subcommand_handlers['versions'] = _replacing(conn, {'versions': []})
+        with pytest.raises(SessionChanged, match='its answer was not sent: send it again'):
+            await conn.on_rrext_deploy({'arguments': {'subcommand': 'versions', 'projectId': 'proj-1'}})
+
+    @pytest.mark.asyncio
     async def test_a_failure_in_an_unchanged_session_is_still_its_own_error(self, account_stub, monkeypatch):
         """The dispatcher swaps nothing while the session is the one that asked: the detailed error stands."""
         from ai.modules.task.commands import cmd_deploy
@@ -2132,3 +2162,135 @@ class TestSessionReplacedMidHandler:
         conn = _session_conn()
         with pytest.raises(ValueError, match='store down'):
             await conn.on_rrext_deploy({'arguments': {'subcommand': 'add', 'pipeline': PIPE}})
+
+
+def _refresh_session(conn) -> None:
+    """A second `auth` that refreshes the same person's token: the epoch moves, the person and their rights do not."""
+    conn._session_epoch += 1
+    conn._account_info = _account_info()
+
+
+class TestAnswersGoOnlyToTheSessionThatAsked:
+    """R324: a rail read awaits the registry, then describes its rows with the connection's identity. Its answer
+    goes back only while the same principal holds the connection (a refresh of the same person with the same
+    rights does), and a refusal after a change was made says what stands instead of "send it again".
+    """
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ('door', 'subcommand', 'args', 'read'),
+        [
+            ('on_rrext_deploy', 'versions', {'projectId': 'proj-1'}, 'deployments_versions'),
+            ('on_rrext_deploy', 'history', {'projectId': 'proj-1', 'teamId': '=team/team-1'}, 'deployments_history'),
+            ('on_rrext_deploy_pipe', 'get', {'projectId': 'proj-1', 'teamId': '=team/team-1'}, 'deployments_get'),
+        ],
+    )
+    async def test_a_read_answers_no_one_once_another_person_holds_the_connection(
+        self, account_stub, door, subcommand, args, read
+    ):
+        from ai.modules.task.types import SessionChanged
+
+        conn = _session_conn()
+        answer = getattr(account_stub, read).return_value
+        setattr(account_stub, read, _replacing(conn, answer))
+
+        with pytest.raises(SessionChanged, match='its answer was not sent: send it again'):
+            await getattr(conn, door)({'arguments': {'subcommand': subcommand, **args}})
+
+    @pytest.mark.asyncio
+    async def test_a_read_spanning_a_refresh_of_the_same_persons_session_is_answered(self, account_stub):
+        conn = _session_conn()
+        answer = account_stub.deployments_get.return_value
+
+        async def refreshed(*args, **kwargs):
+            _refresh_session(conn)
+            return answer
+
+        account_stub.deployments_get = refreshed
+        result = await conn.on_rrext_deploy_pipe(
+            {'arguments': {'subcommand': 'get', 'projectId': 'proj-1', 'teamId': '=team/team-1'}}
+        )
+        assert result['body']['projectId'] == 'proj-1'
+
+    @pytest.mark.asyncio
+    async def test_a_deploy_spanning_a_refresh_of_the_same_persons_session_is_made_and_answered(
+        self, account_stub, monkeypatch
+    ):
+        """A refresh of the same person's token during the add is no change: the one-step deploy is made and answered."""
+        from ai.modules.task.commands import cmd_deploy
+
+        account_stub.review_ladder = False
+        conn = _make_conn(_account_info())
+        conn._session_epoch = 0
+
+        async def written_then_refreshed(org_id, user_id, entry, bundle, store_block):
+            _refresh_session(conn)
+            return []
+
+        monkeypatch.setattr(cmd_deploy, 'write_pipe_content', written_then_refreshed)
+        await conn._deploy_add_pipe({}, {'pipeline': PIPE, 'deployTo': '=team/team-1'})
+
+        account_stub.deployments_deploy.assert_awaited_once()
+        conn.build_response.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_a_failure_spanning_a_refresh_of_the_same_persons_session_is_still_its_own_error(
+        self, account_stub, monkeypatch
+    ):
+        """The dispatcher swaps a failure for "the session changed" only when another principal holds the connection."""
+        from ai.modules.task.commands import cmd_deploy
+
+        conn = _session_conn()
+
+        async def refreshed_then_failed(*args, **kwargs):
+            _refresh_session(conn)
+            raise RuntimeError('store down')
+
+        monkeypatch.setattr(cmd_deploy, 'write_pipe_content', refreshed_then_failed)
+        with pytest.raises(ValueError, match='store down'):
+            await conn.on_rrext_deploy({'arguments': {'subcommand': 'add', 'pipeline': PIPE}})
+
+    @pytest.mark.asyncio
+    async def test_a_refresh_that_takes_a_teams_permission_away_is_a_change(self, account_stub):
+        from ai.modules.task.types import SessionChanged
+
+        conn = _session_conn()
+        answer = account_stub.deployments_get.return_value
+
+        async def demoted(*args, **kwargs):
+            conn._session_epoch += 1
+            conn._account_info = _account_info(teams=[{'id': 'team-1', 'name': 'Development', 'permissions': []}])
+            return answer
+
+        account_stub.deployments_get = demoted
+        with pytest.raises(SessionChanged):
+            await conn.on_rrext_deploy_pipe(
+                {'arguments': {'subcommand': 'get', 'projectId': 'proj-1', 'teamId': '=team/team-1'}}
+            )
+
+    @pytest.mark.asyncio
+    async def test_a_delete_made_before_the_session_changed_says_it_was_made(self, account_stub):
+        from ai.modules.task.types import SessionChanged
+
+        conn = _session_conn()
+        account_stub.deployments_delete_version = _replacing(conn, {'deleted': True})
+        with pytest.raises(SessionChanged) as refused:
+            await conn._deploy_delete({}, {'projectId': 'proj-1', 'version': 2})
+        assert 'after the change was made' in str(refused.value)
+        assert 'send it again' not in str(refused.value)
+
+    @pytest.mark.asyncio
+    async def test_a_run_started_before_the_session_changed_says_it_is_the_previous_sessions(
+        self, account_stub, monkeypatch
+    ):
+        from ai.modules.task.types import SessionChanged
+
+        conn = _session_conn()
+        conn._server.control_by_key = MagicMock(return_value=SimpleNamespace(control_id='c1', address='acme.proj-1'))
+        monkeypatch.setattr(
+            'ai.modules.task.task_server_facade.start_server_task_as_team', AsyncMock(return_value='key-1')
+        )
+        monkeypatch.setattr(pipe_mod, 'listing_of', AsyncMock(return_value=None))
+        account_stub.deployments_mark_run = _replacing(conn)
+        with pytest.raises(SessionChanged, match="it is the previous session's"):
+            await conn._deploy_run({}, {'projectId': 'proj-1', 'teamId': '=team/team-1', 'sourceId': 's1'})

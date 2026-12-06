@@ -26,7 +26,7 @@ Ollame binding for the ChatLLM.
 """
 
 from typing import Any, Dict
-from ai.common.chat import ChatBase, UNBOUND_MODEL
+from ai.common.chat import KEYLESS_API_KEY, ChatBase, UNBOUND_MODEL
 from langchain_openai import ChatOpenAI
 
 
@@ -51,10 +51,15 @@ class Chat(ChatBase):
         # Get the nodes configuration
         config = self._config
 
-        # Get the api key, don't save it
-        apikey = config.get('apikey', 'dummy-key')
+        # Get the api key, don't save it. Ollama takes any key, so an unset or blank
+        # one becomes the fixed local key: given None, ChatOpenAI and the openai SDK
+        # would read OPENAI_API_KEY (R424)
+        apikey = config.get('apikey')
+        if not isinstance(apikey, str) or not apikey.strip():
+            apikey = KEYLESS_API_KEY
 
-        # Get the api key, don't save it
+        # Get the server address, always passed to ChatOpenAI: left out, it would
+        # read OPENAI_API_BASE or OPENAI_BASE_URL
         serverbase = config['serverbase']
 
         if not serverbase.rstrip('/').endswith('/v1'):

@@ -526,15 +526,14 @@ class IInstance(IInstanceBase):
         self._media_abort_all()
 
     def close(self):
-        """Drop every stream the object left unfinished: its write handle and its partial file.
+        """Drop every stream the object left unfinished: its write handle, uncommitted.
 
         Runs for every object, completed, failed or cancelled alike, and no further
         object may open to sweep it: without this a run whose final object is cut off
-        leaves its partial file in the store for good — a truncated file under
-        ``unique``/``skip``, an orphaned ``.part-*`` under ``overwrite``.
+        leaves its write handle open until the call ends.
         """
-        # A stream still in flight never got its END: abort it, which closes its
-        # handle and deletes what it wrote (the staging sibling under overwrite)
+        # A stream still in flight never got its END: abort it, which discards its
+        # handle, so nothing it wrote reaches the store
         self._media_abort_all()
 
     def writeDocuments(self, documents):
@@ -574,21 +573,31 @@ class IInstance(IInstanceBase):
         return _ext_from_mime(mime) or self._sink_source_ext() or '.bin'
 
     def _media_abort(self, kind: str) -> None:
-        """Discard an in-flight stream (e.g. a fresh BEGIN before the previous END)."""
+        """Discard an in-flight stream (e.g. a fresh BEGIN before the previous END).
+
+        The write handle is discarded, never committed (``files.discard_write``):
+        what the stream wrote never becomes visible, on any backend (a filesystem
+        temporary removed, an S3 multipart upload aborted, Azure blocks never
+        committed), and the path keeps what it held before. So there is nothing
+        to delete: deleting the path would remove a file the stream never
+        touched (an ``overwrite`` written in place, when the whitelist rejects
+        the staging sibling).
+        """
         # Take the lane's stream out first, so nothing revisits it whatever fails below
         streams = getattr(self, '_media_streams', None)
         if not streams:
             return
         st = streams.pop(kind, None)
         if st and st.get('handle') is not None:
-            # Best-effort close, then best-effort delete — separately, so a
-            # failed close never strands the partial file in the store. Neither
-            # raises: close() runs this, and must not stop the nodes after it.
+            # Best-effort, and never raises: close() runs this, and must not stop the nodes after it.
+            # A discard that fails leaves nothing visible either: the binding's end discards the handle
             try:
-                self.files.close_write(st['handle'])
+                self.files.discard_write(st['handle'])
             except Exception as e:
-                warning(f'tool_filesystem: could not close the write handle of an unfinished {kind} stream: {e}')
-            self._discard_partial(st)
+                warning(
+                    f'tool_filesystem: could not discard the write handle of an unfinished {kind} stream: '
+                    f'{type(e).__name__}'
+                )
 
     def _staging_path(self, path: str) -> str:
         """A sibling path to stream into before it replaces ``path``.
@@ -609,9 +618,11 @@ class IInstance(IInstanceBase):
     def _write_path_for(self, path: str) -> str:
         """Where the stream's bytes actually go.
 
-        Only ``overwrite`` stages: ``open_write`` truncates the destination, so the bytes
-        go to a sibling and rename in on success, keeping the existing file until a
-        complete one can replace it. ``unique`` and ``skip`` probed their path free.
+        Only ``overwrite`` stages: the bytes go to a sibling and rename in on success,
+        keeping the existing file until a complete one can replace it. The files door
+        no longer truncates at open on any backend (the write replaces the target at
+        close, and an aborted one is discarded), so the staging is a belt, not the only
+        guard. ``unique`` and ``skip`` probed their path free.
 
         Args:
             path: The final destination.

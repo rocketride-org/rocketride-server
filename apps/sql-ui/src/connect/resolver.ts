@@ -316,6 +316,13 @@ export async function resolveEndpoint(client: RocketRideClient, conn: SavedSqlCo
 		// started once more, and attached to one again, refused, so no
 		// statement runs against the settings the record no longer holds
 		if (attachedToOtherSettings(started)) {
+			// The control may be the one this endpoint's holders already use:
+			// its cached address goes first, so a restart that fails or is
+			// refused leaves no holder on a stopped control (R352)
+			if (addresses.get(key) === started.token) {
+				addresses.delete(key);
+				startedAs.delete(key);
+			}
 			try {
 				await client.terminate(started.token);
 			} catch (err) {

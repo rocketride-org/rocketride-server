@@ -378,7 +378,11 @@ ErrorOr<Credential> credential(const json::Value &value,
     for (auto at = url.find(LabelPlaceholder); at != Text::npos;
          at = url.find(LabelPlaceholder, at + label.size()))
         url.replace(at, sizeof(LabelPlaceholder) - 1, label);
-    return Credential{_mv(url), _mv(label)};
+    // The connection it runs on (R377): a node's own state is keyed by it
+    Text connection;
+    if (value.isMember("connection") && value["connection"].isString())
+        connection = value["connection"].asString();
+    return Credential{_mv(url), _mv(label), _mv(connection)};
 }
 
 //-------------------------------------------------------------------------
@@ -421,7 +425,8 @@ ErrorOr<NodeCredential> nodeCredential(const store::IServiceConfig &config,
                      "section carries none");
 
     return NodeCredential{_mv(credential->url), _mv(credential->label),
-                          proxy->token, proxy->ca, proxy->scheme()};
+                          proxy->token,           proxy->ca,
+                          proxy->scheme(),        _mv(credential->connection)};
 }
 
 //-------------------------------------------------------------------------
@@ -454,6 +459,46 @@ json::Value redacted(const json::Value &task) noexcept {
             if (isSecretKey(name)) egress[name] = Redacted;
     }
     return copy;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		The binding current on this thread (R396), one per thread: set by
+///		BindingScope where the engine dispatches a binding's call
+//-------------------------------------------------------------------------
+namespace {
+thread_local SharedBinding t_binding;
+}  // namespace
+
+//-------------------------------------------------------------------------
+/// @details
+///		The binding current on this thread: the correlationId of the
+///		request its work is for, or empty for engine-level work
+//-------------------------------------------------------------------------
+Text currentBinding() noexcept { return t_binding ? *t_binding : Text{}; }
+
+//-------------------------------------------------------------------------
+/// @details
+///		What a C++ egress client sends in BindingHeader: the binding
+///		current on this thread, or NoBinding for engine-level work, so a
+///		hooked request always names a binding part (R396)
+//-------------------------------------------------------------------------
+Text sentBinding() noexcept {
+    if (!t_binding || t_binding->empty()) return Text{NoBinding};
+    return *t_binding;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Make a binding current on this thread
+///	@param[in]	binding
+///		The binding, or null for none
+///	@returns
+///		The binding it replaces
+//-------------------------------------------------------------------------
+SharedBinding exchangeBinding(SharedBinding binding) noexcept {
+    std::swap(t_binding, binding);
+    return binding;
 }
 
 }  // namespace engine::egress

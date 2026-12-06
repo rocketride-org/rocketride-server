@@ -180,6 +180,12 @@ class IServiceEndpoint(Protocol):
                 never named by its id, and a tree no pipe holds any more is
                 refused. An instance kept after its call ended is refused
                 (RuntimeError, R325): it acts for no caller any more.
+
+        Returns:
+            The pipe, held to this binding as a node's ``self.instance`` is
+            (R351): kept and used after its ``putPipe`` it is refused
+            (RuntimeError), and a second ``putPipe`` of it is refused too, as
+            its slot may already serve another call.
         """
         ...
 
@@ -256,9 +262,9 @@ class IEndpointBase:
         of the child processes it starts. Work inside a binding uses the
         instance's own ``self.process``.
         """
-        from .process import process_api_of
+        from .process import _process_api_of
 
-        return process_api_of(self)
+        return _process_api_of(self)
 
     def beginEndpoint(self) -> None:
         """
@@ -380,7 +386,7 @@ def _close_pools(node_global: Any, abandon: bool = False) -> None:
     Close the pools a node global defined on ``self.process.iglobal``, if it made any.
 
     The pools serve every control that shares the node global, so closing
-    them is engine work (``rocketlib.process.engine_work``), never the
+    them is engine work (``rocketlib.process._engine_work``), never the
     request that happened to end the node global.
 
     Args:
@@ -390,9 +396,9 @@ def _close_pools(node_global: Any, abandon: bool = False) -> None:
     """
     api = node_global.__dict__.get('_rr_process_api')
     if api is not None:
-        from .process import engine_work
+        from .process import _engine_work
 
-        with engine_work():
+        with _engine_work():
             api.close(abandon)
 
 
@@ -407,7 +413,7 @@ def _global_hook(fn: Callable[..., Any], name: str) -> Callable[..., Any]:
 
     A node global is built and ended inside whichever request touches it
     first or last, but it serves every control that shares it: the hook runs
-    with no request current (``rocketlib.process.engine_work``). After the
+    with no request current (``rocketlib.process._engine_work``). After the
     outermost ``endGlobal`` the node global's pools close, however it ended;
     a subclass hook calling ``super()`` into the same hook runs the base's
     hook plain. Each hook is tracked on its own, so an ``endGlobal`` called
@@ -431,11 +437,12 @@ def _global_hook(fn: Callable[..., Any], name: str) -> Callable[..., Any]:
         if key in running:
             return fn(self, *args, **kwargs)
 
-        from .process import engine_work
+        from .process import _defining_pools, _engine_work
 
         token = _IN_GLOBAL_HOOK.set(running | {key})
         try:
-            with engine_work():
+            # Pools are defined in beginGlobal alone (R389)
+            with _engine_work(), _defining_pools(name == 'beginGlobal'):
                 try:
                     return fn(self, *args, **kwargs)
                 except BaseException:
@@ -611,9 +618,9 @@ class IGlobalBase:
         on ``self.process.iglobal`` belong to this node global and close after
         its ``endGlobal``.
         """
-        from .process import process_api_of
+        from .process import _process_api_of
 
-        return process_api_of(self)
+        return _process_api_of(self)
 
     def __init_subclass__(cls, **kwargs):
         """Run the subclass's ``beginGlobal`` and ``endGlobal`` as engine work, and close its pools after ``endGlobal``."""
@@ -1619,9 +1626,9 @@ class IInstanceBase:
         Each call charges the request current when it is made, which inside a
         binding's work is this binding's request.
         """
-        from .process import process_api_of
+        from .process import _process_api_of
 
-        return process_api_of(self.IGlobal if self.IGlobal is not None else self)
+        return _process_api_of(self.IGlobal if self.IGlobal is not None else self)
 
     @property
     def state(self) -> NodeState:
