@@ -208,6 +208,32 @@ def test_the_gate_names_the_bindings_caller_and_remembers_the_allow_per_paying_u
         set_pending_caller(None)
 
 
+def test_an_allow_for_one_control_never_answers_for_another_with_the_same_org_and_address(channel):
+    """R525: EaaS checks the org a binding's control pays from, which the caller's orgId does not name.
+
+    Two controls on one shared engine carry the same orgId and address (a
+    caller who switched active org holds a control that still pays its old
+    org; another caller's control pays that org): each is asked, and the
+    allow is remembered for its own control only.
+    """
+    from ai.modules.data.caller_context import set_pending_caller
+
+    stamp = {'userId': 'u-a', 'orgId': 'org-a', 'address': 'acme.docBrain.chat', 'rung': 'public'}
+    try:
+        set_pending_caller({**stamp, 'controlId': 'control-pays-b', 'correlationId': 'c' * 32})
+        data_server.require_credit()
+        set_pending_caller({**stamp, 'controlId': 'control-pays-a', 'correlationId': 'd' * 32})
+        data_server.require_credit()
+        assert channel.asked == ['spend.check', 'spend.check']
+        # Each control's own allow still stands for its window
+        data_server.require_credit()
+        set_pending_caller({**stamp, 'controlId': 'control-pays-b', 'correlationId': 'e' * 32})
+        data_server.require_credit()
+        assert channel.asked == ['spend.check', 'spend.check']
+    finally:
+        set_pending_caller(None)
+
+
 # ---------------------------------------------------------------------------
 # The subscription to a paid listing (plan 8.4, the engine-side backstop)
 # ---------------------------------------------------------------------------
