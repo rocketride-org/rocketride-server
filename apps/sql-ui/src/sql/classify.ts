@@ -61,7 +61,8 @@ import type { KeywordSite } from './split';
  * What a statement does, by text pattern.
  *
  * - `read` — returns rows and changes nothing (SELECT, SHOW, EXPLAIN, DESCRIBE).
- * - `write` — changes rows (INSERT, UPDATE, DELETE, REPLACE, MERGE, TRUNCATE).
+ * - `write` — changes rows (INSERT, UPDATE, DELETE, REPLACE, MERGE, TRUNCATE),
+ *   or sends a SELECT's rows into a table, a file or variables (`SELECT ... INTO`).
  * - `ddl` — changes the schema (CREATE, ALTER, DROP, RENAME).
  * - `tx` — transaction control, which has no effect through this app's
  *   per-call autocommit execution path.
@@ -97,6 +98,15 @@ const TX_LEADERS = /^(begin|start\s+transaction|commit|rollback|savepoint|releas
 /** `SET` forms that are transaction control rather than a session variable. */
 const TX_SET = /^set\s+(?:session\s+|global\s+|local\s+)?(?:autocommit|transaction)\b/i;
 
+/** PostgreSQL's `ABORT` and `PREPARE TRANSACTION`. */
+const TX_POSTGRES = /^(?:abort|prepare\s+transaction)\b/i;
+
+/** PostgreSQL's `END [WORK | TRANSACTION] [AND [NO] CHAIN]`; elsewhere a lone END closes a compound statement. */
+const TX_POSTGRES_END = /^end(?:\s+(?:work|transaction))?(?:\s+and\s+(?:no\s+)?chain)?$/i;
+
+/** MySQL's XA statements and `SET @@[scope.]autocommit`. */
+const TX_MYSQL = /^(?:xa\s+(?:start|begin|end|prepare|commit|rollback|recover)\b|set\s+@@(?:(?:session|global|local)\.)?autocommit\b)/i;
+
 /**
  * The `EXPLAIN` prefix: the keyword, an optional parenthesised option list, and
  * any bare option words before the statement being explained.
@@ -111,6 +121,19 @@ const EXPLAIN_PREFIX = /^explain\s*(?:\([^)]*\)\s*)?(?:(?:analyz[se]|verbose|ext
  * unbounded under a meta line that says otherwise.
  */
 export const CTE_WRITE_WORDS = ['insert', 'update', 'delete', 'merge', 'replace'];
+
+/**
+ * Whether a read-led statement sends its rows into a table, a file or
+ * variables (`SELECT ... INTO`): an `into` in code, at any depth. Shared with
+ * the row-limit rule in `batch.ts`.
+ *
+ * @param sql - The statement.
+ * @param dialect - The engine dialect.
+ * @returns True when the statement carries an INTO in code.
+ */
+export function selectsInto(sql: string, dialect: SqlDialect = 'unknown'): boolean {
+	return keywordSites(sql, ['into'], dialect).length > 0;
+}
 
 /**
  * Keywords that can lead a statement, whether it is the one a `WITH` chain
@@ -239,10 +262,13 @@ export function classifyStatement(sql: string, dialect: SqlDialect = 'unknown'):
 
 	if (TX_SET.test(head)) return 'tx';
 	if (TX_LEADERS.test(head)) return 'tx';
-	if (READ_LEADERS.test(head)) return 'read';
+	if ((dialect === 'postgres' || dialect === 'unknown') && TX_POSTGRES.test(head)) return 'tx';
+	if (dialect === 'postgres' && TX_POSTGRES_END.test(head)) return 'tx';
+	if ((dialect === 'mysql' || dialect === 'unknown') && TX_MYSQL.test(head)) return 'tx';
+	if (READ_LEADERS.test(head)) return /^select\b/i.test(head) && selectsInto(head, dialect) ? 'write' : 'read';
 	if (WRITE_LEADERS.test(head)) return 'write';
 	if (DDL_LEADERS.test(head)) return 'ddl';
-	if (/^with\b/i.test(head)) return keywordSites(head, CTE_WRITE_WORDS, dialect).length > 0 ? 'write' : 'read';
+	if (/^with\b/i.test(head)) return keywordSites(head, CTE_WRITE_WORDS, dialect).length > 0 || selectsInto(head, dialect) ? 'write' : 'read';
 	return 'other';
 }
 
