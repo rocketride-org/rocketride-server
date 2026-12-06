@@ -115,7 +115,9 @@ key is dropped from the node.
 `firestore` connection reaches `firestore.googleapis.com` only, and
 `FIRESTORE_EMULATOR_HOST` no longer reroutes the node: when it is set in the
 engine's environment the node names the variable at start (never its value)
-and still sends every call through its connection.
+and still sends every call through its connection. This is a stated loss,
+accepted by Rod (2026-12-05); reaching the emulator through a connection is
+plan row R483.
 
 Saving the node never contacts Google, opens a connection or reads a key; it
 checks the configuration's shape, warns when the Project ID or the collection

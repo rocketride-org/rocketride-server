@@ -100,8 +100,8 @@ will be when engines run in containers:
   be reachable at `localhost`: give the connection an address the RocketRide server can
   reach.
 
-Whether these stay out of reach is pending a decision by Rod; the private-address one
-joins the two stated before it.
+These are accepted as stated losses (Rod, 2026-12-05); a per-connection switch to reach
+them is plan row R481.
 
 ## Notes
 

@@ -157,8 +157,8 @@ through the egress proxy, which does not reach two of those addresses:
 - A LlamaCloud on a private or loopback address (`localhost` included) while
   the server's `egress.allow_private` is off: the proxy refuses it.
 
-These reaches are pending a decision by Rod, together with the same ones for
-the Cognee node. Today every engine is a subprocess of the server, so
+These are accepted as stated losses (Rod, 2026-12-05), as the same ones for
+the Cognee node are; a per-connection switch to reach them is plan row R481. Today every engine is a subprocess of the server, so
 `localhost` means the same machine it did. Once engines run in containers (a
 runtime not built yet), `localhost` will mean the server host, where the proxy
 runs, not the engine's own container.

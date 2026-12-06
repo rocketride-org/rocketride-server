@@ -92,8 +92,8 @@ now, and a third will be when engines run in containers:
   reachable at `localhost`: give the connection an address the RocketRide server can
   reach.
 
-Whether these stay out of reach is pending a decision by Rod, alongside the same losses
-in `tool_cognee`.
+These are accepted as stated losses (Rod, 2026-12-05), as the same losses in
+`tool_cognee` are; a per-connection switch to reach them is plan row R481.
 
 ### Errors
 
