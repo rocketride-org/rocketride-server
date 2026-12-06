@@ -361,6 +361,645 @@ TEST_CASE("PipelineConfig::secureParameters::onlyDeclaredNamesRestored") {
     }
 }
 
+namespace {
+// A selector over a leaf: the selector's path, the branch the leaf needs, the
+// branch an absent selector stands for, and the branch block's path prefix
+struct SweepStep {
+    Text selector;
+    Text branch;
+    Text fallback;
+    Text block;
+};
+
+// A leaf of a resolved schema: the selectors over it, and its type
+struct SweepLeaf {
+    std::vector<SweepStep> steps;
+    Text type;
+};
+
+// A loaded node with a secret path: its secret paths as the engine registers
+// them, and every leaf of its resolved schema
+struct SweepService {
+    Text type;
+    IServices::ServiceDefinitionPtr def = nullptr;
+    std::vector<Text> secrets;
+    std::map<Text, SweepLeaf> leaves;
+};
+
+// Walks a resolved schema level, recording each leaf with the selectors over
+// it. A branch block sits beside its selector; a leaf listed in every branch
+// is hoisted to the selector's level and appears in each branch with that
+// path, so a branch counts only for a leaf inside its block
+void sweepLeaves(const json::Value &properties, std::vector<SweepStep> &chain,
+                 std::map<Text, SweepLeaf> &leaves) {
+    if (!properties.isArray()) return;
+    for (const auto &field : properties) {
+        if (!field.isObject()) continue;
+        Text path =
+            field["path"].isString() ? field["path"].asString() : Text{};
+        if (path && !leaves.count(path)) {
+            SweepLeaf leaf;
+            leaf.type =
+                field["type"].isString() ? field["type"].asString() : Text{};
+            for (const auto &step : chain)
+                if (path.startsWith(step.block)) leaf.steps.push_back(step);
+            leaves[path] = _mv(leaf);
+        }
+
+        if (field["properties"].isArray() && !field.isMember("enum")) {
+            sweepLeaves(field["properties"], chain, leaves);
+            continue;
+        }
+
+        const auto &branches = field["enum"];
+        if (!branches.isObject() || !path) continue;
+        auto dot = path.find_last_of('.');
+        Text parent = dot == Text::npos ? Text{} : path.substr(0, dot + 1);
+        Text fallback =
+            field["default"].isString() ? field["default"].asString() : Text{};
+        for (const auto &branch : branches.getMemberNames()) {
+            chain.push_back(
+                {path, Text{branch}, fallback, _ts(parent, Text{branch}, ".")});
+            sweepLeaves(branches[branch]["properties"], chain, leaves);
+            chain.pop_back();
+        }
+    }
+}
+
+// Every loaded node that registers a secret path, from the logical types the
+// engine lists (getServiceSchemas) and each one's own definition
+std::vector<SweepService> secretServices() {
+    std::vector<SweepService> services;
+    auto schemas = IServices::getServiceSchemas(true);
+    REQUIRE_NO_ERROR(schemas);
+    for (const auto &type : schemas->getMemberNames()) {
+        auto def = IServices::getServiceDefinition(Text{type});
+        REQUIRE_NO_ERROR(def);
+
+        SweepService service;
+        service.type = Text{type};
+        service.def = *def;
+        for (const auto &[path, kind] : service.def->secureParameters)
+            if (kind == PARAM_TYPE::SECURE) service.secrets.push_back(path);
+        if (service.secrets.empty()) continue;
+
+        std::vector<SweepStep> chain;
+        const auto &schema = service.def->serviceSchema;
+        sweepLeaves(schema["properties"], chain, service.leaves);
+        services.push_back(_mv(service));
+    }
+    return services;
+}
+
+// A JSON string
+json::Value jsonText(const Text &text) {
+    json::Value value;
+    value = text;
+    return value;
+}
+
+// A distinct value for a secret leaf of the given type: an object or array
+// leaf holds its marker inside, so a leaf of either comes back whole
+json::Value sweepValue(const Text &type, const Text &marker) {
+    if (type == "array") {
+        json::Value value(json::arrayValue);
+        value.append(jsonText(marker));
+        return value;
+    }
+    if (type == "object") {
+        json::Value value(json::objectValue);
+        value["value"] = marker;
+        return value;
+    }
+    return jsonText(marker);
+}
+
+// Whether a config selects every branch over a leaf; an absent selector
+// stands for its default
+bool sweepSelected(const json::Value &config, const SweepLeaf &leaf) {
+    for (const auto &step : leaf.steps) {
+        const auto *value = engine::store::findNested(config, step.selector);
+        Text chosen = value && value->isString() ? Text{value->asString()}
+                                                 : step.fallback;
+        if (chosen != step.branch) return false;
+    }
+    return true;
+}
+
+// The listed names of a component's secure block
+std::set<Text> listedNames(const json::Value &component) {
+    std::set<Text> names;
+    for (const auto &name : component["config"]["secureParameters"]["secure"])
+        names.insert(Text{name.asString()});
+    return names;
+}
+}  // namespace
+
+//-----------------------------------------------------------------------------
+// F26 sweep over the shipped nodes. A decrypt restores only a name the node's
+// definition declares secret, so a definition that misjudged what a node
+// declares would leave a real pipe without its key. Every loaded node with a
+// secret path goes through the engine's own validate (decrypt -> validate ->
+// encrypt, as rrext_validate runs it), then the launch's resolve and its
+// decrypt: no value may come back in plain text, and every value must come
+// back at its path. One component per secret path, every secret path holding
+// its own value, the selectors over that path choosing its branch. The
+// passes are the ways a component names its node: by its provider, with
+// config.type as well, with a config.type that names no service, and with
+// its provider in another case
+//-----------------------------------------------------------------------------
+TEST_CASE("PipelineConfig::secureParameters::shippedNodesSweep") {
+    const auto services = secretServices();
+    size_t paths = 0;
+    for (const auto &service : services) paths += service.secrets.size();
+    WARN(_ts("F26 sweep: ", services.size(), " services with a secret path, ",
+             paths, " secret paths"));
+
+    // About 30 shipped nodes still keep a live secret: a sweep that loaded
+    // none of them must fail, not pass empty
+    REQUIRE(services.size() >= 30);
+
+    Text naming;
+    SECTION("named by its provider") { naming = "provider"; }
+    SECTION("named by config.type too") { naming = "type"; }
+    SECTION("with a config.type that names no service") {
+        naming = "unknownType";
+    }
+    SECTION("with its provider in another case") { naming = "case"; }
+
+    json::Value root = R"({"pipeline":{"components":[]}})"_json;
+    root["pipeline"]["version"] = IServices::VERSION;
+
+    // The components, and each one's values by path
+    std::vector<std::map<Text, json::Value>> expected;
+    std::vector<Text> markers;
+    for (const auto &service : services) {
+        for (const auto &target : service.secrets) {
+            json::Value config(json::objectValue);
+            std::map<Text, json::Value> values;
+            for (const auto &secret : service.secrets) {
+                Text marker = _ts("f26-sweep-", markers.size(), "-");
+                markers.push_back(marker);
+                auto leaf = service.leaves.find(secret);
+                auto value = sweepValue(
+                    leaf == service.leaves.end() ? Text{} : leaf->second.type,
+                    marker);
+                engine::store::setNested(config, secret, value);
+                values[secret] = value;
+            }
+
+            // The selectors over this path choose its branch
+            auto leaf = service.leaves.find(target);
+            REQUIRE((leaf != service.leaves.end()));
+            for (const auto &step : leaf->second.steps)
+                engine::store::setNested(config, step.selector,
+                                         jsonText(step.branch));
+
+            if (naming == "type") config["type"] = service.type;
+            if (naming == "unknownType") config["type"] = "f26_no_such_service";
+
+            json::Value component(json::objectValue);
+            component["id"] = _ts("c", expected.size());
+            component["provider"] = naming == "case"
+                                        ? Text{Text{service.type}.upperCase()}
+                                        : service.type;
+            component["config"] = config;
+            root["pipeline"]["components"].append(component);
+            expected.push_back(_mv(values));
+        }
+    }
+
+    // The engine's own validate
+    auto response = validatePipelineOrComponent(root);
+    REQUIRE_NO_ERROR(response);
+    const json::Value &answer = *response;
+    INFO(answer["errors"].stringify());
+    REQUIRE_FALSE(answer.isMember("errors"));
+
+    // Nothing comes back in plain text
+    Text text = response->stringify();
+    for (const auto &marker : markers) {
+        INFO(marker);
+        CHECK_FALSE(text.contains(marker));
+    }
+
+    // Every value is sealed again, listed by its path
+    auto &validated = (*response)["pipeline"]["components"];
+    REQUIRE(validated.size() == expected.size());
+    for (json::ArrayIndex index = 0; index < expected.size(); ++index) {
+        INFO(validated[index]["provider"].asString());
+        auto listed = listedNames(validated[index]);
+        CHECK(listed.size() == expected[index].size());
+        for (const auto &[path, value] : expected[index]) {
+            INFO(path);
+            CHECK(listed.count(path) == 1u);
+        }
+    }
+
+    // The launch's resolve and its decrypt put every value back at its path
+    PipelineConfig resolved(*response);
+    REQUIRE_NO_ERROR(resolved.resolveSecureParameters());
+    PipelineConfig decrypted(*response);
+    REQUIRE_NO_ERROR(decrypted.decrypt());
+    for (json::ArrayIndex index = 0; index < expected.size(); ++index) {
+        auto &resolvedConfig = resolved.components()[index]["config"];
+        auto &decryptedConfig = decrypted.components()[index]["config"];
+        INFO(validated[index]["provider"].asString());
+        CHECK_FALSE(resolvedConfig.isMember("secureParameters"));
+        for (const auto &[path, value] : expected[index]) {
+            INFO(path);
+            const auto *fromResolve =
+                engine::store::findNested(resolvedConfig, path);
+            const auto *fromDecrypt =
+                engine::store::findNested(decryptedConfig, path);
+            CHECK((fromResolve && *fromResolve == value));
+            CHECK((fromDecrypt && *fromDecrypt == value));
+        }
+    }
+}
+
+//-----------------------------------------------------------------------------
+// A pipe saved by the engine before the path-addressed stored tree (plan
+// 5.6.2, the shipped engine) kept a node's secrets in its profile block,
+// listed by the field's short name; the converter lifts that block to the
+// config root unchanged, so the name reaches the decrypt bare ("password")
+// while the node now declares the secret at a branch or group path
+// ("userpass.password"). Before F26 the decrypt put the bare name back at the
+// root, an unknown key that failed the node's start (and that validate
+// answered in plain text); with only declared names restored it was not put
+// back at all, a key silently lost. A bare name now comes back at the secret
+// path it stands for: the one of that name, or the one on the branches the
+// config selects. This runs every shipped node's dotted secret path through
+// that shape
+//-----------------------------------------------------------------------------
+TEST_CASE("PipelineConfig::secureParameters::shippedBareNames") {
+    const auto services = secretServices();
+    REQUIRE(services.size() >= 30);
+
+    size_t checked = 0, restored = 0;
+    for (const auto &service : services) {
+        const json::Value &definition = service.def->serviceDefinition;
+        const auto &legacy = definition["legacy"];
+        for (const auto &target : service.secrets) {
+            auto dot = target.find_last_of('.');
+            if (dot == Text::npos) continue;
+            Text bare = target.substr(dot + 1);
+
+            // A name the node declares itself, or drops or moves to a
+            // connection, stands for no other path
+            if (service.leaves.count(bare)) continue;
+            if (legacy["credential"].isObject() &&
+                legacy["credential"].isMember(bare))
+                continue;
+            bool dropped = false;
+            if (legacy["dropped"].isArray())
+                for (const auto &name : legacy["dropped"])
+                    if (name.isString() && name.asString() == bare)
+                        dropped = true;
+            if (dropped) continue;
+            ++checked;
+
+            // The config selects the target's branches; another secret path
+            // of the same name, selected too, leaves the name standing for
+            // neither
+            json::Value config(json::objectValue);
+            const auto &leaf = service.leaves.at(target);
+            for (const auto &step : leaf.steps)
+                engine::store::setNested(config, step.selector,
+                                         jsonText(step.branch));
+            bool ambiguous = false;
+            for (const auto &secret : service.secrets) {
+                auto other = secret.find_last_of('.');
+                if (secret == target || other == Text::npos ||
+                    secret.substr(other + 1) != bare)
+                    continue;
+                if (sweepSelected(config, service.leaves.at(secret)))
+                    ambiguous = true;
+            }
+
+            // The block as the converter lifts it: the bare name, sealed
+            Text marker = _ts("f26-bare-", checked, "-");
+            json::Value values(json::objectValue);
+            values[bare] = marker;
+            config["secureParameters"]["secure"] =
+                json::Value(json::arrayValue);
+            config["secureParameters"]["secure"].append(jsonText(bare));
+            config["secureParameters"]["token"] = sealed(values.stringify());
+            json::Value component(json::objectValue);
+            component["id"] = "c1";
+            component["provider"] = service.type;
+            component["config"] = config;
+
+            INFO(_ts(service.type, ": ", bare, " -> ", target));
+            auto decrypted = component;
+            REQUIRE_NO_ERROR(PipelineConfig::decryptComponent(decrypted));
+            const auto &out = decrypted["config"];
+            const auto *atRoot = engine::store::findNested(out, bare);
+            CHECK_FALSE(
+                (atRoot && atRoot->isString() && atRoot->asString() == marker));
+            const auto *found = engine::store::findNested(out, target);
+            if (ambiguous) {
+                CHECK_FALSE((found && found->isString() &&
+                             found->asString() == marker));
+                continue;
+            }
+            ++restored;
+            CHECK((found && found->isString() && found->asString() == marker));
+
+            // Validate seals it again under its path, in no plain text
+            json::Value root =
+                R"({"pipeline":{"version":1,"components":[]}})"_json;
+            root["pipeline"]["components"].append(component);
+            auto response = validatePipelineOrComponent(_mv(root));
+            REQUIRE_NO_ERROR(response);
+            CHECK_FALSE(response->stringify().contains(marker));
+            auto listed = listedNames((*response)["pipeline"]["components"][0]);
+            CHECK(listed == std::set<Text>{target});
+        }
+    }
+    WARN(_ts("F26 bare names: ", checked, " dotted secret paths checked, ",
+             restored, " restored from a bare name"));
+}
+
+//-----------------------------------------------------------------------------
+// A pipe saved before a provider was renamed (version 1: tool_falkordb is
+// graph_falkordb now, db_neo4j graph_neo4j). The launch upgrades a component
+// before it decrypts; the server's resolve (RR_PARAM_TOKEN_SECRET set) did
+// not, so with only declared names restored it found no definition for the
+// old name and dropped the block with every key in it. It now looks the
+// definition up by the upgraded name, and keeps the provider as written
+//-----------------------------------------------------------------------------
+TEST_CASE("PipelineConfig::secureParameters::upgradedProvider") {
+    const std::vector<std::pair<Text, Text>> renames = {
+        {"tool_falkordb", "graph_falkordb"}, {"db_neo4j", "graph_neo4j"}};
+
+    Text version;
+    SECTION("version 1") { version = "1"; }
+    SECTION("no version (0)") { version = "0"; }
+
+    for (const auto &[old, current] : renames) {
+        INFO(_ts(old, " -> ", current, ", version ", version));
+        auto def = IServices::getServiceDefinition(current);
+        REQUIRE_NO_ERROR(def);
+
+        // The node's secret paths and the leaves they sit on
+        std::vector<Text> secrets;
+        for (const auto &[path, kind] : (*def)->secureParameters)
+            if (kind == PARAM_TYPE::SECURE) secrets.push_back(path);
+        if (secrets.empty()) {
+            WARN(_ts(current, " keeps no secret now: nothing to check"));
+            continue;
+        }
+        std::map<Text, SweepLeaf> leaves;
+        std::vector<SweepStep> chain;
+        const auto &schema = (*def)->serviceSchema;
+        sweepLeaves(schema["properties"], chain, leaves);
+
+        // The component as the pipe saved it: the old provider, every secret
+        // path sealed, the first one's branch selected
+        json::Value config(json::objectValue);
+        for (const auto &step : leaves[secrets.front()].steps)
+            engine::store::setNested(config, step.selector,
+                                     jsonText(step.branch));
+        json::Value values(json::objectValue);
+        config["secureParameters"]["secure"] = json::Value(json::arrayValue);
+        for (const auto &secret : secrets) {
+            values[secret] = _ts("f26-upgraded-", secret, "-");
+            config["secureParameters"]["secure"].append(jsonText(secret));
+        }
+        config["secureParameters"]["token"] = sealed(values.stringify());
+        json::Value root = R"({"pipeline":{"components":[]}})"_json;
+        if (version == "1") root["pipeline"]["version"] = 1;
+        json::Value component(json::objectValue);
+        component["id"] = "c1";
+        component["provider"] = old;
+        component["config"] = config;
+        root["pipeline"]["components"].append(component);
+
+        // The server's resolve before a task file is written
+        PipelineConfig resolved(root);
+        REQUIRE_NO_ERROR(resolved.resolveSecureParameters());
+        auto &out = resolved.components()[0];
+        CHECK(out["provider"].asString() == old);
+        CHECK_FALSE(out["config"].isMember("secureParameters"));
+        for (const auto &secret : secrets) {
+            INFO(secret);
+            const auto *found =
+                engine::store::findNested(out["config"], secret);
+            CHECK((found && *found == values[secret]));
+        }
+
+        // The engine's validate upgrades it first, and answers no key
+        auto response = validatePipelineOrComponent(root);
+        REQUIRE_NO_ERROR(response);
+        const auto &validated = (*response)["pipeline"]["components"][0];
+        CHECK(validated["provider"].asString() == current);
+        for (const auto &secret : secrets) {
+            INFO(secret);
+            CHECK_FALSE(response->stringify().contains(
+                _ts("f26-upgraded-", secret, "-")));
+        }
+        CHECK(listedNames(validated).size() == secrets.size());
+    }
+}
+
+namespace {
+// A served node (a custom service) whose secrets sit under a selector's
+// branches and a group: password and an object secret under userpass, token
+// under both bearer and jwt (one name, two paths), a plain setting that an
+// older node may have sealed, and a group secret whose bare name the node
+// lists as dropped
+const auto BARE_NAME_SERVICES = R"([{
+    "title": "fixture_bare_secret",
+    "protocol": "fixture_bare_secret://",
+    "path": "nodes.fixture_bare_secret",
+    "prefix": "fixture_bare_secret",
+    "register": "filter", "node": "python", "classType": ["text"],
+    "capabilities": [], "lanes": {"text": ["text"]},
+    "icon": "data:image/svg+xml;base64,PHN2Zy8+",
+    "propertyDefinitions": {
+        "fixture_bare_secret.host": { "type": "string", "title": "Host" },
+        "fixture_bare_secret.plainkey": { "type": "string", "title": "Plain key" },
+        "fixture_bare_secret.user": { "type": "string", "title": "User" },
+        "fixture_bare_secret.password": { "type": "string", "title": "Password", "secret": true },
+        "fixture_bare_secret.headers": { "type": "object", "title": "Headers", "secret": true },
+        "fixture_bare_secret.token": { "type": "string", "title": "Token", "secret": true },
+        "fixture_bare_secret.oldkey": { "type": "string", "title": "Old key", "secret": true }
+    },
+    "properties": [
+        "fixture_bare_secret.host",
+        "fixture_bare_secret.plainkey",
+        {
+            "name": "auth",
+            "title": "Authentication",
+            "type": "string",
+            "default": "userpass",
+            "enum": {
+                "userpass": {
+                    "title": "User and password",
+                    "properties": ["fixture_bare_secret.user", "fixture_bare_secret.password", "fixture_bare_secret.headers"]
+                },
+                "bearer": { "title": "Bearer", "properties": ["fixture_bare_secret.token"] },
+                "jwt": { "title": "JWT", "properties": ["fixture_bare_secret.token"] },
+                "none": { "title": "None" }
+            }
+        },
+        { "name": "vault", "title": "Vault", "properties": ["fixture_bare_secret.oldkey"] }
+    ],
+    "legacy": { "selector": "profile", "default": "default", "profiles": { "default": {} }, "dropped": ["oldkey"] }
+}])"_json;
+
+// A fixture_bare_secret component with the given config, whose block lists
+// and seals `values` by their names
+json::Value bareComponent(json::Value config, const json::Value &values) {
+    json::Value component(json::objectValue);
+    component["id"] = "c1";
+    component["provider"] = "fixture_bare_secret";
+    auto &secure = config["secureParameters"];
+    secure["secure"] = json::Value(json::arrayValue);
+    for (const auto &name : values.getMemberNames())
+        secure["secure"].append(jsonText(Text{name}));
+    secure["token"] = sealed(values.stringify());
+    component["config"] = _mv(config);
+    return component;
+}
+
+// The text at a path of a component's config, or empty
+Text textAt(const json::Value &component, TextView path) {
+    const auto *value = engine::store::findNested(component["config"], path);
+    return value && value->isString() ? Text{value->asString()} : Text{};
+}
+}  // namespace
+
+//-----------------------------------------------------------------------------
+// A bare name (a pipe from before the path-addressed stored tree) comes back
+// at the secret path it stands for, on a served node as on a shipped one, and
+// only there: never at the root, never at a plain setting or a dropped key's
+// other path, never where two paths of that name are both or neither
+// selected
+//-----------------------------------------------------------------------------
+TEST_CASE("PipelineConfig::secureParameters::bareNames") {
+    auto scope = IServices::withCustomServices(BARE_NAME_SERVICES);
+    REQUIRE_NO_ERROR(scope);
+    REQUIRE_NO_ERROR(IServices::getServiceDefinition("fixture_bare_secret"));
+
+    const auto PASSWORD = R"({"password":"k-pass"})"_json;  // gitleaks:allow
+
+    SECTION("a bare name comes back at the one secret path of that name") {
+        auto component = bareComponent(json::objectValue, PASSWORD);
+        REQUIRE_NO_ERROR(PipelineConfig::decryptComponent(component));
+        REQUIRE(textAt(component, "userpass.password") == "k-pass");
+        REQUIRE_FALSE(component["config"].isMember("password"));
+    }
+
+    SECTION("an object secret comes back whole") {
+        auto component = bareComponent(
+            json::objectValue, R"({"headers":{"X-Key":"k-head"}})"_json);
+        REQUIRE_NO_ERROR(PipelineConfig::decryptComponent(component));
+        REQUIRE(textAt(component, "userpass.headers.X-Key") == "k-head");
+        REQUIRE_FALSE(component["config"].isMember("headers"));
+    }
+
+    SECTION("a name of two paths comes back on the branch selected") {
+        const auto token = R"({"token":"k-token"})"_json;  // gitleaks:allow
+        auto bearer = bareComponent(R"({"auth":"bearer"})"_json, token);
+        REQUIRE_NO_ERROR(PipelineConfig::decryptComponent(bearer));
+        REQUIRE(textAt(bearer, "bearer.token") == "k-token");
+        REQUIRE_FALSE(bearer["config"].isMember("jwt"));
+
+        auto jwt = bareComponent(R"({"auth":"jwt"})"_json, token);
+        REQUIRE_NO_ERROR(PipelineConfig::decryptComponent(jwt));
+        REQUIRE(textAt(jwt, "jwt.token") == "k-token");
+        REQUIRE_FALSE(jwt["config"].isMember("bearer"));
+    }
+
+    SECTION("a name of two paths, neither selected, comes back nowhere") {
+        const auto token = R"({"token":"k-token"})"_json;  // gitleaks:allow
+        // The default branch (userpass) and an explicit one with no token
+        for (const auto &config :
+             {json::Value(json::objectValue), R"({"auth":"none"})"_json}) {
+            auto component = bareComponent(config, token);
+            REQUIRE_NO_ERROR(PipelineConfig::decryptComponent(component));
+            REQUIRE_FALSE(component["config"].stringify().contains("k-token"));
+        }
+    }
+
+    SECTION("a name the node keeps as a plain setting is never restored") {
+        // Restored, the encrypt (which lifts only secrets) would answer it
+        // in plain text
+        auto component =
+            bareComponent(json::objectValue, R"({"plainkey":"k-plain"})"_json);
+        REQUIRE_NO_ERROR(PipelineConfig::decryptComponent(component));
+        REQUIRE_FALSE(component["config"].isMember("plainkey"));
+    }
+
+    SECTION("a name the node dropped is never restored at another path") {
+        auto component =
+            bareComponent(json::objectValue, R"({"oldkey":"k-old"})"_json);
+        REQUIRE_NO_ERROR(PipelineConfig::decryptComponent(component));
+        REQUIRE_FALSE(component["config"].stringify().contains("k-old"));
+    }
+
+    SECTION("a name listed at its own path wins over a bare one") {
+        auto component = bareComponent(
+            json::objectValue,
+            R"({"password":"k-bare","userpass.password":"k-exact"})"_json);
+        REQUIRE_NO_ERROR(PipelineConfig::decryptComponent(component, true));
+        REQUIRE(textAt(component, "userpass.password") == "k-exact");
+    }
+
+    SECTION("a value already set is kept unless asked to overwrite") {
+        auto component = bareComponent(
+            R"({"userpass":{"password":"typed"}})"_json, PASSWORD);
+        REQUIRE_NO_ERROR(PipelineConfig::decryptComponent(component));
+        REQUIRE(textAt(component, "userpass.password") == "typed");
+        REQUIRE_NO_ERROR(PipelineConfig::decryptComponent(component, true));
+        REQUIRE(textAt(component, "userpass.password") == "k-pass");
+    }
+
+    SECTION("validate seals it again under its path") {
+        json::Value root = R"({"pipeline":{"version":1,"components":[]}})"_json;
+        root["pipeline"]["components"].append(
+            bareComponent(json::objectValue, PASSWORD));
+        auto response = validatePipelineOrComponent(_mv(root));
+        REQUIRE_NO_ERROR(response);
+        REQUIRE_FALSE(response->stringify().contains("k-pass"));
+        REQUIRE(listedNames((*response)["pipeline"]["components"][0]) ==
+                std::set<Text>{"userpass.password"});
+
+        PipelineConfig config(*response);
+        REQUIRE_NO_ERROR(config.decrypt());
+        REQUIRE(textAt(config.components()[0], "userpass.password") ==
+                "k-pass");
+    }
+
+    SECTION("the launch's resolve, with the served node") {
+        json::Value root = R"({"pipeline":{"version":1,"components":[]}})"_json;
+        root["pipeline"]["components"].append(
+            bareComponent(json::objectValue, PASSWORD));
+        PipelineConfig config(_mv(root));
+        REQUIRE_NO_ERROR(config.resolveSecureParameters());
+        REQUIRE(textAt(config.components()[0], "userpass.password") ==
+                "k-pass");
+        REQUIRE_FALSE(
+            config.components()[0]["config"].isMember("secureParameters"));
+    }
+}
+
+//-----------------------------------------------------------------------------
+// A served node the call does not bring has no definition here, so nothing of
+// its block comes back: the server passes its served nodes to the resolve
+// (task_engine.resolve_parameter_tokens), as it does to every validation
+//-----------------------------------------------------------------------------
+TEST_CASE("PipelineConfig::secureParameters::bareNames::servedNodeNeeded") {
+    json::Value root = R"({"pipeline":{"version":1,"components":[]}})"_json;
+    root["pipeline"]["components"].append(bareComponent(
+        json::objectValue, R"({"password":"k-pass"})"_json));  // gitleaks:allow
+    PipelineConfig config(_mv(root));
+    REQUIRE_NO_ERROR(config.resolveSecureParameters());
+    REQUIRE_FALSE(config.root().stringify().contains("k-pass"));
+}
+
 //-----------------------------------------------------------------------------
 // Decrypted secure-parameter content is parsed as plain DATA (json::parseData),
 // so a stored value comes back exactly as written. Parsed with the

@@ -25,6 +25,182 @@
 
 namespace engine::store::pipeline {
 
+namespace {
+
+/**
+ * @brief The definition a component's secure block is sealed and opened by.
+ *
+ * Its config.type when that names a service, else its provider. The encrypt
+ * and the decrypt look it up the same way: a name restored by one definition
+ * and not lifted by the other would come back in plain text (F26). A
+ * config.type that names no service (a node's own "type" setting, a stale
+ * value) no longer leaves the component with no definition at all.
+ *
+ * @param component A pipeline component.
+ * @return The definition, or null when neither names a service.
+ */
+IServices::ServiceDefinitionPtr componentDefinition(
+    const json::Value &component) noexcept {
+    const auto &config = component["config"];
+    for (const auto *value : {&config["type"], &component["provider"]}) {
+        if (!value->isString() || !value->asString()) continue;
+        if (auto def = IServices::getServiceDefinition(value->asString()))
+            return *def;
+    }
+    return nullptr;
+}
+
+/**
+ * @brief One selector a leaf sits under: the selector's path, the branch the
+ * leaf needs, and the branch an absent selector stands for (its default).
+ */
+struct BranchStep {
+    Text selector;
+    Text branch;
+    Text fallback;
+};
+
+/**
+ * @brief Finds a leaf path among a resolved schema's properties, with the
+ * selectors it sits under.
+ *
+ * A branch block sits beside its selector (the selector's parent path plus
+ * the branch name). A leaf listed in every branch is hoisted to the
+ * selector's own level and appears in each branch with that path, so a
+ * branch counts only for a leaf whose path lies inside its block.
+ *
+ * @param properties The resolved "properties" array of a level.
+ * @param path The leaf's dotted path.
+ * @param steps Filled with the selectors the leaf sits under.
+ * @return Whether the leaf was found.
+ */
+bool findLeafSteps(const json::Value &properties, const Text &path,
+                   std::vector<BranchStep> &steps) noexcept {
+    if (!properties.isArray()) return false;
+    for (const auto &field : properties) {
+        if (!field.isObject()) continue;
+        if (field["path"].isString() && field["path"].asString() == path)
+            return true;
+
+        // A grouped subsection: its children carry their own paths
+        if (field["properties"].isArray() && !field.isMember("enum")) {
+            if (findLeafSteps(field["properties"], path, steps)) return true;
+            continue;
+        }
+
+        // A selector: each branch's properties, under the branch block
+        const auto &branches = field["enum"];
+        if (!branches.isObject() || !field["path"].isString()) continue;
+        Text selector = field["path"].asString();
+        auto dot = selector.find_last_of('.');
+        Text parent = dot == Text::npos ? Text{} : selector.substr(0, dot + 1);
+        Text fallback =
+            field["default"].isString() ? field["default"].asString() : Text{};
+        for (const auto &branch : branches.getMemberNames()) {
+            auto depth = steps.size();
+            if (path.startsWith(_ts(parent, Text{branch}, ".")))
+                steps.push_back({selector, Text{branch}, fallback});
+            if (findLeafSteps(branches[branch]["properties"], path, steps))
+                return true;
+            steps.resize(depth);
+        }
+    }
+    return false;
+}
+
+/**
+ * @brief Whether a node's config selects every branch a secret path sits
+ * under; an absent selector stands for its default branch.
+ */
+bool onSelectedBranch(IServices::ServiceDefinitionPtr def,
+                      const json::Value &section, const Text &path) noexcept {
+    std::vector<BranchStep> steps;
+    const auto &schema = def->serviceSchema;
+    if (!findLeafSteps(schema["properties"], path, steps)) return false;
+    for (const auto &step : steps) {
+        const auto *value = findNested(section, step.selector);
+        Text chosen = value && value->isString() ? Text{value->asString()}
+                                                 : step.fallback;
+        if (chosen != step.branch) return false;
+    }
+    return true;
+}
+
+/**
+ * @brief The secret path a bare listed name stands for, in a pipe saved
+ * before the path-addressed stored tree (plan 5.6.2).
+ *
+ * The engine before it kept a node's secrets in its profile block, listed by
+ * the field's short name ("password"); the converter lifts that block to the
+ * config root unchanged (task_convert.py OWNED_KEYS), so the name reaches the
+ * decrypt bare while the node now declares the secret at a branch or group
+ * path ("userpass.password"). The name stands for the one secret path whose
+ * last segment it is; when several are, for the one on the branches the
+ * config selects. A name the node declares as a plain setting, or drops or
+ * moves to a connection (its legacy block), stands for none: restoring it
+ * would hand the node an unknown key or echo it in plain text.
+ *
+ * @param def The node's service definition.
+ * @param section The component config, the root of the stored tree.
+ * @param name The listed name, undotted.
+ * @return The path, or empty when the name stands for none.
+ */
+Text bareNamePath(IServices::ServiceDefinitionPtr def,
+                  const json::Value &section, const Text &name) noexcept {
+    // A plain setting of that path is the node's own, never a secret's
+    std::vector<BranchStep> steps;
+    const auto &schema = def->serviceSchema;
+    if (findLeafSteps(schema["properties"], name, steps)) return {};
+
+    // A key the node dropped, or moved to a connection, stays sealed
+    const auto &definition = def->serviceDefinition;
+    const auto &legacy = definition["legacy"];
+    if (legacy["credential"].isObject() && legacy["credential"].isMember(name))
+        return {};
+    if (legacy["dropped"].isArray())
+        for (const auto &dropped : legacy["dropped"])
+            if (dropped.isString() && dropped.asString() == name) return {};
+
+    // The secret paths it is the last segment of
+    std::vector<Text> candidates;
+    for (const auto &[path, type] : def->secureParameters) {
+        if (type != PARAM_TYPE::SECURE) continue;
+        auto dot = path.find_last_of('.');
+        if (dot == Text::npos || path.substr(dot + 1) != name) continue;
+        candidates.push_back(path);
+    }
+
+    // Several: the one on the branches the config selects
+    if (candidates.size() > 1) {
+        std::vector<Text> selected;
+        for (const auto &path : candidates)
+            if (onSelectedBranch(def, section, path)) selected.push_back(path);
+        candidates = _mv(selected);
+    }
+    return candidates.size() == 1 ? candidates.front() : Text{};
+}
+
+/**
+ * @brief Decrypts a component's secure block with the given definition,
+ * naming the component in an error.
+ */
+Error decryptWith(json::Value &component, IServices::ServiceDefinitionPtr def,
+                  bool overwrite) noexcept {
+    Text id = component["id"].asString();
+    auto &config = component["config"];
+
+    // The config object is the root of the stored tree (path-addressed:
+    // a root leaf sits directly under it, a branch leaf under its branch
+    // block), so the encrypted section lives there and every secure path
+    // resolves from there
+    if (auto ccode = PipelineConfig::decryptSection(def, config, overwrite))
+        return APERR(ccode, "Component", id, "config:", ccode.message());
+
+    return {};
+}
+
+}  // namespace
+
 PipelineConfig::PipelineConfig(json::Value root) noexcept : m_root(_mv(root)) {}
 
 /**
@@ -419,27 +595,10 @@ Error PipelineConfig::decrypt(bool overwrite /*= false*/) noexcept {
  */
 Error PipelineConfig::decryptComponent(json::Value &component,
                                        bool overwrite) noexcept {
-    Text id = component["id"].asString();
-    auto &config = component["config"];
-
     // The node's definition says which listed names may come back: only a
-    // path it still declares secret (F26). A type the engine does not know
-    // restores none
-    IServices::ServiceDefinitionPtr def = nullptr;
-    auto type = config["type"].asString();
-    if (!type) type = component["provider"].asString();
-    if (type) {
-        if (auto found = IServices::getServiceDefinition(type)) def = *found;
-    }
-
-    // The config object is the root of the stored tree (path-addressed:
-    // a root leaf sits directly under it, a branch leaf under its branch
-    // block), so the encrypted section lives there and every secure path
-    // resolves from there
-    if (auto ccode = decryptSection(def, config, overwrite))
-        return APERR(ccode, "Component", id, "config:", ccode.message());
-
-    return {};
+    // path it still declares secret (F26), looked up as encryptComponent
+    // looks it up. A type the engine does not know restores none
+    return decryptWith(component, componentDefinition(component), overwrite);
 }
 
 /**
@@ -452,6 +611,12 @@ Error PipelineConfig::decryptComponent(json::Value &component,
  * never restored into the config, so a later encrypt, which lifts only the
  * declared names, can never hand it back in plain text, and the node's own
  * resolve never meets an unknown key.
+ *
+ * A bare name from a pipe saved before the path-addressed stored tree
+ * ("password", now declared at "userpass.password") is put back at the
+ * secret path it stands for (bareNamePath), so such a pipe keeps its key; a
+ * later encrypt lists it by that path. A name listed at its own path is put
+ * back first, so it wins over a bare one standing for the same path.
  *
  * @param def The node's service definition; null restores nothing.
  * @param section A reference to the component config object, the root of
@@ -484,10 +649,12 @@ Error PipelineConfig::decryptSection(IServices::ServiceDefinitionPtr def,
     auto secureValues = json::parseData(decryptedValues->toTextView());
     if (!secureValues) return secureValues.ccode();
 
-    // Restore secure parameters into the config parameters
+    // Where each listed value goes back: (listed name, path). A name the
+    // node declares secret at that path first, then a bare one at the path
+    // it stands for
+    std::vector<std::pair<Text, Text>> restores, bareRestores;
     for (const auto &jname : secureNames) {
-        // Validate the secure name to be a string and exist in the secure
-        // values
+        // Validate the secure name to be a string
         Text name = jname.isString() ? jname.asString() : Text{};
         if (!name)
             return APERR(Ec::InvalidParam,
@@ -497,10 +664,30 @@ Error PipelineConfig::decryptSection(IServices::ServiceDefinitionPtr def,
         // Only a path the node still declares secret comes back (F26)
         if (!def) continue;
         auto declared = def->secureParameters.find(name);
-        if (declared == def->secureParameters.end() ||
-            declared->second != PARAM_TYPE::SECURE)
+        if (declared != def->secureParameters.end()) {
+            if (declared->second == PARAM_TYPE::SECURE)
+                restores.emplace_back(name, name);
             continue;
+        }
 
+        // A bare name from before the path-addressed tree, at the secret
+        // path it stands for
+        if (name.contains(".")) continue;
+        if (auto path = bareNamePath(def, section, name))
+            bareRestores.emplace_back(name, _mv(path));
+    }
+    // A path the block also lists by itself takes that value, even when
+    // asked to overwrite
+    for (auto &bare : bareRestores) {
+        bool listed = false;
+        for (const auto &exact : restores)
+            if (exact.second == bare.second) listed = true;
+        if (!listed) restores.push_back(_mv(bare));
+    }
+
+    // Restore secure parameters into the config tree
+    for (const auto &[name, path] : restores) {
+        // The listed name must exist in the secure values
         if (!secureValues->isMember(name))
             return APERR(Ec::InvalidParam,
                          "'secureParameters.token' object must contain the "
@@ -508,9 +695,9 @@ Error PipelineConfig::decryptSection(IServices::ServiceDefinitionPtr def,
                          _ts("'", name, "'"));
 
         // Update the parameter with the decrypted secure value if
-        // necessary - at its nested position, the name being its path
-        if (overwrite || !findNested(section, name))
-            setNested(section, name, (*secureValues)[name]);
+        // necessary - at its nested position
+        if (overwrite || !findNested(section, path))
+            setNested(section, path, (*secureValues)[name]);
     }
 
     return {};
@@ -526,6 +713,12 @@ Error PipelineConfig::decryptSection(IServices::ServiceDefinitionPtr def,
  * pipeline then carries plain parameter values, so a process that runs it
  * does not need the key the tokens were encrypted with.
  *
+ * A component is opened with the definition the launch will run it as: the
+ * launch upgrades a component (validate) before it decrypts, so an older
+ * pipe's renamed provider (tool_falkordb is graph_falkordb now) is looked up
+ * by its upgraded name here too. The pipe keeps its provider as written; the
+ * launch upgrades it as before.
+ *
  * @return An Error object.
  */
 Error PipelineConfig::resolveSecureParameters() noexcept {
@@ -538,11 +731,21 @@ Error PipelineConfig::resolveSecureParameters() noexcept {
         return APERR(Ec::InvalidParam,
                      "'pipeline.components' must be an array");
 
+    // The version the upgrade reads, as validate reads it: none is 0
+    const json::Value &pipeline = m_root["pipeline"];
+    int version = pipeline["version"].isInt() ? pipeline["version"].asInt() : 0;
+
     for (auto &component : components()) {
         // Check the structure first so decrypting never reads a malformed
         // section
         if (auto ccode = validateComponent(component)) return ccode;
-        if (auto ccode = decryptComponent(component)) return ccode;
+
+        // The definition of the component as the launch upgrades it
+        json::Value upgraded = component;
+        if (auto ccode = upgradeComponent(upgraded, version)) return ccode;
+        if (auto ccode =
+                decryptWith(component, componentDefinition(upgraded), false))
+            return ccode;
 
         // The encrypted section lives at the config root, the root of the
         // path-addressed stored tree, so that is the one section to drop
@@ -589,14 +792,15 @@ Error PipelineConfig::encryptComponent(json::Value &component) noexcept {
         return APERR(Ec::InvalidParam, "Component", id,
                      "must have a 'type' or 'provider' specified");
 
-    // Get the service definition for the service type
-    auto def = IServices::getServiceDefinition(type);
+    // Get the service definition, as the decrypt gets it: the type when it
+    // names a service, else the provider
+    auto def = componentDefinition(component);
     if (!def) return {};
 
     // The config object is the root of the stored tree: every registered
     // secure path resolves from it, so a secret under an unselected
     // branch block (kept in the file) is lifted as well
-    return encryptSection(*def, config);
+    return encryptSection(def, config);
 }
 
 /**
