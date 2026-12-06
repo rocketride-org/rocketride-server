@@ -746,6 +746,14 @@ async def release_binding(task: 'TaskEngine', correlation_id: str) -> None:
 
 # ==== Registration ===============================================================
 
+#: The commands whose store operation runs to its end once begun (``run_to_end``:
+#: FileStore.write_chunk's append, close_write's commit, discard_write's drop). At
+#: the deadline the node is told ``timeout`` at once and the operation finishes on,
+#: holding the handle's lock: the node's next request on that handle waits for it
+#: (``FileHandle.lock``) and then finds the handle as that operation left it
+#: (``_check_still_open``). Every other command is answered once its handler ends.
+_OUTLIVES_DEADLINE = frozenset({'fs_write', 'fs_close', 'fs_discard'})
+
 for _name, _handler in (
     ('state.get', _state_get),
     ('state.put', _state_put),
@@ -768,4 +776,4 @@ for _name, _handler in (
     ('fs_create_json', _fs_create_json),
     ('fs_get_json', _fs_get_json),
 ):
-    register_channel_command(_name, _handler)
+    register_channel_command(_name, _handler, outlives_deadline=_name in _OUTLIVES_DEADLINE)

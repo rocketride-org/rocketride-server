@@ -364,9 +364,14 @@ standalone catalog nodes.
      open when the client disconnects (a store `fs_open` over the client's
      own connection) is committed. A commit can complete without its answer
      reaching the node (the request timed out, the connection dropped):
-     `close_write` or `write` then raises although the file already holds
-     the new content. A committed write replaces the file whole, with one
-     exception: on Windows, when
+     `close_write` or `write` then raises although the file may already hold
+     the new content, or may get it a moment later, once a commit still
+     running at the server ends. The raise does not say which: a node that
+     must know reads the file back, and one that only needs the content
+     there writes it again (a write that comes while that commit still runs
+     is refused as the file being open for writing, so try again shortly).
+     A committed write replaces the file whole, with one exception: on
+     Windows, when
      another open handle holds the file past the store's retry window (about
      half a second), the bytes are written in place, as before, and a failure
      during that copy can leave the file short (the complete new content is

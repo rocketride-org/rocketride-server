@@ -20,12 +20,18 @@ import asyncio
 import os
 import time
 import uuid
+import weakref
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, AsyncIterator, Awaitable, Callable, Dict, Optional, Set, Tuple, Union
 
 from rocketlib import debug
 
-from ai.constants import CONST_CHANNEL_CHUNK, CONST_CHANNEL_HANDLER_TIMEOUT, CONST_CHANNEL_STREAM_IDLE
+from ai.constants import (
+    CONST_CHANNEL_CHUNK,
+    CONST_CHANNEL_HANDLER_TIMEOUT,
+    CONST_CHANNEL_MAX_OUTLIVING,
+    CONST_CHANNEL_STREAM_IDLE,
+)
 
 if TYPE_CHECKING:
     from ai.common.dap import DAPBase
@@ -67,30 +73,35 @@ class _Command:
 
     handler: Handler
     phase: str
+    outlives_deadline: bool = False
 
 
 _commands: Dict[str, _Command] = {}
 
-#: Handlers whose request was answered (its deadline passed) or cancelled while
-#: they still ran. Each was cancelled; one inside an operation that must finish
-#: (``run_to_end``: a commit, a discard) runs on to that operation's end and keeps
-#: its locks until then. Held here so none is collected while it runs.
-_outliving: Set['asyncio.Task[Any]'] = set()
+#: Per task (its engine object, kept across a restart): the handlers of
+#: ``outlives_deadline`` commands whose request was answered at its deadline, or
+#: cancelled, while they still ran. Each was cancelled and runs on only to the end
+#: of the operation it must finish (``run_to_end``: an append, a commit, a
+#: discard), keeping that operation's locks until then. Held here so none is
+#: collected while it runs, and counted, so a task whose store stalls is told
+#: ``busy`` instead of piling up work (``CONST_CHANNEL_MAX_OUTLIVING``).
+_outliving: 'weakref.WeakKeyDictionary[Any, Set[asyncio.Task[Any]]]' = weakref.WeakKeyDictionary()
 
 
-def _outlive(handler: 'asyncio.Task[Any]', task_id: str, command: str) -> None:
-    """Cancel a handler its request no longer waits for, and log its failure if it ends in one.
+def _outlive(outliving: Set['asyncio.Task[Any]'], handler: 'asyncio.Task[Any]', task_id: str, command: str) -> None:
+    """Cancel a handler its request no longer waits for, count it while it runs on, and log its failure if it ends in one.
 
     Args:
+        outliving: Its task's outliving handlers.
         handler: The handler's task.
         task_id: The task that asked, for the log.
         command: The command, for the log.
     """
     handler.cancel()
-    _outliving.add(handler)
+    outliving.add(handler)
 
     def ended(done: 'asyncio.Task[Any]') -> None:
-        _outliving.discard(done)
+        outliving.discard(done)
         failure = None if done.cancelled() else done.exception()
         if failure is not None:
             debug(f'Task {task_id}: channel command {command!r} failed after its request ended: {failure!r}')
@@ -98,7 +109,50 @@ def _outlive(handler: 'asyncio.Task[Any]', task_id: str, command: str) -> None:
     handler.add_done_callback(ended)
 
 
-def register_channel_command(name: str, handler: Handler, phase: str = PHASE_RUN) -> None:
+async def _answer_by_deadline(
+    task: 'TaskEngine', command: str, handler: Handler, arguments: Dict[str, Any], data: Optional[bytes]
+) -> ChannelReply:
+    """Run an ``outlives_deadline`` handler: its request is answered at the deadline even while the handler finishes.
+
+    Args:
+        task: The task that asked.
+        command: The command, for the log.
+        handler: The command's handler.
+        arguments: The request's arguments.
+        data: The request's payload.
+
+    Returns:
+        ChannelReply: The handler's reply, when it ended within the deadline.
+
+    Raises:
+        ChannelRefused: ``busy``: the task already has ``CONST_CHANNEL_MAX_OUTLIVING`` handlers finishing.
+        asyncio.TimeoutError: The deadline passed; the handler, cancelled, runs on to the end of its operation.
+        Exception: Whatever the handler raised.
+    """
+    # Step 1: room for one more handler that may outlive its request
+    outliving = _outliving.setdefault(task, set())
+    if len(outliving) >= CONST_CHANNEL_MAX_OUTLIVING:
+        raise ChannelRefused(
+            f'busy: {len(outliving)} earlier file operations of this task are still finishing at the store; '
+            'ask again once they end'
+        )
+
+    # Step 2: the handler as its own task, waited for until the deadline only
+    running = asyncio.ensure_future(handler(task, arguments, data))
+    try:
+        await asyncio.wait({running}, timeout=CONST_CHANNEL_HANDLER_TIMEOUT)
+    except asyncio.CancelledError:
+        _outlive(outliving, running, task.id, command)
+        raise
+    if not running.done():
+        _outlive(outliving, running, task.id, command)
+        raise asyncio.TimeoutError
+    return running.result()
+
+
+def register_channel_command(
+    name: str, handler: Handler, phase: str = PHASE_RUN, *, outlives_deadline: bool = False
+) -> None:
     """Allow a task to ask ``name`` and route it to ``handler``.
 
     Args:
@@ -106,6 +160,15 @@ def register_channel_command(name: str, handler: Handler, phase: str = PHASE_RUN
         handler: ``async (task, arguments, data) -> ChannelReply``; ``task`` is the
             caller, taken from the connection, never from the request.
         phase: ``startup`` or ``run``.
+        outlives_deadline: False (every command but a few): at the deadline the
+            handler is cancelled and its request is answered ``timeout`` once
+            the handler has ended, cleanup included, its in-flight slot held
+            until then. True: the request is answered ``timeout`` at the
+            deadline and frees its slot, while the cancelled handler finishes
+            the operation it must not cut short (``run_to_end``) with its
+            locks; only for a handler whose operations are serialized by their
+            own lock, so the task's next request on the same object waits for
+            that end (the node's fs_write, fs_close and fs_discard).
 
     Raises:
         ValueError: Unknown phase, or the built-in ``channel.read`` name.
@@ -114,7 +177,7 @@ def register_channel_command(name: str, handler: Handler, phase: str = PHASE_RUN
         raise ValueError(f'unknown phase {phase!r}')
     if name == CONST_CHANNEL_READ:
         raise ValueError(f'{name} is built in')
-    _commands[name] = _Command(handler=handler, phase=phase)
+    _commands[name] = _Command(handler=handler, phase=phase, outlives_deadline=outlives_deadline)
 
 
 def unregister_channel_command(name: str) -> None:
@@ -265,20 +328,11 @@ async def handle(
     if registered.phase == PHASE_STARTUP and not startup_open:
         return client.build_error(message, 'closed')
 
-    # The handler runs as its own task, so its deadline answers the task and frees this request (and its in-flight
-    # slot) even while the handler is inside an operation that must finish first; that operation keeps its locks
-    handler = asyncio.ensure_future(registered.handler(task, arguments, data))
     try:
-        await asyncio.wait({handler}, timeout=CONST_CHANNEL_HANDLER_TIMEOUT)
-    except asyncio.CancelledError:
-        _outlive(handler, task.id, command)
-        raise
-    if not handler.done():
-        _outlive(handler, task.id, command)
-        return client.build_error(message, 'timeout')
-
-    try:
-        reply = handler.result()
+        if registered.outlives_deadline:
+            reply = await _answer_by_deadline(task, command, registered.handler, arguments, data)
+        else:
+            reply = await asyncio.wait_for(registered.handler(task, arguments, data), CONST_CHANNEL_HANDLER_TIMEOUT)
     except asyncio.TimeoutError:
         return client.build_error(message, 'timeout')
     except ChannelRefused as e:

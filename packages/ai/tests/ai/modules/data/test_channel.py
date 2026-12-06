@@ -160,8 +160,8 @@ def commands():
     """Register handlers for a test and forget them after."""
     names = []
 
-    def add(name, handler, phase='run'):
-        register_channel_command(name, handler, phase)
+    def add(name, handler, phase='run', **options):
+        register_channel_command(name, handler, phase, **options)
         names.append(name)
 
     yield add
@@ -338,19 +338,9 @@ async def test_hung_handler_is_cut_by_the_timeout(task_side, commands, monkeypat
     await client.disconnect()
 
 
-async def test_a_handler_past_its_deadline_in_an_operation_that_must_finish_frees_its_request(
-    task_side, commands, monkeypatch
-):
-    """The task gets its timeout at the deadline and the in-flight slot is free; the operation runs on holding its lock, and its failure is logged."""
-    import rocketlib
-
+def _stalled_store_handler(lock, entered, release):
+    """A handler that, holding ``lock``, waits in an operation that must finish (``run_to_end``) until ``release``; the operation then fails."""
     from ai.account.store import run_to_end
-
-    monkeypatch.setattr(registry, 'CONST_CHANNEL_HANDLER_TIMEOUT', 0.1)
-    monkeypatch.setattr(task_engine, 'CONST_CHANNEL_MAX_INFLIGHT', 1)
-    logged = []
-    monkeypatch.setattr(rocketlib, 'debug', lambda *message: logged.append(message))
-    lock, entered, release = asyncio.Lock(), threading.Event(), asyncio.Event()
 
     async def operation():
         # A commit the backend stalls on, failing once it moves
@@ -363,7 +353,40 @@ async def test_a_handler_past_its_deadline_in_an_operation_that_must_finish_free
             await run_to_end(operation())
         return ChannelReply(body={'ok': True})
 
-    commands('stall', handler)
+    return handler
+
+
+async def test_by_default_a_handler_past_its_deadline_is_answered_once_it_has_ended(task_side, commands, monkeypatch):
+    """Every command not registered outlives_deadline: the timeout comes only after the handler's cleanup, as always."""
+    monkeypatch.setattr(registry, 'CONST_CHANNEL_HANDLER_TIMEOUT', 0.1)
+    lock, entered, release = asyncio.Lock(), threading.Event(), asyncio.Event()
+    commands('stall', _stalled_store_handler(lock, entered, release))
+    task, client = await _connect(task_side)
+
+    asking = asyncio.ensure_future(ask('stall', timeout=10))
+    await until(entered.is_set)
+    await asyncio.sleep(0.5)
+    # Past the deadline, but the handler is still in its operation: no answer yet
+    assert not asking.done() and lock.locked()
+    release.set()
+    with pytest.raises(ChannelError, match='timeout'):
+        await asking
+    assert not lock.locked()
+    await client.disconnect()
+
+
+async def test_a_handler_past_its_deadline_in_an_operation_that_must_finish_frees_its_request(
+    task_side, commands, monkeypatch
+):
+    """An outlives_deadline command: the task gets its timeout at the deadline and the in-flight slot is free; the operation runs on holding its lock, and its failure is logged."""
+    import rocketlib
+
+    monkeypatch.setattr(registry, 'CONST_CHANNEL_HANDLER_TIMEOUT', 0.1)
+    monkeypatch.setattr(task_engine, 'CONST_CHANNEL_MAX_INFLIGHT', 1)
+    logged = []
+    monkeypatch.setattr(rocketlib, 'debug', lambda *message: logged.append(message))
+    lock, entered, release = asyncio.Lock(), threading.Event(), asyncio.Event()
+    commands('stall', _stalled_store_handler(lock, entered, release), outlives_deadline=True)
     commands('echo', echo)
     task, client = await _connect(task_side)
 
@@ -383,6 +406,39 @@ async def test_a_handler_past_its_deadline_in_an_operation_that_must_finish_free
     release.set()
     await until(lambda: not lock.locked())
     await until(lambda: any('the backend failed after the deadline' in str(line) for line in logged))
+    await client.disconnect()
+
+
+async def test_a_task_with_as_many_handlers_finishing_as_allowed_is_told_busy(task_side, commands, monkeypatch):
+    """CONST_CHANNEL_MAX_OUTLIVING per task: past it an outlives_deadline command is refused busy, in words; other commands are answered; once one ends, room again."""
+    monkeypatch.setattr(registry, 'CONST_CHANNEL_HANDLER_TIMEOUT', 0.1)
+    monkeypatch.setattr(registry, 'CONST_CHANNEL_MAX_OUTLIVING', 2)
+    locks = [asyncio.Lock() for _ in range(3)]
+    entered = [threading.Event() for _ in range(3)]
+    release = asyncio.Event()
+    for n in range(3):
+        commands(f'stall{n}', _stalled_store_handler(locks[n], entered[n], release), outlives_deadline=True)
+    commands('echo', echo)
+    task, client = await _connect(task_side)
+
+    # 1. Two answered timeout, both still finishing
+    for n in range(2):
+        with pytest.raises(ChannelError, match='timeout'):
+            await ask(f'stall{n}', timeout=10)
+    assert len(registry._outliving[task]) == 2
+
+    # 2. A third is refused before it starts, in words; a command that cannot outlive its request is still answered
+    with pytest.raises(ChannelError, match=r'busy: 2 earlier file operations of this task are still finishing'):
+        await ask('stall2', timeout=10)
+    assert not entered[2].is_set()
+    assert (await ask('echo', {'x': 1})).body['echo'] == {'x': 1}
+
+    # 3. They end: room again (the third runs now; its operation, released, fails at once)
+    release.set()
+    await until(lambda: not registry._outliving[task])
+    with pytest.raises(ChannelError, match='internal error'):
+        await ask('stall2', timeout=10)
+    assert entered[2].is_set()
     await client.disconnect()
 
 

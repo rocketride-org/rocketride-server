@@ -204,6 +204,9 @@ CONST_CHANNEL_REQUEST_TIMEOUT = 30.0  # seconds for one exchange (a request, or 
 CONST_CHANNEL_HANDLER_TIMEOUT = 60.0  # seconds a command handler may run on the engine
 CONST_CHANNEL_STREAM_IDLE = 60.0  # seconds an unread stream lives on the engine
 CONST_CHANNEL_MAX_INFLIGHT = 8  # task requests in flight per connection
+# Handlers of a task still finishing an operation past their answered deadline (a command registered with
+# outlives_deadline): as many as may be in flight, so a task's store work stays within twice the in-flight cap
+CONST_CHANNEL_MAX_OUTLIVING = 8
 CONST_CHANNEL_DATA_WAIT = 5.0  # seconds _send_data waits for the signalled connection
 CONST_CHANNEL_DIAL_LIMIT = 10  # dials per task per CONST_CHANNEL_DIAL_WINDOW
 CONST_CHANNEL_DIAL_WINDOW = 60.0  # seconds

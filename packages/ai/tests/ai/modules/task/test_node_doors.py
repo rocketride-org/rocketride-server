@@ -46,7 +46,7 @@ from ai.account.store import Store
 from ai.account.store_providers.filesystem import FilesystemStore
 from ai.account.store_providers.memory import MemoryStore
 from ai.constants import CONST_STATE_MAX_KEYS_PER_SCOPE, CONST_STATE_MAX_TTL_SECONDS
-from ai.modules.task import node_doors
+from ai.modules.task import node_doors, task_channel
 from ai.modules.task.task_channel import ChannelStreams, handle
 from ai.modules.task.task_control import TaskControl
 from ai.modules.task.task_engine import TaskEngine
@@ -124,6 +124,7 @@ class _Engine:
             engine_id: This launch's id.
         """
         self.engine_id = engine_id
+        self.id = f'task-{engine_id}'
         self.streams = ChannelStreams()
         self._bindings = bindings
 
@@ -891,6 +892,57 @@ async def test_a_node_write_that_completes_still_commits(any_files):
     assert await any_files._store.read_bytes(ALICE_DOC) == b'0123456789abcdef'
     assert not any_files._shared_handles and not any_files._shared_write_locks
     await node_doors.release_engine(engine)
+
+
+async def test_a_close_answered_timeout_while_its_commit_runs_keeps_the_handle_until_the_commit_ends(monkeypatch):
+    # fs_close outlives its deadline (node_doors._OUTLIVES_DEADLINE): the node is told timeout while the commit runs
+    # on; its next request on the handle waits for the commit (FileHandle.lock) and then finds the handle closed
+    store = Store(MemoryStore())
+    monkeypatch.setattr(Store, 'instance', classmethod(lambda cls: store))
+    engine = _Engine({'c-alice': (PUBLIC, ALICE)}, engine_id=21)
+    await _write(engine, 'c-alice', 'doc.txt', b'the old content, whole')
+    handle_id = (await _ask(engine, 'fs_open', correlationId='c-alice', path='doc.txt', mode='w'))[0]['handle']
+    await _ask(engine, 'fs_write', b'the new content', correlationId='c-alice', handle=handle_id)
+
+    # The backend's commit stalls past the deadline
+    entered, release = asyncio.Event(), asyncio.Event()
+    real_close = store._store.close_write
+
+    async def stalled(*args):
+        entered.set()
+        await release.wait()
+        return await real_close(*args)
+
+    monkeypatch.setattr(store._store, 'close_write', stalled)
+    monkeypatch.setattr(task_channel, 'CONST_CHANNEL_HANDLER_TIMEOUT', 0.2)
+
+    # 1. Answered timeout at the deadline; the commit runs on, holding the handle and its path
+    with pytest.raises(RuntimeError, match='^timeout$'):
+        await _ask(engine, 'fs_close', correlationId='c-alice', handle=handle_id, mode='w')
+    assert entered.is_set() and handle_id in store._shared_handles and store._shared_write_locks
+    assert len(task_channel._outliving[engine]) == 1
+    with pytest.raises(RuntimeError, match='already open for writing'):
+        await _ask(engine, 'fs_open', correlationId='c-alice', path='doc.txt', mode='w')
+
+    # 2. A write on the same handle waits for the commit, then is refused: the handle is closed
+    writing = asyncio.ensure_future(_ask(engine, 'fs_write', b' and more', correlationId='c-alice', handle=handle_id))
+    await asyncio.sleep(0.05)
+    assert not writing.done()
+    release.set()
+    with pytest.raises(RuntimeError, match='fs_write: Handle already closed'):
+        await writing
+
+    # 3. The commit landed whole and nothing after it; the handle, its path and the outliving count are free
+    assert await store._store.read_bytes(ALICE_DOC) == b'the new content'
+    assert not store._shared_handles and not store._shared_write_locks
+    assert not task_channel._outliving[engine]
+    await node_doors.release_engine(engine)
+
+
+def test_only_the_handle_commands_that_run_to_their_end_outlive_their_deadline():
+    # Every other channel command keeps the default: answered once its handler has ended
+    outliving = {name for name, command in task_channel._commands.items() if command.outlives_deadline}
+    assert outliving == {'fs_write', 'fs_close', 'fs_discard'}
 
 
 async def test_a_lock_token_of_one_binding_is_nothing_to_another_orgs_binding_on_one_control(state):
