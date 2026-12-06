@@ -145,14 +145,14 @@ class Chat(ChatBase):
         """
         Determine if the error is retryable.
         """
+        # RateLimitError and APIConnectionError subclass APIError, so they are checked first
         if isinstance(error, AuthenticationError):
             return False
+        elif isinstance(error, (RateLimitError, APIConnectionError)):
+            # Hosted models send each request once: the backend charges each request it takes
+            return not self._hosted_models
         elif isinstance(error, APIError):
             return False
-        elif isinstance(error, RateLimitError):
-            return True
-        elif isinstance(error, APIConnectionError):
-            return True
         else:
             return False
 
@@ -162,11 +162,11 @@ class Chat(ChatBase):
         """
         if isinstance(error, AuthenticationError):
             return ValueError('Invalid API key.')
-        elif isinstance(error, APIError):
-            return ValueError('An error occurred with the OpenAI API.')
         elif isinstance(error, RateLimitError):
             return ValueError('Rate limit exceeded. Please try again later.')
         elif isinstance(error, APIConnectionError):
             return ValueError('Failed to connect to the OpenAI API.')
+        elif isinstance(error, APIError):
+            return ValueError('An error occurred with the OpenAI API.')
         else:
             return super().map_exception(error)
