@@ -5385,4 +5385,145 @@ Text registeredType() {
     return (*schemas)["services"].getMemberNames().front();
 }
 
+//-----------------------------------------------------------------------------
+// THE GATE for removing the secureParameters sealing: every live secret field
+// a shipped node still declares.
+//
+// This walks the REGISTERED map (def->secureParameters, SECURE entries), which
+// is the very thing encryptSection iterates when it lifts a value out of a
+// config. That matters: a walk of the service FILES misses a secret declared
+// in a differently-named file (services.sharepoint.json) and one inherited
+// through a base definition (llm_bedrock's aws.*, pinecone's and weaviate's
+// vector.apikey), and both are registered here all the same.
+//
+// Once the sealing is gone, nothing moves a declared secret out of a config:
+// every path below would be saved, echoed by validate and written to the task
+// file in plain text. So emptying `allowed` is the gate on that removal, and
+// with it empty this case asserts that no shipped node declares one. A path
+// that is NOT on the list fails now: either a node declared a new secret
+// field, or the list is stale.
+//-----------------------------------------------------------------------------
+TEST_CASE("store::Services::secretFieldsRemaining") {
+    auto schemas = IServices::getServiceSchemas(true);
+    REQUIRE_NO_ERROR(schemas);
+
+    // getServiceSchemas answers an ENVELOPE: the service types are the members
+    // of ["services"], never of the answer itself
+    const auto &byType = (*schemas)["services"];
+    REQUIRE(byType.isObject());
+
+    // A registry that listed nothing would let every assertion below pass
+    // while measuring nothing at all. 36 services carry a secret path today,
+    // so the registry must list at least that many for this to mean anything
+    const auto types = byType.getMemberNames();
+    INFO("services listed: " << types.size());
+    REQUIRE(types.size() >= 36);
+
+    std::vector<Text> found, unreadable;
+    for (const auto &type : types) {
+        auto def = IServices::getServiceDefinition(Text{type});
+        if (!def) {
+            // A listed service whose definition does not load would hide its
+            // secret paths from this list entirely: a service that cannot be
+            // read is not a service with no secrets
+            unreadable.push_back(Text{type});
+            continue;
+        }
+        for (const auto &[path, kind] : (*def)->secureParameters)
+            if (kind == PARAM_TYPE::SECURE)
+                found.push_back(_ts(Text{type}, " ", path));
+    }
+    std::sort(found.begin(), found.end());
+
+    // The remaining list, readable off a run
+    for (const auto &row : found) WARN(row);
+
+    // Named rather than counted, so a failure says which
+    for (const auto &type : unreadable)
+        WARN(_ts("definition did not load: ", type));
+    INFO("services whose definition did not load: " << unreadable.size());
+    REQUIRE(unreadable.empty());
+
+    // The 48 paths measured on the v3 tip a94fc79ed5, after #3765 moved
+    // eight onto connections. Each row is `<logical type> <registered path>`,
+    // the spelling the engine registers, which is what a conversion deletes
+    // here in the same change. Emptying this list is the gate on removing the
+    // sealing: with it empty, the assertions below read "no shipped node
+    // declares a secret field"
+    const std::vector<Text> allowed = {
+        "aparavi_aql password",
+        "db_arango token.token",
+        "db_arango userpass.password",
+        "db_clickhouse password",
+        "discord parameters.botToken",
+        "graph_falkordb password",
+        "graph_falkordb url.url",
+        "graph_neo4j token.token",
+        "graph_neo4j userpass.password",
+        "llm_bedrock accessKey",
+        "llm_bedrock secretKey",
+        "mcp_client sse.bearer",
+        "mcp_client streamable-http.bearer",
+        "memory_persistent redis.redis_password",
+        "mongodb+srv host",
+        "ms-sharepointcpp parameters.clientSecret",
+        "opensearch basic.password",
+        "pinecone apikey",
+        "telegram parameters.botToken",
+        "text-output parameters.password",
+        "tool_butterbase bearer",
+        "tool_daytona apikey",
+        "tool_git ssh.sshKey",
+        "tool_git ssh.sshPassphrase",
+        "tool_git token.token",
+        "tool_github app.privateKey",
+        "tool_github credentialMap",
+        "tool_github pat.token",
+        "tool_guild apiKeyId",
+        "tool_guild apiKeySecret",
+        "tool_http_request api_key.authHeaderValue",
+        "tool_http_request basic.authPassword",
+        "tool_http_request bearer.authToken",
+        "tool_laserdata_memory cloud.connection_string",
+        "tool_laserdata_memory local.connection_string",
+        "tool_masky apikey",
+        "tool_mem0 api_key",
+        "tool_n8n apiKey",
+        "tool_n8n basic.webhookPassword",
+        "tool_n8n bearer.webhookToken",
+        "tool_n8n header.webhookHeaderValue",
+        "tool_n8n jwt.webhookToken",
+        "tool_oura token",
+        "tool_pipedrive apiToken",
+        "tool_redis password",
+        "tool_slack webhookUrl",
+        "tool_tenki apikey",
+        "weaviate cloud.apikey",
+    };
+
+    // The list is EXACT, not a ceiling: it fails in both directions, so it
+    // cannot drift out of step with the nodes in either
+    std::vector<Text> unlisted, stale;
+    for (const auto &row : found)
+        if (std::find(allowed.begin(), allowed.end(), row) == allowed.end())
+            unlisted.push_back(row);
+    for (const auto &row : allowed)
+        if (std::find(found.begin(), found.end(), row) == found.end())
+            stale.push_back(row);
+
+    INFO("secret fields declared: " << found.size() << ", not on the list: "
+                                    << unlisted.size() << ", listed but gone: "
+                                    << stale.size());
+
+    // A node declares a secret field this list does not name: it was added
+    // after the conversion began, and nothing would move it out of a config
+    // once the sealing is gone
+    CHECK(unlisted.empty());
+
+    // A field on the list is no longer declared: its conversion landed without
+    // shrinking the list, so the list has stopped describing the nodes. Every
+    // conversion deletes its own rows in the same change
+    CHECK(stale.empty());
+}
+
 }  // namespace
