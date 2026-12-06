@@ -33,6 +33,20 @@ const auto LOADER_PIPELINE = R"JSON({
         "components": [{"id": "s1", "provider": "webhook", "config": {}}]
     }
 })JSON"_json;
+
+//-----------------------------------------------------------------------------
+/// @details
+///		One pipe through the loaded endpoint, given straight back: enough to
+///		build the node's filter instances into the endpoint's slot, so the
+///		end has something to end. putPipe ends their BINDING and leaves the
+///		instances with the slot, which is why the stacks are still there
+//-----------------------------------------------------------------------------
+void buildInstances(const ServiceEndpoint &endpoint) {
+    auto pipe = endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE);
+    REQUIRE_NO_ERROR(pipe);
+    REQUIRE_NO_ERROR(endpoint->putPipe(*pipe));
+    REQUIRE_FALSE(endpoint->m_instanceStacks.empty());
+}
 }  // namespace
 
 //-----------------------------------------------------------------------------
@@ -42,9 +56,17 @@ const auto LOADER_PIPELINE = R"JSON({
 // nodes to release what they held and the endpoint outlived the load (R393).
 //
 // Both cases hold the endpoint in a reference of their own, so it can be
-// looked at after the loader has let go: m_instanceStacks is empty only once
-// the end has actually run, which is the same thing the endpoint's own tests
-// assert of a task's end.
+// looked at after the loader has let go.
+//
+// The observable is m_instanceStacks, and WHEN it fills and empties is the
+// whole point. beginLoad builds the endpoint and its globals but NO instances:
+// a node's filter instances are built by getPipe, per slot. putPipe ends their
+// binding and leaves the instances with the slot ("The filter object itself
+// stays with the slot", python-instance.cpp), so the stacks are still there
+// afterwards. Only the endpoint's own end clears them, which is what the
+// endpoint's own tests assert of a task's end (bindings.cpp: endEndpoint, then
+// the stacks are empty). So each case takes one pipe and gives it back - the
+// ordinary shape of a load - and that leaves instances for the end to find
 //-----------------------------------------------------------------------------
 TEST_CASE("store::ILoader::endLoad ends the endpoint it created") {
     engine::python::LockPython lock;
@@ -55,7 +77,7 @@ TEST_CASE("store::ILoader::endLoad ends the endpoint it created") {
     REQUIRE(loader.target);
 
     auto endpoint = loader.target;
-    REQUIRE_FALSE(endpoint->m_instanceStacks.empty());
+    buildInstances(endpoint);
 
     loader.endLoad();
 
@@ -77,10 +99,11 @@ TEST_CASE("store::ILoader::a loader destroyed without endLoad still ends it") {
         loader.beginLoad(pipes);
         endpoint = loader.target;
         REQUIRE(endpoint);
-        REQUIRE_FALSE(endpoint->m_instanceStacks.empty());
+        buildInstances(endpoint);
     }
 
     // The destructor ends it, so the node's end runs once however the loader
-    // goes; a destructor may not throw, so a failed end is logged there
+    // goes; a destructor may not throw, so a failed end is logged and the
+    // reference dropped
     REQUIRE(endpoint->m_instanceStacks.empty());
 }

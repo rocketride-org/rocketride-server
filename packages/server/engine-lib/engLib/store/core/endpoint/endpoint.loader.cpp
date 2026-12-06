@@ -172,7 +172,7 @@ void ILoader::endLoad() {
 
     auto ccode = this->target->endEndpointRetrying();
     this->target = {};
-    if (ccode) throw APERRT(ccode, "Failed to end the loader's endpoint");
+    if (ccode) throw APERR(ccode, "Failed to end the loader's endpoint");
 }
 
 //-----------------------------------------------------------------
