@@ -32,6 +32,20 @@ def _is_transient(error: BaseException) -> bool:
     return isinstance(error, _transient_errors())
 
 
+def _never_sent(error: BaseException) -> bool:
+    """
+    Whether a request's failure means it never reached the service (the SDK's ServiceRequestError).
+
+    Any other transport failure (no answer came back, a reset, a timeout) may follow a request the service
+    carried out, so a retry cannot tell its own earlier success from someone else's.
+    """
+    try:
+        from azure.core.exceptions import ServiceRequestError
+    except ImportError:
+        return False
+    return isinstance(error, ServiceRequestError)
+
+
 def _retried(method):
     """
     A store method retried on a transient failure, whose last transient failure is the store's error.
@@ -315,7 +329,8 @@ class AzureBlobStore(IStore):
             True when this call created the blob; False when one was already there.
 
         Raises:
-            StorageError: If the upload fails for any other reason.
+            StorageError: If the upload fails for any other reason, or fails in transit after the service may have
+                stored it (the outcome is unknown: neither True nor False can be answered).
         """
         try:
             # 1. The conditional upload: the service decides between racing writers
@@ -327,6 +342,11 @@ class AzureBlobStore(IStore):
                 # 2. A blob with the name is left as it is
                 if getattr(e, 'error_code', None) == 'BlobAlreadyExists' or 'BlobAlreadyExists' in str(e):
                     return False
+                # 3. A transport failure after which the upload may have been stored is not retried: the retry
+                # would find this call's own blob and answer that it created nothing. Only a request that never
+                # reached the service is sent again
+                if _is_transient(e) and not _never_sent(e):
+                    raise StorageError(f'Creating {filename} in Azure failed in transit: the outcome is unknown') from e
                 raise
             return True
 

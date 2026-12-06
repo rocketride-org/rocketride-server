@@ -761,9 +761,18 @@ async def test_azure_atomic_write_whose_version_lookup_fails_is_not_retried(
     assert mock_blob.upload_blob.call_count == 1
 
 
+#: Each retried method with each transport error it retries; the conditional create retries only the SDK's
+#: never-sent error (test_azure_create_if_absent_*)
+_EXHAUSTED = [
+    pytest.param(*retried, kind, id=f'{retried[0]}-{kind}')
+    for retried in _RETRIED
+    for kind in ('sdk', 'connection', 'timeout')
+    if retried[0] != 'write_bytes_if_absent' or kind == 'sdk'
+]
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize('kind', ['sdk', 'connection', 'timeout'])
-@pytest.mark.parametrize(('method', 'client', 'call', 'value', 'args'), _RETRIED, ids=[r[0] for r in _RETRIED])
+@pytest.mark.parametrize(('method', 'client', 'call', 'value', 'args', 'kind'), _EXHAUSTED)
 async def test_every_retried_azure_method_raises_the_stores_error_when_its_retries_run_out(
     azure_store, azure_mocks, service_request_error, no_wait, method, client, call, value, args, kind
 ):
@@ -781,3 +790,43 @@ async def test_every_retried_azure_method_raises_the_stores_error_when_its_retri
     with pytest.raises(StorageError, match=f'Azure {method} failed after {STORE_MAX_RETRY_ATTEMPTS} attempts'):
         await getattr(azure_store, method)(*args)
     assert getattr(target, call).call_count == STORE_MAX_RETRY_ATTEMPTS
+
+
+@pytest.fixture
+def service_response_error(service_request_error):
+    """The Azure SDK's no-answer error, installed with the never-sent one."""
+    return sys.modules['azure.core.exceptions'].ServiceResponseError
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('kind', ['response', 'connection', 'timeout'])
+async def test_azure_create_if_absent_whose_answer_may_be_lost_is_an_unknown_outcome(
+    azure_store, azure_mocks, service_response_error, no_wait, kind
+):
+    """The create may have been stored: never retried into BlobAlreadyExists, which would answer False for this call's own blob."""
+    error = {'response': service_response_error, 'connection': ConnectionError, 'timeout': TimeoutError}[kind]
+    _, mock_blob = azure_mocks
+    mock_blob.upload_blob.side_effect = [error('reset after the write'), Exception('BlobAlreadyExists')]
+
+    with pytest.raises(StorageError, match='the outcome is unknown'):
+        await azure_store.write_bytes_if_absent('claim.json', b'{}')
+    assert mock_blob.upload_blob.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_azure_create_if_absent_retries_a_request_that_never_reached_the_service(
+    azure_store, azure_mocks, service_request_error, no_wait
+):
+    _, mock_blob = azure_mocks
+    mock_blob.upload_blob.side_effect = [service_request_error('no route'), None]
+
+    assert await azure_store.write_bytes_if_absent('claim.json', b'{}') is True
+    assert mock_blob.upload_blob.call_count == 2
+
+
+@pytest.mark.asyncio
+async def test_azure_create_if_absent_of_a_blob_already_there_is_false(azure_store, azure_mocks):
+    _, mock_blob = azure_mocks
+    mock_blob.upload_blob.side_effect = Exception('BlobAlreadyExists')
+
+    assert await azure_store.write_bytes_if_absent('claim.json', b'{}') is False
