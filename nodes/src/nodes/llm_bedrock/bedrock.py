@@ -44,6 +44,11 @@ NO_AWS_KEYS = "Amazon Bedrock: no AWS key: set the node's Access key and Secret 
 #: an AWS_ENDPOINT_URL* variable or the shared config file names.
 _CLIENT_CONFIG = Config(auth_scheme_preference='sigv4', ignore_configured_endpoint_urls=True)
 
+#: The Bedrock runtime endpoint the model objects call: None, AWS's own for the region, everywhere but
+#: in this node's tests, which set it on the module they load to reach a local stand-in for Bedrock. Nothing
+#: the node reads (no setting, no environment variable) can change it.
+_ENDPOINT_URL: Optional[str] = None
+
 #: The cross-region inference-profile prefixes Bedrock names a model with. A model id that already
 #: carries one, or an ARN, is called as given; any other id gets the region's prefix.
 _PROFILE_PREFIXES = ('us.', 'us-gov.', 'eu.', 'apac.', 'jp.', 'au.', 'ca.', 'global.')
@@ -363,6 +368,7 @@ class Chat(ChatBase):
             aws_session_token=None,
             api_key=None,
             config=_CLIENT_CONFIG,
+            endpoint_url=_ENDPOINT_URL,
             region=self.region,
             temperature=0,
             max_tokens=output_tokens,
