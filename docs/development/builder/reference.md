@@ -117,6 +117,25 @@ since a node's library records the engine it was built against, every node
 rebuilds with it. The reverse is not true: changing one node rebuilds that node
 only.
 
+#### A node module must match the engine that loads it
+
+A C++ node's classes derive from the engine's and read their members by
+offset, so a module built against one engine and loaded by another would read
+the wrong bytes. Every module that `rocketride_add_node` builds exports the
+class-layout stamp of the engine headers it was compiled with
+(`rocketrideNodeAbi`), and the engine checks it before the module's
+`initializeNode` runs. A separately built or third-party module must be
+rebuilt against the engine it loads into, with `rocketride_add_node`: a
+hand-rolled CMake project exports no stamp, and is refused like a stale one.
+
+A refused module is logged at the `Always` level, and the lookup that wanted it
+fails with the same text instead of a bare factory-not-found:
+
+```text
+The node module <dist>/nodes/my_node/libmy_node.so for 'my_node' was built against another engine's class layout (its stamp <module stamp>, this engine's <engine stamp>); it is refused. Rebuild it against this engine
+The node module <dist>/nodes/my_node/libmy_node.so for 'my_node' exports no rocketrideNodeAbi: it was built before the engine checked node layouts, against an unknown one; it is refused. Rebuild it against this engine
+```
+
 ### Build output layout
 
 | Directory | Contents |

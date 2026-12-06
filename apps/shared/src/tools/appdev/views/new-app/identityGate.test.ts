@@ -36,8 +36,8 @@ function at(revision: number | undefined, over: Partial<NewAppIdentity> = {}): N
 }
 
 test('identity gate: a pushed identity is not overwritten by the initial pull', () => {
-	const pushed = at(2, { developerId: 'acme', source: 'organization' }); // a claim from another wizard
-	const slowPull = at(1, { canRegisterDeveloper: true }); // started earlier, landed later
+	const pushed = at(2, { developerId: 'acme', source: 'organization' }); // the account changed meanwhile
+	const slowPull = at(1, { developerIdMissing: true }); // started earlier, landed later
 	assert.equal(isNewerIdentity(pushed, slowPull), false);
 });
 

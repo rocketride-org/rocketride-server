@@ -24,26 +24,29 @@
 Firestore save-time validation.
 
 The engine imports this module alone in CONFIG mode: the schema check is the
-resolver (``self.config``), and the semantic check builds the Google
-credentials from the selected authentication branch so a bad key file is
-reported while the user is still editing the node. The Google auth helper is
-imported inside the check so this module stays import-light.
+resolver (``self.config``), then the checks that need no Google service: a
+collection is recommended, and the node names its project. Nothing here leaves
+the process (R418). The node holds no key: its Firestore connection's service
+account key is checked when the connection is saved (the proxy's
+``google-service-account-datastore`` flow), and a run whose node has no
+connection is refused at start, naming the node.
 """
 
 from rocketlib import IValidatorBase, warning
 
-_FIRESTORE_SCOPES = ['https://www.googleapis.com/auth/datastore']
+#: The start's refusal of a node with no project (IGlobal.NO_PROJECT), warned at save.
+_NO_PROJECT = "Firestore: no Google Cloud project: set the node's Project ID"
 
 
 class IValidator(IValidatorBase):
-    """Schema check through the resolver, then the credential check."""
+    """Schema check through the resolver, then the checks that need no Google service; the key is the connection's."""
 
     def validateConfig(self, syntaxOnly: bool = False) -> None:
         """
-        Validate the stored config and, unless ``syntaxOnly``, build the credentials.
+        Validate the stored config and, unless ``syntaxOnly``, its local checks.
 
         Args:
-            syntaxOnly (bool): True checks the shape only; no credential parsing.
+            syntaxOnly (bool): True checks the shape only.
 
         Raises:
             ConfigError: The stored configuration does not fit the schema.
@@ -54,13 +57,8 @@ class IValidator(IValidatorBase):
         if syntaxOnly:
             return
 
-        from nodes.core.gcp_auth import GCPAuthError, get_gcp_credentials
-
-        try:
-            get_gcp_credentials(config, scopes=_FIRESTORE_SCOPES)
-            if not config.collection.strip():
-                warning('collection is recommended')
-        except GCPAuthError as e:
-            warning(f'Auth configuration error: {e}')
-        except Exception as e:
-            warning(str(e))
+        # The start refuses a blank project: the node holds no key file to read one from
+        if not str(config.get('projectId') or '').strip():
+            warning(_NO_PROJECT)
+        if not str(config.get('collection') or '').strip():
+            warning('collection is recommended')

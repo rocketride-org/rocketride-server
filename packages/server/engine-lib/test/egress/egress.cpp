@@ -247,6 +247,18 @@ TEST_CASE("egress::credential matches ai.egress.client.credential") {
         REQUIRE(credential->url == "http://127.0.0.1:7480/h/s3");
     }
 
+    SECTION("the connection it runs on, when the server named one (R377)") {
+        auto named = egress::credential(
+            value(R"("node": "objstore_1", "url": "http://127.0.0.1:7480/h/s3",
+                     "connection": "0123456789abcdef0123456789abcdef")"));
+        REQUIRE_NO_ERROR(named);
+        REQUIRE(named->connection == "0123456789abcdef0123456789abcdef");
+        auto none = egress::credential(
+            value(R"("node": "objstore_1", "url": "http://127.0.0.1:7480/h/s3")"));
+        REQUIRE_NO_ERROR(none);
+        REQUIRE(none->connection.empty());
+    }
+
     SECTION("scopes asked for win over the node's own") {
         auto credential = egress::credential(
             value(R"("node": "objstore_1", "url": "http://127.0.0.1:7480/h/s3",
@@ -300,7 +312,62 @@ TEST_CASE("egress: the proxy's header names") {
     // The same as ai.egress.http_relay's, and lower case, as the proxy reads them
     REQUIRE(TextView{egress::CredentialHeader} == "x-rr-credential");
     REQUIRE(TextView{egress::EngineHeader} == "x-rr-engine");
+    REQUIRE(TextView{egress::BindingHeader} == "x-rr-binding");
     REQUIRE(TextView{egress::CredentialKey} == "credential");
+    // The explicit none, as ai.egress.label.NO_BINDING spells it (R396)
+    REQUIRE(TextView{egress::NoBinding} == "-");
+}
+
+TEST_CASE("egress: the binding a hooked request sends (R396)") {
+    // Engine-level work sends the explicit none, never nothing: no binding
+    // part at all is an unhooked request's, which the proxy tells apart
+    REQUIRE(egress::currentBinding().empty());
+    REQUIRE(egress::sentBinding() == egress::NoBinding);
+
+    // The pair: inside a binding's scope, the binding itself
+    {
+        egress::BindingScope scope{"eeee"};
+        REQUIRE(egress::sentBinding() == "eeee");
+    }
+    REQUIRE(egress::sentBinding() == egress::NoBinding);
+}
+
+TEST_CASE("egress: the binding current on a thread (R396)") {
+    // None by default: engine-level work names no binding
+    REQUIRE(egress::currentBinding().empty());
+
+    SECTION("a scope makes it current, and puts the one before back") {
+        {
+            egress::BindingScope outer{"aaaa"};
+            REQUIRE(egress::currentBinding() == "aaaa");
+            {
+                egress::BindingScope inner{"bbbb"};
+                REQUIRE(egress::currentBinding() == "bbbb");
+            }
+            REQUIRE(egress::currentBinding() == "aaaa");
+        }
+        REQUIRE(egress::currentBinding().empty());
+    }
+
+    SECTION("it is the thread's own: another thread sees none") {
+        egress::BindingScope scope{"cccc"};
+        Text seen = "unset";
+        std::thread other{[&] { seen = egress::currentBinding(); }};
+        other.join();
+        REQUIRE(seen.empty());
+        REQUIRE(egress::currentBinding() == "cccc");
+    }
+
+    SECTION("a task carries it only when captured where it was submitted") {
+        egress::BindingScope scope{"dddd"};
+        Text seen;
+        std::thread worker{[&, binding = egress::currentBinding()] {
+            egress::BindingScope carried{binding};
+            seen = egress::currentBinding();
+        }};
+        worker.join();
+        REQUIRE(seen == "dddd");
+    }
 }
 
 TEST_CASE("egress::nodeCredential") {
@@ -500,6 +567,26 @@ TEST_CASE("egress: no log line carries the token") {
         auto endpoints = egress::endpoints();
         REQUIRE_NO_ERROR(endpoints);
         REQUIRE(endpoints->token == Sentinel);
+        egress::uninstall();
+    }
+
+    SECTION("a .task manifest that expects a launch line is refused without one") {
+        // The manifest path rebuilds the task: "launchLine" must ride through
+        // to launch::merge, as on the .json path, or the run goes ahead with
+        // no line, no token and no refusal
+        egress::uninstall();
+        launch::reset();
+        config::paths() = testPath() / "egress-run";
+        auto path = testPath() / "egress-manifest-line.task";
+        write(path, _ts(R"({"launchLine": 1, "egress": )",
+                        spawnSection().stringify(false),
+                        R"(, "taskOptions": {"config": {}, "taskType": "none"}})"));
+        REQUIRE_ERROR(task::executeTaskManifestFile(path), Ec::InvalidParam,
+                      "the task expects a launch line, and this engine was "
+                      "started without one");
+
+        // Refused before egress::install: the manifest's proxy is not installed
+        REQUIRE(!egress::endpoints());
         egress::uninstall();
     }
 }

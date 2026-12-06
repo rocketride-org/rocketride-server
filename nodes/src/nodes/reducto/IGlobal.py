@@ -27,16 +27,6 @@ from rocketlib import IGlobalBase, debug
 
 from ai.egress.sdk import sdk_http_client
 
-#: The variable that once chose this node's Reducto endpoint (the EU or AU platform, or your own Reducto).
-BASE_URL_ENV = 'REDUCTO_BASE_URL'
-
-#: Why the node will not start while that variable is set: fixed, it names no value.
-BASE_URL_ENV_REFUSED = (
-    "REDUCTO_BASE_URL is set in the engine's environment: it chose this node's Reducto endpoint (the EU or "
-    "AU platform, or your own Reducto), and the node's connection reaches only https://platform.reducto.ai "
-    'for now, so its documents would go there instead. Unset it to run the node on that platform.'
-)
-
 
 class IGlobal(IGlobalBase):
     """
@@ -60,15 +50,8 @@ class IGlobal(IGlobalBase):
 
         Raises:
             GatewayError: This engine has no egress proxy, or the node has no connection.
-            RuntimeError: REDUCTO_BASE_URL is set (R344: a pipe that reached the EU
-                or AU platform, or its own Reducto, is never moved to another one silently).
         """
         debug('Reducto Global: Starting global initialization')
-
-        # The variable once chose the endpoint; the connection's origin is the US
-        # platform until the type takes a region (R344 L7): refuse, never move
-        if os.getenv(BASE_URL_ENV):
-            raise RuntimeError(BASE_URL_ENV_REFUSED)
 
         self.ensureDependencies()
 

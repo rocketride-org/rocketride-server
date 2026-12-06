@@ -85,6 +85,9 @@ export class BusHost {
 	public readonly prefs: WorkspaceStore;
 	private prefsMirror: { dispose(): void };
 
+	/** Host-side listeners of the sign-out edge (the preview tokens drop on it). */
+	private readonly signOutListeners = new Set<() => void>();
+
 	constructor(public readonly connectionManager: ConnectionManager, summon?: SummonLookup) {
 		this.router = createBusRouter(this.rootBus, { retained: this.retained, ...(summon ? { summon } : {}) });
 		// Starts before anything else attaches: the sidebar reads its mode out
@@ -206,7 +209,11 @@ export class BusHost {
 				const dev = ConfigManager.getInstance().getConfig().development;
 				return credentialPresent(dev.connectionMode ?? 'local', () => auth.isSignedIn(), dev.apiKey ?? '');
 			},
-			broadcast: () => this.broadcastEmitOp(CLIENT_LOGOUT_OP, {}),
+			broadcast: () => {
+				this.broadcastEmitOp(CLIENT_LOGOUT_OP, {});
+				// The same edge, for this process: what the host keeps per account goes too
+				for (const listener of [...this.signOutListeners]) listener();
+			},
 		});
 		// The account lands with the CONNECT handshake, but `shell:accountUpdate`
 		// only fires when the engine PUSHES a change (apaext_account) — so the
@@ -372,6 +379,21 @@ export class BusHost {
 	 *  Environment page's prefill ride this). */
 	public broadcastEmitOp(op: string, params: unknown): void {
 		this.router.broadcastEmitOp(op, params);
+	}
+
+	/**
+	 * Subscribes host-side code to the sign-out edge the realms receive as
+	 * `client.logout` (the development connection's credential went away
+	 * while the realms held an account).
+	 *
+	 * @param listener - Called once per edge.
+	 * @returns The unsubscribe.
+	 */
+	public onSignOut(listener: () => void): () => void {
+		this.signOutListeners.add(listener);
+		return () => {
+			this.signOutListeners.delete(listener);
+		};
 	}
 
 	private keyString(key: MonitorKey): string {

@@ -22,18 +22,18 @@ from ai.web.metrics.metrics import metrics
 
 
 def setup_function(_):
-    metrics.reset()
+    metrics._reset()
     # No turn is open between tests; reset the per-turn collector to its default so a
     # leaked scope from one test cannot seed the next.
     _adapter._TURN_CALLS.set(None)
 
 
 def _counters():
-    return metrics.report()['counters']
+    return metrics._take_snapshot()['counters']
 
 
 def _events():
-    return metrics.report()['events']
+    return metrics._take_snapshot()['events']
 
 
 def test_reports_input_and_output_counters():
@@ -47,7 +47,7 @@ def test_reports_input_and_output_counters():
 
 
 def test_no_per_call_event_is_emitted():
-    # The per-call llm_tokens event fed an unbounded events list that taskMetricsObjectEnd
+    # The per-call llm_tokens event fed an unbounded events list that _taskMetricsObjectEnd
     # re-serialized in full after every object (O(N^2), multi-MB lines on long chat tasks).
     # It was dropped — the counters carry the billable totals, the turn collector the detail.
     report_llm_tokens(5, 9, model='gpt-5.4-mini')
@@ -79,7 +79,7 @@ def test_metrics_failure_is_suppressed(monkeypatch):
     def boom(*_a, **_k):
         raise RuntimeError('metrics down')
 
-    monkeypatch.setattr(metrics, 'counter', boom)
+    monkeypatch.setattr(type(metrics), '_count_engine', boom)  # on the class: the manager's attributes are slots
     # Best-effort accounting must never break the chat turn.
     report_llm_tokens(1, 1)
 

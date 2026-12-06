@@ -601,10 +601,12 @@ class MonitorCommands(DAPConn):
                         'runKind': target.run_kind,
                         'teamId': target.teamId if target.run_kind == 'deploy' else '',
                         # Where the run lives (plan 7.5): the owner a
-                        # log reader passes back unchanged, and the
-                        # pinned version of a pinned run (C.36)
+                        # log reader passes back unchanged, then the
+                        # full address, rung and version every task
+                        # event carries (a pinned run, C.36, adds
+                        # pinned: True beside its version)
                         'owner': target.owner,
-                        'version': target.pinned_version,
+                        **target.run_identity(),
                         # The control's handle, as every begin and end
                         # names it, so a client matches this row to the
                         # events that follow (R60)

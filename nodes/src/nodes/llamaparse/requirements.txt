@@ -1,3 +1,4 @@
-llama-parse
+llama-parse==0.6.94
+llama-cloud-services==0.6.94
+llama-cloud==0.1.46
 llama-index-core
-llama-cloud

@@ -33,8 +33,25 @@ did not ask for.
 import ctypes
 import os
 import signal
+import sys
 
 from rocketlib import IInstanceBase
+
+# prctl's option that reads the process's dumpable flag (linux/prctl.h)
+_PR_GET_DUMPABLE = 3
+
+
+def _dumpable() -> int:
+    """
+    The engine process's dumpable flag, as the kernel holds it.
+
+    Returns:
+        prctl(PR_GET_DUMPABLE): 0 when the process is not dumpable, 1 or 2
+        when it is; -1 off Linux, where there is no such flag.
+    """
+    if not sys.platform.startswith('linux'):
+        return -1
+    return ctypes.CDLL(None, use_errno=True).prctl(_PR_GET_DUMPABLE, 0, 0, 0, 0)
 
 
 class IInstance(IInstanceBase):
@@ -48,6 +65,10 @@ class IInstance(IInstanceBase):
 
         - ``segv``: a read of address 0. (``ctypes.string_at(0)`` would only
           raise ``OSError`` on Windows, where ctypes guards its foreign calls.)
+        - ``segv-1536m``: the same, holding 1.5 GiB of written memory first,
+          so a core dump of the process would take seconds (R348). It says
+          the process's dumpable flag first, on a line of its own
+          (``DUMPABLE <n>``), so a test reads the flag itself.
         - ``abort``: ``os.abort()``.
         - ``failfast``: Windows ``RaiseFailFastException``, which skips every
           handler in the process.
@@ -59,6 +80,15 @@ class IInstance(IInstanceBase):
             text: The way to end, one of the names above.
         """
         if text == 'segv':
+            ctypes.c_int.from_address(0).value
+        elif text == 'segv-1536m':
+            # The crash test's own stdout line, read before the segfault below ends the process
+            # (test_task_crash.py): written straight to fd 1, unbuffered, so the crash cannot lose it.
+            # Not a log line, so not rocketlib's debug / warning / error, which go to the job log
+            os.write(1, f'DUMPABLE {_dumpable()}\n'.encode())
+            held = bytearray(1536 * 1024 * 1024)
+            for i in range(0, len(held), 4096):
+                held[i] = 1  # every page written, so every page would be dumped
             ctypes.c_int.from_address(0).value
         elif text == 'abort':
             os.abort()
