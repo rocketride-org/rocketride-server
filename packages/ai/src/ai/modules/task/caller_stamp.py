@@ -61,6 +61,7 @@ narrowed, 2026-11-12).
 import copy
 from typing import TYPE_CHECKING, Any, Dict, Mapping, Optional
 
+from .fetch_token import FETCH_TOKEN_KEY, binding_token
 from .types import TaskError
 
 if TYPE_CHECKING:
@@ -258,9 +259,12 @@ def mint(
         'correlationId': correlation_id,
     }
     # The frame that starts a binding builds the control's IGlobal set: its
-    # config rides it
+    # config rides it. It also carries the binding's fetch token, which the
+    # engine takes out of the envelope before anything reaches Python and
+    # attaches to its credential fetches (fetch_token)
     if carries_config(subcommand, pipe_id):
         stamp['config'] = control.caller_config()
+        stamp[FETCH_TOKEN_KEY] = binding_token(correlation_id)
     return stamp
 
 

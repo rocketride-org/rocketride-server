@@ -48,6 +48,7 @@ from ai.account.models import RequestContext
 from ai.account.store import Store
 from ai.modules.task import caller_stamp
 from ai.modules.task.commands.cmd_data import DataCommands
+from ai.modules.task.fetch_token import token_matches
 from ai.modules.task.task_conn import TaskConn
 from ai.modules.task.task_control import DeploymentRef, is_control_id
 from ai.modules.task.task_engine import TaskEngine
@@ -250,6 +251,10 @@ async def test_the_open_carries_the_controls_config_by_stack_index_and_the_other
     assert opened['_caller']['config'][names.to_index('webhook_1')] == {}
     assert 'config' not in written['_caller'] and 'config' not in closed['_caller']
     assert {f['_caller']['controlId'] for f in engine_log} == {control.control_id}
+    # The binding's fetch token rides the open only, and is the one the server answers that binding's fetches for
+    token = opened['_caller']['fetchToken']
+    assert token_matches(opened['_caller']['correlationId'], token)
+    assert 'fetchToken' not in written['_caller'] and 'fetchToken' not in closed['_caller']
 
 
 # =============================================================================
@@ -290,6 +295,28 @@ async def test_a_standalone_tool_frame_carries_the_config_and_an_attached_one_do
     assert standalone['_caller']['config'] == control.config == opened['_caller']['config']
     assert 'config' not in attached['_caller']
     assert {f['_caller']['controlId'] for f in engine_log} == {control.control_id}
+    # Each binding's own token; an attached tool call starts no binding and carries none
+    for frame in (standalone, opened):
+        assert token_matches(frame['_caller']['correlationId'], frame['_caller']['fetchToken'])
+    assert standalone['_caller']['fetchToken'] != opened['_caller']['fetchToken']
+    assert 'fetchToken' not in attached['_caller']
+
+
+@pytest.mark.asyncio
+async def test_a_client_sent_fetch_token_never_reaches_the_engine(catalog, engines, engine_log):
+    """A fetchToken a client puts in a _caller of its own is stripped with it; the engine sees the server's token only."""
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    conn = _data_conn(ts, control)
+
+    await _frame(
+        conn, subcommand='open', token=control.control_id, _caller={'fetchToken': 'forged', 'correlationId': 'theirs'}
+    )
+
+    opened = engine_log[-1]
+    assert opened['_caller']['fetchToken'] != 'forged'
+    assert opened['_caller']['correlationId'] != 'theirs'
+    assert token_matches(opened['_caller']['correlationId'], opened['_caller']['fetchToken'])
 
 
 @pytest.mark.asyncio
