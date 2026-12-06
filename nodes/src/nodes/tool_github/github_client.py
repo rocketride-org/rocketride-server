@@ -259,14 +259,38 @@ class ConnectionRoute(str):
         return resp
 
 
+# A Contents API path: the repository's prefix, the file path, then any query.
+_CONTENTS_PATH = re.compile(r'(/repos/[^/?]+/[^/?]+/contents/)([^?]*)(.*)', re.DOTALL)
+_ESCAPED_SLASH = re.compile('%2F', re.IGNORECASE)
+
+
+def _connection_path(path: str) -> str:
+    """``path`` with each ``%2F`` in a Contents API file path sent as the ``/`` GitHub reads it as.
+
+    The egress proxy refuses an escaped slash in any path, but a file path given as
+    ``src%2Fmain.py`` is one GitHub reads as ``src/main.py`` (a git file name cannot hold
+    a slash), so it is sent that way on the connection, as it reads directly. Only the
+    file path of ``/repos/{owner}/{repo}/contents/`` changes; every other path, and every
+    other escape, is sent as given. Called after ``_checked_path``, which decoded the path
+    fully and split it on the slash before refusing a dot or empty segment, so this
+    makes no segment the check did not see.
+    """
+    found = _CONTENTS_PATH.fullmatch(path)
+    if found is None:
+        return path
+    prefix, file_path, rest = found.groups()
+    return prefix + _ESCAPED_SLASH.sub('/', file_path) + rest
+
+
 def _send(token: str, method: str, path: str, **kwargs) -> requests.Response:
     """Send one request with ``token``: through the egress proxy for the node's connection, else directly to GitHub.
 
     A credentialMap row and a GitHub App reach GitHub directly with their bearer token,
-    as they always have; only ``ConnectionRoute`` goes through the proxy.
+    as they always have; only ``ConnectionRoute`` goes through the proxy, with a file
+    path's encoded slashes sent as slashes (``_connection_path``).
     """
     if isinstance(token, ConnectionRoute):
-        return token.send(method, path, **kwargs)
+        return token.send(method, _connection_path(path), **kwargs)
     return requests.request(method, BASE_URL + path, headers=_auth_headers(token), **kwargs)
 
 

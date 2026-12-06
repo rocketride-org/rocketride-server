@@ -48,12 +48,16 @@ from rocketlib import IGlobalBase
 from . import credentials, github_client, node_config
 
 #: What a PAT node with no credential map says when it was given no connection. The server chose
-#: its connection from the stored config, where a map saved EMPTY by an older engine is encrypted
-#: and so reads as set (the server never decrypts); the node reads it empty. Saving the pipe again
-#: leaves an empty map unencrypted.
+#: its connection from the stored config, where the map reads as set in two cases the node reads
+#: as empty: a variable reference (``${NAME}``) whose value is empty, which saving
+#: again does not change, and a map saved EMPTY by an older engine, encrypted (the server never
+#: decrypts), which saving again leaves unencrypted. The node sees only the resolved value, so it
+#: cannot tell the two apart and names the remedy for each.
 _SAVED_EMPTY = (
-    'tool_github: credentialMap is saved empty (or its variable is empty), so this pipe was given no connection: '
-    'choose a GitHub connection for this node (Settings > Agent Connections), or save the pipe again'
+    'tool_github: credentialMap is empty, so this pipe was given no connection. If credentialMap names a '
+    'variable that is empty, remove the reference and save the pipe, or give the variable a non-empty map; '
+    'if an older version saved the map empty, save the pipe again. With no map, the node needs a GitHub '
+    'connection (Settings > Agent Connections)'
 )
 
 
@@ -107,8 +111,8 @@ class IGlobal(IGlobalBase):
                 credential = self.server.credential()
             except NoConnectionError as e:
                 # The server chose no connection: it read the map as set where the node reads it
-                # empty (a map saved empty by an older engine is encrypted, and the server never
-                # decrypts), or a variable expanded to an empty map
+                # empty (a variable that expands to an empty map, or a map an older engine saved
+                # empty, encrypted, which the server never decrypts); _SAVED_EMPTY names both remedies
                 raise NoConnectionError(_SAVED_EMPTY) from e
             self._session = sdk_requests_session(credential)
             self._credential = credentials.ConnectionCredential(

@@ -189,6 +189,63 @@ def test_dot_segments_in_a_slashed_ref_are_still_refused_before_sending(github):
     assert github.calls == []
 
 
+@pytest.mark.parametrize('ref', ['feature/100%', '100%'])
+def test_a_ref_with_a_percent_is_resolved_through_the_query(github, ref):
+    """A "%" in a path is sent as %25, which the proxy refuses, so the ref goes in the commit list's query."""
+    github.routes[('GET', '/repos/acme/app/commits')] = response([{'sha': SHA}])
+    github.routes[('GET', f'/repos/acme/app/git/trees/{SHA}')] = response({'sha': SHA, 'truncated': False, 'tree': []})
+    with real_node({}) as inst:
+        result = dispatch(inst, 'repo_tree', {'repo': 'acme/app', 'ref': ref})
+    assert result['status'] == 200
+    assert result['data']['sha'] == SHA
+    assert [(call.path, call.params) for call in github.calls] == [
+        ('/repos/acme/app/commits', {'sha': ref, 'per_page': '1'}),
+        (f'/repos/acme/app/git/trees/{SHA}', {'recursive': '1'}),
+    ]
+    assert all('%' not in call.path for call in github.calls)
+
+
+def test_a_percent_ref_with_no_commit_is_a_shape_failure(github):
+    github.routes[('GET', '/repos/acme/app/commits')] = response([])
+    with real_node({}) as inst:
+        result = dispatch(inst, 'repo_tree', {'repo': 'acme/app', 'ref': 'feature/100%'})
+    assert result['message'] == 'GitHub returned an unexpected response body; expected a commit naming its SHA.'
+    assert len(github.calls) == 1
+
+
+def test_an_encoded_slash_in_a_file_path_is_sent_as_a_slash(github):
+    """The proxy refuses an escaped "/" in a path; GitHub reads src%2Fmain.py as src/main.py, so it is sent so."""
+    github.routes[('GET', '/repos/acme/app/contents/src/main.py')] = response(
+        {'path': 'src/main.py', 'name': 'main.py', 'content': '', 'encoding': 'base64'}
+    )
+    with real_node({}) as inst:
+        result = dispatch(inst, 'file_get', {'repo': 'acme/app', 'path': 'src%2Fmain.py'})
+    assert result['found'] is True and result['path'] == 'src/main.py'
+    assert [call.path for call in github.calls] == ['/repos/acme/app/contents/src/main.py']
+    assert all(call.proxied for call in github.calls)
+
+
+@pytest.mark.parametrize('path', ['x%2F..%2Fevil', 'x%2F%2Fy', 'x%252F..%252Fevil'])
+def test_an_encoded_slash_in_a_file_path_still_cannot_hide_a_dot_or_empty_segment(github, path):
+    with real_node({}) as inst:
+        from tool_github.github_client import UnsafePathError
+
+        with pytest.raises(UnsafePathError, match='"." or ".." segment or an empty one'):
+            dispatch(inst, 'file_get', {'repo': 'acme/app', 'path': path})
+    assert github.calls == []
+
+
+def test_only_a_contents_file_path_has_its_encoded_slashes_sent_as_slashes():
+    from tool_github.github_client import _connection_path
+
+    assert (
+        _connection_path('/repos/acme/app/contents/a%2fb%2Fc.md?ref=x%2Fy')
+        == '/repos/acme/app/contents/a/b/c.md?ref=x%2Fy'
+    )
+    assert _connection_path('/repos/acme/app/git/trees/release%2Fnext') == '/repos/acme/app/git/trees/release%2Fnext'
+    assert _connection_path('/repos/acme/app/contents/a%25b') == '/repos/acme/app/contents/a%25b'
+
+
 # ---------------------------------------------------------------------------
 # A refusal by the proxy: named in its words, never a rate limit, never retried
 # ---------------------------------------------------------------------------
@@ -352,6 +409,8 @@ def _node_at(url: str):
 
 
 def test_a_renamed_repositorys_redirect_is_followed_through_the_proxy():
+    from test._egress import ENGINE_TOKEN, LABEL
+
     proxy = _StandInProxy()
     with proxy.running() as url, _node_at(url) as inst:
         result = dispatch(inst, 'label_list', {'repo': 'acme/old'})
@@ -362,9 +421,11 @@ def test_a_renamed_repositorys_redirect_is_followed_through_the_proxy():
         '/h/github/repositories/42/labels',
     ]
     for _method, _path, headers in proxy.seen:
-        assert 'Authorization' not in headers
-        # The connection's label and the engine's token ride on every request to the proxy
-        assert any(name.lower().startswith('x-rr-') for name in headers)
+        sent = {name.lower(): value for name, value in headers.items()}
+        assert 'authorization' not in sent
+        # The connection's label and the engine's token ride on every hop to the proxy, each with its value
+        assert sent.get('x-rr-credential') == LABEL
+        assert sent.get('x-rr-engine') == ENGINE_TOKEN
 
 
 def test_a_redirect_off_the_proxy_is_not_followed():
@@ -413,7 +474,11 @@ def test_a_pat_node_given_no_connection_says_its_map_was_saved_empty():
         with patch.object(IGlobal, 'server', SimpleNamespace(credential=refused), create=True):
             with pytest.raises(NoConnectionError) as raised:
                 glb.beginGlobal()
+    # The node sees only the resolved value, so one sentence names the remedy for an empty variable and for
+    # a map an older engine saved empty
     assert str(raised.value) == (
-        'tool_github: credentialMap is saved empty (or its variable is empty), so this pipe was given no connection: '
-        'choose a GitHub connection for this node (Settings > Agent Connections), or save the pipe again'
+        'tool_github: credentialMap is empty, so this pipe was given no connection. If credentialMap names a '
+        'variable that is empty, remove the reference and save the pipe, or give the variable a non-empty map; '
+        'if an older version saved the map empty, save the pipe again. With no map, the node needs a GitHub '
+        'connection (Settings > Agent Connections)'
     )

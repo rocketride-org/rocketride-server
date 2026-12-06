@@ -50,12 +50,16 @@ from ai.egress.client import http_client
 
 
 #: What a bot-mode node with no connection says. The server chose its connection from the stored
-#: config, where a webhook URL saved EMPTY by an older engine is encrypted and so reads as set
-#: (the server never decrypts); the node reads it empty. Saving the pipe again leaves an empty
-#: value unencrypted, and a variable that expands to empty reads the same way.
+#: config, where the webhook URL read as set, so it gave none; the node reads it empty. Two causes
+#: read that way, and the node sees only the value, not which: a ``${...}`` reference whose variable
+#: is empty (the server counts the reference as set, so clearing it or filling the variable is the
+#: fix), and a value an older engine saved EMPTY and encrypted (the server never decrypts; saving
+#: the pipe again leaves an empty value unencrypted). Choosing a connection fixes neither, so the
+#: sentence names both remedies.
 _SAVED_EMPTY = (
     'tool_slack: webhookUrl is saved empty (or its variable is empty), so this pipe was given no connection: '
-    'choose a Slack connection for this node (Settings > Agent Connections), or save the pipe again'
+    'clear the variable reference to use a Slack connection (bot mode) or give the variable a webhook URL; '
+    'a webhookUrl saved empty is fixed by saving the pipe again'
 )
 
 

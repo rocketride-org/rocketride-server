@@ -572,11 +572,15 @@ before.
   value. It is read before anything else in the answer, so it is never taken for a GitHub
   rate limit and never retried; a write the proxy refused was not applied. A redirect to
   another host than the proxy is not followed (`GitHub request not sent: ...`).
-- **A ref with a slash** (`release/next`) on `repo_tree`: the proxy refuses an escaped `/`
-  in a path, so the node first resolves the ref to its commit SHA with
-  `GET /repos/{owner}/{repo}/commits/{ref}` and reads the tree by that SHA (one request
-  more; `data.sha` is that commit SHA, as before). Directly to GitHub the ref is sent
-  escaped, as before.
+- **A ref with a slash or a `%`** (`release/next`, `100%`) on `repo_tree`: the proxy refuses
+  an escaped `/` or `%` in a path, so the node first resolves the ref to its commit SHA and
+  reads the tree by that SHA (one request more; `data.sha` is that commit SHA, as before): a
+  slashed ref with `GET /repos/{owner}/{repo}/commits/{ref}`, a ref holding `%` with
+  `GET /repos/{owner}/{repo}/commits?sha={ref}&per_page=1`, where it is a query value the
+  proxy's path check never reads. Directly to GitHub the ref is sent escaped, as before.
+- **A file path with `%2F`** (`src%2Fmain.py`) on the connection is sent with that escape as
+  the `/` GitHub reads it as (a git file name cannot hold a slash), after the traversal
+  check has refused a dot or empty segment; directly to GitHub it is sent as given.
 - **Saved pipes:** a pipe saved with a `token` and no `credentialMap`, an old-profile pipe
   included, converts with the token dropped and a notice that names no value; create a
   GitHub connection with that token and choose it for the node. A pipe with a
@@ -760,7 +764,8 @@ or `..`, or is empty between two separators (`a//b`):
 - **Not refused:** dots inside a name (`a..b`, `..foo`, `a.b`, `...`), a trailing slash, a
   ref with a slash (`release/next`, sent as `release%2Fnext` directly to GitHub, and
   resolved to its SHA first on the connection), and `x%2Fy` in a file path,
-  which GitHub reads as the path `x/y`, since a git file name cannot hold a slash.
+  which GitHub reads as the path `x/y`, since a git file name cannot hold a slash (on the
+  connection it is sent as `x/y`).
 - **Refused although git allows the name:** a file whose name decodes to `.` or `..`
   (`%2e%2e`), or has `.` or `..` between backslashes (`x\..\y`). Such a file cannot be
   read through the node.

@@ -137,12 +137,12 @@ def repo_tree(
 
     A ref with a slash (``release/next``) is one path segment of the tree URL, its slash
     escaped. With ``resolve_slashed_ref`` (the node's connection: the egress proxy refuses
-    an escaped slash in any path, since a server may read it as a separator) such a ref is
-    first resolved to its commit SHA with ``GET .../commits/<ref>``, whose path takes the
-    slash as it is, and the tree is read by that SHA.
+    an escaped slash or ``%`` in any path, since a server may decode it before routing)
+    such a ref, and one holding a ``%`` (``feature/100%``), is first resolved to its commit
+    SHA (``_commit_sha``) and the tree is read by that SHA.
     """
     path = repository_path(repo, 'repo_tree')
-    if resolve_slashed_ref and '/' in ref:
+    if resolve_slashed_ref and ('/' in ref or '%' in ref):
         resolved = _commit_sha(read, path, ref)
         if not isinstance(resolved, str):
             return resolved
@@ -177,14 +177,27 @@ _SHA_RE = re.compile(r'[0-9a-f]{40}|[0-9a-f]{64}')
 def _commit_sha(read, path: str, ref: str) -> str | dict:
     """The commit SHA ``ref`` names, or the failure result of reading it.
 
-    ``per_page`` 1 keeps the commit's changed-file list, which the answer pages, to one
-    entry: only the SHA is read. The slash stays a slash (``_checked_path`` still refuses
-    a dot or empty segment); any other reserved character is escaped.
+    A ref without a ``%`` is read with ``GET .../commits/<ref>``: the slash stays a slash
+    (``_checked_path`` still refuses a dot or empty segment), any other reserved character
+    is escaped, and ``per_page`` 1 keeps the commit's changed-file list, which the answer
+    pages, to one entry. A ``%`` would be sent as ``%25``, which the proxy refuses in a
+    path, so a ref holding one goes in the query instead: ``GET .../commits?sha=<ref>``
+    lists the history from that ref, and its first entry, the only one asked for, is the
+    commit the ref names. A query value is never a path segment, so it cannot move the
+    request; the SHA that comes back is checked before it enters the tree path.
     """
-    result = read(f'{path}/commits/{quote(ref, safe="/")}', params={'per_page': '1'})
-    if 'data' not in result:
-        return result
-    sha = result['data'].get('sha') if isinstance(result['data'], dict) else None
+    if '%' in ref:
+        result = read(f'{path}/commits', params={'sha': ref, 'per_page': '1'})
+        if 'data' not in result:
+            return result
+        listed = result['data']
+        commit = listed[0] if isinstance(listed, list) and listed else None
+    else:
+        result = read(f'{path}/commits/{quote(ref, safe="/")}', params={'per_page': '1'})
+        if 'data' not in result:
+            return result
+        commit = result['data']
+    sha = commit.get('sha') if isinstance(commit, dict) else None
     if not isinstance(sha, str) or not _SHA_RE.fullmatch(sha):
         return github_client.shape_failure(result, 'a commit naming its SHA')
     return sha

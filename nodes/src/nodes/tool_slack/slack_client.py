@@ -79,6 +79,15 @@ _TIMEOUT = 30
 _CONNECT_RETRIES = 1
 _CONNECT_RETRY_DELAY = 0.5
 
+# The transport failures raised before any of the request was sent (no connection
+# was made or taken from the pool), so a resend cannot repeat what Slack received.
+_UNSENT_ERRORS = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
+
+# The calls that change nothing at Slack: any transport failure may resend them.
+# chat.postMessage is not one: a read timeout can come after Slack posted the
+# message, and a resend would post it twice, so it is resent only on an unsent error.
+_READ_ONLY_CALLS = frozenset({'/auth.test', '/conversations.list', '/conversations.history'})
+
 # Where a bot-mode token is fixed: the node's connection, never a field of its own.
 _CONNECTION_FIX = 'check the Slack connection chosen for this node in Agent Connections'
 
@@ -332,7 +341,9 @@ class SlackClient:
         query. The egress proxy's own refusal (no connection chosen, a call
         the connection does not allow, Slack unreachable from the proxy) is
         named in the proxy's words, which name the connection's type and what
-        was refused, never a value.
+        was refused, never a value. A transport failure sends the call once
+        more only when that cannot post twice: a read-only call on any
+        transport failure, ``chat.postMessage`` only when nothing was sent.
 
         Args:
             web: The connection's client.
@@ -353,7 +364,8 @@ class SlackClient:
                 resp = web.request(http_method, api_method, params=params, json=body, timeout=_TIMEOUT)
                 break
             except httpx.TransportError as e:
-                if attempt < _CONNECT_RETRIES:
+                resendable = api_method in _READ_ONLY_CALLS or isinstance(e, _UNSENT_ERRORS)
+                if resendable and attempt < _CONNECT_RETRIES:
                     time.sleep(_CONNECT_RETRY_DELAY)
                     continue
                 # Type name only — the transport's text names the proxy's address.

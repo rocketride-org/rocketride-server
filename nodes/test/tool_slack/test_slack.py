@@ -847,6 +847,35 @@ class TestErrorMapping:
         web.auth_test.side_effect = [httpx.ConnectError('reset'), {'ok': True, 'team': 'Acme'}]
         assert client.check_connection()['team'] == 'Acme'
 
+    def test_a_post_that_may_have_reached_slack_is_never_sent_again(self, monkeypatch):
+        """A read timeout can come after Slack posted the message: a resend would post it twice."""
+        monkeypatch.setattr(slack_client.time, 'sleep', lambda _s: None)
+        client, web = _make_bot_client()
+        web.chat_postMessage.side_effect = httpx.ReadTimeout('timed out')
+        with pytest.raises(SlackServerError) as exc_info:
+            client.message_post(channel='#general', text='hello')
+        assert str(exc_info.value) == 'Unexpected Slack error (ReadTimeout)'
+        assert web.chat_postMessage.call_count == 1
+
+    @pytest.mark.parametrize(
+        'error', [httpx.ConnectError('refused'), httpx.ConnectTimeout('timed out'), httpx.PoolTimeout('timed out')]
+    )
+    def test_a_post_that_was_never_sent_is_sent_once_more(self, monkeypatch, error):
+        """No connection was made, so nothing reached Slack and the resend cannot post twice."""
+        monkeypatch.setattr(slack_client.time, 'sleep', lambda _s: None)
+        client, web = _make_bot_client()
+        web.chat_postMessage.side_effect = [error, {'ok': True, 'channel': 'C-1', 'ts': '1.0', 'message': {}}]
+        assert client.message_post(channel='#general', text='hello')['ts'] == '1.0'
+        assert web.chat_postMessage.call_count == 2
+
+    def test_a_read_that_timed_out_is_sent_once_more(self, monkeypatch):
+        """A read changes nothing at Slack, so a timeout after it was sent may resend it."""
+        monkeypatch.setattr(slack_client.time, 'sleep', lambda _s: None)
+        client, web = _make_bot_client()
+        web.conversations_history.side_effect = [httpx.ReadTimeout('timed out'), _history_page([])]
+        assert client.channel_history(channel='C-1') == []
+        assert web.conversations_history.call_count == 2
+
 
 # ===========================================================================
 # Exception hierarchy
@@ -975,7 +1004,8 @@ class TestIGlobal:
             iglobal.beginGlobal()
         assert str(raised.value) == (
             'tool_slack: webhookUrl is saved empty (or its variable is empty), so this pipe was given no connection: '
-            'choose a Slack connection for this node (Settings > Agent Connections), or save the pipe again'
+            'clear the variable reference to use a Slack connection (bot mode) or give the variable a webhook URL; '
+            'a webhookUrl saved empty is fixed by saving the pipe again'
         )
         assert iglobal._web is None
 

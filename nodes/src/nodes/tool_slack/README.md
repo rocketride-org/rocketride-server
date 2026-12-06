@@ -35,7 +35,7 @@ posting under its own bot identity produces a `bot_id` and no subtype at all.
 
 ## Configuration
 
-The node's one field, the incoming-webhook URL, chooses the mode: set, the node runs in webhook mode; empty (or absent), it runs as a bot on its Slack connection (see Connection). The URL reaches the node only through its config (a `${ROCKETRIDE_SLACK_WEBHOOK_URL}` reference); there is no environment fallback.
+The node's one field, the incoming-webhook URL, chooses the mode: set, the node runs in webhook mode; empty (or absent), it runs as a bot on its Slack connection (see Authentication). The URL reaches the node only through its config (a `${ROCKETRIDE_SLACK_WEBHOOK_URL}` reference); there is no environment fallback.
 
 ### Bot (a Slack connection)
 
@@ -45,17 +45,17 @@ Use this mode when the agent needs channel discovery or history. The connection'
 
 Use a webhook for a fixed-channel, post-only agent. `message_post` ignores its `channel` and `thread_ts` arguments in this mode, because Slack delivers to the webhook's configured channel. The node posts to the webhook directly and uses no connection.
 
-## Connection
+## Authentication
 
-In bot mode the node holds no token. Its service declares a `slack` credential that applies only when no webhook URL is set, so the bot token is the one held by an **Agent Connections** connection of the Slack type: create a Slack app with a bot user, install it to the workspace, add a Slack connection in Settings → Agent Connections with its bot token (`xoxb-...`), then choose it for the node (for yourself, your team or the workspace). The node reaches `https://slack.com/api/` through the egress proxy, which writes the connection's token into the `Authorization` header (`Bearer <token>`) of each request; the node's requests carry no token, and `ROCKETRIDE_SLACK_TOKEN` is not read. A pipeline started with a bot-mode node and no connection chosen for it is refused with `TASK_AUTH_REQUIRED` naming the node ("no connection chosen"); a webhook-mode node is never asked for one. A webhook URL set from a `${...}` reference counts as set (webhook mode, no connection asked); if the variable then resolves empty, the node runs in bot mode with no connection and its start is refused in words.
+Bot mode authenticates with the connection's bot token (see Bot-mode connection below); webhook mode with the incoming-webhook URL, a secret of the node's config. Slack authentication and authorization errors reach the agent as typed failures; a missing scope error identifies the required scope.
+
+### Bot-mode connection
+
+In bot mode the node holds no token. Its service declares a `slack` credential that applies only when no webhook URL is set, so the bot token is the one held by an **Agent Connections** connection of the Slack type: create a Slack app with a bot user, install it to the workspace, add a Slack connection in Settings → Agent Connections with its bot token (`xoxb-...`), then choose it for the node (for yourself, your team or the workspace). The node reaches `https://slack.com/api/` through the egress proxy, which writes the connection's token into the `Authorization` header (`Bearer <token>`) of each request; the node's requests carry no token, and `ROCKETRIDE_SLACK_TOKEN` is not read. A pipeline started with a bot-mode node and no connection chosen for it is refused with `TASK_AUTH_REQUIRED` naming the node ("no connection chosen"); a webhook-mode node is never asked for one. A webhook URL set from a `${...}` reference counts as set (webhook mode, no connection asked); if the variable then resolves empty, the node runs in bot mode with no connection and its start is refused in words: clear the reference to use a Slack connection, or give the variable a webhook URL.
 
 The connection allows exactly the four calls the tools make: `POST /api/auth.test`, `POST /api/chat.postMessage`, `GET /api/conversations.list` and `GET /api/conversations.history` (pagination follows Slack's cursor on the same endpoints). A redirect is never followed. A request the egress proxy refuses itself (a call the connection does not allow, Slack unreachable from the server) fails as `Slack request refused by the egress proxy: <reason>`, the proxy's own sentence, which names the connection's type and what was refused, never the token or the proxy's address. Slack's own refusals keep their codes: an invalid or revoked token is `Slack authentication failed (<code>) — check the Slack connection chosen for this node in Agent Connections`, a missing scope names the scope, and `ratelimited` carries Slack's `Retry-After`.
 
 A pipe saved before connections existed still opens: the `token` it stored is dropped, with a warning naming the change (never the token), when it is converted; its `webhookUrl` is kept. The node no longer honours `HTTPS_PROXY` or `NO_PROXY` in bot mode: its requests go to the egress proxy only.
-
-## Authentication
-
-Bot mode authenticates with the connection's bot token (see Connection); webhook mode with the incoming-webhook URL, a secret of the node's config. Slack authentication and authorization errors reach the agent as typed failures; a missing scope error identifies the required scope.
 
 ## Notes
 

@@ -287,10 +287,11 @@ def test_dot_segments_on_the_envelope_path_are_a_result(github):
 
 @pytest.mark.parametrize('name', ['a..b.md', '..foo', 'a.b', '...', 'x%2Fy', 'dir/'])
 def test_names_that_are_not_dot_segments_are_sent_as_given(github, name):
-    # Dots inside a name are not a segment; x%2Fy is sent as given, and GitHub reads it as x/y.
+    # Dots inside a name are not a segment; x%2Fy is sent as given directly to GitHub (a map's
+    # credential), which reads it as x/y. On the connection it is sent as x/y (test_connection.py).
     path = f'/repos/acme/app/contents/docs/{name}'
     github.routes[('GET', path)] = response({'content': '', 'path': name})
-    with real_node({'token': 'ghp_node'}) as inst:
+    with real_node({'credentialMap': {'acme/*': 'ghp_node'}}) as inst:
         assert dispatch(inst, 'file_get', {'repo': 'acme/app', 'path': f'docs/{name}'})['found'] is True
     assert [call.path for call in github.calls] == [path]
 
