@@ -89,7 +89,7 @@ export const GALLERY_TOKEN_USAGE: Record<string, IGalleryTokenUsage> = {
 		commonStyles: {},
 	},
 	'data-grid': {
-		direct: ['--rr-bg-default', '--rr-bg-input', '--rr-bg-list-hover', '--rr-bg-paper', '--rr-bg-surface-alt', '--rr-border', '--rr-border-hover', '--rr-border-input', '--rr-brand', '--rr-chart-', '--rr-color-error', '--rr-color-info', '--rr-color-success', '--rr-color-warning', '--rr-fg-button', '--rr-font-family', '--rr-font-mono', '--rr-palette-mode', '--rr-shadow-widget', '--rr-text-disabled', '--rr-text-primary', '--rr-text-secondary'],
+		direct: ['--rr-bg-default', '--rr-bg-input', '--rr-bg-list-active', '--rr-bg-list-hover', '--rr-bg-paper', '--rr-bg-surface-alt', '--rr-border', '--rr-border-focus', '--rr-border-hover', '--rr-border-input', '--rr-brand', '--rr-chart-', '--rr-color-error', '--rr-color-info', '--rr-color-success', '--rr-color-warning', '--rr-fg-button', '--rr-font-family', '--rr-font-mono', '--rr-palette-mode', '--rr-shadow-widget', '--rr-text-disabled', '--rr-text-primary', '--rr-text-secondary'],
 		commonStyles: {
 			cardHeader: ['--rr-bg-title', '--rr-text-primary'],
 			fontMono: ['--rr-font-mono'],
@@ -121,7 +121,7 @@ export const GALLERY_TOKEN_USAGE: Record<string, IGalleryTokenUsage> = {
 		},
 	},
 	'filter-strip': {
-		direct: ['--rr-bg-default', '--rr-bg-input', '--rr-bg-list-hover', '--rr-bg-paper', '--rr-bg-surface-alt', '--rr-border', '--rr-border-hover', '--rr-border-input', '--rr-brand', '--rr-chart-', '--rr-color-error', '--rr-color-info', '--rr-color-success', '--rr-color-warning', '--rr-fg-button', '--rr-font-family', '--rr-font-mono', '--rr-palette-mode', '--rr-shadow-widget', '--rr-text-disabled', '--rr-text-primary', '--rr-text-secondary'],
+		direct: ['--rr-bg-default', '--rr-bg-input', '--rr-bg-list-active', '--rr-bg-list-hover', '--rr-bg-paper', '--rr-bg-surface-alt', '--rr-border', '--rr-border-focus', '--rr-border-hover', '--rr-border-input', '--rr-brand', '--rr-chart-', '--rr-color-error', '--rr-color-info', '--rr-color-success', '--rr-color-warning', '--rr-fg-button', '--rr-font-family', '--rr-font-mono', '--rr-palette-mode', '--rr-shadow-widget', '--rr-text-disabled', '--rr-text-primary', '--rr-text-secondary'],
 		commonStyles: {
 			cardHeader: ['--rr-bg-title', '--rr-text-primary'],
 			fontMono: ['--rr-font-mono'],
@@ -131,7 +131,7 @@ export const GALLERY_TOKEN_USAGE: Record<string, IGalleryTokenUsage> = {
 		},
 	},
 	'grid-helpers': {
-		direct: ['--rr-bg-default', '--rr-bg-input', '--rr-bg-list-hover', '--rr-bg-paper', '--rr-bg-surface-alt', '--rr-border', '--rr-border-hover', '--rr-border-input', '--rr-brand', '--rr-chart-', '--rr-color-error', '--rr-color-info', '--rr-color-success', '--rr-color-warning', '--rr-fg-button', '--rr-font-family', '--rr-font-mono', '--rr-palette-mode', '--rr-shadow-widget', '--rr-text-disabled', '--rr-text-primary', '--rr-text-secondary'],
+		direct: ['--rr-bg-default', '--rr-bg-input', '--rr-bg-list-active', '--rr-bg-list-hover', '--rr-bg-paper', '--rr-bg-surface-alt', '--rr-border', '--rr-border-focus', '--rr-border-hover', '--rr-border-input', '--rr-brand', '--rr-chart-', '--rr-color-error', '--rr-color-info', '--rr-color-success', '--rr-color-warning', '--rr-fg-button', '--rr-font-family', '--rr-font-mono', '--rr-palette-mode', '--rr-shadow-widget', '--rr-text-disabled', '--rr-text-primary', '--rr-text-secondary'],
 		commonStyles: {
 			cardHeader: ['--rr-bg-title', '--rr-text-primary'],
 			fontMono: ['--rr-font-mono'],

@@ -787,6 +787,32 @@ size, display settings) per user automatically over the grid config channel
 from project state, no bridge = declared defaults. "Reset layout" restores
 the declared column contract.
 
+**Keyboard rows** — opt-in: set `onRowActivate` and/or `selectable`. Every
+DataGrid is `role="grid"` (Tabulator sets it); keyboard rows add an
+`aria-label` from `title`, and `aria-multiselectable` when selectable. Rows
+are focusable but not tab stops; the grid's tab stop is the row area
+(Tabulator's row holder, which contains the rows), so Shift+Tab from a
+focused row stops on the row area before it leaves the grid. From the row
+area, or from a focused row, Arrow Up/Down move one row, Page Up/Down
+move by the rows the viewport shows, and Home/End (also with Ctrl) go to the first/last displayed row (the
+current page when paginated). A click focuses its row, and tabbing back
+into the grid continues from the row focused last. Enter calls
+`onRowActivate` and Space toggles selection on the focused row. Keys pressed
+on a control inside a row (an action button) are left alone. When a redraw drops
+the focused row (data replace, sort, filter, page turn, `deleteRow`), focus
+returns to the same row if its Tabulator index value (`id` unless
+`options.index` names another field) is still displayed, else to the row
+now in its place, else to the row before, without scrolling it into view
+(a row scrolled too far off to be drawn leaves focus on the row area). On a
+paginated grid that order runs across pages: removing the only row of the last page focuses the last
+row of the page the grid falls back to. Selected rows carry
+`aria-selected`. A data replace keeps the selected rows whose index value is
+still present and reports through `onSelectionChange` only when the set
+changed; rows without one are dropped. A local page turn keeps the
+selection, but a remote (`fetchPage`) page turn replaces the rows, so it
+reports the selection empty and returning to the page does not restore it.
+Grids without these props are unchanged.
+
 | Prop | Type | Dir | Note |
 | --- | --- | --- | --- |
 | `columns` | `GridColumnDefinition[]` | in (req) | Declare EVERY available column (contract below). Memoize. |
@@ -808,6 +834,9 @@ the declared column contract.
 | `persistence` | `IDataGridPersistence` | in | Adapter override. Normally OMITTED — `tableId` alone persists via the channel. |
 | `options` | `Options` | in | Native Tabulator options escape hatch, merged over defaults. |
 | `onRowClick` | `(row: Row) => void` | out | Row activation — typically opens the record DetailPanel. Ignored for clicks on action buttons. |
+| `onRowActivate` | `(row: Row) => void` | out | Enter on the focused row. Turns on keyboard rows (below). Pass the `onRowClick` handler too when Enter should do what a click does. |
+| `selectable` | `boolean` | in | Row selection: a click outside action buttons, or Space on the focused row, toggles the row. Read when the grid is built. Turns on keyboard rows. |
+| `onSelectionChange` | `(rows: Row[]) => void` | out | The selected rows after each change. A remote page turn reports `[]`. |
 | `onLoadError` | `(error: Error) => void` | out | Remote load failure (prior rows kept; brief overlay). |
 
 `GridColumnDefinition` — any native Tabulator column option (`title`,
