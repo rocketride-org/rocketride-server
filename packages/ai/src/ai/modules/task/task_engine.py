@@ -155,7 +155,7 @@ from .pipeline import (
 )
 from .types import LAUNCH_TYPE, EngineState, TaskError
 from .task_conn import TaskConn
-from . import node_doors, run_log
+from . import credential_scrub, node_credentials, node_doors, run_log
 from .task_metrics import TaskMetrics, TraceUsage
 
 # Serialized-size cap for one trace payload. Trace (and its derived flow)
@@ -3308,6 +3308,11 @@ class TaskEngine(DAPBase):
         if client.did_fail(response):
             code = response.get('code')
             message = response.get('message', 'Data request failed')
+            # An error a node raised can quote a credential its fetch handed out: masked before the caller sees
+            # it, by the control the frame was stamped for (every control's values when it names none)
+            caller = args.get('_caller') if isinstance(args.get('_caller'), dict) else {}
+            if isinstance(message, str):
+                message = credential_scrub.mask(message, caller.get('controlId') or None)
             if code == OutOfCreditsError.code:
                 raise OutOfCreditsError(message)
             if code == SubscriptionRequiredError.code:
@@ -3483,6 +3488,8 @@ class TaskEngine(DAPBase):
             await node_doors.release_binding(self, correlation_id)
         except Exception as e:
             self.debug_message(f'Error closing the binding file handles: {e}')
+        # Its credential fetches' count goes with it
+        await node_credentials.release_binding(self, correlation_id)
 
     @contextlib.contextmanager
     def request_in_flight(self, control_key: str) -> Iterator[None]:
@@ -4424,6 +4431,10 @@ class TaskEngine(DAPBase):
                     copy['late'] = True
                 if event_name == 'apaevt_status_update':
                     copy = self._project_status(key, copy)
+                # A log, trace or error event of this control's run masks every credential its fetches handed out,
+                # in its run log and to its watchers alike; an output or data event is never altered
+                if event_name in credential_scrub.MASKED_EVENTS:
+                    copy = credential_scrub.mask_value(copy, key)
                 # The engine names components by stack index; this control's
                 # copy, and its run log, name them as its user wrote them
                 if event_name == 'apaevt_flow':

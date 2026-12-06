@@ -1,0 +1,457 @@
+# MIT License
+#
+# Copyright (c) 2026 Aparavi Software AG
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in all
+# copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+
+"""
+A node's credential fetch (``credential.get``, credential call design §2), through the real channel dispatch.
+
+The engine double's ``binding_control`` is the server's record of its bindings. The control, the node's
+declaration, the credential type and the row's grant are stood in where each case needs them; the scope
+names are checked by today's own ``_declared``, and a login type's tiers by today's own ``Template``.
+"""
+
+import uuid
+from types import SimpleNamespace
+
+import pytest
+
+from ai.egress.credential_types import LoginAuth, Template
+from ai.egress.identity import IdentityError
+from ai.modules.task import credential_mint, credential_scrub, node_credentials, task_credentials
+from ai.modules.task.fetch_token import binding_token
+from ai.modules.task.task_channel import ChannelStreams, handle
+
+#: The values a row's secret holds in these tests: long enough to be masked
+API_KEY = 'placeholder-apikey-value'
+WRITE_PASSWORD = 'write-PASSWORD-abcdef'
+READ_PASSWORD = 'read-PASSWORD-ghijkl'
+ACCESS_TOKEN = 'ya29.minted-ACCESS-token'
+PRIVATE_KEY = '-----BEGIN PRIVATE KEY-----MIIE'
+
+
+class _Order:
+    """A control's index map: components in stack order (here, as listed)."""
+
+    @staticmethod
+    def order(components):
+        return list(components)
+
+
+def _control(node_id='store_1', provider='qdrant', type_name='qdrant', names=(), targets=('docs',), per_call=False):
+    """A control whose pipeline has one node, with the row the run's start chose for it."""
+    account = SimpleNamespace(row_id='row-' + uuid.uuid4().hex[:8], provider=type_name)
+    return SimpleNamespace(
+        key='=control/' + uuid.uuid4().hex,
+        pipeline={'components': [{'id': node_id, 'provider': provider}]},
+        config=[{}],
+        index_map=_Order(),
+        credentials={
+            node_id: SimpleNamespace(
+                account=account, scopes=SimpleNamespace(names=tuple(names), targets=tuple(targets), per_call=per_call)
+            )
+        },
+    )
+
+
+class _Engine:
+    """The engine a request came from, and the server's record of its bindings."""
+
+    def __init__(self, bindings, self_driven=False):
+        self.id = 'task-1'
+        self.streams = ChannelStreams()
+        self._bindings = bindings
+        self.self_driven = self_driven
+
+    def binding_control(self, correlation_id):
+        return self._bindings.get(correlation_id or '')
+
+
+class _Client:
+    @staticmethod
+    def build_response(message, body=None):
+        return {'success': True, 'body': body or {}}
+
+    @staticmethod
+    def build_error(message, text):
+        return {'success': False, 'message': text}
+
+
+async def _fetch(engine, correlation_id='', *, token=None, node='store_1', type_name='qdrant', scopes=None):
+    """One ``credential.get``; the reply body, or raises with the refusal's text."""
+    arguments = {'node': node, 'type': type_name, 'scopes': list(scopes or [])}
+    if correlation_id:
+        arguments['correlationId'] = correlation_id
+        arguments['fetchToken'] = binding_token(correlation_id) if token is None else token
+    response = await handle(
+        engine, _Client(), engine.streams, {'command': 'credential.get', 'arguments': arguments}, startup_open=False
+    )
+    if not response['success']:
+        raise RuntimeError(response['message'])
+    return response['body']
+
+
+def _grant(fields=None, secrets=None, scopes=(), targets=('docs',)):
+    """A row's grant as ``grant_for_row`` returns one."""
+    fields = dict(fields or {'url': 'https://qdrant.example:6333'})
+    secrets = dict(secrets or {'apikey': API_KEY})
+
+    def value(name):
+        return secrets.get(name, fields.get(name))
+
+    return SimpleNamespace(fields=fields, secrets=secrets, scopes=tuple(scopes), targets=tuple(targets), value=value)
+
+
+@pytest.fixture
+def served(monkeypatch):
+    """The declaration, the type and the grant, stood in; ``served.calls`` records each grant_for_row call."""
+    state = SimpleNamespace(
+        decl=SimpleNamespace(type='qdrant'),
+        ctype=SimpleNamespace(name='qdrant', protocol=None, token_flow=None),
+        grant=_grant(),
+        error=None,
+        calls=[],
+    )
+    monkeypatch.setattr(task_credentials, 'node_credential', lambda provider, stored: state.decl)
+    monkeypatch.setattr(
+        'ai.egress.credential_types.credential_types', lambda: {state.ctype.name: state.ctype} if state.ctype else {}
+    )
+
+    async def grant_for_row(ctype, row_id, **kwargs):
+        state.calls.append((row_id, kwargs))
+        if state.error is not None:
+            raise state.error
+        return state.grant
+
+    monkeypatch.setattr('ai.egress.task_identity.grant_for_row', grant_for_row)
+    yield state
+    node_credentials._fetches.clear()
+    node_credentials._endpoint_fetches.clear()
+
+
+# ==== Answered: the row the run's start chose, as it is now ======================================
+
+
+@pytest.mark.asyncio
+async def test_a_binding_gets_its_controls_row_with_its_fields_and_targets(served):
+    control = _control()
+    engine = _Engine({'cid-1': control})
+
+    body = await _fetch(engine, 'cid-1')
+
+    assert body == {
+        'type': 'qdrant',
+        'fields': {'url': 'https://qdrant.example:6333', 'apikey': API_KEY},
+        'targets': ['docs'],
+        'expires': None,
+    }
+    ((row_id, kwargs),) = served.calls
+    assert row_id == control.credentials['store_1'].account.row_id
+    assert kwargs['control_id'] == control.key and kwargs['account'] == 'store_1' and kwargs['targets'] == ('docs',)
+
+
+@pytest.mark.asyncio
+async def test_a_per_call_node_is_granted_every_target_its_connection_lists(served):
+    """Parity with today's proxy: a per-call node's targets are None, so grant_for_row grants the connection's list."""
+    engine = _Engine({'cid-1': _control(per_call=True)})
+
+    await _fetch(engine, 'cid-1')
+
+    assert served.calls[0][1]['targets'] is None
+
+
+@pytest.mark.asyncio
+async def test_engine_level_work_on_a_self_driven_engine_gets_its_controls_row(served):
+    control = _control()
+    engine = _Engine({'': control}, self_driven=True)
+
+    body = await _fetch(engine)
+
+    assert body['fields']['apikey'] == API_KEY
+
+
+# ==== Refused: no binding the server knows ======================================================
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('case', ['unknown', 'ended'])
+async def test_a_binding_the_server_never_minted_or_that_ended_gets_nothing(served, case):
+    engine = _Engine({} if case == 'ended' else {'cid-1': _control()})
+
+    with pytest.raises(RuntimeError, match=r'^credential\.get: no_binding: '):
+        await _fetch(engine, 'cid-2' if case == 'unknown' else 'cid-1')
+    assert served.calls == [], 'nothing was read'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'token', ['', 'forged', binding_token('cid-other')], ids=['missing', 'forged', 'another-bindings']
+)
+async def test_a_missing_or_wrong_fetch_token_reads_as_an_unknown_binding(served, token):
+    engine = _Engine({'cid-1': _control()})
+
+    with pytest.raises(RuntimeError, match=r'^credential\.get: no_binding: '):
+        await _fetch(engine, 'cid-1', token=token)
+    assert served.calls == []
+
+
+@pytest.mark.asyncio
+async def test_another_callers_live_binding_on_a_shared_engine_is_refused_without_its_token(served):
+    """Two callers' controls of one shape on one engine: naming the other's correlationId with one's own token fails."""
+    mine, theirs = _control(), _control()
+    engine = _Engine({'cid-mine': mine, 'cid-theirs': theirs})
+
+    with pytest.raises(RuntimeError, match='no_binding'):
+        await _fetch(engine, 'cid-theirs', token=binding_token('cid-mine'))
+    body = await _fetch(engine, 'cid-mine')
+
+    assert body['fields']['apikey'] == API_KEY
+    assert [row for row, _ in served.calls] == [mine.credentials['store_1'].account.row_id]
+
+
+@pytest.mark.asyncio
+async def test_engine_level_work_on_an_engine_that_does_not_drive_itself_is_refused(served):
+    engine = _Engine({'': _control()}, self_driven=False)
+
+    with pytest.raises(RuntimeError, match=r'no_binding: a credential is fetched inside a request'):
+        await _fetch(engine)
+
+
+# ==== Refused: the node, its declaration, its scopes ============================================
+
+
+@pytest.mark.asyncio
+async def test_a_node_not_in_the_pipeline_is_refused(served):
+    engine = _Engine({'cid-1': _control()})
+
+    with pytest.raises(RuntimeError, match=r'^credential\.get: not_declared: '):
+        await _fetch(engine, 'cid-1', node='other_node')
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('decl', [None, SimpleNamespace(type='pinecone')], ids=['when-rules-it-out', 'another-type'])
+async def test_a_type_the_node_does_not_declare_is_refused(served, decl):
+    served.decl = decl
+    engine = _Engine({'cid-1': _control()})
+
+    with pytest.raises(RuntimeError, match='not_declared'):
+        await _fetch(engine, 'cid-1')
+    assert served.calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_scope_name_the_node_does_not_declare_is_refused_before_anything_is_read(served):
+    """Parity: today's _declared refuses it, with today's code."""
+    engine = _Engine({'cid-1': _control(names=('read',))})
+
+    with pytest.raises(RuntimeError, match=r'^credential\.get: scope_not_granted: '):
+        await _fetch(engine, 'cid-1', scopes=['write'])
+    assert served.calls == []
+
+
+@pytest.mark.asyncio
+async def test_todays_refusals_keep_their_codes(served):
+    served.error = IdentityError(403, 'scope_not_granted', 'The qdrant connection does not allow write')
+    engine = _Engine({'cid-1': _control()})
+
+    with pytest.raises(
+        RuntimeError, match=r'^credential\.get: scope_not_granted: The qdrant connection does not allow write$'
+    ):
+        await _fetch(engine, 'cid-1')
+
+
+@pytest.mark.asyncio
+async def test_a_keyring_that_cannot_be_read_is_a_retryable_refusal(served):
+    served.error = IdentityError(503, 'keyring_unavailable', 'The keyring could not be read; try again')
+    engine = _Engine({'cid-1': _control()})
+
+    with pytest.raises(RuntimeError, match=r'^credential\.get: keyring_unavailable: '):
+        await _fetch(engine, 'cid-1')
+
+
+@pytest.mark.asyncio
+async def test_a_row_gone_since_the_start_is_unavailable(served):
+    served.grant = None
+    engine = _Engine({'cid-1': _control()})
+
+    with pytest.raises(RuntimeError, match=r'^credential\.get: unavailable: '):
+        await _fetch(engine, 'cid-1')
+
+
+@pytest.mark.asyncio
+async def test_an_unexpected_failure_is_a_fixed_refusal_that_quotes_nothing(served):
+    served.error = ValueError(f'something holding {API_KEY}')
+    engine = _Engine({'cid-1': _control()})
+
+    with pytest.raises(RuntimeError) as refused:
+        await _fetch(engine, 'cid-1')
+    assert str(refused.value) == 'credential.get: internal: the credential could not be read'
+
+
+# ==== The fields: a login type's tier, a flow's token ==========================================
+
+
+def _login_type(protocol):
+    return SimpleNamespace(
+        name=protocol,
+        protocol=protocol,
+        token_flow=None,
+        login=LoginAuth(Template.parse('$user', 'user'), Template.parse('$password', 'password')),
+        read_tier=LoginAuth(Template.parse('$readUser', 'readUser'), Template.parse('$readPassword', 'readPassword')),
+    )
+
+
+def _login_grant(scopes, read_user='reader'):
+    return _grant(
+        fields={'host': 'db.example', 'database': 'sales', 'user': 'writer', 'readUser': read_user},
+        secrets={'password': WRITE_PASSWORD, 'readPassword': READ_PASSWORD},
+        scopes=scopes,
+        targets=('sales',),
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('protocol', ['postgres', 'mysql', 'mariadb'])
+async def test_a_login_type_granted_read_gets_the_read_only_user_never_the_write_one(served, protocol):
+    served.ctype, served.decl, served.grant = (
+        _login_type(protocol),
+        SimpleNamespace(type=protocol),
+        _login_grant(('read',)),
+    )
+    engine = _Engine({'cid-1': _control(provider='db_x', type_name=protocol)})
+
+    body = await _fetch(engine, 'cid-1', type_name=protocol)
+
+    assert body['fields'] == {
+        'host': 'db.example',
+        'database': 'sales',
+        'user': 'reader',
+        'password': READ_PASSWORD,
+        'tier': 'read',
+    }
+    assert WRITE_PASSWORD not in str(body)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('protocol', ['postgres', 'mysql', 'mariadb'])
+async def test_a_login_type_granted_write_gets_the_connections_user_only(served, protocol):
+    served.ctype, served.decl, served.grant = (
+        _login_type(protocol),
+        SimpleNamespace(type=protocol),
+        _login_grant(('write', 'read')),
+    )
+    engine = _Engine({'cid-1': _control(provider='db_x', type_name=protocol)})
+
+    body = await _fetch(engine, 'cid-1', type_name=protocol)
+
+    assert (body['fields']['user'], body['fields']['password'], body['fields']['tier']) == (
+        'writer',
+        WRITE_PASSWORD,
+        'write',
+    )
+    assert READ_PASSWORD not in str(body) and 'readUser' not in body['fields']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('protocol', ['postgres', 'mysql', 'mariadb'])
+async def test_a_login_type_with_neither_tier_or_no_read_user_is_refused(served, protocol):
+    served.ctype, served.decl = _login_type(protocol), SimpleNamespace(type=protocol)
+    engine = _Engine({'cid-1': _control(provider='db_x', type_name=protocol)})
+
+    served.grant = _login_grant(())
+    with pytest.raises(RuntimeError, match='scope_not_granted'):
+        await _fetch(engine, 'cid-1', type_name=protocol)
+    served.grant = _login_grant(('read',), read_user='')
+    with pytest.raises(RuntimeError, match=r'unavailable: the connection has no read-only user'):
+        await _fetch(engine, 'cid-1', type_name=protocol)
+
+
+class _Flow:
+    """A token flow: mints an access token from a private key the reply never carries."""
+
+    secret = frozenset({'privateKey'})
+
+    def __init__(self, error=None):
+        self.error = error
+
+    async def fields(self, grant, client):
+        if self.error is not None:
+            raise self.error
+        return {'accessToken': ACCESS_TOKEN}
+
+
+@pytest.mark.asyncio
+async def test_a_flow_type_gets_the_minted_token_never_the_key_behind_it(served, monkeypatch):
+    monkeypatch.setattr(credential_mint, 'mint_client', lambda: object())
+    served.ctype = SimpleNamespace(name='google', protocol=None, token_flow=_Flow())
+    served.decl = SimpleNamespace(type='google')
+    served.grant = _grant(fields={'projectId': 'p-1'}, secrets={'privateKey': PRIVATE_KEY})
+    engine = _Engine({'cid-1': _control(provider='gcs', type_name='google')})
+
+    body = await _fetch(engine, 'cid-1', type_name='google')
+
+    assert body['fields'] == {'projectId': 'p-1', 'accessToken': ACCESS_TOKEN}
+    assert PRIVATE_KEY not in str(body)
+
+
+@pytest.mark.asyncio
+async def test_a_mint_that_fails_is_token_failed(served, monkeypatch):
+    from ai.egress.flows import FlowError
+
+    monkeypatch.setattr(credential_mint, 'mint_client', lambda: object())
+    served.ctype = SimpleNamespace(
+        name='google', protocol=None, token_flow=_Flow(FlowError(502, 'token_endpoint', 'Google did not answer'))
+    )
+    served.decl = SimpleNamespace(type='google')
+    served.grant = _grant(fields={}, secrets={'privateKey': PRIVATE_KEY})
+    engine = _Engine({'cid-1': _control(provider='gcs', type_name='google')})
+
+    with pytest.raises(RuntimeError, match=r'^credential\.get: token_failed: Google did not answer$'):
+        await _fetch(engine, 'cid-1', type_name='google')
+
+
+# ==== The cap, and the masking ===================================================================
+
+
+@pytest.mark.asyncio
+async def test_a_binding_fetches_at_most_its_cap_and_its_count_ends_with_it(served):
+    engine = _Engine({'cid-1': _control()})
+
+    for _ in range(node_credentials.MAX_FETCHES_PER_BINDING):
+        await _fetch(engine, 'cid-1')
+    with pytest.raises(RuntimeError, match=r'^credential\.get: too_many: '):
+        await _fetch(engine, 'cid-1')
+
+    await node_credentials.release_binding(engine, 'cid-1')
+    assert dict(node_credentials.counts()).get('cid-1') is None
+
+
+@pytest.mark.asyncio
+async def test_every_secret_handed_out_is_masked_in_its_controls_text_until_the_control_ends(served):
+    control = _control()
+    engine = _Engine({'cid-1': control})
+
+    await _fetch(engine, 'cid-1')
+
+    line = f'node said: connecting with {API_KEY} to https://qdrant.example:6333'
+    assert credential_scrub.mask(line, control.key) == 'node said: connecting with *** to https://qdrant.example:6333'
+    # The plain fields (the URL) are not secrets and stay readable
+    credential_scrub.release_control(control.key)
+    assert credential_scrub.mask(line, control.key) == line

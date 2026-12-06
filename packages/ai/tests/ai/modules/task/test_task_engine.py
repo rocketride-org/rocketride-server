@@ -61,7 +61,7 @@ from ai.modules.task.task_engine import (
     saas_pipeline_violation,
 )
 from ai.modules.task.trace_owner import TraceOwners
-from ai.modules.task.types import EngineState
+from ai.modules.task.types import EngineState, TaskError
 
 
 # ---------------------------------------------------------------------------
@@ -5318,3 +5318,32 @@ async def test_the_next_launch_drops_the_last_runs_shares(monkeypatch):
     # The stubbed run started a status loop and wrote a task file: end both
     await t._status_update_task
     await t._launch.cleanup()
+
+
+@pytest.mark.parametrize(('code', 'raised'), [('', RuntimeError), ('node_error', TaskError)], ids=['uncoded', 'coded'])
+async def test_an_engine_error_quoting_a_handed_out_credential_reaches_the_caller_masked(code, raised):
+    """Credential call design §3: error text a caller receives masks what a fetch handed out for its control."""
+    from ai.modules.task import credential_scrub
+
+    secret = 'pk-handed-OUT-key-0123456789'
+    credential_scrub.register_values('=control/c1', 'cid-1', [secret])
+    t = _task()
+    t._is_terminating = False
+    t._data_lock = asyncio.Lock()
+    t._provider = None
+    client = MagicMock(name='data-client')
+    client.dap_request = AsyncMock(
+        return_value={'success': False, 'code': code, 'message': f'auth failed for {secret}'}
+    )
+    client.did_fail = MagicMock(return_value=True)
+    t._data_client = client
+    try:
+        with pytest.raises(raised) as failed:
+            await TaskEngine._send_data(
+                t, {'command': 'apaext_process', 'arguments': {'_caller': {'controlId': '=control/c1'}}}
+            )
+    finally:
+        credential_scrub.release_control('=control/c1')
+
+    assert secret not in str(failed.value)
+    assert 'auth failed for ***' in str(failed.value)

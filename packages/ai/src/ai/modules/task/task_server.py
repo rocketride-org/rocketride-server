@@ -127,7 +127,7 @@ from ai.account.file_store import declared_roots
 from ai.account.store import Store
 from .task_conn import TaskConn
 from .trace_owner import TraceOwners
-from . import store_gate
+from . import credential_mint, credential_scrub, node_credentials, store_gate
 from .run_log import end_live_runs
 from .task_control import (
     OWNER_KINDS,
@@ -3028,6 +3028,9 @@ class TaskServer(DAPBase):
             self._forget_launch_owner(control)
             # Its request trees go with it (their records did)
             self.trace_owners.forget_control(control.key)
+            # So do the credentials its fetches handed out: their masking, and its engine-level fetch times
+            credential_scrub.release_control(control.key)
+            node_credentials.release_control(control.key)
 
         # Every hold the control has, and with each its use of the key it ran
         # on there (read before the drains are forgotten: a drain's requests
@@ -3754,6 +3757,8 @@ class TaskServer(DAPBase):
                 'The egress proxy runs on the hosted server without "egress.refused_ranges": '
                 "set the cluster's pod and service ranges so no connection can name them"
             )
+        # A credential fetch mints OAuth tokens under the same address rules as the proxy's own upstream
+        credential_mint.configure(allow_private=allow_private, extra_refused=refused_ranges)
 
         # Step 2: build and start it. Imported here, so its libraries load only
         # when it starts and one that is missing is a proxy that does not

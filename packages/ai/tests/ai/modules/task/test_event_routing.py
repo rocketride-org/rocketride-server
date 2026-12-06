@@ -543,3 +543,58 @@ async def test_a_claim_names_the_publication_that_answered(catalog, engines, eng
     ts.trace_owners.release('1.1.7')
     late = ts.trace_owners.owner('1.1.7')
     assert late.late is True and (late.team, late.version) == ('=team/team-staging', 5)
+
+
+# =============================================================================
+# CREDENTIAL MASKING (credential call design §3)
+# =============================================================================
+
+#: A credential a fetch handed out for the control's run
+HANDED_OUT = 'sk-live-HANDED-OUT-0123456789'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('event', 'field'),
+    [('apaevt_status_error', 'message'), ('apaevt_status_warning', 'message'), ('apaevt_trace', 'trace')],
+)
+async def test_a_log_trace_or_error_event_masks_a_handed_out_credential_in_what_its_control_receives(
+    catalog, engines, event, field
+):
+    from ai.modules.task import credential_scrub
+
+    ts = _server()
+    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'local_tool', 'config': {}}))
+    task_events, _ops = _capture(ts)
+    _unlogged(control.task)
+    credential_scrub.register_values(control.key, 'cid-1', [HANDED_OUT])
+    try:
+        await control.task._forward_task_event(
+            EVENT_TYPE.DETAIL, {'event': event, 'body': {field: f'connect failed with key {HANDED_OUT}'}}
+        )
+    finally:
+        credential_scrub.release_control(control.key)
+
+    delivered = repr(task_events.await_args)
+    assert HANDED_OUT not in delivered
+    assert 'connect failed with key ***' in delivered
+
+
+@pytest.mark.asyncio
+async def test_an_output_event_holding_a_handed_out_credential_is_delivered_unaltered(catalog, engines):
+    """Masking never alters node output or data: a value equal to a secret may be legitimate data (§3)."""
+    from ai.modules.task import credential_scrub
+
+    ts = _server()
+    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'local_tool', 'config': {}}))
+    task_events, _ops = _capture(ts)
+    _unlogged(control.task)
+    credential_scrub.register_values(control.key, 'cid-1', [HANDED_OUT])
+    try:
+        await control.task._forward_task_event(
+            EVENT_TYPE.DETAIL, {'event': 'apaevt_sse', 'body': {'type': 'text', 'data': {'text': HANDED_OUT}}}
+        )
+    finally:
+        credential_scrub.release_control(control.key)
+
+    assert HANDED_OUT in repr(task_events.await_args)
