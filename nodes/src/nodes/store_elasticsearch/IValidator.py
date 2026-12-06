@@ -26,8 +26,10 @@ Elasticsearch / OpenSearch save-time validation.
 
 The engine imports this module alone in CONFIG mode: the schema check is the
 resolver (``self.config``), then the checks that need no server: the
-credential is not an unfilled ${...}, the index or collection name, the port,
-the host and the basic-auth user name. A save runs on the server's event
+OpenSearch password is not an unfilled ${...}, the index or collection name,
+the port, the host and the basic-auth user name. An Elastic Cloud
+deployment's URL and key are its Elasticsearch connection's, which no save
+reads. A save runs on the server's event
 loop, so nothing here calls the server: a wrong key or password, or an
 unreachable host, is reported when the node starts (``IGlobal.beginGlobal``).
 """
@@ -41,7 +43,7 @@ from rocketlib import IValidatorBase, warning
 from ai.common.config import warn_if_credential_unresolved
 
 from .backend import resolve_backend
-from .constants import BACKEND_OPENSEARCH
+from .constants import BACKEND_OPENSEARCH, CONNECTION_PROFILES
 
 # Index/collection name: 1-255 chars, lowercase letters, digits, . _ - ; no /
 INDEX_NAME_RE = re.compile(r'^[a-z0-9._-]{1,255}$')
@@ -79,7 +81,7 @@ def port_number(port: object) -> int | None:
     return None
 
 
-def check_elasticsearch(config: Mapping) -> None:
+def check_elasticsearch(config: Mapping, on_connection: bool = False) -> None:
     """
     Check the Elasticsearch config's index name and port.
 
@@ -90,14 +92,28 @@ def check_elasticsearch(config: Mapping) -> None:
     name that is not text: the resolver skips the type check for a value
     holding a ${...}, a list or dict holding one included.
 
+    An Elastic Cloud deployment type (``on_connection``) holds no port: its
+    cluster's URL is the connection's. Its index name must also start with a
+    letter or a digit: the ``elasticsearch`` connection lets through no call
+    to a hidden or system index (a name starting with ``.``), and
+    Elasticsearch refuses a name starting with ``_`` or ``-`` in any case.
+
     Args:
-        config: The resolved node config (index, port).
+        config: The resolved node config (index; port on the self-managed branch).
+        on_connection: The deployment type reaches its cluster on the node's connection.
     """
     index = config['index'] or ''
     if not isinstance(index, str):
         warning('Index name must be text')
     elif not INDEX_NAME_RE.fullmatch(index.strip()):
         warning("Index name is invalid. Use 1-255 lowercase chars: letters, digits, '_', '-', '.'; no '/' or spaces")
+    elif on_connection and not index.strip()[0].isalnum():
+        warning(
+            'Index name must start with a lowercase letter or a digit on Elastic Cloud: '
+            'the Elasticsearch connection reaches no hidden or system index'
+        )
+    if on_connection:
+        return
     port = port_number(config['port'])
     if port is None:
         warning('Port must be a whole number')
@@ -167,7 +183,5 @@ class IValidator(IValidatorBase):
                 warn_if_credential_unresolved(logical_type, 'password', config['password'])
             check_opensearch(config)
             return
-        # An unfilled key is reported as such, naming the missing variable
-        if 'apikey' in config:
-            warn_if_credential_unresolved(logical_type, 'apikey', config['apikey'])
-        check_elasticsearch(config)
+        # An Elastic Cloud deployment's URL and key are its connection's, chosen per level, not saved here
+        check_elasticsearch(config, on_connection=config['profile'] in CONNECTION_PROFILES)
