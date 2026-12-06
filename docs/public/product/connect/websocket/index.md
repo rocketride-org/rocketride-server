@@ -29,7 +29,8 @@ send so you can debug, trace, or build your own client.
   of the control (never persist it; `execute` returns the task's `address` beside
   it).
   Cloud requires a key. The SDKs and the CLI also need one for a local engine;
-  an engine started without a key (no `RR_APIKEY`) accepts any non-empty value.
+  an engine started without a key (no `RR_APIKEY`) accepts any non-empty value,
+  and only starts that way on `127.0.0.1` or `localhost`.
 
 The default port is applied only when the URI omits one, point the client at a
 different host or port to reach a remote or self-hosted engine.

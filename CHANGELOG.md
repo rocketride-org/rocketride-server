@@ -296,6 +296,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **server**: a start of a source that runs by itself (its service declares `sourceKind` `scan` or `listener`, or no kind) counts as started when its run completed cleanly before it was seen running. A scan of a small folder, started by `use()`, a run-now or a scheduled fire, finished before the first check and was reported as a failed start (`Task has already completed`) although it succeeded. A request source that completes before it could take data still answers `TASK_COMPLETED`, a request sent to a run that already ended still does, and a run that failed reports its own failure
 - **llm_vision_mistral**: the node no longer reads a local file named in its image input. It accepted any existing path of up to 10 MB, read the file and uploaded it to Mistral; only an http(s) URL and a `data:` URI are accepted now, and anything else, a local path or a `file://` URL included, is refused before any file-system call (R277)
 
+### Security
+- **server**: an engine without `RR_APIKEY` now refuses to start unless it listens on loopback (`127.0.0.1` or `localhost`); before, it accepted any credential as the admin on every address it listened on. Breaking: the Docker image listens on `0.0.0.0`, so `docker run` and `docker compose` need `RR_APIKEY`; docker compose publishes the engine on 127.0.0.1 by default (`ENGINE_BIND` widens it), the Helm chart requires `engine.secrets.RR_APIKEY` (or the key in `engine.existingSecret`), and the VS Code extension starts its Docker engine with a key. Clients still send the key as `ROCKETRIDE_APIKEY`. Update the extension before pulling the new image into its Docker engine (port of #3534)
+
 ## [3.6.0] - 2026-11-04
 
 ### Added
