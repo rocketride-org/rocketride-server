@@ -604,7 +604,7 @@ Error PipelineConfig::encryptSection(IServices::ServiceDefinitionPtr def,
     }
 
     // If we have secure parameters, encrypt them and add to the config
-    if (secureNames) {
+    if (!secureNames.empty()) {
         // Encrypt the secure values
         auto encryptedValues =
             crypto::paramTokenEncrypt(secureValues.stringify());
