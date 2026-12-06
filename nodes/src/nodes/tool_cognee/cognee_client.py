@@ -34,7 +34,7 @@ import httpx
 
 from ai.common.egress_chat import CONNECTION_FIX
 from ai.common.utils import get_with_retry
-from ai.egress.client import REFUSAL_REASON_HEADER, proxy_refusal
+from ai.egress.client import proxy_refusal, proxy_refusal_reason
 
 _REMEMBER_PATH = '/api/v1/remember'
 _RECALL_PATH = '/api/v1/recall'
@@ -64,13 +64,12 @@ PLAIN_HTTP_PUBLIC = (
 #: Plain http where the server allows no private address (the hosted one, or egress.allow_private off).
 PLAIN_HTTP_REFUSED = f'{NODE_TITLE}: the egress proxy will not send the Cognee key over plain http here: {_TLS_FIX}'
 
-#: The egress proxy's refusal code for a destination it will not connect to (``http_relay``'s ``destination_refused``).
-_DESTINATION_REFUSED = 'destination_refused'
-
-#: The starts of the proxy's two sentences for plain http (``http_relay._PublicBackend.connect_tcp`` and
-#: ``_PublicTransport.handle_async_request``), each followed by the URL's scheme and host, which are never shown.
-_PUBLIC_OVER_TLS_ONLY = 'The proxy sends a key to a public address over TLS only'
-_OVER_TLS_ONLY = 'The proxy sends a key over TLS only'
+#: The node's sentence for each plain-http refusal, by the stable code the proxy gives it
+#: (``ai.egress.destination.REFUSAL_REASONS``): never by the proxy's words, which may change.
+_PLAIN_HTTP_BY_REASON: Dict[str, str] = {
+    'plain_http_public': PLAIN_HTTP_PUBLIC,
+    'plain_http': PLAIN_HTTP_REFUSED,
+}
 
 
 class CogneeRequestError(RuntimeError):
@@ -298,10 +297,10 @@ def _as_request_error(exc: httpx.HTTPError, op: str) -> CogneeRequestError:
         return CogneeRequestError(f'{NODE_TITLE}: could not reach Cognee ({reason}): {CONNECTION_FIX}')
 
     # Step 2: the egress proxy's own refusal, not Cognee's: plain http it will
-    # not carry the key over says why and what to do, any other in its own words
+    # not carry the key over (told by its reason code) says why and what to do, any other in its own words
     refused = proxy_refusal(exc.response)
     if refused:
-        plain_http = _plain_http_refusal(exc.response, refused)
+        plain_http = _PLAIN_HTTP_BY_REASON.get(proxy_refusal_reason(exc.response) or '')
         return CogneeRequestError(plain_http or f'Cognee request refused by the egress proxy: {refused}')
 
     # Step 3: Cognee's answer, by status. A 403 is a permission Cognee's user
@@ -313,40 +312,6 @@ def _as_request_error(exc: httpx.HTTPError, op: str) -> CogneeRequestError:
         return CogneeRequestError(f'cognee: {op} request failed (HTTP 402): token budget exhausted')
     # A refused status reads HTTPError, as it did with requests
     return CogneeRequestError(f'cognee: {op} request failed (HTTP {status}): HTTPError')
-
-
-def _plain_http_refusal(response: httpx.Response, reason: str) -> Optional[str]:
-    """
-    The node's sentence for the proxy's refusal to send the key over plain http, or None for any other refusal.
-
-    The proxy refuses a connection URL in plain http with ``403
-    destination_refused`` and one of two sentences: to a public address
-    wherever it runs, and to any address where private addresses are not
-    allowed (the hosted server, or ``egress.allow_private`` off). Both name
-    the host, which this sentence does not; it says why and what to do.
-
-    Args:
-        response: The proxy's refusal.
-        reason: Its sentence, as :func:`~ai.egress.client.proxy_refusal` read it.
-
-    Returns:
-        :data:`PLAIN_HTTP_PUBLIC`, :data:`PLAIN_HTTP_REFUSED`, or None.
-    """
-    # The code is in the body, or before the sentence in the header (an answer with no body)
-    try:
-        body = response.json()
-    except ValueError:
-        body = None
-    code = body.get('error') if isinstance(body, dict) else None
-    if code is None:
-        code = str(response.headers.get(REFUSAL_REASON_HEADER) or '').partition(': ')[0]
-    if code != _DESTINATION_REFUSED:
-        return None
-    if reason.startswith(_PUBLIC_OVER_TLS_ONLY):
-        return PLAIN_HTTP_PUBLIC
-    if reason.startswith(_OVER_TLS_ONLY):
-        return PLAIN_HTTP_REFUSED
-    return None
 
 
 def _caused_by_tls(error: BaseException) -> bool:
