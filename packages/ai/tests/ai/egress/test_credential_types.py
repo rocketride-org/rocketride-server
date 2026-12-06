@@ -144,12 +144,15 @@ REGION_TOOLS = {'deepl', 'landing_ai', 'llamaparse'}
 #: The types added for the nodes delivered onto connections: two tools' APIs (Notion, GoHighLevel),
 #: two memory services (a Cognee server at its own URL, xTrace with regions) and Firestore over gRPC.
 DELIVERED = {'notion', 'gohighlevel', 'cognee', 'xtrace', 'firestore'}
+#: The types of the third nodes delivery: Elasticsearch on Elastic Cloud with an API key, GitHub with a
+#: personal access token, a Slack bot's Web API, and Microsoft Graph as an app for the users a connection lists.
+THIRD_DELIVERY = {'elasticsearch', 'github', 'slack', 'microsoft_users'}
 
 
 def test_the_engines_types_are_the_22_providers_those_added_since_the_login_types_and_the_tools_and_all_parse():
     types = fixture_types()
     assert {t.name for t in types} == (
-        PORTED | ADDED | LOGIN_TYPES | API_KEY_TOOLS | DATABASE_APIS | REGION_TOOLS | DELIVERED
+        PORTED | ADDED | LOGIN_TYPES | API_KEY_TOOLS | DATABASE_APIS | REGION_TOOLS | DELIVERED | THIRD_DELIVERY
     )
     assert {t.name for t in types if t.protocol} == LOGIN_TYPES
 
@@ -222,6 +225,7 @@ def test_each_ported_provider_keeps_its_placement_origin_base_and_usage():
         *DATABASE_APIS,
         *REGION_TOOLS,
         *DELIVERED,
+        *THIRD_DELIVERY,
     }
 
 
@@ -366,6 +370,193 @@ def test_the_shipped_hotdata_writes_its_key_and_workspace_and_allows_only_the_no
     assert [
         (rule.url, set(rule.methods), rule.headers, rule.query, rule.query_names) for rule in hotdata.rules.allow
     ] == [(url, methods, (), (), names) for url, methods, names in HOTDATA_ALLOW]
+
+
+# ==== The third nodes delivery's types ==================================================
+
+#: An Elasticsearch index as its rules name one: a letter or digit first, so no hidden or system index.
+ES_INDEX = '^/[a-z0-9][a-z0-9._-]{0,254}'
+
+#: Every call store_elasticsearch makes, as the elasticsearch type allows it: (url, methods, query names).
+ELASTICSEARCH_ALLOW = [
+    ('^/$', {'GET'}, None),
+    ('^/_security/_authenticate$', {'GET'}, None),
+    (ES_INDEX + '$', {'HEAD', 'PUT', 'DELETE'}, None),
+    (ES_INDEX + '/_count$', {'POST'}, None),
+    (ES_INDEX + '/_search$', {'POST'}, '^scroll$'),
+    (ES_INDEX + '/_doc$', {'POST'}, '^refresh$'),
+    (ES_INDEX + '/_(delete|update)_by_query$', {'POST'}, '^wait_for_completion$'),
+    ('^/_bulk$', {'PUT'}, None),
+    ('^/_search/scroll$', {'POST', 'DELETE'}, None),
+]
+
+#: Every call tool_slack's bot mode makes, as the slack type allows it: (url, methods, query names).
+SLACK_ALLOW = [
+    ('^/api/auth\\.test$', {'POST'}, None),
+    ('^/api/chat\\.postMessage$', {'POST'}, None),
+    ('^/api/conversations\\.list$', {'GET'}, '^(types|limit|cursor)$'),
+    ('^/api/conversations\\.history$', {'GET'}, '^(channel|limit|oldest|latest|cursor)$'),
+]
+
+#: Each type as the engine resolves it: (origin, origin field, client base, fields, its one placement's
+#: header and value, its test's method, path and statuses or None, token flow).
+THIRD_DELIVERY_TYPES = {
+    # an Elastic Cloud deployment at its own URL, the Encoded key as elasticsearch-py sent it
+    'elasticsearch': (
+        '',
+        'url',
+        '',
+        ('url', 'apikey'),
+        ('authorization', 'ApiKey $apikey'),
+        ('GET', '/_security/_authenticate', (200,)),
+        '',
+    ),
+    'github': (
+        'https://api.github.com',
+        '',
+        '',
+        ('pat',),
+        ('authorization', 'Bearer $pat'),
+        ('GET', '/user', (200,)),
+        '',
+    ),
+    # no Test: Slack answers a wrong token with 200 and {"ok": false}
+    'slack': ('https://slack.com', '', '/api', ('token',), ('authorization', 'Bearer $token'), None, ''),
+    # the client secret traded at the proxy for a token, as the microsoft type's
+    'microsoft_users': (
+        'https://graph.microsoft.com',
+        '',
+        '/v1.0',
+        ('tenantId', 'clientId', 'clientSecret', 'accessToken', 'scopes'),
+        ('authorization', 'Bearer $accessToken'),
+        None,
+        'microsoft-client-credentials',
+    ),
+}
+
+
+@pytest.mark.parametrize('name', sorted(THIRD_DELIVERY_TYPES))
+def test_each_third_delivery_type_loads_with_its_origin_placement_test_and_token(name):
+    origin, origin_field, base, fields, (header, value), test, token = THIRD_DELIVERY_TYPES[name]
+    ctype = fixture_types().get(name)
+    assert (ctype.origin, ctype.origin_field, ctype.client_base) == (origin, origin_field, base)
+    assert ctype.fields == fields
+    (placement,) = ctype.auth
+    assert (placement.kind, placement.name, placement.value.text, placement.optional) == (
+        'header',
+        header,
+        value,
+        False,
+    )
+    if test is None:
+        assert ctype.test is None
+    else:
+        assert (ctype.test.method, ctype.test.path, ctype.test.expect, ctype.test.scoped) == (*test, False)
+    assert (ctype.token_flow.name if ctype.token_flow else '') == token
+    # only microsoft_users holds scopes, the users it may act as
+    assert ctype.scoped == (name == 'microsoft_users')
+    # an allow list and no deny list; no region, host template, custom origin, CA, signer or usage parser
+    assert ctype.rules.enforced and ctype.rules.deny == ()
+    assert ctype.regions == () and ctype.host_template is None and ctype.custom_origin_field == ''
+    assert ctype.tls is None and ctype.signing is None and not ctype.usage and not ctype.body_targets
+    assert ctype.transport == 'http' and ctype.label
+
+
+def test_the_shipped_elasticsearch_and_slack_allow_only_their_nodes_calls():
+    types = fixture_types()
+    for name, allow in (('elasticsearch', ELASTICSEARCH_ALLOW), ('slack', SLACK_ALLOW)):
+        assert [
+            (rule.url, set(rule.methods), rule.headers, rule.query, rule.query_names)
+            for rule in types.get(name).rules.allow
+        ] == [(url, methods, (), (), names) for url, methods, names in allow], name
+    # the key is secret and required; the URL a plain field the origin reads
+    properties = {prop['name']: prop for prop in fixture_schemas()['elasticsearch']['properties']}
+    assert properties['apikey'].get('secret') is True and properties['apikey'].get('required') is True
+    assert properties['url'].get('required') is True and not properties['url'].get('secret')
+
+
+def test_the_shipped_github_reaches_a_repository_by_name_or_by_id_and_graphql():
+    github = fixture_types().get('github')
+    rules = github.rules.allow
+    assert len(rules) == 22
+    repository = '^/(repos/[^/]+/[^/]+|repositories/[0-9]+)'
+    # every repository rule also takes /repositories/<id>, where GitHub redirects a renamed one
+    assert sum(1 for rule in rules if rule.url.startswith(repository)) == 16
+    assert (rules[0].url, set(rules[0].methods)) == (repository + '$', {'GET'})
+    assert (rules[1].url, set(rules[1].methods), rules[1].query_names) == (
+        repository + '/contents/.*$',
+        {'GET', 'PUT', 'DELETE'},
+        '^ref$',
+    )
+    assert [(rule.url, set(rule.methods)) for rule in rules[16:]] == [
+        ('^/orgs/[^/]+/repos$', {'GET'}),
+        ('^/orgs/[^/]+/invitations$', {'POST'}),
+        ('^/user(/repos)?$', {'GET'}),
+        ('^/users/[^/]+/repos$', {'GET'}),
+        ('^/search/(code|issues)$', {'GET'}),
+        ('^/graphql$', {'POST'}),
+    ]
+    # the token is its own field, titled for what it is
+    (pat,) = fixture_schemas()['github']['properties']
+    assert (pat['name'], pat['title'], pat.get('secret'), pat.get('required')) == (
+        'pat',
+        'Personal access token',
+        True,
+        True,
+    )
+
+
+def test_the_shipped_microsoft_users_reaches_the_users_listed_and_one_users_id_by_name():
+    users = fixture_types().get('microsoft_users')
+    rules = users.rules.allow
+    assert len(rules) == 32
+    # every rule but the last names a listed user, and takes query names from one list only
+    names = '^([$](select|top|skip|filter|search|skiptoken|deltatoken)|startdatetime|enddatetime|format)$'
+    assert all(rule.url.startswith('^/v1\\.0/users/($scopes)/') for rule in rules[:-1])
+    assert {rule.query_names for rule in rules[:-1]} == {names}
+    assert all(rule.query == () and rule.headers == () for rule in rules)
+    # the last: any one user by principal name, an "@" in it (OneDrive's invite check), never a
+    # listing, $select its one query name
+    segment = '(?:[^/()$%]|%[013-9A-Fa-f][0-9A-Fa-f]|%2[0-35-7A-Ea-e])'
+    assert (rules[-1].url, set(rules[-1].methods), rules[-1].query, rules[-1].query_names) == (
+        f'^/v1\\.0/users/{segment}+(?:@|%40){segment}+$',
+        {'GET'},
+        (),
+        '^[$]select$',
+    )
+    # Word's PDF export writes by its folder's item id in the user's own drive: no rule names a drive by id
+    name = '(?:[^/:%]|%[0-24-9A-Fa-f][0-9A-Fa-f]|%3[0-9B-Fb-f])'
+    export = [rule for rule in rules if rule.url.startswith('^/v1\\.0/users/($scopes)/drive/items/(?:')]
+    assert [(rule.url, set(rule.methods)) for rule in export] == [
+        (f'^/v1\\.0/users/($scopes)/drive/items/{name}+:/{name}+:/content$', {'PUT'})
+    ]
+    assert not [rule for rule in rules if '/drives/' in rule.url]
+    # its users are an array of UPNs, kept at scopes[].user; the minted token is hidden and never entered
+    properties = {prop['name']: prop for prop in fixture_schemas()['microsoft_users']['properties']}
+    assert (properties['scopes']['type'], properties['scopes']['item']['path']) == ('array', 'scopes[].user')
+    assert properties['accessToken'].get('hidden') is True and properties['clientSecret'].get('secret') is True
+
+
+def test_the_microsoft_type_is_relabelled_sharepoint_and_nothing_else_of_it_changes():
+    """Its id, fields and rules are as before (a stored row keeps working); only its label is new."""
+    types = fixture_types()
+    microsoft = types.get('microsoft')
+    assert microsoft.label == 'SharePoint (app)'
+    assert microsoft.fields == ('tenantId', 'clientId', 'clientSecret', 'accessToken')
+    assert (microsoft.origin, microsoft.client_base, microsoft.token_flow.name) == (
+        'https://graph.microsoft.com',
+        '/v1.0',
+        'microsoft-client-credentials',
+    )
+    assert not microsoft.scoped and len(microsoft.rules.allow) == 6
+    assert types.get('microsoft_users').label == 'Microsoft 365 users (app)'
+    # the types whose credential is a token the proxy mints
+    assert {t.name: t.token_flow.name for t in types if t.token_flow} == {
+        'microsoft': 'microsoft-client-credentials',
+        'microsoft_users': 'microsoft-client-credentials',
+        'google_storage': 'google-service-account-storage-read',
+        'firestore': 'google-service-account-datastore',
+    }
 
 
 def test_only_openai_has_stream_usage_asked_for():
@@ -1630,6 +1821,7 @@ PLACED_PLAIN = {
     'chroma.url': 'origin',
     'cognee.url': 'origin',
     'dashscope.url': 'origin',
+    'elasticsearch.url': 'origin',
     'milvus.url': 'origin',
     'openai_compatible.url': 'origin',
     'qdrant.url': 'origin',
@@ -1988,6 +2180,7 @@ def test_firestore_trades_its_key_for_a_token_and_serves_its_one_grpc_service():
     assert {t.name for t in types if t.transport == 'grpc'} == {'milvus', 'firestore'}
     assert {t.name: t.token_flow.name for t in types if t.token_flow} == {
         'microsoft': 'microsoft-client-credentials',
+        'microsoft_users': 'microsoft-client-credentials',
         'google_storage': 'google-service-account-storage-read',
         'firestore': 'google-service-account-datastore',
     }

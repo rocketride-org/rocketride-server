@@ -22,7 +22,7 @@ import requests
 pytest.importorskip('engLib', reason='Run with engine -m pytest for native tool dispatch')
 from rocketlib import APERR, Ec  # noqa: E402
 
-from ._fake_github import FakeGitHub, response  # noqa: E402
+from ._fake_github import FakeGitHub, connection_server, proxy_hop, response  # noqa: E402
 from ._stubs import to_conn_config  # noqa: E402
 
 _PACKAGE = '_github_credentials_engine_test'
@@ -40,11 +40,15 @@ def node(monkeypatch):
     sys.modules[_PACKAGE] = module
     github = FakeGitHub()
     monkeypatch.setattr(requests, 'request', github)
+    # A PAT node with no map reaches GitHub through its connection at the stand-in proxy
+    monkeypatch.setattr(requests.Session, 'request', proxy_hop)
     try:
         spec.loader.exec_module(module)
         # The package __init__ is empty: the classes live in their submodules
         iglobal = importlib.import_module(f'{_PACKAGE}.IGlobal')
         iinstance = importlib.import_module(f'{_PACKAGE}.IInstance')
+        # self.server is the engine's property: the node's class shadows it with the connection
+        monkeypatch.setattr(iglobal.IGlobal, 'server', connection_server(), raising=False)
 
         def build(cfg):
             # The engine's own resolver reads the stored, path-addressed config

@@ -274,6 +274,6 @@ def test_a_node_with_no_connection_builds_no_chat(monkeypatch):
     node.glb = types.SimpleNamespace(logicalType=_LOGICAL_TYPE, connConfig={'model': 'deepseek-chat'})
     node.IEndpoint = types.SimpleNamespace(endpoint=types.SimpleNamespace(bag={}))
 
-    with pytest.raises(GatewayError, match='no credential'):
+    with pytest.raises(GatewayError, match='has no connection'):
         node.beginGlobal()
     assert getattr(node, '_chat', None) is None

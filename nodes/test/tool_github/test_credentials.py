@@ -408,7 +408,8 @@ def test_placeholders_inside_a_map_given_as_json_text_say_they_are_not_resolved(
 
 @pytest.mark.parametrize('token', [f'{SENTINEL}\nsecond-half', f'{SENTINEL} second-half', f'{SENTINEL}\tsecond-half'])
 def test_a_node_token_with_inner_whitespace_fails_at_start_without_the_token(token):
-    message, warnings = _begin_and_warning({'token': token})
+    # The PAT branch's token is read beside a map only (without one the node holds none)
+    message, warnings = _begin_and_warning({'token': token, 'credentialMap': {'acme/api': 'ghp_map'}})
     assert message == 'tool_github: token must not contain spaces or line breaks'
     assert warnings == [message]
     assert SENTINEL not in message
@@ -454,15 +455,26 @@ def test_keys_that_differ_only_in_case_fail_at_start():
     assert message == 'tool_github: the credentialMap entry for owner acme appears twice (keys are not case sensitive)'
 
 
-@pytest.mark.parametrize('raw', ['', '   ', {}, None, '{}'])
-def test_an_empty_map_means_the_node_credential(github, raw):
-    assert _begin_error({'credentialMap': raw}) == 'tool_github: token is required'
+@pytest.mark.parametrize('raw', ['', '   ', {}, [], None])
+def test_an_empty_map_means_the_nodes_connection(github, raw):
+    # Empty as the service's credentials "when" reads a null: the server gave the node its
+    # connection, and the node reads no token
+    with scoped_stubs({'credentialMap': raw}):
+        from tool_github import node_config
+
+        assert node_config.read_auth(flat_config({'credentialMap': raw})) == {'authType': 'pat', 'connection': True}
     # Only the forms the schema stores reach the node through the resolver: an absent
     # map or an empty one (the text forms are the parser's own case above).
     stored = None if isinstance(raw, str) and raw else raw
     with real_node({'credentialMap': stored, 'token': 'ghp_node'}) as inst:
         assert inst.IGlobal.credential_map is None
-        assert inst.IGlobal.get_token('a/b') == 'ghp_node'
+        assert inst.IGlobal.on_connection is True
+        assert inst.IGlobal.get_token('a/b') == ''
+
+
+def test_a_map_that_parses_to_no_rows_still_needs_the_node_token():
+    # Not empty as the server reads it (JSON text of an empty object), so no connection: as before
+    assert _begin_error({'credentialMap': '{}'}) == 'tool_github: token is required'
 
 
 def test_validate_config_warns_with_the_start_message_without_raising():
