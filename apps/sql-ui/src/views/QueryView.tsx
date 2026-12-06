@@ -59,6 +59,8 @@ import SqlEditor from '../components/SqlEditor';
 import type { DecorationRange, EditorCursorState, SqlEditorHandle } from '../components/SqlEditor';
 import CellInspector from '../components/CellInspector';
 import HistoryPanel from '../components/HistoryPanel';
+import SavedQueriesPanel from '../components/SavedQueriesPanel';
+import AskBar from '../components/AskBar';
 import ExplainPanel from '../components/ExplainPanel';
 import { announce } from '../a11y/announce';
 import { splitStatements, splitStatementsIn, statementAtOffset } from '../sql/split';
@@ -379,6 +381,7 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 
 	// ── Drawers + dialogs ────────────────────────────────────────────────────
 	const [historyOpen, setHistoryOpen] = useState(false);
+	const [savedOpen, setSavedOpen] = useState(false);
 	const [explainOpen, setExplainOpen] = useState(false);
 	const [explainSql, setExplainSql] = useState('');
 	const [pendingLoad, setPendingLoad] = useState<string | null>(null);
@@ -979,9 +982,18 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 							pressed={historyOpen}
 							ariaExpanded={historyOpen}
 							title="Show the statements run on this connection"
-							onClick={() => setHistoryOpen((open) => !open)}
+							onClick={() => { setSavedOpen(false); setHistoryOpen((open) => !open); }}
 						>
 							History
+						</Button>
+						<Button
+							variant="ghost"
+							pressed={savedOpen}
+							ariaExpanded={savedOpen}
+							title="Save the editor's statement, or open one saved on this connection"
+							onClick={() => { setHistoryOpen(false); setSavedOpen((open) => !open); }}
+						>
+							Saved
 						</Button>
 						<Button
 							variant="secondary"
@@ -1028,6 +1040,9 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 						</Button>
 					</Banner>
 				)}
+
+				{/* A question in words becomes SQL in a new query; nothing runs. */}
+				<AskBar endpoint={endpoint} />
 
 				{/* SQL the app wrote, shown before it runs. */}
 				{untouchedGenerated && <Banner variant="info">Generated preview: review, then Run</Banner>}
@@ -1155,6 +1170,15 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 				onClose={() => setHistoryOpen(false)}
 				onLoadIntoEditor={loadIntoEditor}
 				onRerun={rerunEntry}
+			/>
+
+			{/* Statements saved on this connection. */}
+			<SavedQueriesPanel
+				endpoint={endpoint}
+				open={savedOpen}
+				onClose={() => setSavedOpen(false)}
+				editorSql={sql}
+				onOpen={loadIntoEditor}
 			/>
 
 			{/* The database's plan for the statement Run would send. Mounted
