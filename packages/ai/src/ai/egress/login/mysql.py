@@ -122,10 +122,11 @@ import secrets
 import ssl
 import struct
 from dataclasses import dataclass, field
-from typing import Callable, List, Optional, Tuple
+from typing import Callable, List, Optional, Sequence, Tuple
 
+from ..credential_types import LOGIN_BUDGETS
 from ..identity import EngineRef
-from .lane import PRE_PROOF_TIMEOUT, LoginLane, LoginRefused, Upstream, buffered, is_loopback
+from .lane import PRE_PROOF_TIMEOUT, LoginLane, LoginRefused, Upstream, buffered, is_loopback, login_budget
 
 _log = logging.getLogger(__name__)
 
@@ -234,7 +235,7 @@ _SHA2_SCRAMBLE_LENGTH = 32
 MAX_LOGIN_PACKET = 128 * 1024
 
 #: Seconds from the greeting to the node's OK, both hops included
-LOGIN_TIMEOUT = 30.0
+LOGIN_TIMEOUT = LOGIN_BUDGETS['mysql']
 
 #: The node's errors: a login refused, a handshake the lane does not speak,
 #: and a login that timed out waiting for one of its engine's places ("too
@@ -582,7 +583,8 @@ class _Session:
 
             # Step 2: the login, bounded in time
             try:
-                await asyncio.wait_for(self._login(), self._terminator.login_timeout)
+                with login_budget(self._terminator.login_timeout):
+                    await asyncio.wait_for(self._login(), self._terminator.login_timeout)
             except LoginRefused as refusal:
                 _log.info('A %s login was refused (%s): %s', protocol, refusal.code, refusal.message)
                 await self._refuse(_node_error(refusal), refusal.message)
@@ -790,100 +792,8 @@ class _Session:
             raise LoginRefused('upstream_lost', 'The database closed the connection during the login') from None
 
     async def _upstream_auth(self, channel: _Channel, upstream: Upstream, login: _NodeLogin) -> int:
-        """
-        The client's half of the database's login: greeting, TLS, response, auth exchange.
-
-        Args:
-            channel: The database's connection.
-            upstream: What the lane named.
-            login: The node's handshake.
-
-        Returns:
-            The status flags of the database's OK.
-
-        Raises:
-            LoginRefused: A missing capability, TLS the policy needs and the
-                server lacks, a failed TLS handshake, an auth plugin the lane
-                does not speak, or a packet out of place.
-            _UpstreamError: The database sent an ERR.
-        """
-        # Step 1: the greeting, and the flags both hops will agree on
-        greeting = _parse_greeting(await channel.read())
-        flags = _upstream_flags(login, greeting.caps)
-
-        # Step 2: TLS per policy: asked for when wanted and offered, refused
-        # when needed and not offered
-        tls = upstream.tls
-        secure = False
-        if tls.wants and tls.context is not None and greeting.caps & CLIENT_SSL:
-            flags |= CLIENT_SSL
-            await channel.send(_ssl_request(flags, login.max_packet, login.collation))
-
-            # Nothing may be buffered across the upgrade: asyncio keeps the
-            # reader's buffer, so plaintext appended to the greeting would be
-            # read after it as if TLS had carried it (an injected OK). Checked
-            # before, and after for bytes that arrived during the SSLRequest's
-            # drain: a server sends nothing between the TLS handshake and the
-            # handshake response
-            _refuse_injected(channel.reader, upstream)
-            try:
-                await channel.writer.start_tls(tls.context, server_hostname=tls.server_hostname)
-            except (ssl.SSLError, ssl.CertificateError, ConnectionError, OSError) as error:
-                _log.warning(
-                    'TLS to the %s database at %s:%d failed: %s', upstream.protocol, upstream.host, upstream.port, error
-                )
-                raise LoginRefused('tls_failed', 'The TLS handshake with the database failed') from None
-            _refuse_injected(channel.reader, upstream)
-            secure = True
-        elif tls.needs:
-            raise LoginRefused('tls_unavailable', 'The database does not offer TLS, which the connection requires')
-
-        # Step 3: the handshake response, proven for the server's plugin (a
-        # plugin the lane does not speak gets a native proof, and the server
-        # switches it if it must)
-        password = upstream.password.encode('utf-8')
-        plugin = greeting.plugin if greeting.plugin in _CLIENT_PLUGINS else NATIVE_PASSWORD
-        if not flags & CLIENT_PLUGIN_AUTH:
-            plugin = NATIVE_PASSWORD
-        nonce = greeting.nonce
-        await channel.send(
-            _handshake_response(flags, login, upstream.user.encode('utf-8'), _proof(plugin, password, nonce), plugin)
-        )
-
-        # Step 4: the server's answers, until its OK or ERR
-        awaiting_key = False
-        for _ in range(_MAX_AUTH_ROUNDS):
-            packet = await channel.read()
-            kind = packet[:1]
-            if kind == b'\x00':
-                return _ok_status(packet)
-            if kind == b'\xff':
-                raise _error_of(packet)
-            if kind == b'\xfe':
-                # AuthSwitchRequest: a new plugin and nonce
-                plugin, nonce = _parse_auth_switch(packet)
-                awaiting_key = False
-                await channel.send(_proof(plugin, password, nonce))
-                continue
-            if kind == b'\x01' and plugin == CACHING_SHA2:
-                # AuthMoreData: the public key asked for, fast success, or full auth
-                if awaiting_key:
-                    awaiting_key = False
-                    await channel.send(_rsa_encrypt(password, nonce, packet[1:]))
-                    continue
-                if packet[1:2] == bytes([_SHA2_FAST_OK]):
-                    continue
-                if packet[1:2] == bytes([_SHA2_FULL_AUTH]):
-                    if secure:
-                        await channel.send(password + b'\0')
-                    else:
-                        awaiting_key = True
-                        await channel.send(_SHA2_REQUEST_KEY)
-                    continue
-            raise LoginRefused(
-                'upstream_protocol', 'The database answered the login with a packet the lane does not know'
-            )
-        raise LoginRefused('upstream_protocol', 'The database did not finish the login')
+        """The client's half of the database's login (:func:`_client_login`), for the node's handshake."""
+        return await _client_login(channel, upstream, login)
 
     # -------------------------------------------------------------------------
     # The relay
@@ -963,6 +873,102 @@ class _Session:
 # =============================================================================
 # THE PACKETS THE PROXY WRITES
 # =============================================================================
+
+
+async def _client_login(channel: _Channel, upstream: Upstream, login: _NodeLogin) -> int:
+    """
+    The client's half of the database's login: greeting, TLS, response, auth exchange.
+
+    Args:
+        channel: The database's connection.
+        upstream: What the lane named.
+        login: The node's handshake.
+
+    Returns:
+        The status flags of the database's OK.
+
+    Raises:
+        LoginRefused: A missing capability, TLS the policy needs and the
+            server lacks, a failed TLS handshake, an auth plugin the lane
+            does not speak, or a packet out of place.
+        _UpstreamError: The database sent an ERR.
+    """
+    # Step 1: the greeting, and the flags both hops will agree on
+    greeting = _parse_greeting(await channel.read())
+    flags = _upstream_flags(login, greeting.caps)
+
+    # Step 2: TLS per policy: asked for when wanted and offered, refused
+    # when needed and not offered
+    tls = upstream.tls
+    secure = False
+    if tls.wants and tls.context is not None and greeting.caps & CLIENT_SSL:
+        flags |= CLIENT_SSL
+        await channel.send(_ssl_request(flags, login.max_packet, login.collation))
+
+        # Nothing may be buffered across the upgrade: asyncio keeps the
+        # reader's buffer, so plaintext appended to the greeting would be
+        # read after it as if TLS had carried it (an injected OK). Checked
+        # before, and after for bytes that arrived during the SSLRequest's
+        # drain: a server sends nothing between the TLS handshake and the
+        # handshake response
+        _refuse_injected(channel.reader, upstream)
+        try:
+            await channel.writer.start_tls(tls.context, server_hostname=tls.server_hostname)
+        except (ssl.SSLError, ssl.CertificateError, ConnectionError, OSError) as error:
+            _log.warning(
+                'TLS to the %s database at %s:%d failed: %s', upstream.protocol, upstream.host, upstream.port, error
+            )
+            raise LoginRefused('tls_failed', 'The TLS handshake with the database failed') from None
+        _refuse_injected(channel.reader, upstream)
+        secure = True
+    elif tls.needs:
+        # Its sslmode, or a client certificate (prefer included): never a plaintext login without the certificate
+        raise LoginRefused('tls_unavailable', tls.missing_tls)
+
+    # Step 3: the handshake response, proven for the server's plugin (a
+    # plugin the lane does not speak gets a native proof, and the server
+    # switches it if it must)
+    password = upstream.password.encode('utf-8')
+    plugin = greeting.plugin if greeting.plugin in _CLIENT_PLUGINS else NATIVE_PASSWORD
+    if not flags & CLIENT_PLUGIN_AUTH:
+        plugin = NATIVE_PASSWORD
+    nonce = greeting.nonce
+    await channel.send(
+        _handshake_response(flags, login, upstream.user.encode('utf-8'), _proof(plugin, password, nonce), plugin)
+    )
+
+    # Step 4: the server's answers, until its OK or ERR
+    awaiting_key = False
+    for _ in range(_MAX_AUTH_ROUNDS):
+        packet = await channel.read()
+        kind = packet[:1]
+        if kind == b'\x00':
+            return _ok_status(packet)
+        if kind == b'\xff':
+            raise _error_of(packet)
+        if kind == b'\xfe':
+            # AuthSwitchRequest: a new plugin and nonce
+            plugin, nonce = _parse_auth_switch(packet)
+            awaiting_key = False
+            await channel.send(_proof(plugin, password, nonce))
+            continue
+        if kind == b'\x01' and plugin == CACHING_SHA2:
+            # AuthMoreData: the public key asked for, fast success, or full auth
+            if awaiting_key:
+                awaiting_key = False
+                await channel.send(_rsa_encrypt(password, nonce, packet[1:]))
+                continue
+            if packet[1:2] == bytes([_SHA2_FAST_OK]):
+                continue
+            if packet[1:2] == bytes([_SHA2_FULL_AUTH]):
+                if secure:
+                    await channel.send(password + b'\0')
+                else:
+                    awaiting_key = True
+                    await channel.send(_SHA2_REQUEST_KEY)
+                continue
+        raise LoginRefused('upstream_protocol', 'The database answered the login with a packet the lane does not know')
+    raise LoginRefused('upstream_protocol', 'The database did not finish the login')
 
 
 def _greeting(version: str, connection_id: int, nonce: bytes, collation: int) -> bytes:
@@ -1572,3 +1578,123 @@ __all__: List[str] = [
     'MySqlTerminator',
     'scramble_check',
 ]
+
+
+# =============================================================================
+# A CONNECTION'S TEST (db_mysql's save-time probe, at develop)
+# =============================================================================
+
+#: The capabilities a Test's own login asks for: a 4.1 client with plugins (the session's come from its node).
+_PROBE_FLAGS = (
+    CLIENT_LONG_PASSWORD
+    | CLIENT_LONG_FLAG
+    | CLIENT_PROTOCOL_41
+    | CLIENT_TRANSACTIONS
+    | CLIENT_SECURE_CONNECTION
+    | CLIENT_MULTI_RESULTS
+    | CLIENT_PLUGIN_AUTH
+    | CLIENT_PLUGIN_AUTH_LENENC_CLIENT_DATA
+)
+
+#: utf8mb4_general_ci.
+_PROBE_COLLATION = 45
+
+#: An OK's or EOF's status flag: another result of the same statement follows.
+_SERVER_MORE_RESULTS_EXISTS = 0x0008
+
+
+async def probe(
+    lane: LoginLane,
+    upstream: Upstream,
+    statements: Sequence[bytes],
+    *,
+    tried: Optional[List[Tuple[str, Optional[str]]]] = None,
+) -> List[Optional[str]]:
+    """
+    Log in to a database exactly as a run does, run each statement, and quit (a connection's Test).
+
+    The lane's own steps: :meth:`LoginLane.open`, then :func:`_client_login`
+    (the greeting, the TLS policy, the auth exchange) as a 4.1 client naming
+    the database. Each statement is one COM_QUERY whose whole answer is read
+    (:func:`_probe_answer`): it ran when every result ends, an ERR anywhere fails it.
+
+    Args:
+        lane: The login lane (its ``open``).
+        upstream: Where and as whom (``LoginLane.upstream_for``).
+        statements: The statements to run.
+        tried: As postgres's probe takes it; a MySQL connection names one
+            host, so nothing is skipped and it is left as given.
+
+    Returns:
+        Per statement, None when it ran, else the SQLSTATE it failed with;
+        never the database's message.
+
+    Raises:
+        LoginRefused: The lane's own codes, ``login_refused`` with the error
+            number and SQLSTATE when the database refused the login,
+            ``upstream_lost`` when it broke off.
+    """
+    reader, writer = await lane.open(upstream)
+    channel = _Channel(reader, writer)
+    flags = _PROBE_FLAGS | (CLIENT_CONNECT_WITH_DB if upstream.database else 0)
+    login = _NodeLogin(flags, 1 << 24, _PROBE_COLLATION, '', b'', upstream.database, CACHING_SHA2, b'')
+    try:
+        try:
+            await _client_login(channel, upstream, login)
+        except _UpstreamError as error:
+            errno, sqlstate = error.for_node()[0], error.for_node()[1]
+            raise LoginRefused(
+                'login_refused', f'The database refused the login ({errno}, SQLSTATE {sqlstate})'
+            ) from None
+        states: List[Optional[str]] = []
+        for statement in statements:
+            # a command starts its own sequence at 0
+            channel = _Channel(reader, writer)
+            await channel.send(b'\x03' + statement)
+            states.append(await _probe_answer(channel))
+        channel = _Channel(reader, writer)
+        await channel.send(b'\x01')
+        return states
+    except (asyncio.IncompleteReadError, ConnectionError, OSError, _PacketTooLarge):
+        raise LoginRefused('upstream_lost', 'The database closed the connection during the test') from None
+    finally:
+        writer.close()
+
+
+async def _probe_answer(channel: _Channel) -> Optional[str]:
+    """
+    Read one COM_QUERY's whole answer, to its last packet: None when it ran, else the SQLSTATE it failed with.
+
+    Each result is an OK, an ERR, or a result set: its column count, the
+    column definitions and an EOF, then the rows and an EOF, or an ERR in
+    their place (the probe asks for no CLIENT_DEPRECATE_EOF). A result whose
+    OK or closing EOF says more follow is followed by the next. Nothing is
+    left unread for the next statement to take for its own answer.
+
+    Args:
+        channel: The database's channel, the statement just sent.
+
+    Returns:
+        None when every result ended; the ERR's SQLSTATE when one came.
+
+    Raises:
+        asyncio.IncompleteReadError: The database broke off before the answer ended.
+    """
+    while True:
+        packet = await channel.read()
+        if packet[:1] == b'\xff':
+            return _error_of(packet).for_node()[1]
+        if packet[:1] == b'\x00':
+            status = _ok_status(packet)
+        else:
+            # A result set: the column definitions to their EOF, then the rows to theirs
+            for _ in range(2):
+                while True:
+                    packet = await channel.read()
+                    if packet[:1] == b'\xff':
+                        return _error_of(packet).for_node()[1]
+                    if packet[:1] == b'\xfe' and len(packet) < 9:
+                        break
+            status = struct.unpack_from('<H', packet, 3)[0] if len(packet) >= 5 else 0
+        if not status & _SERVER_MORE_RESULTS_EXISTS:
+            return None

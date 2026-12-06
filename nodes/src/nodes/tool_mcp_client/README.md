@@ -60,9 +60,16 @@ not collide.
 
 ### STDIO transport
 
-Launches a local subprocess as the MCP server and speaks JSON-RPC over its stdin/stdout. The subprocess inherits the engine's environment (with `PYTHONUNBUFFERED=1` set), plus the variables set in **Environment variables**.
+Launches a local subprocess as the MCP server and speaks JSON-RPC over its stdin/stdout. The subprocess does not inherit the engine's environment. It gets four things, with `PYTHONUNBUFFERED=1` set:
 
-Most published MCP servers start from a package runner and read their credentials from the environment. For example, the GitHub server takes the command line `npx -y @modelcontextprotocol/server-github` and the environment variable `GITHUB_PERSONAL_ACCESS_TOKEN`. A variable set here overrides the engine's variable of the same name. The STDIO transport is not available on RocketRide Cloud; use an HTTP transport there.
+- What the operating system needs to start a process: the executable search path, the home and temp directories, the locale, the Windows system folders, TLS trust and proxy settings, and the `VIRTUAL_ENV`, `LC_*` and `XDG_*` variables.
+- The `PYTHON*`, `UV_*` and `PIP_*` variables whose names do not look like secrets. `UV_PUBLISH_TOKEN` or `UV_INDEX_<NAME>_PASSWORD`, for example, does not pass.
+- The pipelines' own `ROCKETRIDE_*` variables, which any pipe can already reference as `${ROCKETRIDE_*}`. These may include keys the pipelines are given, such as `ROCKETRIDE_OPENAI_KEY`. The default server, `python -m rocketride_mcp`, reads `ROCKETRIDE_URI` and its key there. The task's database credentials, `ROCKETRIDE_DB_DSNS`, are never inherited.
+- The variables set in **Environment variables**.
+
+A self-hosted server that needs anything else from its host (`AWS_PROFILE`, say) gets it only by setting it there. The engine's own `RR_*` settings, its cloud identity and provider keys outside `ROCKETRIDE_*` (such as `OPENAI_API_KEY`) never reach it. This applies to self-hosted engines only: RocketRide Cloud refuses the STDIO transport.
+
+Most published MCP servers start from a package runner and read their credentials from the environment. For example, the GitHub server takes the command line `npx -y @modelcontextprotocol/server-github` and the environment variable `GITHUB_PERSONAL_ACCESS_TOKEN`. A variable set here overrides an operating-system variable of the same name. The STDIO transport is not available on RocketRide Cloud; use an HTTP transport there.
 
 Older configs that used separate `command` + `args` fields are still accepted for backwards compatibility.
 

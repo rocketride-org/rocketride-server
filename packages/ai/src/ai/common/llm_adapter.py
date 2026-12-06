@@ -350,16 +350,17 @@ def report_llm_tokens(
         cc = int(cache_creation_tokens or 0)
         if not (it or ot or cr or cc):
             return
-        from ai.web.metrics import metrics
+        # The engine's own reference: rebinding the public name redirects nothing (R389)
+        from ai.web.metrics import _metrics
 
         if it:
-            metrics.counter('llm_input_tokens', it)
+            _metrics._count_engine('llm_input_tokens', it)
         if ot:
-            metrics.counter('llm_output_tokens', ot)
+            _metrics._count_engine('llm_output_tokens', ot)
         if cr:
-            metrics.counter('llm_cache_read_tokens', cr)
+            _metrics._count_engine('llm_cache_read_tokens', cr)
         if cc:
-            metrics.counter('llm_cache_creation_tokens', cc)
+            _metrics._count_engine('llm_cache_creation_tokens', cc)
         # The counters (above) carry the billable totals; task_metrics rolls them up.
         # Record the per-call detail on the turn collector for the Trace instead of a
         # per-call metrics.event — that fed an unbounded events list re-serialized in

@@ -215,6 +215,8 @@ from .log import (
     LogTracesResult,
     LogTraceDetail,
     LogPlayItem,
+    LogSnapshot,
+    LogShowItem,
 )
 
 # Billing types: subscriptions, Stripe plans, compute credits, promo codes.
@@ -411,6 +413,8 @@ __all__ = [
     'LogTracesResult',
     'LogTraceDetail',
     'LogPlayItem',
+    'LogSnapshot',
+    'LogShowItem',
     # Billing types
     'AppPrice',
     'BillingDetail',

@@ -23,9 +23,61 @@
 
 #include <apLib/ap.h>
 
+#include <sys/prctl.h>
+
 namespace ap::plat::lin {
 
+namespace {
+
+/// The developer's opt-out: an engine that keeps its dumpable flag
+const char *const DumpableEnv = "RR_DUMPABLE";
+
+/// Whether the engine runs hosted: the server is started --saas, its tasks
+/// --hosted, and neither can be removed by a pipeline
+bool hosted() noexcept {
+    for (const auto &arg : application::args())
+        if (arg == "--saas" || arg == "--hosted") return true;
+    return false;
+}
+
+//-----------------------------------------------------------------------------
+/// @details
+///		Clear the process's dumpable flag (R348). A dumpable process that
+///		dies of a core-dumping signal (every fatality ends in abort()) is
+///		dumped by the kernel to the host's core_pattern, whatever the engine
+///		was asked: to a file when RLIMIT_CORE allows, and through a piped
+///		pattern (systemd-coredump, apport, WSL) whatever RLIMIT_CORE says.
+///		That dump is the engine's whole memory, and the process is held
+///		until it has been streamed, so its crash frame came seconds before
+///		its exit and was refused. Cleared, no core is made and abort() ends
+///		the process at once. Crashpad (--dumps) still writes its own dump:
+///		it sets the flag for the dump and clears it again.
+///
+///		The flag also makes /proc/<pid>/{environ,fd,io,maps,mem,...}
+///		root-only and stops a same-user debugger or profiler attaching.
+///		RR_DUMPABLE=1 keeps it for a developer; never for a hosted engine
+//-----------------------------------------------------------------------------
+void closeDumpable() noexcept {
+    const bool keep = !hosted() && plat::env(DumpableEnv) == "1";
+    if (keep) {
+        LOG(Init, DumpableEnv,
+            "=1: the engine stays dumpable (kernel core dumps, same-user "
+            "debuggers and /proc reads)");
+        return;
+    }
+    if (::prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) != 0)
+        LOG(Error,
+            "prctl(PR_SET_DUMPABLE, 0) failed; the engine stays dumpable",
+            errno);
+}
+
+}  // namespace
+
 void init() noexcept {
+    // Not dumpable from the start (R348), before Crashpad, which reads the
+    // flag as it starts
+    closeDumpable();
+
     // Crashpad starts once, as early as possible, so a fault during startup is
     // still caught -- no re-register when the per-task dump location changes
     // (unlike Breakpad).

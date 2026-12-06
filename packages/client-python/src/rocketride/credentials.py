@@ -168,7 +168,9 @@ class CredentialsApi:
             'rrext_credentials', subcommand='allow', credentialId=credential_id, scopes=list(scopes)
         )
 
-    async def test(self, credential_id: str, scopes: Optional[Sequence[str]] = None) -> CredentialTestResult:
+    async def test(
+        self, credential_id: str, scopes: Optional[Sequence[str]] = None, node: Optional[str] = None
+    ) -> CredentialTestResult:
         """
         Run a credential's test: one cheap request to its provider, through the egress proxy, for each target (at most ten).
 
@@ -177,16 +179,17 @@ class CredentialsApi:
             scopes: The targets to test (a node's own); None, the
                 connection's own. A pattern among them runs the type's
                 listing test.
+            node: The component the Test runs for (``store_postgres``): a
+                database lacking what it needs (``needs``, pgvector) fails.
 
         Returns:
             Whether the provider accepted it, and why not, per target;
             ``available`` is False when its type has no test.
         """
-        if scopes is None:
-            return await self._client.call('rrext_credentials', subcommand='test', credentialId=credential_id)
-        return await self._client.call(
-            'rrext_credentials', subcommand='test', credentialId=credential_id, scopes=list(scopes)
-        )
+        extra = {} if scopes is None else {'scopes': list(scopes)}
+        if node is not None:
+            extra['node'] = node
+        return await self._client.call('rrext_credentials', subcommand='test', credentialId=credential_id, **extra)
 
     # =========================================================================
     # MANAGING
@@ -270,6 +273,7 @@ class CredentialsApi:
         name: str | None = None,
         fields: Mapping[str, Any] | None = None,
         secret_fields: Mapping[str, str] | None = None,
+        destination: Mapping[str, Any] | None = None,
         status: Literal['active', 'disabled'] | None = None,
         scopes_loaded: Sequence[str] | None = None,
     ) -> CredentialRecord:
@@ -287,6 +291,13 @@ class CredentialsApi:
                 with scopes, ``scopes`` among them replaces what it allows.
             secret_fields: New secret fields, replacing the old, each
                 non-empty; the keyring seals them together.
+            destination: Beside ``secret_fields`` (``{}`` included), on a
+                type whose fields decide where its key goes: those sending
+                fields as the person entering the key sees them (as
+                ``sendingTo`` reports them), such as ``{'url': 'https://...'}``.
+                The server refuses the key when the connection will send it
+                anywhere else after this update, and refuses
+                ``secret_fields`` without it.
             status: ``active`` or ``disabled``.
             scopes_loaded: With ``scopes`` among the fields: the scopes as
                 they were read before this edit (what a form loaded). Then
@@ -304,6 +315,8 @@ class CredentialsApi:
             kwargs['fields'] = dict(fields)
         if secret_fields is not None:
             kwargs['secretFields'] = dict(secret_fields)
+        if destination is not None:
+            kwargs['destination'] = dict(destination)
         if status is not None:
             kwargs['status'] = status
         if scopes_loaded is not None:

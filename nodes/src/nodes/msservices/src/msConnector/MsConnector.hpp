@@ -45,6 +45,10 @@ using ScanCallBack = std::function<Error(MsContainer &)>;
 
 static const unsigned short int MS_MAX_RETRIES = 10;
 
+// The most pages a listing follows: a next link that never ends (one naming
+// the page just read, say) stops there, an error, never a loop
+static const size_t MS_MAX_PAGES = 10000;
+
 // token max retries
 static const unsigned short int MS_MAX_TOKEN_RETRIES = 4;
 
@@ -54,6 +58,61 @@ static const Text GRAPH_API_ENDPOINT = "https://graph.microsoft.com/v1.0/";
 // Graph Api oAuth endpoint
 static const Text GRAPH_API_OAUTH_ENDPOINT =
     "https://login.microsoftonline.com/";
+
+//-------------------------------------------------------------------------
+/// @details
+///		Whether a stand-in URL is exactly a loopback origin and a path:
+///		http://127.0.0.1:<port>/... or http://[::1]:<port>/..., nothing
+///		between the port and the first "/" (no userinfo, no other host).
+///		"localhost" is not taken: a hosts file can point it anywhere
+//-------------------------------------------------------------------------
+inline bool isLoopbackStandIn(TextView url) noexcept {
+    for (TextView prefix : {"http://127.0.0.1:"_tv, "http://[::1]:"_tv}) {
+        if (!url.starts_with(prefix)) continue;
+        auto rest = url.substr(prefix.size());
+        size_t digits = 0;
+        while (digits < rest.size() && rest[digits] >= '0' &&
+               rest[digits] <= '9')
+            ++digits;
+        return digits > 0 && digits <= 5 && digits < rest.size() &&
+               rest[digits] == '/' && url.ends_with("/");
+    }
+    return false;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		The Graph or sign-in endpoint the node uses: the constant, unless
+///		the engine PROCESS's own environment names a stand-in for nodetest
+///		(RR_TEST_MS_GRAPH_URL, RR_TEST_MS_LOGIN_URL). A test seam only, and
+///		it redirects where a client secret is sent, so it cannot reach
+///		production:
+///		- it is read from the process environment only, never from a pipe,
+///		  a config or a control's env (which the server writes into the task
+///		  file, never into a process's environment);
+///		- the server never passes it to an engine it starts: an engine's
+///		  environment is the server's filtered by an allowlist
+///		  (task_engine.filter_subprocess_env), which takes no RR_TEST_ name;
+///		- a value that is not exactly a loopback origin is REFUSED, so the
+///		  node starts no client, rather than ignored
+///	@param[in]	variable
+///		The environment variable
+///	@param[in]	endpoint
+///		The real endpoint
+///	@returns
+///		The endpoint to use, or the refusal of a stand-in that is not loopback
+//-------------------------------------------------------------------------
+inline ErrorOr<Text> msEndpoint(const char *variable,
+                                const Text &endpoint) noexcept {
+    const auto *standIn = std::getenv(variable);
+    if (!standIn || !*standIn) return endpoint;
+    if (!isLoopbackStandIn(standIn))
+        return APERR(Ec::InvalidParam, variable,
+                     "names a stand-in that is not a loopback address "
+                     "(http://127.0.0.1:<port>/ or http://[::1]:<port>/): "
+                     "refused, it is a test seam only");
+    return Text{standIn};
+}
 
 // 5 mins in seconds
 static const int64_t EARLY_REQUEST = 300;
@@ -79,6 +138,98 @@ inline static bool hasField(const web::json::value &value, Text key) noexcept {
 inline static bool hasField(const web::json::object &object,
                             Text key) noexcept {
     return object.find(U_STRING_T(key)) != object.end();
+}
+
+//-----------------------------------------------------------------------------
+// Checked reads of a Graph answer. Every caller is noexcept, and cpprest's
+// as_array, as_object, as_string and as_integer throw on a value of another
+// shape (a null body from an answer that did not parse, a non-JSON body, a
+// member of another type), which would end the engine. So the shape is
+// checked before anything is read: a body that is not what Graph sends fails
+// its request with a clear error; a member of another type reads as empty
+//-----------------------------------------------------------------------------
+
+/// Whether a Graph answer's body is a JSON object; an error naming the
+/// request when it is not
+inline static Error graphObject(const web::json::value &body,
+                                TextView what) noexcept {
+    if (body.is_object()) return {};
+    return APERR(Ec::InvalidJson, "Microsoft Graph's answer to", what,
+                 "is not a JSON object");
+}
+
+/// A Graph listing's page: an object whose "value" is an array of objects
+inline static ErrorOr<web::json::array> graphValues(
+    const web::json::value &body, TextView what) noexcept {
+    if (auto ccode = graphObject(body, what)) return ccode;
+    if (!body.has_array_field(U_STRING_T("value")))
+        return APERR(Ec::InvalidJson, "Microsoft Graph's answer to", what,
+                     "holds no \"value\" array");
+    const auto &values = body.at(U_STRING_T("value")).as_array();
+    for (const auto &value : values)
+        if (!value.is_object())
+            return APERR(Ec::InvalidJson, "Microsoft Graph's answer to", what,
+                         "lists an entry that is not a JSON object");
+    return values;
+}
+
+/// A string member, or empty when the value is not an object or the member
+/// is missing or not a string
+inline static utility::string_t graphText(const web::json::value &object,
+                                          const Text &key) noexcept {
+    if (!object.has_string_field(U_STRING_T(key))) return {};
+    return object.at(U_STRING_T(key)).as_string();
+}
+
+/// An integer member, or 0 when it is missing, not a number, or past an
+/// int's range (never truncated): one written with a fraction (3599.0) is
+/// taken whole, never read as 0; one with a fraction below 0 reads as 0
+inline static int graphInteger(const web::json::value &object,
+                               const Text &key) noexcept {
+    if (!object.has_number_field(U_STRING_T(key))) return 0;
+    const auto &number = object.at(U_STRING_T(key));
+    if (number.is_integer()) {
+        const auto &whole = number.as_number();
+        return whole.is_int32() ? whole.to_int32() : 0;
+    }
+    const double value = number.as_double();
+    if (!(value >= 0 && value <= (double)std::numeric_limits<int>::max()))
+        return 0;
+    return (int)value;
+}
+
+/// Whether a Graph listing's page names a next link that is not a string: the
+/// listing goes on past that page, so it must not end there as if complete
+/// (only a page naming no next link is the last)
+inline static bool graphNextLinkMalformed(
+    const web::json::value &page) noexcept {
+    return page.has_field(U_STRING_T("@odata.nextLink")) &&
+           !page.has_string_field(U_STRING_T("@odata.nextLink"));
+}
+
+/// A client on a URL Graph handed back (a next page's link, a download or an
+/// upload link): an absolute http(s) URL that parses, checked before cpprest
+/// is given it, since it throws on one that does not and every caller is
+/// noexcept. The error names what the link was, never the link: a download
+/// or upload link carries its own credential
+inline static ErrorOr<std::shared_ptr<http_client>> graphClient(
+    const utility::string_t &link, TextView what,
+    const http_client_config &config = http_client_config()) noexcept {
+    try {
+        if (link.empty() || !web::uri::validate(link))
+            return APERR(Ec::InvalidUrl, "Microsoft Graph handed back", what,
+                         "that is not a URL");
+        web::uri uri(link);
+        if ((uri.scheme() != U_STRING_T("https") &&
+             uri.scheme() != U_STRING_T("http")) ||
+            uri.host().empty())
+            return APERR(Ec::InvalidUrl, "Microsoft Graph handed back", what,
+                         "that is not an http(s) URL");
+        return std::make_shared<http_client>(uri, config);
+    } catch (...) {
+        return APERR(Ec::InvalidUrl, "Microsoft Graph handed back", what,
+                     "that is not a URL");
+    }
 }
 
 inline static void waitBeforeNextRequest() noexcept {
@@ -115,22 +266,18 @@ inline static bool hasStatusCode(
 }
 
 struct MsConfig {
-    bool m_isEnterprise;
     Text m_tenantId;
     Text m_clientId;
     Text m_clientSecret;
-    Text m_refreshToken;
     time_t m_expires_at;
 
-    Text m_refreshTokenHash;
     //-------------------------------------------------------------------------
     /// @details
     ///		http client config for the connection
     //-------------------------------------------------------------------------
     http_client_config m_http_config;
 
-    MsConfig()
-        : m_isEnterprise(true), m_expires_at(std::time(0)), m_http_config() {}
+    MsConfig() : m_expires_at(std::time(0)), m_http_config() {}
 
     MsConfig(const MsConfig &) = delete;
     MsConfig(MsConfig &&) = delete;
@@ -144,14 +291,9 @@ struct MsConfig {
     ///		Boolean
     //-------------------------------------------------------------------------
     bool isValid() {
-        return
-            // client && secret should always be set
-            !m_clientId.empty() && !m_clientSecret.empty() &&
-            (
-                // for enterprise, tenant should be set
-                (m_isEnterprise && !m_tenantId.empty()) ||
-                // for personal, refresh token should be set
-                (!m_isEnterprise && !m_refreshToken.empty()));
+        // The application signs in as itself: tenant, client and secret
+        return !m_tenantId.empty() && !m_clientId.empty() &&
+               !m_clientSecret.empty();
     }
 };
 
@@ -231,9 +373,9 @@ public:
 
 class MsNode {
 public:
-    MsNode() : m_parentEndpoint{nullptr}, m_api(), m_msConfig() {}
-    MsNode(std::shared_ptr<MsConfig> msConfig, IServiceEndpoint *parentEndpoint)
-        : m_parentEndpoint(parentEndpoint), m_msConfig(msConfig), m_api() {}
+    MsNode() : m_api(), m_msConfig() {}
+    explicit MsNode(std::shared_ptr<MsConfig> msConfig)
+        : m_msConfig(msConfig), m_api() {}
 
     MsNode(const MsNode &) = delete;
     MsNode(MsNode &&) = delete;
@@ -243,10 +385,7 @@ public:
     virtual ~MsNode() {}
 
     void updateConfig(std::shared_ptr<MsConfig> msConfig) noexcept;
-    Error requestToken(bool updateTokenExpireAt = true) noexcept;
-    ErrorOr<Text> getUserId(const Text &user) noexcept;
-    ErrorOr<Text> getUserMailAddress(const Text &userId) noexcept;
-    ErrorOr<const std::list<Text>> getAllUsers() noexcept;
+    Error requestToken() noexcept;
 
     ErrorOr<const http_response> request(
         const method &, Text url,
@@ -311,12 +450,6 @@ protected:
         const http_headers &header = http_headers()) noexcept;
 
 private:
-    //-------------------------------------------------------------------------
-    /// @details
-    ///		Pointer to the parent filter (not owned by this class)
-    //-------------------------------------------------------------------------
-    IServiceEndpoint *m_parentEndpoint;
-
     //-------------------------------------------------------------------------
     /// @details
     ///		Http client to make connection

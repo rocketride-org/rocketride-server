@@ -30,6 +30,10 @@ def IInstance():
     package.__path__ = [str(NODE_DIR)]
     iglobal = types.ModuleType('db_firestore.IGlobal')
     iglobal.IGlobal = type('IGlobal', (), {})
+    # The two functions IInstance takes from IGlobal: a failed call's sentence and its debug line.
+    # No call here fails, so neither is reached; test_firestore_first_use tests the real ones
+    iglobal.say = lambda error: f'Firestore: {type(error).__name__}'
+    iglobal.logged = lambda error: type(error).__name__
     sys.modules['db_firestore'] = package
     sys.modules['db_firestore.IGlobal'] = iglobal
     try:

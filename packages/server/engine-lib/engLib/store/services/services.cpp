@@ -23,6 +23,11 @@
 
 #include <engLib/eng.h>
 
+// The layout stamp node modules are checked against at load (R394); only here
+// and in each module's node_abi.cpp, so a change of the headers' content hash
+// rebuilds those alone
+#include <engLib/store/headers/abi.hpp>
+
 namespace engine::store {
 //-------------------------------------------------------------------------
 /// @details
@@ -110,13 +115,16 @@ static Error checkDepth(const json::Value &definition) noexcept {
 ///		block holding any of them declares a type of its own; one holding
 ///		none of them references a shared type
 //-------------------------------------------------------------------------
-static constexpr std::array<const char *, 26> TypeKeys{
-    "label",      "description",  "properties",  "origin",    "auth",
-    "allow",      "deny",         "bodyTargets", "usage",     "includeUsage",
-    "clientBase", "authorize",    "token",       "refresh",   "protocol",
-    "tiers",      "regions",      "hostLabels",  "transport", "grpcServices",
-    "unprefixed", "grpcMetadata", "objectPaths", "tls",       "test",
-    "testList"};
+static constexpr std::array<const char *, 33> TypeKeys{
+    "label",        "description",  "properties",    "origin",
+    "auth",         "allow",        "deny",          "bodyTargets",
+    "usage",        "includeUsage", "clientBase",    "authorize",
+    "token",        "refresh",      "protocol",      "tiers",
+    "regions",      "hostLabels",   "transport",     "grpcServices",
+    "unprefixed",   "grpcMetadata", "objectPaths",   "tls",
+    "test",         "testList",     "customOrigin",  "scopePatterns",
+    "scopeListing", "defaultPort",  "timeouts",
+    "oneOf",        "connect"};
 
 //-------------------------------------------------------------------------
 /// @details
@@ -867,6 +875,107 @@ static bool isHostTemplate(const json::Value &decl) {
 
 //-------------------------------------------------------------------------
 /// @details
+///		The most host patterns a type's "connect" lists, the longest
+///		pattern (a host name's 253 characters), and the longest literal
+///		text after a pattern's "$field" (a DNS label's 63, less the one
+///		character the field's value holds at least)
+//-------------------------------------------------------------------------
+static constexpr size_t MaxConnectHosts = 16;
+static constexpr size_t MaxConnectHost = 253;
+static constexpr size_t MaxConnectRest = 62;
+
+//-------------------------------------------------------------------------
+/// @details
+///		The field a "connect" pattern's first label starts with: the name
+///		after its leading "$", empty when it starts with none
+///	@param[in] pattern
+///		The pattern as authored
+//-------------------------------------------------------------------------
+static Text connectField(const std::string &pattern) {
+    if (pattern.empty() || pattern[0] != '$') return {};
+    size_t end = 1;
+    while (end < pattern.size() && isNameChar(pattern[end])) ++end;
+    return Text{pattern.substr(1, end - 1)};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Is text a "connect" host pattern (R295)? A host name of two or more
+///		lowercase DNS labels ("files.1drv.com"), one with a leading dot for
+///		it and every name under it (".files.1drv.com"), or one "$field"
+///		leading the first label, then optional literal text in that label
+///		("-" first, a letter or digit last) and a suffix of two or more
+///		labels ("$tenant.sharepoint.com", "$tenant-my.sharepoint.com"); at
+///		most 253 characters. The literal text is at most MaxConnectRest
+///		characters, so a one-character value still fits the label. The
+///		same form as the proxy's _CONNECT_PATTERN (credential_types.py)
+///	@param[in] pattern
+///		The pattern as authored
+//-------------------------------------------------------------------------
+static bool isConnectPattern(const std::string &pattern) {
+    if (pattern.empty() || pattern.size() > MaxConnectHost) return false;
+    if (pattern[0] == '.') return isDnsLabels(pattern.substr(1), 2);
+    if (pattern[0] != '$') return isDnsLabels(pattern, 2);
+
+    // One field leading the first label, then that label's literal rest
+    if (pattern.size() < 2 || !isNameStart(pattern[1])) return false;
+    size_t end = 2;
+    while (end < pattern.size() && isNameChar(pattern[end])) ++end;
+    const auto dot = pattern.find('.', end);
+    if (dot == std::string::npos) return false;
+    const auto rest = pattern.substr(end, dot - end);
+    if (!rest.empty()) {
+        if (rest.size() < 2 || rest.size() > MaxConnectRest ||
+            rest.front() != '-' || rest.back() == '-')
+            return false;
+        for (const auto c : rest)
+            if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+                  c == '-'))
+                return false;
+    }
+    return isDnsLabels(pattern.substr(dot + 1), 2);
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Reads a type's "connect": the hosts a labelled CONNECT tunnel for a
+///		connection of the type may reach (R295), 1 to MaxConnectHosts
+///		patterns (isConnectPattern). Each field a pattern reads is collected
+///		into refs, checked once the fields are expanded (one of the type's,
+///		and a plain one, in resolveCredentialType). The same check as the
+///		proxy's _connect (credential_types.py), in the same words
+///	@param[in] connect
+///		The member as authored
+///	@param[out] refs
+///		The fields its patterns read
+//-------------------------------------------------------------------------
+static Text checkConnect(const json::Value &connect, std::vector<Text> &refs) {
+    if (!connect.isArray() || connect.empty() ||
+        connect.size() > MaxConnectHosts)
+        return _ts("has a \"connect\" that is not a list of 1 to ",
+                   MaxConnectHosts, " host patterns");
+    std::vector<Text> fields;
+    size_t index = 0;
+    for (const auto &entry : connect) {
+        ++index;
+        if (!entry.isString() || !isConnectPattern(entry.asString()))
+            return _ts(
+                "has a \"connect\" entry ", index,
+                " that is not a host pattern: a host name of two or more "
+                "lowercase DNS labels (\"files.1drv.com\"), one with a "
+                "leading dot for it and every name under it "
+                "(\".files.1drv.com\"), or one $field leading its first label "
+                "(\"$tenant.sharepoint.com\", \"$tenant-my.sharepoint.com\"), "
+                "with no scheme, port, path or \"*\"");
+        if (auto field = connectField(entry.asString()))
+            fields.push_back(_mv(field));
+    }
+    for (auto &field : fields) refs.push_back(_mv(field));
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
 ///		Reads a type's "origin": a fixed https://host[:port] (plain http
 ///		on loopback only, for a local server or a test's stand-in), one
 ///		"$field" whose value the connection holds, or a host template
@@ -1003,7 +1112,7 @@ static Text checkPattern(const json::Value &value, std::vector<Text> &refs) {
 ///		proxy's _RESERVED_HEADERS (packages/ai/src/ai/egress/
 ///		credential_types.py); a change to one is a change to both
 //-------------------------------------------------------------------------
-static constexpr std::array<const char *, 12> ProxyHeaders{
+static constexpr std::array<const char *, 13> ProxyHeaders{
     "host",
     "connection",
     "content-length",
@@ -1015,7 +1124,8 @@ static constexpr std::array<const char *, 12> ProxyHeaders{
     "proxy-authorization",
     "proxy-connection",
     egress::CredentialHeader,
-    egress::EngineHeader};
+    egress::EngineHeader,
+    egress::BindingHeader};
 
 //-------------------------------------------------------------------------
 /// @details
@@ -1166,6 +1276,9 @@ static Text checkRegionsAndTemplate(const json::Value &decl) {
     return {};
 }
 
+// A value that is exactly one "$field" (defined with the login type's checks)
+static bool readsField(const json::Value &value, std::vector<Text> &refs);
+
 //-------------------------------------------------------------------------
 /// @details
 ///		Reads one "auth" entry: where the proxy puts the credential.
@@ -1180,7 +1293,12 @@ static Text checkRegionsAndTemplate(const json::Value &decl) {
 ///		"optional" (a header or a query parameter only) leaves the whole
 ///		placement out when a field it reads is missing or empty; which
 ///		fields it may read is checked once they are expanded
-///		(checkOptionalPlacements)
+///		(checkOptionalPlacements). A header may hold "basic":
+///		{"user": "$field", "password": "$field"} in place of a value (and
+///		of an encoding), written "Basic " and the base64 of user ":"
+///		password; its password's field is a secret one
+///		(checkBasicPasswords). The same words as the proxy's _placement
+///		and _basic (credential_types.py)
 ///	@param[in] entry
 ///		The entry
 ///	@param[out] refs
@@ -1191,10 +1309,14 @@ static Text checkAuth(const json::Value &entry, std::vector<Text> &refs) {
         return "is not an object with a \"type\"";
     const std::string type = entry["type"].asString();
 
+    // A Basic credential is a header's alone
+    if (entry.isMember("basic") && type != "header")
+        return "has a \"basic\", which only a header placement takes";
+
     // The members each placement takes
     std::vector<std::string> members;
     if (type == "header")
-        members = {"type", "name", "value", "optional", "encoding"};
+        members = {"type", "name", "value", "optional", "encoding", "basic"};
     else if (type == "query")
         members = {"type", "name", "value", "optional"};
     else if (type == "url")
@@ -1237,6 +1359,28 @@ static Text checkAuth(const json::Value &entry, std::vector<Text> &refs) {
     if (type == "header" && entry.isMember("encoding") &&
         (!entry["encoding"].isString() || entry["encoding"].asString() != "base64"))
         return "has an \"encoding\" that is not \"base64\"";
+
+    // A Basic credential in place of a value: a user and a password, each
+    // one "$field", written by the proxy as requests' HTTPBasicAuth writes
+    // them
+    if (entry.isMember("basic")) {
+        if (entry.isMember("value") || entry.isMember("encoding"))
+            return "has a \"basic\" beside a \"value\" or an \"encoding\": a "
+                   "basic placement writes its value itself";
+        const auto &basic = entry["basic"];
+        const char *form =
+            "has a \"basic\" that is not {\"user\": \"$field\", "
+            "\"password\": \"$field\"}";
+        if (!basic.isObject() || basic.size() != 2 || !basic.isMember("user") ||
+            !basic.isMember("password"))
+            return form;
+        std::vector<Text> reads;
+        if (!readsField(basic["user"], reads) ||
+            !readsField(basic["password"], reads))
+            return form;
+        refs.insert(refs.end(), reads.begin(), reads.end());
+        return {};
+    }
 
     // A frame: the pointer the value goes to, and the frames it goes into
     if (type == "frame") {
@@ -1412,6 +1556,7 @@ static Text checkRules(const json::Value &rules, bool allow,
 static constexpr size_t MaxBodyTargets = 32;
 static constexpr size_t MaxBodyPaths = 16;
 static constexpr size_t MaxBodyPath = 256;
+static constexpr size_t MaxBodyMembers = 32;
 
 //-------------------------------------------------------------------------
 /// @details
@@ -1477,15 +1622,70 @@ static Text checkBodyPath(const json::Value &value) {
 
 //-------------------------------------------------------------------------
 /// @details
+///		Reads a "bodyTargets" entry's "members": the only top-level
+///		members its body may hold, 1 to MaxBodyMembers names, each a JSON
+///		member name exactly as written (never a pattern: a "*" is
+///		refused), named once. The entry must be for a JSON body: it names
+///		its methods, none of GET, HEAD, DELETE or OPTIONS, for which the
+///		proxy reads no body unless the request says it has one. The same
+///		refusals as the proxy's rules._body_members (packages/ai/src/ai/
+///		egress/rules.py); a change to one is a change to both
+///	@param[in] members
+///		The list as authored
+///	@param[in] target
+///		The entry, for its methods
+//-------------------------------------------------------------------------
+static Text checkBodyMembers(const json::Value &members,
+                             const json::Value &target) {
+    if (!members.isArray() || members.empty() ||
+        members.size() > MaxBodyMembers)
+        return _ts("are a list of 1 to ", MaxBodyMembers,
+                   " top-level member names");
+    std::vector<std::string> seen;
+    for (const auto &member : members) {
+        if (!member.isString() || member.asString().empty())
+            return "hold a name that is not text, or an empty one";
+        const std::string name = member.asString();
+        if (name.find('*') != std::string::npos)
+            return _ts("name \"", name,
+                       "\", which holds *: a member is named as written, "
+                       "never a pattern");
+        if (std::find(seen.begin(), seen.end(), name) != seen.end())
+            return _ts("name \"", name, "\" twice");
+        seen.push_back(name);
+    }
+
+    // For a JSON body only: its methods named, none that may carry no body
+    static const char *bodyOnly =
+        "apply to a JSON body only: the entry names its methods, none of "
+        "GET, HEAD, DELETE or OPTIONS";
+    if (!target.isMember("method")) return bodyOnly;
+    const auto &method = target["method"];
+    std::vector<std::string> methods;
+    if (method.isString())
+        methods.push_back(method.asString());
+    else if (method.isArray())
+        for (const auto &one : method)
+            if (one.isString()) methods.push_back(one.asString());
+    for (const auto &one : methods)
+        if (one == "GET" || one == "HEAD" || one == "DELETE" ||
+            one == "OPTIONS")
+            return bodyOnly;
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
 ///		Reads a type's "bodyTargets": the requests whose body names a
 ///		target, and where.
 ///			[{"url": <path regex>, "method": <METHOD> | [<METHOD>, ...],
-///			  "paths": [<JSON pointer>, ...]}]
+///			  "paths": [<JSON pointer>, ...], "members": [<name>, ...]}]
 ///		At most MaxBodyTargets entries, each with a url (an allow rule's
 ///		regex, checked by checkPattern, but never naming $scopes), an
 ///		optional method (checkMethod), and 1 to MaxBodyPaths paths
-///		(checkBodyPath). The values at those paths must be targets the
-///		connection grants, so the type needs a "scopes" field
+///		(checkBodyPath), and optionally the only top-level members its body
+///		may hold (checkBodyMembers). The values at those paths must be
+///		targets the connection grants, so the type needs a "scopes" field
 ///		(resolveCredentialType)
 ///	@param[in] targets
 ///		The list as authored
@@ -1500,9 +1700,10 @@ static Text checkBodyTargets(const json::Value &targets) {
                    MaxBodyTargets);
     for (const auto &target : targets) {
         if (!target.isObject())
-            return "has an entry that is not {url, method, paths}";
+            return "has an entry that is not {url, method, paths, members}";
         for (const auto &member : target.getMemberNames())
-            if (member != "url" && member != "method" && member != "paths")
+            if (member != "url" && member != "method" && member != "paths" &&
+                member != "members")
                 return _ts("has an entry with the unknown member \"", member,
                            "\"");
 
@@ -1529,6 +1730,11 @@ static Text checkBodyTargets(const json::Value &targets) {
         for (const auto &path : paths)
             if (auto wrong = checkBodyPath(path))
                 return _ts("has an entry that ", wrong);
+
+        // The only top-level members its body may hold, when it lists them
+        if (target.isMember("members"))
+            if (auto wrong = checkBodyMembers(target["members"], target))
+                return _ts("has an entry whose members ", wrong);
     }
     return {};
 }
@@ -1618,11 +1824,13 @@ static constexpr std::array<const char *, 8> LoginProtocols{
 ///		the HTTP lane, or pick the relay (HTTP or gRPC) that serves a
 ///		type, which the login lane never sees
 //-------------------------------------------------------------------------
-static constexpr std::array<const char *, 17> HttpOnlyKeys{
-    "allow",        "deny",       "bodyTargets",  "clientBase",  "usage",
-    "includeUsage", "authorize",  "token",        "refresh",     "transport",
-    "grpcServices", "unprefixed", "grpcMetadata", "objectPaths", "tls",
-    "test",         "testList"};
+static constexpr std::array<const char *, 23> HttpOnlyKeys{
+    "allow",        "deny",         "bodyTargets",   "clientBase",
+    "usage",        "includeUsage", "authorize",     "token",
+    "refresh",      "transport",    "grpcServices",  "unprefixed",
+    "grpcMetadata", "objectPaths",  "tls",           "test",
+    "testList",     "customOrigin", "scopePatterns", "scopeListing", "defaultPort",
+    "oneOf",        "connect"};
 
 //-------------------------------------------------------------------------
 /// @details
@@ -1904,6 +2112,86 @@ static Text checkLoginTiers(const json::Value &tiers,
 
 //-------------------------------------------------------------------------
 /// @details
+///		Each login protocol's whole-login budget, in seconds: the proxy's
+///		LOGIN_BUDGETS (packages/ai/src/ai/egress/credential_types.py), its
+///		terminators' LOGIN_TIMEOUT; a change to one is a change to both.
+///		A protocol with no terminator yet has none
+//-------------------------------------------------------------------------
+static constexpr std::array<std::pair<const char *, double>, 3> LoginBudgets{
+    {{"postgres", 120.0}, {"mysql", 30.0}, {"mariadb", 30.0}}};
+
+//-------------------------------------------------------------------------
+/// @details
+///		A number of seconds as the proxy's refusals write one (Python's
+///		f'{value:g}', which is C's %g: six significant digits, no trailing
+///		zeros), so 60 is "60" and 1.5 is "1.5"
+///	@param[in] value
+///		The number
+//-------------------------------------------------------------------------
+static Text secondsText(double value) {
+    char text[32];
+    snprintf(text, sizeof(text), "%g", value);
+    return Text{text};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Reads a type's "timeouts": {"connect": seconds, "read": seconds},
+///		either or both. "connect" is 1 to 600, and on a login type under
+///		its protocol's whole-login budget (LoginBudgets); "read" 1 to 86400
+///		and an HTTP type's only (a gRPC call carries its own deadline, and
+///		a login connection has none). The same check as the proxy's
+///		_timeouts (credential_types.py), in the same words
+///	@param[in] decl
+///		The type as authored
+//-------------------------------------------------------------------------
+static Text checkTimeouts(const json::Value &decl) {
+    if (!decl.isMember("timeouts")) return {};
+    const auto &timeouts = decl["timeouts"];
+    if (!timeouts.isObject() || timeouts.empty())
+        return "has a \"timeouts\" that is not {\"connect\": seconds, "
+               "\"read\": seconds}";
+    for (const auto &member : timeouts.getMemberNames())
+        if (member != "connect" && member != "read")
+            return "has a \"timeouts\" that is not {\"connect\": seconds, "
+                   "\"read\": seconds}";
+    const auto &connect = timeouts["connect"];
+    if (timeouts.isMember("connect") &&
+        (connect.isBool() || !connect.isNumeric() || connect.asDouble() < 1.0 ||
+         connect.asDouble() > 600.0))
+        return "has a \"timeouts\" connect that is not a number of seconds "
+               "from 1 to 600";
+    const auto &read = timeouts["read"];
+    if (timeouts.isMember("read") &&
+        (read.isBool() || !read.isNumeric() || read.asDouble() < 1.0 ||
+         read.asDouble() > 86400.0))
+        return "has a \"timeouts\" read that is not a number of seconds from "
+               "1 to 86400";
+    const bool grpc =
+        decl["transport"].isString() && decl["transport"].asString() == "grpc";
+    if (timeouts.isMember("read") && (decl.isMember("protocol") || grpc))
+        return "has a \"timeouts\" read, which only an HTTP type takes: a "
+               "gRPC call carries its own deadline, and a login connection "
+               "has none";
+
+    // Each address a login dials gets the less of its connect and what is
+    // left of the whole login: a connect at or past the budget would let one
+    // dead address use it all, and no other host be tried. A protocol with
+    // no budget (no terminator yet) is refused elsewhere
+    if (timeouts.isMember("connect") && decl["protocol"].isString())
+        for (const auto &[protocol, budget] : LoginBudgets)
+            if (decl["protocol"].asString() == protocol &&
+                connect.asDouble() >= budget)
+                return _ts("has a \"timeouts\" connect of ",
+                           secondsText(connect.asDouble()),
+                           " seconds, which a ", protocol,
+                           " login cannot wait: its whole login has ",
+                           secondsText(budget), " seconds");
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
 ///		Reads the rest of a login type's schema - one whose "protocol"
 ///		names a database wire protocol - once checkTypeShape has read what
 ///		every type shares (its members, label, description and
@@ -1943,6 +2231,9 @@ static Text checkLoginType(const json::Value &decl, bool inNode,
     if (auto wrong = checkLoginAuth(decl["auth"], refs)) return wrong;
     if (decl.isMember("tiers"))
         if (auto wrong = checkLoginTiers(decl["tiers"], refs)) return wrong;
+
+    // Its own connect timeout, where its database is slow to accept
+    if (auto wrong = checkTimeouts(decl)) return wrong;
 
     // The node's own scopes ride along; the server reads them
     if (inNode && decl.isMember("scopes") && !decl["scopes"].isArray())
@@ -2040,8 +2331,14 @@ static Text checkTransport(const json::Value &decl) {
     if (decl.isMember("objectPaths"))
         return "has the transport grpc, which has no \"objectPaths\" (its "
                "paths are fixed methods)";
-    if (decl.isMember("tls"))
-        return "has the transport grpc, which has no \"tls\"";
+    // A grpc type's "tls" is a CA only (R365): checkTypeShape refuses its
+    // "verify", since a grpc type never signs
+    if (decl.isMember("customOrigin"))
+        return "has the transport grpc, which has no \"customOrigin\"";
+    if (decl.isMember("scopePatterns"))
+        return "has the transport grpc, which has no \"scopePatterns\"";
+    if (decl.isMember("scopeListing"))
+        return "has the transport grpc, which has no \"scopeListing\"";
     if (decl.isMember("usage") && !decl["usage"].asString().empty())
         return "has the transport grpc, which has no \"usage\" parser";
     for (const auto *key : {"allow", "deny"})
@@ -2325,6 +2622,114 @@ static Text checkTypeTest(const json::Value &test, bool grpc) {
 
 //-------------------------------------------------------------------------
 /// @details
+///		Reads a type's "oneOf": two or more groups of its fields, of which
+///		a connection holds exactly one (every field of it non-empty).
+///			[["user"], ["token"]]
+///		Each group is a non-empty list of field names, no field in two
+///		(nor twice in one). The names are collected into refs for the
+///		check once the type's fields are expanded, where none may be one
+///		the type requires (resolveCredentialType). The same check as the
+///		proxy's _one_of (credential_types.py), in the same words
+///	@param[in] oneOf
+///		The member as authored
+///	@param[out] groups
+///		The groups, each its fields' short names
+///	@param[out] refs
+///		The fields it names
+//-------------------------------------------------------------------------
+static Text checkOneOf(const json::Value &oneOf,
+                       std::vector<std::vector<Text>> &groups,
+                       std::vector<Text> &refs) {
+    const char *form =
+        "has a \"oneOf\" that is not a list of two or more groups of its "
+        "fields, no field in two";
+    if (!oneOf.isArray() || oneOf.size() < 2) return form;
+    std::vector<Text> seen;
+    for (const auto &group : oneOf) {
+        if (!group.isArray() || group.empty()) return form;
+        std::vector<Text> names;
+        for (const auto &name : group) {
+            if (!name.isString() || name.asString().empty()) return form;
+            const Text field{name.asString()};
+            if (std::find(seen.begin(), seen.end(), field) != seen.end())
+                return form;
+            seen.push_back(field);
+            names.push_back(field);
+        }
+        groups.push_back(_mv(names));
+    }
+    refs.insert(refs.end(), seen.begin(), seen.end());
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Two header placements may write the same header only when no
+///		connection can write both: both optional, and each reading every
+///		field of a different "oneOf" group (a connection writing one holds
+///		that one's group, and holds exactly one). An optional placement is
+///		left out when a field its value reads is empty, or a "basic" one's
+///		user. The same check as the proxy's _shared_headers
+///		(credential_types.py), in the same words
+///	@param[in] auth
+///		The type's auth entries, each already read by checkAuth
+///	@param[in] groups
+///		Its "oneOf" groups; none without one
+//-------------------------------------------------------------------------
+static Text checkSharedHeaders(const json::Value &auth,
+                               const std::vector<std::vector<Text>> &groups) {
+    struct Header {
+        std::string name;
+        bool optional;
+        std::vector<size_t> groups;
+    };
+    std::vector<Header> headers;
+    for (const auto &entry : auth) {
+        if (entry["type"].asString() != "header") continue;
+        std::string name = entry["name"].asString();
+        for (auto &c : name)
+            if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+
+        // The fields an empty one of leaves it out, and the groups whose
+        // every field is among them
+        std::vector<Text> gate;
+        if (entry.isMember("basic"))
+            (void)readsField(entry["basic"]["user"], gate);
+        else
+            (void)checkTemplate(entry["value"], gate);
+        std::vector<size_t> held;
+        for (size_t at = 0; at < groups.size(); ++at) {
+            bool all = true;
+            for (const auto &field : groups[at])
+                if (std::find(gate.begin(), gate.end(), field) == gate.end())
+                    all = false;
+            if (all) held.push_back(at);
+        }
+        const bool optional =
+            entry["optional"].isBool() && entry["optional"].asBool();
+        headers.push_back({_mv(name), optional, _mv(held)});
+    }
+    for (size_t one = 0; one < headers.size(); ++one)
+        for (size_t two = one + 1; two < headers.size(); ++two) {
+            const auto &first = headers[one];
+            const auto &second = headers[two];
+            if (first.name != second.name) continue;
+            bool apart = false;
+            for (const auto a : first.groups)
+                for (const auto b : second.groups)
+                    if (a != b) apart = true;
+            if (!first.optional || !second.optional || !apart)
+                return _ts("has two auth entries that write the header \"",
+                           first.name,
+                           "\": two may share a header only when both are "
+                           "optional and each reads every field of a "
+                           "different \"oneOf\" group");
+        }
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
 ///		Reads a credential type's schema as authored - everything but its
 ///		fields, which expand once every property definition is known -
 ///		collecting the "$name" references of its origin and auth
@@ -2336,8 +2741,9 @@ static Text checkTypeTest(const json::Value &test, bool grpc) {
 ///		The type as authored: an entry of a shared file's "credentials",
 ///		or a node's block that declares one
 ///	@param[in] inNode
-///		A node's block, which also names its "type" and may list the
-///		node's "scopes"
+///		A node's block, which also names its "type" and may carry the
+///		node's "scopes", "matches" and "needs" (checkCredentialsBlock
+///		reads the last two; none is one of the type's keys)
 ///	@param[out] refs
 ///		The credential fields the origin and the auth templates read (a
 ///		login type's origin, login placement and read tier)
@@ -2353,8 +2759,8 @@ static Text checkTypeShape(const json::Value &decl, bool inNode,
                          [&](const char *key) { return member == key; }) !=
             TypeKeys.end())
             continue;
-        if (inNode &&
-            (member == "type" || member == "scopes" || member == "matches"))
+        if (inNode && (member == "type" || member == "scopes" ||
+                       member == "matches" || member == "needs"))
             continue;
         return _ts("has the unknown member \"", member, "\"");
     }
@@ -2368,6 +2774,15 @@ static Text checkTypeShape(const json::Value &decl, bool inNode,
         if (decl.isMember(key))
             if (auto wrong = checkTypeTest(decl[key], grpcType))
                 return _ts(key, ": ", wrong);
+
+    // A listing names no target, so a testList never names $scope (any
+    // "$scope" checkTypeTest let through is one). The same refusal as the
+    // proxy's _read_test (credential_types.py), in the same words
+    const auto &testList = decl["testList"];
+    if (testList.isObject() && testList["path"].isString() &&
+        testList["path"].asString().find("$scope") != std::string::npos)
+        return "testList: names $scope, which only a scoped type's test, not "
+               "a listing, may name";
 
     // What the Add connection form shows
     if (!decl["label"].isString() || decl["label"].asString().empty())
@@ -2443,6 +2858,13 @@ static Text checkTypeShape(const json::Value &decl, bool inNode,
         return "takes its credential in a frame, so its origin is a fixed "
                "https://host[:port], not a \"$field\"";
 
+    // The groups of fields a connection holds exactly one of, and the
+    // headers two placements write, each kept apart by them
+    std::vector<std::vector<Text>> groups;
+    if (decl.isMember("oneOf"))
+        if (auto wrong = checkOneOf(decl["oneOf"], groups, refs)) return wrong;
+    if (auto wrong = checkSharedHeaders(auth, groups)) return wrong;
+
     // What regions and a host template take beside them
     if (auto wrong = checkRegionsAndTemplate(decl)) return wrong;
 
@@ -2452,6 +2874,32 @@ static Text checkTypeShape(const json::Value &decl, bool inNode,
             if (auto wrong = checkRules(decl[key], key == std::string{"allow"},
                                         ruleRefs))
                 return _ts("has an \"", key, "\" list that ", wrong);
+
+    // A scoped Test (R374): a test whose path names $scope is run for each
+    // target a connection grants, and only an allow rule whose url names
+    // $scopes ties a request to those targets - without one, the type's
+    // rules could let its test reach a target the connection does not
+    // grant. checkTypeTest has placed every "$" of a path as a whole $scope
+    // segment, so any "$scope" found is one. The same check as the proxy's
+    // parse_type (credential_types.py), in the same words; whether the
+    // rules then refuse the test for a target not granted is the proxy's
+    // alone, the engine having no rule evaluator
+    for (const auto *key : {"test", "testList"}) {
+        const auto &test = decl[key];
+        if (!test.isObject() || !test["path"].isString() ||
+            test["path"].asString().find("$scope") == std::string::npos)
+            continue;
+        bool scopesRule = false;
+        for (const auto &rule : decl["allow"])
+            if (rule["url"].isString() &&
+                rule["url"].asString().find("$scopes") != std::string::npos)
+                scopesRule = true;
+        if (!scopesRule)
+            return _ts("has a scoped \"", key,
+                       "\" but no \"allow\" rule whose url names $scopes, so "
+                       "its test could reach a target the connection does "
+                       "not grant");
+    }
     if (decl.isMember("bodyTargets"))
         if (auto wrong = checkBodyTargets(decl["bodyTargets"]))
             return _ts("has a \"bodyTargets\" list that ", wrong);
@@ -2466,11 +2914,43 @@ static Text checkTypeShape(const json::Value &decl, bool inNode,
             return _ts("has an \"objectPaths\" list where ", wrong);
     }
 
+    // Whether a connection's targets may be patterns (logs-*, *): true or
+    // false, and true only where a scope is a path segment an object path
+    // judges strictly before any rule. The same check as the proxy's
+    // parse_type (credential_types.py), in the same words
+    if (decl.isMember("scopePatterns")) {
+        if (!decl["scopePatterns"].isBool())
+            return "has a \"scopePatterns\" that is not true or false";
+        if (decl["scopePatterns"].asBool() && !decl.isMember("objectPaths"))
+            return "has \"scopePatterns\" but no \"objectPaths\": a pattern "
+                   "names the scope an object path starts with";
+    }
+
+    // The account's listing the proxy filters to a connection's patterns: one
+    // it knows, on a type that takes patterns. The same check as the proxy's
+    // parse_type (credential_types.py, listing.LISTINGS), in the same words
+    if (decl.isMember("scopeListing")) {
+        const auto &listing = decl["scopeListing"];
+        const bool known = listing.isString() &&
+                           (listing.asString().empty() ||
+                            listing.asString() == "s3-list-buckets" ||
+                            listing.asString() == "azure-list-containers");
+        if (!known)
+            return "has a \"scopeListing\" that names no listing the proxy "
+                   "filters (s3-list-buckets or azure-list-containers)";
+        if (!listing.asString().empty() &&
+            !(decl.isMember("scopePatterns") &&
+              decl["scopePatterns"].isBool() && decl["scopePatterns"].asBool()))
+            return "has \"scopeListing\" but no \"scopePatterns\": a listing "
+                   "is filtered to the connection's patterns";
+    }
+
     // The store's own TLS (O7): {"ca": "$field", "verify": "$field"}, each a
     // field of the type (collected into refs, checked once the fields are
-    // expanded); "verify" only on a type whose requests are signed, since
-    // any other would send its secret to whoever answers. The same check as
-    // the proxy's _tls (credential_types.py), in the same words
+    // expanded), and two (a CA's text and a switch); "verify" only on a type
+    // whose requests are signed, since any other would send its secret to
+    // whoever answers. The same check as the proxy's _tls
+    // (credential_types.py), in the same words
     if (decl.isMember("tls")) {
         const auto &tls = decl["tls"];
         const char *form =
@@ -2489,6 +2969,11 @@ static Text checkTypeShape(const json::Value &decl, bool inNode,
                 return form;
             refs.push_back(Text{value.asString().substr(1)});
         }
+        if (tls.isMember("ca") && tls.isMember("verify") &&
+            tls["ca"].asString() == tls["verify"].asString())
+            return _ts("has a \"tls\" whose ca and verify both read ",
+                       tls["ca"].asString(),
+                       ": a CA's text and the verify switch are two fields");
         bool signs = false;
         for (const auto &entry : decl["auth"])
             if (entry.isObject() && entry["type"].isString() &&
@@ -2498,6 +2983,72 @@ static Text checkTypeShape(const json::Value &decl, bool inNode,
             return "has a \"tls\" verify, which only a type whose requests "
                    "are signed may name: any other would send its secret to "
                    "whoever answers";
+    }
+
+    // Its own upstream timeouts, where its provider is slower than the
+    // relay's defaults
+    if (auto wrong = checkTimeouts(decl)) return wrong;
+
+    // A field where a connection may name its own origin (a self-hosted
+    // endpoint, an emulator): "$field", a plain field of the type (collected
+    // into refs, checked once the fields are expanded), never on a frame
+    // type. The same check as the proxy's _custom_origin, in the same words
+    if (decl.isMember("customOrigin")) {
+        const auto &custom = decl["customOrigin"];
+        if (!custom.isString() || custom.asString().size() < 2 ||
+            custom.asString()[0] != '$')
+            return "has a \"customOrigin\" that is not \"$field\"";
+        if (frames)
+            return "takes its credential in a frame, so it has no "
+                   "\"customOrigin\"";
+        refs.push_back(Text{custom.asString().substr(1)});
+    }
+
+    // The hosts a labelled CONNECT tunnel for a connection of the type may
+    // reach (R295): each pattern's field collected into refs, checked once
+    // the fields are expanded. A login type takes none (HttpOnlyKeys)
+    if (decl.isMember("connect"))
+        if (auto wrong = checkConnect(decl["connect"], refs)) return wrong;
+
+    // The port a connection's own URL goes to when it names none: one port
+    // for every scheme (Qdrant's 6333), or an object of ports by scheme, a
+    // scheme it does not name keeping its own 443 or 80 (Milvus's
+    // {"http": 19530}). A port is a whole number from 1 to 65535 (a JSON
+    // integer: a real or a bool is none). Only on a type whose origin is a
+    // connection's field ("$field"), never on a frame type; a login type
+    // takes none (HttpOnlyKeys). The same check as the proxy's _default_port,
+    // in the same words and order
+    if (decl.isMember("defaultPort")) {
+        const auto isPort = [](const json::Value &value) {
+            return (value.type() == json::ValueType::intValue &&
+                    value.asInt64() >= 1 && value.asInt64() <= 65535) ||
+                   (value.type() == json::ValueType::uintValue &&
+                    value.asUInt64() >= 1 && value.asUInt64() <= 65535);
+        };
+        const auto &port = decl["defaultPort"];
+        if (port.isObject()) {
+            if (port.empty())
+                return "has a \"defaultPort\" whose schemes are not one or "
+                       "both of http and https";
+            for (const auto &scheme : port.getMemberNames())
+                if (scheme != "http" && scheme != "https")
+                    return "has a \"defaultPort\" whose schemes are not one "
+                           "or both of http and https";
+            for (const auto *scheme : {"http", "https"})
+                if (port.isMember(scheme) && !isPort(port[scheme]))
+                    return _ts("has a \"defaultPort\" whose port for ", scheme,
+                               " is not one from 1 to 65535");
+        } else if (!isPort(port))
+            return "has a \"defaultPort\" that is neither a port from 1 to "
+                   "65535 nor an object of them by scheme";
+        if (frames)
+            return "takes its credential in a frame, so it has no "
+                   "\"defaultPort\"";
+        const auto &origin = decl["origin"];
+        if (!origin.isString() || origin.asString().size() < 2 ||
+            origin.asString()[0] != '$')
+            return "has a \"defaultPort\", which only a type whose origin is "
+                   "a connection's field (\"$field\") takes";
     }
 
     // The named built-ins: a usage parser the proxy runs (an empty one is
@@ -2613,12 +3164,37 @@ static void collectSecretNames(const json::Value &properties,
 
 //-------------------------------------------------------------------------
 /// @details
+///		The short names of a credential type's expanded fields that keep
+///		their whitespace ("trim": false, R376), found where
+///		collectFieldNames finds its fields
+//-------------------------------------------------------------------------
+static void collectKeptNames(const json::Value &properties,
+                             std::vector<Text> &names) noexcept {
+    for (const auto &property : properties) {
+        if (property.isMember("path") && property["trim"].isBool() &&
+            !property["trim"].asBool())
+            names.push_back(property.lookup<Text>("name"));
+        if (property.isMember("properties") && property["properties"].isArray())
+            collectKeptNames(property["properties"], names);
+        if (property.isMember("enum") && property["enum"].isObject())
+            for (const auto &branch : property["enum"].getMemberNames()) {
+                const auto &fields = property["enum"][branch]["properties"];
+                if (fields.isArray()) collectKeptNames(fields, names);
+            }
+    }
+}
+
+//-------------------------------------------------------------------------
+/// @details
 ///		A login type's password, and its read tier's, are each read from a
-///		field marked "secret": true. A connection's secret fields are kept
-///		in the keyring; any other is saved in plain text and listed to
-///		everyone who sees the connection, so a password read from one would
-///		be shown to them. The same rule as the proxy's
-///		(credential_types.py, _secret_password)
+///		field marked "secret": true that declares "trim": false. A
+///		connection's secret fields are kept in the keyring; any other is
+///		saved in plain text and listed to everyone who sees the connection,
+///		so a password read from one would be shown to them. And a
+///		password's whitespace is its own (a database takes a password with a
+///		leading or trailing space), so a new login type cannot forget to
+///		keep it (R376). The same rule as the proxy's (credential_types.py,
+///		_secret_password)
 ///	@param[in] decl
 ///		The login type as authored, its auth and tiers already read by
 ///		checkLoginType
@@ -2629,15 +3205,21 @@ static Text checkLoginSecrets(const json::Value &decl,
                               const json::Value &fields) {
     std::vector<Text> secret;
     collectSecretNames(fields, secret);
+    std::vector<Text> kept;
+    collectKeptNames(fields, kept);
     const auto check = [&](const json::Value &password,
                            const char *whose) -> Text {
         std::vector<Text> reads;
         if (!readsField(password, reads)) return {};
-        if (std::find(secret.begin(), secret.end(), reads[0]) != secret.end())
-            return {};
-        return _ts("has ", whose, " whose password reads $", reads[0],
-                   ", a field without \"secret\": true - a password is read "
-                   "from a secret field only");
+        if (std::find(secret.begin(), secret.end(), reads[0]) == secret.end())
+            return _ts("has ", whose, " whose password reads $", reads[0],
+                       ", a field without \"secret\": true - a password is "
+                       "read from a secret field only");
+        if (std::find(kept.begin(), kept.end(), reads[0]) == kept.end())
+            return _ts("has ", whose, " whose password reads $", reads[0],
+                       ", a field without \"trim\": false - a password keeps "
+                       "its whitespace, so its field says so");
+        return {};
     };
     if (auto wrong = check(decl["auth"][0]["password"], "a login placement"))
         return wrong;
@@ -2666,14 +3248,48 @@ static Text checkOptionalPlacements(const json::Value &decl,
     for (const auto &entry : decl["auth"]) {
         if (!entry["optional"].isBool() || !entry["optional"].asBool())
             continue;
+        // A value's fields, or a "basic" one's user and password
         std::vector<Text> reads;
-        (void)checkTemplate(entry["value"], reads);
+        if (entry.isMember("basic")) {
+            (void)readsField(entry["basic"]["user"], reads);
+            (void)readsField(entry["basic"]["password"], reads);
+        } else
+            (void)checkTemplate(entry["value"], reads);
         for (const auto &ref : reads)
             if (std::find(required.begin(), required.end(), ref) !=
                 required.end())
                 return _ts("has an optional auth entry that reads $", ref,
                            ", a field the type requires - an optional "
                            "placement reads only fields it does not");
+    }
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		A "basic" placement's password is read from a field marked
+///		"secret": true, as a login type's is: any other field is saved in
+///		plain text and listed to everyone who sees the connection. The
+///		same rule as the proxy's (credential_types.py, _basic), in the
+///		same words
+///	@param[in] decl
+///		The type as authored, its auth entries already read by checkAuth
+///	@param[in] fields
+///		Its expanded fields
+//-------------------------------------------------------------------------
+static Text checkBasicPasswords(const json::Value &decl,
+                                const json::Value &fields) {
+    std::vector<Text> secret;
+    collectSecretNames(fields, secret);
+    for (const auto &entry : decl["auth"]) {
+        if (!entry.isMember("basic")) continue;
+        std::vector<Text> reads;
+        if (!readsField(entry["basic"]["password"], reads)) continue;
+        if (std::find(secret.begin(), secret.end(), reads[0]) != secret.end())
+            continue;
+        return _ts("has a \"basic\" whose password reads $", reads[0],
+                   ", a field without \"secret\": true - a password is read "
+                   "from a secret field only");
     }
     return {};
 }
@@ -2810,8 +3426,9 @@ static Text checkMatches(const json::Value &block) {
 /// @details
 ///		Reads a node's "credentials" block: one object naming its "type".
 ///		With none of a type's members it references a shared type and may
-///		add only the node's "scopes"; with any it declares a type of its
-///		own, read whole by checkTypeShape
+///		add only the node's "scopes", "matches" and "needs"; with any it
+///		declares a type of its own, read whole by checkTypeShape. Its
+///		"matches" and "needs" are read first, either way
 ///	@param[in] block
 ///		The block as authored
 //-------------------------------------------------------------------------
@@ -2820,6 +3437,26 @@ static Text checkCredentialsBlock(const json::Value &block) {
     if (!block["type"].isString() || !isTypeName(block["type"].asString()))
         return "names no \"type\" of 1 to 64 lowercase letters, digits or _";
     if (auto wrong = checkMatches(block)) return wrong;
+    // What the node needs of its database ("pgvector"), which its connection's
+    // Test checks: a list of known needs, each once, whether the block
+    // references a shared type or declares its own. Whether the type can
+    // meet one is the server's check (task_credentials._read_needs)
+    if (block.isMember("needs")) {
+        const auto &needs = block["needs"];
+        bool known = needs.isArray();
+        std::vector<std::string> seen;
+        for (const auto &need : needs) {
+            if (!need.isString() || need.asString() != "pgvector" ||
+                std::find(seen.begin(), seen.end(), need.asString()) !=
+                    seen.end())
+                known = false;
+            else
+                seen.push_back(need.asString());
+        }
+        if (!known)
+            return "has \"needs\" that are not a list of what the node needs "
+                   "of its database, each once: pgvector";
+    }
     if (declaresType(block)) {
         std::vector<Text> refs, ruleRefs;
         if (auto wrong = checkTypeShape(block, true, refs, ruleRefs))
@@ -2827,7 +3464,8 @@ static Text checkCredentialsBlock(const json::Value &block) {
         return {};
     }
     for (const auto &member : block.getMemberNames())
-        if (member != "type" && member != "scopes" && member != "matches")
+        if (member != "type" && member != "scopes" && member != "matches" &&
+            member != "needs")
             return _ts("has the unknown member \"", member, "\"");
     if (block.isMember("scopes") && !block["scopes"].isArray())
         return "has \"scopes\" that are not a list";
@@ -2890,6 +3528,15 @@ static Text describeService(const IServices::ServiceDefinition &def) {
 //			"readonly" and "required" may also be present and are passed
 //			through to the final schema as-is - the UI decides how to
 //			render them.
+//
+//			"trim": false keeps a secret value's surrounding whitespace
+//			(R376): a credential type's secret is otherwise trimmed of the
+//			spaces, tabs, CRs and LFs around it when it is saved and when it
+//			is placed, unless it is multi-line ("format": "textarea"). Only
+//			false is meaningful; any other value is a load error. A login
+//			type's password fields must declare it (checkLoginSecrets): a
+//			password's whitespace is its own. The same rule as the proxy's
+//			(credential_types.py, _field_names and _secret_password)
 //
 //			"param": true is the one flag the parser itself acts on: the
 //			property becomes a pipeline parameter (a caller may override
@@ -3092,7 +3739,21 @@ static Text describeService(const IServices::ServiceDefinition &def) {
 //			and nowhere else. A header or query placement that says
 //			"optional": true is left out whole when a field it reads is
 //			missing or empty (a keyless local server's connection); it
-//			reads only fields the type does not require.
+//			reads only fields the type does not require. A header
+//			placement may hold "basic": {"user": "$field", "password":
+//			"$field"} in place of "value" and "encoding": the proxy writes
+//			"Basic " and the base64 of user ":" password, each Latin-1, as
+//			requests' HTTPBasicAuth does. Its password's field is a secret
+//			one and may be empty; optional, it is left out when the user's
+//			field is empty. Two header placements write the same header
+//			only when both are optional and each reads every field of a
+//			different "oneOf" group.
+//		"oneOf" (optional):
+//			[["user"], ["token"]]: two or more groups of the type's fields,
+//			none in two and none one the type requires. A connection holds
+//			exactly one group (every field of it non-empty); the server
+//			checks it as a connection is saved and the proxy as its grant
+//			is built. An HTTP or gRPC type's only.
 //		"allow", "deny" (optional):
 //			[{"url": <path regex>, "method": <METHOD> | [...],
 //			  "header": {<name>: <regex>}}], each rule naming at least one.
@@ -3107,11 +3768,43 @@ static Text describeService(const IServices::ServiceDefinition &def) {
 //			alternation - only in a url, only as a whole group,
 //			"^/collections/($scopes)(/|$)", and only in a type with that
 //			"scopes" field.
+//		"customOrigin" (optional):
+//			"$field": an optional plain field, at the type's top level,
+//			where a connection may name its own origin (a self-hosted or
+//			private endpoint, an emulator):
+//			filled, its requests go there in place of the type's origin,
+//			region or host template, under the proxy's destination check.
 //		"tls" (optional):
 //			{"ca": "$field", "verify": "$field"}: the store's own TLS (O7),
 //			each a plain field of the type: a CA's PEM text its certificate
 //			is checked against beside the usual roots, and (on a type whose
 //			requests are signed only) a boolean that turns the check off.
+//		"scopePatterns" (optional):
+//			true on a type with "objectPaths" whose scopes are names that
+//			never hold *, ?, [ or ] (buckets, containers): a connection's or a
+//			node's target may then be a pattern (logs-*, *, [ab]*). The proxy
+//			reads them; the engine checks the member.
+//		"scopeListing" (optional):
+//			on a type with "scopePatterns", the account listing the proxy lets
+//			through for a grant holding a pattern, its answer filtered to what
+//			the patterns name: "s3-list-buckets" or "azure-list-containers".
+//		"timeouts" (optional):
+//			{"connect": seconds, "read": seconds}: the proxy's own wait to reach
+//			the provider (1-600; on a login type, under its whole login's
+//			budget: below 120 for postgres, below 30 for mysql and mariadb),
+//			and between an answer's bytes (1-86400, an HTTP type's only), where
+//			the provider is slower than its defaults.
+//		"connect" (optional):
+//			["files.1drv.com", ".files.1drv.com", "$tenant.sharepoint.com",
+//			 "$tenant-my.sharepoint.com", ...]: 1 to 16 hosts a labelled
+//			CONNECT tunnel (the proxy's open egress) for a connection of the
+//			type may reach, and no other (R295): a host name of two or more
+//			lowercase DNS labels, one with a leading dot for it and every name
+//			under it, or one "$field" (a plain field of the type) leading the
+//			first label, then optional literal text in that label and a
+//			suffix of two or more labels. No scheme, port, path or "*". The
+//			proxy matches a field's value only when it is one DNS label, on
+//			port 443 only. A login type takes none.
 //		"objectPaths" (optional):
 //			["/{scope}/{object*}", "/storage/v1/b/{scope}/o/{object}", ...]:
 //			1 to 8 paths where the provider takes an object's name as data
@@ -3122,7 +3815,8 @@ static Text describeService(const IServices::ServiceDefinition &def) {
 //			scope with "..".
 //		"bodyTargets" (optional):
 //			[{"url": <path regex>, "method": <METHOD> | [...],
-//			  "paths": [<JSON pointer>, ...]}]: the requests whose JSON
+//			  "paths": [<JSON pointer>, ...], "members": [...]}]: the
+//			requests whose JSON
 //			body names a target, and where. The proxy refuses such a
 //			request when a value at one of its paths is not a target the
 //			connection grants, so a type with them has the "scopes" field.
@@ -3131,7 +3825,11 @@ static Text describeService(const IServices::ServiceDefinition &def) {
 //			uses "*" only as a whole segment (every member or element) or
 //			after a member's name ("name*": one or more levels of it,
 //			never last); "**" is refused. At most 32 entries, 16 paths an
-//			entry, 256 characters a path.
+//			entry, 256 characters a path. "members" (optional) lists the
+//			only top-level members such a body may hold (1 to 32 names as
+//			written, no "*", once each), on an entry that names its methods,
+//			none of GET, HEAD, DELETE or OPTIONS: the proxy refuses a body
+//			that is not an object or holds another member.
 //		"usage", "includeUsage", "clientBase" (optional):
 //			The parser the proxy reads token usage with (one of
 //			UsageKinds), whether it may ask a stream for its usage (the
@@ -4026,6 +4724,15 @@ ErrorOr<json::Value> IServices::expandProperty(ServiceContext &context,
     if (!isGroup && field.isMember("name"))
         field["path"] = joinPath(context.pathPrefix, field.lookup<Text>("name"));
 
+    // "trim" says only false: a secret that keeps its whitespace (R376); any
+    // other value would read as a rule it is not, so it is a load error
+    if (field.isMember("trim") &&
+        !(field["trim"].isBool() && !field["trim"].asBool()))
+        return APERR(Ec::InvalidParam, "\"trim\" on property",
+                     field.lookup<Text>("name"), "in",
+                     context.def.definitionPath,
+                     "may only be false: only \"trim\": false is meaningful");
+
     // A "secret" or "readonly" leaf is registered by its path, so the
     // stored config's encrypt/decrypt (endpoint.config.cpp) knows which
     // values to protect. A hoisted leaf is expanded once, so it lands once
@@ -4161,6 +4868,26 @@ ErrorOr<json::Value> IServices::resolveCredentialType(ServiceContext &context,
     if (auto wrong = checkOptionalPlacements(decl, *fields))
         return refuse(wrong);
 
+    // A Basic password is read from a secret field only
+    if (!decl.isMember("protocol"))
+        if (auto wrong = checkBasicPasswords(decl, *fields))
+            return refuse(wrong);
+
+    // A "oneOf" group's fields are ones a connection may leave empty: a
+    // field the type requires is held by every connection
+    if (decl.isMember("oneOf")) {
+        std::vector<Text> required;
+        collectRequiredNames(*fields, required);
+        for (const auto &group : decl["oneOf"])
+            for (const auto &member : group)
+                if (std::find(required.begin(), required.end(),
+                              Text{member.asString()}) != required.end())
+                    return refuse(_ts(
+                        "has a \"oneOf\" that names $", member.asString(),
+                        ", a field the type requires - a connection holds "
+                        "one group or another"));
+    }
+
     // A login type's passwords are read from secret fields only
     if (decl.isMember("protocol"))
         if (auto wrong = checkLoginSecrets(decl, *fields))
@@ -4178,6 +4905,47 @@ ErrorOr<json::Value> IServices::resolveCredentialType(ServiceContext &context,
                 return refuse(_ts("has a \"tls\" that reads $", field,
                                   ", a field with \"secret\": true - a CA and "
                                   "the verify switch are plain fields"));
+        }
+    }
+    if (decl.isMember("customOrigin")) {
+        std::vector<Text> secret;
+        collectSecretNames(*fields, secret);
+        const Text field{decl["customOrigin"].asString().substr(1)};
+        if (std::find(secret.begin(), secret.end(), field) != secret.end())
+            return refuse(_ts("has a \"customOrigin\" that reads $", field,
+                              ", a field with \"secret\": true - an origin is "
+                              "a plain field"));
+        // One field at the type's top level: a connection's fields are kept
+        // by path, and the proxy reads the origin at the field's name, so
+        // one in a group would never be read (the proxy's _custom_origin, in
+        // the same words)
+        std::vector<const json::Value *> found;
+        collectFieldsNamed(*fields, field, found);
+        bool topLevel = false;
+        if (found.size() == 1)
+            for (const auto &property : *fields)
+                if (&property == found[0] &&
+                    property.lookup<Text>("path") == field)
+                    topLevel = true;
+        if (!topLevel)
+            return refuse(_ts("has a \"customOrigin\" that reads $", field,
+                              ", which is not one top-level field of the "
+                              "type"));
+    }
+
+    // A "connect" host is read from a plain field (R295): a secret one would
+    // let a tunnel's host spell the secret. The same check as the proxy's
+    // _connect (credential_types.py), in the same words
+    if (decl.isMember("connect")) {
+        std::vector<Text> secret;
+        collectSecretNames(*fields, secret);
+        for (const auto &entry : decl["connect"]) {
+            const auto field = connectField(entry.asString());
+            if (field &&
+                std::find(secret.begin(), secret.end(), field) != secret.end())
+                return refuse(_ts("has a \"connect\" that reads $", field,
+                                  ", a field with \"secret\": true - a host is "
+                                  "read from a plain field"));
         }
     }
 
@@ -4469,6 +5237,10 @@ Error IServices::declareNode(const ServiceDefinition &def) noexcept {
     const auto libPath = application::execDir() / "nodes" / nodeDir / libName;
 
     LOG(Services, "    Node library  :", libPath);
+
+    // The layout the module must have been built against: this engine's,
+    // checked when it is loaded (R394)
+    Factory::nodeAbi() = abiStamp();
 
     // Declared under the logical type its factories register with
     return Factory::registerNode(def.logicalType, libPath);

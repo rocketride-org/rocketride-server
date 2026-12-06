@@ -480,9 +480,33 @@ public:
 
     //-----------------------------------------------------------------
     /// @details
-    ///		End the binding (endBinding) if this instance holds one
+    ///		End the binding (endBinding) if this instance holds one. A
+    ///		binding another thread is still building (bindToGeneration
+    ///		holds the bind lock) is waited for ReleaseWait at most, then
+    ///		left to its builder's end: the result is Ec::Timeout with the
+    ///		instance still bound, and putPipe() records it on the pipe for
+    ///		the pipe's last call to end (IFilterInstance::endUnended)
     //-----------------------------------------------------------------
     Error releaseBinding() noexcept;
+
+    //-----------------------------------------------------------------
+    /// @details
+    ///		releaseBinding(), only for the binding of the given generation:
+    ///		a later binding of the instance is never ended by it (the
+    ///		record an end deferred, or an older binding found stale)
+    //-----------------------------------------------------------------
+    Error releaseBindingOf(uint64_t generation) noexcept;
+
+    //-----------------------------------------------------------------
+    /// @details
+    ///		How long a thread that is itself building a binding waits for
+    ///		another thread's build of this instance before its touch is
+    ///		refused (Ec::Timeout): only a cycle of builders is timed, and
+    ///		never while the holder builds the node's global (a model load).
+    ///		A thread building nothing waits as long as it takes. A test may
+    ///		shorten it
+    //-----------------------------------------------------------------
+    static inline std::chrono::milliseconds bindWait{30000};
 
     //-----------------------------------------------------------------
     /// @details
@@ -507,17 +531,19 @@ protected:
     //-----------------------------------------------------------------
     /// @details
     ///		The pipe generation this instance is bound under; 0 = not
-    ///		bound
+    ///		bound. Atomic: putPipe()'s pass releases it on the ending
+    ///		thread while a node's handle may touch it from another
+    ///		(R351 item 5)
     //-----------------------------------------------------------------
-    uint64_t m_boundGeneration = 0;
+    std::atomic<uint64_t> m_boundGeneration{0};
 
     //-----------------------------------------------------------------
     /// @details
     ///		True while endBinding() runs: a touch from inside the teardown
     ///		(a node's endInstance reaching for its instance) must not
-    ///		construct a new binding
+    ///		construct a new binding. Atomic, as m_boundGeneration
     //-----------------------------------------------------------------
-    bool m_endingBinding = false;
+    std::atomic<bool> m_endingBinding{false};
 
     //-----------------------------------------------------------------
     /// @details
@@ -587,6 +613,44 @@ protected:
     ///		us to log the destruction
     //-------------------------------------------------------------
     OPEN_MODE m_openMode;
+
+    //=============================================================
+    // Members added after the v3 layout, appended so every member
+    // before them keeps its offset (R394). A module built against an
+    // older layout is still refused at load (abi.hpp): appending does
+    // not keep a derived class's own members where they were
+    //=============================================================
+
+    //-------------------------------------------------------------
+    /// @details
+    ///		Serialises building and ending this instance's binding
+    ///		(review of #3710 item 4): bindToGeneration() holds it
+    ///		across beginBinding, so one thread builds the node and a
+    ///		second waits for it whole; releaseBinding() takes it only to
+    ///		claim the binding, never across endInstance. Recursive: the
+    ///		binding thread re-enters from the node's own beginInstance.
+    ///		Waited for with the GIL let go; timed only in a cycle of
+    ///		builders (bindWait)
+    //-------------------------------------------------------------
+    std::recursive_timed_mutex m_bindLock;
+
+    //-------------------------------------------------------------
+    /// @details
+    ///		Set while the thread holding m_bindLock builds the node's
+    ///		global (acquireSlot: an IGlobal's first build, a model load):
+    ///		a builder waiting on this instance is never timed out then
+    ///		(review of 262, third round, item 1)
+    //-------------------------------------------------------------
+    std::atomic<bool> m_buildingGlobal{false};
+
+    //-------------------------------------------------------------
+    /// @details
+    ///		The thread running endBinding while m_endingBinding is set:
+    ///		its own re-entry (the node's endInstance reaching its
+    ///		instance) is refused, another thread's touch waits for the
+    ///		end (third round, items 5 and 6)
+    //-------------------------------------------------------------
+    std::atomic<std::thread::id> m_endingBindingThread{};
 };
 
 //-------------------------------------------------------------------------

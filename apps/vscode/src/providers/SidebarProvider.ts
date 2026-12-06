@@ -151,10 +151,10 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
 					void this.pipelineFiles.runPipeline(p.fsPath, p.sourceId);
 				},
 				'host.pipeline.stopSource': (p) => {
-					void this.pipelineFiles.stopPipeline(p.projectId, p.sourceId);
+					void this.pipelineFiles.stopPipeline(p.projectId, p.sourceId, p.run);
 				},
 				'host.pipeline.openStatus': async (p) => {
-					await vscode.commands.executeCommand('rocketride.page.status.open', p.projectId, p.sourceId, p.displayName);
+					await vscode.commands.executeCommand('rocketride.page.status.open', p.projectId, p.sourceId, p.displayName, p.run);
 				},
 			});
 		}

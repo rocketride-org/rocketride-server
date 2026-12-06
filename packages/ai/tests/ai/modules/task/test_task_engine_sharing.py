@@ -48,6 +48,7 @@ from __future__ import annotations
 
 import itertools
 import asyncio
+import base64
 import copy
 import time
 from types import MethodType, SimpleNamespace
@@ -67,6 +68,7 @@ from ai.constants import CONST_DEFAULT_MAX_THREADS, CONST_ENGINE_IDLE_TTL
 from ai.modules.task import deploy_events, task_control, task_engine, task_server
 from ai.modules.task.commands.cmd_data import DataCommands
 from ai.modules.task.commands.cmd_task import TaskCommands
+from ai.modules.task.launcher.base import LaunchLine
 from ai.modules.task.task_control import RESOLVE_ATTACH, DeploymentRef, TaskControl
 from ai.modules.task.engine_key import (
     engine_content,
@@ -2604,7 +2606,7 @@ async def test_only_a_self_driven_engines_task_file_carries_config(catalog, engi
 async def test_a_self_driven_engines_config_is_filled_with_the_values_its_start_loaded(
     catalog, engines, deployments, monkeypatch, tmp_path
 ):
-    """The placeholders take the values this start loaded (the file's own env), not the control's earlier snapshot."""
+    """The placeholders take the values this start loaded (the launch line's env), not the control's earlier snapshot."""
     monkeypatch.setattr(task_engine, 'CONST_TASK_DATA_PATH', str(tmp_path))
     monkeypatch.setattr(deployments, 'get_merged_env', AsyncMock(return_value={'ROCKETRIDE_TONE': 'dry'}))
     ts = _server()
@@ -2612,10 +2614,13 @@ async def test_a_self_driven_engines_config_is_filled_with_the_values_its_start_
     assert scan.env == {'ROCKETRIDE_TONE': 'dry'}
 
     # The owner's stored value changed between the control's resolve and the engine's start
-    task = scan.task._build_task(scan.task._pipeline, {'ROCKETRIDE_TONE': 'warm'})
+    line = LaunchLine()
+    task = scan.task._build_task(scan.task._pipeline, {'ROCKETRIDE_TONE': 'warm'}, line=line)
     written = {component['id']: component['config'] for component in task['config']['pipeline']['components']}
     assert written['prompt_1'] == {'instructions': ['warm']}
-    assert task['config']['env'] == {'ROCKETRIDE_TONE': 'warm'}
+    # The loaded values ride the launch line; the file's env is empty (R293)
+    assert line.env == {'ROCKETRIDE_TONE': 'warm'}
+    assert task['config']['env'] == {} and task['launchLine'] == 1
 
     # The spec the engine keeps, and the control's own config, still hold the placeholder
     stored = {component['id']: component['config'] for component in scan.task._pipeline['components']}
@@ -3243,6 +3248,20 @@ async def test_a_crashed_listener_restarts_with_backoff_up_to_the_hourly_cap(cat
 
 
 @pytest.mark.asyncio
+async def test_a_stopping_server_restarts_no_crashed_listener(catalog, engines, restarts):
+    """Once the stop begins no listener restarts behind its seal: the crash leaves the holders dormant."""
+    ts = _server()
+    listener = await _start(ts, _pipeline(), user='user-a', ttl=0)
+
+    ts.stop_listener_restarts()
+    await _crash(listener.task)
+    await _settle(ts)
+
+    assert listener.dormant and listener.engine_state == 'stopped'
+    assert restarts.slept == [] and not ts._restart_tasks
+
+
+@pytest.mark.asyncio
 async def test_a_crashed_request_response_engine_waits_for_a_request(catalog, engines, restarts):
     """No ttl-0 holder: the crash leaves the holders dormant and nothing restarts on its own."""
     ts = _server()
@@ -3288,3 +3307,105 @@ async def test_a_request_that_restarts_a_dormant_engine_during_a_restart_keeps_i
     assert replacement.holds == {dev.key} and stopped.holds == frozenset()
     await ts.stop_task(dev.key)
     assert (replacement, 'user') in engines
+
+
+# =============================================================================
+# A DORMANT CONTROL'S RESTART, AND THE SECURE PARAMETERS THE SERVER DECODES (R468 (b))
+# =============================================================================
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('hosted', [True, False])
+async def test_a_dormant_controls_restart_asks_the_pre_launch_refusal_again(
+    catalog, engines, clock, deployments, monkeypatch, hosted
+):
+    """Item 9: ensure_engine refuses, in Step 7's words, a dormant control whose values now fill a placeholder with
+    the engine's $ENV[...] macro, before it starts an engine or takes a hold; a self-hosted engine starts it again.
+
+    The control's values are set by hand: ensure_engine itself reloads none (``control.env`` is set by
+    ``_build_spec`` and by a restart's ``apply``), so the check reads the rules (hosted or not, the engine's
+    environment, the node definitions) as they are when the engine starts again.
+    """
+    monkeypatch.setattr(deployments, 'get_merged_env', AsyncMock(return_value={'ROCKETRIDE_TONE': 'dry'}))
+    ts = _server()
+    control = await _start(ts, _pipeline(instructions=['${ROCKETRIDE_TONE}']), user='user-a', ttl=3600)
+    stopped = control.task
+    await _idle_out(ts, clock)
+    assert control.dormant
+
+    control.env = {'ROCKETRIDE_TONE': '$ENV[ROCKETRIDE_OPENAI_KEY]'}
+    monkeypatch.setattr(task_engine, '_is_saas_engine', lambda: hosted)
+
+    if hosted:
+        with pytest.raises(ValueError, match=r'prompt_1: config\.instructions\[0\] holds \$ENV\[\.\.\.\]'):
+            await ts.ensure_engine(control)
+        assert control.dormant and control.task is stopped
+    else:
+        engine = await ts.ensure_engine(control)
+        assert engine is not stopped and control.task is engine
+
+
+#: A synthetic token text: the base64 of fake bytes, never a real key's output
+_VERSIONED_TOKEN = base64.b64encode(b'RRPT\x02' + bytes(44) + b'ciphertext').decode()
+
+
+def _secure_control(token, env=None):
+    """A control's fields ``_engine_shape`` reads, its prompt's instructions in a secure parameter token."""
+    pipeline = _pipeline()
+    pipeline['components'][1]['config'] = {'secureParameters': {'secure': ['instructions'], 'token': token}}
+    return SimpleNamespace(
+        pipeline=pipeline,
+        source='webhook_1',
+        env=env or {},
+        address='acme.docBrain.webhook_1',
+        rung='public',
+        owner_id='user-a',
+        control_id='control-1',
+        app_id=None,
+    )
+
+
+def _decoding_to(monkeypatch, value):
+    """Stub the engine's decode: the prompt's secure parameters decode to ``instructions: [value]``."""
+
+    def resolve(pipeline):
+        decoded = copy.deepcopy(pipeline)
+        config = decoded['components'][1]['config']
+        config.pop('secureParameters', None)
+        config['instructions'] = [value]
+        return decoded
+
+    monkeypatch.setattr(rocketlib, 'resolveSecureParameters', resolve, raising=False)
+    monkeypatch.setenv('RR_PARAM_TOKEN_SECRET', 'param-token-secret')
+
+
+@pytest.mark.parametrize(
+    ('token', 'decoded', 'env', 'refused'),
+    [
+        (_VERSIONED_TOKEN, '$ENV[ROCKETRIDE_OPENAI_KEY]', {}, 'prompt_1: config.instructions[0] holds $ENV[...]'),
+        (
+            _VERSIONED_TOKEN,
+            '${ROCKETRIDE_TONE}',
+            {'ROCKETRIDE_TONE': '$Env[HOME]'},
+            'prompt_1: config.instructions[0] holds $ENV[...]',
+        ),
+        (_VERSIONED_TOKEN, 'Be brief.', {}, None),
+    ],
+)
+def test_the_server_checks_secure_parameters_where_it_decodes_them(catalog, monkeypatch, token, decoded, env, refused):
+    """Item 6: on a hosted engine ``_engine_shape`` refuses a decoded value (filled from the control's own values)
+    holding the macro, in the pre-launch refusal's words; a self-hosted engine keys every one.
+    """
+    _decoding_to(monkeypatch, decoded)
+    monkeypatch.setattr(task_engine, '_is_saas_engine', lambda: True)
+
+    if refused:
+        with pytest.raises(ValueError) as raised:
+            TaskServer._engine_shape(_secure_control(token, env), {})
+        assert str(raised.value).startswith(refused)
+        assert 'OPENAI' not in str(raised.value) and 'HOME' not in str(raised.value)
+    else:
+        TaskServer._engine_shape(_secure_control(token, env), {})
+
+    monkeypatch.setattr(task_engine, '_is_saas_engine', lambda: False)
+    TaskServer._engine_shape(_secure_control(token, env), {})

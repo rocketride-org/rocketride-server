@@ -782,10 +782,15 @@ def _boot(monkeypatch, load):
 
     class Server:
         def __init__(self, config, standardEndpoints):
-            self.app = SimpleNamespace(router=SimpleNamespace(routes=Routes()))
+            self.app = SimpleNamespace(router=SimpleNamespace(routes=Routes()), state=SimpleNamespace())
 
         def use(self, module):
             events.append('module')
+            # The task module leaves its server on app.state, as the real one
+            # does; the boot subscribes its egress proxy to the bus after
+            # init_account, which is nothing to these tests
+            if module == 'task':
+                self.app.state.task = SimpleNamespace(subscribe_egress_bus=lambda: None)
 
         def add_catch_all(self, route):
             self.app.router.routes.append(route)

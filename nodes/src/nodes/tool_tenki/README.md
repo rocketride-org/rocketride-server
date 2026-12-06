@@ -89,6 +89,16 @@ the prefix only. Keep the token read-only: a push matches the `POST` rule. `git_
 URLs carrying credentials, a query string or a fragment, because git stores the URL in
 `.git/config`.
 
+### Sandbox gateway URL
+
+Leave it blank: the node derives Luxor's sandbox gateway from **API URL** the way Luxor's SDK does,
+such as `wss://sandbox-gateway.luxor.ai` for `https://api.luxor.ai`. Set a `wss://` (or `ws://`)
+URL only for a gateway of your own. This field replaces the `LUXORAI_SANDBOX_GATEWAY_URL` and
+`TENKI_SANDBOX_GATEWAY_URL` environment variables, which the node no longer reads: a pipeline
+that relied on one sets its value here. A value that is not a `ws://` or `wss://` URL with a host
+is warned about when the node is saved and when the pipeline starts. With luxor-ai 1.5.2 the SDK
+dials the gateway only for SSH, which the node does not open.
+
 ## Authentication
 
 Create a Luxor workspace API key (`lx_...`) in the Luxor dashboard
@@ -157,6 +167,7 @@ the pause retention is longer) is no longer reached by the node and is left to L
 | `tenki.cpu_cores` | `integer` | **CPU Cores**<br/>Virtual CPUs for the sandbox VM, 1 to 16. 0 leaves it to Luxor: 2, or what the Image sets. | `0` |
 | `tenki.disk_size_gb` | `integer` | **Disk Size (GB)**<br/>Root disk size, 5 to 100 GB. 0 leaves it to Luxor: 5, or the Image's own disk. Luxor recommends 20 for agents that clone repositories and install dependencies. | `0` |
 | `tenki.exec_timeout_secs` | `integer` | **Execution Timeout (seconds)**<br/>Max seconds a single run_command/run_code call may take. | `120` |
+| `tenki.gateway_url` | `string` | **Sandbox gateway URL**<br/>Luxor's sandbox gateway, a wss:// (or ws://) URL. Leave blank to derive it from the API URL as Luxor's SDK does, such as wss://sandbox-gateway.luxor.ai for https://api.luxor.ai. Set it only for a gateway of your own: it is where the LUXORAI_SANDBOX_GATEWAY_URL and TENKI_SANDBOX_GATEWAY_URL environment variables used to point, which the node no longer reads. | `""` |
 | `tenki.git_auth_secret` | `string` | **Private repositories: Luxor secret**<br/>Name of the Luxor secret holding the HTTP Basic credential for the repositories under the prefix above: for GitHub, the base64 of the whole string x-access-token:<token>, where <token> is a read-only token for those repositories (see the README). Only the name is set here; the value stays in Luxor, which adds it outside the VM. Requires Secret policies and Allowed outbound domains. Leave empty to clone public repositories only. | `""` |
 | `tenki.git_auth_url` | `string` | **Private repositories: URL prefix**<br/>git_clone clones the private repositories under this https prefix, such as https://github.com/acme/, with the Luxor secret named below as their credential; clones of anything else are sent with no credential, as before. Only used when a secret is named. Make an attached secret policy cover the same URLs: a clone under the prefix that no policy covers is refused by Luxor (403 secret_injection_denied), public repositories included. The host must be in Allowed outbound domains. | `"https://github.com/"` |
 | `tenki.image` | `string` | **Image**<br/>Registry image to start the sandbox from, such as a template build like myworkspace/my-node-env. Leave empty for Luxor's base image. | `""` |
