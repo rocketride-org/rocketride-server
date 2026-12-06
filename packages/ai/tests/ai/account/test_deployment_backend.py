@@ -34,8 +34,8 @@ import tempfile
 
 import pytest
 
-from ai.account.deployment_backend import FileDeploymentBackend, artifact_path
-from ai.account.store import StorageError
+from ai.account.deployment_backend import FileDeploymentBackend, artifact_path, without_storage_keys
+from ai.account.store import StorageError, StorageNotFoundError
 from ai.account.store_providers.filesystem import FilesystemStore
 
 
@@ -577,6 +577,19 @@ class TestArtifact:
         with pytest.raises(StorageError, match='not in the registry'):
             await backend.artifact('org-1', 'proj-1', 3)
 
+    @pytest.mark.asyncio
+    async def test_a_missing_artifact_file_does_not_name_its_storage_key(self, backend, store):
+        """The store says 'File not found: <key>'; a caller hears which version, never the key (#3522)."""
+        entry = await backend.publish('org-1', 'proj-1', PIPE, ACTOR)
+        await store.delete_file(entry['artifactPath'])
+
+        with pytest.raises(StorageNotFoundError) as raised:
+            await backend.artifact('org-1', 'proj-1', 1)
+
+        assert str(raised.value) == 'proj-1 v1: the artifact is missing from the store'
+        assert entry['artifactPath'] not in str(raised.value)
+        assert raised.value.__cause__ is None and raised.value.__suppress_context__
+
     def test_artifact_paths_are_content_unique(self):
         # The content hash in the filename is what makes concurrent
         # publishers race-safe: two racers allocating the SAME version
@@ -614,3 +627,25 @@ class TestIterEnabled:
         # scheduler feed — iter_enabled swallows the StorageError and yields
         # nothing instead of raising.
         assert [d async for d in backend.iter_enabled()] == []
+
+
+# ============================================================================
+# without_storage_keys (#3522)
+# ============================================================================
+
+
+class TestWithoutStorageKeys:
+    def test_drops_the_storage_key_from_an_entry_and_leaves_the_entry_alone(self):
+        entry = {'version': 1, 'sha256': 'abc', 'artifactPath': 'orgs/o/files/.deployments/p/v000001-abc.json'}
+
+        assert without_storage_keys(entry) == {'version': 1, 'sha256': 'abc'}
+        assert 'artifactPath' in entry
+
+    def test_drops_it_from_every_entry_of_a_list(self):
+        entries = [{'version': 2, 'artifactPath': 'k2'}, {'version': 1, 'artifactPath': 'k1'}]
+
+        assert without_storage_keys(entries) == [{'version': 2}, {'version': 1}]
+
+    @pytest.mark.parametrize('value', [None, 'text', 3])
+    def test_returns_anything_else_as_it_is(self, value):
+        assert without_storage_keys(value) is value
