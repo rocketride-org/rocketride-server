@@ -161,18 +161,22 @@ export type PipelineTraceLevel = 'none' | 'metadata' | 'summary' | 'full';
  * its control. A version deployed before apps recorded their pipes is
  * refused until it is redeployed.
  *
- * In an app on the shell, pass only `pipe`: the client the app gets from
- * `useShellConnection()` or `useClient()` fills `appId` and `version` (the
- * version the shell loaded). Anywhere else, pass all three.
+ * In an app on the shell loaded from a deployed version, pass only `pipe`:
+ * the client the app gets from `useShellConnection()` or `useClient()` fills
+ * `appId` and `version` (the version the shell loaded). A dev preview runs
+ * code from no deployed version, and the server serves only deployed
+ * versions and holds no dev state, so there the app passes `version` itself
+ * (a deployed one); a `local.<slug>` preview has no registry name and runs
+ * its pipes by body only. Anywhere else, pass all three.
  */
 export interface AppPipeRef {
-	/** The app's registry name, `developerId.slug` (filled by the app's client on the shell). */
+	/** The app's registry name, `developerId.slug` (filled by the app's client on the shell, except in a `local.<slug>` preview). */
 	appId?: string;
 
 	/** The pipe's path inside the app's deployed source, as the source zip holds it (`pipelines/summarize.pipe`). */
 	pipe: string;
 
-	/** The registry version of the app the caller is served (filled by the app's client on the shell). */
+	/** The registry version of the app the caller is served (filled by the app's client on the shell for an app loaded from a deployed version; a dev preview passes it). */
 	version?: number;
 }
 
@@ -300,6 +304,8 @@ export interface PipeInterfaces {
 	rung: 'spec' | 'me' | 'team' | 'org' | 'public';
 	/** The registry version that publication points at; null when your own `spec` control answered (it has none). */
 	version: number | null;
+	/** The pipeline's display name, its own `name`; absent when it has none, or on a server that predates it. Show this, never the address. */
+	name?: string;
 	/** The answering team on the `team` rung. */
 	teamId?: string;
 	/** The map. */

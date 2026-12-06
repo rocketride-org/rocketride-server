@@ -152,7 +152,7 @@ export function deployRequirements(project: IRequirementsProject, developerId: s
 
 	// step: the address needs the org's developer namespace
 	if (developerId) items.push({ id: 'developer', state: 'pass', label: 'Developer id claimed', note: `published as ${developerId}.${shortId || '{pipeId}'}` });
-	else items.push({ id: 'developer', state: 'fail', label: 'Your organization has no developer id', note: 'claim one above' });
+	else items.push({ id: 'developer', state: 'fail', label: 'Your organization has no developer id', note: 'an org admin registers it on the page RocketRide opens with' });
 
 	// step: every pipeline carries a store listing; the default block stands in
 	// until the document has its own (a save or a deploy writes it)

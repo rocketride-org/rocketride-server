@@ -39,9 +39,22 @@ token depends on the SDK:
   ``<label>:<engine token>``, where its key would go; the proxy reads it
   there, decoded as the type's placement encodes it.
 
+The binding a call is made for (``x-rr-binding``, R396) is read as each call
+is made: the channel this module builds adds it, and an SDK with a slot adds
+it through :func:`binding_interceptor` on its own channel (store_milvus
+installs it on pymilvus's, only on a channel aimed at a listener
+:func:`mark_proxy_target` recorded, :func:`is_proxy_target`). Both always
+send it: the binding, or ``-`` when no request is current (the explicit
+none, :func:`~ai.egress.client.sent_binding`).
+Metadata an SDK takes once (:func:`grpc_hook_metadata`, no user today)
+carries no binding part: the proxy reads such a call as unhooked
+(``task_identity.UNHOOKED_REFUSED``); give the SDK a hooked channel instead
+where it takes one.
+
 Every channel takes :func:`grpc_channel_options`: grpcio follows
 ``grpc_proxy``, ``https_proxy`` and ``http_proxy`` from the environment by
-default, and the engine's ``HTTPS_PROXY`` names the CONNECT listener, so a
+default, and an engine's ``HTTPS_PROXY`` may name a proxy (the server's own,
+inherited, today; the CONNECT listener once E8, R77, points it there), so a
 channel without ``grpc.enable_http_proxy = 0`` would tunnel past the gRPC
 listener with no key.
 
@@ -55,8 +68,9 @@ from __future__ import annotations
 from typing import Any, Iterable, List, Sequence, Tuple
 from urllib.parse import urlsplit
 
-from .client import Credential, EgressConfigError
+from .client import Credential, EgressConfigError, sent_binding
 from .http_relay import CREDENTIAL_HEADER, ENGINE_HEADER
+from .label import BINDING_HEADER
 
 #: The channel option every channel aimed at the proxy carries: never the environment's proxy.
 NO_ENV_PROXY: Tuple[str, int] = ('grpc.enable_http_proxy', 0)
@@ -123,6 +137,10 @@ def grpc_hook_metadata(credential: Credential) -> Tuple[Tuple[str, str], ...]:
     """
     The proxy's hook headers as gRPC metadata: the connection's label and the engine's token.
 
+    Taken once by an SDK, they carry no binding part, so its calls are
+    unhooked (``task_identity.UNHOOKED_REFUSED``): prefer :func:`grpc_channel`
+    or :func:`binding_interceptor`, which name each call's binding.
+
     Args:
         credential: The node's connection at the proxy.
 
@@ -181,10 +199,17 @@ def grpc_channel(credential: Credential, *, options: Sequence[Tuple[str, Any]] =
 
 
 def _merged(metadata: Any, hooks: Tuple[Tuple[str, str], ...]) -> List[Tuple[str, str]]:
-    """A call's metadata with the hook headers in place of any the caller set."""
-    names = {name for name, _ in hooks}
+    """
+    A call's metadata with the hook headers, and the binding part current as the call is made (R396), in place of any the caller set.
+
+    Read per call, never when the channel is built: a channel built in
+    ``beginGlobal`` serves every later request of its control. Always sent:
+    the binding, or ``-`` (the explicit none) when no request is current.
+    """
+    sent = (*hooks, (BINDING_HEADER, sent_binding()))
+    names = {name for name, _ in hooks} | {BINDING_HEADER}
     kept = [(k, v) for k, v in (metadata or ()) if k.lower() not in names]
-    return [*kept, *hooks]
+    return [*kept, *sent]
 
 
 def _hook_interceptor_class() -> type:
@@ -240,6 +265,54 @@ def _hook_interceptor_class() -> type:
 def _hook_interceptor(hooks: Tuple[Tuple[str, str], ...]) -> Any:
     """The synchronous hook interceptor for one credential's headers."""
     return _hook_interceptor_class()(hooks)
+
+
+#: The proxy's gRPC listeners (``host:port``) an SDK's own channels are aimed at (:func:`mark_proxy_target`). Process
+#: wide, as the listeners are: they are the engine's proxy's, the same for every control. Kept here, never in node
+#: code, whose module scope holds nothing written per control (the node contract's module-cache rule)
+_PROXY_TARGETS: set = set()
+
+
+def mark_proxy_target(target: str) -> None:
+    """
+    Record a proxy gRPC listener a channel hook may add the binding to (:func:`is_proxy_target`).
+
+    Args:
+        target: The listener as the SDK addresses it (:func:`grpc_address`).
+    """
+    _PROXY_TARGETS.add(target)
+
+
+def is_proxy_target(target: Any) -> bool:
+    """
+    Tell whether a channel is aimed at a recorded proxy listener: only such a channel carries the binding.
+
+    A channel aimed anywhere else (a database the node dials directly) never
+    gets a correlationId. A target that cannot be read (None) is never the proxy's.
+
+    Args:
+        target: Where the channel is aimed.
+
+    Returns:
+        True for a recorded listener.
+    """
+    return isinstance(target, str) and target in _PROXY_TARGETS
+
+
+def binding_interceptor() -> Any:
+    """
+    A synchronous grpcio interceptor that adds the binding current at each call, and nothing else (R396).
+
+    For an SDK that builds its own channel and carries the label and the
+    engine's token in its own slot (pymilvus, :func:`grpc_slot_value`): the
+    slot is fixed when its client is built, so the binding rides beside it,
+    as ``x-rr-binding`` metadata read as each call is made. A call with no
+    request current carries the explicit none (``-``).
+
+    Returns:
+        The interceptor, for ``grpc.intercept_channel``.
+    """
+    return _hook_interceptor(())
 
 
 def _aio_interceptors(hooks: Tuple[Tuple[str, str], ...]) -> List[Any]:

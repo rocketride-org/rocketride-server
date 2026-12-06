@@ -42,10 +42,7 @@ class IGlobal(IGlobalBase):
     _reranker = None
 
     def _ensure_dependencies(self):
-        """Install the real SDK unless the test runner has injected mocks."""
-        if os.environ.get('RR_MOCK'):
-            return
-
+        """Install the SDK this node's requirements name (the node reads no environment variable, R427)."""
         from depends import depends
 
         requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt'

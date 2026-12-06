@@ -24,16 +24,17 @@
 
 The server starts one proxy with itself and stops it on shutdown. Every
 engine launch under spawn registers with it: the proxy mints a per-launch
-token, which the server writes into the task file's ``egress`` block beside
-the proxy's addresses and nowhere else. The launch is known by its engine id,
+token, which the server writes on the launch line the engine reads from its
+stdin, and nowhere else; the task file's ``egress`` block keeps the proxy's
+addresses without it (R294). The launch is known by its engine id,
 minted at every start. Every end of the run revokes the token, a start that
 fails after registering included, and every release of a hold tells the proxy
 to drop what it cached for that control. The proxy's ``holds`` question is
 answered from the engine's live holds.
 
 Most tests drive a recording stand-in for ``EgressService``; the last drives
-the real proxy over loopback, with an engine-side client built from the task
-file's block as rocketlib builds one.
+the real proxy over loopback, with an engine-side client built from the
+launch line's block as rocketlib builds one.
 """
 
 from __future__ import annotations
@@ -50,10 +51,20 @@ from types import SimpleNamespace
 from typing import Any, Dict, List, Optional
 from unittest.mock import AsyncMock, MagicMock, create_autospec
 
+import httpx
 import pytest
+from fastapi import Request
 from rocketride import TASK_STATE
 
 import ai.egress.service
+from ai.account.server_bus import (
+    TOPIC_EGRESS_FORGET_ROW,
+    MemoryServerBus,
+    ServerBus,
+    Subscribers,
+    encode_message,
+    install_server_bus,
+)
 from ai.egress.http_relay import Traffic
 from ai.egress.identity import Grant
 from ai.egress.keyring import keyring_backend, set_keyring_backend
@@ -62,12 +73,28 @@ from ai.egress.usage import Usage
 from ai.modules.task.task_engine import TaskEngine
 from ai.modules.task.task_metrics import TaskMetrics
 from ai.modules.task import task_credentials
+from ai.modules.task.commands.cmd_credentials import CredentialsCommands
 from ai.modules.task.task_server import ControlRegistry, EgressStartError, TaskServer
 
 from . import test_task_engine as engine_tests
 
 CONTROL_ID = '=control/' + 'a' * 32
 OTHER_CONTROL_ID = '=control/' + 'b' * 32
+
+
+@pytest.fixture(autouse=True)
+def bus():
+    """
+    A fresh in-process server bus for every test (R320).
+
+    ``start_egress`` subscribes the server to the process's bus, so a test
+    that starts a proxy and never shuts it down would otherwise leave its
+    subscription for every later test in the process to deliver to.
+    """
+    fresh = MemoryServerBus()
+    install_server_bus(fresh)
+    yield fresh
+    install_server_bus(None)
 
 
 class _LaunchStop(Exception):
@@ -156,8 +183,16 @@ def _launchable(ts: TaskServer, *, runtime: str = 'spawn', start=None):
         launches.append(spec)
         raise _LaunchStop()
 
-    t._launcher = SimpleNamespace(name=runtime, task_data_path=tempfile.gettempdir(), start=start or record)
+    # A runtime that delivers the launch line (as spawn does): it rides the spec
+    t._launcher = SimpleNamespace(
+        name=runtime, task_data_path=tempfile.gettempdir(), start=start or record, delivers_launch_line=True
+    )
     return t, launches
+
+
+def _line_egress(spec: Any) -> Dict[str, Any]:
+    """The egress block a launch's line carries, token included (the engine merges it in memory)."""
+    return json.loads(spec.launch_line)['egress']
 
 
 # ---------------------------------------------------------------------------
@@ -175,13 +210,16 @@ async def test_a_spawn_launch_carries_the_proxys_block_with_the_token_it_registe
 
     (spec,) = launches
     task = json.loads(spec.task_file)
-    assert set(task) == {'config', 'paths', 'nodeId', 'taskId', 'type', 'egress'}
-    block = task['egress']
+    assert set(task) == {'config', 'paths', 'nodeId', 'taskId', 'type', 'egress', 'launchLine'}
+    block = _line_egress(spec)
     assert block['runtime'] == 'spawn' and block['host'] == '127.0.0.1'
+    # The file keeps the addresses, the line the token (R294)
+    assert task['egress'] == {key: value for key, value in block.items() if key != 'token'}
     # The launch is known by its engine id, minted at this start
     assert service.registered == [str(t.engine_id)]
     assert block['token'] == f'token-{t.engine_id}-1'
-    # Only in the task file: not on the command line, in the environment, or on the engine
+    # Only on the launch line: not in the task file, on the command line, in the environment, or on the engine
+    assert block['token'].encode('utf-8') not in spec.task_file
     assert not any(block['token'] in arg for arg in spec.args)
     assert not any(block['token'] in value for value in spec.env.values())
     assert not any(block['token'] in repr(value) for value in vars(t).values())
@@ -196,7 +234,7 @@ async def test_every_launch_registers_under_its_own_engine_id():
         t, launches = _launchable(ts)
         with pytest.raises(_LaunchStop):
             await TaskEngine.start_task(t)
-        tokens.append(json.loads(launches[0].task_file)['egress']['token'])
+        tokens.append(_line_egress(launches[0])['token'])
 
     assert service.registered == ['1', '2']
     assert tokens[0] != tokens[1]
@@ -225,6 +263,8 @@ async def test_no_block_without_a_proxy_or_under_a_runtime_not_wired_yet(monkeyp
         await TaskEngine.start_task(t)
 
     assert 'egress' not in json.loads(launches[0].task_file)
+    # Nothing secret to carry either: no launch line
+    assert launches[0].launch_line is None
     assert service.registered == [] and service.revoked == []
     assert ts._egress_engines == {}
 
@@ -243,7 +283,7 @@ async def test_a_start_that_fails_after_registering_revokes_the_token():
     with pytest.raises(_LaunchStop):
         await TaskEngine.start_task(t)
 
-    token = json.loads(launches[0].task_file)['egress']['token']
+    token = _line_egress(launches[0])['token']
     assert service.revoked == [str(t.engine_id)]
     assert service.recognises(token) is None
     assert ts._egress_engines == {}
@@ -331,6 +371,294 @@ def test_forgetting_a_keyring_row_reaches_the_proxy_and_a_failure_is_logged_nami
 
 
 # ---------------------------------------------------------------------------
+# A keyring row's forget reaches every server process (R320)
+# ---------------------------------------------------------------------------
+
+
+class _RowService:
+    """A stand-in for ``EgressService`` that records, in one order shared by every process, each row it forgot."""
+
+    ports = {'http': 7480}
+
+    def __init__(self, name: str, order: List[Any]) -> None:
+        self.name = name
+        self.order = order
+
+    def start(self) -> None:
+        pass
+
+    def stop(self) -> None:
+        pass
+
+    def forget_row(self, row_id: str) -> None:
+        self.order.append((self.name, row_id))
+
+
+class _WireBus(ServerBus):
+    """
+    A networked bus as the SaaS one behaves, in one test process.
+
+    Every publish goes out as its encoded envelope and comes back through
+    ``Subscribers.deliver_encoded`` to every subscriber, the publisher's own
+    process included, as Redis pub/sub does. ``order`` records each publish
+    in the same list the services write, so a test reads what happened
+    first; ``reconnect`` is the transport getting its connection back.
+    """
+
+    def __init__(self, order: List[Any]) -> None:
+        self.order = order
+        self.subscribers = Subscribers()
+
+    def publish(self, topic, payload, *, sender):
+        self.order.append(('published', dict(payload)['row_id']))
+        self.subscribers.deliver_encoded(encode_message(topic, payload, sender))
+
+    def subscribe(self, topic, handler, *, on_gap=None):
+        return self.subscribers.add(topic, handler, on_gap)
+
+    def reconnect(self) -> None:
+        self.subscribers.gap()
+
+
+def _process(monkeypatch, name: str, order: List[Any], config: Optional[Dict[str, Any]] = None) -> TaskServer:
+    """
+    One server process, booted as eaas.run boots it: start_egress built ``_RowService(name)``, then subscribe_egress_bus.
+
+    The bus the test installed before calling this stands for the one
+    ``account.init_account`` installs between the two.
+    """
+    service = _RowService(name, order)
+    monkeypatch.setattr(ai.egress.service, 'EgressService', lambda **kwargs: service)
+    ts = _server(config={} if config is None else config)
+    ts.start_egress()
+    ts.subscribe_egress_bus()
+    return ts
+
+
+async def _command_forgets(ts: TaskServer, row_id: str) -> None:
+    """The keyring command's step, as ``rrext_credentials`` runs it after an update or a delete: done when it returns."""
+    await CredentialsCommands._egress_forget_row(SimpleNamespace(_server=ts), row_id)
+
+
+async def test_the_proxy_hears_the_bus_installed_after_it_started_and_before_subscribe_egress_bus(monkeypatch, bus):
+    """
+    The boot's order: the proxy starts with the task module, init_account then installs the deployment's bus.
+
+    The subscription must be on that later bus, the one every process
+    shares, and not on the in-process one that was current when the proxy
+    started.
+    """
+    order: List[Any] = []
+    service = _RowService('B', order)
+    monkeypatch.setattr(ai.egress.service, 'EgressService', lambda **kwargs: service)
+    b = _server(config={})
+
+    # server.use('task'): the proxy starts while the in-process bus is current, and subscribes to nothing
+    b.start_egress()
+    assert b._bus_unsubscribe is None
+
+    # account.init_account installs the deployment's bus; eaas.run then subscribes
+    shared = _WireBus(order)
+    install_server_bus(shared)
+    b.subscribe_egress_bus()
+
+    shared.publish(TOPIC_EGRESS_FORGET_ROW, {'row_id': 'row-1'}, sender='another-server-process')
+    bus.publish(TOPIC_EGRESS_FORGET_ROW, {'row_id': 'row-0'}, sender='another-server-process')
+
+    # heard on the shared bus; nothing left on the in-process one
+    assert order == [('published', 'row-1'), ('B', 'row-1')]
+
+
+async def test_a_rows_forget_on_one_server_process_drops_its_grants_on_every_other(monkeypatch):
+    """
+    Process A forgets the row in its own proxy before the command answers, then publishes it; B drops it too.
+
+    And A, hearing its own message back from the bus, does not forget it a
+    second time.
+    """
+    order: List[Any] = []
+    install_server_bus(_WireBus(order))
+    a = _process(monkeypatch, 'A', order)
+    _process(monkeypatch, 'B', order)
+    _process(monkeypatch, 'C', order)
+
+    await _command_forgets(a, 'row-1')
+
+    # A's own proxy first, then the publish, then every other process, once each
+    assert order == [('A', 'row-1'), ('published', 'row-1'), ('B', 'row-1'), ('C', 'row-1')]
+
+
+def test_threads_that_reach_the_bus_sender_id_together_all_get_the_one_id_it_keeps(monkeypatch):
+    """
+    Forgets publish from worker threads: two at first use must not each mint an id.
+
+    A message sent under an id a second mint replaced would come back from
+    the bus as another process's, and its forget would be applied again.
+    """
+    ts = _server()
+    minted = itertools.count()
+
+    def slow_uuid4():
+        # A mint slow enough that every thread reaches it before the first one returns
+        time.sleep(0.05)
+        return SimpleNamespace(hex=f'sender-{next(minted)}')
+
+    monkeypatch.setattr('ai.modules.task.task_server.uuid', SimpleNamespace(uuid4=slow_uuid4))
+    start = threading.Barrier(4)
+    got: List[str] = []
+
+    def first_use() -> None:
+        start.wait()
+        got.append(ts._bus_sender_id())
+
+    threads = [threading.Thread(target=first_use) for _ in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert got == [ts._bus_sender] * 4
+
+
+async def test_a_server_process_alone_forgets_once_and_hears_another_processs_forget(monkeypatch, bus):
+    """The OSS case (one process, the in-process bus): its own message is skipped; one from another sender is applied."""
+    order: List[Any] = []
+    a = _process(monkeypatch, 'A', order)
+
+    a.egress_forget_row('row-1')
+    assert order == [('A', 'row-1')]
+
+    bus.publish(TOPIC_EGRESS_FORGET_ROW, {'row_id': 'row-2'}, sender='another-server-process')
+    assert order == [('A', 'row-1'), ('A', 'row-2')]
+
+
+async def test_a_publish_that_fails_does_not_fail_the_command_and_is_a_loud_error_by_its_type(monkeypatch):
+    """The local forget stands and the command answers; the error names the failure and the TTL, never the payload."""
+
+    class _DownBus(MemoryServerBus):
+        def publish(self, topic, payload, *, sender):
+            raise ConnectionError(
+                f'the bus is down while sending {dict(payload)["row_id"]}: sk-SECRET'
+            )  # gitleaks:allow
+
+    loud: List[str] = []
+    monkeypatch.setattr('ai.modules.task.task_server.error', loud.append)
+    install_server_bus(_DownBus())
+    order: List[Any] = []
+    a = _process(monkeypatch, 'A', order)
+
+    await _command_forgets(a, 'row-9f1')
+
+    assert order == [('A', 'row-9f1')]
+    assert len(loud) == 1 and 'ConnectionError' in loud[0] and '60 s grant TTL' in loud[0]
+    assert 'row-9f1' not in loud[0] and 'sk-SECRET' not in loud[0] and 'down' not in loud[0]
+
+
+async def test_a_bad_message_from_the_bus_never_reaches_a_proxy(monkeypatch):
+    """What the bus carries is data: a payload with another field, or no row id, is dropped before any forget."""
+    order: List[Any] = []
+    wire = _WireBus(order)
+    install_server_bus(wire)
+    _process(monkeypatch, 'B', order)
+
+    wire.subscribers.deliver_encoded(
+        json.dumps({'topic': TOPIC_EGRESS_FORGET_ROW, 'sender': 'x', 'payload': {'row_id': 'r', 'secret': 'sk'}})
+    )
+    wire.subscribers.deliver_encoded(
+        json.dumps({'topic': TOPIC_EGRESS_FORGET_ROW, 'sender': 'x', 'payload': {'row_id': ''}})
+    )
+    assert order == []
+
+    # and a good one does, so the two above were refused for their shape
+    wire.subscribers.deliver_encoded(encode_message(TOPIC_EGRESS_FORGET_ROW, {'row_id': 'row-1'}, 'x'))
+    assert order == [('B', 'row-1')]
+
+
+async def test_a_forget_a_proxy_fails_to_apply_from_the_bus_is_a_warning_by_its_type(monkeypatch, bus):
+    order: List[Any] = []
+    b = _process(monkeypatch, 'B', order)
+    said: List[str] = []
+    monkeypatch.setattr('ai.modules.task.task_server.warning', said.append)
+
+    def failing(row_id):
+        raise TimeoutError(f'the proxy loop is busy with {row_id}: sk-SECRET')  # gitleaks:allow (a fixture)
+
+    b._egress.forget_row = failing
+
+    bus.publish(TOPIC_EGRESS_FORGET_ROW, {'row_id': 'row-7'}, sender='another-server-process')
+
+    assert len(said) == 1 and 'TimeoutError' in said[0]
+    assert 'row-7' not in said[0] and 'sk-SECRET' not in said[0]
+
+
+async def test_a_bus_that_reconnects_after_a_gap_says_forgets_may_be_lost_within_the_grant_ttl(monkeypatch):
+    order: List[Any] = []
+    wire = _WireBus(order)
+    install_server_bus(wire)
+    _process(monkeypatch, 'B', order)
+    said: List[str] = []
+    monkeypatch.setattr('ai.modules.task.task_server.warning', said.append)
+
+    wire.reconnect()
+
+    assert len(said) == 1
+    assert TOPIC_EGRESS_FORGET_ROW in said[0] and 'gap' in said[0] and '60 s grant TTL' in said[0]
+
+
+async def test_a_stopped_proxy_leaves_the_bus(monkeypatch):
+    """Before its shutdown B hears A's forget; after it, B is off the bus and only A forgets."""
+    order: List[Any] = []
+    install_server_bus(_WireBus(order))
+    a = _process(monkeypatch, 'A', order)
+    b = _process(monkeypatch, 'B', order)
+
+    await _command_forgets(a, 'row-1')
+    await b.shutdown()
+    await _command_forgets(a, 'row-2')
+
+    assert order == [
+        ('A', 'row-1'),
+        ('published', 'row-1'),
+        ('B', 'row-1'),
+        ('A', 'row-2'),
+        ('published', 'row-2'),
+    ]
+    assert b._bus_unsubscribe is None
+
+
+async def test_a_server_with_its_proxy_turned_off_subscribes_to_nothing_and_still_tells_the_others(monkeypatch):
+    """No proxy here, nothing to forget here; the processes that run one still hear the row."""
+    order: List[Any] = []
+    install_server_bus(_WireBus(order))
+    off = _process(monkeypatch, 'OFF', order, config={'egress': {'enabled': False}})
+    _process(monkeypatch, 'B', order)
+
+    await _command_forgets(off, 'row-1')
+
+    assert off._bus_unsubscribe is None
+    assert order == [('published', 'row-1'), ('B', 'row-1')]
+
+
+async def test_a_bus_that_cannot_subscribe_is_a_loud_error_and_the_server_still_boots(monkeypatch):
+    """The proxy runs; it hears no other process's forget, which the error says is bounded by the grant TTL."""
+
+    class _Refusing(MemoryServerBus):
+        def subscribe(self, topic, handler, *, on_gap=None):
+            raise ConnectionError('the bus is down: sk-SECRET')  # gitleaks:allow (a fixture)
+
+    loud: List[str] = []
+    monkeypatch.setattr('ai.modules.task.task_server.error', loud.append)
+    install_server_bus(_Refusing())
+
+    ts = _process(monkeypatch, 'A', [])
+
+    assert isinstance(ts._egress, _RowService)
+    assert ts._bus_unsubscribe is None
+    assert len(loud) == 1 and 'ConnectionError' in loud[0] and '60 s grant TTL' in loud[0]
+    assert 'sk-SECRET' not in loud[0]
+
+
+# ---------------------------------------------------------------------------
 # holds, and the release of a hold
 # ---------------------------------------------------------------------------
 
@@ -356,6 +684,306 @@ async def test_holds_answers_from_the_engines_live_holds():
     assert TaskEngine.release(t, CONTROL_ID) == 0
     assert not ts._egress_holds(engine_id, CONTROL_ID)
     assert service.forgotten == [CONTROL_ID]
+
+
+# ---------------------------------------------------------------------------
+# The binding (R396): a label is used only inside a request of its own control
+# ---------------------------------------------------------------------------
+
+#: Two requests' correlationIds, as EaaS mints them (uuid4 hex)
+BINDING_A = 'c' * 32
+BINDING_B = 'd' * 32
+
+
+def _two_holders(ts: TaskServer, *, shared: bool = True) -> str:
+    """A running launch two controls hold (a shared engine by default), each with one open binding; its engine id."""
+    t, _ = _launchable(ts)
+    t.engine_id = ts.next_engine_id()
+    ts.egress_admit(t, 'spawn')
+    t.shared = shared
+    t._holds = {CONTROL_ID: True, OTHER_CONTROL_ID: True}
+    t._bindings = {}
+    t.admit_binding(BINDING_A, CONTROL_ID, None)
+    t.admit_binding(BINDING_B, OTHER_CONTROL_ID, None)
+    return str(t.engine_id)
+
+
+def _task_identity(ts: TaskServer):
+    """The proxy's real identity, asking this server's holds and bindings as the service wires them."""
+    from ai.egress.task_identity import TaskIdentity
+
+    return TaskIdentity(holds=ts._egress_holds, binding=ts._egress_binding)
+
+
+async def test_binding_answers_the_control_of_each_open_binding_from_the_servers_record():
+    """Each open binding names its own control; one never minted there, or ended, names none on a shared engine."""
+    ts = _server(_Service())
+    engine_id = _two_holders(ts)
+    engine = ts._egress_engines[engine_id]
+
+    assert ts._egress_binding(engine_id, BINDING_A) == CONTROL_ID
+    assert ts._egress_binding(engine_id, BINDING_B) == OTHER_CONTROL_ID
+    # engine-level work, a binding never minted here, and an unknown launch: nobody's
+    assert ts._egress_binding(engine_id, '') is None
+    assert ts._egress_binding(engine_id, 'e' * 32) is None
+    assert ts._egress_binding('999', BINDING_A) is None
+    # an ended binding is read as engine-level work: nobody's on a shared engine
+    engine.end_binding(BINDING_A)
+    assert ts._egress_binding(engine_id, BINDING_A) is None
+
+
+async def test_engine_level_work_speaks_for_the_one_holder_of_a_private_engine_and_for_nobody_with_two():
+    """'' (a listener's loop, a scan, a global being built) names a private engine's only holder; with two, neither."""
+    ts = _server(_Service())
+    t, _ = _launchable(ts)
+    t.engine_id = ts.next_engine_id()
+    ts.egress_admit(t, 'spawn')
+    t._bindings = {}
+    t.self_driven = True
+    engine_id = str(t.engine_id)
+    assert ts._egress_binding(engine_id, '') == CONTROL_ID
+    # a binding kept past its request reads as engine-level work, no stronger than naming none
+    assert ts._egress_binding(engine_id, 'e' * 32) == CONTROL_ID
+
+    two = _two_holders(ts, shared=False)
+    assert ts._egress_binding(two, '') is None
+
+
+async def test_node_code_inside_one_holders_request_cannot_use_another_holders_label(monkeypatch):
+    """
+    R396, failing first: on one engine two controls hold, holder A's request naming holder B's control is refused.
+
+    Before, the proxy asked only whether the engine held the label's control,
+    which it does for both holders, so A's request spent B's credential.
+    """
+    from ai.egress import task_identity
+    from ai.egress.identity import EngineRef, IdentityError
+    from ai.egress.label import Label
+    from ai.egress.task_identity import NO_BINDING_REFUSAL, NOT_BOUND_REFUSAL
+
+    ts = _server(_Service())
+    engine_id = _two_holders(ts)
+    identity = _task_identity(ts)
+    label_a = Label.for_control(CONTROL_ID, 'work')
+    label_b = Label.for_control(OTHER_CONTROL_ID, 'work')
+
+    # The pair: each holder's own label passes inside its own request
+    await identity.admits(EngineRef(engine_id, BINDING_A), label_a)
+    await identity.admits(EngineRef(engine_id, BINDING_B), label_b)
+
+    # A's request naming B's control: refused, naming the rule
+    with pytest.raises(IdentityError) as refused:
+        await identity.admits(EngineRef(engine_id, BINDING_A), label_b)
+    assert (refused.value.status, refused.value.code, str(refused.value)) == (403, 'not_bound', NOT_BOUND_REFUSAL)
+    assert 'its own control' in str(refused.value)
+
+    # An ended binding names nobody's request on a shared engine: refused as another holder's is
+    ts._egress_engines[engine_id].end_binding(BINDING_A)
+    with pytest.raises(IdentityError) as ended:
+        await identity.admits(EngineRef(engine_id, BINDING_A), label_a)
+    assert ended.value.code == 'not_bound'
+
+    # The explicit none on a shared engine: served on the hold by default (the widened ruling), refused
+    # with the switch on, naming the rule
+    await identity.admits(EngineRef(engine_id, ''), label_b)
+    monkeypatch.setattr(task_identity, 'NONE_REFUSED', True)
+    with pytest.raises(IdentityError) as unbound:
+        await identity.admits(EngineRef(engine_id, ''), label_b)
+    assert (unbound.value.status, unbound.value.code, str(unbound.value)) == (403, 'no_binding', NO_BINDING_REFUSAL)
+
+    # The grant asks the same before any account is looked up
+    with pytest.raises(IdentityError) as granted:
+        await identity.grant(EngineRef(engine_id, BINDING_A), label_b, 'openai')
+    assert granted.value.code == 'not_bound'
+
+
+async def test_an_exempt_carrier_keeps_its_hold_only_check_on_a_shared_engine_with_the_switches_on(monkeypatch):
+    """R396: with both switches on, an exempt carrier's request with no binding is served and counted; openai's is refused.
+
+    The test puts a carrier in the table, as a later one would be.
+    """
+    from ai.egress import task_identity
+    from ai.egress.identity import EngineRef, IdentityError
+    from ai.egress.label import Label
+    from ai.egress.task_identity import STATE_NONE, STATE_UNHOOKED, UNBOUND_CARRIERS, unbound_accepted
+
+    monkeypatch.setitem(UNBOUND_CARRIERS, 'test_unbound_carrier', 'a carrier the test names')
+    monkeypatch.setattr(task_identity, 'NONE_REFUSED', True)
+    monkeypatch.setattr(task_identity, 'UNHOOKED_REFUSED', True)
+
+    ts = _server(_Service())
+    engine_id = _two_holders(ts)
+    identity = _task_identity(ts)
+    label_b = Label.for_control(OTHER_CONTROL_ID, 'store')
+    none_key = (STATE_NONE, 'test_unbound_carrier', engine_id)
+    unhooked_key = (STATE_UNHOOKED, 'test_unbound_carrier', engine_id)
+    before = unbound_accepted()
+
+    await identity.admits(EngineRef(engine_id).with_binding('', 'test_unbound_carrier'), label_b)
+    await identity.admits(EngineRef(engine_id).with_binding(None, 'test_unbound_carrier'), label_b)
+    assert unbound_accepted()[none_key] == before.get(none_key, 0) + 1
+    assert unbound_accepted()[unhooked_key] == before.get(unhooked_key, 0) + 1
+
+    # the pair: a carrier that is not exempt is refused in either state
+    for binding in ('', None):
+        with pytest.raises(IdentityError) as refused:
+            await identity.admits(EngineRef(engine_id).with_binding(binding, 'openai'), label_b)
+        assert refused.value.code == 'no_binding'
+
+    # and an exempt carrier that names a binding is held to it: A's request naming B's control is refused
+    with pytest.raises(IdentityError) as wrong:
+        await identity.admits(EngineRef(engine_id, BINDING_A, 'test_unbound_carrier'), label_b)
+    assert wrong.value.code == 'not_bound'
+    assert unbound_accepted()[none_key] == before.get(none_key, 0) + 1
+
+
+async def test_with_the_switches_off_no_binding_is_served_on_a_shared_engine_and_counted_per_engine():
+    """R396, the widened ruling: the explicit none and no part are both served on the hold on a shared engine, counted apart."""
+    from ai.egress.identity import EngineRef
+    from ai.egress.label import Label
+    from ai.egress.task_identity import STATE_NONE, STATE_UNHOOKED, unbound_accepted
+
+    ts = _server(_Service())
+    engine_id = _two_holders(ts)
+    identity = _task_identity(ts)
+    label_b = Label.for_control(OTHER_CONTROL_ID, 'store')
+    before = unbound_accepted()
+
+    await identity.admits(EngineRef(engine_id).with_binding('', 'openai'), label_b)
+    await identity.admits(EngineRef(engine_id).with_binding(None, 'openai'), label_b)
+    after = unbound_accepted()
+    for state in (STATE_NONE, STATE_UNHOOKED):
+        assert after[(state, 'openai', engine_id)] == before.get((state, 'openai', engine_id), 0) + 1
+
+
+class _TwoAccounts:
+    """An account store with one openai account per holder, each with its own key."""
+
+    KEYS = {CONTROL_ID: 'sk-REAL-holder-a', OTHER_CONTROL_ID: 'sk-REAL-holder-b'}
+
+    def __init__(self, origin: str) -> None:
+        self.origin = origin
+
+    async def lookup(self, control_id, account, provider, scopes=()):
+        key = self.KEYS.get(control_id)
+        if key is None or account != 'work':
+            return None
+        return Grant(control_id, account, provider, self.origin, {'apikey': key})
+
+
+def test_two_holders_through_the_real_relay_and_the_real_identity():
+    """
+    R396 end to end: one shared engine two controls hold, the HTTP relay, the real TaskIdentity and the server's record.
+
+    Holder A's request spends A's key; naming B's binding with A's label is
+    refused before the provider; a stream opened inside A's binding runs on
+    after the binding ends (it was checked as it opened); a late request
+    naming the ended binding is refused, and one naming the explicit none is
+    served on the hold and counted.
+    """
+    from fastapi import FastAPI
+    from fastapi.responses import JSONResponse, StreamingResponse
+
+    from ai.egress.core import ProxyCore
+    from ai.egress.http_relay import create_http_app, create_upstream_client
+    from ai.egress.identity import CachedIdentity
+    from ai.egress.label import Label
+    from ai.egress.task_identity import STATE_NONE, TaskIdentity, binding_refusals, unbound_accepted
+
+    from ...egress.types_fixture import bearer, types_of
+
+    ts = _server(_Service())
+    engine_id = _two_holders(ts)
+    core = ProxyCore(workers=2, name='egress-two-holders-test')
+    core.start()
+    try:
+
+        async def make_event():
+            return asyncio.Event()
+
+        release = core.call(make_event(), 5)
+        upstream = FastAPI()
+
+        @upstream.get('/echo')
+        async def echo(request: Request):
+            return JSONResponse({'authorization': request.headers.get('authorization')})
+
+        @upstream.get('/sse')
+        async def sse():
+            async def events():
+                yield b'data: first\n\n'
+                await release.wait()
+                yield b'data: second\n\n'
+
+            return StreamingResponse(events(), media_type='text/event-stream')
+
+        origin = f'http://127.0.0.1:{core.add_http_app("upstream", upstream, "127.0.0.1").port}'
+        identity = TaskIdentity(holds=ts._egress_holds, binding=ts._egress_binding, accounts=_TwoAccounts(origin))
+        identity.register(engine_id, 'engine-token')
+
+        async def make_client():
+            return create_upstream_client(http2=False)
+
+        client = core.call(make_client(), 5)
+        app = create_http_app(identity=CachedIdentity(identity), types=types_of(openai=bearer()), client=client)
+        proxy = f'http://127.0.0.1:{core.add_http_app("http", app, "127.0.0.1").port}'
+
+        def hooks(binding):
+            label = str(Label.for_control(CONTROL_ID, 'work'))
+            return {'x-rr-credential': label, 'x-rr-engine': 'engine-token', 'x-rr-binding': binding}
+
+        # A's request inside A's binding: A's key
+        own = httpx.get(f'{proxy}/h/openai/echo', headers=hooks(BINDING_A), timeout=10)
+        assert own.status_code == 200 and own.json()['authorization'] == 'Bearer sk-REAL-holder-a'
+
+        # A's label inside B's request: refused before the provider, and counted
+        refused_before = binding_refusals().get(('not_bound', 'openai', engine_id), 0)
+        foreign = httpx.get(f'{proxy}/h/openai/echo', headers=hooks(BINDING_B), timeout=10)
+        assert (foreign.status_code, foreign.json()['error']) == (403, 'not_bound')
+        assert binding_refusals()[('not_bound', 'openai', engine_id)] == refused_before + 1
+
+        # A stream opened inside A's binding runs on after the binding ends: it was checked as it opened
+        with httpx.stream('GET', f'{proxy}/h/openai/sse', headers=hooks(BINDING_A), timeout=10) as stream:
+            chunks = stream.iter_bytes()
+            assert b'first' in next(chunks)
+            ts._egress_engines[engine_id].end_binding(BINDING_A)
+            core.call(_set(release), 5)
+            assert b'second' in b''.join(chunks)
+
+        # A late request naming the ended binding: refused; one naming the explicit none: served on the hold, counted
+        late = httpx.get(f'{proxy}/h/openai/echo', headers=hooks(BINDING_A), timeout=10)
+        assert (late.status_code, late.json()['error']) == (403, 'not_bound')
+        served_before = unbound_accepted().get((STATE_NONE, 'openai', engine_id), 0)
+        none = httpx.get(f'{proxy}/h/openai/echo', headers=hooks('-'), timeout=10)
+        assert none.status_code == 200 and none.json()['authorization'] == 'Bearer sk-REAL-holder-a'
+        assert unbound_accepted()[(STATE_NONE, 'openai', engine_id)] == served_before + 1
+        core.call(client.aclose(), 5)
+    finally:
+        core.stop()
+
+
+async def _set(event: asyncio.Event) -> None:
+    """Set an event on the loop that owns it."""
+    event.set()
+
+
+async def test_no_binding_is_served_on_a_self_driven_engine_one_control_holds():
+    """A listener's own loop names no binding: its one holder's label passes there, and no other control's."""
+    from ai.egress.identity import EngineRef, IdentityError
+    from ai.egress.label import Label
+
+    ts = _server(_Service())
+    t, _ = _launchable(ts)
+    t.engine_id = ts.next_engine_id()
+    ts.egress_admit(t, 'spawn')
+    t._bindings = {}
+    t.self_driven = True
+    identity = _task_identity(ts)
+
+    await identity.admits(EngineRef(str(t.engine_id), ''), Label.for_control(CONTROL_ID, 'work'))
+    with pytest.raises(IdentityError) as refused:
+        await identity.admits(EngineRef(str(t.engine_id), ''), Label.for_control(OTHER_CONTROL_ID, 'work'))
+    assert refused.value.code == 'not_held'
 
 
 async def test_holds_is_false_once_the_launch_ended():
@@ -398,6 +1026,8 @@ async def test_the_proxy_starts_with_the_server_and_stops_on_shutdown(monkeypatc
     assert built.call_args.kwargs['host'] == host and built.call_args.kwargs['ports'] == ports
     # holds answers from this server's launches; the meter books on the loop the server started it from
     assert built.call_args.kwargs['holds'] == ts._egress_holds
+    # and binding from the bindings this server sent them (R396)
+    assert built.call_args.kwargs['binding'] == ts._egress_binding
     assert built.call_args.kwargs['meter'] == ts._egress_meter
     assert ts._egress_loop is asyncio.get_running_loop()
     service = built.return_value
@@ -820,7 +1450,7 @@ async def test_the_real_proxy_knows_a_launch_while_it_runs_and_refuses_it_after(
 
         async def running(spec):
             """The engine runs: it asks while held, then after its control let go."""
-            block = json.loads(spec.task_file)['egress']
+            block = _line_egress(spec)
             blocks.append(block)
             answers.append(ask(block))
             TaskEngine.release(t, CONTROL_ID)

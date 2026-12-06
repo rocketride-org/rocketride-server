@@ -31,7 +31,7 @@
 			"name": "Writer LLM",
 			"config": {
 				"profile": "claude-sonnet-4-6",
-				"claude-sonnet-4-6": { "apikey": "${ROCKETRIDE_ANTHROPIC_KEY}" },
+				"claude-sonnet-4-6": {},
 				"parameters": {}
 			},
 			"control": [{ "classType": "llm", "from": "agent_writer_1" }],
@@ -67,7 +67,7 @@
 			"name": "Researcher LLM",
 			"config": {
 				"profile": "claude-sonnet-4-6",
-				"claude-sonnet-4-6": { "apikey": "${ROCKETRIDE_ANTHROPIC_KEY}" },
+				"claude-sonnet-4-6": {},
 				"parameters": {}
 			},
 			"control": [{ "classType": "llm", "from": "agent_researcher_1" }],
@@ -86,8 +86,6 @@
 			"provider": "tool_cognee",
 			"name": "Shared Cognee memory",
 			"config": {
-				"base_url": "${COGNEE_BASE_URL}",
-				"api_key": "${COGNEE_API_KEY}",
 				"dataset": "shared-research",
 				"allow_dataset_override": false,
 				"search_type": "GRAPH_COMPLETION_DECOMPOSITION",

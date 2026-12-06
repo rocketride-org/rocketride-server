@@ -59,8 +59,7 @@ Save this as `rag.pipe`:
       "id": "embed_1",
       "provider": "embedding_openai",
       "config": {
-        "profile": "text-embedding-3-small",
-        "apikey": "${ROCKETRIDE_OPENAI_API_KEY}"
+        "profile": "text-embedding-3-small"
       },
       "input": [
         { "lane": "documents", "from": "prep_1" },
@@ -82,8 +81,7 @@ Save this as `rag.pipe`:
       "id": "llm_1",
       "provider": "llm_openai",
       "config": {
-        "profile": "openai-4o",
-        "apikey": "${ROCKETRIDE_OPENAI_API_KEY}"
+        "profile": "openai-4o"
       },
       "input": [
         { "lane": "questions", "from": "store_1" }
@@ -116,9 +114,12 @@ Save this as `rag.pipe`:
 The Qdrant server and its API key are not in the pipeline: they belong to a
 Qdrant connection. Add one in Settings > Agent Connections with your Qdrant URL
 and key, list the `rag-docs` collection in it, and choose it for `store_1`. The
-collection is written into the pipeline, never as `${...}`: it is what the
-connection grants access to, so it must be the same for everyone who runs the
-pipeline.
+connection grants the collections it lists: this pipeline always uses
+`rag-docs`, the collection `store_1` names, so the connection must list it. A
+collection the connection does not list is refused.
+
+The OpenAI key is a connection too: add an OpenAI connection in Settings > Agent
+Connections and choose it for `embed_1` and `llm_1`. The pipeline names no key.
 
 ## Start the pipeline
 
@@ -126,14 +127,11 @@ pipeline.
 # The key the CLI sends. Replace rr_local with the key your engine requires (its
 # RR_APIKEY). A local engine started without a key accepts any non-empty value.
 export ROCKETRIDE_APIKEY=rr_local
-export ROCKETRIDE_OPENAI_API_KEY=sk-...
 
 rocketride start --pipeline ./rag.pipe
 ```
 
-The CLI sends your `ROCKETRIDE_*` variables to the engine, which fills the
-`${ROCKETRIDE_OPENAI_API_KEY}` placeholders in the pipeline. `start` prints the
-run's token and exits; it does not print an address:
+`start` prints the run's token and exits; it does not print an address:
 
 ```text
 Starting pipeline from ./rag.pipe...

@@ -23,8 +23,10 @@ import pytest
 from rocketlib.config import CREDENTIAL_KEY
 
 from ai.common.database import NO_CONNECTION
+from ai.egress.label import NO_BINDING
 
 from .._login_lane import (
+    BINDING,
     HEX,
     NODES_SRC,
     PORTS,
@@ -35,6 +37,7 @@ from .._login_lane import (
     handed_to_the_driver,
     load_module,
     login,
+    request_current,
     service,
 )
 
@@ -171,16 +174,30 @@ def test_under_spawn_the_token_is_the_password_of_each_connection(IGlobal):
 
     handed = handed_to_the_driver(engine)
     assert handed['password'] == TOKEN
-    assert handed['user'] == f'postgres/{HEX}~db_1~write' and handed['dbname'] == 'sales'
+    # Outside a request the login names the explicit none (R396)
+    assert handed['user'] == f'postgres/{HEX}~db_1~write/{NO_BINDING}' and handed['dbname'] == 'sales'
+
+    # Inside one it names the request's binding
+    with request_current():
+        handed = handed_to_the_driver(engine)
+    assert handed['password'] == TOKEN
+    assert handed['user'] == f'postgres/{HEX}~db_1~write/{BINDING}'
 
 
-def test_under_docker_no_token_hook_is_installed(IGlobal):
+def test_under_docker_no_password_is_sent_and_the_user_names_the_binding_part(IGlobal):
     node = _on(IGlobal, {CREDENTIAL_KEY: login(), 'database': 'sales'})
     with gateway('docker'):
         engine = node._open_engine(node._connection_params(node.config))
 
-    assert not engine.dialect.dispatch.do_connect
-    assert 'password' not in handed_to_the_driver(engine)
+    # The engine's one listener names the binding and sends no password: the proxy knows the engine by its address
+    assert len(engine.dialect.dispatch.do_connect) == 1
+    handed = handed_to_the_driver(engine)
+    assert 'password' not in handed and TOKEN not in repr(handed)
+    assert handed['user'] == f'postgres/{HEX}~db_1~write/{NO_BINDING}'
+    with request_current():
+        handed = handed_to_the_driver(engine)
+    assert 'password' not in handed and TOKEN not in repr(handed)
+    assert handed['user'] == f'postgres/{HEX}~db_1~write/{BINDING}'
 
 
 @pytest.mark.parametrize('conn_config', [{}, {'database': 'sales'}, None])

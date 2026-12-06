@@ -53,11 +53,11 @@ _node = _load_node_module()
 
 
 def setup_function(_):
-    metrics.reset()
+    metrics._reset()
 
 
 def _counters():
-    return metrics.report()['counters']
+    return metrics._take_snapshot()['counters']
 
 
 class _Result:

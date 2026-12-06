@@ -100,7 +100,7 @@ class OpenSearchClient:
                 self.client.close()
                 debug('Closed OpenSearch client')
             except Exception as e:
-                debug(f'Error closing OpenSearch client: {e}')
+                debug(f'Error closing OpenSearch client: {type(e).__name__}')
             self.client = None
 
     # ------------------------- Connection -------------------------

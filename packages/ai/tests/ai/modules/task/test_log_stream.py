@@ -531,23 +531,32 @@ class TestLiveIngest:
         assert session._pinned is True, 'exhausting the walk on a live stream flips to live mode'
         base = len(delivered)
 
-        # One arrival past everything on disk
-        event = {
-            'type': 'event',
-            'event': 'output',
-            'body': {
-                'category': 'console',
-                'output': 'live-line',
-                'eventTime': time.time(),
-                'logSeq': state['next'] + 100,
-            },
-        }
+        # The very next event, recorded before it is sent, as the engine does:
+        # the writer assigns its seq, and the wire copy is what a session is fed
+        next_seq = state['next']
+        writer.append(stamp(output_event('live-line')))
+        (event,) = await read_golden(reader, from_seq=next_seq)
         # LIVE MODE: bucket append + direct, synchronous delivery.
         session.ingest_live(event)
         assert delivered[base:] == [event]
         session.ingest_live(event)  # duplicate seq must be dropped silently
         assert delivered[base:] == [event]
-        assert session._watermark == event['body']['logSeq']
+        assert session._watermark == seq_of(event)
+
+        # An arrival PAST a gap is never delivered across it. Two more events
+        # are recorded and only the SECOND reaches this wire (the first was
+        # sent while the connection was down): the session reads the disk
+        # first (DISK FIRST), and delivers the recorded one before the arrival
+        missed_seq = state['next']
+        writer.append(stamp(output_event('recorded, never on this wire')))
+        writer.append(stamp(output_event('past a gap')))
+        missed, ahead = await read_golden(reader, from_seq=missed_seq)
+        session.ingest_live(ahead)
+        assert delivered[base:] == [event]
+        await session._pump_task
+        assert [seq_of(e) for e in delivered[base:]] == [seq_of(event), seq_of(missed), seq_of(ahead)]
+        assert delivered[base + 1]['body']['output'] == 'recorded, never on this wire'
+        assert session._watermark == seq_of(ahead)
         session.close_event_stream()
         # The run stayed live for the test; ending it closes its spool file
         # and stops its worker, as the task does at teardown

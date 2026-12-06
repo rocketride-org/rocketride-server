@@ -24,17 +24,18 @@
 ArangoDB save-time validation.
 
 The engine imports this module alone in CONFIG mode: the schema check is the
-resolver (``self.config``), and the semantic check is a trivial read query
-against the configured server so a wrong password, unreachable host or bad
-database name is reported while the user is still editing the node. The
-python-arango client is imported inside the probe so this module stays
-import-light.
+resolver (``self.config``), and nothing else. A save runs on the server's
+event loop, so nothing here calls ArangoDB (R418): a wrong password,
+unreachable host or bad database name is reported when the node starts
+(``IGlobal.beginGlobal``, which opens the database with ``verify=True``).
+
+``open_database`` stays here, import-light, because ``IGlobal`` opens the
+database through it.
 """
 
-import os
 from typing import Any, Mapping
 
-from rocketlib import IValidatorBase, warning
+from rocketlib import IValidatorBase
 
 
 def open_database(client: Any, config: Mapping, *, verify: bool = False) -> Any:
@@ -58,54 +59,22 @@ def open_database(client: Any, config: Mapping, *, verify: bool = False) -> Any:
     return client.db(database, username=config['user'].strip(), password=config['password'] or '', verify=verify)
 
 
-def probe_connection(config: Mapping) -> None:
-    """Connect and run ``RETURN 1``; report problems with ``warning()`` and never raise.
-
-    Args:
-        config: The resolved node config (endpoint, database, the active auth branch).
-    """
-    endpoint = config['endpoint'].strip()
-    client = None
-    try:
-        from depends import depends  # type: ignore
-
-        depends(os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt')
-
-        from arango import ArangoClient  # type: ignore
-        from arango.exceptions import ArangoError, ServerConnectionError  # type: ignore
-
-        try:
-            client = ArangoClient(hosts=endpoint)
-            db = open_database(client, config, verify=True)
-            db.aql.execute('RETURN 1')
-        except ServerConnectionError as e:
-            warning(f'Could not connect to ArangoDB at {endpoint}: {e}')
-        except ArangoError as e:
-            warning(str(e))
-    except Exception as e:
-        warning(str(e))
-    finally:
-        if client is not None:
-            try:
-                client.close()
-            except Exception:
-                pass
-
-
 class IValidator(IValidatorBase):
-    """Schema check through the resolver, then the connectivity probe."""
+    """Schema check through the resolver; the node has no local check beyond it."""
 
     def validateConfig(self, syntaxOnly: bool = False) -> None:
         """
-        Validate the stored config and, unless ``syntaxOnly``, probe the server.
+        Validate the stored config's shape.
+
+        Nothing here leaves the process (R418): a save runs on the server's
+        event loop. ``syntaxOnly`` asks for the shape check alone, which is
+        all there is.
 
         Args:
-            syntaxOnly (bool): True checks the shape only; no network.
+            syntaxOnly (bool): True checks the shape only (the same check).
 
         Raises:
             ConfigError: The stored configuration does not fit the schema.
         """
-        config = self.config
-        if syntaxOnly:
-            return
-        probe_connection(config)
+        # The schema check: a config that does not fit raises ConfigError here
+        self.config

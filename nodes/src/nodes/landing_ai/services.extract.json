@@ -20,17 +20,10 @@
 	//
 	// Optional:
 	//		Local property definitions. Every leaf is shared and stored flat; the
-	//		API key arrives through the node config (no process-environment fallback).
+	//		key and the region are the node's connection's (see "credentials"),
+	//		never its config's.
 	//
 	"propertyDefinitions": {
-		"landing_ai_extract.api_key": {
-			"type": "string",
-			"title": "API Key",
-			"description": "Your Landing.ai ADE API key.",
-			"secret": true,
-			"env": "ROCKETRIDE_LANDING_AI_APIKEY",
-			"required": true
-		},
 		"landing_ai_extract.schema_file": {
 			"type": "upload",
 			"title": "Extraction Schema (JSON Schema file)",
@@ -44,28 +37,23 @@
 			"description": "Fail the extraction when the document does not match the schema, instead of returning partial results.",
 			"default": false,
 			"param": true
-		},
-		"landing_ai_extract.region": {
-			"type": "string",
-			"title": "Region",
-			"description": "Which Landing.ai deployment to call. Use EU for the eu-west-1 data-residency endpoint.",
-			"default": "production",
-			"enum": [
-				["production", "US (production)"],
-				["eu", "EU (eu-west-1)"]
-			]
 		}
 	},
 	//
 	// Required:
 	//		Defines the properties shown in the pipeline builder side panel, in order
 	//
-	"properties": [
-		"landing_ai_extract.api_key",
-		"landing_ai_extract.schema_file",
-		"landing_ai_extract.strict",
-		"landing_ai_extract.region"
-	],
+	"properties": ["landing_ai_extract.schema_file", "landing_ai_extract.strict"],
+	//
+	// Optional:
+	//		The connection this node reaches Landing.ai with: a keyring connection
+	//		of the shared "landing_ai" type (core/services.credentials.json), which
+	//		holds the API key and the region (US production or EU eu-west-1). The
+	//		node's config names none and holds no key: each level (a person, a
+	//		team, the workspace) chooses a connection for the node, and the egress
+	//		proxy writes its key into each request.
+	//
+	"credentials": { "type": "landing_ai" },
 	"legacy": {
 		"selector": "profile",
 		"default": "default",
@@ -76,6 +64,23 @@
 				"schema_file": "{\"type\":\"object\",\"properties\":{\"summary\":{\"type\":\"string\"}}}"
 			}
 		},
-		"dropped": []
+		// The key is not carried into a connection (the accepted loss: the person
+		// chooses one); the region is the connection's now
+		"dropped": ["api_key", "region"],
+		"warn": [
+			// The key is never named, but its loss is: a secret rule (no {value})
+			// tells every pipe that stored one, an old profile with no stored
+			// region included, whose dropped keys otherwise go without a word
+			{
+				"key": "api_key",
+				"secret": true,
+				"message": "landing_ai_extract no longer holds a Landing.ai API key: the key this pipe stored, its own or a variable's, is not read. Create a Landing.ai connection with that key and choose it for this node (Settings > Agent Connections)"
+			},
+			// The region a pipe used is named, so its connection is picked for it
+			{
+				"key": "region",
+				"message": "this pipe used Landing.ai region {value} (production: US, eu: EU eu-west-1): choose a Landing.ai connection of the {value} region in Settings > Agent Connections"
+			}
+		]
 	}
 }
