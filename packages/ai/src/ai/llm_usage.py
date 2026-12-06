@@ -13,9 +13,11 @@ task metrics and a status projection all read these names, so the rules
 about them live here once, in a module with no imports of its own that
 either process may load:
 
-- the model is a per-call value (a free-text model id), so a table holds at
-  most ``CONST_LLM_MODEL_NAMES_MAX`` per-model names, and a model past that
-  is counted under its provider's overflow, ``llm.<kind>:<provider>:other``
+- the model is a per-call value (a free-text model id of any length), so a
+  name's provider and model parts take at most ``CONST_LLM_LABEL_MAX``
+  characters (``llm_usage_name``), a table holds at most
+  ``CONST_LLM_MODEL_NAMES_MAX`` per-model names, and a model past either is
+  counted under its provider's overflow, ``llm.<kind>:<provider>:other``
   (``llm_model_name_within``);
 - a holder who does not own the pipe sees the counts per provider only,
   ``llm.<kind>:<provider>``, never the model ids (``fold_llm_models``).
@@ -30,8 +32,39 @@ from typing import Any, Dict
 #: snapshot or status grows with the models a run names
 CONST_LLM_MODEL_NAMES_MAX = 64
 
+#: The most characters the provider or the model part of a name may take. The
+#: model is a per-call value with no length limit of its own
+#: (``validate_model_name`` checks its characters only); a longer one is
+#: counted under its provider's overflow, ``other``, so 64 names stay small
+#: and the engine never refuses the name as too long (``CONST_NAME_MAX``)
+CONST_LLM_LABEL_MAX = 128
+
 #: The model part of the overflow name
 _OTHER = 'other'
+
+
+def _label(value: Any) -> str:
+    """A provider or model as it rides a name: the text, ``unknown`` for none, ``other`` past ``CONST_LLM_LABEL_MAX``."""
+    text = str(value or '').strip()
+    if not text:
+        return 'unknown'
+    return text if len(text) <= CONST_LLM_LABEL_MAX else _OTHER
+
+
+def llm_usage_name(kind_name: str, provider: Any, model: Any) -> str:
+    """
+    The per-model LLM name a count is booked under: ``<kind_name>:<provider>:<model>``.
+
+    Args:
+        kind_name: ``llm.input``, ``llm.output``, ``llm.cache_read`` or ``llm.cache_write``.
+        provider: The node that made the call (``unknown`` for none).
+        model: The model id the call named (``unknown`` for none); one longer
+            than ``CONST_LLM_LABEL_MAX`` is ``other``.
+
+    Returns:
+        The name.
+    """
+    return f'{kind_name}:{_label(provider)}:{_label(model)}'
 
 
 def _parts(name: str):
@@ -60,7 +93,12 @@ def llm_model_name_within(table: Dict[str, Any], name: str, limit: int = CONST_L
         The name to book under.
     """
     parts = _parts(name)
-    if parts is None or name in table or parts[2] == _OTHER:
+    if parts is None or parts[2] == _OTHER:
+        return name
+    # A model id past the length bound is its provider's overflow, wherever the name was built
+    if len(parts[2]) > CONST_LLM_LABEL_MAX or len(parts[1]) > CONST_LLM_LABEL_MAX:
+        return f'{parts[0]}:{_label(parts[1])}:{_OTHER}'
+    if name in table:
         return name
     held = 0
     for key in table:

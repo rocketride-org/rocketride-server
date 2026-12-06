@@ -5,7 +5,13 @@
 
 """The per-model LLM token names' two rules (R520): a bound per table, and the model folded away for a holder who does not own the pipe."""
 
-from ai.llm_usage import CONST_LLM_MODEL_NAMES_MAX, fold_llm_models, llm_model_name_within
+from ai.llm_usage import (
+    CONST_LLM_LABEL_MAX,
+    CONST_LLM_MODEL_NAMES_MAX,
+    fold_llm_models,
+    llm_model_name_within,
+    llm_usage_name,
+)
 
 
 def test_a_model_past_the_bound_counts_under_its_providers_overflow():
@@ -39,3 +45,15 @@ def test_folding_sums_the_counts_per_provider_and_drops_every_model_id():
     )
     assert folded == {'llm.input:openai': 15, 'llm.output:openai': 2, 'llm.input:bedrock': 7}
     assert not any('123456789012' in name or 'acme' in name for name in folded)
+
+
+def test_a_model_or_provider_past_the_length_bound_is_the_providers_overflow():
+    """The model is a per-call value of any length: a name's parts take at most CONST_LLM_LABEL_MAX characters."""
+    assert CONST_LLM_LABEL_MAX == 128
+    fits = 'm' * CONST_LLM_LABEL_MAX
+    assert llm_usage_name('llm.input', 'openai', fits) == f'llm.input:openai:{fits}'
+    assert llm_usage_name('llm.input', 'openai', fits + 'x') == 'llm.input:openai:other'
+    assert llm_usage_name('llm.input', '', '') == 'llm.input:unknown:unknown'
+    assert llm_usage_name('llm.input', 'p' * 200, 'gpt-4o') == 'llm.input:other:gpt-4o'
+    # A name built elsewhere with a long model is bound the same way when it is booked
+    assert llm_model_name_within({}, 'llm.output:deepseek:' + 'x' * 10_000) == 'llm.output:deepseek:other'

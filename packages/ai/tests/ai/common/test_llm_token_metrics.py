@@ -75,6 +75,31 @@ def test_the_same_counts_are_booked_per_provider_and_model():
     assert c['llm_input_tokens'] == 15
 
 
+def test_64_models_of_10000_characters_keep_the_snapshot_small_and_drop_no_billable_figure():
+    """R520 (Status, M2): a model id longer than CONST_LLM_LABEL_MAX counts under ...:other; the GPU figure stays."""
+    import json
+
+    from ai.web.metrics.metrics import CONST_SNAPSHOT_BYTES
+
+    metrics._set_current_trace(3)
+    for index in range(64):
+        report_llm_tokens(10, 0, model=f'{index:02d}' + 'x' * 10_000, provider='openai_api')
+    metrics._add_engine_time({'gpu_compute': 25.0})
+    metrics._set_current_trace(None)
+    metrics._close_trace(3)
+    snapshot = metrics._take_snapshot()
+
+    tree = snapshot['traces']['3']
+    for counters in (snapshot['counters'], tree['counters']):
+        assert counters['llm.input:openai_api:other'] == 640
+        assert [name for name in counters if name.startswith('llm.input:') and not name.endswith(':other')] == []
+        assert counters['llm_input_tokens'] == 640
+    assert tree['timers'] == {'gpu_compute': 25.0}
+    assert 'names_dropped' not in snapshot['counters']
+    assert len(json.dumps(snapshot)) < CONST_SNAPSHOT_BYTES
+    assert len(json.dumps(snapshot)) < 16 * 1024
+
+
 def test_a_provider_or_model_not_known_is_booked_as_unknown():
     report_llm_tokens(3, 0)
     report_llm_tokens(2, 0, model='  ', provider='anthropic')

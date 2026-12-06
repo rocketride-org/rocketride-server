@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Iterator, Optional, Protocol, runtime_checkable
 
 from ai.common.utils import flatten_content_blocks
+from ai.llm_usage import llm_usage_name
 
 # Per-turn LLM usage collector. Every model call appends one entry to the open turn's
 # list; a scope (turn_usage) reads the entries added while it was open and hangs them on
@@ -369,12 +370,6 @@ def llm_provider_name(llm: Any) -> str:
     return ''
 
 
-def _usage_label(value: Any) -> str:
-    """A provider or model as it rides a counter name: the text, or ``unknown`` when there is none."""
-    text = str(value or '').strip()
-    return text or 'unknown'
-
-
 def report_llm_tokens(
     input_tokens: int = 0,
     output_tokens: int = 0,
@@ -411,7 +406,6 @@ def report_llm_tokens(
         # The engine's own reference: rebinding the public name redirects nothing (R389)
         from ai.web.metrics import _metrics
 
-        suffix = f'{_usage_label(provider)}:{_usage_label(model)}'
         for count, plain, named in (
             (it, 'llm_input_tokens', 'llm.input'),
             (ot, 'llm_output_tokens', 'llm.output'),
@@ -420,7 +414,7 @@ def report_llm_tokens(
         ):
             if count:
                 _metrics._count_engine(plain, count)
-                _metrics._count_engine(f'{named}:{suffix}', count)
+                _metrics._count_engine(llm_usage_name(named, provider, model), count)
         # The counters (above) carry the totals; task_metrics rolls them up.
         # Record the per-call detail on the turn collector for the Trace instead of a
         # per-call metrics.event — that fed an unbounded events list re-serialized in
