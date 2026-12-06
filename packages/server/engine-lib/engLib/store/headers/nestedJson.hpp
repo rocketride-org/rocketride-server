@@ -62,6 +62,81 @@ inline const json::Value *findNested(const json::Value &root,
 
 //-------------------------------------------------------------------------
 /// @details
+///		Whether a code point is whitespace as Python's str.isspace() takes
+///		it, the test str.strip() strips by: the server reads a text made
+///		only of these as empty (task_credentials.py, _empty)
+///	@param[in] cp
+///		The code point
+///	@return
+///		True when it is whitespace
+//-------------------------------------------------------------------------
+inline bool isPythonSpace(uint32_t cp) noexcept {
+    return (cp >= 0x09 && cp <= 0x0D) || (cp >= 0x1C && cp <= 0x20) ||
+           cp == 0x85 || cp == 0xA0 || cp == 0x1680 ||
+           (cp >= 0x2000 && cp <= 0x200A) || cp == 0x2028 || cp == 0x2029 ||
+           cp == 0x202F || cp == 0x205F || cp == 0x3000;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Whether a stored value holds nothing: null, a text that is empty or
+///		whitespace only, an empty array or an empty object. The encrypt
+///		leaves such a secret in the tree as it is: there is nothing secret
+///		in it, and listing it in "secureParameters" would make a reader of
+///		the stored config (the server, which never decrypts) take the
+///		setting for one that holds a value
+///	@param[in] value
+///		The stored value
+///	@return
+///		True when it holds nothing
+//-------------------------------------------------------------------------
+inline bool isEmptyValue(const json::Value &value) noexcept {
+    if (value.isNull()) return true;
+    if (value.isArray() || value.isObject()) return value.empty();
+    if (!value.isString()) return false;
+
+    // Whitespace only reads as empty, as the server's reader takes it:
+    // Python's str.strip(), so the text is decoded from UTF-8 and every
+    // code point must be one str.isspace() holds true for. A text that is
+    // not valid UTF-8 is not empty: it is kept and listed as a secret
+    const auto text = value.asString();
+    const auto size = text.size();
+    size_t index = 0;
+    while (index < size) {
+        const auto lead = static_cast<unsigned char>(text[index]);
+        uint32_t cp = 0;
+        size_t length = 0;
+        if (lead < 0x80) {
+            cp = lead;
+            length = 1;
+        } else if ((lead & 0xE0) == 0xC0) {
+            cp = lead & 0x1F;
+            length = 2;
+        } else if ((lead & 0xF0) == 0xE0) {
+            cp = lead & 0x0F;
+            length = 3;
+        } else {
+            // A four-byte code point is never whitespace; any other lead
+            // byte is not valid UTF-8
+            return false;
+        }
+        if (length > size - index) return false;
+        for (size_t at = 1; at < length; ++at) {
+            const auto next = static_cast<unsigned char>(text[index + at]);
+            if ((next & 0xC0) != 0x80) return false;
+            cp = (cp << 6) | (next & 0x3F);
+        }
+        // An overlong form (C0 A0 for a space) is not valid UTF-8
+        if ((length == 2 && cp < 0x80) || (length == 3 && cp < 0x800))
+            return false;
+        if (!isPythonSpace(cp)) return false;
+        index += length;
+    }
+    return true;
+}
+
+//-------------------------------------------------------------------------
+/// @details
 ///		Sets the leaf at a dotted path, creating the intermediate objects
 ///	@param[in,out] root
 ///		The parameters object to write into

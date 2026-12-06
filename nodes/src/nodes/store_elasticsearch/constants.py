@@ -46,6 +46,14 @@ MODE_INDEX = 'index'
 MODE_VSTORE = 'vstore'
 """Vector store mode: embeddings and vector search."""
 
+CONNECTION_PROFILES = ('cloud-hosted', 'cloud-serverless')
+"""The Elasticsearch deployment types that reach their cluster on the node's Elasticsearch connection.
+
+The ``credentials.when`` of services.elasticsearch.json lists the same two:
+the cluster's URL and API key are the connection's, and the node holds
+neither. A self-managed cluster is reached at the node's own host and port.
+"""
+
 # -----------------------------------------------------------------------------
 # Validation
 # -----------------------------------------------------------------------------
