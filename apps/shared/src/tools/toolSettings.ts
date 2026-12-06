@@ -33,7 +33,10 @@
 // A pure .ts data leaf ON PURPOSE: the extension host compiles this module
 // too, so nothing here may import React, components, or assets (builtins.tsx
 // carries `.svg?url` imports the ext-host bundle cannot resolve — settings
-// code must NEVER import it; it imports THIS).
+// code must NEVER import it; it imports THIS). Nor any VALUE from 'shell':
+// type imports vanish at build, but a value import makes the ext-host bundle
+// pull in the whole shell barrel, which it cannot bundle. The contributions
+// (which need the shell's pin prefix) live in toolSettingsContributions.ts.
 //
 // Key spelling stays `rocketride.pipeBuilder.*` (the historical cloud keys)
 // so existing override values keep applying — nav labels are not keys: the
@@ -44,9 +47,8 @@
 // VS Code resolves against the workspace folder.
 // =============================================================================
 
+// Deep on purpose (R433): the VS Code extension host's Node-only program imports this module and cannot take the barrel's type graph
 import type { AppConfiguration, SettingSchema } from 'shell/src/components/workspace/types';
-import type { SettingsContribution } from 'shell/src/components/workspace/settingsContributions';
-import { BUILTIN_PIN_PREFIX } from 'shell/src/workspace/devToolPins';
 import type { Grant } from '../modules/agent/grants';
 import { DEFAULT_MODEL_SETTING } from '../modules/agent/model';
 
@@ -95,7 +97,7 @@ const GRANT_SETTINGS: Readonly<Record<Grant, { readonly key: string; readonly or
 	runStops: {
 		key: 'rocketride.pipeBuilder.agentAllowRunStops',
 		order: 16,
-		description: 'Let the agent stop pipeline runs its chat started without asking. Always allow on a card turns this on. Stopping any other run always asks.',
+		description: 'Let the agent stop pipeline runs its chat started without asking, including one it started in an earlier turn and replaces with a new run of the same pipeline, even if you have attached to that run since. Always allow on a card turns this on. Stopping any other run always asks.',
 	},
 	runRestarts: {
 		key: 'rocketride.pipeBuilder.agentAllowRunRestarts',
@@ -239,28 +241,3 @@ export const APPS_TOOL_SETTINGS: AppConfiguration = {
 		},
 	},
 };
-
-/**
- * The builtin tools' settings CONTRIBUTIONS — the exact rows the cloud's
- * `registerBuiltinTool()` derives from the manifests, spelled once so a realm
- * that does not mount the tools (the VS Code settings webview) registers the
- * SAME sections: same appIds (`builtin.<tool>` — the pin spelling), same
- * Rocket Builder group, same product storage partition. Registration order
- * here matches builtins.tsx registration order (Apps before Pipelines).
- */
-export const TOOL_SETTINGS_CONTRIBUTIONS: readonly SettingsContribution[] = [
-	{
-		appId: `${BUILTIN_PIN_PREFIX}apps`,
-		name: 'Apps',
-		group: TOOL_SETTINGS_GROUP,
-		storageAppId: TOOL_SETTINGS_OWNER,
-		configuration: APPS_TOOL_SETTINGS,
-	},
-	{
-		appId: `${BUILTIN_PIN_PREFIX}pipelines`,
-		name: 'Pipelines',
-		group: TOOL_SETTINGS_GROUP,
-		storageAppId: TOOL_SETTINGS_OWNER,
-		configuration: PIPELINES_TOOL_SETTINGS,
-	},
-];

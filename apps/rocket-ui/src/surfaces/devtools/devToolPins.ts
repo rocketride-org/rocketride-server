@@ -84,9 +84,15 @@ export function toToolTab(entry: Pick<AppManifestEntry, 'id' | 'name' | 'icon' |
 }
 
 // ── The strip's prefs ───────────────────────────────────────────────────────
-// The REALM's hub owns one mirrored store per partition; this is the ACTIVE
-// APP's — the toolbar is app state, kept in that app's workspace file, not
-// in global.json (which is for what the shell itself is).
+
+/**
+ * The ACTIVE APP's prefs store. The REALM's hub owns one mirrored store per
+ * partition; the toolbar is app state, kept in that app's workspace file, not
+ * in global.json (which is for what the shell itself is).
+ *
+ * @param appId - The active app's id.
+ * @returns The app partition's mirrored prefs store.
+ */
 export function appPrefsStore(appId: string): PrefsStore {
 	return realmPrefsHub(ConnectionManager.getInstance()).partition(appPartition(appId));
 }

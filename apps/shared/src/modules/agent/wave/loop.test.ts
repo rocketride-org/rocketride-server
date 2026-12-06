@@ -183,7 +183,7 @@ both('a changed pipeline whose last save failed validate blocks done until a sav
 	const checks = record();
 	const saves = [['llm_1: lane questions has no source'], []];
 	const write = stub('write_file', (args) => {
-		checks.pipelineSaved(String(args.path), { errors: saves.shift() ?? [] });
+		checks.pipelineSaved(String(args.path), { errors: saves.shift() ?? [], notes: [] });
 		return 'saved';
 	});
 	const save = plan(['write_file', { path: 'pipelines/a.pipe' }]);
@@ -293,6 +293,46 @@ test('show_view and check_app hold their app like use_app: each waits for an ear
 	assert.ok(at(events, 'check daybook-ui end') < at(events, 'check apps/daybook-ui start'), 'a check by apps/<folder> waited for the earlier check of that app');
 	assert.ok(at(events, 'start 4') < at(events, 'show end'), 'the edit of another app ran alongside');
 	assert.ok(at(events, 'check local.other start') < at(events, 'show end'), 'a check by id holds nothing and ran alongside');
+});
+
+test('with appFolder, a check_app by manifest id or name holds its app folder: it waits for an earlier edit under the folder, a later edit waits for it, and an id that names no app holds nothing', async () => {
+	const events: string[] = [];
+	const edit = loggedEdit(events, (n) => sleep(n === 0 ? 20 : 0));
+	const check = stub('check_app', async ({ app }) => {
+		events.push(`check ${String(app)} start`);
+		await sleep(20);
+		events.push(`check ${String(app)} end`);
+		return 'ok';
+	});
+	const wave = plan(['edit_file', { path: 'apps/daybook-ui/src/App.tsx', n: 0 }], ['check_app', { app: 'local.daybook' }], ['edit_file', { path: 'apps/daybook-ui/src/List.tsx', n: 2 }], ['check_app', { app: 'Nothing' }]);
+	const folders: Record<string, string> = { 'local.daybook': 'daybook-ui' };
+	await loop(scripted([wave, new Error('stop'), done('stopped')], true), [edit, check], { appFolder: async (ref) => folders[ref] ?? null });
+	assert.ok(at(events, 'write 0') < at(events, 'check local.daybook start'), 'the check by id waited for the edit under its folder');
+	assert.ok(at(events, 'check local.daybook end') < at(events, 'start 2'), 'the later edit under the folder waited for the check');
+	assert.ok(at(events, 'check Nothing start') < at(events, 'write 0'), 'an id that names no app held nothing and ran alongside');
+});
+
+test('a call that timed out keeps holding the app folder it resolved to: a next-wave call naming the app by the same id is held back while it still runs', async () => {
+	const events: string[] = [];
+	const deploy = stub('deploy_app', async ({ n }) => {
+		events.push(`deploy ${String(n)} start`);
+		await sleep(80);
+		events.push(`deploy ${String(n)} end`);
+		return 'deployed';
+	});
+	const model = scripted([plan(['deploy_app', { app: 'local.daybook', n: 1 }]), plan(['deploy_app', { app: 'local.daybook', n: 2 }]), new Error('stop'), done('stopped')], true);
+	await loop(model, [deploy], { appFolder: async (ref) => (ref === 'local.daybook' ? 'daybook-ui' : null), timeoutMs: () => 10 });
+	await sleep(100);
+	assert.deepEqual(events, ['deploy 1 start', 'deploy 1 end'], 'the second deploy did not start while the first, past its limit, still ran');
+});
+
+test('a stop ends a wave whose app-folder lookup stalls: no call starts and the run returns', { timeout: 5000 }, async () => {
+	const controller = new AbortController();
+	const check = stub('check_app');
+	const model = scripted([plan(['check_app', { app: 'local.daybook' }]), done('checked')], true);
+	setTimeout(() => controller.abort(), 20);
+	await loop(model, [check], { appFolder: () => new Promise<string | null>(() => undefined), signal: controller.signal });
+	assert.equal(check.seen.length, 0, 'the check never started');
 });
 
 test('deploy_app waits for an earlier edit of its app in the wave, and publish_app waits for the deploy before it', async () => {

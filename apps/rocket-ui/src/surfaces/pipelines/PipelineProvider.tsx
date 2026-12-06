@@ -74,7 +74,7 @@ import { besidePath, imageDataUri, isImageName } from 'shared/components/assets/
 import { MAX_README_IMAGE_BYTES } from 'shared/tools/appdev';
 import { ensureWorkspaceParents, getWorkspaceVfs, readWorkspaceBytes, writeWorkspaceBytes } from '../workspace/vfs/workspace';
 import { openWorkspaceFile } from '../workspace/vfs/openWorkspaceFile';
-import { RESTORED, useCanvasDocument, type CanvasDocs } from './canvasDocument';
+import { RESTORED, registerUntitledSave, useCanvasDocument, type CanvasDocs } from './canvasDocument';
 import { SaveDroppedError, StaleVersionError, StaleWriteError } from 'shared/modules/vfs/stagedFileSystem';
 import { downloadJson } from '../../utils/downloadFile';
 import { pickLocalFile } from '../../utils/pickLocalFile';
@@ -350,7 +350,7 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 					if (opts?.rethrow) throw err;
 					return;
 				}
-				console.error('[PipelineProvider] Save failed:', err);
+				console.log('[PipelineProvider] Save failed:', err);
 				// Surface the failure — a silent catch leaves the user believing
 				// the document was saved.
 				const stale = err instanceof StaleWriteError;
@@ -512,11 +512,25 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 	const handleSave = useCallback(() => {
 		if (!pipeline) return;
 		if (isNew) {
+			// step: a pipeline with no id yet shows the New Pipeline form, whose Create makes it; a Save As
+			// would write it without a project_id, which nothing repairs and no run accepts
+			if (typeof pipeline.project_id !== 'string' || pipeline.project_id === '') return;
 			setSaveDialogOpen(true);
 			return;
 		}
 		performSave(filename, pipeline);
 	}, [isNew, filename, pipeline, performSave]);
+
+	// An untitled pipeline puts no editor on the view (tracked is false), so
+	// Ctrl+S reaches its Save As through this registration instead; a split's
+	// canvas behind another tab says it is not shown, so the one on screen opens
+	const handleSaveRef = useRef(handleSave);
+	handleSaveRef.current = handleSave;
+	const containerRef = useRef<HTMLDivElement | null>(null);
+	useEffect(
+		() => (isNew && !isReadonly ? registerUntitledSave(uri, () => handleSaveRef.current(), () => (containerRef.current?.getClientRects().length ?? 0) > 0) : undefined),
+		[isNew, isReadonly, uri]
+	);
 
 	/** Exports the current pipeline as a downloaded .pipe file (SaaS-only). */
 	const handleExport = useCallback(() => {
@@ -542,7 +556,7 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 			try {
 				await projectVfs.write(fileRelPath, saved);
 			} catch (err) {
-				console.error('[PipelineProvider] Save-as failed:', err);
+				console.log('[PipelineProvider] Save-as failed:', err);
 				setPipelineError(`Save failed: ${err instanceof Error ? err.message : String(err)}`);
 				// Drop the run intent — a later unrelated save-as must not run it.
 				deferredRunRef.current = null;
@@ -842,7 +856,7 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 	// --- Render --------------------------------------------------------------
 
 	return (
-		<div style={styles.container}>
+		<div ref={containerRef} style={styles.container}>
 			<PipelineEditor project={pipeline} host={editorHost} />
 			{/* Preselect the document's own folder/name (an untitled doc has no
 			    folder, so it opens at the workspace's default pipeline directory

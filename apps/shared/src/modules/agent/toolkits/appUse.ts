@@ -34,7 +34,8 @@
  * (outcomes, outline lines, problems). What lives here is what the agent decides:
  * - the arguments the model may pass, checked here (the loop validates no schema), with the app by
  *   folder only, so the loop's same-wave ordering always applies
- * - the act the approval list rates: `[appId, ...action kinds]` (approval.ts TOOL_LIST.use_app)
+ * - the act the approval list rates: `[appId, folder path, ...action kinds]` (approval.ts: the folder's
+ *   boot approval first, then TOOL_LIST.use_app)
  * - the turn's pages: one per app, opened on first use, living until `ended` aborts, and opened afresh
  *   once a page has left the app
  * - the call's own deadline, so a slow call ends as a result instead of clicking on as a late call
@@ -86,7 +87,8 @@ const WORDS = {
 - After you change something a person does in an app, for example a form or a button, you can try it with use_app to check that it works. check_app still decides whether the app builds.
 - use_app works on your own copy of the app for this turn, and the user can watch. Call it with no actions to read the page, then act on the refs it lists (e1, e2, ...). After a rebuild or a check_app, read the page again.
 - Actions run in order and stop at the first failure. For something that shows up later, for example a pipeline's answer, you can use wait_for.
-- Buttons in the app run the user's real pipelines and can change their data.`,
+- Buttons in the app run the user's real pipelines and can change their data.
+- The app's code runs signed in as the user, so the first use_app or check_app of an app in a turn asks them first, and so does the first one after you change a file in its folder. If they say no, don't retry; ask what they want instead.`,
 	description: 'Use your own copy of an app the way a person would: click, type, pick an option, press a key or wait for text, then read the page. Returns a line per action, any errors the page raised, and the page outline with refs to act on next. With no actions it only reads the page.',
 	params: {
 		app: "The app's folder under apps/ (for example daybook-ui).",
@@ -166,12 +168,24 @@ export interface AppUseOptions {
 	readonly hide: (text: string) => string;
 	/** The call's own limit in milliseconds (120 s); tests pass a short one. */
 	readonly callLimitMs?: number;
+	/**
+	 * The boot approval again (Approvals.confirmBoot), right before the page builds the app's current files:
+	 * before a page boots (it builds the files as it boots), and inside the page's catch-up once the changes
+	 * being read in are in. An agent change under the folder since the approval asks again; a no stops the
+	 * call before anything runs. Absent: nothing is asked again.
+	 *
+	 * @param appId - The app's manifest id.
+	 * @param folder - The app folder's workspace path (apps/<folder>).
+	 */
+	readonly confirmBuild?: (appId: string, folder: string) => Promise<void>;
 }
 
 /**
  * use_app for one run. Built in run.ts on `runEnded`, so its pages live exactly as long as the turn. Its
- * pages are this run's alone: the host lists no agent preview as a dev session. A call that clicks, types,
- * selects or presses asks first; a read or a wait is free (approval.ts TOOL_LIST.use_app).
+ * pages are this run's alone: the host lists no agent preview as a dev session. The first call on an app
+ * folder in a turn, and the first after the agent changes a file in it, asks to run the app's code (the
+ * boot approval); on top of that a call that clicks, types, selects or presses asks, and a read or a wait
+ * does not (approval.ts TOOL_LIST.use_app).
  */
 export class AppUseToolkit extends AgentToolkit {
 	readonly name = 'app-use';
@@ -179,7 +193,11 @@ export class AppUseToolkit extends AgentToolkit {
 
 	private readonly host: AgentHost;
 	private readonly opts: AppUseOptions;
-	/** This turn's pages by manifest id: one open, or opening, per app. A failed open is dropped, so the next call tries again. */
+	/**
+	 * This turn's pages by app folder: one open, or opening, per folder. Not by manifest id: two folders may
+	 * share one, and each folder's code has its own boot approval. A failed open is dropped, so the next call
+	 * tries again.
+	 */
 	private readonly pages = new Map<string, Promise<AppPage>>();
 
 	/**
@@ -198,19 +216,22 @@ export class AppUseToolkit extends AgentToolkit {
 	 * check_app's lease (AppCheckOptions.lease), in this order: the user's attached preview; else this
 	 * turn's page of the app, once its boot and any use under way are done; else the host's own preview
 	 * for the check alone. Borrowing the page boots the app once for the turn, and checks the copy the
-	 * agent goes on using.
+	 * agent goes on using. `confirm` (the check's boot approval) reaches a preview the host boots, whose
+	 * first build asks it at its read.
 	 */
-	readonly leaseForCheck = async (app: PreviewApp, signal?: AbortSignal): Promise<PreviewLease> => {
-		// step: devSession lists only the user's own previews, never an agent's page
-		if (this.host.devSession(app.id)?.previewAttached) return this.host.leasePreview(app, signal);
-		const opening = this.pages.get(app.id);
+	readonly leaseForCheck = async (app: PreviewApp, signal?: AbortSignal, confirm?: () => Promise<void>): Promise<PreviewLease> => {
+		// step: devSession lists only the user's own previews, never an agent's page. It finds them by manifest
+		// id, which two folders may share, so only the user's preview of this very folder is lent
+		const users = this.host.devSession(app.id);
+		if (users?.previewAttached && (users.folder === undefined || users.folder === app.folder)) return this.host.leasePreview(app, signal, confirm);
+		const opening = this.pages.get(app.folder);
 		const page = opening ? await opening.catch(() => null) : null;
 		if (page) {
 			const lease = await page.lend(signal);
 			// step: a page that left the app has nothing to check, so the host boots one, unless the turn is over
 			if (lease.ok || this.opts.ended.aborted) return lease;
 		}
-		return this.host.leasePreview(app, signal);
+		return this.host.leasePreview(app, signal, confirm);
 	};
 
 	tools(): AgentTool[] {
@@ -236,7 +257,7 @@ export class AppUseToolkit extends AgentToolkit {
 		if (!open) throw new Error(WORDS.notHere);
 		const app = await this.appOf(args);
 		const actions = parseActions(args.actions);
-		return { act: actOf(app.id, actions), run: () => this.run(app, actions, open) };
+		return { act: actOf(app, actions), run: () => this.run(app, actions, open) };
 	}
 
 	/**
@@ -270,13 +291,18 @@ export class AppUseToolkit extends AgentToolkit {
 	 * runs anything, so the call drops it and opens a fresh copy, once, within the same deadline.
 	 */
 	private async usePage(app: PreviewApp, actions: readonly PageAction[], open: NonNullable<AgentHost['openAppPage']>, signal: AbortSignal): Promise<PageUse> {
-		const opening = this.pageOf(app, open);
+		// step: the boot approval again right before a build of the files: a page boots by building them, and a use catches up first
+		const given = this.opts.confirmBuild;
+		const confirm = given ? (): Promise<void> => given(app.id, `apps/${app.folder}`) : undefined;
+		await confirm?.();
+		const opening = this.pageOf(app, open, confirm);
 		try {
-			return await (await opening).use(actions, signal);
+			return await (await opening).use(actions, signal, confirm);
 		} catch (err) {
 			if (!(err instanceof PageGoneError)) throw err;
-			this.forget(app.id, opening);
-			return (await this.pageOf(app, open)).use(actions, signal);
+			this.forget(app.folder, opening);
+			await confirm?.();
+			return (await this.pageOf(app, open, confirm)).use(actions, signal, confirm);
 		}
 	}
 
@@ -284,21 +310,23 @@ export class AppUseToolkit extends AgentToolkit {
 	 * The turn's page of an app: the open one, or a new one tied to `ended`. Calls racing for the first page
 	 * share one boot.
 	 *
+	 * @param confirm - The folder's boot approval again: a new page's first build asks it right before it
+	 *   reads the files, and reads again when they changed meanwhile, so it runs only the approved revision.
 	 * @throws When the turn has ended, or the host could not open the page.
 	 */
-	private pageOf(app: PreviewApp, open: NonNullable<AgentHost['openAppPage']>): Promise<AppPage> {
+	private pageOf(app: PreviewApp, open: NonNullable<AgentHost['openAppPage']>, confirm?: () => Promise<void>): Promise<AppPage> {
 		if (this.opts.ended.aborted) return Promise.reject(new Error(WORDS.turnEnded));
-		const known = this.pages.get(app.id);
+		const known = this.pages.get(app.folder);
 		if (known) return known;
-		const opening = open(app, { lifetime: this.opts.ended, conversationId: this.opts.conversationId });
-		this.pages.set(app.id, opening);
-		opening.catch(() => this.forget(app.id, opening));
+		const opening = open(app, { lifetime: this.opts.ended, conversationId: this.opts.conversationId, ...(confirm ? { confirm } : {}) });
+		this.pages.set(app.folder, opening);
+		opening.catch(() => this.forget(app.folder, opening));
 		return opening;
 	}
 
 	/** Drops a page of the turn, unless a newer one has already taken its place (a racing call reopened first). */
-	private forget(appId: string, opening: Promise<AppPage>): void {
-		if (this.pages.get(appId) === opening) this.pages.delete(appId);
+	private forget(folder: string, opening: Promise<AppPage>): void {
+		if (this.pages.get(folder) === opening) this.pages.delete(folder);
 	}
 }
 
@@ -370,13 +398,15 @@ function isRef(text: string): text is ElementRef {
 }
 
 /**
- * The act the approval list rates: the app's manifest id, then each action kind once, in first use. Kept
- * small, because approval.ts keys passes by the params' JSON. TOOL_LIST.use_app makes it free when the
- * kinds are only wait_for, or none (a read).
+ * The act the approval list rates: the app's manifest id, its folder's workspace path, then each action
+ * kind once, in first use. Kept small, because approval.ts keys passes by the params' JSON. Every call
+ * first needs the folder's boot approval (Approvals.bootApproved: the page runs the app's code signed in
+ * as the user, so even a read is not free); then TOOL_LIST.use_app makes it free when the kinds are only
+ * wait_for, or none (a read).
  */
-function actOf(appId: string, actions: readonly PageAction[]): ToolAct {
+function actOf(app: PreviewApp, actions: readonly PageAction[]): ToolAct {
 	const kinds: PageActionKind[] = [...new Set(actions.map((action) => action.kind))];
-	return { name: USE_APP_TOOL, params: [appId, ...kinds] };
+	return { name: USE_APP_TOOL, params: [app.id, `apps/${app.folder}`, ...kinds] };
 }
 
 /**

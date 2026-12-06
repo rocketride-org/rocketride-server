@@ -43,6 +43,7 @@ import { Button } from 'shell';
 import { Modal } from 'shell';
 import { ConfirmDialog } from 'shell';
 import { Card } from 'shell';
+import { InputField } from 'shell';
 import { formatTime, formatDayTime } from 'shell';
 import { buttonize } from 'shared/utils/buttonize';
 import { SaveDroppedError } from 'shared/modules/vfs/stagedFileSystem';
@@ -232,10 +233,6 @@ const S = {
 		alignItems: 'baseline',
 		gap: 10,
 		paddingBottom: 8,
-	} as CSSProperties,
-	commentInput: {
-		...commonStyles.inputField,
-		width: '100%',
 	} as CSSProperties,
 	errorText: {
 		color: 'var(--rr-color-error)',
@@ -707,7 +704,7 @@ export const DeployPanel: React.FC<IDeployPanelProps> = ({ fetchLifecycle, deplo
 						Snapshots the current saved pipeline as immutable version v{nextVersion} in the org registry.
 						{requiresSave ? ' Your unsaved changes are saved first.' : ''}
 					</div>
-					<input style={S.commentInput} placeholder="What changed? (optional comment)" value={publishComment} onChange={(e) => setPublishComment(e.target.value)} disabled={busy} />
+					<InputField placeholder="What changed? (optional comment)" value={publishComment} onChange={(e) => setPublishComment(e.target.value)} disabled={busy} />
 					{error && <div style={S.errorText}>{error}</div>}
 				</Modal>
 			)}

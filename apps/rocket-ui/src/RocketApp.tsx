@@ -33,7 +33,7 @@ import React, { useCallback, useEffect, useMemo, useState, useRef } from 'react'
 import type { CSSProperties } from 'react';
 import type { ShellAppProps } from 'shell';
 import { commonStyles , parseToolDocUri } from 'shell';
-import { useShellConnection, useAuthUser, useWorkspace, useReport, DocTabs, DocSplitLayout, AppLayout, ConfirmDialog } from 'shell';
+import { useShellConnection, useAuthUser, useWorkspace, useReport, DocTabs, DocSplitLayout, AppLayout, ConfirmDialog, Button } from 'shell';
 import { AgentIcon } from 'shared/tools/agent/AgentIcon';
 import type { SidebarViewContainer } from 'shell';
 import { CodiconFiles, CodiconSourceControl, CodiconCircuitBoard, CodiconTypeHierarchy } from 'shared/components/icons/Codicon';
@@ -66,6 +66,7 @@ import { setAgentHost } from 'shared/modules/agent/host';
 import { SaveDroppedError } from 'shared/modules/vfs/stagedFileSystem';
 import { createRocketAgentHost, feedApprovalSettings } from './agent/agentHost';
 import { saveDocumentEditor } from './agent/editorControls';
+import { saveUntitledCanvas } from './surfaces/pipelines/canvasDocument';
 import { AGENT_ENABLED } from 'shared/tools/agent/enabled';
 import { registerRocketHostOps } from './ops/hostOps';
 import { registerRocketFsOps } from './ops/fsOps';
@@ -111,15 +112,6 @@ const styles = {
 		fontSize: 12,
 		color: 'var(--rr-text-secondary)',
 		fontFamily: 'var(--rr-font-family)',
-	} as CSSProperties,
-	statusAction: {
-		background: 'none',
-		border: '1px solid var(--rr-border-color)',
-		borderRadius: 4,
-		color: 'var(--rr-text-primary)',
-		cursor: 'pointer',
-		fontSize: 11.5,
-		padding: '2px 8px',
 	} as CSSProperties,
 	statusError: {
 		color: 'var(--rr-error-color, #d9534f)',
@@ -268,8 +260,8 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 				<span>
 					{pendingCount} uncommitted change{pendingCount === 1 ? '' : 's'} — saved to your workspace, not yet committed to the server.
 				</span>
-				<button style={styles.statusAction} onClick={() => { void commitAllPending(); }}>Commit all</button>
-				<button style={styles.statusAction} onClick={() => setDiscardConfirm(true)}>Discard all</button>
+				<Button variant="ghost" small onClick={() => { void commitAllPending(); }}>Commit all</Button>
+				<Button variant="ghost" small onClick={() => setDiscardConfirm(true)}>Discard all</Button>
 				{pendingError && <span style={styles.statusError}>{pendingError}</span>}
 			</div>
 		);
@@ -338,7 +330,7 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 
 		setReady(true);
 		} catch (err) {
-			console.error('[RocketApp] bootstrap failed:', err);
+			console.log('[RocketApp] bootstrap failed:', err);
 			if (!cancelled) setBootError(err instanceof Error ? err.message : String(err));
 		}
 		})();
@@ -499,12 +491,14 @@ const RocketAppReady: React.FC<{ docs: import('shell').Documents }> = ({ docs })
 			const editorId = group?.editorIds[group.activeEditorIndex];
 			const uri = editorId ? s.editors[editorId]?.documentUri : undefined;
 			if (!uri) return;
+			// step: an untitled pipeline has no file yet: its canvas opens Save As
+			if (saveUntitledCanvas(uri)) return;
 			// step: the active document's editor saves itself, at the version it loaded, and shows its
 			// own failure. Anything else is Documents' own save
 			const saving = saveDocumentEditor(getWorkspace().view, uri) ?? docs.saveActiveDocument();
 			// step: a save the user dropped while it waited its turn is their own doing, not a failure
 			saving.catch((err: unknown) => {
-				if (!(err instanceof SaveDroppedError)) console.warn(`[RocketApp] Saving ${uri} failed:`, err);
+				if (!(err instanceof SaveDroppedError)) console.log(`[RocketApp] Saving ${uri} failed:`, err);
 			});
 		};
 		window.addEventListener('tab:save', handler);

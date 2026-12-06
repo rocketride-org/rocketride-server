@@ -353,7 +353,7 @@ const SidebarProvider: React.FC = () => {
 						try {
 							await ensurePipeReadme(file, file.slice(file.lastIndexOf('/') + 1, -'.pipe'.length));
 						} catch (err) {
-							console.error('[SidebarProvider] starter README failed:', err);
+							console.log('[SidebarProvider] starter README failed:', err);
 							setActionError(`"${file}" was created, but its starter README could not be written: ${err instanceof Error ? err.message : String(err)}`);
 						}
 						break;
@@ -362,7 +362,7 @@ const SidebarProvider: React.FC = () => {
 				refresh();
 			} catch (err) {
 				// Constant format string (SAST rule): the action rides as an arg.
-				console.error('[SidebarProvider] action failed:', action, err);
+				console.log('[SidebarProvider] action failed:', action, err);
 				// The user asked for this action; a refusal (a bundle that already
 				// exists, a failed rename) is told in the dialog, not only logged.
 				setActionError(err instanceof Error ? err.message : String(err));
@@ -385,7 +385,7 @@ const SidebarProvider: React.FC = () => {
 				const filename = path.split('/').pop() ?? 'pipeline.pipe';
 				downloadJson(filename, pipeline);
 			} catch (err) {
-				console.error('[SidebarProvider] export failed:', err);
+				console.log('[SidebarProvider] export failed:', err);
 			}
 		},
 		[client, projectVfs]

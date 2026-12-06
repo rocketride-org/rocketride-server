@@ -269,7 +269,7 @@ export type { FirstUseRecord } from './components/workspace/prefsStore';
 export type { IGuidedTourProps, IGuidedTourStop, IGuidedTourCard } from './components/guided-tour/GuidedTour';
 // The dev-tool strip's one list (workspace/devToolPins) and an app's prefs
 // partition name: what a host's strip reads and writes through the prefs store
-export { applyContainerOrder, containerIdOf, readDevToolPins, readDevToolPinsOrDefault, storeToolIds, DEV_TOOL_PINS_KEY } from './workspace/devToolPins';
+export { applyContainerOrder, containerIdOf, readDevToolPins, readDevToolPinsOrDefault, storeToolIds, DEV_TOOL_PINS_KEY, BUILTIN_PIN_PREFIX, hasDevToolPins } from './workspace/devToolPins';
 export { appPartition } from './workspace/workspaceStore';
 
 // Tool host — host-wide capabilities beside the per-mount DevToolProps:
@@ -424,6 +424,9 @@ import { ChatInputField } from './components/chat/components/ChatInputField';
 import { MarkdownRenderer } from './components/chat/components/MarkdownRenderer';
 import { readmeImageAllowed } from './util/artifactUrl';
 import { useChatMessages } from './components/chat/hooks/useChatMessages';
+// The chat's turn controller (one turn at a time, a queue, Stop): the Agent
+// tab drives its chat through it, so it rides the barrel, not a deep path.
+import { TurnController } from './components/chat/turns/turnController';
 import { ConnectionCard, ConnectionCardAdd } from './components/connection-card/ConnectionCard';
 import { ConnectionManagerView } from './components/connection-manager/ConnectionManagerView';
 import { useDebouncedValue } from './hooks/useDebouncedValue';
@@ -501,6 +504,7 @@ export {
 	useDebouncedValue, useAnnouncements, formatBytes, formatDate,
 	formatDuration, formatDateValue,
 	ChatView, MessageList, MarkdownRenderer, useChatMessages, ChatInputField,
+	TurnController,
 	ConnectionCard, ConnectionCardAdd, ConnectionManagerView,
 	commonStyles,
 	applyTheme, isInVSCode, OAUTH_ROOT_URL,
@@ -525,6 +529,9 @@ export type { IStatusBadgeProps, IStatusDotProps, StatusVariant } from './compon
 export type { IChatViewProps, ChatMessage, UseChatMessagesOptions, TextResult } from './components/chat/types';
 export type { ChatMessageBody, ChatMessageBodyRenderer } from './components/chat/types';
 export type { ChatInputFieldProps } from './components/chat/components/ChatInputField';
+// A chat turn, its cards and its approval question: the Agent tab builds them.
+export type { ChatCard, ChatCardAction, ChatTurn, ChatAskCard, ChatAsking, ChatAskAnswer } from './components/chat/types';
+export type { TurnControllerOptions } from './components/chat/turns/turnController';
 export type { IConnectionCardProps, IConnectionCardAddProps } from './components/connection-card/ConnectionCard';
 export type { IConnectionManagerViewProps, IConnectionCardDisplay, IConnectionFormField } from './components/connection-manager/ConnectionManagerView';
 export type { IEmptyStateProps } from './components/empty-state/EmptyState';

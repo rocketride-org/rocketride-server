@@ -160,6 +160,12 @@ function evalPath(value: unknown, path: string): unknown {
 /** The outcome of reading JSON: the value, or a failure (JSON can itself be null). */
 export type Parsed = { ok: true; value: unknown } | { ok: false };
 
+/**
+ * Parses JSON without throwing.
+ *
+ * @param text - The text to parse.
+ * @returns The parsed value, or `{ ok: false }` when the text is not JSON.
+ */
 export function tryParse(text: string): Parsed {
 	try {
 		return { ok: true, value: JSON.parse(text) };
