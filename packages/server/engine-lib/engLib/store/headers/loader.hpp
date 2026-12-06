@@ -34,7 +34,12 @@ class ILoader {
 public:
     // Default constructor, really doesn't do anything
     ILoader() {}
-    ~ILoader() { target = {}; }
+
+    // Ends the endpoint when endLoad did not, so a node's endEndpoint,
+    // endInstance and endGlobal run once however the loader goes (R393).
+    // Out of line, so the endpoint's full type is visible, and it never
+    // throws
+    ~ILoader();
 
     // Begin load establishes the endpoint
     void beginLoad(const py::dict &pipes);

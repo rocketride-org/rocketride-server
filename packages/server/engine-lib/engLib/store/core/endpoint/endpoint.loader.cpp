@@ -154,8 +154,39 @@ void ILoader::beginLoad(const py::dict &pipes = py::dict()) {
 /**
  * @brief Cleans up and destroys the pipeline endpoint.
  */
+//-----------------------------------------------------------------
+/// @details
+///		Ends the endpoint this loader created, the way a task's owner
+///		ends one: endEndpointRetrying waits for a call still in flight
+///		and retries, bounded, so the node's endEndpoint, endInstance
+///		and endGlobal all run (R393).
+///
+///		Releasing the reference alone never ran any of them: nothing
+///		told the loader's nodes to release what they held, and the
+///		endpoint outlived the load. The reference is dropped either
+///		way, as every owner does, so a failed end cannot leave the
+///		loader holding an endpoint it has stopped using
+//-----------------------------------------------------------------
 void ILoader::endLoad() {
-    // Release the endpoint reference
+    if (!this->target) return;
+
+    auto ccode = this->target->endEndpointRetrying();
+    this->target = {};
+    if (ccode) throw APERRT(ccode, "Failed to end the loader's endpoint");
+}
+
+//-----------------------------------------------------------------
+/// @details
+///		A loader destroyed without endLoad ends its endpoint here, so
+///		the node's end runs once whichever way the loader goes. A
+///		destructor may not throw, so a failed end is logged and the
+///		reference dropped
+//-----------------------------------------------------------------
+ILoader::~ILoader() {
+    if (!this->target) return;
+
+    if (auto ccode = this->target->endEndpointRetrying())
+        LOG(Always, "The loader's endpoint did not end:", ccode);
     this->target = {};
 }
 }  // namespace engine::store

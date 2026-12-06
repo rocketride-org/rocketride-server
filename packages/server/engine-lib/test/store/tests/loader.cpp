@@ -1,0 +1,86 @@
+// =============================================================================
+// MIT License
+// Copyright (c) 2026 Aparavi Software AG
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in
+// all copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+// =============================================================================
+
+#include "../store.h"
+
+namespace {
+// What the loader builds: a webhook source alone, so the build needs nothing
+// beyond the nodes the engine ships
+const auto LOADER_PIPELINE = R"JSON({
+    "pipeline": {
+        "source": "s1",
+        "version": 1,
+        "components": [{"id": "s1", "provider": "webhook", "config": {}}]
+    }
+})JSON"_json;
+}  // namespace
+
+//-----------------------------------------------------------------------------
+// A loader OWNS the endpoint beginLoad creates, so it must END it, not merely
+// let go of it. endLoad dropped the reference and nothing else, so the node's
+// endEndpoint, endInstance and endGlobal never ran: nothing told the loader's
+// nodes to release what they held and the endpoint outlived the load (R393).
+//
+// Both cases hold the endpoint in a reference of their own, so it can be
+// looked at after the loader has let go: m_instanceStacks is empty only once
+// the end has actually run, which is the same thing the endpoint's own tests
+// assert of a task's end.
+//-----------------------------------------------------------------------------
+TEST_CASE("store::ILoader::endLoad ends the endpoint it created") {
+    engine::python::LockPython lock;
+    auto pipes = engine::python::pyjson::jsonToDict(LOADER_PIPELINE);
+
+    ILoader loader;
+    loader.beginLoad(pipes);
+    REQUIRE(loader.target);
+
+    auto endpoint = loader.target;
+    REQUIRE_FALSE(endpoint->m_instanceStacks.empty());
+
+    loader.endLoad();
+
+    // The reference is dropped, as it always was
+    REQUIRE_FALSE(loader.target);
+
+    // And the endpoint has ENDED. Before R393 this failed here: the stacks
+    // stayed, so the node was never told to release anything
+    REQUIRE(endpoint->m_instanceStacks.empty());
+}
+
+TEST_CASE("store::ILoader::a loader destroyed without endLoad still ends it") {
+    engine::python::LockPython lock;
+    auto pipes = engine::python::pyjson::jsonToDict(LOADER_PIPELINE);
+
+    ServiceEndpoint endpoint;
+    {
+        ILoader loader;
+        loader.beginLoad(pipes);
+        endpoint = loader.target;
+        REQUIRE(endpoint);
+        REQUIRE_FALSE(endpoint->m_instanceStacks.empty());
+    }
+
+    // The destructor ends it, so the node's end runs once however the loader
+    // goes; a destructor may not throw, so a failed end is logged there
+    REQUIRE(endpoint->m_instanceStacks.empty());
+}
