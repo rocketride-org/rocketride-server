@@ -2059,10 +2059,11 @@ class TaskMetrics:
         and the health lines (plan 4.4, and the busy window of R106) are noted
         for the report to send.
 
-        The window (its busy CPU, in-flight time and admitted bindings) is
-        read first and taken only once its charges are worked out
-        (``_take_window``): a failure on the way leaves all of it for the
-        next report, never lost.
+        The window (its busy CPU, in-flight time and admitted bindings) and
+        what each control's requests measured in it are read first and taken
+        only once its charges are worked out (``_take_window``, with each
+        control's ``seen``): a failure on the way leaves all of it for the
+        next report, split as it would have been, never lost.
 
         Residuals: on Windows, a child process that starts and exits between
         two samples is not measured, and on Linux a direct child reaped
@@ -2077,15 +2078,24 @@ class TaskMetrics:
 
         # Step 1: what each control measured since the last report: its closed
         # trees' final figures plus its open trees' running ones (a control
-        # with a tree open is never dropped, _prune_controls)
+        # with a tree open is never dropped, _prune_controls). What each has
+        # seen is committed with the window (commit_window), so a failure on
+        # the way leaves the deltas for the next report as it leaves the window
         opened = self._open_totals()
         self._open_controls = set(opened)
         deltas: Dict[str, Dict[str, float]] = {}
+        seen: Dict[str, Dict[str, float]] = {}
         for key, control in self._controls.items():
             running = opened.get(key, {})
             now = {name: control.closed.get(name, 0.0) + running.get(name, 0.0) for name in CONST_SPLIT_TIMERS}
             deltas[key] = {name: now[name] - control.seen.get(name, 0.0) for name in CONST_SPLIT_TIMERS}
-            control.seen = now
+            seen[key] = now
+
+        def commit_window() -> None:
+            # The window and what each control has seen of it, taken together
+            self._take_window(busy_ms, in_flight_ms, requests)
+            for key, now in seen.items():
+                self._controls[key].seen = now
 
         # Step 2: usage added from outside the snapshot, at the rates. What is
         # posted here comes off the owner's lines of a private engine, so no
@@ -2125,7 +2135,7 @@ class TaskMetrics:
         # Step 5: one payer (a @spec run, a listener, a scan) takes all of the
         # window's billable CPU; its requests are counted with no tokens
         if self.debit_remainder:
-            self._take_window(busy_ms, in_flight_ms, requests)
+            commit_window()
             self._owner_cpu_ms += busy_ms
             for key, count in requests.items():
                 self._post_requests(key, count)
@@ -2163,7 +2173,7 @@ class TaskMetrics:
         shares = self._bounded(shares, weights)
 
         # Step 7: the charges are worked out: the window is taken, then posted
-        self._take_window(busy_ms, in_flight_ms, requests)
+        commit_window()
         for trace_id, cpu_thread in tree_weighed.items():
             self._weighed.setdefault(trace_id, {})['cpu_thread'] = cpu_thread
         for key in deltas:

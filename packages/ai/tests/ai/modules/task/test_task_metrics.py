@@ -1690,6 +1690,35 @@ def test_a_shared_engines_cpu_is_split_by_its_requests_thread_cpu(fake_psutil, n
     debit.assert_not_awaited()
 
 
+def test_a_window_whose_split_fails_is_split_by_the_same_thread_cpu_when_retried(fake_psutil, no_gpu, monkeypatch):
+    """CodeRabbit (#3750, R516's AMWDU): the split fails once after each control's thread CPU was read; the retry splits 0.3 / 2.7.
+
+    On the code before, each control's ``seen`` was committed as its
+    thread CPU was read, before the window was taken: the retry found no
+    thread CPU in the window and split it by in-flight time instead, 1.5 /
+    1.5 here (both had a request in flight), moving 1.2 tokens from B to A.
+    """
+    tm, _, posts = _engine_metrics(fake_psutil, {1: 'a', 2: 'b'})
+    _window(tm, 3000.0, 0.0, t1=(200.0, 0.0, 0.0, False), t2=(1800.0, 0.0, 0.0, False))
+    note_health = tm._note_health
+    calls = []
+
+    def fails_once(deltas):
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError('the health lines failed')
+        note_health(deltas)
+
+    tm._note_health = fails_once
+    with pytest.raises(RuntimeError):
+        tm._bill_cpu()
+    assert _cpu_shares(posts) == {}  # nothing was charged by the failed split
+
+    tm._bill_cpu()
+
+    assert _cpu_shares(posts) == pytest.approx({'a': 0.3, 'b': 2.7})
+
+
 def test_a_requests_own_children_are_split_with_the_rest_not_charged_to_it(fake_psutil, no_gpu, monkeypatch):
     """A's 0.5 s child is split with the 0.6 s busy CPU by equal thread CPU: 0.55 s each, not 0.8 s to A.
 
