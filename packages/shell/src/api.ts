@@ -540,6 +540,7 @@ export type { IInputFieldProps } from './components/input-field/InputField';
 export type { IToggleGroupProps, IToggleGroupOption } from './components/toggle-group/ToggleGroup';
 export type { IChipProps, IChipAddProps } from './components/chip/Chip';
 export type { IDropZoneProps } from './components/drop-zone/DropZone';
+export type { IDroppedFile } from './components/drop-zone/droppedFiles';
 export type { ICardProps } from './components/card/Card';
 export type { IMiniCardProps, IMiniContainerProps } from './components/mini-card/MiniCard';
 export type { ISectionProps, ILabelValueProps } from './components/section/Section';

@@ -1002,6 +1002,8 @@ import type { IGuidedTourCard as Frozen_IGuidedTourCard } from '../contract/vers
 import type { IGuidedTourCard as Current_IGuidedTourCard } from './api';
 import type { IGuidedTourProps as Frozen_IGuidedTourProps } from '../contract/versions/v15';
 import type { IGuidedTourProps as Current_IGuidedTourProps } from './api';
+import type { IDroppedFile as Frozen_IDroppedFile } from '../contract/versions/v15';
+import type { IDroppedFile as Current_IDroppedFile } from './api';
 import type { TurnControllerOptions as Frozen_TurnControllerOptions } from '../contract/versions/v15';
 import type { TurnControllerOptions as Current_TurnControllerOptions } from './api';
 import type { TurnController as Frozen_TurnController } from '../contract/versions/v15';
@@ -2050,6 +2052,8 @@ const _t_IGuidedTourCard: Frozen_IGuidedTourCard = {} as Current_IGuidedTourCard
 void _t_IGuidedTourCard;
 const _t_IGuidedTourProps: Frozen_IGuidedTourProps = {} as Current_IGuidedTourProps;
 void _t_IGuidedTourProps;
+const _t_IDroppedFile: Frozen_IDroppedFile = {} as Current_IDroppedFile;
+void _t_IDroppedFile;
 const _t_TurnControllerOptions: Frozen_TurnControllerOptions = {} as Current_TurnControllerOptions;
 void _t_TurnControllerOptions;
 const _t_TurnController: Frozen_TurnController = {} as Current_TurnController;

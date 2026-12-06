@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV15 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-06T06:36:54.188Z
-// Source commit: da92b220a3fb99ffbb1f3ce3b4e51da80a95ae1d
+// Generated:     2026-12-06T17:23:01.782Z
+// Source commit: 53652309addccc1a6d125c1c7e716eceaaa3a2c9
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -15683,6 +15683,14 @@ export interface IButtonProps {
     mini?: boolean;
     /** Disable the button — dimmed and non-interactive. */
     disabled?: boolean;
+    /**
+     * Why the button is disabled. Only read while `disabled` is set: the
+     * button then stays focusable (`aria-disabled` instead of the native
+     * `disabled` attribute), ignores clicks, Enter and Space, and announces
+     * the reason as its description. It is also the tooltip unless `title`
+     * is given.
+     */
+    disabledReason?: string;
     /** Click handler. */
     onClick?: () => void;
     /** Button label / content. */
@@ -15712,7 +15720,7 @@ export interface IButtonProps {
  * @param props - {@link IButtonProps}.
  * @returns The button element.
  */
-export declare function Button({ variant, small, mini, disabled, onClick, children, title, pressed, ariaExpanded, ariaLabel }: IButtonProps): React$1.ReactElement;
+export declare function Button({ variant, small, mini, disabled, disabledReason, onClick, children, title, pressed, ariaExpanded, ariaLabel }: IButtonProps): React$1.ReactElement;
 /** Semantic state variant shared by {@link StatusBadge} and {@link StatusDot}. */
 export type StatusVariant = "success" | "info" | "warning" | "error" | "muted";
 /** Props for the {@link StatusBadge} component. */
@@ -15868,14 +15876,39 @@ export declare function Chip({ label, onRemove }: IChipProps): React$1.ReactElem
  * @returns The add-chip element.
  */
 export declare function ChipAdd({ label, onClick }: IChipAddProps): React$1.ReactElement;
+/**
+ * Folder traversal for {@link DropZone}: turns what a drop carries (loose
+ * files and whole folders) into one flat list of files, each with its path
+ * relative to the drop.
+ *
+ * Browsers expose dropped folders only through the non-standard entries API
+ * (`DataTransferItem.webkitGetAsEntry`). The entry types below are structural
+ * so the walk runs against fakes in tests and against the DOM's
+ * `FileSystemEntry` objects in the browser.
+ */
+/** A file delivered by a {@link DropZone}, with where it sat in the drop. */
+export interface IDroppedFile {
+    /** The file itself. */
+    file: File;
+    /** Its path relative to the drop, `/`-separated: `report.pdf` for a loose file, `docs/img/logo.png` inside a dropped folder. */
+    path: string;
+}
 /** Props for the {@link DropZone} component. */
 export interface IDropZoneProps {
     /** Primary prompt, e.g. "Drop documents here to ingest". */
     title: string;
     /** Optional secondary hint, e.g. "Supports PDF, TXT, MD, HTML, CSV". */
     hint?: string;
-    /** Fired with the dropped files. */
+    /** Fired with the dropped files. A dropped folder arrives as the browser gives it, not walked; use `onDroppedFiles` for its contents. */
     onFiles: (files: FileList) => void;
+    /**
+     * Fired with every dropped or picked file, dropped folders walked into
+     * their files, each with its path relative to the drop. When set it
+     * replaces `onFiles`, which is then never called. The picker selects
+     * files only, so a folder arrives by drop alone. A drop that yields no
+     * file (an empty folder, or nothing the browser would read) fires nothing.
+     */
+    onDroppedFiles?: (files: IDroppedFile[]) => void;
     /**
      * The slim one-row variant: an upload mark, the title and the hint on one
      * line, for a drop bar pinned under a thread.
@@ -15895,7 +15928,7 @@ export interface IDropZoneProps {
  * @param props - {@link IDropZoneProps}.
  * @returns The drop-zone element.
  */
-export declare function DropZone({ title, hint, onFiles, compact, highlighted, autoFocus }: IDropZoneProps): React$1.ReactElement;
+export declare function DropZone({ title, hint, onFiles, onDroppedFiles, compact, highlighted, autoFocus }: IDropZoneProps): React$1.ReactElement;
 /** Props for the {@link Card} component. */
 export interface ICardProps {
     /** Header content — a plain string title or a custom node. */
