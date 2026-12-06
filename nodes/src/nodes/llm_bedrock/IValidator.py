@@ -99,3 +99,10 @@ class IValidator(IValidatorBase):
                 warning(
                     "Enter a full Bedrock model identifier (e.g., 'anthropic.claude-3-7-sonnet-20250219-v1:0') or an ARN"
                 )
+            # An ARN does not name its provider, and a call without one is refused (F36): said at save, with
+            # no call to AWS (R418)
+            if is_arn and not str(config.get('modelProvider') or '').strip():
+                warning(
+                    'Amazon Bedrock: the model id is an ARN, which does not name its provider: set the custom '
+                    "model's Model provider (Anthropic, Meta, Amazon, ...)."
+                )
