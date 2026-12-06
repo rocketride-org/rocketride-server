@@ -76,29 +76,64 @@ whatever `RR_SUBPROCESS_ENV` says:
 
 - no `AWS_*`, `GOOGLE_*`, `AZURE_*`, `CLOUDSDK_*`, `GCE_*` or `KUBERNETES_*`
   variable passes, nor `MSI_ENDPOINT`, `MSI_SECRET`, `IDENTITY_ENDPOINT`,
-  `IDENTITY_HEADER`, the Hugging Face tokens or `HF_TOKEN_PATH`, even when
-  `RR_SUBPROCESS_ENV` names them; the task gets
+  `IDENTITY_HEADER`, the Hugging Face tokens or `HF_TOKEN_PATH`. An
+  `RR_SUBPROCESS_ENV` entry naming one of them exactly is not an error: the
+  task simply does not get it. The task gets
   `HF_HUB_DISABLE_IMPLICIT_TOKEN=1`, so the Hugging Face library attaches no
   token it finds by itself to its downloads
+- an `RR_SUBPROCESS_ENV` prefix that would have to be narrowed (a bare `*`,
+  or a prefix such as `AWS_*`, `A*`, `RR_*`, `HF_*` or `AWS_S3_*` that covers
+  or falls inside a variable or family it never passes) is refused: the
+  engine does not start, and no task starts, until the entry is replaced by
+  the names the tasks need. The error names the entry
 - a variable that passes only by a prefix (a `ROCKETRIDE_` one included) does
-  not pass when its name looks like a secret: a `_`-separated part of it is or
-  starts with `TOKEN`, `KEY`, `APIKEY`, `SECRET`, `PASSWORD`, `PASSWD`,
-  `CREDENTIAL` or `AUTH` (`TOKENIZERS_PARALLELISM`, `PIP_KEYRING_PROVIDER`,
-  `UV_KEYRING_PROVIDER` and `PYTHON_KEYRING_BACKEND` still pass)
-- a package index, find-links or proxy variable (`PIP_INDEX_URL`,
-  `PIP_EXTRA_INDEX_URL`, `PIP_FIND_LINKS`, `UV_INDEX_URL`,
+  not pass when its name looks like a secret: a whole `_`-separated part of it
+  is `TOKEN`, `TOKENS`, `AUTHTOKEN`, `APITOKEN`, `ACCESSTOKEN`,
+  `SESSIONTOKEN`, `BEARER`, `KEY`, `KEYS`, `APIKEY`, `APIKEYS`, `ACCESSKEY`,
+  `SECRETKEY`, `PRIVATEKEY`, `SECRET`, `SECRETS`, `CLIENTSECRET`, `PASSWORD`,
+  `PASSWORDS`, `PASSWD`, `PASS`, `PASSPHRASE`, `PWD`, `CREDENTIAL`,
+  `CREDENTIALS`, `CREDS` or `AUTH`. A part that only begins with one does not
+  count, so `TOKENIZERS_PARALLELISM`, `KEYBOARD_LAYOUT` and
+  `PIP_KEYRING_PROVIDER` pass. A name you list exactly in `RR_SUBPROCESS_ENV`
+  passes
+- a package index, find-links, mirror or proxy variable (`PIP_INDEX_URL`,
+  `PIP_EXTRA_INDEX_URL`, `PIP_FIND_LINKS`, `PIP_PROXY`, `UV_INDEX_URL`,
   `UV_EXTRA_INDEX_URL`, `UV_DEFAULT_INDEX`, `UV_INDEX`, `UV_FIND_LINKS`,
-  `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `FTP_PROXY`) does not pass when a
-  URL in it carries a user name or password
+  `UV_PYTHON_INSTALL_MIRROR`, `UV_PYPY_INSTALL_MIRROR`, `UV_PUBLISH_URL`,
+  `UV_PUBLISH_CHECK_URL`, `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`,
+  `FTP_PROXY`) holding a URL with a user name or password in it is refused:
+  the engine does not start, and no task starts, until it is set without
+  credentials or unset. Leaving it out would send package installs to the
+  public index, or out without the proxy. The error names the variable,
+  never its value. Any `@` after a URL's scheme counts, so write an `@` in a
+  path as `%40`
 - a pipeline's own arguments carry options only: any other argument is not
-  passed to the task
+  passed to the task. An argument holding `$ENV[` (any case) refuses the run,
+  and so does a `--trace` value written in anything but letters, digits and
+  `_ . , : + = -`; the same holds for the `trace` parameter of `POST /task`
+- a secure parameter (a component's `secureParameters` token) in the old
+  format, which every engine build can decrypt, refuses the run: open the
+  pipe and save it again, and the engine encrypts it with the deployment's
+  `RR_PARAM_TOKEN_SECRET`
+- a secure parameter whose decrypted value holds `$ENV[`, or fills a
+  placeholder whose value does, refuses the run, like any other value
+
+On every engine, a pipeline's own copy of an option the engine sets on a
+task's command line is not passed to the task: `--autoterm`, `--monitor`,
+`--data_port`, `--data_host`, `--data_token_sha256`, `--oauth-broker`,
+`--media-ffmpeg`, `--media-ffmpeg-timeout` and `--dumps`, written with `=` or
+as two arguments, in any case. Its own `--modelserver` is dropped where the
+engine names a model server, and on a hosted engine always.
 
 Three server settings reach a task without being in its environment. The
 server reads `RR_OAUTH_BROKER_URL` (a self-hosted OAuth broker),
 `RR_MEDIA_FFMPEG` (the FFmpeg executable the media nodes run) and
 `RR_MEDIA_FFMPEG_TIMEOUT` (the bound on each FFmpeg encode, in seconds) from
 its own environment and hands each to every task as a command-line flag; no
-task sees them in its environment.
+task sees them in its environment. An engine whose `RR_OAUTH_BROKER_URL` is
+not an `https://` URL with a host, or carries a user name or password,
+refuses to start, self-hosted included, and names the setting, never its
+value.
 
 An engine started with a retired spelling of one of its own settings refuses
 to start and names the replacement (`ROCKETRIDE_MOCK` is now `RR_MOCK`; the
@@ -112,7 +147,7 @@ to start.
 
 | Variable            | Effect                                                                                                                                                                                                                                                                                           |
 | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `RR_SUBPROCESS_ENV` | Extra variables to pass to tasks: names separated by commas or spaces, a trailing `*` for a prefix (`SLACK_BOT_TOKEN,GH_*`). A bare `*` passes the whole environment except the three `ROCKETRIDE_DB_` variables the engine removes (listed above) and the names below; use a bare `*` only on a single-user install. A hosted engine refuses to start a task under a bare `*`, or under a prefix that covers a variable it never passes (such as `AWS_*`, `RR_*` or `HF_*`), and names the entry. |
+| `RR_SUBPROCESS_ENV` | Extra variables to pass to tasks: names separated by commas or spaces, a trailing `*` for a prefix (`SLACK_BOT_TOKEN,GH_*`). A bare `*` passes the whole environment except the three `ROCKETRIDE_DB_` variables the engine removes (listed above) and the names below; use a bare `*` only on a single-user install. A hosted engine refuses to start, and refuses every task, under a bare `*`, or under a prefix that covers a variable it never passes (such as `AWS_*`, `RR_*` or `HF_*`), and names the entry. |
 | `RR_PROC_PRIVATE`   | `1` makes the engine and each task restrict their sensitive `/proc/<pid>` entries (environment, memory, open files) to root. Linux only. Hosted engines turn this on automatically.                                                                                                              |
 | `RR_DUMPABLE`       | Linux only. The engine and each task clear their dumpable flag as they start, so the kernel writes no core dump of their memory (also through a piped `core_pattern`), their sensitive `/proc/<pid>` entries are root-only, and a same-user debugger cannot attach. `1` keeps the flag, for development; hosted engines ignore it, and `RR_PROC_PRIVATE=1` overrides it. |
 

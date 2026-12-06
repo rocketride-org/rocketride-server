@@ -55,10 +55,12 @@ reads an environment variable for them.
 
 The engine passes them as it starts the task (ai.modules.task.launcher). A pipeline's own
 args can add ``--hosted`` or ``--shared-host``, which only makes the task stricter; the
-engine skips a pipeline's own ``--oauth-broker``, ``--media-ffmpeg`` and
-``--media-ffmpeg-timeout`` (task_engine ``CONST_OPERATOR_ONLY_ARGS``): those are the
-operator's. On a hosted or shared-host engine it skips a pipeline's own
-``--modelserver`` too (``CONST_SHARED_ENGINE_ONLY_ARGS``). Standard library only: nodes and ``_depends_hooks.py`` files import this,
+engine skips a pipeline's own copy of every other option it sets for a task (the data
+channel's, ``--autoterm``, ``--monitor``, ``--oauth-broker``, ``--media-ffmpeg``,
+``--media-ffmpeg-timeout``; launcher ``CONST_ENGINE_SET_ARGS``, task_engine
+``CONST_OPERATOR_ONLY_ARGS``), with its value when written as two tokens: those are
+the operator's. ``--modelserver`` is skipped wherever the engine names a model server,
+and always on a hosted or shared-host engine (``CONST_SHARED_ENGINE_ONLY_ARGS``). Standard library only: nodes and ``_depends_hooks.py`` files import this,
 and importing ``ai`` or ``ai.common`` would run ``depends()``.
 """
 

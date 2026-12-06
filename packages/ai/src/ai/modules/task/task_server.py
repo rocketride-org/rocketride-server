@@ -163,7 +163,9 @@ from .task_engine import (
     component_facts,
     db_access,
     db_identity,
+    decoded_parameter_refusal,
     hosted_refusal,
+    legacy_parameter_token_refusal,
     resolve_parameter_tokens,
     secure_parameter_nodes,
 )
@@ -5499,7 +5501,14 @@ class TaskServer(DAPBase):
 
         Raises:
             TaskError: TASK_ENGINE_START_FAILED when the spec cannot be keyed.
+            ValueError: On a hosted engine, a secure parameter in the original
+                token format, or one whose decoded value holds the engine's
+                ``$ENV[...]`` macro (the pre-launch refusal's words).
         """
+        # Step 0: on a hosted engine, a token in the original format is refused before anything is decoded
+        refusal = legacy_parameter_token_refusal(control.pipeline)
+        if refusal:
+            raise ValueError(refusal)
         try:
             # Step 1: the content. Parameter tokens are decoded here when the
             # deployment secret is set: the config rides the open as plain
@@ -5516,6 +5525,11 @@ class TaskServer(DAPBase):
                 address=control.address,
                 engineKey='',
             ) from exc
+        # Step 1a: on a hosted engine, the decoded values, filled from the control's own, may not hold the
+        # engine's $ENV[...] macro either: the pre-launch refusal read them still encoded (R468 (b))
+        refusal = decoded_parameter_refusal(spec, control.env)
+        if refusal:
+            raise ValueError(refusal)
         # Step 2: the engine properties. Policy outside @spec; a @spec call's
         # own threads/args, when they depart from policy, key an engine of
         # their own
@@ -5949,6 +5963,15 @@ class TaskServer(DAPBase):
             # Step 1c: kept only when no restart began while it was asked
             if control.pipeline is asked_for and control.restarting is None:
                 break
+
+        # Step 1d: the pre-launch refusals again, as _build_spec's Step 7 words them, on the spec and values the
+        # engine is about to start with. A shared engine's own start sees only its shape, so this is the check
+        # between a dormant control and its new engine; the rules are read now (the engine's environment, the
+        # node definitions, whether it is hosted), not when the control was first admitted. No await since
+        # Step 1c, so the spec checked is the one captured below
+        refusal = hosted_refusal(resolve_pipeline_env(control.pipeline, control.env))
+        if refusal:
+            raise ValueError(refusal)
         control.db_approved = approved
 
         # Step 2: the engine to start or join: the one a restart moved the

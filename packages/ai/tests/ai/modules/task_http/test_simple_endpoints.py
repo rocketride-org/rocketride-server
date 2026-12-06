@@ -17,6 +17,7 @@ import sys
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -25,6 +26,9 @@ import ai.modules.task_http  # noqa: F401 (load the package)
 task_status_mod = sys.modules['ai.modules.task_http.task_status']
 task_cancel_mod = sys.modules['ai.modules.task_http.task_cancel']
 task_exec_mod = sys.modules['ai.modules.task_http.task_exec']
+
+#: The header every request presents
+_AUTH = {'authorization': 'Bearer ak_test'}
 
 
 # ---------------------------------------------------------------------------
@@ -277,3 +281,50 @@ def test_task_execute_on_loopback_engine_keeps_sdk_env(monkeypatch, tmp_path):
 
     assert calls['ctor'].get('env') is None
     assert calls['execute']['env']['ROCKETRIDE_TEST_KEY'] == 'server-value'
+
+
+def _hosted(monkeypatch, hosted):
+    """Make the engine hosted, or not, as task_engine._is_saas_engine tells it."""
+    import ai.modules.task.task_engine as engine
+
+    monkeypatch.setattr(engine, '_is_saas_engine', lambda: hosted)
+
+
+@pytest.mark.parametrize('trace', ['$ENV[ROCKETRIDE_OPENAI_KEY]', 'x$env[HOME]', '%trace%', 'a;b', 'a b'])
+def test_task_execute_on_a_hosted_engine_refuses_a_trace_that_is_no_trace_level(monkeypatch, trace):
+    """Item 5: on a hosted engine a trace holding $ENV[ (any case), or not written as a trace level, refuses the
+    run in words, never quoting it; a self-hosted engine forwards it as before.
+    """
+    client = MagicMock()
+    client.connect = AsyncMock()
+    client.disconnect = AsyncMock()
+    client.use = AsyncMock(return_value={'token': 'tk_new'})
+    monkeypatch.setattr(task_exec_mod, 'RocketRideClient', MagicMock(return_value=client))
+    app = _build_app(task_exec_mod.task_Execute, path='/exec', method='POST')
+
+    _hosted(monkeypatch, True)
+    r = TestClient(app).post('/exec', params={'trace': trace}, json={'components': []}, headers=_AUTH)
+    assert r.status_code == 400
+    assert 'hosted engine' in r.text and 'OPENAI' not in r.text and 'HOME' not in r.text
+    client.use.assert_not_awaited()
+
+    _hosted(monkeypatch, False)
+    r = TestClient(app).post('/exec', params={'trace': trace}, json={'components': []}, headers=_AUTH)
+    assert r.status_code == 200
+    assert client.use.await_args.kwargs['args'] == [f'--trace={trace}']
+
+
+@pytest.mark.parametrize('trace', ['debugOut', 'Dev', 'a,b'])
+def test_task_execute_on_a_hosted_engine_forwards_a_trace_level(monkeypatch, trace):
+    """Item 5: a trace level passes on a hosted engine."""
+    client = MagicMock()
+    client.connect = AsyncMock()
+    client.disconnect = AsyncMock()
+    client.use = AsyncMock(return_value={'token': 'tk_new'})
+    monkeypatch.setattr(task_exec_mod, 'RocketRideClient', MagicMock(return_value=client))
+    _hosted(monkeypatch, True)
+
+    app = _build_app(task_exec_mod.task_Execute, path='/exec', method='POST')
+    r = TestClient(app).post('/exec', params={'trace': trace}, json={'components': []}, headers=_AUTH)
+    assert r.status_code == 200
+    assert client.use.await_args.kwargs['args'] == [f'--trace={trace}']

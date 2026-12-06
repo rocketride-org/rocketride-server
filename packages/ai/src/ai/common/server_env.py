@@ -73,7 +73,7 @@ MEDIA_FFMPEG_TIMEOUT_SETTING = 'RR_MEDIA_FFMPEG_TIMEOUT'
 # ==== The startup check ==========================================================
 
 
-def check_server_environment(environ: Optional[Mapping[str, str]] = None) -> None:
+def check_server_environment(environ: Optional[Mapping[str, str]] = None, *, hosted: bool = False) -> None:
     """
     Refuse to start with a retired spelling of a server setting (``RENAMED_SETTINGS``), or a bad OAuth broker URL.
 
@@ -83,12 +83,22 @@ def check_server_environment(environ: Optional[Mapping[str, str]] = None) -> Non
     read (``oauth_broker_url``), so a bad one stops the server at start rather
     than failing every task it would have been handed to.
 
+    On a hosted engine, whose every task shares its host, the environment its
+    tasks would be handed is checked too, with the words each task's start
+    would refuse in (task_engine ``subprocess_env_refusals``): an
+    ``RR_SUBPROCESS_ENV`` entry the engine would have to narrow, and a package
+    index or proxy variable carrying a user name or password. Each task's start
+    checks again, as a guard.
+
     Args:
         environ: The environment to check (default: this process's).
+        hosted: The server is the hosted engine (task_engine ``_is_saas_engine``:
+            its ``--saas`` startup argument or its account's ``saas`` capability).
 
     Raises:
         EnvironmentError: Naming every retired variable that is set and what
-            replaced it, and a bad ``RR_OAUTH_BROKER_URL`` (never its value).
+            replaced it, a bad ``RR_OAUTH_BROKER_URL`` (never its value), and on
+            a hosted engine every refusal its tasks' environment would meet.
     """
     environ = os.environ if environ is None else environ
 
@@ -101,7 +111,14 @@ def check_server_environment(environ: Optional[Mapping[str, str]] = None) -> Non
     except ValueError as e:
         problems.append(str(e))
 
-    # Step 3: one error naming them all, so one restart fixes the whole list
+    # Step 3: on a hosted engine, what every task's start would refuse its environment for. Imported here: the
+    # task engine imports this module, and by the time the server checks, it has been loaded
+    if hosted:
+        from ai.modules.task.task_engine import subprocess_env_refusals
+
+        problems.extend(refusal.rstrip('.') for refusal in subprocess_env_refusals(environ))
+
+    # Step 4: one error naming them all, so one restart fixes the whole list
     if problems:
         raise EnvironmentError('; '.join(problems) + ' — update the deployment configuration.')
 

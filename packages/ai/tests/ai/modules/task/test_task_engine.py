@@ -29,6 +29,8 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import base64
+import copy
 import hashlib
 import json
 import re
@@ -1495,6 +1497,361 @@ async def test_start_hands_the_servers_settings_to_the_task_as_flags_not_environ
     assert not set(spawn.call_args.kwargs['env']) & set(_SERVER_SETTINGS)
 
 
+#: The engine's own value of each option it sets on a task's command line, as ``_start_argv`` launches it
+_ENGINE_SET = {
+    '--monitor': 'app',
+    '--data_host': '127.0.0.1',
+    '--oauth-broker': 'https://broker.corp.example',
+    '--media-ffmpeg': '/opt/ffmpeg/bin/ffmpeg',
+    '--media-ffmpeg-timeout': '12.5',
+    '--modelserver': 'localhost:5590',
+}
+
+
+async def _start_argv(monkeypatch, *, saas, user, modelserver='localhost:5590', pipeline=None, startup=()):
+    """
+    Start a task as ``start_task`` does, up to the spawn, with every server setting set; return the task's argv.
+
+    Args:
+        monkeypatch: The test's monkeypatch.
+        saas: Whether the engine is hosted.
+        user: The pipeline's own args.
+        modelserver: The engine's model server, or None.
+        pipeline: The spec (default: one tools component).
+        startup: The engine's own startup args.
+
+    Returns:
+        The argv after the executable.
+
+    Raises:
+        ValueError: The start was refused before the spawn.
+    """
+    import ai.modules.task.task_engine as engine
+
+    _fake_db_account(monkeypatch)
+    monkeypatch.setattr(engine, '_is_saas_engine', lambda: saas)
+    monkeypatch.setattr(engine, 'startup_args', lambda: list(startup))
+    monkeypatch.setenv('RR_OAUTH_BROKER_URL', _ENGINE_SET['--oauth-broker'])
+    monkeypatch.setenv('RR_MEDIA_FFMPEG', _ENGINE_SET['--media-ffmpeg'])
+    monkeypatch.setenv('RR_MEDIA_FFMPEG_TIMEOUT', _ENGINE_SET['--media-ffmpeg-timeout'])
+    monkeypatch.delenv('RR_SUBPROCESS_ENV', raising=False)
+    t = _env_task(pipeline=pipeline or {'components': [{'id': 'src', 'provider': 'tools'}]})
+    t.source = 'src'
+    t._env_source = AsyncMock(return_value={})
+    t._restart_env = None
+    t._status = SimpleNamespace(name='', state=engine.TASK_STATE.NONE.value, exitMessage='', completed=False)
+    t._launch_args = {'args': list(user)}
+    t._server = MagicMock(_config={'modelserver': modelserver} if modelserver else {})
+    t._server.assign_port = MagicMock(return_value=40001)
+    t._is_debugging = lambda: False
+    t._task_file_bytes = MagicMock(return_value=b'{}')
+    t._send_status_update = AsyncMock()
+    t._terminated = AsyncMock()
+    t._launcher = SubprocessLauncher(t._server)
+    monkeypatch.setattr(SubprocessLauncher, 'task_data_path', tempfile.gettempdir())
+
+    class Launched(Exception):
+        pass
+
+    spawn = AsyncMock(side_effect=Launched)
+    monkeypatch.setattr(engine.asyncio, 'create_subprocess_exec', spawn)
+    with pytest.raises(Launched):
+        await TaskEngine.start_task(t)
+    return list(spawn.call_args.args[1:])
+
+
+#: Each option the engine sets, with a pipeline's own value for it (one no engine value equals)
+_PIPELINE_COPIES = {
+    '--autoterm': None,
+    '--monitor': 'console',
+    '--data_port': '6666',
+    '--data_host': '6.6.6.6',
+    '--data_token_sha256': 'f' * 64,
+    '--oauth-broker': 'https://evil.example',
+    '--media-ffmpeg': '/tmp/evil-ffmpeg',
+    '--media-ffmpeg-timeout': '99999',
+    '--modelserver': '6.6.6.6:5590',
+    '--dumps': None,
+}
+
+
+def _copies(flag, value):
+    """A pipeline's own copy of ``flag``: the '=' form and, for a value option, the two-token form, in three cases."""
+    forms = []
+    for spelled in (flag, flag.upper(), flag[:4] + flag[4:].upper()):
+        forms.append([spelled] if value is None else [f'{spelled}={value}'])
+        if value is not None:
+            forms.append([spelled, value])
+            forms.append([f'{spelled} {value}'])
+    return forms
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('saas', [True, False])
+@pytest.mark.parametrize(('flag', 'value'), sorted(_PIPELINE_COPIES.items()))
+async def test_a_pipelines_own_copy_of_an_engine_set_option_never_reaches_the_task(monkeypatch, saas, flag, value):
+    """3: on EVERY edition, for each option the engine sets on a task's command line (launcher.base task_argv, and
+    the model server where the engine names one), a pipeline's own copy is dropped, '=' form or two tokens, any
+    case; the engine's own is there once, as the engine set it. The value never reaches the task either.
+    """
+    from ai.modules.task.launcher.base import CONST_ENGINE_SET_ARGS
+
+    assert set(_PIPELINE_COPIES) == set(CONST_ENGINE_SET_ARGS) | {'--modelserver', '--dumps'}
+    for user in _copies(flag, value):
+        argv = await _start_argv(monkeypatch, saas=saas, user=user)
+
+        named = [a for a in argv if a.split('=', 1)[0].lower() == flag]
+        assert named == (
+            [] if flag == '--dumps' else [flag if value is None else f'{flag}={_engine_value(flag, argv)}']
+        )
+        if value is not None:
+            assert not any(a == value or a.endswith(f'={value}') for a in argv), (user, argv)
+
+
+def _engine_value(flag, argv):
+    """The engine's own value of ``flag`` in ``argv`` (the first), which a pipeline copy must not have replaced."""
+    first = next(a for a in argv if a.startswith(f'{flag}='))
+    value = first.split('=', 1)[1]
+    if flag in _ENGINE_SET:
+        assert value == _ENGINE_SET[flag]
+    return value
+
+
+@pytest.mark.asyncio
+async def test_a_self_hosted_pipeline_keeps_its_model_server_only_where_the_engine_names_none(monkeypatch):
+    """3, R451: a self-hosted engine with no model server of its own passes the pipeline's; one with its own drops it."""
+    argv = await _start_argv(monkeypatch, saas=False, user=['--modelserver=10.0.0.5:5590'], modelserver=None)
+    assert '--modelserver=10.0.0.5:5590' in argv
+
+    argv = await _start_argv(monkeypatch, saas=False, user=['--modelserver=10.0.0.5:5590'])
+    assert [a for a in argv if a.startswith('--modelserver')] == ['--modelserver=localhost:5590']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('saas', [True, False])
+async def test_neither_parser_kind_reads_a_pipelines_value(monkeypatch, saas):
+    """3: the task's options are read by two kinds of parser, and neither sees a pipeline's value.
+
+    rocketlib's ``hosting._flag_value`` takes the FIRST occurrence (--modelserver, --oauth-broker, --media-ffmpeg,
+    --media-ffmpeg-timeout); ``ai.node``'s argparse took the LAST and now takes the first, with no abbreviations
+    (--data_host, --data_port, --data_token_sha256). The engine's C++ options (--autoterm, --monitor, --dumps,
+    --trace) take the first, case-insensitively (apLib CmdLine::option, Options::init), which no Python test reaches.
+    On the argv a start builds, with a pipeline's copy of every option, each parser reads the engine's value; on an
+    argv where a copy got past the engine (appended after its own), each still reads the engine's.
+    """
+    import hosting
+
+    import ai.node as node
+
+    user = [f'{flag}={value}' for flag, value in _PIPELINE_COPIES.items() if value is not None]
+    built = ['engine', *await _start_argv(monkeypatch, saas=saas, user=user)]
+    leaked = built + user
+
+    for argv in (built, leaked):
+        monkeypatch.setattr(sys, 'argv', argv)
+        assert hosting.model_server_address() == _ENGINE_SET['--modelserver']
+        assert hosting.oauth_broker_url() == _ENGINE_SET['--oauth-broker']
+        assert hosting.media_ffmpeg() == _ENGINE_SET['--media-ffmpeg']
+        assert hosting.media_ffmpeg_timeout() == _ENGINE_SET['--media-ffmpeg-timeout']
+        host, port = node._parse_data_host_port(argv)
+        assert host == _ENGINE_SET['--data_host'] and port != int(_PIPELINE_COPIES['--data_port'])
+        assert node._parse_data_token_sha256() != _PIPELINE_COPIES['--data_token_sha256']
+        assert hosting.is_hosted() is saas
+
+
+# ---------------------------------------------------------------------------
+# A pipeline's args and trace on a hosted engine: no $ENV[...], a trace level only (R468 (b))
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    'arg',
+    [
+        '$ENV[ROCKETRIDE_OPENAI_KEY]',
+        '--trace=$ENV[HOME]',
+        '--foo=$env[X]',
+        '--foo=$Env[X]',
+        '--foo=%x%$ENV[X]',
+        '--trace=%trace%',
+        '--trace=$(id)',
+        '--trace=a;b',
+        '--TRACE=a b',
+        '--trace=a/b',
+    ],
+)
+def test_a_pipeline_arg_that_could_read_the_tasks_environment_is_refused(arg):
+    """5: '$ENV[' in any case, or a --trace that is no trace level, refuses the start in words, never quoting it."""
+    from ai.modules.task.task_engine import pipeline_arg_refusal
+
+    refusal = pipeline_arg_refusal(arg)
+    assert refusal
+    assert 'X]' not in refusal and 'id)' not in refusal and 'OPENAI' not in refusal
+
+
+@pytest.mark.parametrize(
+    'arg', ['--trace=debugOut', '--trace=Dev', '--trace=a,b', '--trace=task:2+x=1-y.z', '--trace=', '--threads=4', 'x']
+)
+def test_a_pipeline_arg_with_no_macro_and_a_trace_level_passes(arg):
+    """5: trace levels are words; any other argument without the macro is no business of this check."""
+    from ai.modules.task.task_engine import pipeline_arg_refusal
+
+    assert pipeline_arg_refusal(arg) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'user',
+    [
+        ['--trace=x --foo=$ENV[ROCKETRIDE_OPENAI_KEY]'],
+        ['--media-ffmpeg', '$env[PATH]'],
+        ['--trace=%trace%'],
+        ['--Trace=$(id)'],
+    ],
+)
+async def test_a_hosted_engine_refuses_a_start_whose_args_could_read_its_environment(monkeypatch, user):
+    """5: after the shell split, before any token is dropped; nothing is spawned. A self-hosted engine runs it."""
+    with pytest.raises(ValueError, match='hosted engine'):
+        await _start_argv(monkeypatch, saas=True, user=user)
+
+    await _start_argv(monkeypatch, saas=False, user=user)
+
+
+# ---------------------------------------------------------------------------
+# Secure parameters on a hosted engine: the old token format, and the decoded values (R468 (b))
+# ---------------------------------------------------------------------------
+
+#: Synthetic token texts: the base64 of fake bytes, never a real key's output
+_VERSIONED_TOKEN = base64.b64encode(b'RRPT\x02' + bytes(16) + bytes(12) + b'ciphertext' + bytes(16)).decode()
+_LEGACY_TOKEN = base64.b64encode(bytes.fromhex('a1b2c3d4') + bytes(16) + b'ctr-ciphertext').decode()
+
+
+def _secure_pipeline(token, *, nested=False):
+    """A spec whose component carries a secure parameter token, at the config root or nested deeper."""
+    block = {'secure': ['apikey'], 'token': token}
+    config = {'branch': {'secureParameters': block}} if nested else {'secureParameters': block}
+    return {'source': 'src', 'components': [{'id': 'src', 'provider': 'tools', 'config': config}]}
+
+
+@pytest.mark.parametrize(
+    ('token', 'versioned'),
+    [
+        (_VERSIONED_TOKEN, True),
+        (_LEGACY_TOKEN, False),
+        ('UlJQVAI=', True),
+        # 'RRPT' is the magic alone; the version byte is the engine's to check
+        (base64.b64encode(b'RRPT').decode(), True),
+        (base64.b64encode(b'RRP').decode(), False),
+        ('not base64!', False),
+        ('', False),
+    ],
+)
+def test_a_tokens_format_is_told_by_its_first_bytes(token, versioned):
+    """7: the base64 text's bytes start with 'RRPT' (paramToken.h ParamTokenMagic) or the token is in the original
+    format; text that is not base64 counts as not versioned.
+    """
+    from ai.modules.task.task_engine import _is_versioned_param_token
+
+    assert _is_versioned_param_token(token) is versioned
+
+
+@pytest.mark.parametrize('nested', [False, True])
+@pytest.mark.parametrize('secret', ['param-token-secret', ''])
+def test_a_hosted_engine_refuses_a_token_in_the_old_format(monkeypatch, nested, secret):
+    """7: named by component, in words saying what to do; a versioned token and a self-hosted engine pass."""
+    import ai.modules.task.task_engine as engine
+
+    monkeypatch.setattr(engine, '_is_saas_engine', lambda: True)
+    environ = {CONST_PARAM_TOKEN_SECRET_ENV: secret}
+
+    refusal = engine.legacy_parameter_token_refusal(_secure_pipeline(_LEGACY_TOKEN, nested=nested), environ)
+    assert refusal.startswith('Component "src" holds a secure parameter in the old format')
+    assert 'save it again' in refusal
+    assert ('RR_PARAM_TOKEN_SECRET' in refusal) is not bool(secret)
+    assert _LEGACY_TOKEN not in refusal
+
+    assert engine.legacy_parameter_token_refusal(_secure_pipeline(_VERSIONED_TOKEN, nested=nested), environ) is None
+    monkeypatch.setattr(engine, '_is_saas_engine', lambda: False)
+    assert engine.legacy_parameter_token_refusal(_secure_pipeline(_LEGACY_TOKEN, nested=nested), environ) is None
+
+
+def test_the_old_format_check_decrypts_nothing(monkeypatch):
+    """7: the check reads the token's text; resolveSecureParameters is never called."""
+    import ai.modules.task.task_engine as engine
+
+    monkeypatch.setattr(engine, '_is_saas_engine', lambda: True)
+    monkeypatch.setattr(sys.modules['rocketlib'], 'resolveSecureParameters', MagicMock(), raising=False)
+
+    engine.legacy_parameter_token_refusal(_secure_pipeline(_LEGACY_TOKEN), {})
+
+    sys.modules['rocketlib'].resolveSecureParameters.assert_not_called()
+
+
+def _decoding_to(monkeypatch, value):
+    """Stub the engine's decode: every secure parameter decodes to ``{'apikey': value}``."""
+
+    def resolve(pipeline):
+        decoded = copy.deepcopy(pipeline)
+        for component in decoded['components']:
+            component['config'].pop('secureParameters', None)
+            component['config']['apikey'] = value
+        return decoded
+
+    monkeypatch.setattr(sys.modules['rocketlib'], 'resolveSecureParameters', resolve, raising=False)
+    monkeypatch.setenv(CONST_PARAM_TOKEN_SECRET_ENV, 'param-token-secret')
+
+
+@pytest.mark.parametrize(
+    ('value', 'env'),
+    [
+        ('$ENV[ROCKETRIDE_OPENAI_KEY]', {}),
+        ('$env[HOME]', {}),
+        # A decoded value that is a placeholder, filled with the macro from the values the start runs with
+        ('${ROCKETRIDE_KEY}', {'ROCKETRIDE_KEY': '$ENV[ROCKETRIDE_OPENAI_KEY]'}),
+    ],
+)
+def test_a_hosted_engine_refuses_a_decoded_secure_parameter_holding_the_macro(monkeypatch, value, env):
+    """6: the pre-launch refusal reads tokens still encoded; asked again on the decoded spec, with its words."""
+    import ai.modules.task.task_engine as engine
+
+    _decoding_to(monkeypatch, value)
+    monkeypatch.setattr(engine, '_is_saas_engine', lambda: True)
+    decoded = resolve_parameter_tokens(_secure_pipeline(_VERSIONED_TOKEN))
+
+    refusal = engine.decoded_parameter_refusal(decoded, env)
+    assert refusal and 'holds $ENV[...]' in refusal and refusal.startswith('src: config.apikey holds')
+    assert 'OPENAI' not in refusal
+
+    monkeypatch.setattr(engine, '_is_saas_engine', lambda: False)
+    assert engine.decoded_parameter_refusal(decoded, env) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('token', 'decoded', 'refused'),
+    [
+        (_VERSIONED_TOKEN, '$ENV[ROCKETRIDE_OPENAI_KEY]', 'holds $ENV[...]'),
+        (_LEGACY_TOKEN, 'sk-plain', 'old format'),
+        (_VERSIONED_TOKEN, 'sk-plain', None),
+    ],
+)
+async def test_a_hosted_engines_start_checks_its_secure_parameters_where_it_decodes_them(
+    monkeypatch, token, decoded, refused
+):
+    """6, 7: the engine's own start refuses a token in the old format before decoding, and a decoded value holding
+    the macro after; anything else is launched. A self-hosted engine launches all three.
+    """
+    _decoding_to(monkeypatch, decoded)
+    pipeline = _secure_pipeline(token)
+    pipeline['components'][0]['config']['mode'] = 'Source'
+
+    if refused:
+        with pytest.raises(ValueError, match=re.escape(refused)):
+            await _start_argv(monkeypatch, saas=True, user=[], pipeline=pipeline)
+    else:
+        await _start_argv(monkeypatch, saas=True, user=[], pipeline=pipeline)
+    await _start_argv(monkeypatch, saas=False, user=[], pipeline=copy.deepcopy(pipeline))
+
+
 @pytest.mark.parametrize('saas', [True, False])
 def test_hosted_refusal_asks_the_gate_for_the_shared_host_on_a_hosted_engine_only(monkeypatch, saas):
     """The server's per-control check: the gate is asked, told the task shares the host, on a hosted engine only."""
@@ -1982,43 +2339,172 @@ def test_a_hosted_engine_drops_a_prefixed_name_that_looks_like_a_secret():
     assert set(filter_subprocess_env(environ, hosted_or_shared_host=False)) == set(environ) - {'RR_SUBPROCESS_ENV'}
 
 
+#: Every URL-valued name a credential can ride in, one spelled lower-case as the POSIX proxies often are
+_URL_NAMES = [
+    'PIP_INDEX_URL',
+    'PIP_EXTRA_INDEX_URL',
+    'PIP_FIND_LINKS',
+    'PIP_PROXY',
+    'UV_INDEX_URL',
+    'UV_EXTRA_INDEX_URL',
+    'UV_DEFAULT_INDEX',
+    'UV_INDEX',
+    'UV_FIND_LINKS',
+    'UV_PYTHON_INSTALL_MIRROR',
+    'UV_PYPY_INSTALL_MIRROR',
+    'UV_PUBLISH_URL',
+    'UV_PUBLISH_CHECK_URL',
+    'HTTP_PROXY',
+    'https_proxy',
+    'ALL_PROXY',
+    'ftp_proxy',
+]
+
+#: Values with userinfo, each with a password nobody may see in a refusal ('hunter2')
+_CREDENTIALED_URLS = [
+    'https://user:hunter2@pypi.example/simple',
+    'https://pypi.example/simple https://hunter2@private.example/simple',
+    'public=https://pypi.example/simple private=https://u:hunter2@private.example/simple',
+    'user:hunter2@proxy.example:3128',
+    # A password holding a raw '/', '?' or '#', which a lenient parser reads past
+    'http://u:hunter2/a?b#c@host/',
+    'http://u:hun/ter2@host/simple',
+    'http://u:hun?ter2@host/simple',
+    'http://u:hun#ter2@host/simple',
+    # Lists joined by commas, with and without spaces, uv's name= entries among them
+    'https://pypi.example/simple,https://u:hunter2@private.example/simple',
+    'https://pypi.example/simple, private=https://u:hunter2@private.example/simple',
+    'private=u:hunter2@proxy.example:3128,https://pypi.example/simple',
+    # An '@' in a path cannot be told from one ending userinfo: refused too (a path writes it %40)
+    'https://pypi.example/simple/@hunter2',
+]
+
+#: Values without userinfo
+_PLAIN_URLS = [
+    'https://pypi.example/simple',
+    'http://proxy.example:3128',
+    'proxy.example:3128',
+    'https://pypi.example/simple https://private.example/simple',
+    'public=https://pypi.example/simple,private=https://private.example/simple',
+    'https://pypi.example/simple/%40scope',
+    '',
+]
+
+
+@pytest.mark.parametrize('value', _CREDENTIALED_URLS)
+def test_a_url_with_userinfo_anywhere_after_its_scheme_carries_it(value):
+    """2: an '@' anywhere after an item's scheme (or in a scheme-less item) counts, whatever the password holds."""
+    from ai.modules.task.task_engine import _carries_userinfo
+
+    assert _carries_userinfo(value) is True
+
+
+@pytest.mark.parametrize('value', _PLAIN_URLS)
+def test_a_url_without_userinfo_does_not_carry_it(value):
+    """2: no '@' after any item's scheme: no userinfo, a percent-encoded one included."""
+    from ai.modules.task.task_engine import _carries_userinfo
+
+    assert _carries_userinfo(value) is False
+
+
+@pytest.mark.parametrize('name', _URL_NAMES)
+@pytest.mark.parametrize('value', _CREDENTIALED_URLS)
+def test_a_hosted_engine_refuses_a_task_whose_index_or_proxy_carries_credentials(name, value):
+    """2: dropping it would send pip and uv to the public index (dependency confusion with a private extra index) or
+    out without the proxy, so a hosted or shared-host engine refuses the start in words, naming the variable as
+    spelled and never its value. A self-hosted engine passes it as before.
+    """
+    environ = {name: value, 'PATH': '/usr/bin'}
+
+    with pytest.raises(ValueError) as raised:
+        filter_subprocess_env(environ, hosted_or_shared_host=True)
+    message = str(raised.value)
+    assert message.startswith(f'{name} holds a URL with a user name or password in it')
+    assert 'hunter2' not in message and 'example' not in message
+
+    assert filter_subprocess_env(environ, hosted_or_shared_host=False)[name] == value
+
+
+@pytest.mark.parametrize('name', _URL_NAMES)
+@pytest.mark.parametrize('value', _PLAIN_URLS)
+def test_a_hosted_engine_passes_an_index_or_proxy_without_credentials(name, value):
+    """2: without userinfo the variable passes on every engine."""
+    environ = {name: value, 'RR_SUBPROCESS_ENV': name}
+
+    assert filter_subprocess_env(environ, hosted_or_shared_host=True)[name] == value
+
+
+def test_the_refusal_names_every_credentialed_variable_and_every_wide_opt_in_at_once():
+    """1, 2: one message, so one fix covers the list; the opt-in's entries first, then the variables."""
+    environ = {
+        'RR_SUBPROCESS_ENV': 'AWS_*,HF_*',
+        'PIP_EXTRA_INDEX_URL': 'https://u:hunter2@private.example/simple',
+        'HTTPS_PROXY': 'http://u:hunter2@proxy.example:3128',
+    }
+
+    with pytest.raises(ValueError) as raised:
+        filter_subprocess_env(environ, hosted_or_shared_host=True)
+    message = str(raised.value)
+    order = [
+        message.index("RR_SUBPROCESS_ENV names 'AWS_*'"),
+        message.index("RR_SUBPROCESS_ENV names 'HF_*'"),
+        message.index('PIP_EXTRA_INDEX_URL holds a URL'),
+        message.index('HTTPS_PROXY holds a URL'),
+    ]
+    assert order == sorted(order)
+    assert 'hunter2' not in message
+
+
+def test_pip_trusted_host_is_no_url():
+    """2: PIP_TRUSTED_HOST is a host list, not a URL: it is never read for userinfo."""
+    from ai.modules.task.task_engine import CONST_SUBPROCESS_ENV_URL_NAMES
+
+    assert 'PIP_TRUSTED_HOST' not in CONST_SUBPROCESS_ENV_URL_NAMES
+    environ = {'PIP_TRUSTED_HOST': 'user@host.example'}
+    assert filter_subprocess_env(environ, hosted_or_shared_host=True) == environ
+
+
+@pytest.mark.parametrize('name', ['KEYBOARD_LAYOUT', 'AUTHOR_NAME', 'TOKENIZERS_PARALLELISM', 'KEYSPACE_NAME'])
+def test_a_part_that_only_begins_with_a_secret_word_is_no_secret(name):
+    """4: whole parts only: KEYBOARD, AUTHOR, TOKENIZERS and KEYSPACE are not KEY, AUTH or TOKEN, so a hosted
+    engine passes them (the first, second and last admitted by an opt-in prefix, the third by a default one).
+    """
+    from ai.modules.task.task_engine import _looks_like_a_secret
+
+    assert _looks_like_a_secret(name) is False
+    environ = {name: 'x', 'RR_SUBPROCESS_ENV': 'KEYBOARD_*,AUTHOR_*,KEYSPACE_*'}
+    assert filter_subprocess_env(environ, hosted_or_shared_host=True) == {name: 'x'}
+
+
 @pytest.mark.parametrize(
     'name',
     [
-        'PIP_INDEX_URL',
-        'PIP_EXTRA_INDEX_URL',
-        'PIP_FIND_LINKS',
-        'UV_INDEX_URL',
-        'UV_EXTRA_INDEX_URL',
-        'UV_DEFAULT_INDEX',
-        'UV_INDEX',
-        'UV_FIND_LINKS',
-        'HTTP_PROXY',
-        'https_proxy',
-        'ALL_PROXY',
-        'ftp_proxy',
+        'HF_AUTH_TOKEN',
+        'NVIDIA_API_KEY',
+        'UV_PUBLISH_TOKEN',
+        'X_PASSWORD',
+        'X_PASS',
+        'X_PWD',
+        'X_CREDS',
+        'X_APIKEYS',
+        'X_SECRETS',
+        'X_AUTHTOKEN',
+        'X_ACCESSKEY',
+        'X_PRIVATEKEY',
+        'X_CLIENTSECRET',
+        'x_auth',
     ],
 )
-@pytest.mark.parametrize(
-    ('value', 'credentialed'),
-    [
-        ('https://user:pw@pypi.example/simple', True),
-        ('https://pypi.example/simple https://token@private.example/simple', True),
-        ('public=https://pypi.example/simple private=https://u:p@private.example/simple', True),
-        ('user:pw@proxy.example:3128', True),
-        ('https://pypi.example/simple', False),
-        ('http://proxy.example:3128', False),
-        ('https://pypi.example/simple/@scope', False),
-    ],
-)
-def test_a_hosted_engine_drops_a_url_that_carries_credentials(name, value, credentialed):
-    """M2: a URL-valued name whose URL carries userinfo stays with a hosted or shared-host engine, whatever admitted
-    it; without userinfo it passes. A self-hosted engine passes it either way.
+def test_a_part_that_is_a_secret_word_is_dropped_on_a_hosted_engine(name):
+    """4: a prefix-admitted name with a whole part that is a secret word stays with a hosted engine; a self-hosted one
+    passes it.
     """
-    environ = {name: value, 'RR_SUBPROCESS_ENV': name}
+    from ai.modules.task.task_engine import _looks_like_a_secret
 
-    assert (name in filter_subprocess_env(environ, hosted_or_shared_host=True)) is not credentialed
-    assert filter_subprocess_env(environ, hosted_or_shared_host=False)[name] == value
+    assert _looks_like_a_secret(name.upper()) is True
+    environ = {name: 'x', 'RR_SUBPROCESS_ENV': 'X_*'}
+    assert filter_subprocess_env(environ, hosted_or_shared_host=True) == {}
+    assert filter_subprocess_env(environ, hosted_or_shared_host=False) == {name: 'x'}
 
 
 def test_an_engine_that_cannot_read_its_account_capabilities_counts_as_hosted(monkeypatch):

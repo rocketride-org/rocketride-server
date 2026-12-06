@@ -29,6 +29,8 @@ engine inherits, and the server would ignore it, so ``check_server_environment``
 names it and its replacement instead of reading it.
 """
 
+import re
+
 import pytest
 
 from ai.common.server_env import (
@@ -204,4 +206,64 @@ def test_the_server_exits_on_a_bad_broker_url(monkeypatch):
 
     monkeypatch.setenv('RR_OAUTH_BROKER_URL', 'http://broker.example')
     with pytest.raises(SystemExit, match='RR_OAUTH_BROKER_URL must be an https URL'):
+        eaas._require_current_settings()
+
+
+# ==== A hosted server checks its tasks' environment at start (M3(c), R436) ====================================
+
+#: Two environments every hosted task's start would refuse: a wide opt-in, and a credentialed private index
+_WIDE_OPT_IN = {'RR_SUBPROCESS_ENV': 'PATH, AWS_*', 'PATH': '/usr/bin'}
+_CREDENTIALED_INDEX = {'PIP_EXTRA_INDEX_URL': 'https://u:hunter2@private.example/simple', 'PATH': '/usr/bin'}
+
+
+@pytest.mark.parametrize('environ', [_WIDE_OPT_IN, _CREDENTIALED_INDEX], ids=['wide opt-in', 'credentialed index'])
+def test_a_hosted_server_refuses_to_start_in_the_words_a_tasks_start_would(environ):
+    """The boot check and each task's start refuse in the same words; a self-hosted server starts."""
+    from ai.modules.task.task_engine import filter_subprocess_env
+
+    with pytest.raises(ValueError) as per_task:
+        filter_subprocess_env(environ, hosted_or_shared_host=True)
+    with pytest.raises(EnvironmentError) as boot:
+        check_server_environment(environ, hosted=True)
+
+    assert str(per_task.value).rstrip('.') in str(boot.value)
+    assert 'hunter2' not in str(boot.value)
+    check_server_environment(environ)
+
+
+def test_a_hosted_servers_task_environment_is_named_beside_a_retired_setting():
+    """One error names every problem, the tasks' environment's included."""
+    with pytest.raises(EnvironmentError) as raised:
+        check_server_environment({**_WIDE_OPT_IN, **_CREDENTIALED_INDEX, 'ROCKETRIDE_MOCK': 'x'}, hosted=True)
+    message = str(raised.value)
+    assert 'ROCKETRIDE_MOCK has been renamed to RR_MOCK' in message
+    assert "RR_SUBPROCESS_ENV names 'AWS_*'" in message
+    assert 'PIP_EXTRA_INDEX_URL holds a URL with a user name or password in it' in message
+
+
+def test_a_hosted_server_starts_with_an_opt_in_by_name_and_a_plain_index():
+    check_server_environment(
+        {'RR_SUBPROCESS_ENV': 'SLACK_BOT_TOKEN,GH_*', 'PIP_EXTRA_INDEX_URL': 'https://private.example/simple'},
+        hosted=True,
+    )
+
+
+@pytest.mark.parametrize(('startup', 'exits'), [(['--saas'], True), ([], False)])
+def test_the_server_exits_on_its_tasks_environment_when_started_hosted(monkeypatch, startup, exits):
+    """The boot tells hosted as every task's start does (_is_saas_engine): its --saas startup argument, or its
+    account's saas capability (none here, so the startup argument decides).
+    """
+    import ai.account
+    import ai.modules.task.task_engine as engine
+    from ai import eaas
+
+    monkeypatch.setattr(engine, 'startup_args', lambda: startup)
+    monkeypatch.setattr(type(ai.account.account), 'capabilities', ())
+    monkeypatch.delenv('RR_OAUTH_BROKER_URL', raising=False)
+    monkeypatch.setenv('RR_SUBPROCESS_ENV', '*')
+
+    if exits:
+        with pytest.raises(SystemExit, match=re.escape("RR_SUBPROCESS_ENV names '*'")):
+            eaas._require_current_settings()
+    else:
         eaas._require_current_settings()

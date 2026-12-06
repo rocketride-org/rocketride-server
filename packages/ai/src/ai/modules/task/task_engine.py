@@ -51,11 +51,14 @@ Global Resources:
 
 import os
 import asyncio
+import base64
+import binascii
 import contextlib
 import inspect
 import sys
 import copy
 import json
+import re
 import time
 import socket
 import hashlib
@@ -90,7 +93,7 @@ from ai.common.dap import DAPBase, DAPClient, TransportWebSocket
 from ai.common.node_config import resolve_node_config
 from ai.common.rocketride_db import DB_PROVIDERS, db_target, dsn_key, exposes_public_endpoint
 from ai.common.server_env import media_ffmpeg, media_ffmpeg_timeout, oauth_broker_url
-from hosting import MEDIA_FFMPEG_FLAG, MEDIA_FFMPEG_TIMEOUT_FLAG, MODEL_SERVER_FLAG, OAUTH_BROKER_FLAG
+from hosting import MODEL_SERVER_FLAG
 from ai.modules.task import node_store
 from ai.modules.task.pipeflow import apply_pipeflow_event
 from ai.modules.task.run_log import RunLogWriter
@@ -111,6 +114,7 @@ from rocketride import (
 )
 from .dbg_stdio import DbgStdio
 from .launcher import Launch, Launcher, LaunchSpec
+from .launcher.base import CONST_AUTOTERM_FLAG, CONST_ENGINE_SET_ARGS
 from .engine_key import (
     IndexMap,
     index_map_of,
@@ -121,7 +125,13 @@ from .engine_key import (
     written_config_digest,
 )
 from .interfaces import source_kind
-from .pipeline import engine_env_macro_errors, references_env, resolve_pipeline_env, substituted_env
+from .pipeline import (
+    _holds_engine_env_macro,
+    engine_env_macro_errors,
+    references_env,
+    resolve_pipeline_env,
+    substituted_env,
+)
 from .types import LAUNCH_TYPE, EngineState, TaskError
 from .task_conn import TaskConn
 from . import node_doors, run_log
@@ -218,7 +228,7 @@ class AdmittedBinding(NamedTuple):
 # child the entire environment, which is the pre-allowlist behaviour — only
 # sensible on a single-user install, and refused on a hosted or shared-host
 # engine, as is any prefix that spans a name such an engine never passes
-# (_refuse_wide_opt_in). It lives in the operator-only RR_* tier on purpose:
+# (_wide_opt_ins). It lives in the operator-only RR_* tier on purpose:
 # ROCKETRIDE_* is writable by any authenticated client through the account
 # set_env command, so an opt-in there could be flipped by a user.
 CONST_SUBPROCESS_ENV_OPT_IN = 'RR_SUBPROCESS_ENV'
@@ -436,7 +446,7 @@ CONST_SUBPROCESS_ENV_HF_TOKENS = frozenset(
 # platform's, and pipeline code holding it could act as the platform in its
 # cloud account (R436), so a name under these prefixes never passes there, not
 # by default, not by an opt-in name, not by an opt-in prefix (a prefix that
-# spans one is refused: _refuse_wide_opt_in). They cover boto3's environment
+# spans one is refused: _wide_opt_ins). They cover boto3's environment
 # chain (AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN,
 # AWS_SECURITY_TOKEN, AWS_PROFILE, AWS_DEFAULT_PROFILE, AWS_SHARED_CREDENTIALS_FILE,
 # AWS_CONFIG_FILE, AWS_ROLE_ARN, AWS_ROLE_SESSION_NAME, AWS_WEB_IDENTITY_TOKEN_FILE,
@@ -468,45 +478,73 @@ CONST_SUBPROCESS_ENV_HOSTED_NEVER = CONST_SUBPROCESS_ENV_HF_TOKENS | {
 # On a hosted or shared-host engine a name admitted only by a prefix (a
 # default one, ROCKETRIDE_ included, or an operator's opt-in prefix), never by
 # its exact name, does not pass when it looks like a secret: one of its
-# '_'-separated parts is or starts with one of these words. So
-# HUGGINGFACE_API_KEY, HF_AUTH_TOKEN, NVIDIA_API_KEY, UV_PUBLISH_TOKEN,
-# UV_INDEX_<NAME>_PASSWORD and a ROCKETRIDE_*_KEY set in the engine's own
-# environment stay with the engine there. A part only containing one
-# (TIKTOKEN_CACHE_DIR's TIKTOKEN) does not count; APIKEY is a word of its own
-# for the names that run the two together (ROCKETRIDE_QDRANT_APIKEY).
-CONST_SUBPROCESS_ENV_SECRET_WORDS = ('TOKEN', 'KEY', 'APIKEY', 'SECRET', 'PASSWORD', 'PASSWD', 'CREDENTIAL', 'AUTH')
-
-# The known settings of the prefixed families that match the words above and
-# are no secret, so they still pass.
-CONST_SUBPROCESS_ENV_NOT_SECRETS = frozenset(
+# '_'-separated parts IS one of these words, whole. So HUGGINGFACE_API_KEY,
+# HF_AUTH_TOKEN, NVIDIA_API_KEY, UV_PUBLISH_TOKEN, UV_INDEX_<NAME>_PASSWORD
+# and a ROCKETRIDE_*_KEY or *_APIKEY set in the engine's own environment stay
+# with the engine there. A part that only begins or contains one is no match
+# (KEYBOARD_LAYOUT, KEYRING, AUTHOR_NAME, TOKENIZERS_PARALLELISM,
+# TIKTOKEN_CACHE_DIR), so no list of known non-secrets is needed; the words
+# that run two together (APIKEY, AUTHTOKEN, ACCESSKEY, ...) are words of their
+# own. PWD as a whole name is the working directory, which passes by name
+# (CONST_SUBPROCESS_ENV_NAMES) before this test is reached.
+CONST_SUBPROCESS_ENV_SECRET_WORDS = frozenset(
     {
-        # Hugging Face tokenizers' thread switch: TOKENIZERS starts with TOKEN
-        'TOKENIZERS_PARALLELISM',
-        # pip's and uv's choice of keyring helper ('auto', 'subprocess', 'disabled'): KEYRING starts with KEY
-        'PIP_KEYRING_PROVIDER',
-        'UV_KEYRING_PROVIDER',
-        # The keyring library's backend class name: KEYRING starts with KEY
-        'PYTHON_KEYRING_BACKEND',
+        'TOKEN',
+        'TOKENS',
+        'AUTHTOKEN',
+        'APITOKEN',
+        'ACCESSTOKEN',
+        'SESSIONTOKEN',
+        'BEARER',
+        'KEY',
+        'KEYS',
+        'APIKEY',
+        'APIKEYS',
+        'ACCESSKEY',
+        'SECRETKEY',
+        'PRIVATEKEY',
+        'SECRET',
+        'SECRETS',
+        'CLIENTSECRET',
+        'PASSWORD',
+        'PASSWORDS',
+        'PASSWD',
+        'PASS',
+        'PASSPHRASE',
+        'PWD',
+        'CREDENTIAL',
+        'CREDENTIALS',
+        'CREDS',
+        'AUTH',
     }
 )
 
 # The URL-valued names a credential can ride in, as userinfo (user:password@):
-# pip's and uv's package indexes and find-links (each may be a space-separated
-# list, uv's UV_INDEX of name=url entries), and the proxies. On a hosted or
-# shared-host engine one is dropped when any URL in it carries userinfo, by
-# whatever rule it was admitted: dropped, not rewritten, since an index or a
-# proxy without the credentials it needs would fail anyway, and failing
-# without them is better than handing them to pipeline code.
+# pip's and uv's package indexes and find-links (each may be a list separated
+# by spaces or commas, uv's UV_INDEX of name=url entries), uv's Python
+# download mirrors and publish URLs, pip's own proxy and the proxies every
+# HTTP client reads (uv has no proxy variable of its own: it reads these).
+# PIP_TRUSTED_HOST is a host list, not a URL. On a hosted or shared-host
+# engine a task's start is REFUSED in words while one of them carries
+# userinfo, naming the variable, never its value; so is the server's start
+# (subprocess_env_refusals). Dropping it would not do: pip and uv would fall
+# back to the public index (a private PIP_EXTRA_INDEX_URL's package names then
+# resolve on PyPI, which is dependency confusion) or go out without the proxy.
 CONST_SUBPROCESS_ENV_URL_NAMES = frozenset(
     {
         'PIP_INDEX_URL',
         'PIP_EXTRA_INDEX_URL',
         'PIP_FIND_LINKS',
+        'PIP_PROXY',
         'UV_INDEX_URL',
         'UV_EXTRA_INDEX_URL',
         'UV_DEFAULT_INDEX',
         'UV_INDEX',
         'UV_FIND_LINKS',
+        'UV_PYTHON_INSTALL_MIRROR',
+        'UV_PYPY_INSTALL_MIRROR',
+        'UV_PUBLISH_URL',
+        'UV_PUBLISH_CHECK_URL',
         'HTTP_PROXY',
         'HTTPS_PROXY',
         'ALL_PROXY',
@@ -523,38 +561,43 @@ def _looks_like_a_secret(key: str) -> bool:
         key: The name, upper-cased.
 
     Returns:
-        True when a part of it is or starts with a secret word, and it is not
-        a known non-secret (``CONST_SUBPROCESS_ENV_NOT_SECRETS``).
+        True when one of its ``_``-separated parts is a secret word, whole.
     """
-    if key in CONST_SUBPROCESS_ENV_NOT_SECRETS:
-        return False
-    return any(part.startswith(CONST_SUBPROCESS_ENV_SECRET_WORDS) for part in key.split('_'))
+    return any(part in CONST_SUBPROCESS_ENV_SECRET_WORDS for part in key.split('_'))
 
 
 def _carries_userinfo(value: str) -> bool:
     """
-    Whether any URL in a URL-valued variable carries userinfo (``user:password@``).
+    Whether any URL in a URL-valued variable may carry userinfo (``user:password@``).
+
+    Each item (the value split on whitespace and on commas, a uv ``name=``
+    prefix taken off) counts when the text after its ``://``, or the whole
+    item when it names no scheme (a proxy), holds an ``@`` ANYWHERE. A
+    password may hold a raw ``/``, ``?`` or ``#`` that a lenient parser reads
+    past (``http://u:p/a?b#c@host/``), so an authority cannot be cut at the
+    first of them, and an ``@`` in a path cannot be told from one ending
+    userinfo. A path that needs one writes it ``%40``.
 
     Args:
-        value: The variable's value: one URL, or several separated by spaces,
-            each optionally ``name=``-prefixed (uv's ``UV_INDEX``) or written
-            without a scheme (a proxy).
+        value: The variable's value: one URL, or several.
 
     Returns:
-        True when an authority holds an ``@``.
+        True when an item holds an ``@`` after its scheme.
     """
-    for url in value.split():
-        authority = url.split('://', 1)[-1]
-        for stop in '/?#':
-            authority = authority.split(stop, 1)[0]
-        if '@' in authority:
+    for item in value.replace(',', ' ').split():
+        # Step 1: a uv 'name=' prefix, when the item starts with one (a name holds no ':' or '/')
+        name, equals, rest = item.partition('=')
+        if equals and name and not any(stop in name for stop in ':/@'):
+            item = rest
+        # Step 2: the text after the scheme, or the whole item without one
+        if '@' in item.split('://', 1)[-1]:
             return True
     return False
 
 
-def _refuse_wide_opt_in(opt_prefixes: Tuple[str, ...]) -> None:
+def _wide_opt_ins(opt_prefixes: Tuple[str, ...]) -> List[str]:
     """
-    Refuse an opt-in prefix a hosted or shared-host engine would have to narrow.
+    The refusals for the opt-in prefixes a hosted or shared-host engine would have to narrow.
 
     A bare ``*``, or a prefix that spans a family or a name such an engine
     never passes (``'AWS_*'``, ``'A*'``, ``'RR_*'``, ``'GOOGLE*'``,
@@ -565,21 +608,63 @@ def _refuse_wide_opt_in(opt_prefixes: Tuple[str, ...]) -> None:
     Args:
         opt_prefixes: The opt-in's prefixes, upper-cased, without their ``*``.
 
-    Raises:
-        ValueError: Naming the first such entry and why.
+    Returns:
+        One sentence per such entry, in the opt-in's order.
     """
     never = CONST_SUBPROCESS_ENV_NEVER | CONST_SUBPROCESS_ENV_HOSTED_NEVER
+    refusals = []
     for prefix in opt_prefixes:
         spans_a_family = any(
             family.startswith(prefix) or prefix.startswith(family)
             for family in CONST_SUBPROCESS_ENV_HOSTED_NEVER_PREFIXES
         )
         if spans_a_family or any(name.startswith(prefix) for name in never):
-            raise ValueError(
+            refusals.append(
                 f"{CONST_SUBPROCESS_ENV_OPT_IN} names '{prefix}*', which on a hosted engine, and for a task on "
                 "the engine's host, covers variables no task there may get (the engine's cloud identity, its "
                 "tokens or the server's own secrets): name the variables the task needs one by one instead."
             )
+    return refusals
+
+
+def _credentialed_urls(environ: Mapping[str, str]) -> List[str]:
+    """
+    The refusals for the URL-valued variables (``CONST_SUBPROCESS_ENV_URL_NAMES``) that carry userinfo.
+
+    Args:
+        environ: The engine process's environment.
+
+    Returns:
+        One sentence per such variable, naming it as spelled, never its value.
+    """
+    return [
+        f'{name} holds a URL with a user name or password in it, which on a hosted engine, and for a task on the '
+        "engine's host, no task may get; without it the task's package installs would fall back to the public "
+        'index, or go out without the proxy: give the engine one without credentials, or unset it.'
+        for name, value in environ.items()
+        if name.upper() in CONST_SUBPROCESS_ENV_URL_NAMES and _carries_userinfo(str(value or ''))
+    ]
+
+
+def subprocess_env_refusals(environ: Mapping[str, str]) -> List[str]:
+    """
+    Why a hosted or shared-host engine may start no task with ``environ``: every reason, in words.
+
+    The checks ``filter_subprocess_env`` makes on such an engine before it
+    filters anything: an opt-in prefix it would have to narrow
+    (``_wide_opt_ins``), and a URL-valued variable carrying userinfo
+    (``_credentialed_urls``). The server asks once at its start on a hosted
+    engine (``ai.common.server_env.check_server_environment``), so a bad
+    entry stops the boot; every task's start asks again, with the same words.
+
+    Args:
+        environ: The engine process's environment.
+
+    Returns:
+        The refusals; empty when a task may start.
+    """
+    _, opt_prefixes = _subprocess_env_opt_in(environ)
+    return _wide_opt_ins(opt_prefixes) + _credentialed_urls(environ)
 
 
 def filter_subprocess_env(environ: Mapping[str, str], *, hosted_or_shared_host: bool) -> Dict[str, str]:
@@ -595,11 +680,11 @@ def filter_subprocess_env(environ: Mapping[str, str], *, hosted_or_shared_host: 
     On a hosted or shared-host engine, whatever the opt-in: no name under
     CONST_SUBPROCESS_ENV_HOSTED_NEVER_PREFIXES and none in
     CONST_SUBPROCESS_ENV_HOSTED_NEVER passes; a name admitted only by a prefix
-    does not pass when it looks like a secret (``_looks_like_a_secret``); a
-    URL-valued name (CONST_SUBPROCESS_ENV_URL_NAMES) does not pass when a URL
-    in it carries userinfo; and an opt-in prefix that would have to be
-    narrowed is refused (``_refuse_wide_opt_in``). A self-hosted engine's task
-    gets what it got before.
+    does not pass when it looks like a secret (``_looks_like_a_secret``); and
+    the start is refused while an opt-in prefix would have to be narrowed or a
+    URL-valued name (CONST_SUBPROCESS_ENV_URL_NAMES) carries userinfo
+    (``subprocess_env_refusals``). A self-hosted engine's task gets what it
+    got before.
 
     Args:
         environ: The engine process's environment.
@@ -614,28 +699,32 @@ def filter_subprocess_env(environ: Mapping[str, str], *, hosted_or_shared_host: 
 
     Raises:
         ValueError: On a hosted or shared-host engine, for an opt-in prefix it
-            would have to narrow, naming the entry.
+            would have to narrow, naming the entry, and for a URL-valued
+            variable carrying userinfo, naming the variable (every one, in one
+            message).
     """
-    # Step 1: the operator's opt-in; on a hosted or shared-host engine, one it would have to narrow is refused
-    opt_names, opt_prefixes = _subprocess_env_opt_in(environ)
+    # Step 1: on a hosted or shared-host engine, an opt-in it would have to narrow, or a credentialed index or
+    # proxy, refuses the start in words
     if hosted_or_shared_host:
-        _refuse_wide_opt_in(opt_prefixes)
+        refusals = subprocess_env_refusals(environ)
+        if refusals:
+            raise ValueError(' '.join(refusals))
+
+    # Step 2: the operator's opt-in
+    opt_names, opt_prefixes = _subprocess_env_opt_in(environ)
     prefixes = CONST_SUBPROCESS_ENV_PREFIXES + opt_prefixes
     never = CONST_SUBPROCESS_ENV_NEVER
     if hosted_or_shared_host:
         never = never | CONST_SUBPROCESS_ENV_HOSTED_NEVER
 
-    # Step 2: each name, by the rules above
+    # Step 3: each name, by the rules above
     allowed: Dict[str, str] = {}
     for name, value in environ.items():
         key = name.upper()
         if key in never:
             continue
-        if hosted_or_shared_host:
-            if key.startswith(CONST_SUBPROCESS_ENV_HOSTED_NEVER_PREFIXES):
-                continue
-            if key in CONST_SUBPROCESS_ENV_URL_NAMES and _carries_userinfo(value):
-                continue
+        if hosted_or_shared_host and key.startswith(CONST_SUBPROCESS_ENV_HOSTED_NEVER_PREFIXES):
+            continue
         if key in CONST_SUBPROCESS_ENV_HF_TOKENS:
             # By the operator's own opt-in only, never through the default HF_/HUGGINGFACE_ prefixes
             if key in opt_names or key.startswith(opt_prefixes):
@@ -692,6 +781,147 @@ def resolve_parameter_tokens(pipeline: Dict[str, Any], environ: Mapping[str, str
     return resolveSecureParameters(pipeline)
 
 
+#: The first bytes of a parameter token in the versioned format: engine-core apLib/crypto/paramToken.h:43-45
+#: (ParamTokenMagic "RRPT", then ParamTokenVersion 2), laid out "RRPT" | 2 | key ID (16) | nonce (12) |
+#: ciphertext | tag (16), AES-256-GCM under a key derived from RR_PARAM_TOKEN_SECRET (paramToken.cpp:144-163).
+#: A token without the magic is in the ORIGINAL format (paramToken.cpp:165-168 isVersionedParamToken,
+#: :181-188): the engine key ID, an IV and AES-256-CTR ciphertext under the key compiled into every engine
+#: (apLib/crypto/api.cpp:91-99 engineKey, engineKeyId), so anyone holding an engine build can read it. Its
+#: first byte is never 'R' (paramToken.h:39-40). The token's text in ``secureParameters.token`` is the base64
+#: of those bytes (pipeline_config.cpp:438-443 decryptSection, :587-592 encryptSection).
+CONST_VERSIONED_PARAM_TOKEN_MAGIC = b'RRPT'
+
+#: What a hosted engine answers a pipeline holding a token in the original format, before anything is
+#: decrypted. The engine issues tokens when it validates a pipe, as a save does (validate_pipeline.cpp:285-288
+#: and :307-334: every component is decrypted, then encrypted again): with RR_PARAM_TOKEN_SECRET set, in the
+#: versioned format.
+CONST_LEGACY_PARAM_TOKEN_REFUSED = (
+    'Component "{component}" holds a secure parameter in the old format, which a hosted engine no longer reads: '
+    "open the pipe and save it again, so its secure parameters are encrypted again with this deployment's key."
+)
+
+#: Added when the engine has no RR_PARAM_TOKEN_SECRET, so a save would write the old format again
+CONST_LEGACY_PARAM_TOKEN_NO_SECRET = (
+    ' This engine has no RR_PARAM_TOKEN_SECRET, so a save writes the old format again: the operator sets it first.'
+)
+
+
+def _secure_parameter_tokens(value: Any, component: str) -> List[Tuple[str, str]]:
+    """
+    Every ``secureParameters`` token under ``value``, at any depth, with the component it sits in.
+
+    Args:
+        value: A component, or anything inside one.
+        component: The component's id, for the refusal.
+
+    Returns:
+        ``(component, token text)`` pairs; a token that is not a non-empty string is skipped.
+    """
+    found: List[Tuple[str, str]] = []
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if key == CONST_SECURE_PARAMETERS_KEY and isinstance(item, dict):
+                token = item.get('token')
+                if isinstance(token, str) and token:
+                    found.append((component, token))
+            found.extend(_secure_parameter_tokens(item, component))
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            found.extend(_secure_parameter_tokens(item, component))
+    return found
+
+
+def _is_versioned_param_token(token: str) -> bool:
+    """
+    Whether a ``secureParameters`` token's text is in the versioned format, read without decrypting anything.
+
+    Args:
+        token: The token's text, the base64 of its bytes.
+
+    Returns:
+        True when its bytes start with ``CONST_VERSIONED_PARAM_TOKEN_MAGIC``; False for the original format and
+        for text that is not base64 (fail closed: the engine would not read it either).
+    """
+    try:
+        raw = base64.b64decode(token.strip(), validate=True)
+    except (ValueError, binascii.Error):
+        return False
+    return raw.startswith(CONST_VERSIONED_PARAM_TOKEN_MAGIC)
+
+
+def legacy_parameter_token_refusal(pipeline: Any, environ: Optional[Mapping[str, str]] = None) -> Optional[str]:
+    """
+    On a hosted engine, why a pipeline holding a secure parameter in the original format is refused, or None.
+
+    Asked before the tokens are decoded, wherever they are (``TaskServer._engine_shape``,
+    ``TaskEngine.start_task``): a token in the original format is decrypted with the key compiled into every
+    engine, so its value is never one only this deployment can read, and where the deployment secret is unset
+    the TASK decodes it (``IPythonGlobalBase::buildSlot``), out of the server's sight, so the re-check of the
+    decoded values (``decoded_parameter_refusal``) could not see it. The token's text is read; nothing is
+    decrypted.
+
+    Args:
+        pipeline: The spec as stored (its tokens still encoded).
+        environ: The engine process's environment (default: this process's), for whether
+            ``RR_PARAM_TOKEN_SECRET`` is set.
+
+    Returns:
+        The refusal, naming the first such component, or None (always None on a self-hosted engine).
+    """
+    # Step 1: a self-hosted engine reads both formats, as before
+    if not _is_saas_engine() or not isinstance(pipeline, dict):
+        return None
+
+    # Step 2: each component's tokens, by their first bytes
+    components = pipeline.get('components') or []
+    for index, component in enumerate(components if isinstance(components, list) else []):
+        named = component if isinstance(component, dict) else {}
+        owner = str(named.get('id') or named.get('provider') or f'component {index}')
+        if any(not _is_versioned_param_token(token) for _, token in _secure_parameter_tokens(component, owner)):
+            # Step 3: the words, and what the operator does first when a save cannot help
+            refusal = CONST_LEGACY_PARAM_TOKEN_REFUSED.format(component=owner)
+            if not (os.environ if environ is None else environ).get(CONST_PARAM_TOKEN_SECRET_ENV):
+                refusal += CONST_LEGACY_PARAM_TOKEN_NO_SECRET
+            return refusal
+    return None
+
+
+def _env_macro_refusal(pipeline: Dict[str, Any]) -> Optional[str]:
+    """
+    The first place ``pipeline`` holds the engine's ``$ENV[...]`` macro, as the hosted refusal words it, or None.
+
+    Args:
+        pipeline: The spec as it will run.
+
+    Returns:
+        The refusal (``pipeline.engine_env_macro_errors``), or None.
+    """
+    macros = engine_env_macro_errors(pipeline)
+    return macros[0]['message'] if macros else None
+
+
+def decoded_parameter_refusal(decoded: Dict[str, Any], env: Mapping[str, str]) -> Optional[str]:
+    """
+    On a hosted engine, why a spec whose secure parameters were just decoded is refused, or None (R468 (b)).
+
+    ``hosted_refusal`` reads the spec with its tokens still encoded, so a secure parameter's value is not seen
+    there; this asks again, with the same words, on the spec AFTER ``resolve_parameter_tokens`` decoded them,
+    and its ``${ROCKETRIDE_*}`` placeholders filled from the values the control or the engine runs with (a
+    decoded value may itself be a placeholder). Called wherever the tokens are decoded
+    (``TaskServer._engine_shape``, ``TaskEngine.start_task``).
+
+    Args:
+        decoded: The spec, its tokens decoded.
+        env: The ``ROCKETRIDE_*`` values it runs with.
+
+    Returns:
+        The refusal, or None (always None on a self-hosted engine).
+    """
+    if not _is_saas_engine():
+        return None
+    return _env_macro_refusal(resolve_pipeline_env(decoded, dict(env)))
+
+
 # Nodes a hosted (SaaS) engine refuses to launch. The canvas already hides
 # `nosaas` services, but a pipeline can reach the engine without the canvas,
 # so the engine enforces the same rule itself. Any service built on the MCP
@@ -703,33 +933,79 @@ def resolve_parameter_tokens(pipeline: Dict[str, Any], environ: Mapping[str, str
 CONST_SAAS_BLOCKED_CAPABILITY = 'nosaas'
 CONST_MCP_CLIENT_NODE_PATH = 'nodes.tool_mcp_client'
 
-# The command-line options a pipeline's own args never set, compared by name
-# (before any '='), case-insensitively: crash dumps, and the server's settings
-# its tasks get as flags (R427). The engine puts the operator's values in front
-# of the pipeline's args and the first occurrence wins, but where the operator
-# set none, a pipeline's own would name the FFmpeg the media nodes run, or a
-# broker host the Google and Microsoft nodes trust.
-CONST_OPERATOR_ONLY_ARGS = frozenset(
-    {'--dumps'} | {flag.rstrip('=') for flag in (OAUTH_BROKER_FLAG, MEDIA_FFMPEG_FLAG, MEDIA_FFMPEG_TIMEOUT_FLAG)}
-)
+# The command-line options a pipeline's own args never set, on EVERY engine,
+# compared by name (before any '='), case-insensitively (the engine's C++
+# options match without regard to case): crash dumps, and every option the
+# engine sets on a task's command line itself (``launcher.base.CONST_ENGINE_SET_ARGS``):
+# --autoterm, --monitor, the task's data channel (--data_port, --data_host,
+# --data_token_sha256) and the server's settings its tasks get as flags (R427:
+# --oauth-broker, --media-ffmpeg, --media-ffmpeg-timeout). The engine's come
+# first and every parser takes the first, but a pipeline's own copy is dropped
+# all the same: a parser that took the last (``ai.node``'s argparse did) would
+# have let it repoint the data channel, and where the operator set no setting
+# a pipeline's own would name the FFmpeg the media nodes run, or a broker host
+# the Google and Microsoft nodes trust. --hosted and --shared-host may stay:
+# a pipeline adding either only makes its task stricter.
+CONST_OPERATOR_ONLY_ARGS = frozenset({'--dumps'} | CONST_ENGINE_SET_ARGS)
 
-# And on a hosted or shared-host engine (the facts behind --hosted and
-# --shared-host, as for R436), a pipeline's own model server too (R451): where
-# the operator named none, it would make the engine's host connect, from inside
-# the platform's network and outside the egress proxy, to an address the tenant
-# chose, and send it every inference's inputs. On a single-tenant self-hosted
-# engine the pipeline's author is the operator, and it stays as it was.
+# And a pipeline's own model server (R451) where the engine names one itself,
+# and on a hosted or shared-host engine (the facts behind --hosted and
+# --shared-host, as for R436) always: where the operator named none, it would
+# make the engine's host connect, from inside the platform's network and
+# outside the egress proxy, to an address the tenant chose, and send it every
+# inference's inputs. On a single-tenant self-hosted engine that names none
+# the pipeline's author is the operator, and it stays as it was.
 CONST_SHARED_ENGINE_ONLY_ARGS = CONST_OPERATOR_ONLY_ARGS | {MODEL_SERVER_FLAG.rstrip('=')}
 
-# The skipped options that carry a value. The engine reads an option's value
-# only after its '=' (apLib's Options::init, rocketlib's hosting), and a token
-# not starting with '-' is another task file it runs (engLib's
-# executeArguments). So one of these written as two tokens ('--media-ffmpeg',
-# '/x') leaves its value as a task file to run: skipped, its value token goes
-# too, on every engine. '--dumps' takes none: alone it is 'true'.
-CONST_VALUE_ARGS = frozenset(
-    flag.rstrip('=') for flag in (OAUTH_BROKER_FLAG, MEDIA_FFMPEG_FLAG, MEDIA_FFMPEG_TIMEOUT_FLAG, MODEL_SERVER_FLAG)
-)
+# The skipped options that carry a value. The engine's C++ options take a
+# value only after '=' (apLib's Options::init), and a token not starting with
+# '-' is another task file it runs (engLib's executeArguments); ``ai.node``'s
+# argparse takes the next token as the value. So one of these written as two
+# tokens ('--media-ffmpeg', '/x'; '--data_host', '10.0.0.9') is skipped with
+# its value token, on every engine. '--dumps' and '--autoterm' take none.
+CONST_VALUE_ARGS = frozenset(CONST_SHARED_ENGINE_ONLY_ARGS - {'--dumps', CONST_AUTOTERM_FLAG})
+
+# A pipeline's own trace level, on a hosted or shared-host engine: the engine
+# makes the value its %trace% variable, whose value its macro expansion reads
+# (engine-core apLib util/Vars.hpp), so it is held to the characters trace
+# levels are written in (debugOut, Dev, 'a,b'); anything else refuses the start
+CONST_TRACE_ARG = '--trace'
+CONST_TRACE_LEVEL = re.compile(r'[A-Za-z0-9_.,:+=-]*')
+
+
+def pipeline_arg_refusal(arg: str) -> Optional[str]:
+    """
+    On a hosted or shared-host engine, why one of a pipeline's own arguments refuses the task's start, or None.
+
+    The engine's macro expansion reads its own environment for a ``$ENV[...]``
+    in a variable's value (R468 (b)), and an option becomes such a variable
+    (``--trace`` is ``%trace%``). So an argument holding ``$ENV[`` in any case
+    (``pipeline._holds_engine_env_macro``) refuses the start, and so does a
+    ``--trace`` value that is not written in the characters trace levels are
+    (``CONST_TRACE_LEVEL``). Asked for every token, after the shell split,
+    before any is dropped (``TaskEngine.start_task``), and for the HTTP task's
+    trace parameter (``task_http.task_exec``).
+
+    Args:
+        arg: One token.
+
+    Returns:
+        The refusal, naming the option, never the token's text; or None.
+    """
+    option, equals, value = arg.partition('=')
+    named = f'The pipeline argument {option}' if arg.startswith('-') and equals else 'A pipeline argument'
+    if _holds_engine_env_macro(arg):
+        return (
+            f'{named} holds $ENV[...], which the engine would read from its own environment; a hosted engine '
+            'never takes one. Remove it from the arguments.'
+        )
+    if equals and option.lower() == CONST_TRACE_ARG and not CONST_TRACE_LEVEL.fullmatch(value):
+        return (
+            'The pipeline argument --trace names no trace level: trace levels are words (letters, digits and '
+            '_ . , : + = -, such as debugOut), and a hosted engine takes no other.'
+        )
+    return None
+
 
 # What EVERY engine refuses before launch, hosted or not: a node whose engine
 # environment still sets a variable the node once read (R427). A node reads
@@ -1012,10 +1288,11 @@ def hosted_refusal(pipeline: Dict[str, Any], environ: Optional[Mapping[str, str]
 
     # Step 2: on a hosted engine (whose tasks all share its host), no string may hold the engine's $ENV[...]
     # macro, which the engine would expand from the task's own environment (R468 (b)); the pipeline as it
-    # will run, its ${ROCKETRIDE_*} values resolved, so a variable cannot carry one in either
-    macros = engine_env_macro_errors(pipeline)
-    if macros:
-        return macros[0]['message']
+    # will run, its ${ROCKETRIDE_*} values resolved, so a variable cannot carry one in either. Its secure
+    # parameters are still encoded here: each place that decodes them asks again (decoded_parameter_refusal)
+    refusal = _env_macro_refusal(pipeline)
+    if refusal:
+        return refusal
 
     # Step 3: the hosted policy
     return saas_pipeline_violation(pipeline, get_service, resolve_node_config, shared_host=True)
@@ -2112,8 +2389,8 @@ class TaskEngine(DAPBase):
         # The engine's cloud identity, its tokens and anything else that looks
         # like a secret never reach a task of a hosted engine or one on the
         # engine's host, by the same facts that give the task --hosted and
-        # --shared-host (R436); an opt-in such an engine would have to narrow
-        # raises here, and the start fails naming it
+        # --shared-host (R436); an opt-in such an engine would have to narrow, or a
+        # credentialed index or proxy, raises here, and the start fails naming it
         hosted_or_shared_host = _is_saas_engine() or self._shares_host()
         subprocess_env = filter_subprocess_env(os.environ, hosted_or_shared_host=hosted_or_shared_host)
 
@@ -5123,8 +5400,18 @@ class TaskEngine(DAPBase):
             # in the task file the writer fills with the values this start
             # loaded (_self_driven_configs). The default env written beside
             # the spec is not read to fill a config. Parameter tokens the
-            # subprocess has no key for are decoded.
+            # subprocess has no key for are decoded. On a hosted engine a token
+            # in the original format is refused before it is decoded, and the
+            # decoded values, filled from this start's values, are checked for
+            # the engine's $ENV[...] macro again, which the check above could
+            # not see inside a token (R468 (b))
+            refusal = legacy_parameter_token_refusal(self._pipeline)
+            if refusal:
+                raise ValueError(refusal)
             spec = resolve_parameter_tokens(copy.deepcopy(self._pipeline))
+            refusal = decoded_parameter_refusal(spec, default_env)
+            if refusal:
+                raise ValueError(refusal)
 
             # The egress proxy's addresses and this launch's token (egress proxy
             # plan §3), registered before the task file is written; from here
@@ -5166,18 +5453,30 @@ class TaskEngine(DAPBase):
 
             # The end of the command line; the runtime puts its own part in front
             child_args: List[str] = []
-            # Crash dumps, and the server's settings its tasks get as flags (R427), are the
-            # operator's call: a pipeline's own --dumps, --oauth-broker, --media-ffmpeg or
-            # --media-ffmpeg-timeout is skipped, or a pipe could name the FFmpeg the media
-            # nodes run, or a broker host the Google and Microsoft nodes trust, where the
-            # operator set none. On a hosted or shared-host engine its own --modelserver
-            # is skipped too (R451), and so is every token not starting with '-': the
-            # engine runs one as another task file (engLib's executeArguments), a file
-            # the tenant names on the platform's host
+            # Crash dumps, and every option the engine sets on the task's command line, are the
+            # operator's call (CONST_OPERATOR_ONLY_ARGS): a pipeline's own --dumps, --autoterm,
+            # --monitor, --data_port, --data_host, --data_token_sha256, --oauth-broker,
+            # --media-ffmpeg or --media-ffmpeg-timeout is skipped, so a pipe can neither repoint
+            # the task's data channel nor name the FFmpeg the media nodes run, or a broker host
+            # the Google and Microsoft nodes trust, where the operator set none. Its own
+            # --modelserver is skipped where the engine names one, and on a hosted or
+            # shared-host engine always (R451); there every token not starting with '-' is
+            # skipped too: the engine runs one as another task file (engLib's
+            # executeArguments), a file the tenant names on the platform's host
             hosted_or_shared_host = _is_saas_engine() or self._shares_host()
-            skipped = CONST_SHARED_ENGINE_ONLY_ARGS if hosted_or_shared_host else CONST_OPERATOR_ONLY_ARGS
+            engine_modelserver = self._server._config.get('modelserver')
+            skipped = (
+                CONST_SHARED_ENGINE_ONLY_ARGS
+                if hosted_or_shared_host or engine_modelserver
+                else CONST_OPERATOR_ONLY_ARGS
+            )
             value_follows = False
             for arg in _user_args():
+                # Step 0: on a hosted or shared-host engine, a token that could read the task's environment through
+                # the engine's macros ($ENV[...], a --trace that is no trace level) refuses the start in words
+                refusal = pipeline_arg_refusal(arg) if hosted_or_shared_host else None
+                if refusal:
+                    raise ValueError(refusal)
                 # Step 1: the value token of a skipped option written as two tokens goes with it
                 if value_follows:
                     value_follows = False
@@ -5228,7 +5527,7 @@ class TaskEngine(DAPBase):
                     token_sha256=token_sha256,
                     env=subprocess_env,
                     args=child_args,
-                    modelserver=self._server._config.get('modelserver'),
+                    modelserver=engine_modelserver,
                     # The server's own settings its tasks need, as flags (R427): read
                     # from this process's environment, never passed in the task's
                     oauth_broker=oauth_broker_url(),
