@@ -25,9 +25,32 @@ import base64
 import json
 from typing import List, Optional
 from rocketlib import IInstanceBase, Entry, debug
+from ai.common.egress_chat import sanitize_provider_message
 from ai.common.schema import Doc
 from .IGlobal import IGlobal
 from .scale import extract_markdown_tables
+
+#: What a document fails with when its processing raised an error that is not a refusal. Fixed: an
+#: error body is never written as the document's text, since it may echo a value the job submitted
+#: (a 422 naming the webhook_url or a key of the advanced block).
+PARSE_FAILED = 'LlamaParse: the document could not be parsed'
+
+
+def parse_failure(error: BaseException) -> str:
+    """
+    The sentence a document fails with when its processing raised: fixed, the provider's words sanitized after it.
+
+    Args:
+        error: What the processing raised (not a ``parser.LlamaParseRefused``, which names itself).
+
+    Returns:
+        ``PARSE_FAILED`` with the error's type, then the error's text through
+        ``sanitize_provider_message`` (no URL, host or key; one line of at
+        most 300 characters) when any is left.
+    """
+    said = sanitize_provider_message(str(error))
+    sentence = f'{PARSE_FAILED} ({type(error).__name__})'
+    return f'{sentence}: {said}' if said else sentence
 
 
 class IInstance(IInstanceBase):
@@ -154,9 +177,17 @@ class IInstance(IInstanceBase):
                 debug('LlamaParse Instance: Skipping document processing (no data or object failed)')
 
         except Exception as e:
-            debug(f'LlamaParse Instance: Error processing document: {str(e)}')
+            debug(f'LlamaParse Instance: Error processing document: {sanitize_provider_message(str(e))}')
             if hasattr(self, '_current_object') and self._current_object:
-                self._current_object.completionCode(str(e))
+                # A refusal is the node's own sentence and is shown as it is (sanitizing it would read
+                # "the key: check ..." as a labelled key); anything else is the fixed sentence and the
+                # error's words sanitized, never its raw text
+                try:
+                    from .parser import LlamaParseRefused
+                except Exception:  # noqa: BLE001 - the parser never loaded, so nothing it raises is here
+                    LlamaParseRefused = ()
+                refused = isinstance(e, LlamaParseRefused) if LlamaParseRefused else False
+                self._current_object.completionCode(str(e) if refused else parse_failure(e))
 
         finally:
             # Clean up
@@ -292,9 +323,17 @@ class IInstance(IInstanceBase):
 
         The call's parse configuration is resolved first: one that cannot build
         a client (an advanced block that is not a JSON object, an argument the
-        SDK refuses) fails the object through ``completionCode``, as ``close()``
-        reports a parse error, and nothing is emitted for it. An error past that
-        point is written to the text lane as an error report.
+        SDK refuses, an option the node does not pass) fails the object through
+        ``completionCode``, as ``close()`` reports a parse error, and nothing is
+        emitted for it. So does a parse the egress proxy or LlamaParse refused
+        (``parser.LlamaParseRefused``: the connection's key, or the proxy's
+        own reason). Any other error past that point fails the object with
+        ``parse_failure``'s fixed sentence, the provider's words sanitized
+        after it; its text is never written to a lane.
+
+        Args:
+            document_data: The document's bytes, gathered from the tag lane.
+            mime_type: Its MIME type from the object's metadata; empty when unknown.
         """
         # Step 1: this call's parser; a configuration error fails the object, it is never parsed text
         try:
@@ -394,17 +433,29 @@ class IInstance(IInstanceBase):
                 debug('LlamaParse Instance: Sent document to documents lane')
 
         except Exception as e:
-            debug(f'LlamaParse Instance: LlamaParse processing failed: {type(e).__name__}: {e}')
+            # A refused parse (the connection's key, or the egress proxy) fails the object with
+            # the sentence that names it, as close() does; nothing is emitted for it. The parser
+            # module is loaded by now: it built this call's parser
+            from .parser import LlamaParseRefused
+
+            if isinstance(e, LlamaParseRefused):
+                debug(f'LlamaParse Instance: Parse refused: {e}')
+                if getattr(self, '_current_object', None):
+                    self._current_object.completionCode(str(e))
+                return
+            debug(
+                f'LlamaParse Instance: LlamaParse processing failed: {type(e).__name__}: '
+                f'{sanitize_provider_message(str(e))}'
+            )
             import traceback
 
-            debug(f'LlamaParse Instance: Full traceback: {traceback.format_exc()}')
+            # The frames alone: the exception's own line is the provider's text, logged sanitized above
+            debug(f'LlamaParse Instance: Full traceback: {"".join(traceback.format_tb(e.__traceback__))}')
 
-            # Create error message as markdown
-            error_text = f'# LlamaParse Processing Error\n\n**Error Type:** {type(e).__name__}\n**Error Message:** {str(e)}\n\n**File Type:** {mime_type}\n**File Size:** {len(document_data)} bytes\n\n*The document could not be processed due to an error in the LlamaParse service.*'
-
-            # Write error message to text lane
-            if self.instance.hasListener('text'):
-                self.instance.writeText(error_text)
+            # Any other failure fails the object too, with a fixed sentence and the provider's words
+            # sanitized: an error body is never written to the text lane as the document's content
+            if getattr(self, '_current_object', None):
+                self._current_object.completionCode(parse_failure(e))
 
     def extract_tables_from_text(self, text: str):
         """Extract tables from parsed text and write them to the table lane."""

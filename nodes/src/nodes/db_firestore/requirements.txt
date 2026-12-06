@@ -1,2 +1,5 @@
 google-auth>=2.23.3
-google-cloud-firestore>=2.13.0
+# Pinned: the node hands the client its API on a channel to the egress proxy through the
+# client's own attributes (IGlobal.proxied_client), read in this release; a bump fails
+# test_firestore_egress.py until they are read again
+google-cloud-firestore==2.34.1

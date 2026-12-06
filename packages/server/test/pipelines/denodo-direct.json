@@ -112,7 +112,6 @@
       "provider": "llm_openai",
       "ui": {},
       "config": {
-        "apikey": "%openai_apikey%"
       },
       "input": [
         {

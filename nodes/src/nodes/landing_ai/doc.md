@@ -30,11 +30,9 @@ Parses PDFs, images, and spreadsheets (XLSX/CSV) into Markdown and tables.
 | `tags`  | `text`   | Extracted text as Markdown |
 | `tags`  | `table`  | Extracted tables           |
 
-| Field   | Description                                          |
-| ------- | ---------------------------------------------------- |
-| API Key | ADE API key, normally `${ROCKETRIDE_LANDING_AI_APIKEY}` |
-| Model   | Parse model (default `dpt-2-latest`)                 |
-| Region  | `US (production)` or `EU (eu-west-1)` deployment      |
+| Field   | Description                          |
+| ------- | ------------------------------------ |
+| Model   | Parse model (default `dpt-2-latest`) |
 
 ## Landing.ai Extract
 
@@ -50,9 +48,18 @@ Runs **downstream of Parse** — it consumes the `text` lane.
 
 | Field             | Description                                                  |
 | ----------------- | ----------------------------------------------------------- |
-| API Key           | ADE API key                                                 |
 | Extraction Schema | Uploaded `.json` JSON Schema (`format`, `x-alternativeNames`) |
 | Strict            | Fail rather than partially extract when the schema mismatches |
+
+## Connection
+
+Neither node holds an API key or a region. Both use a **Landing.ai**
+connection: add one in Settings → Agent Connections with your ADE API key and
+its region, `US (production)` or `EU (eu-west-1)` for EU data residency, then
+choose it for the node. The key never enters the pipeline; the egress proxy
+adds it to each request. A pipe saved with the old API Key and Region fields
+loads with the key dropped and a warning naming its region, so you can choose
+a connection of that region.
 
 ## Pricing
 

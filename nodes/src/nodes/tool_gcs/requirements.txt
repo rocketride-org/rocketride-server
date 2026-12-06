@@ -1,2 +1,5 @@
 google-auth>=2.23.3
-google-cloud-storage>=2.13.0
+# Below 4 (R380): google-cloud-storage builds the JSON API paths the google_storage
+# connection's allow rules name (/storage/v1/..., /upload/storage/v1/...); a new major
+# is taken on purpose, with those checked
+google-cloud-storage>=2.13.0,<4

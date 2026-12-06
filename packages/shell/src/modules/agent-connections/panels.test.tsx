@@ -53,16 +53,17 @@ import { InputField } from '../../components/input-field/InputField';
 import { ConfirmDialog } from '../../components/modal/ConfirmDialog';
 import NodeConfigForm from '../../components/node-config/NodeConfigForm';
 import type { INodeConfigFormProps } from '../../components/node-config/NodeConfigForm';
+import BooleanWidget from '../../components/node-config/widgets/BooleanWidget';
 import EnumWidget from '../../components/node-config/widgets/EnumWidget';
 import PropertyField from '../../components/node-config/widgets/PropertyField';
 import { buildSettingsNav } from '../../components/workspace/settingsNav';
 import { find, findAll, shallow } from '../../util/testShallow';
 
-import type { IAgent, IAgentNode } from './api';
+import type { IAgent, IAgentNode, IConnection, IConnectionType, IUpdateConnectionInput } from './api';
 import { AGENT_CONNECTIONS_SOURCE_ID, AgentConnectionsPage, agentConnectionsSource } from './AgentConnectionsSettings';
 import { ConnectionPanel } from './ConnectionPanel';
-import type { IConnectionPanelProps } from './ConnectionPanel';
-import { ConnectionTestView } from './ConnectionTestView';
+import type { IConnectionActions, IConnectionPanelProps } from './ConnectionPanel';
+import { ConnectionTestView, testRowWords } from './ConnectionTestView';
 import { LandingPage, LandingPageView, OTHER_SERVICES } from './LandingPage';
 import { createMemoryAgentConnectionsApi } from './memoryApi';
 import { SAVE_BEFORE_TEST_HINT } from './model';
@@ -336,6 +337,248 @@ test('a connection that cannot be used says why in its panel, and its Delete rem
 	assert.equal(deleted, 1);
 	assert.equal(store.getState().data!.connections.some((connection) => connection.id === 'c4'), false);
 	assert.equal(nodeOf(store, 'dev:rag/my-rag.pipe', 'r3').node.choices.teams[DEV.id], undefined);
+});
+
+// =============================================================================
+// THE KEY AGAIN
+// =============================================================================
+
+/** The server's refusal of a moved key without it (`rrext_credentials` `update`). */
+const KEY_AGAIN_SENTENCE = "Changing url needs the key entered again: a connection's key goes only where it was entered for";
+
+/**
+ * Prod-vectors' panel over the store, with every update it sends recorded,
+ * and the first one refused when asked to be.
+ *
+ * @param sendingFields - Qdrant's sending fields as `types` answers them; undefined for a server before them.
+ * @param refuseFirst - Whether the server refuses the first update as a move without the key.
+ * @returns The panel, what it sent, and its form's props now.
+ */
+async function keyPanel(sendingFields: string[] | undefined, refuseFirst: boolean) {
+	const store = await loadedStore();
+	const data = store.getState().data!;
+	const prod = data.connections.find((connection) => connection.id === 'c3')!;
+	const qdrant = data.types.find((type) => type.type === 'qdrant')!;
+	const type = sendingFields ? { ...qdrant, sendingFields } : qdrant;
+	const sent: IUpdateConnectionInput[] = [];
+	const actions: IConnectionActions = {
+		...store.actions,
+		update: async (connectionId: string, changes: IUpdateConnectionInput): Promise<IConnection> => {
+			sent.push(changes);
+			if (refuseFirst && sent.length === 1) throw Object.assign(new Error(KEY_AGAIN_SENTENCE), { code: 'TASK_INVALID_ARGUMENT', field: 'fields.url', requires: 'secretFields' });
+			return store.actions.update(connectionId, changes);
+		},
+	};
+	const panel = shallow(ConnectionPanel, { type, level: prod.level, connection: prod, ctx: data.ctx, actions, onClose: () => undefined });
+	const form = (): INodeConfigFormProps => propsOf(find(panel.render(), (element) => element.type === NodeConfigForm), 'form') as INodeConfigFormProps;
+	const banner = (text: string): React.ReactElement | undefined => find(panel.render(), (element) => element.type === Banner && (element.props as AnyProps).variant === 'error' && (element.props as AnyProps).children === text);
+	return { panel, sent, form, banner };
+}
+
+test('an edit moving where the key goes asks for the key at the key field, and sends it with the move', async () => {
+	const { sent, form, banner } = await keyPanel(['url'], false);
+	assert.deepEqual(form().notes, {});
+
+	// The server moved: the key field says the key is needed again
+	const moved = { ...form().config, url: 'https://other.example:6333' };
+	form().onChange(moved);
+	assert.deepEqual(form().notes, { apikey: 'Changing url needs the key entered again' });
+
+	// Saved without it: nothing is sent, the banner says why, and the edit stays
+	form().onSubmit(moved);
+	await settle();
+	assert.equal(sent.length, 0);
+	assert.ok(banner('Changing url needs the key entered again'), 'no banner');
+	assert.equal(form().config.url, 'https://other.example:6333');
+
+	// The key typed (Replace, then the new key): the move and the key go together, and the panel comes back clean
+	const { secureParameters: _held, ...plain } = moved as Record<string, unknown>;
+	const typed = { ...plain, apikey: 'new-key-0001' };
+	form().onChange(typed);
+	form().onSubmit(typed);
+	await settle();
+	assert.deepEqual(sent, [{ fields: { url: 'https://other.example:6333' }, secretFields: { apikey: 'new-key-0001' }, destination: { url: 'https://other.example:6333' } }]);
+	assert.deepEqual(form().notes, {});
+});
+
+test('an edit that moves nothing asks for no key', async () => {
+	const { panel, sent, form } = await keyPanel(['url'], false);
+
+	// A rename: no note, and no key sent
+	propsOf(find(panel.render(), (element) => element.type === InputField), 'name').onChange({ target: { value: 'prod-2' } });
+	assert.deepEqual(form().notes, {});
+	form().onSubmit(form().config);
+	await settle();
+	assert.deepEqual(sent, [{ name: 'prod-2' }]);
+});
+
+test('the server’s refusal of a move without the key shows its sentence, keeps the edit, and asks for the key', async () => {
+	// A server before sendingFields: the form asks for nothing, and the server refuses
+	const { sent, form, banner } = await keyPanel(undefined, true);
+	const moved = { ...form().config, url: 'https://other.example:6333' };
+	form().onChange(moved);
+	assert.deepEqual(form().notes, {});
+	form().onSubmit(moved);
+	await settle();
+	assert.deepEqual(sent, [{ fields: { url: 'https://other.example:6333' } }]);
+
+	// Its sentence on the form, in the banner and at the key field; the edit kept
+	assert.ok(banner(KEY_AGAIN_SENTENCE), 'no banner with the server’s sentence');
+	assert.deepEqual(form().notes, { apikey: KEY_AGAIN_SENTENCE });
+	assert.equal(form().config.url, 'https://other.example:6333');
+
+	// Saved again without the key: held here, not sent
+	form().onSubmit(moved);
+	await settle();
+	assert.equal(sent.length, 1);
+
+	// With the key: sent with the move
+	const { secureParameters: _held, ...plain } = moved as Record<string, unknown>;
+	const typed = { ...plain, apikey: 'new-key-0001' };
+	form().onChange(typed);
+	form().onSubmit(typed);
+	await settle();
+	assert.deepEqual(sent[1], { fields: { url: 'https://other.example:6333' }, secretFields: { apikey: 'new-key-0001' }, destination: { url: 'https://other.example:6333' } });
+});
+
+test('an optional key left blank sends none with a move: the refusal shows at the key field, the edit stays, and the typed key goes', async () => {
+	// PostgreSQL, its password optional, as a server with sendingFields answers it; a connection holding a password
+	const store = await loadedStore();
+	const data = store.getState().data!;
+	const postgres = { ...data.types.find((type) => type.type === 'postgres')!, sendingFields: ['host', 'port'] };
+	const warehouse: IConnection = { id: 'p1', type: 'postgres', name: 'warehouse', level: { kind: 'user' }, ownerName: 'Rod', origin: '', fields: { host: 'db.acme.io', port: 5432, user: 'reader' }, secretsSet: ['password'], status: 'active', canEdit: true };
+	const sentence = "Changing host needs the key entered again: a connection's key goes only where it was entered for";
+
+	// The server as T1 has it: a move without the key, of a row holding one, is refused
+	const sent: IUpdateConnectionInput[] = [];
+	const actions: IConnectionActions = {
+		...store.actions,
+		update: async (_connectionId: string, changes: IUpdateConnectionInput): Promise<IConnection> => {
+			sent.push(changes);
+			if (!changes.secretFields) throw Object.assign(new Error(sentence), { code: 'TASK_INVALID_ARGUMENT', field: 'fields.host', requires: 'secretFields' });
+			return { ...warehouse, fields: { ...(changes.fields ?? warehouse.fields) } };
+		},
+	};
+	const panel = shallow(ConnectionPanel, { type: postgres, level: warehouse.level, connection: warehouse, ctx: data.ctx, actions, onClose: () => undefined });
+	const form = (): INodeConfigFormProps => propsOf(find(panel.render(), (element) => element.type === NodeConfigForm), 'form') as INodeConfigFormProps;
+
+	// The host moved: the optional password field says the key is needed again
+	const moved = { ...form().config, host: 'db.attacker.example' };
+	form().onChange(moved);
+	assert.deepEqual(form().notes, { password: 'Changing host needs the key entered again' });
+
+	// Left blank: the move goes with NO secretFields (nothing cleared); refused, its sentence shows at the key field and in the banner, the edit kept
+	form().onSubmit(moved);
+	await settle();
+	assert.deepEqual(sent, [{ fields: { host: 'db.attacker.example', port: 5432, user: 'reader' } }]);
+	assert.equal('secretFields' in sent[0], false);
+	assert.ok(find(panel.render(), (element) => element.type === Banner && (element.props as AnyProps).variant === 'error' && (element.props as AnyProps).children === sentence), 'no banner with the server’s sentence');
+	assert.deepEqual(form().notes, { password: sentence });
+	assert.equal(form().config.host, 'db.attacker.example');
+
+	// The password typed: it goes with the fields, and the panel comes back clean
+	const { secureParameters: _held, ...plain } = moved as Record<string, unknown>;
+	const typed = { ...plain, password: 'pw-0001' };
+	form().onChange(typed);
+	form().onSubmit(typed);
+	await settle();
+	assert.deepEqual(sent[1], { fields: { host: 'db.attacker.example', port: 5432, user: 'reader' }, secretFields: { password: 'pw-0001' }, destination: { host: 'db.attacker.example', port: 5432 } });
+	assert.deepEqual(form().notes, {});
+});
+
+test('a key whose destination the server refuses: the panel loads the connection again, says where it points, shows the sentence, and the key is entered again', async () => {
+	// Prod-vectors open in the panel, its type answering its sending field
+	const api = createMemoryAgentConnectionsApi(seedFor('admin'));
+	const store = createAgentConnectionsStore({ getApi: () => api });
+	await store.reload();
+	const data = store.getState().data!;
+	const prod = data.connections.find((connection) => connection.id === 'c3')!;
+	const qdrant = { ...data.types.find((type) => type.type === 'qdrant')!, sendingFields: ['url'] };
+	const sentence = "This key would go elsewhere than you see: the connection's url is not what destination says. Load the connection again, check where it points, and enter the key again";
+
+	// The server as 3fd05f7dd has it: a key stating a place the connection no longer sends to is refused, naming the field
+	const sent: IUpdateConnectionInput[] = [];
+	const actions: IConnectionActions = {
+		...store.actions,
+		update: async (connectionId: string, changes: IUpdateConnectionInput): Promise<IConnection> => {
+			sent.push(changes);
+			if (sent.length === 1) throw Object.assign(new Error(sentence), { code: 'TASK_INVALID_ARGUMENT', field: 'destination.url', fields: ['destination.url'], requires: 'destination' });
+			return store.actions.update(connectionId, changes);
+		},
+	};
+	const panel = shallow(ConnectionPanel, { type: qdrant, level: prod.level, connection: prod, ctx: data.ctx, actions, onClose: () => undefined });
+	const form = (): INodeConfigFormProps => propsOf(find(panel.render(), (element) => element.type === NodeConfigForm), 'form') as INodeConfigFormProps;
+	const bannerOf = (variant: string, text: string): React.ReactElement | undefined => find(panel.render(), (element) => element.type === Banner && (element.props as AnyProps).variant === variant && (element.props as AnyProps).children === text);
+
+	// Another member moves it after the panel loaded
+	await api.updateConnection('c3', { fields: { url: 'https://moved.example:6333' } });
+
+	// The owner enters a new key: it states where they see it go, the url as loaded
+	const { secureParameters: _held, ...plain } = form().config as Record<string, unknown>;
+	const typed = { ...plain, apikey: 'new-key-0001' };
+	form().onChange(typed);
+	form().onSubmit(typed);
+	await settle();
+	await settle();
+	assert.deepEqual(sent, [{ secretFields: { apikey: 'new-key-0001' }, destination: { url: 'https://qdrant.acme.io:6333' } }]);
+
+	// Refused: the panel loaded it again, says where it points now, and shows the server's sentence
+	assert.ok(bannerOf('error', sentence), 'no banner with the server’s sentence');
+	assert.ok(bannerOf('warning', 'Where it sends its key now: Server https://moved.example:6333'), 'no word of where it points now');
+	assert.equal(form().config.url, 'https://moved.example:6333');
+
+	// The typed key is not in the reloaded form: the key field shows the saved marker, no text
+	assert.notEqual(typeof form().config.apikey, 'string');
+	assert.deepEqual(form().config.secureParameters, { secure: ['apikey'] });
+	assert.equal(propsOf(find(panel.render(), (element) => element.type === DetailPanel), 'panel').dirty, false);
+
+	// Entered again, having seen where it goes: it states the new place, and goes
+	const { secureParameters: _again, ...reloaded } = form().config as Record<string, unknown>;
+	const again = { ...reloaded, apikey: 'new-key-0002' };
+	form().onChange(again);
+	form().onSubmit(again);
+	await settle();
+	assert.deepEqual(sent[1], { secretFields: { apikey: 'new-key-0002' }, destination: { url: 'https://moved.example:6333' } });
+	assert.equal(bannerOf('warning', 'Where it sends its key now: Server https://moved.example:6333'), undefined);
+});
+
+test('a refused key whose reload fails is taken out of the form: the sentence and every other edit stay, and the key is entered again', async () => {
+	// Before (CodeRabbit, #3745): a failed reload left the typed key in the form, so a later save sent it with an edited endpoint
+	const api = createMemoryAgentConnectionsApi(seedFor('admin'));
+	const store = createAgentConnectionsStore({ getApi: () => api });
+	await store.reload();
+	const data = store.getState().data!;
+	const prod = data.connections.find((connection) => connection.id === 'c3')!;
+	const qdrant = { ...data.types.find((type) => type.type === 'qdrant')!, sendingFields: ['url'] };
+	const sentence = "This key would go elsewhere than you see: the connection's url is not what destination says. Load the connection again, check where it points, and enter the key again";
+	const sent: IUpdateConnectionInput[] = [];
+	const actions: IConnectionActions = {
+		...store.actions,
+		update: async (): Promise<IConnection> => {
+			sent.push({});
+			throw Object.assign(new Error(sentence), { code: 'TASK_INVALID_ARGUMENT', field: 'destination.url', fields: ['destination.url'], requires: 'destination' });
+		},
+		// The reload fails: the server cannot be read
+		refresh: async (): Promise<IConnection | undefined> => {
+			throw new Error('The connections could not be read again');
+		},
+	};
+	const panel = shallow(ConnectionPanel, { type: qdrant, level: prod.level, connection: prod, ctx: data.ctx, actions, onClose: () => undefined });
+	const form = (): INodeConfigFormProps => propsOf(find(panel.render(), (element) => element.type === NodeConfigForm), 'form') as INodeConfigFormProps;
+
+	// A new key, with another edit beside it
+	const { secureParameters: _held, ...plain } = form().config as Record<string, unknown>;
+	const typed = { ...plain, apikey: 'new-key-0001', collection: 'edited' };
+	form().onChange(typed);
+	form().onSubmit(typed);
+	await settle();
+	await settle();
+	assert.equal(sent.length, 1);
+
+	// The typed key is gone; the other edit stays; the server's sentence is still shown
+	assert.notEqual(typeof form().config.apikey, 'string');
+	assert.equal(form().config.collection, 'edited');
+	assert.ok(find(panel.render(), (element) => element.type === Banner && (element.props as AnyProps).variant === 'error' && (element.props as AnyProps).children === sentence), 'no banner with the server’s sentence');
 });
 
 // =============================================================================
@@ -649,4 +892,197 @@ test('the closed section’s badge counts the agents’ nodes needing attention;
 	assert.deepEqual(badge(), { total: 2, severity: new Set(['error']) });
 	assert.deepEqual(header(), { count: 2, severity: 'error' });
 	assert.deepEqual(counts(), ['Email pipeline 1', 'Sales report 1']);
+});
+
+// =============================================================================
+// A STORAGE CONNECTION'S REACH
+// =============================================================================
+
+/** The reach's field frame: its label and help line. */
+const everyScopeField = (element: React.ReactElement): boolean => element.type === PropertyField && (element.props as AnyProps).id === 'rr-connection-every-scope';
+
+test('a storage connection turns its reach on or off: off, named buckets; on, every one in the account, saved as "*"', async () => {
+	const store = await loadedStore();
+	const data = store.getState().data!;
+	const level = data.connections[0].level;
+	const fields = [
+		{ name: 'endpoint', path: 'endpoint', type: 'string', title: 'Endpoint' },
+		{ name: 'scopes', path: 'scopes', type: 'array', title: 'Buckets', item: { name: 'bucket', type: 'string', title: 'Bucket' } },
+	] as unknown as IConnectionType['fields'];
+	const buckets: IConnectionType = { type: 's3', label: 'Amazon S3', fields, scopePatterns: true };
+	const created: AnyProps[] = [];
+	const actions = { ...store.actions, create: async (input: AnyProps) => (created.push(input), data.connections[0]) } as unknown as IConnectionPanelProps['actions'];
+	const panel = shallow(ConnectionPanel, { type: buckets, level, ctx: data.ctx, actions, onClose: () => undefined });
+	let tree = panel.render();
+
+	// Off first (the shell's checkbox, in its field frame with the label and help line), the bucket list among the form's fields
+	const field = (): AnyProps => propsOf(find(tree, everyScopeField), 'reach field');
+	const toggle = (): AnyProps => propsOf(find(tree, (element) => element.type === BooleanWidget), 'reach toggle');
+	const form = (): AnyProps => propsOf(find(tree, (element) => element.type === NodeConfigForm), 'form');
+	const paths = (): string[] => form().schema.properties.map((property: AnyProps) => property.path);
+	assert.equal(toggle().value, false);
+	assert.equal(field().title, 'Every bucket in the account');
+	assert.equal(field().description, 'This connection may reach any bucket the key can. Leave off to list buckets.');
+	assert.equal(toggle().describedBy, 'rr-connection-every-scope-help');
+	assert.deepEqual(paths(), ['endpoint', 'scopes']);
+	form().onChange({ endpoint: 'https://s3.example.com', scopes: ['logs-*'] });
+	tree = panel.render();
+
+	// On: the list goes, the label and help stay, and the save sends "*"
+	toggle().onChange(true);
+	tree = panel.render();
+	assert.equal(toggle().value, true);
+	assert.deepEqual(paths(), ['endpoint']);
+	assert.equal(findAll(tree, everyScopeField).length, 1);
+	propsOf(find(tree, (element) => element.type === InputField), 'name').onChange({ target: { value: 'all-buckets' } });
+	tree = panel.render();
+	form().onSubmit({ endpoint: 'https://s3.example.com' });
+	await settle();
+	assert.equal(created.length, 1);
+	assert.deepEqual(created[0].fields.scopes, ['*']);
+
+	// Off again: the buckets it named before come back, in the list
+	toggle().onChange(false);
+	tree = panel.render();
+	assert.equal(toggle().value, false);
+	assert.deepEqual(form().config.scopes, ['logs-*']);
+	assert.deepEqual(paths(), ['endpoint', 'scopes']);
+});
+
+test('a saved storage connection holding "*" opens with every container on; a type that takes no patterns has no toggle', async () => {
+	const store = await loadedStore();
+	const data = store.getState().data!;
+	const saved = data.connections[0];
+	const fields = [
+		{ name: 'scopes', path: 'scopes', type: 'array', title: 'Containers', item: { name: 'container', type: 'string', title: 'Container' } },
+	] as unknown as IConnectionType['fields'];
+	const containers: IConnectionType = { type: 'azure_blob', label: 'Azure Blob Storage', fields, scopePatterns: true };
+	const holding = { ...saved, type: 'azure_blob', fields: { scopes: ['*'] } };
+	let tree = shallow(ConnectionPanel, { type: containers, level: saved.level, connection: holding, ctx: data.ctx, actions: store.actions, onClose: () => undefined }).render();
+	assert.equal(propsOf(find(tree, (element) => element.type === BooleanWidget), 'reach toggle').value, true);
+	const field = propsOf(find(tree, everyScopeField), 'reach field');
+	assert.equal(field.title, 'Every container in the account');
+	assert.equal(field.description, 'This connection may reach any container the key can. Leave off to list containers.');
+
+	// Without scopePatterns: no toggle, the list as before
+	tree = shallow(ConnectionPanel, { type: { ...containers, scopePatterns: undefined }, level: saved.level, connection: holding, ctx: data.ctx, actions: store.actions, onClose: () => undefined }).render();
+	assert.equal(find(tree, (element) => element.type === BooleanWidget), undefined);
+	assert.equal(find(tree, everyScopeField), undefined);
+});
+
+test('turning every bucket off brings back the buckets a saved connection names beside "*", and any a save came back with', async () => {
+	const store = await loadedStore();
+	const data = store.getState().data!;
+	const saved = data.connections[0];
+	const fields = [{ name: 'scopes', path: 'scopes', type: 'array', title: 'Buckets', item: { name: 'bucket', type: 'string', title: 'Bucket' } }] as unknown as IConnectionType['fields'];
+	const buckets: IConnectionType = { type: 's3', label: 'Amazon S3', fields, scopePatterns: true };
+	const toggle = (tree: React.ReactElement): AnyProps => propsOf(find(tree, (element) => element.type === BooleanWidget), 'reach toggle');
+	const form = (tree: React.ReactElement): AnyProps => propsOf(find(tree, (element) => element.type === NodeConfigForm), 'form');
+
+	// Saved holding logs-* and every bucket (CodeRabbit #3742): off names logs-*, so a save does not take it away
+	const both = { ...saved, type: 's3', fields: { scopes: ['logs-*', '*'] }, grants: ['logs-*', '*'] };
+	const opened = shallow(ConnectionPanel, { type: buckets, level: saved.level, connection: both, ctx: data.ctx, actions: store.actions, onClose: () => undefined });
+	let tree = opened.render();
+	assert.equal(toggle(tree).value, true);
+	toggle(tree).onChange(false);
+	tree = opened.render();
+	assert.deepEqual(form(tree).config.scopes, ['logs-*']);
+
+	// Saved naming logs, turned on and saved while photos was allowed elsewhere: the server keeps photos, and off shows it beside logs
+	const logs = { ...saved, type: 's3', fields: { scopes: ['logs'] }, grants: ['logs'] };
+	const sent: AnyProps[] = [];
+	const actions = { ...store.actions, update: async (_id: string, changes: AnyProps) => (sent.push(changes), { ...logs, fields: { scopes: ['*', 'photos'] }, grants: ['*', 'photos'] }) } as unknown as IConnectionPanelProps['actions'];
+	const panel = shallow(ConnectionPanel, { type: buckets, level: saved.level, connection: logs, ctx: data.ctx, actions, onClose: () => undefined });
+	tree = panel.render();
+	toggle(tree).onChange(true);
+	tree = panel.render();
+	form(tree).onSubmit({});
+	await settle();
+	tree = panel.render();
+	assert.deepEqual(sent[0].fields.scopes, ['*']);
+	assert.equal(toggle(tree).value, true);
+	toggle(tree).onChange(false);
+	tree = panel.render();
+	assert.deepEqual(form(tree).config.scopes, ['logs', 'photos']);
+});
+
+test('typing "*" into the bucket list keeps the unsaved buckets named before it, for turning every bucket off', async () => {
+	const store = await loadedStore();
+	const data = store.getState().data!;
+	const saved = data.connections[0];
+	const fields = [{ name: 'scopes', path: 'scopes', type: 'array', title: 'Buckets', item: { name: 'bucket', type: 'string', title: 'Bucket' } }] as unknown as IConnectionType['fields'];
+	const buckets: IConnectionType = { type: 's3', label: 'Amazon S3', fields, scopePatterns: true };
+	const toggle = (tree: React.ReactElement): AnyProps => propsOf(find(tree, (element) => element.type === BooleanWidget), 'reach toggle');
+	const form = (tree: React.ReactElement): AnyProps => propsOf(find(tree, (element) => element.type === NodeConfigForm), 'form');
+
+	// A new connection (CodeRabbit #3742 round 4): logs typed, never saved, then "*" typed beside it
+	const panel = shallow(ConnectionPanel, { type: buckets, level: saved.level, ctx: data.ctx, actions: store.actions, onClose: () => undefined });
+	let tree = panel.render();
+	form(tree).onChange({ scopes: ['logs'] });
+	tree = panel.render();
+	form(tree).onChange({ scopes: ['logs', '*'] });
+	tree = panel.render();
+	assert.equal(toggle(tree).value, true);
+	// Turning every bucket off names logs again, though no save ever held it
+	toggle(tree).onChange(false);
+	tree = panel.render();
+	assert.deepEqual(form(tree).config.scopes, ['logs']);
+});
+
+// =============================================================================
+// TEST FOR THIS NODE
+// =============================================================================
+
+test('Test for this node tests the connection the node uses, for what it reaches, on demand', async () => {
+	const store = await loadedStore();
+	const sent: AnyProps[] = [];
+	const answer = {
+		ok: false,
+		message: 'failed: pgvector is not installed in sales',
+		results: [
+			{ scope: 'sales', tier: 'write' as const, ok: false, message: 'pgvector is not installed in sales', pgvector: false },
+			{ scope: 'sales', tier: 'read' as const, ok: true, message: 'the read-only user logged in and ran SELECT 1; pgvector is not installed', pgvector: false },
+		],
+	};
+	const actions = { ...store.actions, test: async (target: AnyProps) => (sent.push(target), answer) } as unknown as INodePanelProps['actions'];
+	const props = nodePanelProps(store, 'r5', () => undefined);
+	const chosen = { ...props.node, choices: { ...props.node.choices, user: 'c3' } };
+
+	// Nothing chosen: no connection to test, so no verb
+	assert.equal(find(shallow(NodePanel, { ...props, actions }).render(), button('Test for this node')), undefined);
+
+	// The node's own choice: the verb, on demand, for the node's own targets
+	const panel = shallow(NodePanel, { ...props, node: chosen, actions });
+	let tree = panel.render();
+	propsOf(find(tree, button('Test for this node')), 'Test for this node').onClick();
+	await settle();
+	tree = panel.render();
+	assert.deepEqual(sent, [{ connectionId: 'c3', scopes: chosen.scopes }]);
+	assert.deepEqual(propsOf(find(tree, (element) => element.type === ConnectionTestView), 'outcome').result, answer);
+	// The server has not recorded the node's component yet: what the node needs is not checked, and it says so
+	assert.ok(findAll(tree, (element) => (element.props as AnyProps).children === 'Run the agent once to check what this node needs.').length === 1);
+
+	// With the component recorded, the Test runs for the node and the note goes
+	const known = shallow(NodePanel, { ...props, node: { ...chosen, provider: 'store_postgres' }, actions });
+	tree = known.render();
+	propsOf(find(tree, button('Test for this node')), 'Test for this node').onClick();
+	await settle();
+	tree = known.render();
+	assert.deepEqual(sent[1], { connectionId: 'c3', scopes: chosen.scopes, node: 'store_postgres' });
+	assert.equal(findAll(tree, (element) => (element.props as AnyProps).children === 'Run the agent once to check what this node needs.').length, 0);
+});
+
+test('a test result lists each database and tier, the read-only user apart', () => {
+	const result = {
+		ok: true,
+		results: [
+			{ scope: 'sales', tier: 'write' as const, ok: true, message: "the connection's user logged in and ran SELECT 1; pgvector is installed", pgvector: true },
+			{ scope: 'sales', tier: 'read' as const, ok: false, message: 'The database refused the login (SQLSTATE 28P01)' },
+		],
+	};
+	const tree = shallow(ConnectionTestView, { typeLabel: 'PostgreSQL', result }).render();
+	const lines = findAll(tree, (element) => element.type === 'span').map((element) => (element.props as AnyProps).children);
+	assert.ok(lines.includes("sales: the connection's user logged in and ran SELECT 1; pgvector is installed"));
+	assert.ok(lines.includes('sales (read-only user): The database refused the login (SQLSTATE 28P01)'));
+	assert.equal(testRowWords({ ok: true, message: 'HTTP 200' }), 'HTTP 200');
 });

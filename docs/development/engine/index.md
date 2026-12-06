@@ -92,7 +92,12 @@ Path resolution supports `~` for the user home directory on both Unix and Window
 | `--serviceName NAME`    | Service name filter                              |
 
 `--testArgs`, `--nodeId`, and `--url.keystorenet` are options of the engine-lib
-test binaries, not of the engine executable.
+test binaries, not of the engine executable. `engtest` takes its Catch2
+arguments only from `--testArgs`, split on whitespace; `./builder
+server:run-engtest --catch="monitor::sink::*"` passes them that way. A test
+name holding spaces is selected by a wildcard or a tag. Each `server:run-*test`
+action stages the test binaries and data into dist first, unless
+`server:copy-test-data` already ran in the same invocation.
 
 ### Logging Options
 
@@ -343,6 +348,17 @@ covered in [Crash reporting](crash-reporting.md).
 What a pipeline's work costs in tokens, when it is charged, and who pays, on
 an engine of your own or one shared by a published pipeline, is covered in
 [Billing](billing.md).
+
+---
+
+## Egress proxy TLS
+
+What the egress proxy trusts when it reaches a service over TLS, and how to
+make it trust a private CA, for the whole deployment or one connection, is
+covered in [Egress proxy: what it trusts over TLS](egress-tls.md). A
+deployment that reaches the internet through its own proxy (HTTPS_PROXY,
+NO_PROXY) is covered in
+[Egress proxy: your own outbound proxy](egress-outbound-proxy.md).
 
 ---
 
