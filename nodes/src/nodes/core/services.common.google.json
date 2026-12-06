@@ -42,7 +42,9 @@
 			],
 			"options": {
 				"accept": ".json"
-			}
+			},
+			// The key is a credential: saved in the pipe's encrypted block, never in its text
+			"secret": true
 		}
 	}
 }
