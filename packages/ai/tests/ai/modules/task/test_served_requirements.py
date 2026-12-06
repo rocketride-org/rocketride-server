@@ -661,16 +661,20 @@ async def test_a_recompute_of_the_callers_own_same_named_artifact_leaves_no_othe
     ring, registry = world
     caller = 'org-b'
     key = f'app:{APP}/doc'
-    _subscription_app(registry, monkeypatch)
+    # Subscribed, so nothing is withheld and the first run is marked done (CodeRabbit T14: unsubscribed, the run
+    # was never marked, and the test passed without the invalidation it is about)
+    _subscription_app(registry, monkeypatch)['org-b'] = True
+    both = [_need('store_free'), _need('store_paid')]
 
     await served.on_run(caller, key, served_org=ORG)
-    assert ring.needs[(caller, key, None)] == [_need('store_free')]
+    assert sorted(ring.needs[(caller, key, None)], key=repr) == sorted(both, key=repr)
+    assert (caller, APP, ORG) in served._run_started
 
     await served.recompute(caller, APP)
     assert ring.needs[(caller, key, None)] == []
 
     await served.on_run(caller, key, served_org=ORG)
-    assert ring.needs[(caller, key, None)] == [_need('store_free')]
+    assert sorted(ring.needs[(caller, key, None)], key=repr) == sorted(both, key=repr)
 
 
 @pytest.mark.asyncio

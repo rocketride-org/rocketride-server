@@ -1460,6 +1460,59 @@ def test_a_pin_follows_the_endpoint_the_proxy_routes_to_and_fills_the_access_key
         fill_state_key(other, connection('', endpoint='http://127.0.0.1:9000', region='us-east-1'), S3_STATE_RULE)
         is None
     )
+    # The same pin under a rule that names {=region} itself: the rule makes it, so only the access-key-only
+    # allowlist stands between a plain region and the key (CodeRabbit #3745, T25)
+    region_rule = {**S3_STATE_RULE, 'key': '{parameters.url}/{=region}'}
+    from ai.modules.task.task_convert import pin_store
+
+    assert pin_store(region_rule, other) == ['127.0.0.1:9000']
+    assert (
+        fill_state_key(other, connection('', endpoint='http://127.0.0.1:9000', region='us-east-1'), region_rule) is None
+    )
+
+
+def test_a_pin_holds_only_for_the_base_path_its_old_url_named(monkeypatch):
+    """
+    CodeRabbit T24 on #3745: an S3 store off AWS may sit at a path (MinIO behind a proxy at /live), and the relay
+    sends every request under it. A pin made for /archive on the same host and port never keys a connection at
+    /live; one at /archive keeps it; an AWS endpoint, which has no path, keeps its pin as before.
+    """
+    from ai.egress.keyring import AccountRef
+    from ai.modules.task import task_credentials
+    from ai.modules.task.task_convert import _Component
+    from ai.modules.task.task_credentials import fill_state_key
+
+    monkeypatch.setattr(
+        task_credentials,
+        'load_credential_types',
+        lambda: {
+            's3': {
+                'properties': [
+                    {'name': 'endpoint', 'path': 'endpoint'},
+                    {'name': 'region', 'path': 'region'},
+                    {'name': 'accessKeyId', 'path': 'accessKeyId'},
+                    {'name': 'secretAccessKey', 'path': 'secretAccessKey', 'secret': True},
+                ]
+            }
+        },
+    )
+
+    def connection(endpoint):
+        fields = {'endpoint': endpoint, 'accessKeyId': 'minio-id'}
+        return AccountRef(row_id='r', scope='user', provider='s3', name='Store', origin='', fields=fields, scopes=())
+
+    def pin_of(url):
+        return _Component('n', 'objstore', {}, {'stateKey': S3_STATE_RULE}).state_key({'parameters': {'url': url}})
+
+    archive = pin_of('https://minio.example:9000/archive')
+    assert fill_state_key(archive, connection('https://minio.example:9000/live'), S3_STATE_RULE) is None
+    assert fill_state_key(archive, connection('https://minio.example:9000/archive/'), S3_STATE_RULE) == (
+        'https://minio.example:9000/archive/minio-id'
+    )
+    aws = pin_of('https://s3.us-east-1.amazonaws.com')
+    assert fill_state_key(aws, connection('https://s3.us-east-1.amazonaws.com'), S3_STATE_RULE) == (
+        'https://s3.us-east-1.amazonaws.com/minio-id'
+    )
 
 
 S3_STATE_RULE = {

@@ -1111,6 +1111,10 @@ def test_a_named_url_never_carries_its_credentials():
             'https://host.example:${ROCKETRIDE_PORT}/v1?token=a@private-token',
             '(a URL that could not be parsed; open the pipe to see it)',
         ),
+        # CodeRabbit T20 on #3745: a whole authority, then an '@' after its '/', is the path's or a password's
+        # holding a '/': which cannot be told, so the path's text is never named as the server
+        ('https://host.example/team@site/items', '(a URL that could not be parsed; open the pipe to see it)'),
+        ('https://u@host.example/team@site/items', '(a URL that could not be parsed; open the pipe to see it)'),
     ):
         result, _ = _provider({'model': 'm', 'base_url': stored}, **rules)
         messages = [w['message'] for w in result.warnings]
@@ -2290,6 +2294,54 @@ def test_a_pin_key_longer_than_any_real_key_is_never_read():
     assert task_convert.pin_store(AZURE_RULE, pin) is None
 
 
+def test_a_one_capture_pin_longer_than_the_bound_still_reads_back():
+    # CodeRabbit T13 on #3745: an S3 url's base path has no length limit, and its one capture reads in one place,
+    # so the bound on a search between captures never drops the key the conversion made from it
+    pin = _pin(S3_RULE, {'parameters': {'url': 'https://minio.example.com/' + 'p' * 2100}})
+    assert pin is not None and len(pin['key']) > task_convert._PIN_KEY_MAX
+    assert task_convert.pin_store(S3_RULE, pin) == ['minio.example.com/' + 'p' * 2100]
+
+
+def test_a_key_only_pin_whose_readings_reach_the_cap_takes_no_store():
+    # CodeRabbit T22 on #3745: the walk stops at _PIN_DECODINGS_MAX readings, and the 65th of this key names
+    # another store; a key-only pin resolves only when every reading was read
+    rule = {'key': '{parameters.prefix}/{parameters.endpoint}', 'store': '{parameters.endpoint}'}
+    key = 'v/' + 'east.example/' * 64 + 'west.example'
+    assert len(key) <= task_convert._PIN_KEY_MAX
+    assert task_convert.pin_store(rule, {'key': key}) is None
+    # Fewer readings than the cap, all of one store: taken
+    assert task_convert.pin_store(rule, {'key': 'v/east.example'}) == ['east.example']
+
+
+def test_a_store_names_its_base_path_so_two_paths_on_one_host_are_two_stores():
+    # CodeRabbit T24 on #3745: an S3 store off AWS may sit at a path; the pattern keeps it (trailing slashes and a
+    # root path dropped, the host lower case), so /archive's pin never holds for /live
+    assert task_convert.store_pattern('https://MinIO.example:9000/archive/') == 'minio.example:9000/archive'
+    assert task_convert.store_pattern('https://minio.example:9000/') == 'minio.example:9000'
+    assert task_convert.store_pattern('https://s3.us-east-1.amazonaws.com') == 's3.us-east-1.amazonaws.com'
+    archive = _pin(S3_RULE, {'parameters': {'url': 'https://minio.example:9000/archive'}})
+    assert archive is not None and archive['store'] == ['minio.example:9000/archive']
+    assert task_convert.pin_store(S3_RULE, archive) == ['minio.example:9000/archive']
+    assert not task_convert.store_holds('minio.example:9000/live', 'minio.example:9000/archive')
+    assert task_convert.store_holds('minio.example:9000/archive', 'minio.example:9000/archive')
+
+
+def test_a_saved_pin_with_a_trailing_dot_host_reads_back_as_the_same_store():
+    # CodeRabbit T23 on #3745: a pin converted before store_pattern dropped a trailing dot saved the host with it;
+    # it reads back as the host without, a port kept, and a .suffix entry is never widened
+    for url, saved, now in (
+        ('https://minio.example.com./', 'minio.example.com.', ['minio.example.com']),
+        ('https://minio.example.com.:9000/', 'minio.example.com.:9000', ['minio.example.com:9000']),
+    ):
+        pin = _pin(S3_RULE, {'parameters': {'url': url}})
+        assert pin is not None and pin['store'] == now
+        assert task_convert.pin_store(S3_RULE, {'key': pin['key'], 'store': [saved]}) == now
+    aws = _pin(S3_RULE, {'parameters': {}})
+    assert aws is not None and aws['store'] == ['.amazonaws.com']
+    assert task_convert.pin_store(S3_RULE, aws) == aws['store']
+    assert task_convert.pin_store(S3_RULE, {'key': aws['key'], 'store': ['.amazonaws.com.']}) is None
+
+
 @pytest.mark.parametrize('requires', [[1], [None], ['parameters.accountName', 2]])
 def test_a_rule_whose_required_paths_are_not_text_makes_no_pin_and_raises_nothing(requires):
     rule = {**AZURE_RULE, 'requires': requires}
@@ -2306,7 +2358,8 @@ def test_a_rule_whose_required_paths_are_not_text_makes_no_pin_and_raises_nothin
         ('https://S3.us-east-1.amazonaws.com/', 's3.us-east-1.amazonaws.com'),
         ('http://127.0.0.1:9000', '127.0.0.1:9000'),
         ('https://minio.lan:443', 'minio.lan'),
-        ('http://minio.lan:80/bucket', 'minio.lan'),
+        # A base path is part of the store (CodeRabbit T24 on #3745): the relay sends every request under it
+        ('http://minio.lan:80/bucket/', 'minio.lan/bucket'),
         ('minio.internal:9000', 'minio.internal:9000'),
         ('acct.blob.core.windows.net', 'acct.blob.core.windows.net'),
         ('', ''),
@@ -2415,6 +2468,35 @@ def test_an_old_url_set_from_a_variable_keeps_its_key_for_a_run_to_derive():
     result = convert_pipeline(pipe({'parameters': {'url': '${ROCKETRIDE_S3_URL}'}}), with_rule)
     assert config_of(result)['stateKey'] == {'key': '${ROCKETRIDE_S3_URL}/{=accessKeyId}'}
     assert [w for w in result.warnings if 'kept while' in w['message']]
+
+
+def test_a_kept_azure_suffix_from_a_variable_says_a_slash_in_it_is_refused_at_run_time(monkeypatch):
+    # CodeRabbit T27 on #3745 (R507, stopgap): a suffix from a variable that holds a '/' reads back two ways, so the
+    # run refuses the kept key; the notice said the key was kept whatever the value. It says what the run does
+    from ai.modules.task import task_credentials
+
+    azure = task_convert._Component('store_1', 'azure', {}, {'stateKey': AZURE_RULE})
+    stored = {'parameters': {'accountName': 'acme', 'endpointSuffix': '${ROCKETRIDE_AZURE_SUFFIX}'}}
+    converted, notes = task_convert._pinned({}, azure, stored)
+    assert converted['stateKey'] == {'key': 'acme/${ROCKETRIDE_AZURE_SUFFIX}'}
+    assert len(notes) == 1
+
+    # The run's substitution of a slash-ended suffix: the key is refused, and the notice quotes that refusal
+    logged = []
+    monkeypatch.setattr(task_credentials, 'warning', logged.append)
+    filled = {'key': converted['stateKey']['key'].replace('${ROCKETRIDE_AZURE_SUFFIX}', 'blob.core.windows.net/')}
+    assert task_credentials.fill_state_key(filled, None, AZURE_RULE) is None
+    assert len(logged) == 1
+    assert "no '/'" in notes[0] and logged[0] in notes[0]
+
+    # A slash-free suffix reads back one way: no refusal
+    plain = {'key': converted['stateKey']['key'].replace('${ROCKETRIDE_AZURE_SUFFIX}', 'blob.core.windows.net')}
+    assert task_convert.pin_store(AZURE_RULE, plain) == ['acme.blob.core.windows.net']
+
+    # One capture (S3's url) reads one way whatever it holds: its notice is as before
+    worker = task_convert._Component('store_1', 'objstore', {}, {'stateKey': S3_RULE})
+    _, notes = task_convert._pinned({}, worker, {'parameters': {'url': '${ROCKETRIDE_S3_URL}'}})
+    assert "no '/'" not in notes[0]
 
 
 def test_the_well_formed_check_names_a_bad_state_key_rule():

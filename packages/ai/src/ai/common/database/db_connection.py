@@ -39,7 +39,7 @@ refuses it, and its plan, before anything is sent.
 import re
 import threading
 from contextlib import contextmanager
-from typing import Iterable, Iterator, List, Optional, Sequence, Tuple
+from typing import Callable, Iterable, Iterator, List, Optional, Sequence, Tuple
 
 from sqlalchemy.engine import Connection, Engine, NestedTransaction
 from sqlalchemy.exc import DBAPIError
@@ -407,6 +407,12 @@ def _mysql_session(raw) -> Tuple[bool, bool]:
     ``NO_BACKSLASH_ESCAPES`` and ``ANSI_QUOTES`` decide how strings and quoted names end. It costs one round trip per
     statement sent with params.
 
+    On MySQL, a statement sent with parameters is preceded by the door's session read, so it cannot see
+    ROW_COUNT() or the warnings of the statement before it. Inside a transaction opened with begin, a statement
+    without parameters (SELECT ROW_COUNT(), SHOW WARNINGS) still sees them. Outside a transaction each statement is
+    committed on its own, so no statement sees the previous call's ROW_COUNT(). The affected-row count the door
+    returns for a statement is always that statement's own.
+
     Args:
         raw: The PyMySQL connection.
 
@@ -614,7 +620,7 @@ _CLIENT_SIDE = {
 }
 
 
-def _execute_bound(conn: Connection, sql: str, params: list):
+def _execute_bound(conn: Connection, sql: str, params: list, before_send: Optional[Callable[[], None]] = None):
     """Send one statement with its ``$1..$n`` values, binding only at the real ``$n`` tokens of its dialect.
 
     The node's text never goes to SQLAlchemy's ``text()``, which reads every ``:name`` as a bind, inside string
@@ -631,6 +637,8 @@ def _execute_bound(conn: Connection, sql: str, params: list):
         conn: The pipe's connection.
         sql: The node's statement.
         params: Its positional values for ``$1..$n``; not empty.
+        before_send: Called once the binding is done and checked, right before the statement is sent; not called
+            when the binding fails (a refusal, or a MySQL session lookup that lost the connection).
 
     Returns:
         The SQLAlchemy result.
@@ -638,12 +646,14 @@ def _execute_bound(conn: Connection, sql: str, params: list):
     Raises:
         StatementError: The statement cannot be bound for certain (the helpers above say why).
     """
+    sending = before_send or (lambda: None)
     dialect = conn.dialect.name
     # Step 1: SQLite binds for real
     if dialect == 'sqlite':
         statement = statements.parse_statement(sql, 'sqlite')
         _placeholders_in_range(statement, params)
         text, values = statements.driver_sql(statement, params, 'sqlite')
+        sending()
         if values is None:
             return exec_as_written(conn, text)
         return conn.exec_driver_sql(text, values)
@@ -658,7 +668,9 @@ def _execute_bound(conn: Connection, sql: str, params: list):
             f'Statements with params on {dialect} are supported through {driver} only, not {conn.dialect.driver}: '
             'send the statement without params.'
         )
-    return exec_as_written(conn, wire_text(conn, sql, params))
+    wire = wire_text(conn, sql, params)
+    sending()
+    return exec_as_written(conn, wire)
 
 
 def shape_execute_result(result, max_rows: int, row_mode: str = 'object') -> dict | None:
@@ -762,7 +774,14 @@ def _transaction_aborted(conn: Connection) -> bool:
     return getattr(info, 'transaction_status', None) == _TRANSACTION_STATUS_INERROR
 
 
-def _run_statement(conn: Connection, sql: str, params: list | None, row_mode: str, max_rows: int) -> dict:
+def _run_statement(
+    conn: Connection,
+    sql: str,
+    params: list | None,
+    row_mode: str,
+    max_rows: int,
+    before_send: Optional[Callable[[], None]] = None,
+) -> dict:
     """Run one raw statement on ``conn`` and return its shaped result.
 
     With no values the statement is sent exactly as written, and the driver does no %-formatting of it
@@ -774,6 +793,8 @@ def _run_statement(conn: Connection, sql: str, params: list | None, row_mode: st
         params: Its positional values for ``$1..$n``.
         row_mode: ``'object'`` or ``'array'``.
         max_rows: The most rows the result may carry.
+        before_send: Called right before the caller's statement is sent, after any binding succeeded; a binding
+            that is refused, or loses the connection, never calls it.
 
     Returns:
         ``{'rows': [...], 'affected_rows': N}``.
@@ -786,9 +807,11 @@ def _run_statement(conn: Connection, sql: str, params: list | None, row_mode: st
     """
     # Step 1: run the statement: as written when it has no values, bound at its real $n tokens when it has
     if not params:
+        if before_send is not None:
+            before_send()
         result = exec_as_written(conn, sql)
     else:
-        result = _execute_bound(conn, sql, params)
+        result = _execute_bound(conn, sql, params, before_send)
     # Step 2: an overflowing result fails the statement rather than coming back cut short
     shaped = shape_execute_result(result, max_rows, row_mode)
     if shaped is None:
@@ -1076,13 +1099,18 @@ class PipeConnection:
                 if match:
                     self._savepoint(conn, match)
                     return {'rows': [], 'affected_rows': 0}
-                # Step 3: any other statement marks the transaction before it is sent: what SQL the caller wrote
-                # commits by itself is not read from its text (a COMMIT sent as SQL, DDL on MySQL, which commits even
-                # when the DDL then fails, a write to a table that does not roll back), so from then on no refusal of
-                # the transaction says nothing of it was committed
-                self._may_be_durable = True
+
+                # Step 3: any other statement marks the transaction right before it is sent: what SQL the caller
+                # wrote commits by itself is not read from its text (a COMMIT sent as SQL, DDL on MySQL, which commits
+                # even when the DDL then fails, a write to a table that does not roll back), so from then on no
+                # refusal of the transaction says nothing of it was committed. Its binding comes first and marks
+                # nothing: a refused binding sends nothing, and a MySQL session lookup that loses the connection
+                # loses it before the caller's statement was sent
+                def mark() -> None:
+                    self._may_be_durable = True
+
                 # Step 4: the statement runs in the transaction; a failure leaves it open for the caller
-                return _run_statement(conn, sql, params, row_mode, max_rows)
+                return _run_statement(conn, sql, params, row_mode, max_rows, before_send=mark)
 
     def begin(self) -> None:
         """Open a transaction on this pipe's connection; it lasts until ``finish`` or ``close``.

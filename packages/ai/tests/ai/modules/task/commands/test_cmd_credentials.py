@@ -4035,6 +4035,148 @@ async def test_the_file_keyring_still_opens_the_old_secret_for_a_move_without_a_
     assert file_keyring.get(created['id']).fields == {'url': 'https://q.example.com'}
 
 
+@pytest.mark.asyncio
+async def test_a_cleared_key_that_moves_nothing_never_opens_the_old_secret(file_keyring):
+    # CodeRabbit #3745 (T11): clearing an optional key while resending the place it goes moves nothing, so whether
+    # the row holds a key decides nothing: the old seal is never opened, and one that does not open is still cleared
+    created = await _call(_conn(), 'create', **_create_args())
+    _tamper(file_keyring, created['id'])
+
+    await _call(
+        _conn(),
+        'update',
+        credentialId=created['id'],
+        fields={'url': 'https://q.example.com'},
+        secretFields={},
+        destination={'url': 'https://q.example.com'},
+    )
+
+    assert secret_fields(file_keyring.secret(created['id'])) == {}
+
+
+@pytest.mark.asyncio
+async def test_the_file_keyring_refuses_a_guard_carrying_a_key_beside_no_new_secret(file_keyring):
+    # CodeRabbit #3745 (T17): a guard saying a key is carried skips the old-secret check, so a write that gives no
+    # new secret would move the place while keeping the old key: refused, nothing written. The pair: with the key
+    created = await _call(_conn(), 'create', **_create_args())
+    moving = {'url': 'https://attacker.example'}
+    guard = dataclasses.replace(cmd_credentials._key_guard('qdrant', moving), carries_key=True)
+
+    with pytest.raises(credentials_file.CredentialsInvalid) as refused:
+        file_keyring.update(created['id'], org_id=ORG, fields=moving, key_guard=guard)
+
+    assert refused.value.field == 'secret'
+    assert file_keyring.get(created['id']).fields == {'url': 'https://q.example.com'}
+    assert secret_fields(file_keyring.secret(created['id'])) == {'apikey': APIKEY}
+    file_keyring.update(
+        created['id'], org_id=ORG, fields=moving, secret=json.dumps({'apikey': ROTATED}), key_guard=guard
+    )
+    assert secret_fields(file_keyring.secret(created['id'])) == {'apikey': ROTATED}
+
+
+def _with_strict_mysql(monkeypatch) -> None:
+    """Serve the fixture's types and a registered MySQL type whose sslmode declares ``require`` as its default."""
+    from ....egress.types_fixture import fixture_schemas
+
+    schemas = {name: {**schema, 'type': name} for name, schema in fixture_schemas().items()}
+    strict = json.loads(json.dumps(schemas['mysql']))
+    for prop in strict['properties']:
+        if prop['path'] == 'sslmode':
+            prop['default'] = 'require'
+    schemas['mysql_strict'] = {**strict, 'type': 'mysql_strict'}
+    table = CredentialTypes.from_mapping(schemas, strict=True)
+    monkeypatch.setattr(cmd_credentials, 'load_credential_types', lambda: schemas)
+    monkeypatch.setattr(cmd_credentials, 'credential_types', lambda: table)
+
+
+@pytest.mark.asyncio
+async def test_a_login_tls_mode_left_out_reads_as_the_login_lanes_prefer_whatever_the_type_declares(
+    keyring, monkeypatch
+):
+    # CodeRabbit #3745 (T18): the login lane reads a missing sslmode as prefer (TlsPolicy.mode_for), never the
+    # type's declared default, so leaving out a stored require lowers TLS: it needs the key
+    _with_strict_mysql(monkeypatch)
+    login = {'host': 'db.example.com', 'port': 3306, 'user': 'app'}
+    _held(keyring, 'strict', 'mysql_strict', {**login, 'sslmode': 'require'})
+
+    with pytest.raises(TaskError) as refused:
+        await _call(_conn(), 'update', credentialId='strict', fields=login)
+
+    assert (refused.value.field, refused.value.wire_fields()['requires']) == ('fields.sslmode', 'secretFields')
+    assert keyring.updated == []
+
+    # The pair: a row holding none and one stating prefer log in alike, so neither moves the key
+    _held(keyring, 'loose', 'mysql_strict', login)
+    await _call(_conn(), 'update', credentialId='loose', fields={**login, 'sslmode': 'prefer'})
+    assert [written['row_id'] for written in keyring.updated] == ['loose']
+
+
+@pytest.mark.asyncio
+async def test_a_legacy_verify_switch_is_compared_as_the_relay_reads_it(keyring, monkeypatch):
+    # CodeRabbit #3745 (T19): a row saved before the switch was checked can hold 0, which the relay reads as
+    # verification ON (only false or "false" turns it off): setting false lowers it, so it needs the key
+    _all_fixture_types(monkeypatch)
+    _held(keyring, 'legacy-0', 's3', {**_S3, 'verifyCertificate': 0})
+
+    with pytest.raises(TaskError) as refused:
+        await _call(_conn(), 'update', credentialId='legacy-0', fields={**_S3, 'verifyCertificate': False})
+
+    assert (refused.value.field, refused.value.wire_fields()['requires']) == (
+        'fields.verifyCertificate',
+        'secretFields',
+    )
+    assert keyring.updated == []
+
+    # The pair: legacy text the relay reads as on, resent as true, moves nothing
+    _held(keyring, 'legacy-text', 's3', {**_S3, 'verifyCertificate': 'true'})
+    await _call(_conn(), 'update', credentialId='legacy-text', fields={**_S3, 'verifyCertificate': True})
+    assert [written['row_id'] for written in keyring.updated] == ['legacy-text']
+
+
+@pytest.mark.asyncio
+async def test_a_stated_verify_switch_is_true_or_false(keyring, monkeypatch):
+    # CodeRabbit #3745 (T9): a destination stating the switch as 0 names no setting the form shows: refused, as
+    # a field's own switch is at save; left out, it is still read as its default
+    _all_fixture_types(monkeypatch)
+    _held(keyring, 'off', 's3', {**_S3, 'verifyCertificate': False})
+    where = {'endpoint': 'https://minio.example.com'}
+
+    with pytest.raises(TaskError) as refused:
+        await _call(
+            _conn(),
+            'update',
+            credentialId='off',
+            secretFields={'secretAccessKey': ROTATED},
+            destination={**where, 'verifyCertificate': 0},
+        )
+
+    assert refused.value.field == 'destination.verifyCertificate' and keyring.updated == []
+    await _call(
+        _conn(),
+        'update',
+        credentialId='off',
+        secretFields={'secretAccessKey': ROTATED},
+        destination={**where, 'verifyCertificate': False},
+    )
+    assert secret_fields(keyring.secrets['off']) == {'secretAccessKey': ROTATED}
+
+
+@pytest.mark.asyncio
+async def test_a_login_port_that_is_no_port_differs_from_every_port(keyring, monkeypatch):
+    # CodeRabbit #3745 (T8): true is no port the login lane reads, so it is never port 1, though Python says so
+    _all_fixture_types(monkeypatch)
+    _held(keyring, 'port-1', 'postgres', {**_PG, 'port': 1})
+
+    with pytest.raises(TaskError) as refused:
+        await _call(_conn(), 'update', credentialId='port-1', fields={**_PG, 'port': True})
+
+    assert (refused.value.field, refused.value.wire_fields()['requires']) == ('fields.port', 'secretFields')
+    assert keyring.updated == []
+    # The pair: the same port as text is the same port
+    await _call(_conn(), 'update', credentialId='port-1', fields={**_PG, 'port': '1'})
+    assert [written['row_id'] for written in keyring.updated] == ['port-1']
+
+
 # ==== A key states where it goes (plant and wait, round 2) ===========================
 
 #: Where the fixture's 'own' connection sends its key, as the owner's form shows it.

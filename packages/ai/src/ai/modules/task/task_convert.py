@@ -563,9 +563,15 @@ def _named_value(value: Any) -> str:
     # may be a query's or a fragment's: what follows it is then never named as the host
     scheme_end = text.find('://')
     if scheme_end > 0 and '@' in text[scheme_end + 3 :]:
-        if _last_at_may_be_query(text[scheme_end + 3 :]):
+        rest = text[scheme_end + 3 :]
+        if _last_at_may_be_query(rest):
             return _UNPARSABLE_URL
-        text = text[: scheme_end + 3] + text[scheme_end + 3 :].rsplit('@', 1)[1]
+        # A whole authority before the first '/' and an '@' after it (https://host.example/team@site): that '@'
+        # is the path's or a password's holding a '/', which cannot be told apart, so no host is chosen
+        slash = rest.find('/')
+        if 0 <= slash < rest.rfind('@') and _AUTHORITY.fullmatch(rest[:slash]):
+            return _UNPARSABLE_URL
+        text = text[: scheme_end + 3] + rest.rsplit('@', 1)[1]
     try:
         parts = urlsplit(text)
     except ValueError:
@@ -588,6 +594,9 @@ _URL_SCHEME = re.compile(r'[A-Za-z][A-Za-z0-9+.-]*://')
 #: A URL's host and port alone, no userinfo: what each item of a URL list must hold. A password
 #: holding ",<scheme>://" (https://user:p,x://q@host) splits into items whose first has none
 _HOST_PORT = re.compile(r'(\[[0-9A-Fa-f:.]+\]|[^@:/\[\]\s]+)(:[0-9]*)?')
+
+#: A URL's whole authority: userinfo with no '/', '?' or '#' in it, if any, then a host and port (:data:`_HOST_PORT`)
+_AUTHORITY = re.compile(r'(?:[^@/?#\s]*@)?' + _HOST_PORT.pattern)
 
 #: A user, a ':' and what may start a password, up to a '/', '?' or '#' inside it (``user:p`` of
 #: ``https://user:p?secret@host``): with no port there, it is no authority of its own
@@ -657,11 +666,16 @@ _DEFAULT_PORTS = frozenset({'80', '443'})
 
 def store_pattern(address: str) -> str:
     """
-    A store's address as the ``stateKey`` store rule compares it: ``host`` or ``host:port``, lower case.
+    A store's address as the ``stateKey`` store rule compares it: ``host[:port][/path]``, the host lower case.
 
     The scheme and a port it implies (80, 443) are dropped: the old node chose
     its scheme from ``useSSL`` and a connection's endpoint always names one, so
-    only the host and an explicit other port say which store it is.
+    only the host and an explicit other port say which store it is. A base
+    path stays, as written, its trailing slashes trimmed and a root path
+    dropped: an S3 store off AWS may sit at one (MinIO behind a proxy at
+    ``/live``), and the relay sends every request under it
+    (``AwsSigV4Signer.check_origin``), so ``/archive`` on the same host is
+    another store (CodeRabbit T24 on #3745). The query and fragment go.
 
     Args:
         address: A URL (``https://s3.example.com:9000/``), or a bare host or ``host:port``.
@@ -683,7 +697,8 @@ def store_pattern(address: str) -> str:
     host = host[:-1] if host.endswith('.') else host
     if not host:
         return ''
-    return f'{host}:{port}' if port is not None and str(port) not in _DEFAULT_PORTS else host
+    authority = f'{host}:{port}' if port is not None and str(port) not in _DEFAULT_PORTS else host
+    return authority + parts.path.rstrip('/')
 
 
 #: The domains S3's service endpoints sit under. A ``stateKey`` store pattern that is one of them as a suffix
@@ -1843,8 +1858,8 @@ def state_key_rule(provider: Any) -> Optional[Dict[str, Any]]:
     return rule if isinstance(rule, dict) else None
 
 
-#: The longest pin key read back: a real key is an account and a suffix, or a URL and an access key id. The bound keeps
-#: the decoding's work small whatever an author writes into the pin.
+#: The longest pin key read back by a template of several captures: a real one is an account and a suffix. The bound
+#: keeps the decoding's search small whatever an author writes into the pin; a one-capture key (a URL) needs no search.
 _PIN_KEY_MAX = 2048
 
 #: The most decodings of one key tried: each is a way the template's literal text can separate its values.
@@ -1914,10 +1929,44 @@ def _pin_decodings(template: str, key: str) -> Iterator[Tuple[List[str], List[st
             yield from walk(index + 1, end, values + [key[start:end]])
             end = key.find(after, end + 1) if after else end + 1
 
-    if len(key) > _PIN_KEY_MAX:
+    # One capture reads in one place, at no cost beyond reading the key (an S3 url of any length); only a
+    # search between several captures is bounded by the key's length
+    if len(parts) > 1 and len(key) > _PIN_KEY_MAX:
         return
     for values in walk(0, 0, []):
         yield paths, values
+
+
+#: What a run logs when a stored pin is not one the conversion makes (``task_credentials.fill_state_key``); a
+#: conversion notice quotes it for a kept key the run will refuse
+PIN_NOT_CONVERTERS = 'A stored endpoint key pin is not one the conversion makes; the node keys by its connection'
+
+
+def _capture_separators(template: str) -> List[str]:
+    """
+    The literal text between two consecutive ``{path}`` captures of a key template, each once, in order.
+
+    A value holding one of them can split at it another way (:func:`_pin_decodings`), so the key may read back more
+    than one way. A template of one capture has none.
+
+    Args:
+        template: The rule's key template.
+
+    Returns:
+        The separators; empty for a template of one capture.
+    """
+    separators: List[str] = []
+    literal, seen, at = '', False, 0
+    for match in _STATE_PLACEHOLDER.finditer(template):
+        literal += template[at : match.start()]
+        at = match.end()
+        if match.group(1):
+            literal += match.group(0)
+            continue
+        if seen and literal and literal not in separators:
+            separators.append(literal)
+        seen, literal = True, ''
+    return separators
 
 
 def converter_pin(rule: Any, pin: Any) -> bool:
@@ -1959,9 +2008,18 @@ def pin_store(rule: Any, pin: Any) -> Optional[List[str]]:
         return None
     if 'store' in pin and not isinstance(store, list):
         return None
+    if isinstance(store, list):
+        # An exact host saved before store_pattern dropped a trailing dot (minio.example.com.) reads as it reads
+        # now; a .suffix entry is compared as saved, so a saved pin never widens its store
+        store = [
+            (store_pattern(entry) or entry) if isinstance(entry, str) and not entry.startswith('.') else entry
+            for entry in store
+        ]
     component = _Component('pin', 'pin', {}, {'stateKey': rule})
     stores: List[List[str]] = []
+    readings = 0
     for paths, values in _pin_decodings(template, key):
+        readings += 1
         config: Dict[str, Any] = {}
         consistent = True
         for path, value in zip(paths, values):
@@ -1980,7 +2038,10 @@ def pin_store(rule: Any, pin: Any) -> Optional[List[str]]:
                 return store
         elif made['store'] not in stores:
             stores.append(made['store'])
-    # A pin with no store takes the store its key makes, only when every reading of the key makes the same one
+    # A pin with no store takes the store its key makes, only when every reading of the key makes the same one: a
+    # key whose readings reached the cap may have one never read that makes another store, so it takes none
+    if readings >= _PIN_DECODINGS_MAX:
+        return None
     return stores[0] if len(stores) == 1 else None
 
 
@@ -2022,11 +2083,21 @@ def _pinned(
             converted[STATE_KEY_FIELD] = pin
         elif (deferred := worker.state_key_deferred(stored)) is not None:
             converted[STATE_KEY_FIELD], path = deferred
-            notes.append(
+            note = (
                 f'its old endpoint key is kept while {path} holds the value it had: it is set from a variable a run '
                 'fills, and if that value changes the node scans its store in full once and its objects get new '
                 'URLs, as the old node would have'
             )
+            # A value holding the text between two of the key's values reads back more than one way, and the run
+            # refuses the key (R507: Azure's endpointSuffix with a '/'): said, never "kept" when it is not
+            separators = _capture_separators(worker.legacy['stateKey']['key'])
+            if separators:
+                named = ' or '.join(f"'{text}'" for text in separators)
+                note += (
+                    f', and only while that value holds no {named}: one holding it reads back more than one way, '
+                    f'so the run refuses the key ("{PIN_NOT_CONVERTERS}") and the node scans its store in full once'
+                )
+            notes.append(note)
         else:
             unread = worker.state_key_unread(stored)
             if unread is not None:

@@ -1015,7 +1015,8 @@ export function withoutTypedSecrets(fields: ServiceProperty[] | null, config: IC
 	if (!fields) return config;
 	const dotted = dottedNames(fields);
 	let next = config;
-	for (const { path } of flattenLeaves(fields).filter((entry) => isFlagged(entry.property, 'secret'))) {
+	// A grant (oauth2) is a secret as a save seals and sends it (buildCreateInput)
+	for (const { path } of flattenLeaves(fields).filter((entry) => isFlagged(entry.property, 'secret') || entry.property.type === 'oauth2')) {
 		// Only a secret typed this time is text in the config: a kept one is the masked marker
 		if (typeof getAtPath(next, path, dotted) === 'string') next = deleteAtPath(next, path, dotted);
 	}

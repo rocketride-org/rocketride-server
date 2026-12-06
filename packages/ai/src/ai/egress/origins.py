@@ -426,7 +426,10 @@ class KeyGuard:
     as the field's declared default, so a form sending a default the row
     never stored moves nothing and states the same place. A login's port is
     compared as the login lane reads it (:func:`login_port`): ``5432`` and
-    ``"5432"`` are one port, and one that is no port is compared as given.
+    ``"5432"`` are one port, and one that is no port is compared as given,
+    beside its type, never equal to a port (``True`` is not ``1``). A
+    store's verify switch is compared as the relay reads it: off only for
+    ``False`` or ``"false"``, so a legacy ``0`` is on.
     Where the row sends its key after an update that writes fields is read
     from the row the keyring will hold: those fields with the origin it was
     saved with (:meth:`_after`), so a field left blank on a row saved with
@@ -474,12 +477,19 @@ class KeyGuard:
             name: The sending field.
 
         Returns:
-            The value; a login's port as its number, or as given when it is no port.
+            The value; a login's port as its number, or, when it is no port, as given beside
+            its type (``True`` is never port ``1``); a store's verify switch as the relay
+            reads it (off only for ``False`` or ``"false"``: a legacy ``0`` is on).
         """
         value = self._value(fields, name)
         login = self.ctype.login_origin
         if login is not None and name in login.port.names:
-            return login_port(value) or value
+            port = login_port(value)
+            return port if port else ('no port', type(value).__name__, value)
+        tls = self.ctype.tls
+        if tls is not None and tls.verify and name == tls.verify:
+            # http_relay._client_for's reading of the switch (a grant holds a flag as "true" or "false")
+            return not (value is False or (isinstance(value, str) and value.strip().lower() == 'false'))
         return value
 
     def _after(self, row: SavedRow) -> Mapping[str, Any]:

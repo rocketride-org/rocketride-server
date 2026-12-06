@@ -916,6 +916,11 @@ def _signed_origin_problem(ctype: Any, fields: Mapping[str, Any]) -> Optional[st
     return None
 
 
+#: How the login lane reads a login's TLS fields when the connection holds none (``login.lane``:
+#: ``TlsPolicy.mode_for`` takes ``sslmode or 'prefer'``, the root certificate ``or None``).
+_LOGIN_TLS_READ: Dict[str, Any] = {'sslmode': 'prefer', 'sslrootcert': None}
+
+
 def _key_guard(
     kind: str,
     stored: Mapping[str, Any],
@@ -932,7 +937,9 @@ def _key_guard(
     origin's, region's, host template's, a login's host and port, its TLS
     fields), with their declared defaults (S3's ``verifyCertificate`` true,
     a region's first), so a form that sends a default the row never stored
-    moves nothing.
+    moves nothing; a TLS field the proxy's own code reads a fixed way when
+    missing takes that reading instead (:data:`_LOGIN_TLS_READ`, a store's
+    verify switch on), whatever its type declares.
 
     Args:
         kind: The credential type.
@@ -957,6 +964,13 @@ def _key_guard(
         for prop in resolved.get('properties') or []
         if isinstance(prop, Mapping) and prop.get('path') in sending
     }
+    # A field the proxy's own code reads a fixed way when it is missing, whatever the type declares: the
+    # relay checks a store's certificate unless told false, and the login lane reads no sslmode as prefer
+    # (TlsPolicy.mode_for) and no root certificate as none. A declared default there would hide a lowering
+    if ctype.tls is not None:
+        defaults.update({name: value for name, value in ((ctype.tls.verify, True), (ctype.tls.ca, None)) if name})
+    if ctype.protocol is not None:
+        defaults.update({name: value for name, value in _LOGIN_TLS_READ.items() if name in sending})
     return KeyGuard(
         ctype=ctype,
         sending=names,
@@ -1013,6 +1027,10 @@ def _destination(kind: str, guard: KeyGuard, value: Any) -> Dict[str, Any]:
             f'which are {", ".join(guard.sending)}',
         )
     stated = dict(value)
+    # A verify switch stated is true or false, as a field's is at save; left out (or None), its default
+    verify = guard.ctype.tls.verify if guard.ctype.tls is not None else ''
+    if verify and stated.get(verify) is not None and not isinstance(stated[verify], bool):
+        raise _refuse(f'destination.{verify}', f'{verify} is true or false')
     # A host template's labels, stated without a scheme: canonical, never the paste rules
     template = guard.ctype.host_template
     labels = stated.get(template.field) if template is not None else None
@@ -2496,6 +2514,10 @@ class CredentialsCommands(DAPConn):
                 handed = True
                 if secrets is None:
                     holds_key = bool(set(secret_names))
+                elif not moved:
+                    # A clear that moves nothing: whether it holds a key decides nothing, so its seal is never
+                    # opened (one that no longer opens is still cleared); the keyring checks again in its write
+                    holds_key = False
                 elif row.status == 'active':
                     # Every secret it keeps, as Step 3 reads a kept one: a key of spaces alone is still a key
                     kept_names, _ = await _secret_names(backend, row, ctype)

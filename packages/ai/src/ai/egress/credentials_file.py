@@ -1670,7 +1670,9 @@ class FileKeyringBackend:
         Raises:
             CredentialsInvalid: An argument is not well formed, ``scopes`` and
                 ``scope_edit`` are both given, ``origin`` and ``key_guard``
-                are both given (``field`` ``origin``), or the edit would hold
+                are both given (``field`` ``origin``), a ``key_guard`` that
+                carries a key comes without ``secret`` (``field`` ``secret``:
+                the old key would go to a moved place), or the edit would hold
                 more than its limit (``field`` ``scopes``). Nothing is written.
             KeyNotCarried: ``key_guard`` refuses the update: it moves where
                 the account's stored key goes, without the key. Nothing is written.
@@ -1701,6 +1703,9 @@ class FileKeyringBackend:
             raise CredentialsInvalid(
                 'origin', 'An update held to where its key goes keeps the origin it was saved with'
             )
+        # A guard carrying a key skips the old secret: only a write that replaces it may say so
+        if key_guard is not None and key_guard.carries_key and secret is None:
+            raise CredentialsInvalid('secret', 'An update held to carrying a key writes that key')
 
         def change(doc: _Doc) -> Tuple[_Doc, StoredAccount]:
             old = doc.by_id.get(row_id)

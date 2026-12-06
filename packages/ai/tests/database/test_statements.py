@@ -639,6 +639,31 @@ def test_a_commit_sqlite_reads_past_a_nested_comment_is_refused():
 # ==== Live: what a PostgreSQL server runs =======================================
 
 
+def _psycopg2_connect_args(dsn: str) -> dict:
+    """The keyword arguments psycopg2.connect takes for a SQLAlchemy URL, its client encoding set to UTF-8.
+
+    SQLAlchemy's psycopg2 dialect reads the URL as an engine on it would, repeated ``host`` options (failover)
+    included; only ``client_encoding`` is set here, in the arguments, so a URL that already names it does not pass
+    it twice (a TypeError).
+    """
+    from sqlalchemy.engine import make_url
+
+    url = make_url(dsn).set(drivername='postgresql+psycopg2')
+    _args, params = url.get_dialect()().create_connect_args(url)
+    params['client_encoding'] = 'UTF8'
+    return params
+
+
+def test_the_live_dsn_keeps_repeated_hosts_and_sets_utf8():
+    params = _psycopg2_connect_args(
+        'postgresql://u:p@/db?host=h1:5432&host=h2:5433&client_encoding=latin1&sslmode=require'
+    )
+    assert params['host'] == 'h1,h2'
+    assert params['port'] == '5432,5433'
+    assert params['client_encoding'] == 'UTF8'
+    assert params['sslmode'] == 'require'
+
+
 @pytest.fixture(scope='module')
 def live_postgres():
     """A psycopg2 connection on a scratch schema holding the probe's sequence; skipped without ``RR_TEST_PG_DSN``."""
@@ -646,14 +671,7 @@ def live_postgres():
     if not dsn:
         pytest.skip('Set RR_TEST_PG_DSN to run the statement scanner against a live PostgreSQL server')
     psycopg2 = pytest.importorskip('psycopg2')
-    from sqlalchemy.engine import make_url
-
-    url = make_url(dsn)
-    params = url.translate_connect_args(username='user', database='dbname')
-    params.update({key: value for key, value in url.query.items() if isinstance(value, str)})
-    # Set in params, so a DSN that already names client_encoding does not pass it twice (a TypeError)
-    params['client_encoding'] = 'UTF8'
-    conn = psycopg2.connect(**params)
+    conn = psycopg2.connect(**_psycopg2_connect_args(dsn))
     conn.autocommit = True
     schema = f'rr_statements_{uuid4().hex[:12]}'
     with conn.cursor() as cur:

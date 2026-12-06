@@ -668,6 +668,17 @@ test('a refused key is taken out of every branch of the form, the branch left as
 	assert.deepEqual(withoutTypedSecrets(fields, config), { url: 'https://other.example', mode: 'b', secureParameters: kept });
 });
 
+test('a refused grant is taken out of the form as a refused key is: an oauth2 field is sealed and sent as a secret', () => {
+	// Failing first (CodeRabbit T26, #3745): only `secret`-flagged leaves went, so a grant at an unflagged oauth2
+	// leaf stayed in the form and a later save sent it (buildCreateInput seals it) to the current destination
+	const fields = [
+		{ name: 'url', path: 'url', title: 'Server', type: 'string', required: true },
+		{ name: 'token', path: 'token', title: 'Sign in', type: 'oauth2' },
+	] as unknown as ServiceProperty[];
+	const config = { url: 'https://other.example', token: '{"access_token":"grant"}' };
+	assert.deepEqual(withoutTypedSecrets(fields, config), { url: 'https://other.example' });
+});
+
 test('a create splits secret and non-secret fields at the panel’s level', () => {
 	const input = buildConnectionCreate('qdrant', { kind: 'team', teamId: DEV.id }, 'new-vectors', QDRANT.fields!, { url: 'https://q.example:6333', apikey: 'k-12345' });
 	assert.deepEqual(input, { type: 'qdrant', level: { kind: 'team', teamId: DEV.id }, name: 'new-vectors', fields: { url: 'https://q.example:6333' }, secretFields: { apikey: 'k-12345' } });

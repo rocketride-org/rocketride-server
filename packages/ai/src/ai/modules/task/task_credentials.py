@@ -1937,7 +1937,8 @@ def fill_state_key(pin: Any, account: AccountRef, rule: Any) -> Optional[str]:
     ``_Component.state_key``), which named the node's delta state and the
     authority of every object URL it produced. The pin holds while the run's
     connection is for the store the key belongs to: the host (and a port
-    other than 80 or 443) of the origin the proxy sends its requests to (its
+    other than 80 or 443, and a base path: ``task_convert.store_pattern``,
+    the one normalisation both sides use) of the origin the proxy sends its requests to (its
     endpoint field, else its saved origin:
     :func:`~ai.egress.task_identity.routed_origin`) matches one of the pin's
     ``store`` patterns, exactly or as a ``.suffix``; on AWS's own domains a
@@ -1993,11 +1994,11 @@ def fill_state_key(pin: Any, account: AccountRef, rule: Any) -> Optional[str]:
     if '${' in template:
         warning('A stored endpoint key pin names a variable this run does not set; the node keys by its connection')
         return None
-    from .task_convert import pin_store
+    from .task_convert import PIN_NOT_CONVERTERS, pin_store
 
     patterns = pin_store(rule, pin)
     if patterns is None:
-        warning('A stored endpoint key pin is not one the conversion makes; the node keys by its connection')
+        warning(PIN_NOT_CONVERTERS)
         return None
 
     # Step 1: the store the key belongs to, judged by where the proxy sends the connection's

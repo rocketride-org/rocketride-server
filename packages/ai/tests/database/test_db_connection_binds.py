@@ -33,12 +33,15 @@ The PostgreSQL inputs are Egres's (``pg_inject.py``, ``pg_lex.py``): on the old 
 a quoted value inside a string literal and ran a second statement, or failed outright.
 """
 
+import os
 from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
 from sqlalchemy import create_engine, event
 from sqlalchemy.dialects.mysql.pymysql import MySQLDialect_pymysql
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.pool import NullPool
 
 # The three client-side drivers' own quoting is what the binding is checked against, so they are gate requirements
 # (packages/ai/tests/requirements.txt): a missing one fails the run, never skips its tests. So is the ClickHouse
@@ -56,7 +59,7 @@ except ImportError as missing:
         'clickhouse-driver, clickhouse-sqlalchemy), installed from packages/ai/tests/requirements.txt.'
     ) from missing
 
-from ai.common.database.db_connection import _run_statement
+from ai.common.database.db_connection import _MYSQL_SESSION_QUERY, PipeConnection, _run_statement
 from ai.common.database.db_instance_base import _isDbFailure
 from ai.common.database.statements import StatementError
 from ai.common.database.statements_mysql_clickhouse import driver_sql, one_wire_statement
@@ -1168,6 +1171,39 @@ def test_mysql_the_session_is_read_for_every_bound_statement():
     assert [statement for statement, _params, _options in conn.sent] == ["SELECT 'a'"]
 
 
+def test_mysql_a_bound_statement_follows_the_session_read_and_an_unbound_one_goes_alone():
+    """What reaches the session, in order: a bound statement right after the session read; an unbound one alone.
+
+    So a bound statement cannot see ROW_COUNT() or the warnings of the statement before it (the session read is
+    the statement before it), an unbound one can, and the affected-row count returned is the statement's own.
+    """
+    conn, cursor = _mysql()
+    order = []
+    read, send = cursor.execute, conn.exec_driver_sql
+
+    def reading(query):
+        """Record the session read where it lands."""
+        order.append(('read', query))
+        return read(query)
+
+    def sending(statement, parameters=None, execution_options=None):
+        """Record the statement where it lands."""
+        order.append(('sent', statement))
+        return send(statement, parameters, execution_options)
+
+    cursor.execute, conn.exec_driver_sql = reading, sending
+
+    # Bound: the session read, then the statement; its count is its own result's
+    shaped = _run(conn, 'INSERT INTO t (v) VALUES ($1)', ['x'])
+    assert order == [('read', _MYSQL_SESSION_QUERY), ('sent', "INSERT INTO t (v) VALUES ('x')")]
+    assert shaped == {'rows': [], 'affected_rows': 1}
+
+    # Unbound: only the statement itself, so it reads the session state the statement before it left
+    order.clear()
+    _run(conn, 'SELECT ROW_COUNT()', None)
+    assert order == [('sent', 'SELECT ROW_COUNT()')]
+
+
 def test_mysql_a_driver_encoding_in_another_charset_is_refused():
     """PyMySQL encodes in its connection charset; only UTF-8 is checked, so another is refused before any read."""
     conn, cursor = _mysql()
@@ -1316,3 +1352,56 @@ def test_another_dialect_refuses_params_and_sends_without():
     assert conn.sent == []
     _run(conn, 'SELECT 1 FROM dual', None)
     assert conn.sent == [('SELECT 1 FROM dual', None, SENT_AS_WRITTEN)]
+
+
+# ---------------------------------------------------------------------------
+# Live MySQL: what a statement sees of the one before it (RR_TEST_MYSQL_DSN)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def live_mysql():
+    """An engine on the MySQL or MariaDB server ``RR_TEST_MYSQL_DSN`` names, and a scratch table on it."""
+    dsn = os.environ.get('RR_TEST_MYSQL_DSN')
+    if not dsn:
+        pytest.skip('Set RR_TEST_MYSQL_DSN (mysql+pymysql://...) to run against a live MySQL or MariaDB server')
+    engine = create_engine(dsn, poolclass=NullPool)
+    table = f'rr_binds_{uuid4().hex[:12]}'
+    with engine.begin() as conn:
+        conn.exec_driver_sql(f'CREATE TABLE {table} (v varchar(20))')
+    try:
+        yield engine, table
+    finally:
+        with engine.begin() as conn:
+            conn.exec_driver_sql(f'DROP TABLE IF EXISTS {table}')
+        engine.dispose()
+
+
+def test_live_mysql_row_count_reads_as_documented(live_mysql):
+    """ROW_COUNT() after a statement, as _mysql_session's docstring and the db_mysql README say it reads.
+
+    Inside a transaction opened with begin, an unbound statement sees the statement before it; a bound one sees the
+    session read instead (a SELECT, so -1). Outside a transaction each statement is committed on its own, so the
+    next call does not see the last one's count. The affected-row count returned is always the statement's own.
+    """
+    engine, table = live_mysql
+    pipe = PipeConnection(engine)
+    try:
+        # Inside a transaction: a bound INSERT's own count, then an unbound SELECT ROW_COUNT() reads it
+        pipe.begin()
+        inserted = pipe.execute(f'INSERT INTO {table} (v) VALUES ($1), ($2)', ['a', 'b'], 'array', 10)
+        assert inserted['affected_rows'] == 2
+        assert pipe.execute('SELECT ROW_COUNT()', None, 'array', 10)['rows'] == [[2]]
+
+        # A bound statement right after a bound INSERT sees the session read before it, not the INSERT
+        inserted = pipe.execute(f'INSERT INTO {table} (v) VALUES ($1)', ['c'], 'array', 10)
+        assert inserted['affected_rows'] == 1
+        assert pipe.execute('SELECT ROW_COUNT(), $1', [7], 'array', 10)['rows'] == [[-1, 7]]
+        pipe.finish(commit=False)
+
+        # Outside a transaction: the INSERT is committed on its own, so the next call does not see its count
+        inserted = pipe.execute(f'INSERT INTO {table} (v) VALUES ($1), ($2)', ['d', 'e'], 'array', 10)
+        assert inserted['affected_rows'] == 2
+        assert pipe.execute('SELECT ROW_COUNT()', None, 'array', 10)['rows'] != [[2]]
+    finally:
+        pipe.close()
