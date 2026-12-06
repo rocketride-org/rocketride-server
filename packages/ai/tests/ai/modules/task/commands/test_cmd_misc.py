@@ -2611,7 +2611,9 @@ async def test_on_rrext_validate_checks_each_credentialed_node_for_the_person_va
     assert any('must be one dot-free segment' in message for message in dotted)
     assert any(message.startswith('Node "qdrant.store" cannot use a credential: An account name') for message in dotted)
     # The run's own texts: its reasons, and what the chosen connection does not allow
-    assert errors['unchosen_1'] == 'The pipeline needs a credential for "unchosen_1" (qdrant: no connection chosen)'
+    assert errors['unchosen_1'] == (
+        'The pipeline needs a credential for "unchosen_1" (qdrant: no connection chosen: choose a Qdrant connection)'
+    )
     assert errors['more_1'] == (
         'The pipeline needs a credential for "more_1" (qdrant: needs additional access): stinky'
     )
