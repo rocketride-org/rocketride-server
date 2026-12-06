@@ -115,6 +115,48 @@ def test_a_provider_the_client_cannot_read_is_refused_for_an_arn(provider):
     assert str(refused.value) == module.NO_PROVIDER_FOR_ARN
 
 
+#: An imported model's ARN (Custom Model Import): with OpenAI as its provider it is a GPT-OSS.
+_IMPORTED = 'arn:aws:bedrock:us-east-1:123456789012:imported-model/gptoss1234ab'
+
+
+def test_an_imported_openai_model_is_refused_in_our_words_before_anything_is_built():
+    """An imported GPT-OSS takes a chat-completions body that neither Converse nor the client's InvokeModel words."""
+    module, chat = _driver(_IMPORTED, 'openai')
+
+    with pytest.raises(ValueError) as refused:
+        _object_for(chat, {'customModel': _IMPORTED, 'modelProvider': 'openai', 'modelOutputTokens': 1024})
+
+    assert str(refused.value) == module.IMPORTED_GPT_OSS
+    assert 'openai.gpt-oss-120b-1:0' in module.IMPORTED_GPT_OSS, 'it says what to choose meanwhile'
+    assert chat._clients == {}, 'no client was built'
+
+
+@pytest.mark.parametrize(
+    ('model', 'provider'),
+    [
+        (_IMPORTED, 'meta'),  # an imported Llama goes to Converse as any other ARN
+        (_PROVISIONED, 'openai'),  # a provisioned OpenAI model is not an imported one
+    ],
+)
+def test_only_an_imported_model_with_openai_as_its_provider_is_refused(model, provider):
+    module, _chat = _driver(model, provider)
+    assert module._arn_provider(model, {'modelProvider': provider}) == provider
+
+
+def test_saving_an_imported_openai_model_warns_and_names_the_model_to_choose(monkeypatch):
+    validator, warned = _validator(monkeypatch, _config(_IMPORTED, 'openai'))
+    validator.validateConfig(syntaxOnly=False)
+    assert warned == [
+        'Amazon Bedrock: an imported model with OpenAI as its Model provider (an imported GPT-OSS) is not '
+        "supported yet: use Bedrock's own GPT-OSS instead, with a model id such as openai.gpt-oss-120b-1:0 or "
+        'openai.gpt-oss-20b-1:0.'
+    ]
+
+    validator, warned = _validator(monkeypatch, _config(_IMPORTED, 'meta'))
+    validator.validateConfig(syntaxOnly=False)
+    assert warned == []
+
+
 def test_a_model_id_that_names_its_provider_never_takes_the_setting():
     """A provider set by mistake can never re-word a request to a model whose id says otherwise."""
     module, chat = _driver('anthropic.claude-3-haiku-20240307-v1:0')

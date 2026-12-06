@@ -47,6 +47,18 @@ NO_PROVIDER_FOR_ARN = (
     'Model provider (Anthropic, Meta, Amazon, ...).'
 )
 
+#: Why a call on an imported model with OpenAI as its Model provider is refused before anything is sent: an
+#: imported GPT-OSS model (Custom Model Import) is served neither by Converse nor by the InvokeModel body the
+#: Bedrock client words for OpenAI; it takes an OpenAI chat-completions body, which the node does not send yet.
+IMPORTED_GPT_OSS = (
+    'Amazon Bedrock: an imported model with OpenAI as its Model provider (an imported GPT-OSS) is not supported '
+    "yet: use Bedrock's own GPT-OSS instead, with a model id such as openai.gpt-oss-120b-1:0 or "
+    'openai.gpt-oss-20b-1:0.'
+)
+
+#: The resource type an imported model's ARN names (``arn:aws:bedrock:<region>:<account>:imported-model/<id>``).
+_IMPORTED_MODEL = ':imported-model/'
+
 #: The choices of the custom model's Model provider. An Anthropic ARN is called through InvokeModel, as every
 #: Claude is; any other through the Converse API (``_build``), which words one request and reply for all of
 #: them, so the model's own prompt format (a Llama 2 or a Llama 3 template, a Command or a Command R body),
@@ -106,14 +118,19 @@ def _arn_provider(model_id: str, settings: Any) -> Optional[str]:
 
     Raises:
         ValueError: ``NO_PROVIDER_FOR_ARN``, for an ARN whose call names no provider, or one the client cannot
-            read (not in ``MODEL_PROVIDERS``).
+            read (not in ``MODEL_PROVIDERS``); ``IMPORTED_GPT_OSS``, for an imported model whose provider is
+            OpenAI.
     """
     if not model_id.startswith('arn:'):
         return None
     provider = settings.get('modelProvider') if hasattr(settings, 'get') else None
     if not isinstance(provider, str) or provider.strip().lower() not in MODEL_PROVIDERS:
         raise ValueError(NO_PROVIDER_FOR_ARN)
-    return provider.strip().lower()
+    provider = provider.strip().lower()
+    # An imported OpenAI model is a GPT-OSS, whose chat-completions body neither API here words
+    if provider == 'openai' and _IMPORTED_MODEL in model_id:
+        raise ValueError(IMPORTED_GPT_OSS)
+    return provider
 
 
 # ==== First use: what AWS refused, in one sentence per kind ========================
