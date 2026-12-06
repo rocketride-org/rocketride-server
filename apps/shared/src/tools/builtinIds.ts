@@ -51,3 +51,6 @@ export const BUILTIN_TOOL_IDS = {
  * the list names them all.
  */
 export const ALL_BUILTIN_PIN_IDS: readonly string[] = Object.values(BUILTIN_TOOL_IDS).map((id) => `${BUILTIN_PIN_PREFIX}${id}`);
+
+/** The Agent's pin id. */
+export const AGENT_PIN_ID = `${BUILTIN_PIN_PREFIX}${BUILTIN_TOOL_IDS.agent}`;

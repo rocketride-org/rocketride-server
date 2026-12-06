@@ -24,7 +24,7 @@
 // FROZEN rocketride SDK contract — floor v2.0 — never edit by hand
 // =============================================================================
 // Floor key:     2.0 (MAJOR.MINOR of packages/client-typescript/package.json)
-// Source commit: 97b88c4936e47fc90b0efdddd8a34cde19ff43a5
+// Source commit: e7b536870bbb9309b10fb20d1456572367606784
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder client-typescript:freeze
 //
@@ -164,9 +164,22 @@ export declare class DAPException extends Error {
      */
     readonly field?: string;
     /**
+     * The argument that answers a `TASK_INVALID_ARGUMENT` refusal, when one
+     * does: `secretFields` when a connection update changes where its key
+     * goes, or how safely, without the key. A form keys on this, never on the
+     * message text.
+     */
+    readonly requires?: string;
+    /**
+     * Every argument a `TASK_INVALID_ARGUMENT` refusal names, when it names
+     * several (each field a connection update moved without the key), `field`
+     * being the first: a form marks them all at once.
+     */
+    readonly fields?: string[];
+    /**
      * Wraps a DAP error packet: its `message` becomes the error message, and
-     * its `code`, `hint`, `names`, `missing`, `authUrl`, `pipelineKey` and
-     * `field` are read into typed fields.
+     * its `code`, `hint`, `names`, `missing`, `authUrl`, `pipelineKey`,
+     * `field` and `requires` are read into typed fields.
      *
      * @param dapResult - The server's error packet (or one the SDK built).
      */
@@ -1726,6 +1739,12 @@ export interface CredentialRecord extends CredentialSummary {
     /** How many node choices (any level's, in any agent) name it; `list` answers it. */
     usedBy?: number;
     /**
+     * Where its key goes, on an `update` that carried the key: its plain sending fields (endpoint, region,
+     * host, port, TLS) as the proxy reads them, never a secret, so the person entering the key sees where
+     * it will go. Absent on every other answer.
+     */
+    sendingTo?: Record<string, unknown>;
+    /**
      * Why the proxy will not serve it as it was saved, in words a person reads; absent when it serves it.
      * A credential saved with an address of its own before its type had a fixed one has it. It is
      * still listed, and may still be changed or deleted.
@@ -1749,6 +1768,15 @@ export interface UpdateCredentialParams {
     fields?: Record<string, unknown>;
     /** New secret fields, replacing the old, each non-empty; the keyring seals them together. */
     secretFields?: Record<string, string>;
+    /**
+     * Beside `secretFields` (`{}` included), on a type whose fields decide where
+     * its key goes: those sending fields as the person entering the key sees
+     * them (as `sendingTo` reports them: a default filled, a blank left out),
+     * such as `{ url: 'https://...' }`. The server refuses the key when the
+     * connection will send it anywhere else after this update, and refuses
+     * `secretFields` without it.
+     */
+    destination?: Record<string, unknown>;
     /** Enable or disable it (`auth_required` is the keyring's to set). */
     status?: "active" | "disabled";
     /**
@@ -1773,6 +1801,10 @@ export interface CredentialTargetResult {
     refusal?: string;
     /** What it found, in words a person reads; never a body, a header's value or a secret. */
     message: string;
+    /** A database login's user: the connection's (`write`) or its read-only user (`read`). */
+    tier?: "write" | "read";
+    /** Whether pgvector is installed in the database (a Postgres connection's test). */
+    pgvector?: boolean;
 }
 /** The result of a credential's test: one cheap request the keyring runs against the provider. */
 export interface CredentialTestResult {
@@ -1827,6 +1859,13 @@ export interface CredentialTypeInfo {
     description: string;
     /** Its resolved property definitions, each with its `name` and `path`; `secret` is true on a secret one. */
     fields: Record<string, unknown>[];
+    /** True on a type whose scopes may be patterns (a storage type: `*` is every bucket in the account); absent otherwise. */
+    scopePatterns?: boolean;
+    /**
+     * The paths of the fields that decide where its key goes, or how safely (its endpoint, region, host, port, TLS):
+     * an edit that changes one must send the key again, or `update` refuses it. Absent from a server before it.
+     */
+    sendingFields?: string[];
 }
 /** One level, addressed: a team level names its team. */
 export type ConnectionLevel = {
@@ -1865,6 +1904,8 @@ export interface AgentNode {
     scopes: string[];
     /** The choices made for it. */
     choices: NodeChoices;
+    /** The node's component (`store_postgres`), when the server records it: what a Test for the node checks it needs. */
+    provider?: string;
 }
 /** An agent (a pipeline) with the nodes that need a connection (`agents`). */
 export interface AgentConnections {
@@ -2140,16 +2181,20 @@ export type PipelineTraceLevel = "none" | "metadata" | "summary" | "full";
  * its control. A version deployed before apps recorded their pipes is
  * refused until it is redeployed.
  *
- * In an app on the shell, pass only `pipe`: the client the app gets from
- * `useShellConnection()` or `useClient()` fills `appId` and `version` (the
- * version the shell loaded). Anywhere else, pass all three.
+ * In an app on the shell loaded from a deployed version, pass only `pipe`:
+ * the client the app gets from `useShellConnection()` or `useClient()` fills
+ * `appId` and `version` (the version the shell loaded). A dev preview runs
+ * code from no deployed version, and the server serves only deployed
+ * versions and holds no dev state, so there the app passes `version` itself
+ * (a deployed one); a `local.<slug>` preview has no registry name and runs
+ * its pipes by body only. Anywhere else, pass all three.
  */
 export interface AppPipeRef {
-    /** The app's registry name, `developerId.slug` (filled by the app's client on the shell). */
+    /** The app's registry name, `developerId.slug` (filled by the app's client on the shell, except in a `local.<slug>` preview). */
     appId?: string;
     /** The pipe's path inside the app's deployed source, as the source zip holds it (`pipelines/summarize.pipe`). */
     pipe: string;
-    /** The registry version of the app the caller is served (filled by the app's client on the shell). */
+    /** The registry version of the app the caller is served (filled by the app's client on the shell for an app loaded from a deployed version; a dev preview passes it). */
     version?: number;
 }
 /**
@@ -2257,6 +2302,8 @@ export interface PipeInterfaces {
     rung: "spec" | "me" | "team" | "org" | "public";
     /** The registry version that publication points at; null when your own `spec` control answered (it has none). */
     version: number | null;
+    /** The pipeline's display name, its own `name`; absent when it has none, or on a server that predates it. Show this, never the address. */
+    name?: string;
     /** The answering team on the `team` rung. */
     teamId?: string;
     /** The map. */
@@ -2683,6 +2730,33 @@ export interface LogPlayItem {
 }
 /** The `play()` callback. */
 export type LogPlayCallback = (item: LogPlayItem) => void;
+/**
+ * The state of a stream as of one position: what a view shows for that
+ * moment before any later event arrives.
+ */
+export interface LogSnapshot {
+    /** The position shown (epoch seconds; the wall clock for `'live'`). */
+    position: number;
+    /**
+     * The full task-status snapshot at the position. Null when the stream
+     * holds none there: it has never logged, or the position is before the
+     * first status of the first run.
+     */
+    status: Record<string, unknown> | null;
+}
+/**
+ * Items delivered to the `show()` callback: exactly ONE snapshot first (the
+ * state at the position shown), then every later event in order.
+ */
+export type LogShowItem = {
+    snapshot: LogSnapshot;
+    event?: undefined;
+} | {
+    event: LogEvent;
+    snapshot?: undefined;
+};
+/** The `show()` callback. */
+export type LogShowCallback = (item: LogShowItem) => void;
 /** Options for `client.log.segment()`. */
 export interface LogSegmentParams {
     /** Byte offset to continue from (0 = segment start). */
@@ -4077,7 +4151,7 @@ export interface CredentialBinding {
     status: "bound" | "unbound" | "insufficient" | "unchecked";
     /** Whose connection it is, the level that chose it: present when bound or insufficient (or unbound by `connection_mismatch` or `lists_no_target`). */
     level?: "user" | "team" | "org";
-    /** The connection: present when bound or insufficient (or unbound by `connection_mismatch` or `lists_no_target`). */
+    /** The connection: present when bound or insufficient (or unbound by `connection_mismatch` or `lists_no_target`), except at a team the caller's own `list` does not reach (a dev team read for a key with no home team): then `level` alone. */
     connection?: {
         id: string;
         name: string;
@@ -5528,9 +5602,10 @@ declare class CredentialsApi {
      *
      * @param credentialId - An active connection of one of the person's levels.
      * @param scopes - The targets to test (a node's own); omitted, the connection's own. A pattern among them runs the type's listing test.
+     * @param node - The component the Test runs for (`store_postgres`): a database lacking what it needs (`needs`, pgvector) fails.
      * @returns Whether the provider accepted it, and why not, per target; `available: false` when its type has no test.
      */
-    test(credentialId: string, scopes?: string[]): Promise<CredentialTestResult>;
+    test(credentialId: string, scopes?: string[], node?: string): Promise<CredentialTestResult>;
     /**
      * Adds a connection for the person, a team they administer or their org. A
      * team connection needs `team.admin` on that team, an org connection an org admin.
@@ -6496,6 +6571,102 @@ declare class DeployApi {
  *
  * Create via {@link LogApi.openEventStream}; dispose with
  * {@link closeEventStream}.
+ *
+ * OWNERSHIP: ONE generation, and the last transport call wins.
+ *
+ * The transport calls are `seek(pos)`, `show(pos)`, `play(pos)`, `play()`
+ * (positionless: a resume), `pause()` and `closeEventStream()`. Each takes
+ * the session's one generation the moment it is called (`take()`).
+ * Whatever an earlier call still has in flight compares its own generation
+ * after every await and stops when it is no longer the newest, so a server
+ * answer that arrives late never positions, snapshots, starts or re-pins
+ * anything. The `get*()` reads and `ingestLive()` take nothing.
+ *
+ * What each call does at once, before its first await:
+ *
+ * | call         | the position                | the delivery under way                         |
+ * |--------------|-----------------------------|------------------------------------------------|
+ * | `seek(pos)`  | unchanged until it is read  | stopped; arrivals are kept                     |
+ * | `show(pos)`  | unchanged until it is read  | stopped; arrivals are kept                     |
+ * | `play(pos)`  | unchanged until it is read  | stopped; arrivals are kept                     |
+ * | `play()`     | kept, watermark included    | restarted: ONE loop, the new callback and speed|
+ * | `pause()`    | frozen where it is, unpinned| stopped                                        |
+ * | close        | (the session is unusable)   | stopped                                        |
+ *
+ * and then, only if it is still the newest call: `seek` commits the
+ * position and delivers nothing (the next `play()`/`show()` does);
+ * `show` commits the position, sends its ONE snapshot and starts
+ * delivering, going live where the recording ends; `play(pos)` commits
+ * the position and starts delivering, pausing where a finished recording
+ * ends.
+ *
+ * What a call still in flight does when a later call lands on it. The
+ * later call is the column; every cell is pinned by a test in
+ * `tests/log-stream-show.test.ts`:
+ *
+ * | in flight                                | `seek` / `show` / `play(pos)` | `play()`                  | `pause()`              | close     |
+ * |------------------------------------------|-------------------------------|---------------------------|------------------------|-----------|
+ * | a positioning read (seek, show, play(pos))| commits nothing; a show or play(pos) then never starts | commits nothing: the position stays where the resume found it | commits nothing: the position stays frozen | commits nothing |
+ * | a show positioned (before or inside its snapshot handler) | delivers no event | delivers no event | delivers no event | delivers no event |
+ * | a show's retry (server unreachable)      | cancelled                     | cancelled                 | cancelled              | cancelled |
+ * | a delivery (the history loop, live arrivals, a read's retry) | stopped at once; arrivals are kept and belong to the call that starts the next delivery | restarted with the new callback | stopped | stopped |
+ *
+ * A `seek` and a `play(pos)` have no window of their own after the
+ * position: a seek ends when it commits, and a play(pos) starts delivering
+ * in the same step.
+ *
+ * A read that fails is not a replacement: a show's positioning is tried
+ * again with the generation it took, and a delivery read is made again
+ * from the delivered watermark, each every second until it succeeds or a
+ * later call takes the transport.
+ *
+ * LIVE ARRIVALS: an arrival is delivered directly ONLY when the delivery
+ * loop has nothing left to deliver.
+ *
+ * Every arrival goes into the live bucket first. The delivery loop walks
+ * the recording in the CATALOG's order, from the segment that holds the
+ * next seq, and reaches the bucket LAST. Only when that walk has run out
+ * does the loop hand over (`direct`), and from then on an arrival that is
+ * the very next seq goes straight to the callback. Until then an arrival
+ * waits its turn in the bucket, whatever the loop is doing: not started (a
+ * `play()` whose loop has made no read yet), reading (a positioning read,
+ * the history walk), pacing (timed playback), or waiting to make a failed
+ * read again. Delivered at once it would move the watermark past events
+ * the disk holds and the loop has not delivered yet, and those would never
+ * be delivered. Every transport call ends the direct state together with
+ * the delivery it stops (`take()`), so the next loop starts with its own
+ * walk to finish.
+ *
+ * DISK FIRST: the disk is the record, the wire a faster copy of part of it.
+ *
+ * The server records every event before it sends it, and records more than
+ * it sends (the run-begin and run-end markers; whatever was sent while this
+ * connection was down). So the wire alone cannot be trusted to be complete:
+ *
+ * - in the direct state an arrival is delivered only when it is the very
+ *   next seq. A gap sends the stream back to the delivery loop, which reads
+ *   the disk up to that arrival, delivers what it finds, then the arrival;
+ * - a connection that comes back does the same without waiting for an
+ *   arrival to reveal the gap (none may come: the run may have ended);
+ * - the loop itself delivers a bucket event across a gap only when the
+ *   catalog and the last segment were read AFTER that event arrived: a
+ *   read asked later holds everything recorded before it. It judges that
+ *   on the catalog its own walk used, never on one stored meanwhile;
+ * - a run's end is followed by one more read of the disk a moment later:
+ *   the run-end marker is recorded after the last event sent, so no
+ *   arrival would ever reveal it.
+ *
+ * A gap the disk does not fill either (a seq the server gave an event it
+ * sent to no one) is then crossed. The disk reads a gap asks for are paced
+ * wherever the loop makes them (`CATCH_UP_MS`), so a wire that skips seqs
+ * constantly costs a read per interval; arrivals wait in the bucket
+ * meanwhile and nothing is lost. A stream that is live keeps its playback
+ * clock at now through a catch-up, so a paced playback (speed above 0)
+ * never holds a live event back by the time it sat idle.
+ *
+ * A CALLBACK THAT FAILS does not stop the stream: the failure is reported
+ * through the client's debug channel (`debugMessage`) and delivery goes on
+ * with the next event.
  */
 export declare class LogEventStream {
     /** @param client - Owning client. @param stream - Identity tuple. */
@@ -6509,6 +6680,11 @@ export declare class LogEventStream {
     /**
      * Position the session. Subsequent `get*()` calls answer as of this
      * position; `play()` continues from it.
+     *
+     * A seek only positions: it stops the current delivery at once (events
+     * that arrive meanwhile are kept), and nothing is delivered until the
+     * next `play()` or `show()`. A later transport call supersedes a seek
+     * still reading: it then positions nothing (see OWNERSHIP).
      *
      * @param pos - Epoch seconds, or 'live' to pin to now.
      */
@@ -6565,17 +6741,64 @@ export declare class LogEventStream {
      * @param cb - Receives `{ event }` items.
      */
     play(pos: LogPosition | undefined, speed: number, cb: LogPlayCallback): Promise<void>;
-    /** Freeze the position (unpins live; a later play resumes from here). */
+    /**
+     * Show this time, and play forward: the whole protocol in one call.
+     *
+     * Positions the session at `pos`, delivers ONE snapshot of the state there
+     * (`{ snapshot }`), then every later event (`{ event }`) in order, paced by
+     * `speed`, rolling into live when it catches the wall clock. It works
+     * whether or not a log exists at the position:
+     *
+     * - a stream that has never logged, or a position before its first run,
+     *   gives a snapshot with a null status and then the first run's events
+     *   when one starts;
+     * - a position between two runs gives the state the earlier run ended
+     *   in, then the next run's events when the playback clock reaches them;
+     * - where `play()` pauses at the end of a completed recording, a shown
+     *   stream goes live there, and the next run is delivered as it starts;
+     * - a server that cannot be reached yet is tried again every second,
+     *   and the snapshot arrives once it answers. Nothing is delivered
+     *   before the snapshot, and live events that arrive meanwhile are kept
+     *   and delivered after it, in order;
+     * - a read that fails AFTER the snapshot (the connection dropped) is
+     *   made again every second from the last event delivered: delivery
+     *   resumes there, with no second snapshot.
+     *
+     * Any later transport call (`seek()`, `show()`, `play()`, `pause()`,
+     * `closeEventStream()`) replaces this one: nothing of it reaches its
+     * callback afterwards (see OWNERSHIP).
+     *
+     * @param pos - Epoch seconds, or 'live' for now.
+     * @param speed - 0 = as fast as possible; 0.25/1/10 = time-scaled.
+     * @param cb - Receives one `{ snapshot }`, then `{ event }` items.
+     * @returns When the position was reached and delivery started, or the first attempt failed and a retry is pending.
+     */
+    show(pos: LogPosition, speed: number, cb: LogShowCallback): Promise<void>;
+    /**
+     * Freeze the position (unpins live; a later play resumes from here).
+     *
+     * Frozen means frozen: a show, play or seek still reaching a position
+     * when the pause lands is superseded, so its late answer never moves
+     * the position afterwards (nor starts delivery, nor re-pins to live);
+     * a show's pending retry and a delivery read's retry are dropped too.
+     */
     pause(): void;
     /**
-     * Feed one live event from the host's subscription. While pinned and
-     * playing, it is delivered to the callback immediately (arrival paces
-     * live delivery); otherwise it is retained for later catch-up.
+     * Feed one live event from the host's subscription. It is delivered to
+     * the callback immediately only when the delivery loop has nothing left
+     * to deliver AND it is the very next event (arrival then paces live
+     * delivery); otherwise it is retained and the loop delivers it in its
+     * turn (see LIVE ARRIVALS and DISK FIRST).
+     *
+     * A host's feed is the stream's own, so a body need not name the stream;
+     * but a stamp it does carry must agree with it (its project, source, run
+     * kind, audience, version): an event of another continuum is refused
+     * here as it is on the client's own feed.
      *
      * @param msg - A stamped event message from the live feed.
      */
     ingestLive(msg: LogEvent): void;
-    /** Dispose the session (stops playback, clears caches). */
+    /** Dispose the session (stops playback, clears caches). A second call does nothing. */
     closeEventStream(): void;
 }
 declare class LogApi {
@@ -7112,7 +7335,7 @@ export declare class RocketRideClient extends DAPClient {
      * what its nodes need, under the app's agent key (`app:<appId>/<project_id>`).
      *
      * @param options.pipeline - Pipeline configuration to validate (XOR with app)
-     * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` (on the shell `{ pipe }`)
+     * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` (on the shell, in an app loaded from a deployed version, `{ pipe }`; a dev preview passes `version` itself)
      * @param options.source - Optional override for the source component ID
      * @returns Promise resolving to validation result with errors, warnings,
      *          and resolved component; `credentials` (when any node needs one) says, per node,
@@ -7215,8 +7438,12 @@ export declare class RocketRideClient extends DAPClient {
      * the version shipped, unchanged (see {@link AppPipeRef}). The run uses
      * the connections your organization chose for the app, and a body-sent
      * run of the same app never shares its control. In an app on the shell
-     * pass only `pipe`: the app's client fills `appId` and the version the
-     * shell loaded. No `token` or `appId` option goes with `app`.
+     * loaded from a deployed version, pass only `pipe`: the app's client fills
+     * `appId` and the version the shell loaded. A dev preview has no version
+     * (the server serves only deployed versions and holds no dev state), so
+     * there the app passes `version` itself, a deployed one; a `local.<slug>`
+     * preview has no registry name, so it runs its pipes by body only. No
+     * `token` or `appId` option goes with `app`.
      *
      * @param options - Pipeline execution options
      * @param options.token - Overrides the pipeline-id segment of the task address (the `project_id` of the spec): the run is addressed `developerId.<token>.source`. One segment of letters, digits, `_` and `-`. Not a credential, and NOT the value the result's `token` carries: the developer id and the owner come from the account
@@ -7229,7 +7456,7 @@ export declare class RocketRideClient extends DAPClient {
      * @param options.ttl - Time-to-live in seconds for idle pipelines (optional, server default if not provided; use 0 for no timeout)
      * @param options.pipelineTraceLevel - Trace level: 'none' | 'metadata' | 'summary' | 'full'. When set, captures every lane write and invoke call in the response under '_trace'.
      * @param options.appId - The app this pipeline is run for: its registry name `developerId.slug` (in an app on the shell, the client from `useShellConnection()`/`useClient()` adds it when the call sets none; through `getClient()` pass `useWorkspace().activeAppId` when it is a registry name, and nothing for a `local.<slug>` preview or a first-party app's bare id). Omit it outside an app
-     * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` in place of `pipeline`/`filepath` (on the shell, `{ pipe }`; the app's client fills the rest)
+     * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` in place of `pipeline`/`filepath` (on the shell, in an app loaded from a deployed version, `{ pipe }`: the app's client fills the rest; a dev preview passes `version` itself)
      *
      * @returns Promise resolving to an object whose `token` is the CONTROL ID: an opaque transient handle, valid for the life of the control, that `send()`, `pipe()`, `terminate()`, `getTaskStatus()` and the monitor verbs take. Never persist it: it dies with the control (a terminate, its idle ttl); a restart keeps the control and its id. The task address `developerId.pipelineId[.source]` rides beside it as `address`, and `appId` when the run was started for an app
      * @throws Error if not exactly one of pipeline, filepath or app is provided, if `app` lacks `appId` or `version`, or if `token` or `appId` rides beside `app`
@@ -7295,8 +7522,10 @@ export declare class RocketRideClient extends DAPClient {
      * In an app on the shell, the app's client adds the app's `appId` to a
      * spec call that sets none, as on `use()`. An `app` (an app's own pipe,
      * by reference, as on `use()`) is a spec call the server loads from the
-     * app's version: on the shell pass `{ pipe }` and the app's client fills
-     * `appId` and `version`.
+     * app's version: on the shell, in an app loaded from a deployed version,
+     * pass `{ pipe }` and the app's client fills `appId` and `version`; a dev
+     * preview has no version, so there the app passes `version` itself (as on
+     * `use()`).
      * Data up to `SUBMIT_INLINE_MAX` bytes
      * travels inline in the one request; larger data, and every call with
      * `onSSE`, streams through a pipe on the control the server answered with.
@@ -7316,7 +7545,7 @@ export declare class RocketRideClient extends DAPClient {
      * @param options.env - `ROCKETRIDE_*` overrides (spec calls only)
      * @param options.pipelineTraceLevel - Trace level for this pipeline's requests
      * @param options.appId - The app the spec is run for, `developerId.slug` (spec calls only)
-     * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` (XOR; on the shell `{ pipe }`)
+     * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` (XOR; on the shell, in an app loaded from a deployed version, `{ pipe }`; a dev preview passes `version` itself)
      * @returns The pipe close body plus `token` (the control id: opaque, transient, valid for the life of the control; never persist it), `address`, `resolved`, `team`, `version`, `engineKey`, `converged`, `ignored` and, for a spec run started for an app, `appId`
      * @throws Error when not exactly one of name/pipeline/filepath/app is given, when `app` lacks `appId` or `version` or comes with `appId`, when the retired `team` option is passed, when the server refuses, or when the server does not support `submit`
      *
@@ -7544,6 +7773,30 @@ export declare class RocketRideClient extends DAPClient {
         question: Question;
         onSSE?: (type: string, data: Record<string, unknown>) => Promise<void>;
     }): Promise<PIPELINE_RESULT>;
+    /**
+     * Hear every server event this client receives, beside the caller's own
+     * `onEvent`. For the SDK's own sessions: a `LogEventStream` takes its
+     * stream's live events from here, so a host never has to route them in.
+     *
+     * @param listener - Called synchronously with each event message, in arrival order.
+     * @returns A function that removes the listener.
+     * @internal
+     */
+    subscribeEvents(listener: (message: DAPMessage) => void): () => void;
+    /**
+     * Hear every completed login of this client (the first, and each one
+     * after a dropped connection), beside the caller's own `onConnected`.
+     * For the SDK's own sessions: a `LogEventStream` reads the disk again
+     * for whatever was recorded while the connection was down. It is on
+     * the client's public type (and so in the contract floors) only because
+     * the session is a separate class and has to call it; an application
+     * uses `onConnected`.
+     *
+     * @param listener - Called synchronously once the login is accepted and the monitors are subscribed again.
+     * @returns A function that removes the listener.
+     * @internal
+     */
+    subscribeConnected(listener: () => void): () => void;
     /**
      * Handle incoming events from the RocketRide server.
      */

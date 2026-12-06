@@ -160,7 +160,7 @@ def test_a_question_goes_to_the_connections_url_with_the_label_and_no_key():
 
 def test_a_streamed_question_goes_through_the_proxy_and_reports_its_usage():
     """A stream asks for its usage (the type has no includeUsage: the client asks) and meters it."""
-    metrics.reset()
+    metrics._reset()
     chunks = []
     with StandInProxy(_COMPLETION, _STREAM) as proxy:
         chat, view = _chat(proxy)
@@ -175,7 +175,7 @@ def test_a_streamed_question_goes_through_the_proxy_and_reports_its_usage():
     _assert_through_the_proxy(request, '/chat/completions')
     assert request['body']['stream'] is True
     assert request['body']['stream_options'] == {'include_usage': True}
-    counters = metrics.report()['counters']
+    counters = metrics._take_snapshot()['counters']
     assert counters['llm_input_tokens'] == 5 and counters['llm_output_tokens'] == 2
     assert timeouts == [_NO_LIMIT]
 
@@ -224,7 +224,7 @@ def test_a_node_with_no_connection_builds_no_chat(monkeypatch):
         def credential(self, account, scopes=()):
             pytest.fail('a node with no connection never reaches the proxy')
 
-    monkeypatch.setattr(gateway, '_gateway', _Gateway())
+    gateway._test_gateway(_Gateway())
     monkeypatch.setitem(sys.modules, 'depends', types.SimpleNamespace(depends=lambda requirements: None))
     monkeypatch.setattr(xai, 'Chat', lambda *args: pytest.fail('no chat without a connection'))
     node = xai_global.IGlobal()

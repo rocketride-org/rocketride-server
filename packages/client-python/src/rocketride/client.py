@@ -400,8 +400,9 @@ class RocketRideClient(
                 covers the whole pipe whichever source is named.
 
         Returns:
-            ``{'address', 'rung', 'version', 'teamId'?, 'interfaces',
-            'sources', 'parameters'}`` where ``interfaces`` is
+            ``{'address', 'rung', 'version', 'name'?, 'teamId'?, 'interfaces',
+            'sources', 'parameters'}`` (``name`` is the pipeline's display
+            name, its own ``name``, absent when it has none) where ``interfaces`` is
             ``{address: {classType: [{'nodeId', 'name'}]}}``; ``sources`` is
             what each source is, by the source's address,
             ``{address: {'nodeId', 'name', 'title', 'kind', 'entry', 'lanes'}}``

@@ -40,8 +40,306 @@ from uuid import uuid4
 from pinecone.grpc import PineconeGRPC as Pinecone
 from pinecone import ServerlessSpec, PodSpec
 
+from rocketlib import debug, warning
+
 from ai.common.schema import Doc, DocFilter, DocMetadata, QuestionText
 from ai.common.store import CONTROL_OBJECT_ID, DocumentStoreBase
+
+
+def _index_field(index: Any, name: str, default: Any = None) -> Any:
+    """Read a field from an index description (``describe_index()`` or a ``list_indexes()`` entry).
+
+    The shape of those entries is not stable across the pinecone client. Older
+    releases yielded plain dicts; from v7 the description objects (``IndexModel``)
+    are returned instead, and they expose attributes but no ``.get()``. Calling
+    ``.get()`` on one raises ``'IndexModel' object has no attribute 'get'``.
+
+    requirements.txt pins no version, so which shape arrives depends on when the
+    dependency was resolved.
+
+    Args:
+        index: The description, a dict or a model object.
+        name: The field to read.
+        default: What a missing or None field reads as.
+
+    Returns:
+        The field's value; a nested model object comes back as a mapping.
+    """
+    if isinstance(index, dict):
+        return index.get(name, default)
+    value = getattr(index, name, None)
+    if value is None:
+        return default
+    # Nested descriptions (``spec``) are themselves model objects; hand back a
+    # mapping so callers can treat both shapes alike.
+    if not isinstance(value, (str, int, float, bool, dict, list)):
+        for converter in ('to_dict', 'model_dump', 'dict'):
+            method = getattr(value, converter, None)
+            if callable(method):
+                try:
+                    return method()
+                except Exception:
+                    continue
+        return {
+            key: getattr(value, key)
+            for key in dir(value)
+            if not key.startswith('_') and not callable(getattr(value, key, None))
+        }
+    return value
+
+
+def _is_serverless(index: Any) -> bool:
+    """Return True when an index description denotes a serverless index.
+
+    The value has to be read, not just the key. ``IndexSpec.to_dict()`` emits
+    every variant it knows about, unset ones included, so a pod-based index
+    describes itself as ``{'serverless': None, 'pod': {...}, 'byoc': None}``.
+    Testing for key membership therefore reports every pod-based index as
+    serverless and produces the opposite compatibility warning to the one the
+    user needs.
+
+    Args:
+        index: The index description.
+
+    Returns:
+        Whether the index is serverless.
+    """
+    spec = _index_field(index, 'spec', {}) or {}
+    if isinstance(spec, dict):
+        return bool(spec.get('serverless'))
+    return bool(getattr(spec, 'serverless', None))
+
+
+def _first_use_reason(e: BaseException) -> str | None:
+    """
+    Classify a failed call to Pinecone into one fixed reason, never the SDK's own text.
+
+    The exception, its ``reason`` and its cause chain are read: the client
+    wraps a refused connection or a TLS failure in a retry error whose
+    ``reason`` is the real cause.
+
+    The names matched are the classes' own, checked against the installed
+    pinecone 10.3: ``UnauthorizedError`` (401) carries ``status_code``; a
+    ``ForbiddenError`` (403) is not classified, because pinecone documents it
+    as a valid key whose roles, quota or a protection setting refuse the
+    operation, which "refused the key" would misname, so ``_named_error``
+    shows it with the server's own words. ``PineconeTimeoutError`` subclasses the built-in
+    ``TimeoutError`` and ``PineconeConnectionError`` is a failed connection;
+    the REST client raises them over httpx (``_internal/http_client.py``) and
+    the gRPC data plane raises the same classes. Older clients raise urllib3's
+    errors, and urllib3 2's ``NewConnectionError`` (a refused connection or an
+    unknown host) subclasses ``ConnectTimeoutError``, so it is matched before
+    the word ``timeout``: a refused connection is unreachable, not timed out.
+
+    Args:
+        e: What the SDK raised.
+
+    Returns:
+        ``'refused the key'``, ``'TLS refused'``, ``'timed out'`` or
+        ``'unreachable'``; None when the failure is not about reaching
+        Pinecone or signing in, which ``_named_error`` names by its status or class.
+    """
+    names: list[str] = []
+    statuses: list = []
+    current, depth = e, 0
+    while current is not None and depth < 8:
+        names += [cls.__name__.lower() for cls in type(current).__mro__]
+        for attribute in ('status', 'status_code'):
+            # A client's status property can raise on an error that carries none
+            try:
+                statuses.append(getattr(current, attribute, None))
+            except Exception:
+                pass
+        reason = getattr(current, 'reason', None)
+        current = reason if isinstance(reason, BaseException) else (current.__cause__ or current.__context__)
+        depth += 1
+
+    def named(*words: str) -> bool:
+        return any(word in name for name in names for word in words)
+
+    if 401 in statuses or named('unauthorized', 'authentic'):
+        return 'refused the key'
+    if named('ssl', 'tls', 'certificate'):
+        return 'TLS refused'
+    if named('newconnectionerror'):
+        return 'unreachable'
+    if named('timeout'):
+        return 'timed out'
+    if named('connect', 'maxretry', 'protocolerror', 'unavailable'):
+        return 'unreachable'
+    return None
+
+
+#: What a sentence ends with when Pinecone or the SDK gave no words of its own.
+_SEE_THE_LOG = 'the run log holds its message'
+
+
+def _status_code(error: BaseException) -> int | None:
+    """
+    The HTTP status an error carries, or None for an error that is not an answer.
+
+    pinecone 10.3's ``ApiError`` (``errors/exceptions.py``) and every
+    status-specific subclass carry ``status_code``; older clients'
+    ``PineconeApiException`` carried ``status``.
+
+    Args:
+        error: One link of the raised error's chain.
+
+    Returns:
+        The status as an int, or None.
+    """
+    for attribute in ('status_code', 'status'):
+        # A client's status property can raise on an error that carries none
+        try:
+            status = getattr(error, attribute, None)
+        except Exception:
+            continue
+        if isinstance(status, int) and not isinstance(status, bool):
+            return status
+    return None
+
+
+def _answer(e: BaseException) -> BaseException | None:
+    """
+    The first error along the raised error's chain that is Pinecone's answer (it carries a status).
+
+    Args:
+        e: What the SDK raised.
+
+    Returns:
+        That error, or None when no link carries a status.
+    """
+    current, depth = e, 0
+    while current is not None and depth < 8:
+        if _status_code(current) is not None:
+            return current
+        reason = getattr(current, 'reason', None)
+        current = reason if isinstance(reason, BaseException) else (current.__cause__ or current.__context__)
+        depth += 1
+    return None
+
+
+def _pinecone_words(error: BaseException) -> str:
+    """
+    The error's own words, made safe to show: no URL, host or key, one bounded line.
+
+    pinecone 10.3 keeps the server's message as ``message`` (``ApiError``
+    takes it from the body's ``error.message``, its ``message``, ``detail``
+    or ``description``, else the raw text: ``_internal/http_client.py``
+    ``_extract_message_and_error_code``); the body's ``error.message`` is read
+    when ``message`` is empty, then ``str(error)``. A transport error's text
+    names the host it was sent to (``_raise_transport_error`` appends
+    ``request to <origin>``), which the sanitizer replaces. The raw text is
+    cut before sanitizing, its last partial run of key characters dropped, so
+    a cut key cannot slip under the sanitizer's 24-character rule.
+
+    Args:
+        error: The error whose words are shown.
+
+    Returns:
+        The sanitized words; empty when there are none, or when the sanitizer cannot be loaded.
+    """
+    try:
+        # Imported here: the egress module pulls in the egress client, which only a failed call needs
+        from ai.common.egress_chat import sanitize_provider_message
+    except ImportError:
+        return ''
+    text = ''
+    message = getattr(error, 'message', None)
+    if isinstance(message, str) and message.strip():
+        text = message
+    else:
+        body = getattr(error, 'body', None)
+        inner = body.get('error') if isinstance(body, dict) else None
+        if isinstance(inner, dict) and isinstance(inner.get('message'), str):
+            text = inner['message']
+    if not text.strip():
+        # str() of a client error is the SDK's own rendering; one that cannot render has no words to show
+        try:
+            text = str(error)
+        except Exception:
+            text = ''
+    # The sanitizer bounds its own input (a key split by its cut is dropped whole)
+    return sanitize_provider_message(text)
+
+
+def _named_error(e: BaseException) -> RuntimeError:
+    """
+    The one sentence a failed call to Pinecone raises, never the SDK's raw text.
+
+    In order: a refused key, or Pinecone not reached (``_first_use_reason``),
+    each a fixed sentence with no words of Pinecone's; then any other answer
+    with a status, a 403 included, with its status and Pinecone's own words
+    (pinecone documents a 403 as a valid key that its roles, a quota or a
+    protection setting such as deletion protection refuse, and the words say
+    which); then any other failure (no answer: the SDK's own checks, a
+    decoding failure), with its class name and its words. Words pass through
+    ``ai.common.egress_chat.sanitize_provider_message``: no URL, host or key.
+    The caller raises it ``from`` the SDK's error, so the whole error stays in
+    the log.
+
+    Args:
+        e: What the SDK raised.
+
+    Returns:
+        The error to raise.
+    """
+    reason = _first_use_reason(e)
+    if reason == 'refused the key':
+        return RuntimeError("Pinecone: Pinecone refused the key: check the node's API key")
+    if reason is not None:
+        return RuntimeError(
+            f"Pinecone: could not reach Pinecone ({reason}): check this server's network access to Pinecone"
+        )
+    answer = _answer(e)
+    if answer is not None:
+        said = _pinecone_words(answer) or _SEE_THE_LOG
+        return RuntimeError(f'Pinecone: Pinecone answered with an error (HTTP {_status_code(answer)}): {said}')
+    said = _pinecone_words(e) or _SEE_THE_LOG
+    return RuntimeError(f'Pinecone: the call to Pinecone failed ({type(e).__name__}): {said}')
+
+
+class _NamedIndex:
+    """
+    A Pinecone index whose failed calls name the problem as the first call does.
+
+    Every data-plane call (query, upsert, update, delete, describe_index_stats)
+    goes through here, gRPC or REST, so a key revoked, a network lost or any
+    other failure after the store's first call is named in the same sentence
+    (``_named_error``), never the SDK's raw text.
+    """
+
+    def __init__(self, index: Any) -> None:
+        """
+        Wrap an index the client opened.
+
+        Args:
+            index: What ``client.Index(name)`` returned.
+        """
+        self._index = index
+
+    def __getattr__(self, name: str) -> Any:
+        """
+        Return the index's attribute; a method comes back with its failures named.
+
+        Args:
+            name: The attribute asked for.
+
+        Returns:
+            The attribute, or a callable that calls the method and names a failure.
+        """
+        attribute = getattr(self._index, name)
+        if not callable(attribute):
+            return attribute
+
+        def call(*args: Any, **kwargs: Any) -> Any:
+            try:
+                return attribute(*args, **kwargs)
+            except Exception as e:
+                raise _named_error(e) from e
+
+        return call
+
 
 """
 Note: a 'collection' as we know it is referred to as an index in pinecone
@@ -67,6 +365,8 @@ class Store(DocumentStoreBase):
     metric: str | None = None
     threshold_search: float = 0.0
     client = None
+    # Whether the existing index's type was compared with the node's, which is done once per store
+    _profile_checked: bool = False
 
     def __init__(self, provider: str, config: Mapping, bag: Dict[str, Any]):
         """
@@ -112,12 +412,78 @@ class Store(DocumentStoreBase):
 
     def _doesCollectionExist(self) -> bool:
         """
-        Check if the collection exists.
+        Check if the collection exists: the store's first call to Pinecone.
+
+        Every operation passes here first, so this is where a wrong key or an
+        unreachable service is named (the save no longer probes, R418), and
+        where an existing index of the other type than the node's is reported,
+        once per store.
+
+        Returns:
+            Whether the index exists.
+
+        Raises:
+            RuntimeError: Pinecone refused the key, could not be reached, or
+                answered with an error, named in one sentence (``_named_error``);
+                the SDK's own error is chained for the log.
         """
         if self.client is None:
             return False
 
-        return self.client.has_index(self.collection)
+        try:
+            exists = self.client.has_index(self.collection)
+        except Exception as e:
+            raise _named_error(e) from e
+
+        if exists and not self._profile_checked:
+            self._warn_profile_mismatch()
+        return exists
+
+    def _index(self) -> _NamedIndex:
+        """
+        Open the node's index for data-plane calls, every failure named as the first call names it.
+
+        Opening the index can itself ask Pinecone for the index's host, so
+        that call is named too.
+
+        Returns:
+            The index, its calls' failures named.
+
+        Raises:
+            RuntimeError: The call failed, named in one sentence (``_named_error``).
+        """
+        try:
+            index = self.client.Index(self.collection)
+        except Exception as e:
+            raise _named_error(e) from e
+        return _NamedIndex(index)
+
+    def _warn_profile_mismatch(self) -> None:
+        """
+        Warn, once per store, when the existing index is not of the type the node selects.
+
+        The store keeps using the index as it is (the type only shapes a new
+        index); the warning tells the user which type to select for it. The
+        check is advisory: a description Pinecone does not give skips it and
+        never fails the operation that asked whether the index exists.
+        """
+        self._profile_checked = True
+        try:
+            description = self.client.describe_index(self.collection)
+        except Exception as e:
+            debug(f'Pinecone: the index type was not compared ({type(e).__name__})')
+            return
+        serverless = _is_serverless(description)
+        if self.profile == 'serverless-dense' and not serverless:
+            warning(
+                f"Collection '{self.collection}' exists and is pod-based but you selected serverless mode. "
+                "Please select 'Pinecone Pod-Based Index' to use this collection"
+            )
+        elif self.profile == 'pod-based' and serverless:
+            warning(
+                f"Collection '{self.collection}' exists and is serverless but you selected pod-based mode. "
+                "Please select 'Pinecone Serverless Dense Index' to use this collection"
+            )
 
     def _createCollection(self, vectorSize: int) -> bool:
         """
@@ -132,6 +498,16 @@ class Store(DocumentStoreBase):
         If the creation fails somewhere along the way, the base Store class
         will recognize that the collection does not exists (intact anyway)
         and call this function to start setting it up again
+
+        Args:
+            vectorSize: The dimension of the index to create.
+
+        Returns:
+            True.
+
+        Raises:
+            RuntimeError: A call to Pinecone failed (a 403 for a project at its
+                index quota is the usual one), named in one sentence (``_named_error``).
         """
         if not self._doesCollectionExist():
             # Spec dependent on user choice of index config
@@ -146,7 +522,10 @@ class Store(DocumentStoreBase):
                 )
 
             # Create the collection
-            self.client.create_index(name=self.collection, dimension=vectorSize, metric=self.similarity, spec=spec)
+            try:
+                self.client.create_index(name=self.collection, dimension=vectorSize, metric=self.similarity, spec=spec)
+            except Exception as e:
+                raise _named_error(e) from e
 
         return True
 
@@ -158,10 +537,19 @@ class Store(DocumentStoreBase):
         metric was still a setting keeps the euclidean or dotproduct metric it
         was built with, and Pinecone scores its matches in that metric, so the
         score conversion must follow the index, not the pin.
+
+        Returns:
+            The index's metric.
+
+        Raises:
+            RuntimeError: The call to Pinecone failed, named in one sentence (``_named_error``).
         """
         # Ask Pinecone the first time only; the metric of an index never changes
         if self.metric is None:
-            description = self.client.describe_index(self.collection)
+            try:
+                description = self.client.describe_index(self.collection)
+            except Exception as e:
+                raise _named_error(e) from e
             metric = getattr(description, 'metric', None)
 
             # Fall back to the pin when the description does not report one
@@ -253,7 +641,7 @@ class Store(DocumentStoreBase):
         if not self.doesCollectionExist():
             return 0
 
-        index = self.client.Index(self.collection)
+        index = self._index()
         return int(index.describe_index_stats()['total_vector_count'])
 
     def searchKeyword(self, query: QuestionText, docFilter: DocFilter) -> List[Doc]:
@@ -300,7 +688,7 @@ class Store(DocumentStoreBase):
         self.doesCollectionExist(query.embedding_model)
 
         # Getting index
-        index = self.client.Index(self.collection)
+        index = self._index()
 
         # Check embedding
         if query.embedding is None:
@@ -358,7 +746,7 @@ class Store(DocumentStoreBase):
         filter = self._convertFilter(docFilter=docFilter)
 
         # Getting index
-        index = self.client.Index(self.collection)
+        index = self._index()
         vector_size = int(index.describe_index_stats()['dimension'])
 
         # Perform the search
@@ -390,7 +778,7 @@ class Store(DocumentStoreBase):
         filter = {'$and': filterList}
 
         # Getting index
-        index = self.client.Index(self.collection)
+        index = self._index()
         vector_size = int(index.describe_index_stats()['dimension'])
 
         # Pinecone doesn't support offset directly, so we need to query with a larger top_k
@@ -463,7 +851,7 @@ class Store(DocumentStoreBase):
             nonlocal objectIds
 
             # Getting index
-            index = self.client.Index(self.collection)
+            index = self._index()
 
             # Batch operation for deletion
             if len(objectIds):
@@ -534,7 +922,7 @@ class Store(DocumentStoreBase):
             return
 
         # Getting index
-        index = self.client.Index(self.collection)
+        index = self._index()
         object_ids_filter = {'objectId': {'$in': objectIds}}
 
         # Deleting if we need to fully remove documents

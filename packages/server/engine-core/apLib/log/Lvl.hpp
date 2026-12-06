@@ -87,7 +87,7 @@ APUTIL_DEFINE_ENUM(
     ServiceObjectStore, ServiceAzureBlob, ServiceObjectStoreDetails,
     ServiceOutput, ServiceParser, ServicePermissions, ServicePipe,
     ServiceScan, ServiceTee, ServiceTokenize, ServiceZip,
-    ServiceSharepoint, ServiceOutlook,
+    ServiceSharepoint,
 
     ScanContainers, ScanObjects,
 

@@ -12,6 +12,7 @@ Defaults to filesystem://~/.rocketlib/dtc if not set (user home directory).
 Falls back to temp directory if home directory cannot be determined.
 """
 
+import asyncio
 import io
 import os
 import re
@@ -19,7 +20,7 @@ import tempfile
 import threading
 from abc import ABC, abstractmethod
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any, Awaitable, Optional
 
 if TYPE_CHECKING:
     from .file_store import FileStore
@@ -30,6 +31,46 @@ STORE_MAX_RETRY_ATTEMPTS = 10
 
 # Pagination configuration for log listing
 LOG_PAGE_SIZE = 100
+
+
+async def run_to_end(awaitable: Awaitable[Any]) -> Any:
+    """
+    Await an operation that must finish whatever happens to its caller, and only then let a cancel through.
+
+    A handle's commit or discard holds the path's write lock and owns its
+    backend state (a temporary, a multipart upload). Cancelled halfway, the
+    work would go on (a worker thread does not stop) after the caller had
+    released the lock, and a later writer of the path could be overtaken by
+    it. Here the work runs as its own task, which a cancel of the caller does
+    not reach: the caller waits for its end, then raises the cancel.
+
+    Args:
+        awaitable: The operation (a coroutine, or ``asyncio.to_thread(...)``).
+
+    Returns:
+        What the operation returned.
+
+    Raises:
+        asyncio.CancelledError: The caller was cancelled meanwhile (raised once the operation has ended; a failure
+            of the operation is then logged, since the caller sees only the cancel).
+        Exception: Whatever the operation raised, when the caller was not cancelled.
+    """
+    task = asyncio.ensure_future(awaitable)
+    cancelled = False
+    while not task.done():
+        try:
+            await asyncio.wait({task})
+        except asyncio.CancelledError:
+            cancelled = True
+    if cancelled:
+        # The cancel is what the caller gets, so a failure of the operation is logged here, or no one would see it
+        failure = None if task.cancelled() else task.exception()
+        if failure is not None:
+            from rocketlib import debug
+
+            debug(f'run_to_end: an operation whose caller was cancelled failed: {failure!r}')
+        raise asyncio.CancelledError
+    return task.result()
 
 
 class StorageError(Exception):
@@ -294,6 +335,32 @@ class IStore(ABC):
         """
         await self.write_file(filename, data.decode('latin-1'))
 
+    async def write_object(self, filename: str, data: bytes) -> None:
+        """
+        Store ``data`` as the whole object at ``filename``, its bytes exactly as given, in one request.
+
+        What the handle API (``open_read`` / ``read_chunk``) reads back is
+        then ``data`` itself: the twin of a write through the handle API, in
+        one request. ``write_bytes`` does not promise that on every backend:
+        the base one goes through ``write_file`` as Latin-1 text, which a
+        text backend may store re-encoded (Azure stores it as UTF-8), and it
+        is undone only by the base ``read_bytes``. Existing data written that
+        way keeps being read that way; this method is for callers that read
+        with the handle API (``FileStore.put_bytes``).
+
+        A write that does not complete leaves the object as it was.
+
+        Args:
+            filename: Relative path to the file.
+            data: The object's whole content.
+
+        Raises:
+            StorageError: If the write fails.
+        """
+        # Every backend whose write_bytes stores the bytes as given (the
+        # filesystem, S3) is this already; a backend that does not overrides it
+        await self.write_bytes(filename, data)
+
     async def read_bytes(self, filename: str) -> bytes:
         """
         Read binary data from file.
@@ -362,6 +429,26 @@ class IStore(ABC):
     async def close_write(self, filename: str, context: Any) -> None:
         """Finalize and commit the write session."""
         await self.write_bytes(filename, bytes(context['buffer']))
+
+    async def discard_write(self, filename: str, context: Any) -> None:
+        """
+        End a write session WITHOUT committing it: the file keeps the content it had before the open.
+
+        What a write abandoned before its own ``close_write`` gets (the call
+        that opened it ended in an exception, a cancel or a timeout): the
+        bytes written so far go, and nothing reaches the stored file. This
+        default holds the bytes in a buffer until close, so the buffer is
+        simply dropped. A backend that holds the bytes anywhere else
+        overrides it (an S3 multipart upload, a filesystem temporary).
+        Best-effort: whatever it cannot clean up is never committed.
+
+        Args:
+            filename: The file the session was opened on.
+            context: Opaque context from open_write.
+        """
+        buffer = context.get('buffer') if isinstance(context, dict) else None
+        if buffer is not None:
+            buffer.clear()
 
     async def open_read(self, filename: str) -> dict:
         """
@@ -436,6 +523,26 @@ class IStore(ABC):
             StorageError: If listing fails
         """
         pass
+
+    async def list_stored_files(self, prefix: str = '') -> list:
+        """
+        List every stored file under the prefix, the store's own temporary files included.
+
+        ``list_files`` leaves out a store's own temporaries (the filesystem
+        store's write-in-flight files). A whole-folder delete or move must
+        not: a temporary a crash left would keep the folder alive. A store
+        with no such files lists the same as ``list_files``.
+
+        Args:
+            prefix: Path prefix to filter files
+
+        Returns:
+            List of relative file paths
+
+        Raises:
+            StorageError: If listing fails
+        """
+        return await self.list_files(prefix)
 
     @abstractmethod
     async def list_entries(
@@ -809,25 +916,48 @@ class Store:
 
         return FileStore(self, client_id, ctx, root)
 
-    async def close_all_handles(self, connection_id) -> None:
+    async def close_all_handles(self, connection_id, *, discard: bool = False) -> None:
         """
         Force-close every open file handle owned by a connection.
 
         Disconnect-time cleanup over the SHARED handle registry (handles are
         recorded store-wide, so this covers every FileStore instance the
-        connection ever constructed). Write handles commit whatever was
-        written; failures are logged and swallowed (best-effort, mirrors
-        FileStore._force_close_handle).
+        connection ever constructed). The two callers end write handles
+        differently: a NODE's write handle still open when its binding or its
+        engine ends (``node_doors``, ``discard=True``) was abandoned before its
+        own ``fs_close``, so it is discarded, and the file keeps its old
+        content; a CLIENT's write handle still open when the client disconnects
+        (a store ``fs_open`` over the client's own connection, ``discard=False``)
+        is committed, as it always has been. Failures are logged and swallowed
+        (best-effort, mirrors FileStore._force_close_handle).
+
+        Every handle is torn down even when this is cancelled: each handle's
+        teardown runs to its end (``_teardown_handle``), the rest are then torn
+        down too, and the cancel is raised last, so no handle stays registered
+        with its path reserved.
 
         Args:
             connection_id: The ctx.conn_id string (or legacy int, coerced).
+            discard: True (a node's binding or engine ended) drops every write handle
+                uncommitted (``IStore.discard_write``). False (a client connection's
+                teardown) commits every write handle.
+
+        Raises:
+            asyncio.CancelledError: This was cancelled meanwhile (raised once every handle is torn down).
         """
         conn_id = str(connection_id)
         doomed = [h for h in self._shared_handles.values() if h.connection_id == conn_id]
+        cancelled = False
         for handle in doomed:
-            await self._teardown_handle(handle)
+            try:
+                await self._teardown_handle(handle, discard=discard)
+            except asyncio.CancelledError:
+                # This handle's teardown still ran to its end; the remaining handles go too, then the cancel
+                cancelled = True
+        if cancelled:
+            raise asyncio.CancelledError
 
-    async def _teardown_handle(self, handle) -> None:
+    async def _teardown_handle(self, handle, *, discard: bool = False) -> None:
         """
         Force-close ONE handle: commit/close at the backend, then drop its
         registry entry and release any write lock. Best-effort — backend
@@ -837,33 +967,65 @@ class Store:
         (close_all_handles above) and FileStore._force_close_handle delegate
         here so the close/commit/mark-closed/release-lock steps cannot drift.
 
+        The handle's own lock (``FileHandle.lock``, which ``write_chunk``,
+        ``close_write`` and ``discard_write`` take too) serializes this with
+        an operation in flight on the handle: a teardown that finds the handle
+        closing waits for that close and then finds it closed, so a commit
+        that has begun is never discarded halfway, nor a discard committed.
+        The whole teardown, the wait for that lock included, runs to its end
+        even when this is cancelled (``run_to_end``): the handle is always
+        dropped from the registry and its write lock released, and only after
+        the backend call has ended.
+
         Args:
             handle: A FileHandle from the shared registry (None/closed = no-op).
+            discard: True ends a write handle with ``IStore.discard_write`` (nothing
+                is committed, the file keeps its old content) instead of
+                ``close_write``. A read handle closes the same either way.
+
+        Raises:
+            asyncio.CancelledError: This was cancelled meanwhile (raised once the teardown has ended).
+        """
+        if handle is None or handle.closed:
+            return
+        await run_to_end(self._teardown_under_lock(handle, discard))
+
+    async def _teardown_under_lock(self, handle, discard: bool) -> None:
+        """
+        The body of ``_teardown_handle``: under the handle's lock, end it at the backend, then drop it and its write lock.
+
+        Args:
+            handle: A FileHandle from the shared registry.
+            discard: True discards a write handle instead of committing it.
         """
         from rocketlib import debug
 
         from .file_store import FileHandleMode
 
-        if handle is None or handle.closed:
-            return
-        try:
-            # Commit/close at the backend according to the handle mode.
-            if handle.mode == FileHandleMode.WRITE:
-                await self._store.close_write(handle.path, handle.context)
-            else:
-                await self._store.close_read(handle.path, handle.context)
-        except Exception as exc:
-            # Best-effort cleanup — log at debug level so commit failures are
-            # traceable rather than silently lost.
-            debug(
-                f'Store._teardown_handle: failed to close {handle.handle_id} mode={handle.mode.value} path={handle.path}: {exc}'
-            )
-        finally:
-            # Drop the registry entry and release any write lock.
-            handle.closed = True
-            self._shared_handles.pop(handle.handle_id, None)
-            if handle.mode == FileHandleMode.WRITE:
-                self._shared_write_locks.discard(handle.path)
+        async with handle.lock:
+            # Ended while this waited for the lock (its own close or discard): nothing is left to do
+            if handle.closed:
+                return
+            try:
+                # Commit (or discard) a write handle, close a read handle, at the backend.
+                if handle.mode == FileHandleMode.WRITE and discard:
+                    await run_to_end(self._store.discard_write(handle.path, handle.context))
+                elif handle.mode == FileHandleMode.WRITE:
+                    await run_to_end(self._store.close_write(handle.path, handle.context))
+                else:
+                    await self._store.close_read(handle.path, handle.context)
+            except Exception as exc:
+                # Best-effort cleanup — log at debug level so commit failures are
+                # traceable rather than silently lost.
+                debug(
+                    f'Store._teardown_handle: failed to close {handle.handle_id} mode={handle.mode.value} path={handle.path}: {exc}'
+                )
+            finally:
+                # Drop the registry entry and release any write lock.
+                handle.closed = True
+                self._shared_handles.pop(handle.handle_id, None)
+                if handle.mode == FileHandleMode.WRITE:
+                    self._shared_write_locks.discard(handle.path)
 
     # =========================================================================
     # Private Static Methods

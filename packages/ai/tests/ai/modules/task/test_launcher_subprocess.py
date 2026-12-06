@@ -132,6 +132,70 @@ async def test_cleanup_removes_the_file_and_gives_the_port_back_once(launches):
     server.release_port.assert_called_once_with(20007)
 
 
+# ---------------------------------------------------------------------------
+# The server's settings a task needs, as flags (R427)
+# ---------------------------------------------------------------------------
+
+_SETTING_FLAGS = ('--oauth-broker=', '--media-ffmpeg=', '--media-ffmpeg-timeout=')
+
+
+async def test_the_server_settings_ride_the_command_line_before_the_pipelines_args(launches):
+    """Each setting the spec carries is its own flag, value as given, ahead of the pipeline's own arguments."""
+    spec = _spec(
+        oauth_broker='https://broker.corp.example',
+        media_ffmpeg='/opt/ffmpeg/bin/ffmpeg',
+        media_ffmpeg_timeout='12.5',
+        args=['--oauth-broker=https://pipeline.example'],
+    )
+    launch = await SubprocessLauncher(_server()).start(spec)
+    try:
+        ((argv, kwargs),) = launches
+        flags = [a for a in argv if a.startswith(_SETTING_FLAGS)]
+        assert flags == [
+            '--oauth-broker=https://broker.corp.example',
+            '--media-ffmpeg=/opt/ffmpeg/bin/ffmpeg',
+            '--media-ffmpeg-timeout=12.5',
+            '--oauth-broker=https://pipeline.example',
+        ]
+        # None of them is in the task's environment
+        assert kwargs['env'] == {'PATH': '/usr/bin'}
+    finally:
+        await launch.cleanup()
+
+
+@pytest.mark.parametrize(
+    ('field', 'flag'),
+    [
+        ('oauth_broker', '--oauth-broker='),
+        ('media_ffmpeg', '--media-ffmpeg='),
+        ('media_ffmpeg_timeout', '--media-ffmpeg-timeout='),
+    ],
+)
+@pytest.mark.parametrize('unset', [None, ''])
+async def test_a_server_setting_left_unset_puts_no_flag(launches, field, flag, unset):
+    """A setting the operator did not set adds nothing; the others still ride."""
+    values = {'oauth_broker': 'https://b', 'media_ffmpeg': '/opt/ffmpeg', 'media_ffmpeg_timeout': '30'}
+    values[field] = unset
+    launch = await SubprocessLauncher(_server()).start(_spec(**values))
+    try:
+        ((argv, _),) = launches
+        flags = [a for a in argv if a.startswith(_SETTING_FLAGS)]
+        assert not any(a.startswith(flag) for a in flags)
+        assert len(flags) == 2
+    finally:
+        await launch.cleanup()
+
+
+async def test_no_server_setting_puts_no_flag(launches):
+    """A spec that carries none (the defaults) gets none of the three flags."""
+    launch = await SubprocessLauncher(_server()).start(_spec())
+    try:
+        ((argv, _),) = launches
+        assert [a for a in argv if a.startswith(_SETTING_FLAGS)] == []
+    finally:
+        await launch.cleanup()
+
+
 async def test_a_failed_start_gives_back_what_it_took(monkeypatch, tmp_path):
     """When the process cannot start, the task file is removed and the port released."""
     written = []

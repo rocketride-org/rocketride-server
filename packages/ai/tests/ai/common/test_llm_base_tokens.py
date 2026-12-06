@@ -31,7 +31,7 @@ from ai.web.metrics.metrics import metrics
 
 
 def setup_function(_):
-    metrics.reset()
+    metrics._reset()
     # No turn is open between tests; reset the per-turn collector so a leaked scope
     # from one test cannot seed the next.
     _adapter._TURN_CALLS.set(None)

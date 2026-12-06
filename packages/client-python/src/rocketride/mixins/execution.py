@@ -89,7 +89,11 @@ def _app_argument(app: AppPipeRef) -> Dict[str, Any]:
     if not isinstance(pipe, str) or not pipe:
         raise ValueError("app['pipe'] is required: the path of one of the app's .pipe files")
     if not isinstance(app_id, str) or not app_id or isinstance(version, bool) or not isinstance(version, int):
-        raise ValueError("app needs 'appId' and 'version': pass the app's registry name and the version you are served")
+        # The same text as the TypeScript client: what to pass, and no claim about who fills it
+        raise ValueError(
+            "app needs 'appId' and 'version' (an integer): pass the app's registry name (developerId.slug) "
+            'and a deployed version the server serves you; a dev preview has no version unless the app names one'
+        )
     return {'appId': app_id, 'pipe': pipe, 'version': version}
 
 

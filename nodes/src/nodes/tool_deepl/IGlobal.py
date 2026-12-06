@@ -26,41 +26,56 @@
 """
 DeepL tool node - global (shared) state.
 
-Reads the DeepL API key and default translation configuration from the node
-config. Tool logic lives on IInstance via @tool_function.
+Holds the control's HTTP client on its DeepL connection. Tool logic lives on
+IInstance via @tool_function.
+
+The node holds no key and picks no host: its service declares a ``deepl``
+credential, so the server resolves the connection the caller's levels chose,
+and the client reaches DeepL through the egress proxy, which writes the
+connection's key into each request and sends it to the connection's region
+(DeepL API Pro at api.deepl.com, or DeepL API Free at api-free.deepl.com).
 """
 
 from __future__ import annotations
 
+from typing import Optional
 
-from rocketlib import IGlobalBase, error
+import httpx
 
-VALID_FORMALITIES = {'default', 'more', 'less', 'prefer_more', 'prefer_less'}
-VALID_MODEL_TYPES = {'latency_optimized', 'quality_optimized', 'prefer_quality_optimized'}
+from rocketlib import IGlobalBase
+
+from ai.egress.client import http_client
 
 
 class IGlobal(IGlobalBase):
-    """Global state for tool_deepl."""
+    """
+    Global state for tool_deepl: the connection's HTTP client.
 
-    apikey: str = ''
+    targetLang, formality and modelType are per-call parameters the instance
+    reads from its settings: an argument wins, the setting is the fallback (a
+    cleared targetLang falls back to EN-US, a cleared formality or modelType
+    omits the parameter).
+    """
+
+    client: Optional[httpx.Client] = None
 
     def beginGlobal(self) -> None:
-        config = self.config
+        """
+        Build the control's HTTP client on the node's connection at the egress proxy.
 
-        # The key reaches the node through its config (a ${ROCKETRIDE_DEEPL_APIKEY}
-        # reference resolved per call); there is no process-env fallback
-        apikey = str(config.apikey or '').strip()
+        Raises:
+            GatewayError: This engine has no egress proxy, or the node has no connection.
+        """
+        # The connection's URL and label at the proxy; no key is in either
+        credential = self.server.credential()
 
-        if not apikey:
-            error('tool_deepl: apikey is required - set it in the node config (a ${ROCKETRIDE_DEEPL_APIKEY} reference)')
-            raise ValueError('tool_deepl: apikey is required')
-
-        self.apikey = apikey
-
-        # targetLang, formality and modelType are per-call parameters the
-        # instance reads from its settings: an argument wins, the setting is the
-        # fallback (a cleared targetLang falls back to EN-US, a cleared
-        # formality or modelType omits the parameter).
+        # The client's base URL is the region's DeepL origin at the proxy (the
+        # type has no clientBase: the calls name /v2/...), and its hook adds
+        # the label and the engine's token to each request
+        self.client = http_client(credential)
 
     def endGlobal(self) -> None:
-        self.apikey = ''
+        """Close the control's HTTP client and let it go."""
+        client, self.client = self.client, None
+        if client is not None:
+            client.close()

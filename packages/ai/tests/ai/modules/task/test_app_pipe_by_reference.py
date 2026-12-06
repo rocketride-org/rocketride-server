@@ -183,7 +183,9 @@ async def test_a_by_reference_run_runs_the_versions_pipe_marked_as_the_apps(cata
     body = await _execute(_conn(ts), app=_app())
 
     control = ts._task_control[body['token']]
-    assert control.by_reference == AppPipeRef(app_id=APP, version=VERSION, path=PIPE, project_id='docBrain')
+    assert control.by_reference == AppPipeRef(
+        app_id=APP, version=VERSION, path=PIPE, project_id='docBrain', org_id='org-pub'
+    )
     assert (control.app_id, control.developer_id, body['address']) == (APP, 'store', APP_ADDRESS)
     assert control.index_key == f'spec.user-a.{APP_ADDRESS}@{APP}{REF_SUFFIX}.{VERSION}'
     assert control.pipeline['project_id'] == 'docBrain' and control.pipeline['name'] == 'Doc brain'

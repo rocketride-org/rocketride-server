@@ -75,9 +75,9 @@ class _Gateway:
 def gateway():
     """Install a recording gateway; removed after."""
     recorder = _Gateway()
-    setNodeGateway(recorder)
+    setNodeGateway(recorder)  # the engine's one call, at its start
     yield recorder
-    setNodeGateway(None)
+    gateway_module._test_gateway(None, unset=True)
 
 
 def _instance():
@@ -134,13 +134,53 @@ def test_each_call_reaches_the_installed_gateway_unchanged(gateway):
     ]
 
 
-def test_a_gateway_installed_after_the_node_was_built_is_the_one_used(gateway):
+def test_a_gateway_installed_after_the_node_was_built_is_the_one_used():
     # The data server installs it at start-up, but a node keeps nothing of it
     server = _instance().server
-    later = _Gateway()
-    setNodeGateway(later)
+    installed = _Gateway()
+    setNodeGateway(installed)
     server.http()
-    assert later.calls and not gateway.calls
+    assert installed.calls
+
+
+# ==== The gateway is the engine's (R389) =======================================
+
+
+def test_a_nodes_gateway_after_start_is_refused_and_every_node_keeps_the_real_one(gateway):
+    """A node installs a gateway of its own after the engine's: refused, and other nodes' self.server still reach the real one."""
+    fake = _Gateway()
+    with pytest.raises(RuntimeError, match='installed once'):
+        setNodeGateway(fake)
+    with pytest.raises(RuntimeError, match='installed once'):
+        rocketlib.setNodeGateway(fake)  # the same setter, by its exported name
+    assert _instance().server.http() == 'client'
+    assert gateway.calls == [('http', None, (), {})] and fake.calls == []
+
+
+def test_none_after_a_gateway_is_refused(gateway):
+    """None after the engine's gateway would cut every node off: refused, and the real one stays."""
+    with pytest.raises(RuntimeError, match='installed once'):
+        setNodeGateway(None)
+    assert _instance().server.credential(ACCOUNT) == 'cred'
+
+
+def test_a_second_none_is_refused_too():
+    """An engine with no proxy made its one call (None): a node's later call, None or not, is refused."""
+    setNodeGateway(None)
+    for later in (None, _Gateway()):
+        with pytest.raises(RuntimeError, match='installed once'):
+            setNodeGateway(later)
+    with pytest.raises(GatewayError, match='no egress proxy'):
+        _instance().server.http()
+
+
+def test_rebinding_a_name_in_the_module_swaps_and_wraps_nothing(gateway, monkeypatch):
+    """The gateway is held in a closure, and NodeServer captured its reader: no module attribute reaches either."""
+    fake = _Gateway()
+    monkeypatch.setattr(gateway_module, '_gateway', fake, raising=False)
+    monkeypatch.setattr(gateway_module, '_installed', lambda: fake)
+    assert _instance().server.http() == 'client'
+    assert len(gateway.calls) == 1 and fake.calls == []
 
 
 def _credentialed(conn_config):

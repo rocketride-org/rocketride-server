@@ -161,10 +161,15 @@ def test_a_type_comes_back_resolved():
 
     qdrant = types['qdrant']
     assert qdrant['origin'] == '$url'
-    assert [field['path'] for field in qdrant['properties']] == ['url', 'apikey', 'scopes']
+    assert [field['path'] for field in qdrant['properties']] == ['url', 'apikey', 'scopes', 'caCertificate']
     assert qdrant['properties'][2]['type'] == 'array'
-    # Its own collections only: the cluster's listing would name every collection on it
-    assert qdrant['allow'] == [{'url': '^/collections/($scopes)(/|$)'}]
+    # A keyless Qdrant: the key is not required, and its placement is left out without one
+    assert qdrant['properties'][1]['secret'] is True and 'required' not in qdrant['properties'][1]
+    assert qdrant['auth'] == [{'type': 'header', 'name': 'api-key', 'value': '$apikey', 'optional': True}]
+    # A private CA, trusted beside the usual roots; no switch that turns the check off
+    assert qdrant['tls'] == {'ca': '$caCertificate'}
+    # Its own collections only (the cluster's listing would name every collection on it), and the version at /
+    assert qdrant['allow'] == [{'url': '^/collections/($scopes)(/|$)'}, {'url': '^/$', 'method': 'GET'}]
     assert qdrant['deny'] == [
         {'url': '^/collections/[^/]+/points/(recommend|discover)(/|$)'},
         {'url': '^/collections/[^/]+/points/(search/groups|query/batch|query/groups)(/|$)'},
@@ -191,6 +196,7 @@ def test_the_login_types_come_back_resolved():
         assert kind['origin'] == {'host': '$host', 'port': '$port'}
         assert kind['auth'] == [{'type': 'login', 'user': '$user', 'password': '$password'}]
         assert kind['tiers'] == {'read': {'user': '$readUser', 'password': '$readPassword'}}
+        # postgres alone takes options (libpq's PGOPTIONS; MySQL has no startup options)
         assert [field['path'] for field in kind['properties']] == [
             'host',
             'port',
@@ -200,6 +206,10 @@ def test_the_login_types_come_back_resolved():
             'readPassword',
             'sslmode',
             'sslrootcert',
+            'sslcert',
+            'sslkey',
+            'sslpassword',
+            *(['options', 'targetSessionAttrs'] if name == 'postgres' else []),
             'scopes',
         ]
         # None of the HTTP lane's members

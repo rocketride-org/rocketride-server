@@ -603,7 +603,7 @@ class IServiceEndpoint(Protocol):
     def getPipe(
         self, traceLevel: Optional[str] = None, parent: Optional['IServiceFilterPipe'] = None
     ) -> 'IServiceFilterPipe':
-        """Take a pipe as a new binding: traceLevel none/metadata/summary/full (None = endpoint default); no parent starts a new tree, a node's self.instance joins the tree its binding serves (same id, inherited level). A tree is never named by its id; one no pipe holds is refused; an instance kept past its call is refused (RuntimeError, R325)."""
+        """Take a pipe as a new binding: traceLevel none/metadata/summary/full (None = endpoint default); no parent starts a new tree, a node's self.instance joins the tree its binding serves (same id, inherited level). A tree is never named by its id; one no pipe holds is refused; an instance kept past its call is refused (RuntimeError, R325). The pipe is held to its binding (R351): used after its putPipe, or put back twice, it is refused."""
         ...
     def putPipe(self, pipe: 'IServiceFilterPipe') -> None: ...
 
@@ -834,7 +834,7 @@ class NodeServer:
         """The credential's proxy URL (``url``), label (``key``) and TLS context (``verify``); the node's own when none is given."""
         ...
     def db_url(self, account: Mapping[str, Any], database: str, scopes: Iterable[str] = (), **kwargs: Any) -> str:
-        """A SQLAlchemy URL to the proxy's database listener: the label as the user, no password."""
+        """A SQLAlchemy URL to the proxy's database listener: the label as the user, no password. Prefer db_engine or db_connect: an engine built from the bare URL is unhooked (it names no binding part; see ai.egress.task_identity.UNHOOKED_REFUSED)."""
         ...
     def db_engine(self, database: str, **kwargs: Any) -> Any:
         """A SQLAlchemy engine for the node's own database connection, through the proxy's login lane; no password in its URL."""
@@ -1077,8 +1077,8 @@ def monitorDependencyDownload(*args: Any) -> None:
     """Emit a dependency-download progress event."""
     ...
 
-def monitorMetrics(*args: Any) -> None:
-    """Emit arbitrary metrics to the monitor."""
+def monitorMetrics() -> None:
+    """Send the engine's metrics snapshot now, read by the engine from ai.web.metrics; a snapshot handed in is refused with ValueError."""
     ...
 
 def busyCpuMs() -> float:
@@ -1157,8 +1157,8 @@ def processArguments(args: List[str]) -> None:
     """Process engine command-line arguments."""
     ...
 
-def setPipeGate(gate: Callable[[], None]) -> None:
-    """Set the callable run before every getPipe(); raising refuses the pipe. Call once, before any pipe is taken."""
+def setPipeGate(gate: Optional[Callable[[], None]]) -> None:
+    """The engine's: set the callable run before every getPipe() (raising refuses the pipe), or None for none; only the first call, at the engine's start, is taken (R389)."""
     ...
 
 def isCancelled() -> bool:

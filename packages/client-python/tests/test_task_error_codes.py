@@ -321,6 +321,22 @@ def test_an_invalid_argument_names_its_field():
     assert DAPException({'message': 'boom', 'field': ''}).field is None
 
 
+def test_an_invalid_argument_names_the_argument_that_answers_it():
+    """T1: requires names the argument a refusal is met by (secretFields); none when absent, empty or not a string."""
+    from rocketride.core.exceptions import CommandException
+
+    packet = {'message': 'moved', 'code': 'TASK_INVALID_ARGUMENT', 'field': 'fields.url', 'requires': 'secretFields'}
+    e = CommandException(packet)
+    assert (e.field, e.requires) == ('fields.url', 'secretFields')
+    assert DAPException({'message': 'boom'}).requires is None
+    assert DAPException({'message': 'boom', 'requires': 7}).requires is None
+    assert DAPException({'message': 'boom', 'requires': ''}).requires is None
+    moved = CommandException({**packet, 'fields': ['fields.url', 'fields.caCertificate', 7, '']})
+    assert moved.fields == ['fields.url', 'fields.caCertificate']
+    assert DAPException({'message': 'boom'}).fields is None
+    assert DAPException({'message': 'boom', 'fields': 'fields.url'}).fields is None
+
+
 def test_the_settings_sections_an_auth_url_opens_are_the_servers():
     """The landing and an agent's section, exactly as the server writes them (``CONNECTIONS_LANDING_SECTION``, ``connections_url``)."""
     from rocketride.core import CONNECTIONS_LANDING_SECTION, agent_connections_section

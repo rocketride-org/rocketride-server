@@ -31,7 +31,16 @@ IInstance calls these methods without knowing the underlying driver.
 
 from __future__ import annotations
 
+import os
 from typing import Any, Dict, List, Optional, Tuple
+
+from depends import depends
+
+# python-arango is imported at module scope, so the requirements are installed
+# before that happens. This module is only imported on the run path (config
+# mode imports the validator alone), so the install never runs while a user is
+# merely opening the node's settings panel.
+depends(os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt')
 
 from arango import ArangoClient
 from arango.exceptions import ArangoError, ServerConnectionError

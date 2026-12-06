@@ -29,7 +29,7 @@
  *   1. Downloading the agent docs bundle from the connected server
  *      (GET /client/docs) → .rocketride/docs/ (docs at the root, stubs
  *      under stubs/), hash-stamped so unchanged bundles are a no-op
- *   2. Ensuring .rocketride/ and .env are in .gitignore
+ *   2. Ensuring .rocketride/ and the .env files are in .gitignore
  *   3. Detecting which coding agents are present
  *   4. Delegating to per-agent installers (stubs come from the
  *      downloaded bundle, so they always match the connected server)
@@ -42,7 +42,7 @@ import { getLogger } from '../shared/util/output';
 import { icons } from '../shared/util/icons';
 import { ConnectionManager } from '../connection/connection';
 import { getIntegrationSetting } from '../workspaceSettingsBridge';
-import { installDocsBundle, toHttpBase } from '../../../../packages/client-common/typescript/src/provision';
+import { GITIGNORE_ENTRIES, installDocsBundle, toHttpBase } from '../../../../packages/client-common/typescript/src/provision';
 import { BaseAgentInstaller } from './base-installer';
 import { CursorInstaller } from './cursor-installer';
 import { ClaudeCodeInstaller } from './claude-code-installer';
@@ -53,15 +53,6 @@ import { AgentsMdInstaller } from './agents-md-installer';
 import { appendGitignoreEntries } from 'shared/utils/gitignoreEntries';
 
 const DOCS_DIR = '.rocketride/docs';
-/**
- * Entries the extension keeps in the workspace `.gitignore`.
- *
- * `.env` is here because connecting to a self-hosted engine writes a real
- * `ROCKETRIDE_APIKEY` into it (see `Connection.syncEnvFile`), so a fresh
- * project would otherwise be one `git add .` away from committing a live key.
- * The pattern is the exact name, so a committed `.env.example` is unaffected.
- */
-const GITIGNORE_ENTRIES = ['.rocketride/', '.env'] as const;
 
 /** Map from installer name to the integration setting key (workspace
  *  settings — read through the workspace-settings bridge, NOT VS Code
@@ -318,8 +309,16 @@ export class AgentManager {
 
 	/**
 	 * Ensure every entry in GITIGNORE_ENTRIES is listed in .gitignore.
-	 * Creates .gitignore if it doesn't exist. Appends only the missing entries,
-	 * so an entry the user already covers is never duplicated.
+	 * Creates .gitignore if it doesn't exist. Appends only the missing entries
+	 * (and re-appends the `!` re-includes after them; see appendGitignoreEntries).
+	 *
+	 * The entries are the provisioning set (client-common provision.ts), one
+	 * list for every appender. `.env` is there because connecting to a
+	 * self-hosted engine writes a real `ROCKETRIDE_APIKEY` into it (see
+	 * `Connection.syncEnvFile`), so a fresh project would otherwise be one
+	 * `git add .` away from committing a live key; every env-file spelling an
+	 * upload refuses is ignored, and the three secret-free templates are
+	 * re-included last (git's last match wins, R456).
 	 */
 	async ensureGitignore(workspaceRoot: vscode.Uri): Promise<void> {
 		const gitignoreUri = vscode.Uri.joinPath(workspaceRoot, '.gitignore');

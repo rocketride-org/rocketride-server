@@ -39,6 +39,10 @@ def _engine(client=None):
     t._last_pipeline_event = 0.0
     t._forward_task_event = AsyncMock()
     t._send_status_update = AsyncMock()
+    # What every engine has from its constructor (TaskServer passes itself): _send_data reads the
+    # launch's traceId prefix (trace_ref) when it takes its client
+    t._server = SimpleNamespace(node_id=1)
+    t.engine_id = 1
     TaskEngine._reset_channel_state(t)
     return t
 

@@ -45,7 +45,7 @@
 
 import { createSavedConnectionsStore } from 'shared/explorer';
 import type { SavedConnectionBase, SavedConnectionsStatus } from 'shared/explorer';
-import { forgetDirectPair, retiredPairs } from './directPipe';
+import { forgetDirectPair, isCurrentPair, retiredPairs } from './directPipe';
 
 export { newConnectionId } from 'shared/explorer';
 export type { SavedConnectionsStatus };
@@ -113,9 +113,13 @@ export const savedConnectionsStore = createSavedConnectionsStore<SavedSqlConnect
 	},
 	// Once the list without them is durable, the pairs it retired (a direct
 	// record deleted, or naming another connection) are forgotten in the
-	// keyring, one after another (directPipe.ts)
+	// keyring, one after another; a write that failed retires nothing. A pair
+	// a later change brought back by then (A -> B -> A within one write) is
+	// current again and keeps its choice (R351)
 	afterCommit: async (previous, next, client) => {
-		for (const pair of retiredPairs(previous, next)) await forgetDirectPair(client, pair);
+		for (const pair of retiredPairs(previous, next)) {
+			if (!isCurrentPair(pair, savedConnectionsStore.list())) await forgetDirectPair(client, pair);
+		}
 	},
 });
 

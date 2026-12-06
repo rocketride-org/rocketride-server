@@ -35,6 +35,10 @@ namespace engine::store::pythonBase {
 Error IPythonInstanceBase::getPermissions(Entry &entry) noexcept {
     LOGPIPE();
 
+    // The engine drives this node's pipe from here, outside callMethods: the
+    // thread is inside its chain while the node runs (R392)
+    InChain inChain{pipe, InChain::Kind::Driver};
+
     // Get permissions
     const auto python = localfcn()->Error {
         // If we don't have a getPermissions method
@@ -67,6 +71,9 @@ Error IPythonInstanceBase::getPermissions(Entry &entry) noexcept {
 //-------------------------------------------------------------------------
 ErrorOr<size_t> IPythonInstanceBase::getPermissions(
     std::vector<Entry> &entries) noexcept {
+    // Inside the pipe's chain while the node runs (R392), as getPermissions
+    InChain inChain{pipe, InChain::Kind::Driver};
+
     // if wrong value is returned -> set batch size to 1
     size_t value = 1;
 

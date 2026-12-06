@@ -112,6 +112,8 @@ export interface IStoreActions {
 	remove(connectionId: string): Promise<void>;
 	/** Tests a connection. */
 	test(target: ConnectionTestTarget): Promise<IConnectionTestResult>;
+	/** Loads everything again, and answers one connection as the server now holds it (undefined when gone). */
+	refresh(connectionId: string): Promise<IConnection | undefined>;
 	/** Adds scopes to what a connection allows. */
 	allow(connectionId: string, scopes: string[]): Promise<void>;
 }
@@ -237,7 +239,7 @@ export function entriesFor(state: IStoreState): INavEntry[] {
 	const agents = [...data.agents]
 		.sort((a, b) => a.name.localeCompare(b.name))
 		.map((agent): INavEntry => {
-			const problems = agentProblemCount(agent, data.ctx, byId);
+			const problems = agentProblemCount(agent, data.ctx, byId, data.types);
 			return { id: agentConnectionsSection(agent.key), title: agent.name, page: { kind: 'agent', key: agent.key }, ...(problems > 0 ? { count: problems } : {}) };
 		});
 	return [landing, ...agents];
@@ -412,6 +414,15 @@ export function createAgentConnectionsStore(options: IAgentConnectionsStoreOptio
 			update: (connectionId, changes) => run((api) => api.updateConnection(connectionId, changes)),
 			remove: (connectionId) => run((api) => api.deleteConnection(connectionId)),
 			test: (target) => run((api) => api.testConnection(target)),
+			refresh: async (connectionId) => {
+				// The whole store follows the server (the lists show the same), and the one asked for answers
+				await reload();
+				// A reload that did not end ready (it failed, or was offline, superseded or waiting for whom it reads
+				// for) keeps the data it had: answering from that would show a connection as the server may no
+				// longer hold it, so the refresh fails and the caller falls back
+				if (state.phase !== 'ready') throw new Error(state.error ?? 'The connections could not be read again');
+				return state.data?.connections.find((connection) => connection.id === connectionId);
+			},
 			allow: async (connectionId, scopes) => {
 				await run((api) => api.allowAccess(connectionId, scopes));
 			},
