@@ -112,7 +112,7 @@
 			"name": "auth",
 			"type": "string",
 			"title": "Authentication",
-			"description": "How the node signs in to the server. With basic authentication the host is reached over HTTPS.",
+			"description": "How the node signs in to the server. With basic authentication the host is reached over HTTPS. With an OpenSearch connection the cluster's URL, user name and password are the connection's (Settings > Agent Connections), and the Host above is not used.",
 			"default": "basic",
 			"enum": {
 				"basic": {
@@ -121,6 +121,11 @@
 				},
 				"none": {
 					"title": "No authentication"
+				},
+				// The cluster, user name and password of a keyring connection (see "credentials" below):
+				// the node holds none of them, and the root Host is not read
+				"connection": {
+					"title": "OpenSearch connection"
 				}
 			}
 		},
@@ -207,6 +212,22 @@
 				}
 			}
 		]
+	},
+	//
+	// Optional:
+	//     The connection the "connection" authentication reaches its cluster
+	//     with: a keyring connection of the shared "opensearch" type
+	//     (core/services.credentials.json), which holds the cluster's URL with
+	//     its port, the user name and the password (and a CA for a private or
+	//     self-signed certificate). "when" makes the declaration apply to that
+	//     value only: basic authentication (the node's own user name and
+	//     password) and no authentication run exactly as before and take no
+	//     connection. The type has no scopes: the collection stays the node's
+	//     configuration, and the connection reaches every index its user can
+	//
+	"credentials": {
+		"type": "opensearch",
+		"when": { "auth": ["connection"] }
 	},
 	"legacy": {
 		"selector": "profile",

@@ -87,6 +87,16 @@
 			"secret": true,
 			"env": "ROCKETRIDE_MCP_CLIENT_BEARER"
 		},
+		"mcp_client.authMode": {
+			"type": "string",
+			"title": "Authentication (HTTP transports)",
+			"description": "Settings: the endpoint, headers and bearer token below, as they are. Connection: the node's MCP server connection (Settings > Agent Connections) names the server and holds its token; the endpoint's path and query are sent to the connection's server (its host is not used), the headers go as they are, and the bearer token is left empty. STDIO ignores this.",
+			"default": "settings",
+			"enum": [
+				["settings", "Settings: endpoint and bearer token here"],
+				["connection", "Connection: an MCP server connection"]
+			]
+		},
 		"mcp_client.sessionKeepMinutes": {
 			"type": "integer",
 			"title": "Keep session (minutes)",
@@ -120,8 +130,21 @@
 				}
 			}
 		},
+		"mcp_client.authMode",
 		"mcp_client.allowedTools"
 	],
+	//
+	// Optional:
+	//		The connection the HTTP transports reach their server with in the
+	//		connection mode: a keyring connection of the shared "mcp" type
+	//		(core/services.credentials.json), which names the server and holds its
+	//		bearer token. "when" applies the declaration only to an HTTP transport
+	//		whose authMode is "connection": the settings mode (the default, and every
+	//		pipe saved before authMode existed) and STDIO ask for no connection and
+	//		run exactly as before. authMode is a root setting because "when" reads
+	//		root settings only: the bearer sits in the transport's branches
+	//
+	"credentials": { "type": "mcp", "when": { "authMode": ["connection"], "transport": ["streamable-http", "sse"] } },
 	"legacy": {
 		"selector": "profile",
 		"default": "RocketRide",

@@ -54,6 +54,15 @@ the cluster's URL and API key are the connection's, and the node holds
 neither. A self-managed cluster is reached at the node's own host and port.
 """
 
+OPENSEARCH_CONNECTION_AUTH = ('connection',)
+"""The OpenSearch authentication values that reach the cluster on the node's OpenSearch connection.
+
+The ``credentials.when`` of services.opensearch.json lists the same one: the
+cluster's URL, user name and password are the connection's, and the node
+holds none. Basic authentication (the node's own user name and password) and
+no authentication reach the node's own host, as before.
+"""
+
 # -----------------------------------------------------------------------------
 # Validation
 # -----------------------------------------------------------------------------

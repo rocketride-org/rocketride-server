@@ -30,7 +30,7 @@ In **index mode**, use the `text` lane for raw text and queries run BM25-style m
 The directory registers two backends and each keeps its own default. The
 Elasticsearch service's profiles are its deployment types, and it defaults
 to **Self-managed Elasticsearch** (`self-managed`). The OpenSearch service
-has no deployment choice: its profiles are the two values of its
+has no deployment choice: its profiles are the three values of its
 **Authentication** selector, and it defaults to **Basic authentication**
 (`basic`). Both defaults are marked below; which one applies depends on the
 service you added to the pipeline. The Mode column is the store mode each
@@ -43,6 +43,7 @@ service starts in.
 | Elastic Cloud Serverless | Elasticsearch | Vector store |
 | Basic authentication **(default)** | OpenSearch | Index |
 | No authentication | OpenSearch | Index |
+| OpenSearch connection | OpenSearch | Index |
 
 ## Configuration
 
@@ -98,7 +99,7 @@ The OpenSearch text path emits every matching hit it scans, as answers, text, an
 
 ## Authentication
 
-Self-managed Elasticsearch supplies no credentials to its client configuration and takes no connection. OpenSearch uses the configured username and password when **Authentication** is `basic`, its default; the connection normalizes the host to HTTPS in that case. With OpenSearch **Authentication** set to `none`, the implementation passes no username or password to the client.
+Self-managed Elasticsearch supplies no credentials to its client configuration and takes no connection. OpenSearch uses the configured username and password when **Authentication** is `basic`, its default; the connection normalizes the host to HTTPS in that case. With OpenSearch **Authentication** set to `none`, the implementation passes no username or password to the client. With OpenSearch **Authentication** set to `connection`, the node reaches the cluster on its OpenSearch connection (below) and holds no host, username or password.
 
 ### Elasticsearch connection (Elastic Cloud profiles)
 
@@ -124,6 +125,25 @@ A pipe saved with an Elastic Cloud profile before the node took a connection con
 The node no longer reads `ROCKETRIDE_ELASTICSEARCH_APIKEY`. A pipe whose API key was `${ROCKETRIDE_ELASTICSEARCH_APIKEY}` (from a `.env` or an account variable) loses it on conversion, and the conversion's notice for its deployment names the variable: put that key on the Elasticsearch connection.
 
 What changes on the Elastic Cloud profiles: an index whose name starts with `.` can no longer be reached (Elasticsearch reserves such names for hidden and system indices). On every profile the node's tile shows the deployment type instead of the host and port. Everything else the node did, it still does.
+
+### OpenSearch connection (the `connection` authentication)
+
+Basic authentication and no authentication work exactly as they always did: the node's own **Host**, **Username** and **Password** (which may still come from `ROCKETRIDE_OPENSEARCH_PASSWORD`), the host upgraded to HTTPS with basic authentication, and the server's certificate not checked. A third **Authentication** value, **OpenSearch connection** (`connection`), reaches the cluster on a connection instead. In that mode the node's configuration holds no cluster, user name or password (its **Host** is not read), and it declares that it needs an **OpenSearch connection**: a keyring entry that holds
+
+| Field           | What it is                                                                                                                                                         |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `url`           | The cluster's URL with `https://` and its port: `https://search.example.internal:9200` for a self-managed cluster on its usual port. A URL with no port goes to 443 |
+| `username`      | The internal user the node signs in as (`admin` by default)                                                                                                        |
+| `password`      | That user's password (secret), sent with the user name as `Authorization: Basic`                                                                                    |
+| `caCertificate` | Optional: the PEM certificate of the CA that issued the cluster's certificate, for a private CA or a self-signed certificate (the demo configuration's `root-ca.pem`) |
+
+Connections are added under **Settings › Agent Connections**, and each level (a person, a team, the workspace) chooses one for the node, as for the Elasticsearch connection above. A node in basic or no authentication is never asked for one.
+
+The password is the connection's, kept encrypted in the server's keyring. The node never sees it: the node's client sends its requests to the egress proxy with a label naming the run and the node, and the proxy writes `Authorization: Basic` on the way out. The proxy lets through only the calls this node makes: the cluster's root (the start check), an index checked, created and deleted (the vector path recreates an index whose mapping is not its vector mapping) and its mapping read, its documents searched (a vector search, a scrolled text search) and indexed (with a generated id, or by a vector document's id), and a scroll's next page and clear. No bulk call, cluster setting, security call, snapshot or other index's mapping goes out. A call that names an index in its path names one (never a wildcard, a list, `_all`, or a hidden or system index), but a scroll's next page and clear name no index, and a search's body can read documents of another index the user can read (a terms lookup, `more_like_this`, `percolate`). So the connection reaches every index its user can: give the user a role that names only the node's collection. The connection's **Test** asks `GET /_plugins/_security/authinfo`, which any user that signs in may call (`GET /` needs the cluster monitor permission, which a role limited to one index lacks).
+
+On the start, the connection mode reports "OpenSearch: could not reach OpenSearch (unreachable): check the node's OpenSearch connection", "OpenSearch: OpenSearch refused the sign-in: check the node's OpenSearch connection" for a wrong user name or password, and "OpenSearch: the egress proxy refused the request (<the proxy's reason>): check the node's OpenSearch connection" for a call the egress proxy refuses.
+
+What the connection mode does differently from basic authentication: the proxy checks the cluster's certificate (give the connection the cluster's CA when it is private or self-signed; the certificate check cannot be turned off for a connection whose password travels); the connection's URL is used as given (an `http://` URL is not upgraded); a collection whose name starts with `.` cannot be reached (hidden and system indices), and a save warns about one. Saved pipes are unchanged: nothing is dropped or converted, and a pipe stays in the authentication it was saved with.
 
 ## Notes
 

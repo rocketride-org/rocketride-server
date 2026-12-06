@@ -1309,6 +1309,21 @@ API_KEY_TOOLS = {
         ],
         [(OPTIONS, '/contacts/c-1'), ('TRACE', '/contacts/c-1'), (GET, 'contacts/c-1')],
     ),
+    # tool_http_request's generic server: every path, by the seven methods the node offers and no other
+    'http': (
+        [
+            (GET, '/users/1', ''),
+            (GET, '/search', 'q=rocket&page=2'),
+            (HEAD, '/users/1', ''),
+            (POST, '/users', ''),
+            (PUT, '/users/1', ''),
+            (PATCH, '/users/1', ''),
+            (DELETE, '/users/1', ''),
+            (OPTIONS, '/users', ''),
+            (GET, '/', ''),
+        ],
+        [('TRACE', '/users/1'), ('CONNECT', '/users/1'), (GET, 'users/1')],
+    ),
     'cognee': (
         [
             (POST, '/api/v1/remember', ''),
@@ -1388,6 +1403,7 @@ def test_an_api_key_tool_type_refuses_a_path_or_method_it_does_not_list(name, me
         ('notion', PATCH, '/v1/blocks/../children'),
         ('xtrace', GET, '/v1/memories/jobs/.'),
         ('gohighlevel', GET, '/contacts/../oauth/token'),
+        ('http', GET, '/users/../admin'),
     ],
 )
 def test_an_api_key_tool_path_with_a_dot_segment_is_refused_before_any_rule(name, method, path):
@@ -1504,6 +1520,65 @@ THIRD_DELIVERY = {
             (GET, '/docs', ''),
         ],
     ),
+    # PR N1's: store_elasticsearch's OpenSearch client (opensearch-py 3.2.0) on its connection,
+    # each call on one index its path names; a vector document indexed by its objectId.chunkId
+    'opensearch': (
+        [
+            (GET, '/', ''),
+            (GET, '/_plugins/_security/authinfo', ''),
+            (HEAD, '/docs', ''),
+            (PUT, '/docs', ''),
+            (DELETE, '/docs', ''),
+            (GET, '/docs/_mapping', ''),
+            (POST, '/docs/_search', ''),
+            (POST, '/docs/_search', 'scroll=1m&size=500'),
+            (POST, '/docs/_doc', 'refresh=false'),
+            (PUT, '/docs/_doc/3f2a9c.0', 'refresh=false'),
+            (POST, '/_search/scroll', ''),
+            (DELETE, '/_search/scroll', ''),
+        ],
+        [
+            # a wildcard, a list, every index, or none named
+            (POST, '/logs-*/_search', ''),
+            (POST, '/docs,secrets/_search', ''),
+            (POST, '/_all/_search', ''),
+            (POST, '/_search', ''),
+            (DELETE, '/_all', ''),
+            # a hidden or system index
+            (POST, '/.opendistro_security/_search', ''),
+            (HEAD, '/.kibana', ''),
+            (PUT, '/.plugins-ml-config', ''),
+            # bulk, which the node never sends, by either method
+            (PUT, '/_bulk', ''),
+            (POST, '/_bulk', ''),
+            (POST, '/docs/_bulk', ''),
+            # the cluster, its nodes, the security plugin's other calls and snapshots
+            (PUT, '/_cluster/settings', ''),
+            (GET, '/_cat/indices', ''),
+            (GET, '/_plugins/_security/api/internalusers', ''),
+            (PUT, '/_plugins/_security/api/internalusers/admin', ''),
+            (PUT, '/_snapshot/repo', ''),
+            (GET, '/_nodes', ''),
+            # an index's settings, mapping or aliases changed; a document read or deleted by id
+            (PUT, '/docs/_settings', ''),
+            (PUT, '/docs/_mapping', ''),
+            (POST, '/_aliases', ''),
+            (GET, '/docs/_doc/1', ''),
+            (DELETE, '/docs/_doc/1', ''),
+            (POST, '/docs/_doc/1', ''),
+            (DELETE, '/_search/scroll/_all', ''),
+            # a query name its rule does not list
+            (POST, '/docs/_search', 'q=*'),
+            (POST, '/docs/_search', '_source=secret'),
+            (POST, '/docs/_doc', 'pipeline=x'),
+            (PUT, '/docs/_doc/1', 'pipeline=x'),
+            # the right path by another method: count and delete by query never sent, an index never read
+            (POST, '/docs/_count', ''),
+            (POST, '/docs/_delete_by_query', ''),
+            (GET, '/docs/_search', ''),
+            (GET, '/docs', ''),
+        ],
+    ),
     # tool_github on a personal access token: a repository by name or by id, its owner's, the token's user
     'github': (
         [
@@ -1587,6 +1662,62 @@ THIRD_DELIVERY = {
             (GET, '/api/conversations.list', 'token=xoxb-1'),
         ],
     ),
+    # PR N1: aparavi_aql's client, a query run and a query validated on the AQL query endpoint
+    'aparavi': (
+        [
+            (POST, '/server/api/v3/database/query', ''),
+            (
+                GET,
+                '/server/api/v3/database/query',
+                'select=SELECT+name+FROM+STORE&options=%7B%22validate%22%3A+true%7D',
+            ),
+            (GET, '/server/api/v3/database/query', 'select=SELECT%20name%20FROM%20STORE%20LIMIT%201'),
+        ],
+        [
+            # another method on the endpoint, a neighbour of it, or another part of the server's API
+            (DELETE, '/server/api/v3/database/query', ''),
+            (PUT, '/server/api/v3/database/query', ''),
+            (POST, '/server/api/v3/database/query/x', ''),
+            (POST, '/server/api/v3/database/queryx', ''),
+            (POST, '/server/api/v3/database', ''),
+            (GET, '/server/api/v3/users', ''),
+            (POST, '/server/api/v4/database/query', ''),
+            (POST, '/api/v3/database/query', ''),
+            # a query name the validate call never sends
+            (GET, '/server/api/v3/database/query', 'select=x&format=csv'),
+        ],
+    ),
+    # tool_oura: read-only GETs under its /v2 client base: the personal info, a collection it knows by name
+    # (by date, datetime or Oura's next_token), and one document of a collection with per-document reads
+    'oura': (
+        [
+            (GET, '/v2/usercollection/personal_info', ''),
+            (GET, '/v2/usercollection/daily_sleep', 'start_date=2026-07-01&end_date=2026-07-08'),
+            (GET, '/v2/usercollection/heartrate', 'start_datetime=2026-07-01T00%3A00%3A00%2B00%3A00&end_datetime=x'),
+            (GET, '/v2/usercollection/vO2_max', 'next_token=page-2'),
+            (GET, '/v2/usercollection/ring_configuration', ''),
+            (GET, '/v2/usercollection/workout/doc-1', ''),
+            (GET, '/v2/usercollection/sleep/a%3Ab', ''),
+        ],
+        [
+            # any method but GET: the node writes nothing
+            (POST, '/v2/usercollection/daily_sleep', ''),
+            (DELETE, '/v2/usercollection/workout/doc-1', ''),
+            # a collection the node does not read (the deprecated tag), another casing, a webhook subscription
+            (GET, '/v2/usercollection/tag', ''),
+            (GET, '/v2/usercollection/vo2_max', ''),
+            (GET, '/v2/webhook/subscription', ''),
+            # a document of a collection with no per-document read, and a path past the document
+            (GET, '/v2/usercollection/heartrate/doc-1', ''),
+            (GET, '/v2/usercollection/workout/doc-1/x', ''),
+            # the personal info as a list, a query name off the list, and Oura's OAuth token exchange
+            (GET, '/v2/usercollection/personal_info/x', ''),
+            (GET, '/v2/usercollection/daily_sleep', 'access_token=t'),
+            (POST, '/oauth/token', ''),
+            # no path outside the client base
+            (GET, '/usercollection/personal_info', ''),
+        ],
+    ),
 }
 
 #: Each type's rules, read from the file the engine parses.
@@ -1616,14 +1747,304 @@ def test_a_third_delivery_type_refuses_a_call_its_node_never_makes(name, method,
         # a dot segment climbing out of the index, or an escaped "/" a router would read as two segments
         ('elasticsearch', POST, '/docs/_search/../../_cluster', 'request_not_allowed'),
         ('elasticsearch', POST, '/docs%2f_x', 'request_not_allowed'),
+        ('opensearch', PUT, '/docs/_doc/..', 'request_not_allowed'),
+        ('opensearch', PUT, '/docs/_doc/a%2F..%2F..%2F_cluster', 'request_not_allowed'),
         ('github', GET, '/repos/o/r/../../user/keys', 'request_not_allowed'),
         ('slack', POST, '/api/./chat.delete', 'request_not_allowed'),
+        ('aparavi', POST, '/server/api/v3/database/query/../../users', 'request_not_allowed'),
+        ('aparavi', POST, '/server/api/v3/database%2fquery', 'request_not_allowed'),
+        ('oura', GET, '/v2/usercollection/workout/../../webhook/subscription', 'request_not_allowed'),
     ],
 )
 def test_a_third_delivery_path_a_router_reads_otherwise_is_refused(name, method, path, code):
     with pytest.raises(Refused) as refused:
         check_request(_shipped(name), (), method, path, _headers())
     assert refused.value.code == code
+
+
+# ==== PR N1's types: guild ==============================================================
+
+#: The guild type's rules, read from the file the engine parses.
+GUILD = _shared_rules('guild')
+
+#: Every call tool_guild makes (guild_client.py): a session started in a workspace (owner~workspace,
+#: one segment), its status, and its transcript paged by limit and offset.
+GUILD_CALLS = [
+    (POST, '/api/workspaces/acme~ws/sessions', ''),
+    (POST, '/api/workspaces/my.org~team-1/sessions', ''),
+    (GET, '/api/sessions/019f9100-8c03-351a-0000-ff17deab2cba', ''),
+    (GET, '/api/sessions/sess-1/events', 'limit=100&offset=0'),
+    (GET, '/api/sessions/sess-1/events', 'limit=1&offset=1399'),
+]
+
+#: Close neighbours the guild type refuses: other methods, other resources, deeper paths, other query names.
+GUILD_REFUSED = [
+    # a session's start by another method, a workspace read or listed, the workspace's agents or triggers
+    (GET, '/api/workspaces/acme~ws/sessions', ''),
+    (GET, '/api/workspaces/acme~ws', ''),
+    (GET, '/api/workspaces', ''),
+    (POST, '/api/workspaces/acme~ws/agents', ''),
+    (POST, '/api/workspaces/acme~ws/triggers', ''),
+    (POST, '/api/workspaces/acme/ws/sessions', ''),
+    # a session changed, cancelled or deleted, sessions listed, an event posted
+    (POST, '/api/sessions/sess-1', ''),
+    (DELETE, '/api/sessions/sess-1', ''),
+    (GET, '/api/sessions', ''),
+    (POST, '/api/sessions/sess-1/events', ''),
+    (GET, '/api/sessions/sess-1/events/e-1', ''),
+    # a query name the events rule does not list
+    (GET, '/api/sessions/sess-1/events', 'limit=100&cursor=x'),
+    # the account and its keys
+    (GET, '/api/me', ''),
+    (POST, '/api/keys', ''),
+]
+
+
+@pytest.mark.parametrize('method, path, query', GUILD_CALLS)
+def test_guild_allows_each_call_tool_guild_makes(method, path, query):
+    assert path_ambiguity(path) is None
+    assert _permits(GUILD, method, path, query=query)
+
+
+@pytest.mark.parametrize('method, path, query', GUILD_REFUSED)
+def test_guild_refuses_a_call_tool_guild_never_makes(method, path, query):
+    assert not _permits(GUILD, method, path, query=query)
+
+
+@pytest.mark.parametrize(
+    'method, path',
+    [
+        # a dot segment climbing out of a session, or an escaped "/" a router would read as two segments
+        (GET, '/api/sessions/sess-1/../../keys'),
+        (GET, '/api/sessions/sess-1%2f..%2fkeys'),
+        (POST, '/api/workspaces/./acme~ws/sessions'),
+    ],
+)
+def test_a_guild_path_a_router_reads_otherwise_is_refused(method, path):
+    with pytest.raises(Refused) as refused:
+        check_request(_shipped('guild'), (), method, path, _headers())
+    assert refused.value.code == 'request_not_allowed'
+
+
+#: The telegram source's calls and the connection's Test, as the rules see them: the path after the
+#: url placement's /bot<token>, which the relay writes in front of it (allowed), and what it never
+#: sends (refused).
+TELEGRAM = (
+    [
+        (GET, '/getMe', ''),
+        (GET, '/getUpdates', 'offset=5&timeout=30&limit=100'),
+        (GET, '/getUpdates', ''),
+        (POST, '/setWebhook', ''),
+        (POST, '/deleteWebhook', ''),
+        (POST, '/sendMessage', ''),
+    ],
+    [
+        # files: getFile only leads to a download under /file/bot<token>/..., which is not offered
+        (GET, '/getFile', 'file_id=f-1'),
+        (GET, '/file/photos/file_1.jpg', ''),
+        # other Bot API methods the node never calls
+        (POST, '/sendPhoto', ''),
+        (POST, '/deleteMessage', ''),
+        (POST, '/setMyCommands', ''),
+        (POST, '/logOut', ''),
+        (POST, '/close', ''),
+        (GET, '/getWebhookInfo', ''),
+        # the right method by another verb, and a query name off getUpdates' list
+        (GET, '/sendMessage', ''),
+        (POST, '/getUpdates', ''),
+        (GET, '/getUpdates', 'allowed_updates=x'),
+        # a method in another case, which Telegram would take: the rules hold the node's spelling
+        (POST, '/sendmessage', ''),
+        # the token's own prefix again, or a method under another path
+        (POST, '/bot123:ABC/sendMessage', ''),
+        (POST, '/x/sendMessage', ''),
+    ],
+)
+
+#: The telegram type's rules, read from the file the engine parses.
+TELEGRAM_RULES = _shared_rules('telegram')
+
+
+@pytest.mark.parametrize('method, path, query', TELEGRAM[0])
+def test_telegram_allows_each_call_its_node_makes(method, path, query):
+    assert path_ambiguity(path) is None
+    assert _permits(TELEGRAM_RULES, method, path, query=query)
+
+
+@pytest.mark.parametrize('method, path, query', TELEGRAM[1])
+def test_telegram_refuses_a_call_its_node_never_makes(method, path, query):
+    assert not _permits(TELEGRAM_RULES, method, path, query=query)
+
+
+@pytest.mark.parametrize('path', ['/./sendPhoto', '/getMe/../sendPhoto', '//sendMessage'])
+def test_a_telegram_path_a_router_reads_otherwise_is_refused(path):
+    with pytest.raises(Refused) as refused:
+        check_request(_shipped('telegram'), (), POST, path, _headers())
+    assert refused.value.code == 'request_not_allowed'
+
+
+#: PR N1's API-key types: the calls each one's node makes (method, path, query), and calls it never makes.
+N1 = {
+    # tool_masky: every call of its client under the /api client base
+    'masky': (
+        [
+            (GET, '/api/voices', ''),
+            (GET, '/api/avatars', ''),
+            (GET, '/api/avatars/public', ''),
+            (GET, '/api/avatars/lookup', 'user=%40alice'),
+            (POST, '/api/avatars', ''),
+            (PATCH, '/api/avatars/A%20b', ''),
+            (POST, '/api/avatars/A1/train', ''),
+            (POST, '/api/avatars/A1/voice', ''),
+            (POST, '/api/avatars/A1/public', ''),
+            (GET, '/api/avatars/stream-identity', ''),
+            (PUT, '/api/avatars/stream-identity', ''),
+            (GET, '/api/avatars/A1/images', 'avatarOwnerUserId=U1'),
+            (POST, '/api/avatars/A1/images', ''),
+            (POST, '/api/avatars/A1/speak', ''),
+            (GET, '/api/avatars/speak/g-1', ''),
+            (GET, '/api/videos/pricing', ''),
+            (POST, '/api/videos/generate', ''),
+            (GET, '/api/videos/v-1', ''),
+            (POST, '/api/images/generate', ''),
+            (POST, '/api/images/edit', ''),
+            (POST, '/api/conversations', ''),
+            (GET, '/api/conversations/by-slug/c-abc', ''),
+            (POST, '/api/conversations/C1/turn', ''),
+            (POST, '/api/conversations/C1/visibility', ''),
+            (POST, '/api/conversations/C1/avatar-image', ''),
+            (DELETE, '/api/conversations/C1', ''),
+            (DELETE, '/api/conversations/C1/turns/T1', ''),
+            (POST, '/api/conversations/C1/turns/T1/restore', ''),
+            (GET, '/api/avatars/A1/agent-binding', ''),
+            (PUT, '/api/avatars/A1/agent-binding', ''),
+            (DELETE, '/api/avatars/A1/agent-binding', ''),
+        ],
+        [
+            # no avatar read by id or deleted (Masky has neither), no tribes or donations
+            (GET, '/api/avatars/A1', ''),
+            (DELETE, '/api/avatars/A1', ''),
+            (POST, '/api/tribes', ''),
+            (POST, '/api/donations', ''),
+            # the permanent turn purge and the binding test the node never calls
+            (DELETE, '/api/conversations/C1/turns/T1/forever', ''),
+            (POST, '/api/avatars/A1/agent-binding/test', ''),
+            # a method its rule does not list, a query name off its list
+            (POST, '/api/videos/v-1', ''),
+            (PUT, '/api/voices', ''),
+            (GET, '/api/avatars/lookup', 'user=a&key=x'),
+            (GET, '/api/avatars/A1/images', 'other=1'),
+            # nothing outside the client base
+            (GET, '/voices', ''),
+            (GET, '/apix/voices', ''),
+        ],
+    ),
+}
+
+#: Each N1 type's rules, read from the file the engine parses.
+N1_RULES = {name: _shared_rules(name) for name in N1}
+
+
+@pytest.mark.parametrize(
+    'name, method, path, query',
+    [(name, *call) for name, (allowed, _) in N1.items() for call in allowed],
+)
+def test_an_n1_type_allows_each_call_its_node_makes(name, method, path, query):
+    assert path_ambiguity(path) is None
+    assert _permits(N1_RULES[name], method, path, query=query)
+
+
+@pytest.mark.parametrize(
+    'name, method, path, query',
+    [(name, *call) for name, (_, refused) in N1.items() for call in refused],
+)
+def test_an_n1_type_refuses_a_call_its_node_never_makes(name, method, path, query):
+    assert not _permits(N1_RULES[name], method, path, query=query)
+
+
+@pytest.mark.parametrize(
+    'name, method, path, code',
+    [
+        # a dot segment climbing out of an avatar, or an escaped "/" a router would read as two segments
+        ('masky', DELETE, '/api/avatars/A1/agent-binding/../../../conversations/C1', 'request_not_allowed'),
+        ('masky', PATCH, '/api/avatars/A1%2fagent-binding', 'request_not_allowed'),
+    ],
+)
+def test_an_n1_path_a_router_reads_otherwise_is_refused(name, method, path, code):
+    with pytest.raises(Refused) as refused:
+        check_request(_shipped(name), (), method, path, _headers())
+    assert refused.value.code == code
+
+
+# ==== PR N1's types =====================================================================
+
+#: The git type's rules, read from the file the engine parses.
+GIT_RULES = _shared_rules('git')
+
+
+@pytest.mark.parametrize(
+    'method, path, query',
+    [
+        # a fetch: the refs, then the pack, on GitHub's owner/repo with or without .git
+        (GET, '/acme/tools.git/info/refs', 'service=git-upload-pack'),
+        (POST, '/acme/tools.git/git-upload-pack', ''),
+        (GET, '/acme/tools/info/refs', 'service=git-upload-pack'),
+        # a push: the receive-pack refs, then the pack
+        (GET, '/acme/tools.git/info/refs', 'service=git-receive-pack'),
+        (POST, '/acme/tools.git/git-receive-pack', ''),
+        # a GitLab project under nested groups, a self-hosted base path, an Azure DevOps project with a space
+        (GET, '/g/s1/s2/s3/project.git/info/refs', 'service=git-upload-pack'),
+        (POST, '/scm/proj/repo.git/git-upload-pack', ''),
+        (POST, '/org/My%20Project/_git/repo/git-upload-pack', ''),
+        # a project under GitLab's deepest groups: 20 groups, the project, a base path (22 segments)
+        (POST, '/gitlab' + '/g' * 20 + '/p.git/git-receive-pack', ''),
+    ],
+)
+def test_the_git_type_allows_each_smart_http_call_libgit2_makes(method, path, query):
+    assert path_ambiguity(path) is None
+    assert _permits(GIT_RULES, method, path, query=query)
+
+
+@pytest.mark.parametrize(
+    'method, path, query',
+    [
+        # the refs with no service, another service, a second query name, the service sent twice
+        (GET, '/acme/tools.git/info/refs', ''),
+        (GET, '/acme/tools.git/info/refs', 'service=git-upload-archive'),
+        (GET, '/acme/tools.git/info/refs', 'service=git-upload-pack&x=1'),
+        (GET, '/acme/tools.git/info/refs', 'service=git-upload-pack&service=other'),
+        # the packs by GET, the refs by POST
+        (GET, '/acme/tools.git/git-upload-pack', ''),
+        (POST, '/acme/tools.git/info/refs', 'service=git-upload-pack'),
+        # dumb HTTP (objects by path), LFS, the forge's web pages and REST API
+        (GET, '/acme/tools.git/HEAD', ''),
+        (GET, '/acme/tools.git/objects/info/packs', ''),
+        (POST, '/acme/tools.git/info/lfs/objects/batch', ''),
+        (GET, '/acme/tools', ''),
+        (GET, '/api/v4/user', ''),
+        (DELETE, '/acme/tools.git/git-receive-pack', ''),
+        # no repository at all, or deeper than 24 segments
+        (POST, '/git-upload-pack', ''),
+        (POST, '/a' * 25 + '/git-upload-pack', ''),
+        # a character outside the unreserved set in a segment
+        (POST, '/acme/to%2Fols/git-upload-pack', ''),
+        (POST, '/acme/to:ols/git-upload-pack', ''),
+    ],
+)
+def test_the_git_type_refuses_every_call_libgit2_never_makes(method, path, query):
+    assert not _permits(GIT_RULES, method, path, query=query)
+
+
+@pytest.mark.parametrize(
+    'path',
+    ['/acme/../other/repo.git/git-upload-pack', '/acme/./tools.git/git-upload-pack', '/acme/%2e%2e/x/git-upload-pack'],
+)
+def test_a_git_path_with_a_dot_segment_is_refused_before_any_rule(path):
+    # the segment class takes "." and "..", so only the ambiguity check stands between them and the upstream
+    assert path_ambiguity(path) == 'a dot segment'
+    with pytest.raises(Refused) as refused:
+        check_request(_shipped('git'), (), POST, path, _headers())
+    assert refused.value.code == 'request_not_allowed'
 
 
 #: A listed user's own paths, as tool_microsoft_365 sends them in its app mode.
@@ -2351,3 +2772,84 @@ def test_a_pattern_on_a_type_that_takes_none_is_the_name_it_spells():
     assert not qdrant.scope_patterns
     with pytest.raises(Refused):
         check_request(qdrant, ('logs-*',), GET, '/collections/logs-a', _headers())
+
+
+# ==== MCP servers (tool_mcp_client's connection mode, and Butterbase's) ==================
+
+#: The headers each MCP call carries as the node sends it: a JSON-RPC POST, the legacy stream's GET, a session's end.
+MCP_POST = {'content_type': 'application/json'}
+MCP_GET = {'accept': 'text/event-stream'}
+MCP_DELETE = {'mcp_session_id': 'a1b2c3'}
+
+#: Each MCP type's node calls (method, path, query, headers), every one allowed, and close neighbours its rules
+#: refuse. The mcp type's path is the user's endpoint (and the message path its server names), so every path
+#: is taken; each call is held to its method, the header the node always sends with it, and a POST's query
+#: to the session's id.
+MCP_TYPES = {
+    'mcp': (
+        [
+            (POST, '/mcp', '', MCP_POST),
+            (POST, '/v1/tools/mcp', '', MCP_POST),
+            (POST, '/messages/', 'session_id=abc', MCP_POST),
+            (POST, '/message', 'sessionId=abc', MCP_POST),
+            (GET, '/sse', '', MCP_GET),
+            (DELETE, '/mcp', '', MCP_DELETE),
+        ],
+        [
+            # a POST that is no JSON-RPC message, or names a query other than the session's id
+            (POST, '/mcp', '', {}),
+            (POST, '/upload', '', {'content_type': 'multipart/form-data'}),
+            (POST, '/messages/', 'session_id=abc&key=x', MCP_POST),
+            (POST, '/mcp', 'api_key=x', MCP_POST),
+            # a GET that asks for no event stream (a plain resource read with the token)
+            (GET, '/admin', '', {}),
+            (GET, '/admin', '', {'accept': 'application/json'}),
+            # a DELETE naming no session, and the methods the node never sends
+            (DELETE, '/mcp', '', {}),
+            (PUT, '/mcp', '', MCP_POST),
+            (PATCH, '/mcp', '', MCP_POST),
+        ],
+    ),
+    'butterbase': (
+        [
+            (POST, '/mcp', '', MCP_POST),
+            (DELETE, '/mcp', '', MCP_DELETE),
+        ],
+        [
+            (GET, '/mcp', '', MCP_GET),
+            (POST, '/mcp/', '', MCP_POST),
+            (POST, '/v1/app_1/rows', '', MCP_POST),
+            (POST, '/mcp', '', {}),
+            (POST, '/mcp', 'x=1', MCP_POST),
+            (DELETE, '/mcp', '', {}),
+        ],
+    ),
+}
+
+#: Each type's rules, read from the file the engine parses.
+MCP_RULES = {name: _shared_rules(name) for name in MCP_TYPES}
+
+
+@pytest.mark.parametrize(
+    'name, method, path, query, headers',
+    [(name, *call) for name, (allowed, _) in MCP_TYPES.items() for call in allowed],
+)
+def test_an_mcp_type_allows_each_call_its_node_makes(name, method, path, query, headers):
+    assert path_ambiguity(path) is None
+    assert _permits(MCP_RULES[name], method, path, headers=_headers(**headers), query=query)
+
+
+@pytest.mark.parametrize(
+    'name, method, path, query, headers',
+    [(name, *call) for name, (_, refused) in MCP_TYPES.items() for call in refused],
+)
+def test_an_mcp_type_refuses_a_call_its_node_never_makes(name, method, path, query, headers):
+    assert not _permits(MCP_RULES[name], method, path, headers=_headers(**headers), query=query)
+
+
+def test_the_mcp_type_takes_every_path_so_only_the_ambiguity_check_stands_before_a_traversal():
+    # Pinned: "^/.*$" admits any endpoint path a user names, these among them
+    assert _permits(MCP_RULES['mcp'], POST, '/mcp/../admin', headers=_headers(**MCP_POST))
+    with pytest.raises(Refused) as refused:
+        check_request(_shipped('mcp'), (), POST, '/mcp/../admin', _headers(**MCP_POST))
+    assert refused.value.code == 'request_not_allowed'

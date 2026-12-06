@@ -40,6 +40,7 @@ from rocketlib.types import IInvokeLLM
 from ai.common.schema import Question
 
 from .IGlobal import IGlobal
+from .aql_client import ProxyRefusal
 from .aql_schema import get_schema_dict, get_schema_prompt_text
 
 
@@ -171,6 +172,10 @@ class IInstance(IInstanceBase):
             try:
                 result = client.execute(aql)
                 return {'rows': result['rows'], 'aql': aql, 'count': result['count']}
+            except ProxyRefusal as exc:
+                # On the connection, the egress proxy refused it, so it never reached Aparavi:
+                # another query would be refused the same way, so its words are returned at once
+                return {'error': str(exc), 'aql': aql, 'rows': []}
             except RuntimeError as exc:
                 last_error = str(exc)
                 previous_aql = aql

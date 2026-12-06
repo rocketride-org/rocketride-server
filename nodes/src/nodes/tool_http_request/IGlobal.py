@@ -14,13 +14,21 @@ serving the control shares them. The schema types and bounds every leaf and
 requires each auth branch's credential fields; this module keeps the semantic
 checks the schema cannot express (header grammar, placeholder residue, the
 pinned-https whitelist a configured credential demands).
+
+The credential source (``authMode``, a control setting and never a
+parameter) adds one mode beside them: ``connection``. The service's
+``credentials.when`` then gives the node an ``http`` connection, and the
+control's ``beginGlobal`` builds one ``requests`` session on it at the egress
+proxy, which writes the connection's token, or its Basic user name and
+password, into each request; the node holds no credential in that mode. With
+``settings``, the default, nothing above changes.
 """
 
 from __future__ import annotations
 
 import re
 from collections.abc import Mapping
-from typing import NamedTuple, Optional
+from typing import Any, NamedTuple, Optional
 
 from rocketlib import IGlobalBase
 
@@ -37,6 +45,11 @@ _METHOD_FLAGS = {
     'OPTIONS': 'allowOPTIONS',
 }
 
+# The credential source that runs on the node's connection: the services file's
+# credentials.when lists the same value.
+CONNECTION_MODE = 'connection'
+# The default credential source: this node's settings (authType), as before.
+SETTINGS_MODE = 'settings'
 # A ${...} left in a config value means the engine found no variable for it.
 _UNRESOLVED_PLACEHOLDER = re.compile(r'\$\{[^}]*\}')
 # RFC 9110 field-name token.
@@ -115,10 +128,110 @@ class Guardrails(NamedTuple):
     config_auth: Optional[dict]
     default_headers: dict
     limits: Optional[RateLimits]
+    # The call runs on the node's connection (authMode "connection"): config_auth is then None
+    on_connection: bool = False
 
 
 class IGlobal(IGlobalBase):
-    """The control of http_request holds nothing; its pure builders turn one call's settings into its guardrails."""
+    """
+    The control of http_request: the pure builders of each call's guardrails, and the connection's session.
+
+    With the ``settings`` credential source (the default) the control holds
+    nothing. With ``connection`` its service's ``credentials.when`` gives it an
+    ``http`` connection, and the session built here reaches only the egress
+    proxy, which writes the connection's token, or its Basic user name and
+    password, into each request.
+    """
+
+    #: The control's ``requests`` session at the egress proxy (it sends nowhere else); None without a connection.
+    session: Any = None
+
+    #: The connection's server at the proxy: every path a call names is addressed under it.
+    base_url: str = ''
+
+    #: The connection's stable id (no secret), which names the limiter its calls count against.
+    connection_id: str = ''
+
+    def beginGlobal(self) -> None:
+        """
+        Build the control's session on the node's connection when its credential source is the connection.
+
+        ``authMode`` is a control setting, never a parameter: the server decides
+        at validate and start whether the node has a connection, so a call
+        cannot switch sources after that. With ``settings`` nothing is built.
+
+        Raises:
+            GatewayError: This engine has no egress proxy, or the node has no connection.
+        """
+        if not self.uses_connection(self.config):
+            return
+
+        # Imported here: the stubbed unit suite imports this module without the engine's packages
+        from ai.egress.sdk import sdk_requests_session
+
+        # The connection's URL and label at the proxy; no token or password is in either
+        credential = self.server.credential()
+        self.base_url = credential.url
+        self.connection_id = credential.connection or credential.url
+        # The session sends to the proxy's origin only, adds the label and the engine's
+        # token to each request, and raises the proxy's own refusal in its words
+        self.session = sdk_requests_session(credential)
+
+    def endGlobal(self) -> None:
+        """Close the control's session, when there is one, and let it go."""
+        session, self.session = self.session, None
+        self.base_url = ''
+        self.connection_id = ''
+        if session is not None:
+            session.close()
+
+    @staticmethod
+    def uses_connection(cfg: Mapping) -> bool:
+        """
+        Whether the settings choose the node's connection as the credential source.
+
+        Args:
+            cfg: The control's or a call's settings.
+
+        Returns:
+            True for ``authMode`` ``connection``; False for ``settings`` (the default, also when unset).
+
+        Raises:
+            ValueError: ``authMode`` is neither (the schema refuses such a value first;
+                this guards a hand-built config).
+        """
+        mode = _config_text(cfg, 'authMode').lower() or SETTINGS_MODE
+        if mode == SETTINGS_MODE:
+            return False
+        if mode == CONNECTION_MODE:
+            return True
+        raise ValueError(f'authMode must be settings or connection; got {mode!r}')
+
+    @classmethod
+    def _connection_guardrails(cls, cfg: Mapping, enabled_methods: set, url_patterns: list) -> Guardrails:
+        """
+        One call's guardrails on the node's connection: no credential of the node's, no whitelist.
+
+        Authentication must be None: the connection mode decides auth, so an
+        authType the node's settings or a call set is refused, never ignored,
+        and so is a whitelist, which cannot be checked there (the request goes
+        to the connection's own server, whose URL the node never sees). Default
+        headers need no pinned whitelist: they reach only the connection's server.
+        """
+        auth_type = _config_text(cfg, 'authType').lower() or 'none'
+        if auth_type != 'none':
+            raise ValueError(
+                f'authType is "{auth_type}", but this node\'s credential source is its connection, which decides '
+                'auth: set Authentication to None, and pass no authType per call'
+            )
+        if url_patterns:
+            raise ValueError(
+                'The URL whitelist must be empty when the credential source is the connection: each request goes '
+                "to the connection's own server, whose URL the node never sees, so a URL pattern cannot be "
+                'checked; the connection reaches only its own server'
+            )
+        default_headers = cls._build_default_headers(cfg)
+        return Guardrails(enabled_methods, url_patterns, None, default_headers, cls._build_rate_limits(cfg), True)
 
     @classmethod
     def guardrails(cls, cfg: Mapping) -> Guardrails:
@@ -135,9 +248,13 @@ class IGlobal(IGlobalBase):
 
         Raises:
             ValueError: A setting the schema cannot check is malformed, or a credential or
-                default header would travel without a pinned https whitelist.
+                default header would travel without a pinned https whitelist; on the
+                connection, an authType other than none or a non-empty whitelist.
         """
         enabled_methods, url_patterns = cls._build_guardrails(cfg)
+        # The connection credential source: a mode of its own beside the settings path below
+        if cls.uses_connection(cfg):
+            return cls._connection_guardrails(cfg, enabled_methods, url_patterns)
         config_auth = cls._build_config_auth(cfg)
         default_headers = cls._build_default_headers(cfg)
         cls._require_pinned_whitelist(url_patterns, cls._whitelist_reason(config_auth, default_headers))

@@ -44,7 +44,12 @@ Endpoints used (documented under docs.guild.ai/platform/triggers):
 - ``GET  /api/sessions/{id}/events``                    — session transcript (paginated)
 
 Authentication is HTTP Basic with a Guild *trigger API key*: the key id is the
-username, the key secret the password.
+username, the key secret the password. A node that holds no key reaches Guild
+through its connection instead: each function then takes ``conn`` (a
+:class:`Connection`, the requests session at the egress proxy and the
+connection's URL there), ignores the base URL, key and ``verify`` it is given,
+and the proxy writes the connection's key into each request. A request the
+proxy refuses is raised in the proxy's own words, never read as Guild's answer.
 
 VERIFIED AGAINST A LIVE WORKSPACE (2026-07-23)
 ----------------------------------------------
@@ -67,7 +72,7 @@ from __future__ import annotations
 
 import re
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 
 import requests
 from requests.status_codes import codes as status_codes
@@ -183,6 +188,124 @@ def _error_message(resp: requests.Response) -> str:
     return resp.reason or 'request failed'
 
 
+class Connection(NamedTuple):
+    """The node's Guild connection at the egress proxy: where every call goes, and how.
+
+    Neither member holds a key. ``session`` is the requests session
+    ``ai.egress.sdk.sdk_requests_session`` builds on the connection: it sends to
+    the proxy's origin only, adds the connection's label and the engine's token
+    to each request, and raises the proxy's refusal (``ProxyRefused``) before
+    its body is read. ``base_url`` is the connection's URL at the proxy
+    (``credential.url``); a call's path is appended to it, and the proxy
+    writes the connection's key into the request as HTTP Basic.
+    """
+
+    session: Any
+    base_url: str
+
+
+#: What a call's refusal by the egress proxy says before the proxy's own sentence.
+_REFUSED = 'Guild request refused by the egress proxy'
+
+#: What a session start says when Guild failed it after it had begun to go out: it may have started a session.
+_BROKEN_OFF_START = (
+    'Guild request broken off after it had begun to go out through the egress proxy, so the session may have '
+    'been started on Guild (check the Guild app before running it again)'
+)
+
+#: What any other call Guild failed midway says: nothing it changes, only that it failed.
+_BROKEN_OFF = 'Guild request broken off after it had begun to go out through the egress proxy'
+
+#: What a request the session would not send says: a redirect pointed it away from the proxy.
+_OFF_PROXY = (
+    'Guild request not sent: it was redirected away from the egress proxy, and this node reaches '
+    'Guild only through its connection.'
+)
+
+
+def _proxy_failure(method: str, reason: str, code: Optional[str]) -> RuntimeError:
+    """The error for a call the egress proxy answered itself, in the proxy's words.
+
+    Args:
+        method: The call's method, upper case.
+        reason: The proxy's sentence (``ai.egress.client.proxy_refusal``), which
+            names the connection's type and what was refused, never a key.
+        code: The proxy's error code, or None.
+
+    Returns:
+        A ``RuntimeError``: a refusal (nothing reached Guild), or, for a code of
+        a request that had begun to go out (``SENT_ERROR_CODES``), a failure
+        that says a session start may have taken effect.
+    """
+    # Imported here: guild_client stays importable without the engine's packages
+    from ai.egress.client import SENT_ERROR_CODES
+
+    if code in SENT_ERROR_CODES:
+        return RuntimeError(f'{_BROKEN_OFF_START if method == "POST" else _BROKEN_OFF}: {reason}')
+    return RuntimeError(f'{_REFUSED}: {reason}')
+
+
+def _send_on_connection(
+    conn: Connection,
+    method_u: str,
+    path: str,
+    headers: Dict[str, str],
+    params: Dict[str, Any],
+    body: Optional[Dict[str, Any]],
+    timeout: float,
+) -> requests.Response:
+    """Send one call through the egress proxy, retrying a failed GET as :func:`call` does.
+
+    The request goes to the connection's URL at the proxy, which writes the
+    connection's key into it; the node sends no auth and no Authorization of
+    its own. A refusal by the proxy is raised in its words and never retried.
+
+    Returns:
+        Guild's answer, as the proxy handed it on.
+
+    Raises:
+        RuntimeError: A transport failure after the retries, a refusal by the
+            egress proxy, or a redirect off it.
+    """
+    # Imported here: guild_client stays importable without the engine's packages
+    from ai.egress.client import proxy_error_code, proxy_refusal
+    from ai.egress.sdk import OffProxyRequest, ProxyRefused
+
+    url = f'{conn.base_url.rstrip("/")}{path}'
+    attempt = 0
+    while True:
+        reason, code, resp = None, None, None
+        try:
+            resp = conn.session.request(method_u, url, headers=headers, params=params, json=body, timeout=timeout)
+        except ProxyRefused as exc:
+            # The session's hook raised the proxy's own answer: named, never retried.
+            # Raised outside the handler, so nothing is chained
+            reason, code = str(exc), getattr(exc, 'code', None)
+        except OffProxyRequest:
+            # A redirect off the proxy: never sent; where it pointed is not repeated
+            pass
+        except requests.RequestException as exc:
+            if method_u == 'GET' and attempt < _MAX_GET_RETRIES:
+                attempt += 1
+                time.sleep(min(2.0**attempt, _MAX_BACKOFF))
+                continue
+            raise RuntimeError(f'Guild API request failed: {exc}') from exc
+        if resp is None:
+            if reason is None:
+                raise RuntimeError(_OFF_PROXY)
+            raise _proxy_failure(method_u, reason, code)
+        # Read here as well, so the proxy's refusal (a 403 or a 502) is never taken
+        # for Guild's answer, whichever session sent it
+        reason = proxy_refusal(resp)
+        if reason is not None:
+            raise _proxy_failure(method_u, reason, proxy_error_code(resp))
+        if resp.status_code in _RETRY_STATUSES and method_u == 'GET' and attempt < _MAX_GET_RETRIES:
+            attempt += 1
+            time.sleep(_retry_delay(resp, attempt))
+            continue
+        return resp
+
+
 def call(
     base_url: str,
     key_id: str,
@@ -194,13 +317,24 @@ def call(
     body: Optional[Dict[str, Any]] = None,
     verify: bool = True,
     timeout: float = DEFAULT_TIMEOUT,
+    conn: Optional[Connection] = None,
 ) -> Any:
     """Make an authenticated Guild API call and return parsed JSON.
+
+    With ``conn`` the call goes through the node's connection at the egress
+    proxy (:func:`_send_on_connection`) and ``base_url``, ``key_id``,
+    ``key_secret`` and ``verify`` are not read; Guild's answer is read as below.
 
     Raises ``ValueError`` for missing credentials, and ``RuntimeError`` for a
     transport failure or a non-2xx HTTP status. Returns ``{}`` for an empty/204
     response.
     """
+    if conn is not None:
+        method_u = method.upper()
+        clean_params = {k: v for k, v in (params or {}).items() if v is not None}
+        resp = _send_on_connection(conn, method_u, path, {'accept': 'application/json'}, clean_params, body, timeout)
+        return _read_answer(resp, path, on_connection=True)
+
     if not key_id or not key_secret:
         raise ValueError(
             'Guild API key is required. Set the API Key ID and API Key Secret in the node '
@@ -241,11 +375,32 @@ def call(
             continue
         break
 
+    return _read_answer(resp, path, on_connection=False)
+
+
+#: What a 401 or 403 from Guild says the key is: the node's own fields, or its connection's.
+_CHECK_KEY = {
+    False: 'check the API Key ID/Secret',
+    True: 'check the API key ID and secret of the Guild connection chosen for this node (Settings > Agent Connections)',
+}
+
+
+def _read_answer(resp: requests.Response, path: str, *, on_connection: bool) -> Any:
+    """Guild's answer to one call: parsed JSON, ``{}`` for an empty/204 one, or the error it names.
+
+    Args:
+        resp: Guild's answer (through the proxy, on the connection).
+        path: The call's path, for a 404's message.
+        on_connection: Whether the key was the connection's, which a 401 or 403 then names.
+
+    Raises:
+        RuntimeError: A non-2xx HTTP status, its message never echoing the body.
+    """
     if resp.status_code == status_codes.no_content:
         return {}
     if resp.status_code in (status_codes.unauthorized, status_codes.forbidden):
         raise RuntimeError(
-            f'Guild API {resp.status_code}: unauthorized — check the API Key ID/Secret. '
+            f'Guild API {resp.status_code}: unauthorized — {_CHECK_KEY[on_connection]}. '
             'Guild trigger API keys are scoped to a specific trigger, so a key created for '
             'one agent may not start sessions for another.'
         )
@@ -278,6 +433,7 @@ def start_session(
     agent: str = '',
     verify: bool = True,
     timeout: float = DEFAULT_TIMEOUT,
+    conn: Optional[Connection] = None,
 ) -> Dict[str, Any]:
     """Start a Guild agent session and return the created session object.
 
@@ -294,7 +450,7 @@ def start_session(
         # An API trigger is bound to a specific agent, so the selector is usually
         # implied by the key. Sent only when explicitly configured.
         body['agent'] = safe_segment(agent, 'agent')
-    return call(base_url, key_id, key_secret, 'POST', path, body=body, verify=verify, timeout=timeout)
+    return call(base_url, key_id, key_secret, 'POST', path, body=body, verify=verify, timeout=timeout, conn=conn)
 
 
 def get_session(
@@ -305,10 +461,11 @@ def get_session(
     *,
     verify: bool = True,
     timeout: float = DEFAULT_TIMEOUT,
+    conn: Optional[Connection] = None,
 ) -> Dict[str, Any]:
     """Fetch a session's current state."""
     path = f'/api/sessions/{safe_segment(session_id, "session_id")}'
-    data = call(base_url, key_id, key_secret, 'GET', path, verify=verify, timeout=timeout)
+    data = call(base_url, key_id, key_secret, 'GET', path, verify=verify, timeout=timeout, conn=conn)
     return data if isinstance(data, dict) else {}
 
 
@@ -321,6 +478,7 @@ def get_session_events(
     limit: int = DEFAULT_EVENT_LIMIT,
     verify: bool = True,
     timeout: float = DEFAULT_TIMEOUT,
+    conn: Optional[Connection] = None,
 ) -> List[Dict[str, Any]]:
     """Return up to ``limit`` events from a session's transcript.
 
@@ -344,6 +502,7 @@ def get_session_events(
             params={'limit': cap, 'offset': offset},
             verify=verify,
             timeout=timeout,
+            conn=conn,
         )
 
     first = fetch(0)
@@ -406,6 +565,7 @@ def wait_for_session(
     *,
     timeout: float,
     verify: bool = True,
+    conn: Optional[Connection] = None,
 ) -> Dict[str, Any]:
     """Poll a session until it reaches a terminal state.
 
@@ -418,7 +578,7 @@ def wait_for_session(
     session: Dict[str, Any] = {}
 
     while True:
-        session = get_session(base_url, key_id, key_secret, session_id, verify=verify)
+        session = get_session(base_url, key_id, key_secret, session_id, verify=verify, conn=conn)
         state = session_status(session)
         if state == COMPLETED:
             return session

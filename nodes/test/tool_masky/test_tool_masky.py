@@ -13,6 +13,8 @@ node at call time) are re-installed per test by the ``stubs`` fixture.
 
 from __future__ import annotations
 
+import dataclasses
+import hashlib
 import json
 import sys
 import types
@@ -21,7 +23,11 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from ._stubs import NODE_DIR, make_depends, make_requests, rocketlib_package, scoped_stubs
+# Imported before the stubs replace "ai": the connection mode imports these where it uses them
+import ai.egress.client  # noqa: F401
+import ai.egress.sdk
+
+from ._stubs import NODE_DIR, PROXY_URL, StubSession, make_depends, make_requests, rocketlib_package, scoped_stubs
 
 with scoped_stubs():
     from tool_masky import IGlobal as IGlobalMod  # noqa: E402
@@ -32,6 +38,9 @@ with scoped_stubs():
     from tool_masky.masky_driver import MaskyDriver  # noqa: E402
 
 KEY = 'mky_SECRET_KEY_123'  # gitleaks:allow -- fake key; tests assert it never appears in errors
+
+#: The connection the server names the node's in connection mode (R377): a stable id, no secret.
+CONNECTION = '0f1e2d3c4b5a69788796a5b4c3d2e1f0'
 
 
 def _resolved(partial: dict):
@@ -798,15 +807,135 @@ def test_begin_global_fetches_pricing_once(stubs, http, monkeypatch):
     assert fetched == ['pricing']
 
 
-def test_begin_global_without_key_is_a_schema_error(stubs, monkeypatch):
-    """The schema requires the key and there is no process-env fallback."""
-    from rocketlib.config import ConfigError
+# ---------------------------------------------------------------------------
+# The API key chooses the mode: set, the node's own key as before; empty, its connection
+# ---------------------------------------------------------------------------
 
+
+@pytest.fixture
+def connection(monkeypatch):
+    """``self.server`` hands out the node's connection at the stand-in proxy; its session hands requests to the stub.
+
+    ``server`` is a property of the engine's base class: the node's own class shadows it.
+    """
+    from test._egress import egress_credential
+
+    state = types.SimpleNamespace(credentials=[], sessions=[])
+
+    def credential():
+        found = dataclasses.replace(egress_credential(PROXY_URL), connection=CONNECTION)
+        state.credentials.append(found)
+        return found
+
+    def session_for(found):
+        session = StubSession(found)
+        state.sessions.append(session)
+        return session
+
+    monkeypatch.setattr(IGlobalMod.IGlobal, 'server', types.SimpleNamespace(credential=credential))
+    monkeypatch.setattr(ai.egress.sdk, 'sdk_requests_session', session_for)
+    return state
+
+
+def test_a_key_set_runs_the_own_key_path_and_asks_for_no_connection(stubs, http, connection, monkeypatch):
+    """The key set: the request Masky receives is the one it received before the connection existed."""
+    ig = _iglobal({'apikey': KEY})
+    ig.beginGlobal()
+    assert connection.credentials == [] and connection.sessions == []
+    client = ig.driver._client
+    assert client._session is None and client._api_key == KEY and client._base_url == 'https://masky.ai/api'
+    # The account is the key and endpoint's digest, as before, so a caller's live conversation continues
+    assert ig.account == hashlib.sha256(json.dumps(['https://masky.ai/api', KEY]).encode('utf-8')).hexdigest()[:16]
+    http['resp'] = FakeResp(200, {'voices': []})
+    client.list_voices()
+    call = http['calls'][-1]
+    assert call['url'] == 'https://masky.ai/api/voices'
+    assert call['headers'] == {'Accept': 'application/json', 'Authorization': f'Bearer {KEY}'}
+
+
+def test_a_variable_reference_is_a_set_key_and_asks_for_no_connection(stubs, connection):
+    """A ${ROCKETRIDE_MASKY_KEY} reference is set (the server's when reads it so): own-key mode, its checks as before."""
+    ig = _iglobal({'apikey': '${ROCKETRIDE_MASKY_KEY}'})
+    with pytest.raises(ValueError, match='unfilled placeholder'):
+        ig.beginGlobal()
+    assert connection.credentials == []
+
+
+@pytest.mark.parametrize('stored', [{}, {'apikey': ''}, {'apikey': '   '}])
+def test_an_empty_key_runs_on_the_connection_and_holds_no_key(stubs, http, connection, monkeypatch, stored):
+    """The key empty: the client is the connection's, its requests carry no key, and the host's variable is not read."""
     monkeypatch.setenv('ROCKETRIDE_MASKY_KEY', KEY)
+    ig = _iglobal(stored)
+    ig.beginGlobal()
+    ([credential], [session]) = (connection.credentials, connection.sessions)
+    client = ig.driver._client
+    assert session.credential is credential and client._session is session
+    assert client._base_url == PROXY_URL and client._api_key == ''
+    # The account is the connection's id: a new mode, so no own-key conversation is affected
+    assert ig.account == IGlobalMod.account_of(CONNECTION)
+    http['resp'] = FakeResp(200, {'voices': []})
+    client.list_voices()
+    call = http['calls'][-1]
+    assert call['url'] == f'{PROXY_URL}/voices'
+    assert call['headers'] == {'Accept': 'application/json'}
+    assert KEY not in json.dumps(http['calls'], default=str) and KEY not in json.dumps(vars(client), default=str)
+
+
+def test_the_connection_account_never_equals_an_own_key_account(stubs, connection):
+    own = hashlib.sha256(json.dumps(['https://masky.ai/api', KEY]).encode('utf-8')).hexdigest()[:16]
+    assert IGlobalMod.account_of(CONNECTION) != own
+    assert IGlobalMod.account_of(CONNECTION) != IGlobalMod.account_of('ffffffffffffffffffffffffffffffff')
+    assert IGlobalMod.account_of('') == IGlobalMod.account_of('')
+
+
+def test_an_empty_key_with_no_connection_names_both_remedies(stubs, monkeypatch):
+    """The server gave no connection (the key read as set where it decided): the node says what to do."""
+    from rocketlib.gateway import NoConnectionError
+
+    def refuse():
+        raise NoConnectionError('this node has no connection')
+
+    monkeypatch.setattr(IGlobalMod.IGlobal, 'server', types.SimpleNamespace(credential=refuse))
     ig = _iglobal({})
-    with pytest.raises(ConfigError, match='"apikey" is required'):
+    with pytest.raises(NoConnectionError, match='apikey is saved empty'):
         ig.beginGlobal()
     assert ig.driver is None
+
+
+def test_a_changed_base_url_is_not_read_on_a_connection_and_says_so(stubs, http, connection):
+    from ._stubs import WARNINGS
+
+    WARNINGS.clear()
+    ig = _iglobal({'baseUrl': 'https://staging.example.com/api'})
+    ig.beginGlobal()
+    assert ig.driver._client._base_url == PROXY_URL
+    assert any("connection's Custom endpoint" in message for message in WARNINGS)
+
+
+def test_a_connection_401_names_the_connection_and_an_own_key_401_the_field(http):
+    http['resp'] = FakeResp(401, {'error': 'nope'})
+    with pytest.raises(MaskyError) as on_connection:
+        MaskyClient('', base_url=PROXY_URL, session=StubSession()).list_voices()
+    assert "the node's Masky connection" in str(on_connection.value) and 'ROCKETRIDE_' not in str(on_connection.value)
+    with pytest.raises(MaskyError) as own:
+        MaskyClient(KEY).list_voices()
+    assert str(own.value) == 'Masky rejected the API key. Set it on the node or in ROCKETRIDE_MASKY_KEY.'
+
+
+def test_end_global_on_a_connection_closes_its_session(stubs, connection):
+    ig = _iglobal({})
+    ig.beginGlobal()
+    [session] = connection.sessions
+    ig.endGlobal()
+    assert session.closed is True and ig.driver is None
+
+
+def test_services_declare_the_connection_only_when_the_key_is_empty():
+    svc = _load_services()
+    assert svc['credentials'] == {'type': 'masky', 'when': {'apikey': [None]}}
+    # Nothing is dropped: every field a pipe had stays
+    assert svc['legacy']['dropped'] == [] and 'warn' not in svc['legacy']
+    assert 'tool_masky.apikey' in svc['properties'] and 'tool_masky.baseUrl' in svc['properties']
 
 
 def test_begin_global_rejects_a_value_outside_the_schema(stubs):
@@ -875,7 +1004,9 @@ def test_services_every_setting_read_settings_reads_has_a_default_or_is_optional
     svc = _load_services()
     for name, field in svc['propertyDefinitions'].items():
         if name == 'tool_masky.apikey':
-            assert field['required'] is True and field['env'] == 'ROCKETRIDE_MASKY_KEY'
+            # Optional: empty means the node's connection; its account variable is kept
+            assert field.get('optional') is True and 'required' not in field
+            assert field['secret'] is True and field['env'] == 'ROCKETRIDE_MASKY_KEY'
             continue
         assert 'default' in field or field.get('optional'), name
 

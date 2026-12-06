@@ -18,18 +18,19 @@
 	},
 	//
 	// Optional:
-	//		Local property definitions. The API key is a required secret the account
-	//		variable supplies. The pipeline action is a plain choice, not a selector:
+	//		Local property definitions. The API key is a secret the account variable
+	//		supplies; left empty, the node reaches Masky through its Masky connection
+	//		(see "credentials"). The pipeline action is a plain choice, not a selector:
 	//		the agent tools read every render setting whatever the pipeline action is.
 	//
 	"propertyDefinitions": {
 		"tool_masky.apikey": {
 			"type": "string",
 			"title": "API Key",
-			"description": "Masky API key (mky_...). Get one at https://masky.ai/developer.",
+			"description": "Masky API key (mky_...). Get one at https://masky.ai/developer. Leave it empty to reach Masky through the node's Masky connection (Settings > Agent Connections) instead.",
 			"secret": true,
 			"env": "ROCKETRIDE_MASKY_KEY",
-			"required": true
+			"optional": true
 		},
 		"tool_masky.serverName": {
 			"type": "constant",
@@ -385,6 +386,14 @@
 		"tool_masky.turnOutput",
 		"tool_masky.waitForTurn"
 	],
+	//
+	// Optional:
+	//		The node's connection, only when its API key is empty: the egress proxy
+	//		writes the connection's key into each request to Masky
+	//		(services.credentials.json, "masky"). A key set, its own or a
+	//		${ROCKETRIDE_...} reference, keeps the node on its own key as before.
+	//
+	"credentials": { "type": "masky", "when": { "apikey": [null] } },
 	"test": {
 		"requires": ["ROCKETRIDE_MASKY_KEY"],
 		"profiles": ["default"],

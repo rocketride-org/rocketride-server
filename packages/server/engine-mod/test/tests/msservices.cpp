@@ -27,7 +27,9 @@
 // (RR_TEST_MS_GRAPH_URL, RR_TEST_MS_LOGIN_URL): the node's own requests, in
 // the shapes it sends them, answered as Graph answers them. These pin the
 // pre-existing bugs fixed beside them (D1, D4): a site past the first page
-// of sites, and the target update check's item path
+// of sites, and the target update check's item path. Every case before the
+// two sign-in modes' section is the settings mode (the default authMode);
+// that section adds the connection mode, against a stand-in egress proxy
 
 #include "../test.h"
 #include "egress/standin.hpp"
@@ -1525,3 +1527,438 @@ TEST_CASE(
     REQUIRE(files == std::vector<Text>{"Z.txt"});
 }
 
+//=============================================================================
+// The two sign-in modes (authMode). "settings", the default, is the node as
+// it always was: it signs in with the parameters group's client id and
+// secret (through the test seam above) and sends Graph its own token; no
+// credential is asked for. "connection" runs on the node's microsoft
+// connection: every Graph request goes to the egress proxy's
+// /h/microsoft/v1.0 URL with the label and the engine's token, the proxy
+// signs in, and the node holds no client id, secret or token, sends no
+// Authorization and asks for no sign-in
+//=============================================================================
+
+namespace msservices_test {
+
+/// The control the label names, and the node
+const Text Control = "=control/0123456789abcdef0123456789abcdef";
+const Text Label = "0123456789abcdef0123456789abcdef~sharepoint_1~";
+
+/// The engine's token (never a real one)
+const Text Token = "msservices-node-test-token";
+
+/// The proxy's prefix for the microsoft type; the credential's URL is this
+/// with the type's clientBase (/v1.0) after it
+const Text ProxyPrefix = "/h/microsoft";
+
+/// Graph's own origin, as its next links name it: the node maps a link
+/// under it onto the proxy
+const Text GraphOrigin = "https://graph.microsoft.com";
+
+//-------------------------------------------------------------------------
+/// @details
+///		This process's egress section naming a stand-in proxy, for the
+///		life of the object
+//-------------------------------------------------------------------------
+class EgressProxy {
+public:
+    explicit EgressProxy(const test::StandInProxy &proxy) {
+        egress::uninstall();
+        auto section = json::parse(
+            _ts(R"({"egress": {"runtime": "spawn", "host": "127.0.0.1",
+                               "ports": {"http": )",
+                proxy.port(), "}}}"));
+        REQUIRE_NO_ERROR(section);
+        (*section)["egress"]["token"] = Token;
+        REQUIRE_NO_ERROR(egress::install(*section));
+    }
+
+    ~EgressProxy() { egress::uninstall(); }
+
+    EgressProxy(const EgressProxy &) = delete;
+    EgressProxy &operator=(const EgressProxy &) = delete;
+};
+
+//-------------------------------------------------------------------------
+/// @details
+///		A stand-in proxy's handler that answers as Graph does behind it:
+///		a request under the proxy's prefix reaches the Graph handler with
+///		the prefix taken off (/v1.0/...); any other is refused, so a
+///		request that missed the prefix never reads as answered
+///	@param[in]	graph
+///		The handler answering as Graph
+//-------------------------------------------------------------------------
+test::StandInProxy::Handler throughProxy(test::StandInProxy::Handler graph) {
+    return [graph](const test::StandInRequest &request) {
+        if (!request.path.starts_with(std::string_view(_ts(ProxyPrefix, "/v1.0/"))))
+            return reply(404, R"({"error": "not_under_the_proxy_prefix"})");
+        test::StandInRequest asGraph = request;
+        asGraph.path.erase(0, ProxyPrefix.size());
+        return graph(asGraph);
+    };
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		The node's service config in the connection mode, as the server
+///		writes it for a run: the tenant (the endpoint's key), no client id
+///		or secret, and the credential's resolved value naming the proxy
+///	@param[in]	proxy
+///		The stand-in proxy
+///	@param[in]	mode
+///		source or target
+//-------------------------------------------------------------------------
+json::Value connectionService(const test::StandInProxy &proxy,
+                              TextView mode = "source") {
+    json::Value service = json::ValueType::objectValue;
+    service["type"] = "ms-sharepointcpp";
+    service["name"] = "SharePoint";
+    service["mode"] = Text{mode};
+    service["authMode"] = "connection";
+    service["parameters"]["tenant"] = Tenant;
+    service["credential"]["control"] = Control;
+    service["credential"]["node"] = "sharepoint_1";
+    service["credential"]["url"] = proxy.url(_ts(ProxyPrefix, "/v1.0"));
+    return service;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		A SharePoint source endpoint on a service config, its include path
+///		Archive/Documents unless the config names one
+///	@param[in]	service
+///		The node's service config
+///	@param[in]	openMode
+///		How it is opened
+//-------------------------------------------------------------------------
+ErrorOr<ServiceEndpoint> openSource(json::Value service,
+                                    OPEN_MODE openMode = OPEN_MODE::SOURCE) {
+    if (!service.isMember("include"))
+        service["include"].append(
+            json::parse(R"({"path": "Archive/Documents"})").value());
+    json::Value job;
+    job["taskId"] = "5de21787-1b81-44da-a5e5-eb64e9a49833";
+    job["nodeId"] = "fa880af7-0299-471a-aa92-dca1062f1f80";
+    job["config"]["service"] = service;
+    return IServiceEndpoint::getSourceEndpoint(
+        {.jobConfig = job,
+         .taskConfig = job["config"],
+         .serviceConfig = job["config"]["service"],
+         .openMode = openMode});
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Every request reached the stand-in proxy under its prefix with the
+///		label, the engine's token and the binding (none: a scan or a stat
+///		is engine-level work), and none carried an Authorization, asked
+///		for a sign-in or held a client secret or a token
+//-------------------------------------------------------------------------
+void requireEgress(const std::vector<test::StandInRequest> &requests) {
+    for (const auto &request : requests) {
+        INFO(request.method << " " << request.target);
+        REQUIRE(request.path.starts_with(std::string_view(_ts(ProxyPrefix, "/v1.0/"))));
+        REQUIRE(request.header(egress::CredentialHeader) == Label);
+        REQUIRE(request.header(egress::EngineHeader) == Token);
+        REQUIRE(request.header(egress::BindingHeader) == egress::NoBinding);
+        REQUIRE(!request.has("authorization"));
+        REQUIRE(!request.path.ends_with("/oauth2/v2.0/token"));
+        REQUIRE(request.body.find("client_secret") == Text::npos);
+        for (const auto &[name, value] : request.headers)
+            REQUIRE(value.find("graph-token") == Text::npos);
+    }
+}
+
+}  // namespace msservices_test
+
+TEST_CASE(
+    "sharepoint (settings mode): the client id and secret sign in as "
+    "always; no credential is asked for and nothing goes to a proxy") {
+    // authMode "settings", and a pipe with none (the default): the node as
+    // it was on the tip. The sign-in carries the client secret, every Graph
+    // request Graph's own token, and no egress header. The engine has no
+    // proxy at all: none is needed
+    using namespace msservices_test;
+    egress::uninstall();
+    test::StandInProxy graph{[](const test::StandInRequest &request) {
+        if (isSignIn(request)) return token();
+        if (isItemLookup(request))
+            return reply(200, R"({"parentReference": {"id": "p-1",
+                "driveId": "drive-1", "path": "/drives/drive-1/root:"}})");
+        return reply(404, R"({"error": {"code": "itemNotFound"}})");
+    }};
+    REQUIRE(graph);
+    StandInEndpoints endpoints{graph};
+
+    for (const auto *mode : {"settings", ""}) {
+        INFO("authMode: " << mode);
+        graph.clear();
+        json::Value service = json::ValueType::objectValue;
+        service["type"] = "ms-sharepointcpp";
+        service["name"] = "SharePoint";
+        service["mode"] = "source";
+        if (*mode) service["authMode"] = mode;
+        service["parameters"]["tenant"] = Tenant;
+        service["parameters"]["clientId"] = "client";
+        service["parameters"]["clientSecret"] = "secret";
+        auto endpoint = openSource(service);
+        REQUIRE_NO_ERROR(endpoint);
+        auto pipe = (*endpoint)->getPipe();
+        REQUIRE_NO_ERROR(pipe);
+        auto entry = sharepointFile("Archive/Documents/a.txt");
+        auto deleted = (*pipe)->stat(entry);
+        REQUIRE_NO_ERROR(deleted);
+        REQUIRE(!deleted.value());
+        REQUIRE(!entry.objectFailed());
+        (*endpoint)->putPipe(*pipe);
+
+        // The endpoint's key, the tenant, as on the tip
+        Text key;
+        REQUIRE_NO_ERROR((*endpoint)->getConfigSubKey(key));
+        REQUIRE(key == Tenant);
+
+        auto requests = graph.requests();
+        size_t signIns = 0, lookups = 0;
+        for (const auto &request : requests) {
+            INFO(request.method << " " << request.target);
+            REQUIRE(!request.has(egress::CredentialHeader));
+            REQUIRE(!request.has(egress::EngineHeader));
+            if (isSignIn(request)) {
+                ++signIns;
+                REQUIRE(request.path ==
+                        _ts("/login/", Tenant, "/oauth2/v2.0/token"));
+                REQUIRE(request.body.find("client_id=client") != Text::npos);
+                REQUIRE(request.body.find("client_secret=secret") !=
+                        Text::npos);
+            } else {
+                ++lookups;
+                REQUIRE(request.header("authorization") ==
+                        "Bearer graph-token");
+            }
+        }
+        REQUIRE(signIns >= 1);
+        REQUIRE(lookups == 1);
+    }
+}
+
+TEST_CASE(
+    "sharepoint (connection mode): a drive's listing goes to the proxy with "
+    "the label and the engine's token, its next link through the proxy too, "
+    "and no sign-in, token or Authorization of the node's own") {
+    using namespace msservices_test;
+    auto drive = std::make_shared<PagedDrive>();
+    test::StandInProxy proxy{throughProxy(pagedDriveHandler(drive))};
+    REQUIRE(proxy);
+    drive->base = GraphOrigin;
+    drive->answer({listingPage(drive->base, {"A", "B"}, 2),
+                   listingPage(drive->base, {"C"}, 0)});
+    EgressProxy installed{proxy};
+
+    auto endpoint = openSource(connectionService(proxy));
+    REQUIRE_NO_ERROR(endpoint);
+    std::vector<Text> files;
+    REQUIRE_NO_ERROR(scanDrive(*endpoint, files));
+    REQUIRE(files == std::vector<Text>{"A.txt", "B.txt", "C.txt"});
+
+    // Graph's next link (https://graph.microsoft.com/v1.0/...) was asked
+    // for once, through the proxy
+    REQUIRE(drive->timesAsked(2) == 1);
+    auto requests = proxy.requests();
+    REQUIRE(!requests.empty());
+    requireEgress(requests);
+}
+
+TEST_CASE(
+    "sharepoint (connection mode): a stat goes to the proxy, and the "
+    "endpoint's key is the tenant, as in the settings mode") {
+    using namespace msservices_test;
+    test::StandInProxy proxy{
+        throughProxy([](const test::StandInRequest &request) {
+            if (isItemLookup(request))
+                return reply(200, R"({"parentReference": {"id": "p-1",
+                    "driveId": "drive-1", "path": "/drives/drive-1/root:"}})");
+            return reply(404, R"({"error": {"code": "itemNotFound"}})");
+        })};
+    REQUIRE(proxy);
+    EgressProxy installed{proxy};
+
+    auto endpoint = openSource(connectionService(proxy));
+    REQUIRE_NO_ERROR(endpoint);
+
+    // The same key a settings-mode pipe of this tenant has: a pipe switched
+    // to its connection keeps its objects' URLs
+    Text key;
+    REQUIRE_NO_ERROR((*endpoint)->getConfigSubKey(key));
+    REQUIRE(key == Tenant);
+
+    auto pipe = (*endpoint)->getPipe();
+    REQUIRE_NO_ERROR(pipe);
+    auto entry = sharepointFile("Archive/Documents/a.txt");
+    auto deleted = (*pipe)->stat(entry);
+    REQUIRE_NO_ERROR(deleted);
+    REQUIRE(!deleted.value());
+    REQUIRE(!entry.objectFailed());
+    (*endpoint)->putPipe(*pipe);
+
+    auto requests = proxy.requests();
+    REQUIRE(requests.size() == 1);
+    requireEgress(requests);
+}
+
+TEST_CASE(
+    "sharepoint (connection mode): a small file is written as a PUT of its "
+    "content then a PATCH of its times, never a $batch") {
+    // The microsoft connection's rules refuse $batch, whose body names
+    // requests no rule could judge
+    using namespace msservices_test;
+    test::StandInProxy proxy{
+        throughProxy([](const test::StandInRequest &request) {
+            if (request.method == "GET" && request.path == "/v1.0/sites/")
+                return reply(200, R"({"value": [{"id": "site-2",
+                    "displayName": "Archive"}]})");
+            if (request.method == "PUT")
+                return reply(201, R"({"id": "item-9"})");
+            if (request.method == "PATCH")
+                return reply(200, R"({"id": "item-9"})");
+            return reply(404, R"({"error": {"code": "itemNotFound"}})");
+        })};
+    REQUIRE(proxy);
+    EgressProxy installed{proxy};
+
+    json::Value config;
+    config["config"]["update"] = "skip";
+    config["config"]["service"] = connectionService(proxy, "target");
+    config["config"]["service"]["parameters"]["storePath"] =
+        "Archive/Documents/out";
+    IFilterTest filter({}, config);
+
+    // The test entry's size (42), so the whole file is one simple upload
+    const Text content = "0123456789012345678901234567890123456789ab";
+    REQUIRE(content.size() == 42);
+    REQUIRE_NO_ERROR(filter.writeTagData("docs/report.txt", TextView{content}));
+
+    auto requests = proxy.requests();
+    requireEgress(requests);
+    std::vector<test::StandInRequest> writes;
+    for (const auto &request : requests) {
+        INFO(request.method << " " << request.target);
+        REQUIRE(request.path.find("$batch") == Text::npos);
+        REQUIRE(request.method != "POST");
+        if (request.method == "PUT" || request.method == "PATCH")
+            writes.push_back(request);
+    }
+    REQUIRE(writes.size() == 2);
+    const Text item = _ts(ProxyPrefix, "/v1.0/sites/site-2/drive/root:/");
+    REQUIRE(writes[0].method == "PUT");
+    REQUIRE(writes[0].path.starts_with(std::string_view(item)));
+    REQUIRE(writes[0].path.ends_with("report.txt:/content"));
+    REQUIRE(writes[0].body == content);
+    REQUIRE(writes[1].method == "PATCH");
+    REQUIRE(writes[1].path.starts_with(std::string_view(item)));
+    REQUIRE(writes[1].path.ends_with("report.txt"));
+    REQUIRE(writes[1].body.find("fileSystemInfo") != Text::npos);
+}
+
+TEST_CASE(
+    "sharepoint (connection mode): the proxy's refusal fails the object in "
+    "its words, sent once, never retried") {
+    using namespace msservices_test;
+    test::StandInProxy proxy{[](const test::StandInRequest &) {
+        return test::StandInReply{
+            403,
+            {{"Content-Type", "application/json"}, {"x-rr-proxy", "refused"}},
+            R"({"error": "request_not_allowed", "message": "This request is not allowed for the microsoft connection"})"};
+    }};
+    REQUIRE(proxy);
+    EgressProxy installed{proxy};
+
+    auto endpoint = openSource(connectionService(proxy));
+    REQUIRE_NO_ERROR(endpoint);
+    auto pipe = (*endpoint)->getPipe();
+    REQUIRE_NO_ERROR(pipe);
+    auto entry = sharepointFile("Archive/Documents/a.txt");
+    auto deleted = (*pipe)->stat(entry);
+    REQUIRE_NO_ERROR(deleted);
+    REQUIRE(!deleted.value());
+    REQUIRE(entry.objectFailed());
+    REQUIRE(_ts(entry.completionCode())
+                .find("Refused by the egress proxy: This request is not "
+                      "allowed for the microsoft connection") != Text::npos);
+    (*endpoint)->putPipe(*pipe);
+
+    auto requests = proxy.requests();
+    REQUIRE(requests.size() == 1);
+    requireEgress(requests);
+}
+
+TEST_CASE(
+    "sharepoint (connection mode): a next link off Graph's own base is never "
+    "followed, so the label and the token reach the proxy alone") {
+    using namespace msservices_test;
+    test::StandInProxy trap{[](const test::StandInRequest &) {
+        return reply(200, R"({"value": []})");
+    }};
+    REQUIRE(trap);
+    auto drive = std::make_shared<PagedDrive>();
+    test::StandInProxy proxy{throughProxy(pagedDriveHandler(drive))};
+    REQUIRE(proxy);
+    EgressProxy installed{proxy};
+
+    const std::vector<Text> links{
+        trap.url("/v1.0/sites/site-2/drives/drive-1/items/root-1/delta"),
+        Text{"https://graph.example.com/v1.0/sites"},
+        Text{"http://graph.microsoft.com/v1.0/sites"},
+        Text{"https://graph.microsoft.com/beta/sites"}};
+    for (const auto &link : links) {
+        INFO(link.c_str());
+        drive->answer(
+            {reply(200, _ts(R"({"value": [)", driveFile("A"),
+                            R"(], "@odata.nextLink": ")", link, R"("})"))});
+        auto endpoint = openSource(connectionService(proxy));
+        REQUIRE_NO_ERROR(endpoint);
+        std::vector<Text> files;
+        REQUIRE(scanDrive(*endpoint, files) == Ec::ShortRead);
+    }
+    REQUIRE(trap.requests().empty());
+    requireEgress(proxy.requests());
+}
+
+TEST_CASE(
+    "sharepoint (connection mode): with no credential or no proxy there is "
+    "no client; a save or a validation builds none and sends nothing") {
+    using namespace msservices_test;
+    test::StandInProxy proxy{[](const test::StandInRequest &) {
+        return reply(404, R"({"error": {"code": "itemNotFound"}})");
+    }};
+    REQUIRE(proxy);
+    EgressProxy installed{proxy};
+
+    SECTION("no credential in the config") {
+        auto service = connectionService(proxy);
+        service.removeMember("credential");
+        REQUIRE_ERROR(openSource(service), Ec::InvalidParam,
+                      "no egress credential");
+    }
+
+    SECTION("no egress proxy in the task file") {
+        egress::uninstall();
+        REQUIRE_ERROR(openSource(connectionService(proxy)), Ec::InvalidParam,
+                      "no egress proxy");
+    }
+
+    SECTION("CONFIG mode: no credential, no proxy, no client") {
+        egress::uninstall();
+        auto service = connectionService(proxy);
+        service.removeMember("credential");
+        REQUIRE_NO_ERROR(openSource(service, OPEN_MODE::CONFIG));
+    }
+
+    SECTION("the tenant is still required: it is the endpoint's key") {
+        auto service = connectionService(proxy);
+        service["parameters"].removeMember("tenant");
+        REQUIRE_ERROR(openSource(service), Ec::InvalidParam,
+                      "Missing required tenantId");
+    }
+
+    REQUIRE(proxy.requests().empty());
+}

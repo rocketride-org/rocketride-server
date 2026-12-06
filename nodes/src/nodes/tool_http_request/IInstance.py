@@ -28,6 +28,9 @@ Exposes a single ``http_request`` tool that can call public HTTP API endpoints.
 Security guardrails (allowed methods, URL whitelist, and public-network-only
 destinations) are enforced before every request. A credential configured on
 the node replaces per-call auth; default headers are merged under the call's.
+With the ``connection`` credential source (``authMode``) the call instead
+names a path on the connection's server and goes through the egress proxy,
+which writes the connection's credential; per-call credentials are refused.
 """
 
 from __future__ import annotations
@@ -37,7 +40,7 @@ import json
 from ai.common.utils import url_matches_pattern
 from rocketlib import IInstanceBase, tool_function
 
-from .http_client import _build_final_url, execute_request
+from .http_client import _build_final_url, connection_path, execute_connection_request, execute_request
 from .IGlobal import IGlobal, _CREDENTIAL_HEADERS
 from .rate_limiter import StateRateLimiter, limiter_id
 
@@ -154,6 +157,9 @@ class IInstance(IInstanceBase):
 
         # This call's guardrails, from its settings
         guardrails = self._guardrails()
+        # The connection credential source is a mode of its own; the settings path below is unchanged
+        if getattr(guardrails, 'on_connection', False):
+            return self._http_request_on_connection(args, guardrails)
         config_auth = guardrails.config_auth
         url_patterns = list(guardrails.url_patterns or [])
         enabled_methods = set(guardrails.enabled_methods or ())
@@ -190,6 +196,53 @@ class IInstance(IInstanceBase):
             if rate_limiter is not None:
                 rate_limiter.release(slot)
 
+    def _http_request_on_connection(self, args, guardrails):
+        """
+        One request on the node's connection (authMode ``connection``): a path on its server, through the egress proxy.
+
+        The node adds no credential: the proxy writes the connection's. Per-call
+        credentials are refused (the connection mode decides auth), and a full
+        URL is refused as another origin, since the connection reaches only its
+        own server, whose URL the node never sees. A proxy refusal is raised by
+        the session in the proxy's words (``ProxyRefused``).
+
+        Args:
+            args: The tool's input.
+            guardrails: This call's guardrails, on the connection.
+
+        Returns:
+            The structured response, as off the connection.
+        """
+        _reject_per_call_auth_on_connection(args)
+        _normalize_shortcuts(args)
+        path = self._validate_guardrails(
+            args, set(guardrails.enabled_methods or ()), list(guardrails.url_patterns or []), on_connection=True
+        )
+
+        control = getattr(self, 'IGlobal', None)
+        if control is None or getattr(control, 'session', None) is None:
+            raise ValueError(
+                "This node's credential source is its connection, which it was not started with: "
+                'choose a connection for it (Settings > Agent Connections)'
+            )
+
+        rate_limiter = self._limiter()
+        slot = rate_limiter.acquire() if rate_limiter is not None else None
+        try:
+            return execute_connection_request(
+                session=control.session,
+                base_url=control.base_url,
+                path=path,
+                method=args.get('method', 'GET'),
+                query_params=args.get('query_params'),
+                headers=_merge_headers(dict(guardrails.default_headers or {}), args.get('headers')),
+                body=args.get('body'),
+                timeout=args.get('timeout'),
+            )
+        finally:
+            if rate_limiter is not None:
+                rate_limiter.release(slot)
+
     def _guardrails(self):
         """This call's guardrails, built from its settings once per binding."""
         guardrails = self.__dict__.get('_http_guardrails')
@@ -205,19 +258,28 @@ class IInstance(IInstanceBase):
         The counters live in ``self.state``, so every replica serving the caller
         counts against the same limits, under the limiter named by the URL
         whitelist this call may reach (``limiter_id``): every http node of the
-        caller with that whitelist shares them.
+        caller with that whitelist shares them. On the connection the limits
+        protect the connection's server: the limiter is named by the connection.
         """
         # Built once per binding: the call's guardrails name its limits and the URLs they protect
         if '_http_limiter' not in self.__dict__:
             guardrails = self._guardrails()
-            limiter = limiter_id(pattern.pattern for pattern in guardrails.url_patterns or [])
+            if getattr(guardrails, 'on_connection', False):
+                connection = getattr(getattr(self, 'IGlobal', None), 'connection_id', '') or ''
+                limiter = limiter_id([f'connection {connection}'])
+            else:
+                limiter = limiter_id(pattern.pattern for pattern in guardrails.url_patterns or [])
             self.__dict__['_http_limiter'] = (
                 StateRateLimiter(self.state, guardrails.limits, limiter) if guardrails.limits else None
             )
         return self.__dict__['_http_limiter']
 
-    def _validate_guardrails(self, args, enabled_methods=None, url_patterns=None):
-        """Enforce allowed methods + URL whitelist from config."""
+    def _validate_guardrails(self, args, enabled_methods=None, url_patterns=None, on_connection=False):
+        """Enforce allowed methods + URL whitelist from config; on the connection, the path rule instead of the whitelist.
+
+        Returns:
+            The canonical final URL; on the connection, the path on its server.
+        """
         if enabled_methods is None:
             enabled_methods = self._guardrails().enabled_methods or set()
         if url_patterns is None:
@@ -241,14 +303,18 @@ class IInstance(IInstanceBase):
         url = args.get('url')
         if not url or not isinstance(url, str):
             raise ValueError('url is required and must be a non-empty string')
-        resolved_url = _build_final_url(
-            url,
-            path_params=args.get('path_params'),
-            query_params=args.get('query_params'),
-            auth=args.get('auth'),
-        )
-        if url_patterns and not any(url_matches_pattern(pattern, resolved_url) for pattern in url_patterns):
-            raise ValueError('URL does not match any allowed URL pattern.')
+        if on_connection:
+            # A path on the connection's server only: a full URL (another origin) is refused here
+            resolved_url = connection_path(url, args.get('path_params'))
+        else:
+            resolved_url = _build_final_url(
+                url,
+                path_params=args.get('path_params'),
+                query_params=args.get('query_params'),
+                auth=args.get('auth'),
+            )
+            if url_patterns and not any(url_matches_pattern(pattern, resolved_url) for pattern in url_patterns):
+                raise ValueError('URL does not match any allowed URL pattern.')
 
         headers = args.get('headers')
         if headers is not None and not isinstance(headers, dict):
@@ -318,6 +384,30 @@ def _reject_per_call_auth(args, config_auth):
     if supplied:
         raise ValueError(
             f'This node sends its configured authentication; per-call credentials ({", ".join(supplied)}) are not allowed'
+        )
+
+
+def _reject_per_call_auth_on_connection(args):
+    """Refuse any caller-supplied credential while the node's credential source is its connection.
+
+    The same inputs :func:`_reject_per_call_auth` refuses (the shortcuts, an
+    ``auth`` object other than ``type: none``, and the credential-bearing
+    headers), named in a sentence saying the connection decides auth. A
+    per-call ``authType`` is refused by the guardrails themselves.
+    """
+    supplied = [key for key in ('bearer_token', 'basic_auth') if args.get(key) is not None]
+    auth = args.get('auth')
+    if auth is not None and not (isinstance(auth, dict) and str(auth.get('type', 'none')).strip().lower() == 'none'):
+        supplied.append('auth')
+    headers = args.get('headers')
+    if isinstance(headers, dict):
+        supplied.extend(
+            f'headers.{name}' for name in headers if isinstance(name, str) and name.lower() in _CREDENTIAL_HEADERS
+        )
+    if supplied:
+        raise ValueError(
+            "This node's credential source is its connection, which decides auth; "
+            f'per-call credentials ({", ".join(supplied)}) are not allowed'
         )
 
 

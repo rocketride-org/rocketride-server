@@ -320,7 +320,13 @@ class IInstance(IInstanceBase):
             'type': 'object',
             'required': ['url'],
             'properties': {
-                'url': {'type': 'string', 'description': 'Remote URL to clone (HTTPS or SSH).'},
+                'url': {
+                    'type': 'string',
+                    'description': (
+                        "Remote URL to clone (HTTPS or SSH). With a Git connection, the repository's path on the "
+                        "connection's server instead (such as acme/tools.git): a URL is refused there."
+                    ),
+                },
                 'path': {
                     'type': 'string',
                     'description': (

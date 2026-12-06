@@ -15,12 +15,20 @@
 	//
 	// Optional:
 	//		Local property definitions. The transport is pinned to Streamable HTTP; the
-	//		API key is a required secret the account variable supplies.
+	//		API key is a secret the account variable supplies; left empty,
+	//		the node uses its Butterbase connection (see "credentials").
 	//
 	"propertyDefinitions": {
 		"butterbase.transport": {
 			"type": "constant",
 			"default": "streamable-http"
+		},
+		// The bearer decides the mode, as "credentials.when" below does: a key set is the
+		// settings mode (every pipe saved before, when the key was required), none the
+		// connection (IGlobal._uses_connection reads this constant)
+		"butterbase.authMode": {
+			"type": "constant",
+			"default": "when-no-bearer"
 		},
 		"butterbase.bearer": {
 			"type": "string",
@@ -28,7 +36,7 @@
 			"description": "Butterbase API key (bb_sk_...). Create one in the <b>Butterbase dashboard</b>: <a href='https://dashboard.butterbase.ai' target='_blank'>dashboard.butterbase.ai</a> -> API Keys. Sent as an Authorization Bearer token.",
 			"secret": true,
 			"env": "ROCKETRIDE_BUTTERBASE_APIKEY",
-			"required": true
+			"optional": true
 		},
 		"butterbase.endpoint": {
 			"type": "string",
@@ -55,7 +63,18 @@
 			"maximum": 10080
 		}
 	},
-	"properties": ["type", "butterbase.transport", "butterbase.bearer", "butterbase.endpoint", "butterbase.serverName", "butterbase.sessionKeepMinutes"],
+	"properties": ["type", "butterbase.transport", "butterbase.authMode", "butterbase.bearer", "butterbase.endpoint", "butterbase.serverName", "butterbase.sessionKeepMinutes"],
+	//
+	// Optional:
+	//		The connection the node reaches Butterbase with when its API key is left
+	//		empty: a keyring connection of the shared "butterbase" type
+	//		(core/services.credentials.json), which holds the key; its Custom endpoint
+	//		names another Butterbase server, where the endpoint setting did. "when"
+	//		applies it only then (null: absent, or empty once resolved; a ${...}
+	//		reference counts as set): a pipe with its key, its own or a variable's,
+	//		asks for no connection and runs exactly as before
+	//
+	"credentials": { "type": "butterbase", "when": { "bearer": [null] } },
 	"legacy": {
 		"selector": "profile",
 		"default": "butterbase",

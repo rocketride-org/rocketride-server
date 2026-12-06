@@ -135,6 +135,39 @@ def _load_source(name: str, path: Path):
 parse_bool = _load_source('_tool_masky_test_config_utils', _COMMON / 'utils' / 'config_utils.py').parse_bool
 
 
+#: Masky's API at a stand-in egress proxy, as a connection's URL names it (the type's /api client base included).
+PROXY_URL = 'http://127.0.0.1:7480/h/masky/api'
+
+
+class StubSession:
+    """The connection's requests session at the egress proxy, as the stubbed unit tests stand it in.
+
+    In connection mode the node's client sends every API request through
+    ``session.request`` (and the pricing read through ``session.get``); here both
+    hand the request to the ``requests`` stub installed for the test, so a test's
+    fake sees exactly what the client sent: the URL at the proxy and the headers.
+    The real session (``ai.egress.sdk.sdk_requests_session``) is exercised against
+    a stand-in proxy in ``test_connection.py``.
+    """
+
+    def __init__(self, credential=None):
+        """Remember the credential the node built the session from."""
+        self.credential = credential
+        self.closed = False
+
+    def request(self, method, url, **kwargs):
+        """One API request, handed to the test's ``requests.request``."""
+        return sys.modules['requests'].request(method, url, **kwargs)
+
+    def get(self, url, **kwargs):
+        """One GET (the pricing read), handed to the test's ``requests.get``."""
+        return sys.modules['requests'].get(url, **kwargs)
+
+    def close(self):
+        """Record that the node closed its session."""
+        self.closed = True
+
+
 def make_requests() -> types.ModuleType:
     req = types.ModuleType('requests')
     req.RequestException = type('RequestException', (Exception,), {})

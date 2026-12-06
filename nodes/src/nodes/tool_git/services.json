@@ -9,7 +9,7 @@
 	"prefix": "git",
 	"icon": "git.svg",
 	"documentation": "https://docs.rocketride.ai/nodes/tool_git",
-	"description": ["Exposes local Git repository operations as agent tools. ", "Covers clone, init, status, log, show, diff, blame, stage, commit, stash, branch management, pull, push, and code search. ", "A cloned or new repository is one request's working tree, deleted when the request ends: the agent pushes what it wants to keep. ", "Runs entirely in-process without requiring a host git installation. ", "Supports secure authentication via personal access tokens and SSH keys."],
+	"description": ["Exposes local Git repository operations as agent tools. ", "Covers clone, init, status, log, show, diff, blame, stage, commit, stash, branch management, pull, push, and code search. ", "A cloned or new repository is one request's working tree, deleted when the request ends: the agent pushes what it wants to keep. ", "Runs entirely in-process without requiring a host git installation. ", "Supports secure authentication via personal access tokens and SSH keys, or a Git connection whose token the node never holds."],
 	"tile": ["Git: ${parameters.git.repoPath || 'not configured'}"],
 	"lanes": {},
 	//
@@ -22,7 +22,7 @@
 		"git.repoPath": {
 			"type": "string",
 			"title": "Repository Path",
-			"description": "Local path to an existing repository, opened in place, or a remote URL (https://, git@, ssh://). A remote URL is cloned by each request that needs it into a temporary folder of the request's own, deleted when the request ends: the agent pushes what it wants to keep. Leave blank to let the agent call clone or init, which work in the same per-request folder.",
+			"description": "Local path to an existing repository, opened in place, or a remote URL (https://, git@, ssh://). A remote URL is cloned by each request that needs it into a temporary folder of the request's own, deleted when the request ends: the agent pushes what it wants to keep. With a Git connection (Authentication Type: Git connection), a remote repository is its path on the connection's server (acme/tools.git), never a URL, and a local repository an absolute path. Leave blank to let the agent call clone or init, which work in the same per-request folder.",
 			"default": ""
 		},
 		"git.username": {
@@ -88,7 +88,7 @@
 			"name": "authType",
 			"type": "string",
 			"title": "Authentication Type",
-			"description": "How to authenticate with remote repositories.",
+			"description": "How to authenticate with remote repositories. With a Git connection the token is the connection's (Settings > Agent Connections), never the node's; the connection names its server, so a remote repository is its path there (acme/tools.git), in Repository Path and for clone, never a URL: a URL with a host is refused, since the node cannot tell whether that host is the connection's. A local path (absolute) is opened in place, and its remotes are reached on the connection's server by their path. HTTPS only: no SSH.",
 			"default": "none",
 			"enum": {
 				"none": {
@@ -101,12 +101,26 @@
 				"ssh": {
 					"title": "SSH key",
 					"properties": ["git.sshKey", "git.sshPassphrase"]
+				},
+				"connection": {
+					"title": "Git connection (HTTPS, the token held by the connection)"
 				}
 			}
 		},
 		"git.safeMode",
 		"git.readOnlyMode"
 	],
+	//
+	// Optional:
+	//		The connection mode's credential: a git connection (core/services.credentials.json)
+	//		whose token the egress proxy writes into each of libgit2's smart HTTP requests as
+	//		HTTP Basic. "when" applies it to authType "connection" only: none, token and ssh
+	//		run exactly as before, with no connection asked for.
+	//
+	"credentials": {
+		"type": "git",
+		"when": { "authType": ["connection"] }
+	},
 	"legacy": {
 		"selector": "profile",
 		"default": "default",

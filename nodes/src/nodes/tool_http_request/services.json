@@ -220,6 +220,24 @@
 		"http_request.allowHEAD",
 		"http_request.allowOPTIONS",
 		"http_request.urlWhitelist",
+		// Where the credential comes from: this node's settings (authType below, as
+		// before), or the node's connection. A root setting and no parameter, so the
+		// server decides at validate and start whether the node needs a connection
+		{
+			"name": "authMode",
+			"type": "string",
+			"title": "Credential source",
+			"description": "Settings: the Authentication setting below decides, per call or from this node's fields, as before. Connection: the node's connection (Settings > Agent Connections) holds the server's URL and a Bearer token or a Basic user name and password; each request then names a path on that server (such as /users/1), never a full URL, the URL whitelist must be empty, Authentication must be None, and per-call credentials are refused.",
+			"default": "settings",
+			"enum": {
+				"settings": {
+					"title": "This node's settings"
+				},
+				"connection": {
+					"title": "A connection (Agent Connections)"
+				}
+			}
+		},
 		{
 			"name": "authType",
 			"type": "string",
@@ -251,6 +269,19 @@
 		"http_request.rateLimitPerMinute",
 		"http_request.maxConcurrentRequests"
 	],
+	//
+	// Optional:
+	//		The connection the "connection" credential source runs on: a keyring
+	//		connection of the shared "http" type (core/services.credentials.json),
+	//		which holds the server's URL and a Bearer token or a Basic user name and
+	//		password (the connection, by the fields it holds, decides which header
+	//		the egress proxy writes). It applies only when authMode is "connection";
+	//		with "settings", the default, the node runs exactly as before and asks
+	//		for no connection. authMode is a root setting and no parameter (a when
+	//		never reads one), so authType keeps its per-call parameter for the
+	//		settings source.
+	//
+	"credentials": { "type": "http", "when": { "authMode": ["connection"] } },
 	"legacy": {
 		"selector": "profile",
 		"default": "default",

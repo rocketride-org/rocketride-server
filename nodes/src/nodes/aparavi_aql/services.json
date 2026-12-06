@@ -95,8 +95,7 @@
 		"aparavi.url": {
 			"type": "string",
 			"title": "Aparavi Server URL",
-			"description": "Base URL of the Aparavi server, e.g. https://aparavi.example.com",
-			"required": true
+			"description": "Base URL of the Aparavi server, e.g. https://aparavi.example.com. Leave it and the password empty to use the node's Aparavi connection (Settings > Agent Connections) instead."
 		},
 		"aparavi.user": {
 			"type": "string",
@@ -117,6 +116,20 @@
 	//		Defines the properties shown in the pipeline builder side panel, in order
 	//
 	"properties": ["aparavi.db_description", "aparavi.url", "aparavi.user", "aparavi.password"],
+	//
+	// Optional:
+	//		With the URL and the password both empty (null: absent, or empty once
+	//		resolved; a ${...} reference counts as set until the run resolves it),
+	//		the node holds no key: it reaches its Aparavi server through a
+	//		connection of the shared "aparavi" type (core/services.credentials.json),
+	//		which holds the server's URL, the user name and the password, and the
+	//		egress proxy writes the user and password into each request as HTTP
+	//		Basic. A pipe with a URL runs as it always has, on its own fields, and
+	//		asks for no connection. The URL is the switch because every pipe saved
+	//		before the connection holds one (it was required); the password is in
+	//		the condition too, so a connection-mode node never holds one.
+	//
+	"credentials": { "type": "aparavi", "when": { "url": [null], "password": [null] } },
 	"legacy": {
 		"selector": "profile",
 		"default": "default",

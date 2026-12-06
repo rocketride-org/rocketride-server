@@ -41,7 +41,9 @@ get_data returns {rows, aql, count} when successful. If the client was not
 initialized, a generated query is unsafe, generation never succeeds, or all
 execution retries fail, it returns {error, aql, rows: []}. Invalid tool input
 raises ValueError. The node tries generation and execution up to three times;
-after an API error, the next LLM attempt receives the failed AQL and error.
+after an API error, the next LLM attempt receives the failed AQL and error. On
+a connection, a query the egress proxy refuses is not retried: get_data
+returns at once with the proxy's own reason as its error (see Connection).
 
 get_aql returns {aql} and does not run the safety check or contact the API;
 invalid input or an LLM failure raises. get_schema accepts an empty object and
@@ -60,8 +62,9 @@ the implementation rather than configurable fields.
 Provide the base URL of the Aparavi server, including its scheme, for example
 https://aparavi.example.com. The node removes a trailing slash before adding
 its database-query path. Change this value when the target Aparavi deployment
-changes; an empty or unreachable URL leaves the tool client uninitialized or
-causes its HTTP calls to return errors after a 30-second timeout.
+changes; an unreachable URL causes its HTTP calls to return errors after a
+30-second timeout. Leave the URL and the password empty to use the node's
+Aparavi connection instead (see Connection).
 
 ### Username and password
 
@@ -84,6 +87,36 @@ table in the generated-query prompt.
 The node uses HTTP Basic Auth with the configured username and password for
 the Aparavi database-query API. It sends POST requests to
 /server/api/v3/database/query and does not use a separate token field.
+
+### Connection
+
+With the Aparavi Server URL and the password both empty, the node holds no
+URL, user name or password: it uses an **Agent Connections** connection of the
+Aparavi type. Add one in Settings > Agent Connections with the server's URL
+(with https://, and its port when it is not 443), the Aparavi user and that
+user's password, then choose it for the node (for yourself, your team or the
+workspace). The node reaches the server through the egress proxy, which writes
+the connection's user and password into the `Authorization` header
+(`Basic ...`) of each request; the node's requests carry no credential, and its
+Username field is not read. A pipeline started with such a node and no
+connection chosen for it is refused, naming the node. A node with a URL runs
+on its own fields as before and is never asked for a connection; a password
+with no URL is refused at start, since it would go nowhere. A URL set from a
+`${...}` reference counts as set (no connection is asked); if the variable then
+resolves empty, the start is refused in words naming both remedies.
+
+The connection allows exactly the client's two calls on the AQL query
+endpoint: `POST /server/api/v3/database/query` (a query run) and
+`GET /server/api/v3/database/query` with `select` and `options` (a query
+validated, never run; the connection's Test validates a fixed one). No rule
+reads a query's text: the node's own safety check keeps every query to one
+SELECT, but through the connection a query can read whatever the user can, so
+give the user only the access the agent needs. A redirect is never followed.
+A request the egress proxy refuses itself fails as `Aparavi request refused
+by the egress proxy: <reason>`, the proxy's own sentence, which names the
+connection's type and what was refused, never the password or the proxy's
+address; on the connection, Aparavi's own HTTP errors read `Aparavi API HTTP
+error: HTTP <status> <reason>`.
 
 ## Limitations
 

@@ -130,6 +130,23 @@ username and password, or an API key header. Store the secret as a `ROCKETRIDE_*
 in the org, team, or user environment and reference it from the matching Authentication
 field as `${ROCKETRIDE_NAME}`; never paste the value into the pipeline itself.
 
+**Connection.** `Credential source` (`authMode`) chooses where the credential comes from.
+`settings`, the default, is everything above, unchanged: the Authentication setting, per
+call or from this node's fields. `connection` runs the node on an **HTTP server (Bearer
+or Basic)** connection (Settings > Agent Connections), which holds the server's URL and
+either a Bearer token or a Basic user name and password (the password may be empty); the
+node then holds no credential, and the egress proxy writes the connection's into every
+request, on any path of that server and by any of GET, HEAD, POST, PUT, PATCH, DELETE and
+OPTIONS. The connection reaches no other server, so give the credential only what the
+agent may do there. Which header is written is the connection's: one holding a token
+sends `Authorization: Bearer`, one holding a user name sends `Authorization: Basic`. In
+this mode each request names a path on the connection's server (such as `/users/1`; a
+full URL is refused, since the connection reaches only its own server), the URL whitelist
+must be empty, Authentication must be `None`, and per-call credentials (and a per-call
+`authType`) are refused, because the connection decides auth. An API key in a header of
+its own name is not offered on a connection; use the `settings` source for it. The
+connection has no Test, since a server named only by its URL has no known "who am I" call.
+
 Per-call credentials remain available while Authentication is `none`. The simple shortcuts
 set bearer or Basic authentication when the equivalent advanced object is absent, and the
 advanced `auth` object supports `none`, `basic`, `bearer`, and an API key placed in a
@@ -354,6 +371,7 @@ non-zero value is clamped to a minimum of `1`.
 | `http_request.allowPATCH` | `boolean` | **PATCH** | `true` |
 | `http_request.allowPOST` | `boolean` | **POST** | `true` |
 | `http_request.allowPUT` | `boolean` | **PUT** | `true` |
+| `authMode` | `string` | **Credential source**<br/>Settings: the Authentication setting decides, as before. Connection: the node's connection (Settings > Agent Connections) holds the server's URL and a Bearer token or a Basic user name and password; each request names a path on that server, the URL whitelist must be empty, Authentication must be None, and per-call credentials are refused. | `"settings"` |
 | `http_request.authHeaderName` | `string` | **API key header name**<br/>Header that carries the key when Authentication is API key header, e.g. X-API-Key. | `""` |
 | `http_request.authHeaderValue` | `string` | **API key value**<br/>Value sent in the API key header. A ${ROCKETRIDE_*} placeholder keeps it on the engine. | `""` |
 | `http_request.authPassword` | `string` | **Basic auth password**<br/>Used when Authentication is Basic. A ${ROCKETRIDE_*} placeholder keeps it on the engine. | `""` |

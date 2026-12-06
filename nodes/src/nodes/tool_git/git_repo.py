@@ -33,6 +33,7 @@ Public surface
 --------------
 GitRepo          — main class, one instance per configured node
 GitError         — raised on any git operation failure
+ConnectionRoute  — a Git connection at the egress proxy (authType "connection")
 """
 
 from __future__ import annotations
@@ -45,6 +46,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Generator, List, Optional
+from urllib.parse import urlsplit
 
 from depends import depends  # type: ignore
 
@@ -111,11 +113,23 @@ class _Callbacks(pygit2.RemoteCallbacks):
     callbacks, so ``push`` can fail on a refusal whatever the authentication.
     """
 
-    def __init__(self) -> None:
-        """Start with no refusal noted."""
+    def __init__(self, headers: Optional[List[str]] = None) -> None:
+        """Start with no refusal noted.
+
+        Args:
+            headers: The HTTP headers every request of the operation carries
+                ("Name: value"): a Git connection's label, engine token and
+                binding at the egress proxy. None in every other mode, which
+                sends no header of its own, as before.
+        """
         # Step 1: pygit2's own setup, then an empty list of (reference, the remote's reason)
         super().__init__()
         self.refused: List[tuple] = []
+        self._headers = list(headers or [])
+
+    def custom_headers(self) -> Optional[List[str]]:
+        """The headers libgit2 adds to each request of a clone, fetch or push (pygit2 1.20+); None for none."""
+        return list(self._headers) or None
 
     def push_update_reference(self, refname: str, message: Optional[str]) -> None:
         """Note a reference the remote refused; ``message`` is None for one it accepted."""
@@ -200,6 +214,191 @@ class _SshCallbacks(_Callbacks):
 
 
 # ---------------------------------------------------------------------------
+# A Git connection at the egress proxy (authType "connection")
+# ---------------------------------------------------------------------------
+
+#: One segment of a repository's path on a connection's server: unreserved characters, or an
+#: escaped space (an Azure DevOps project's). The git type's allow rules take the same.
+_REPO_SEGMENT = re.compile(r'(?:[A-Za-z0-9._~-]|%20)+')
+
+#: The most segments a repository's path has: GitLab's 20 levels of nested groups, the project and a
+#: self-hosted server's base path fit (the git type's allow rules take 1 to 24).
+_MAX_REPO_SEGMENTS = 24
+
+#: What a connection-mode repository that is no path on the connection's server is told.
+_NOT_A_PATH = (
+    "on a Git connection a repository is its path on the connection's server (such as acme/tools.git), "
+    'not {what}: the connection names the server, and the node cannot tell whether another host is it'
+)
+
+
+class ConnectionRoute:
+    """
+    The node's Git connection at the egress proxy: where a repository's requests go, and what each carries.
+
+    libgit2 sends a clone's, fetch's or push's requests to the proxy's URL for
+    the connection (``credential.url``) followed by the repository's path on
+    the connection's server; the proxy writes the connection's user name and
+    token into each as HTTP Basic. The node holds no token: each request
+    carries the label, the engine's token and the binding of the request it is
+    made in, which libgit2 adds from the callbacks' ``custom_headers``, read as
+    each operation starts. The credential names no server (only the proxy's
+    URL), so a URL with a host cannot be matched to the connection: a
+    repository is given by its path.
+    """
+
+    def __init__(self, credential: Any, client: Any) -> None:
+        """
+        Args:
+            credential: ``self.server.credential()``: the proxy's URL for the
+                connection, the label and the engine's token.
+            client: A hooked httpx client on the credential
+                (``ai.egress.client.http_client``), for the one request that
+                names a proxy refusal after a failure.
+        """
+        self._credential = credential
+        self._client = client
+        self._base = str(credential.url).rstrip('/')
+
+    def close(self) -> None:
+        """Close the hooked client."""
+        self._client.close()
+
+    def owns(self, url: Optional[str]) -> bool:
+        """Whether ``url`` is already a repository's URL at the proxy for this connection (a clone this node made)."""
+        return bool(url) and str(url).startswith(self._base + '/')
+
+    def url_for(self, path: str) -> str:
+        """
+        The proxy's URL for a repository given by its path on the connection's server.
+
+        Args:
+            path: ``acme/tools.git``, with or without a leading ``/``.
+
+        Returns:
+            ``<credential.url>/acme/tools.git``.
+
+        Raises:
+            GitError: ``path`` is a URL, SSH shorthand, empty, or not 1 to 24
+                segments of unreserved characters (no ``.`` or ``..`` segment).
+        """
+        # Step 1: a URL or SSH shorthand names a host the node cannot match to the connection
+        text = str(path or '').strip()
+        if '://' in text or text.startswith('git@') or (':' in text.split('/', 1)[0] and not text.startswith('/')):
+            raise GitError(_NOT_A_PATH.format(what='a URL'))
+
+        # Step 2: the segments the git type's rules take, none of them a dot segment
+        segments = text.strip('/').split('/')
+        if (
+            not text.strip('/')
+            or len(segments) > _MAX_REPO_SEGMENTS
+            or any(not _REPO_SEGMENT.fullmatch(segment) or segment in ('.', '..') for segment in segments)
+        ):
+            raise GitError(_NOT_A_PATH.format(what=repr(text)))
+        return f'{self._base}/{"/".join(segments)}'
+
+    def url_of_remote(self, url: Optional[str]) -> str:
+        """
+        The proxy's URL for a remote a repository holds: its own when it is one, else its path on the connection's server.
+
+        A local repository's remote names a host (``https://github.com/acme/tools.git``),
+        which the node cannot match to the connection: its path is taken on the
+        connection's server, as the field's description says.
+
+        Args:
+            url: The remote's URL.
+
+        Returns:
+            The URL libgit2 is sent to.
+
+        Raises:
+            GitError: An SSH or git:// remote, or one with no repository path.
+        """
+        # Step 1: a clone this node made keeps the proxy's URL as its remote
+        if self.owns(url):
+            return str(url)
+
+        # Step 2: an http(s) remote's path, on the connection's server; anything else is not HTTPS
+        parts = urlsplit(str(url or ''))
+        if parts.scheme.lower() not in ('http', 'https'):
+            raise GitError(
+                'on a Git connection a remote is reached over HTTPS only: this remote is not an http(s) URL '
+                '(an SSH remote takes the ssh authentication type)'
+            )
+        return self.url_for(parts.path)
+
+    def headers(self) -> List[str]:
+        """
+        The headers each request of one operation carries: the label, the engine's token and the current binding.
+
+        Read as the operation starts, so the binding is the request's the
+        tool call is made in (``ai.egress.client.sent_binding``), as the
+        hooked clients read it per request.
+
+        Returns:
+            ``["x-rr-credential: <label>", "x-rr-engine: <token>", "x-rr-binding: <binding>"]``.
+        """
+        # Imported here: the stubbed unit suite loads this module without the engine's packages
+        from ai.egress.client import sent_binding
+        from ai.egress.label import BINDING_HEADER, CREDENTIAL_HEADER, ENGINE_HEADER
+
+        return [
+            f'{CREDENTIAL_HEADER}: {self._credential.key}',
+            f'{ENGINE_HEADER}: {self._credential.token}',
+            f'{BINDING_HEADER}: {sent_binding()}',
+        ]
+
+    def refusal(self, url: str, service: str) -> Optional[str]:
+        """
+        The egress proxy's own reason, when it refuses this repository's requests; None otherwise.
+
+        libgit2 reports only the status of a refused request ("unexpected
+        http status code: 403"). After a failure, one GET of the repository's
+        refs through the hooked client reads the proxy's refusal in its words
+        (``ai.egress.client.proxy_refusal``).
+
+        Args:
+            url: The repository's URL at the proxy.
+            service: ``git-upload-pack`` (a clone or fetch) or ``git-receive-pack`` (a push).
+
+        Returns:
+            The proxy's sentence, or None when the proxy did not refuse it or could not be asked.
+        """
+        from ai.egress.client import proxy_refusal
+
+        try:
+            response = self._client.get(f'{url}/info/refs', params={'service': service})
+            return proxy_refusal(response)
+        except Exception:  # noqa: BLE001 - the explanation is best effort: libgit2's own error still stands
+            return None
+
+
+def _tracking_ref(refspec: str, ref: str) -> Optional[str]:
+    """
+    Where a fetch refspec puts ``ref``: ``refs/remotes/origin/main`` for ``refs/heads/main`` under ``+refs/heads/*:refs/remotes/origin/*``.
+
+    Args:
+        refspec: A remote's fetch refspec.
+        ref: A reference on the remote.
+
+    Returns:
+        The local reference, or None when the refspec does not take ``ref``.
+    """
+    # Step 1: source and destination; a refspec with no destination updates nothing
+    src, _, dst = refspec.lstrip('+').partition(':')
+    if not dst:
+        return None
+
+    # Step 2: one "*" stands for the same text on both sides; otherwise the source is exact
+    if '*' in src:
+        head, _, tail = src.partition('*')
+        if ref.startswith(head) and ref.endswith(tail) and len(ref) >= len(head) + len(tail):
+            return dst.replace('*', ref[len(head) : len(ref) - len(tail)], 1)
+        return None
+    return dst if src == ref else None
+
+
+# ---------------------------------------------------------------------------
 # Helper utilities
 # ---------------------------------------------------------------------------
 
@@ -281,7 +480,7 @@ class GitRepo:
     repo_path:
         Absolute path to an existing local repository.
     auth_type:
-        One of ``"none"``, ``"token"``, ``"ssh"``.
+        One of ``"none"``, ``"token"``, ``"ssh"``, ``"connection"``.
     username:
         Git username for token auth.
     token:
@@ -290,6 +489,8 @@ class GitRepo:
         PEM-encoded SSH private key content for SSH auth.
     ssh_passphrase:
         Passphrase for the SSH key (may be empty).
+    route:
+        The Git connection at the egress proxy, in connection mode only.
 
     The gates are each call's: the destructive operations (force-push,
     force-deleting a branch) take ``safe_mode`` per call, and the node's
@@ -305,6 +506,7 @@ class GitRepo:
         token: str = '',
         ssh_key: str = '',
         ssh_passphrase: str = '',
+        route: Optional[ConnectionRoute] = None,
     ) -> None:
         """Configure the wrapper and optionally open an existing local repository.
 
@@ -317,6 +519,9 @@ class GitRepo:
             token: Personal access token or password for HTTPS authentication.
             ssh_key: PEM-encoded SSH private key content.
             ssh_passphrase: Passphrase for the SSH private key (may be empty).
+            route: The Git connection at the egress proxy (``auth_type``
+                ``"connection"``): every remote is reached through it. None in
+                every other mode, whose remotes are reached as before.
         """
         self._repo_path = repo_path
         self._auth_type = auth_type.lower()
@@ -324,6 +529,7 @@ class GitRepo:
         self._token = token
         self._ssh_key = ssh_key
         self._ssh_passphrase = ssh_passphrase
+        self._route = route
         self._repo: Optional[pygit2.Repository] = None
 
         if repo_path:
@@ -369,6 +575,9 @@ class GitRepo:
             cb = _TokenCallbacks(self._username, self._token)
         elif self._auth_type == 'ssh':
             cb = _SshCallbacks(self._ssh_key, self._ssh_passphrase)
+        elif self._route is not None:
+            # A Git connection: no credential of the node's, the proxy's headers on every request
+            cb = _Callbacks(self._route.headers())
         else:
             cb = _Callbacks()
 
@@ -384,6 +593,39 @@ class GitRepo:
         if self._repo is None:
             raise GitError('No repository loaded. Set repoPath in config or call clone first.')
         return self._repo
+
+    def _failure(self, what: str, url: Optional[str], service: str, exc: Exception) -> str:
+        """The message of a failed network operation: libgit2's reason, or on a connection the proxy's refusal.
+
+        Args:
+            what: The operation's own words (``"fetch failed"``).
+            url: The repository's URL at the proxy, on a connection; unused otherwise.
+            service: ``git-upload-pack`` or ``git-receive-pack``.
+            exc: libgit2's error.
+
+        Returns:
+            ``<what>: <libgit2's reason, credentials scrubbed>``, exactly as before
+            in every mode but the connection's; there, when the egress proxy
+            refused the repository, ``<what>: the egress proxy refused it: <its reason>``.
+        """
+        # Step 1: on a connection, one request reads the proxy's own reason, when it refused
+        if self._route is not None and url:
+            reason = self._route.refusal(url, service)
+            if reason:
+                return f'{what}: the egress proxy refused it: {reason}'
+        return f'{what}: {scrub_credentials(exc)}'
+
+    def _connected_remote(self, repo: pygit2.Repository, rem: Any) -> Any:
+        """The remote libgit2 is sent to on a connection: the named one, or an anonymous one at its proxy URL.
+
+        A clone this node made on the connection holds the proxy's URL as its
+        remote, used as it is. A local repository's remote names a host: an
+        anonymous remote at the proxy's URL for its path stands in for it,
+        and its configuration is never written.
+        """
+        if self._route.owns(rem.url):
+            return rem
+        return repo.remotes.create_anonymous(self._route.url_of_remote(rem.url))
 
     @staticmethod
     def _safe_guard(operation: str, safe_mode: bool) -> None:
@@ -436,15 +678,17 @@ class GitRepo:
         # Step 1: the destination must be new or empty
         self._refuse_occupied(path)
 
-        # Step 2: the clone, with the configuration's credentials
+        # Step 2: the clone, with the configuration's credentials; on a connection the repository's
+        # path at the proxy, which the clone keeps as its remote for the request's later calls
+        source = self._route.url_for(url) if self._route is not None else url
         with self._callbacks() as cb:
             try:
                 kwargs: Dict[str, Any] = {'callbacks': cb}
                 if branch:
                     kwargs['checkout_branch'] = branch
-                repo = pygit2.clone_repository(url, path, **kwargs)
+                repo = pygit2.clone_repository(source, path, **kwargs)
             except pygit2.GitError as exc:
-                raise GitError(f'Clone failed: {scrub_credentials(exc)}') from exc
+                raise GitError(self._failure('Clone failed', source, 'git-upload-pack', exc)) from exc
 
         # Step 3: the wrapper works on it from now on, before anything else is read from it
         self._repo = repo
@@ -951,12 +1195,17 @@ class GitRepo:
             rem = repo.remotes[remote]
         except KeyError:
             raise GitError(f'Remote {remote!r} not found') from None
+        # On a connection the remote at the proxy, given the named remote's refspecs (an anonymous
+        # one has none), so the same remote-tracking references are updated
+        target = self._connected_remote(repo, rem) if self._route is not None else rem
         with self._callbacks() as cb:
             refspecs = [f'refs/heads/{branch}:refs/remotes/{remote}/{branch}'] if branch else []
+            if target is not rem and not refspecs:
+                refspecs = list(rem.fetch_refspecs)
             try:
-                stats = rem.fetch(refspecs or None, callbacks=cb)
+                stats = target.fetch(refspecs or None, callbacks=cb)
             except pygit2.GitError as exc:
-                raise GitError(f'fetch failed: {scrub_credentials(exc)}') from exc
+                raise GitError(self._failure('fetch failed', target.url, 'git-upload-pack', exc)) from exc
         return {
             'remote': remote,
             'received_objects': stats.received_objects,
@@ -1017,16 +1266,27 @@ class GitRepo:
 
         prefix = '+' if force else ''
         refspec = f'{prefix}refs/heads/{target}:refs/heads/{target}'
+        # On a connection the remote at the proxy (see fetch)
+        sender = self._connected_remote(repo, rem) if self._route is not None else rem
         with self._callbacks() as cb:
             try:
-                rem.push([refspec], callbacks=cb)
+                sender.push([refspec], callbacks=cb)
             except pygit2.GitError as exc:
-                raise GitError(f'push failed: {scrub_credentials(exc)}') from exc
+                raise GitError(self._failure('push failed', sender.url, 'git-receive-pack', exc)) from exc
 
         # A reference the remote refused (a hook, a protected branch) is not pushed, though push returned
         if cb.refused:
             reasons = '; '.join(f'{ref}: {scrub_credentials(Exception(message))}' for ref, message in cb.refused)
             raise GitError(f'push rejected by the remote ({reasons}); nothing of it was pushed')
+
+        # An anonymous remote updates no remote-tracking reference: the named remote's are moved
+        # to what was pushed, as a push on the named remote moves them
+        if sender is not rem:
+            pushed = repo.references[f'refs/heads/{target}'].target
+            for spec in rem.fetch_refspecs:
+                tracking = _tracking_ref(spec, f'refs/heads/{target}')
+                if tracking:
+                    repo.references.create(tracking, pushed, force=True)
         return {'remote': remote, 'branch': target, 'status': 'pushed'}
 
     # ------------------------------------------------------------------

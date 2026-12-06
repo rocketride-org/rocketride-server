@@ -97,6 +97,13 @@ Error IFilterEndpoint::beginEndpoint(OPEN_MODE openMode_) noexcept {
     bool deleted = config.serviceConfig.lookup<bool>("deleted");
     if (deleted) return {};
 
+    // Connection mode: a save or a pipeline validation opens the node in
+    // CONFIG mode, where the server resolved no credential and the engine
+    // may have no proxy, so no client is built and nothing leaves. The
+    // client-secret mode signs in here as it always did
+    if (m_msConfig->m_viaConnection && openMode_ == OPEN_MODE::CONFIG)
+        return {};
+
     // Do not call beginEndpoint/endEndpoint for commitScan
     if (config.jobConfig["type"].asString() != task::commitScan::Task::Type) {
         auto ccode = createClient();
@@ -154,6 +161,17 @@ IFilterEndpoint::createClient() noexcept {
     // Start the endpoint
     std::shared_ptr<MsSharepointNode> msSharepointNode(
         new MsSharepointNode(m_msConfig));
+
+    // Connection mode: through the egress proxy, its URL, the label and the
+    // engine's token. With no credential or no proxy there is no client:
+    // never around the proxy, never a sign-in of the node's own
+    if (m_msConfig->m_viaConnection) {
+        auto credential = egress::nodeCredential(config);
+        if (!credential) return credential.ccode();
+        if (auto ccode = msSharepointNode->createConnection(*credential))
+            return ccode;
+        return msSharepointNode;
+    }
 
     // Parse it and get the keys, bucket, etc
     auto ccode = msSharepointNode->createConnection();

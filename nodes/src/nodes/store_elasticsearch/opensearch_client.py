@@ -30,11 +30,15 @@ Uses opensearch-py (~2.13.x).
 
 from __future__ import annotations
 
+import threading
 from typing import Any, Dict, List, Optional, Sequence
 
 from rocketlib import debug
 from opensearchpy import OpenSearch, helpers  # type: ignore
 
+from ai.egress.client import Credential
+
+from .backend import proxy_hop
 from .constants import (
     CONTENT_FIELD,
     DEFAULT_HIGHLIGHT_FRAGMENT_SIZE,
@@ -66,6 +70,101 @@ def _get_index_properties(mapping: Dict[str, Any], index: str) -> Dict[str, Any]
     """Extract properties dict from index get_mapping() response."""
     index_mappings = (mapping.get(index) or {}).get('mappings') or {}
     return index_mappings.get('properties') or {}
+
+
+#: The answer headers of the request that is failing, per thread (``_proxy_connection_class``).
+_failing = threading.local()
+
+#: The connection class built on first use (opensearch-py imported then, as the client is).
+_PROXY_CONNECTION: Optional[type] = None
+
+
+def _proxy_connection_class() -> type:
+    """
+    opensearch-py's urllib3 connection, keeping a failed answer's headers on the error it raises.
+
+    opensearch-py 3.2's ``Urllib3HttpConnection.perform_request`` raises a
+    ``TransportError`` for an answer that is not 2xx from the status, the
+    body and the content type only (``_raise_error``): the headers are
+    gone. The egress proxy marks its own refusal with ``x-rr-proxy:
+    refused`` (and its sentence in ``x-rr-proxy-error`` for a HEAD's
+    answer, which has no body), so without them a refusal reads as the
+    cluster's 403. On that path alone ``perform_request`` reads the headers
+    through ``get_response_headers`` just before ``_raise_error``, in the
+    same thread: the first keeps them for the thread, the second sets them
+    on the error as ``answer_headers``, which ``IGlobal`` reads as
+    ``ai.egress.client.proxy_refusal`` reads an httpx answer. Nothing else
+    changes: the pool, the TLS and ``retries=Retry(False)`` (no redirect
+    followed) are the base class's.
+
+    Returns:
+        The connection class.
+    """
+    global _PROXY_CONNECTION
+    if _PROXY_CONNECTION is not None:
+        return _PROXY_CONNECTION
+    from opensearchpy import TransportError, Urllib3HttpConnection  # type: ignore
+
+    class ProxyConnection(Urllib3HttpConnection):
+        """A urllib3 connection to the egress proxy whose errors carry the answer's headers."""
+
+        def get_response_headers(self, response: Any) -> Any:
+            """The answer's headers, lowercased, kept for the error the base class raises next."""
+            headers = super().get_response_headers(response)
+            _failing.headers = headers
+            return headers
+
+        def _raise_error(self, status_code: int, raw_data: Any, content_type: Optional[str] = None) -> None:
+            """Raise the base class's error, with the failed answer's headers on it."""
+            headers = getattr(_failing, 'headers', None) or {}
+            _failing.headers = None
+            try:
+                super()._raise_error(status_code, raw_data, content_type)
+            except TransportError as error:
+                error.answer_headers = headers
+                raise
+
+    _PROXY_CONNECTION = ProxyConnection
+    return ProxyConnection
+
+
+def connection_client(credential: Credential, **kwargs: Any) -> 'OpenSearchClient':
+    """
+    The OpenSearch client for the ``connection`` authentication: aimed at the egress proxy, with no user or password.
+
+    The node's ``opensearch`` connection holds the cluster's URL, its user
+    name and password: every request goes to the proxy's URL for the
+    connection (``credential.url``) carrying the label and the engine's
+    token (``credential.headers()``), and the proxy writes ``Authorization:
+    Basic`` with the connection's user and password on the way out, sending
+    on only the calls the type allows. The proxy's URL is split as the
+    Elasticsearch client on its connection splits it (``backend.proxy_hop``)
+    and given as a host mapping, its path the client's URL prefix, its port
+    always named (opensearch-py takes 9200 for a host with none). Read in
+    opensearch-py 3.2.0: the urllib3 connection opens a pool to the host it
+    is given and reads no ``HTTP(S)_PROXY``, and sends every request with
+    ``retries=Retry(False)``, so a redirect is returned, never followed: the
+    label and the token go to the proxy and nowhere else. The hop's TLS
+    context (``credential.verify``) is passed only for an https hop, and no
+    ``verify_certs``: the cluster's certificate is the proxy's to check (with
+    the connection's CA, when it has one). It is the node's own
+    ``OpenSearchClient`` given the host mapping and no user name, so it
+    passes ``http_auth=None``, as a node with no authentication does.
+
+    Args:
+        credential: The node's connection at the proxy (``self.server.credential()``).
+        **kwargs: More client options (the start check's ``max_retries`` ...).
+
+    Returns:
+        The client, which makes no request until it is used.
+    """
+    hop = proxy_hop(credential.url)
+    host = {'scheme': hop.scheme, 'host': hop.host, 'port': hop.port, 'url_prefix': hop.path}
+    options: Dict[str, Any] = {'headers': credential.headers(), 'connection_class': _proxy_connection_class()}
+    if hop.https:
+        options['use_ssl'] = True
+        options['ssl_context'] = credential.verify
+    return OpenSearchClient(host=host, **options, **kwargs)
 
 
 class OpenSearchClient:

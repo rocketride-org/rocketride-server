@@ -16,10 +16,10 @@
 		"pipedrive.apiToken": {
 			"type": "string",
 			"title": "API Token",
-			"description": "Pipedrive API token (Settings -> Personal preferences -> API), or an OAuth access token. Tokens starting with a JWT-style prefix are sent as a Bearer header; everything else is sent as the api_token query parameter.",
+			"description": "Pipedrive API token (Settings -> Personal preferences -> API), or an OAuth access token. Tokens starting with a JWT-style prefix are sent as a Bearer header; everything else is sent as the api_token query parameter. Leave empty to use the node's Pipedrive connection (Settings > Agent Connections).",
 			"secret": true,
 			"env": "ROCKETRIDE_PIPEDRIVE_TOKEN",
-			"required": true
+			"optional": true
 		},
 		"pipedrive.companyDomain": {
 			"type": "string",
@@ -94,6 +94,18 @@
 		}
 	},
 	"properties": ["type", "pipedrive.apiToken", "pipedrive.companyDomain", "pipedrive.readOnly", "pipedrive.toolGroups", "pipedrive.allowRawRequest"],
+	//
+	// Optional:
+	//		The connection a node with no API token reaches Pipedrive with: a
+	//		keyring connection of the shared "pipedrive" type
+	//		(core/services.credentials.json), which holds a personal API token
+	//		and the company's subdomain. It applies only when apiToken is empty
+	//		(a ${...} reference counts as set): a node with its own token sends
+	//		it as before and is asked for no connection. On the connection the
+	//		egress proxy sends each request to https://<company>.pipedrive.com
+	//		with the token in x-api-token; the node's companyDomain is not read.
+	//
+	"credentials": { "type": "pipedrive", "when": { "apiToken": [null] } },
 	"legacy": {
 		"selector": "profile",
 		"default": "default",

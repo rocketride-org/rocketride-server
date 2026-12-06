@@ -42,6 +42,20 @@ Error MsSharepointNode::createConnection() noexcept {
     return {};
 }
 
+//-----------------------------------------------------------------
+/// @details
+///		Connection mode: the client on the egress proxy for the node's
+///		microsoft connection, in place of the sign-in (MsNode::connect)
+///	@param[in]	credential
+///		The node's credential (egress::nodeCredential)
+///	@returns
+///		Error
+//-----------------------------------------------------------------
+Error MsSharepointNode::createConnection(
+    const egress::NodeCredential &credential) noexcept {
+    return connect(credential);
+}
+
 //------------------------------------------------------------------
 /// @details
 ///		Get upload Session for file upload
@@ -126,6 +140,51 @@ Error MsSharepointNode::uploadFile(const Entry *entry, const Text &siteId,
     // Get the file path, path format "/siteName/filepath"
     file::Path filePathUpload = filePath.subpth(FILE_PATH_POS);
     encodedPath = urlEncode(filePathUpload.str(), true);
+
+    // Connection mode: the file, then its times, as two requests the
+    // microsoft connection allows (PUT .../root:/<path>:/content, then PATCH
+    // .../root:/<path>). Its rules refuse $batch, whose body names requests
+    // no rule could judge. Each is checked: a failed one fails the object
+    if (m_viaProxy) {
+        const Text itemUrl =
+            Text("sites/" + siteId + "/drive/root:/" + encodedPath);
+        const Text contentUrl = Text(itemUrl + ":/content");
+
+        http_headers putHeader;
+        putHeader.set_content_type(U_STRING_T("application/octet-stream"));
+        const RequestCallBack putCallBack =
+            [this, &contentUrl, &body,
+             &putHeader]() -> ErrorOr<const http_response> {
+            return request(methods::PUT, contentUrl, body, putHeader);
+        };
+        if (auto put = requestWithCallBack(putCallBack, CODES_FOR_FILE_CREATED,
+                                           SHAREPOINT_MAX_RETRIES);
+            put.hasCcode())
+            return MONERR(warning, Ec::Warning, "Items not uploaded");
+
+        web::json::value fileSystemInfo;
+        fileSystemInfo[U_STRING_T("lastModifiedDateTime")] =
+            web::json::value::string(U_STRING_T(ap::time::formatDateTime(
+                entry->modifyTime.get(), ap::time::ISO_8601_DATE_TIME_FMT)));
+        fileSystemInfo[U_STRING_T("createdDateTime")] =
+            web::json::value::string(U_STRING_T(ap::time::formatDateTime(
+                entry->createTime.get(), ap::time::ISO_8601_DATE_TIME_FMT)));
+        web::json::value times;
+        times[U_STRING_T("fileSystemInfo")] = fileSystemInfo;
+
+        http_headers patchHeader;
+        patchHeader.set_content_type(U_STRING_T("application/json"));
+        const RequestCallBack patchCallBack =
+            [this, &itemUrl, &times,
+             &patchHeader]() -> ErrorOr<const http_response> {
+            return request(methods::PATCH, itemUrl, times, patchHeader);
+        };
+        if (auto patch = requestWithCallBack(patchCallBack, CODE_FOR_OK,
+                                             SHAREPOINT_MAX_RETRIES);
+            patch.hasCcode())
+            return MONERR(warning, Ec::Warning, "Items not uploaded");
+        return {};
+    }
 
     utility::string_t batchUrl = utility::string_t() + U_STRING_T("$batch");
 
@@ -437,17 +496,14 @@ ErrorOr<Text> MsSharepointNode::getSiteId(const Text &siteName) noexcept {
             return MONERR(warning, Ec::Warning,
                           "Site lookup stopped after", SHAREPOINT_MAX_PAGES,
                           "pages of sites without finding", siteName);
-        auto tempClient =
-            graphClient(graphText(responseValues, "@odata.nextLink"),
-                        "a next page's link", getHttpConfig());
-        if (!tempClient) return tempClient.ccode();
+        // Through the proxy in the connection mode, else a client of its own
+        // on the link with the token, as always (no renewal here, as before)
+        auto requestCallBackNextLink = nextPageRequest(
+            graphText(responseValues, "@odata.nextLink"), false);
+        if (!requestCallBackNextLink) return requestCallBackNextLink.ccode();
         http_response responseNextLink;
-        const RequestCallBack requestCallBackNextLink =
-            [this, &tempClient]() -> ErrorOr<const http_response> {
-            return request(**tempClient, methods::GET);
-        };
 
-        auto ccode = requestWithCallBack(requestCallBackNextLink, CODE_FOR_OK,
+        auto ccode = requestWithCallBack(*requestCallBackNextLink, CODE_FOR_OK,
                                          SHAREPOINT_MAX_RETRIES);
         if (ccode.hasCcode())
             return MONERR(warning, Ec::Warning, "Site id failed");
@@ -598,17 +654,14 @@ ErrorOr<const std::list<Text>> MsSharepointNode::getItemIds(
             return MONERR(warning, Ec::Warning, "Item lookup stopped after",
                           SHAREPOINT_MAX_PAGES, "pages");
         http_request requestNextLink(methods::GET);
-        auto tempClient =
-            graphClient(graphText(responseValues, "@odata.nextLink"),
-                        "a next page's link", getHttpConfig());
-        if (!tempClient) return tempClient.ccode();
+        // Through the proxy in the connection mode, else a client of its own
+        // on the link with the token, as always (no renewal here, as before)
+        auto requestCallBackNextLink = nextPageRequest(
+            graphText(responseValues, "@odata.nextLink"), false);
+        if (!requestCallBackNextLink) return requestCallBackNextLink.ccode();
         http_response responseNextLink;
-        const RequestCallBack requestCallBackNextLink =
-            [this, &tempClient]() -> ErrorOr<const http_response> {
-            return request(**tempClient, methods::GET);
-        };
 
-        auto ccode = requestWithCallBack(requestCallBackNextLink, CODE_FOR_OK,
+        auto ccode = requestWithCallBack(*requestCallBackNextLink, CODE_FOR_OK,
                                          SHAREPOINT_MAX_RETRIES);
         if (ccode.hasCcode())
             return MONERR(warning, Ec::Warning, "Items not found");
@@ -803,7 +856,9 @@ Error MsSharepointNode::getItemsAndFolders(
 }
 ErrorOr<const std::list<DriveInfo>> MsSharepointNode::getAllDrives(
     const Text &siteId) noexcept {
-    if (m_msConfig->m_expires_at <= std::time(0))
+    // The client-secret mode's token, renewed when it has expired; the
+    // connection mode has none (the proxy signs in)
+    if (!m_viaProxy && m_msConfig->m_expires_at <= std::time(0))
         if (auto ccode = requestToken()) return ccode;
 
     std::list<DriveInfo> drives;
@@ -840,7 +895,9 @@ ErrorOr<const std::list<DriveInfo>> MsSharepointNode::getAllDrives(
 ///		list of all the sites
 //------------------------------------------------------------------
 ErrorOr<const std::list<SiteInfo>> MsSharepointNode::getAllSites() noexcept {
-    if (m_msConfig->m_expires_at <= std::time(0))
+    // The client-secret mode's token, renewed when it has expired; the
+    // connection mode has none (the proxy signs in)
+    if (!m_viaProxy && m_msConfig->m_expires_at <= std::time(0))
         if (auto ccode = requestToken()) return ccode;
 
     std::list<SiteInfo> sites;

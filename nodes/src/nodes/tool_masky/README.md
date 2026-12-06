@@ -201,7 +201,7 @@ Required `avatar_id`. Only available when **Allow deletion** (`allowDelete`) is 
 
 ## Configuration
 
-Supply the API key, choose the pipeline action, and set the defaults used when a call or record names no avatar or look.
+Supply the API key (or leave it empty to use a Masky connection; see [Authentication](#authentication)), choose the pipeline action, and set the defaults used when a call or record names no avatar or look.
 
 ### Pipeline Action
 
@@ -256,7 +256,11 @@ Live only: an existing conversation slug (`c-..`); every record of every caller 
 
 ## Authentication
 
-Provide a Masky API key (`mky_...`) from <https://masky.ai/developer> in **API Key**. If the field is blank, the node reads `ROCKETRIDE_MASKY_KEY` from the engine host's environment; in a pipeline file you can also write `"apikey": "${ROCKETRIDE_MASKY_KEY}"`, which resolves from the server's environment and your stored secrets. The node does not start without a key, never logs it, and clears it when the pipeline ends.
+Provide a Masky API key (`mky_...`) from <https://masky.ai/developer> in **API Key**. In a pipeline file you can also write `"apikey": "${ROCKETRIDE_MASKY_KEY}"`, which resolves from the server's environment and your stored secrets; the node itself reads no process environment variable. With a key set, the node sends it to Masky itself, never logs it, and clears it when the pipeline ends.
+
+### Connection
+
+Leave **API Key** empty and the node reaches Masky through a **Masky** connection (Settings > Agent Connections) instead, chosen in the node's credentials. The node then holds no key: the connection holds a Masky API key, and the egress proxy writes it into each request to Masky's API as `Authorization: Bearer`. The connection reaches only the calls this node makes (avatars, voices, looks, the stream identity, renders, live conversations and agent bindings), and its Test reads the key's own avatars. On a connection the hidden **API base URL** is not read: the connection's optional **Custom endpoint** points it at another Masky deployment, such as a staging environment (give the origin only, `https://staging.example.com`, because the node's paths carry `/api`). A key that is set, its own value or a `${ROCKETRIDE_...}` reference, keeps the node on that key, and no connection is asked for. Finished media is downloaded from its signed URL directly in both modes, with no key.
 
 ## Notes
 
@@ -270,7 +274,7 @@ A look's `look_id` is Masky's asset id. The avatar's primary profile image has n
 
 ### What a call keeps
 
-A call is one request through the pipeline: one agent run, or one call of the pipeline with its records. Each call keeps its own image receipts, the details of the jobs it started, the conversations it created or looked up and the avatar owners it resolved, and they last only as long as the call. Callers whose node configuration is identical (the same key and base URL) share one Masky client and one read of Masky's public pricing, because both come from that configuration, but never each other's images, jobs or conversations. The live action's own conversation is the one thing kept past the call, in the caller's node state (see [The caller's live conversation](#the-callers-live-conversation)). A later call still checks a speak or video job with `get_generation`, which asks Masky; its receipt then has `estimated_credits` null, and a video's `elapsed_sec` is 0, because those came from the call that started the job.
+A call is one request through the pipeline: one agent run, or one call of the pipeline with its records. Each call keeps its own image receipts, the details of the jobs it started, the conversations it created or looked up and the avatar owners it resolved, and they last only as long as the call. Callers whose node configuration is identical (the same key and base URL, or the same connection) share one Masky client and one read of Masky's public pricing, because both come from that configuration, but never each other's images, jobs or conversations. The live action's own conversation is the one thing kept past the call, in the caller's node state (see [The caller's live conversation](#the-callers-live-conversation)). A later call still checks a speak or video job with `get_generation`, which asks Masky; its receipt then has `estimated_credits` null, and a video's `elapsed_sec` is 0, because those came from the call that started the job.
 
 ### Cost and speed
 
@@ -282,7 +286,7 @@ A call is one request through the pipeline: one agent run, or one call of the pi
 
 ### The caller's live conversation
 
-With **Conversation** blank, the live action's conversation is the caller's working area. The node creates it on the caller's first record and keeps its slug and id in the caller's node state (key `tool_masky.conversation.<digest of the account, Default Avatar and Default Look>`), so all of that caller's requests, in any pipeline with the same Masky account, avatar and look, go to the same conversation, and no other caller's ever do. Each request finds it again by its slug, and a conversation Masky no longer has (deleted, for example with `delete_conversation`) is replaced by a new one, saved in its place. The read, the check and the save run under the state's lock, so two requests of one caller starting together make one conversation. The saved conversation is kept for seven days after its last use, the longest node state keeps a value; after that the caller's next record starts a new one. A configured **Conversation** always wins and nothing is saved for the caller.
+With **Conversation** blank, the live action's conversation is the caller's working area. The node creates it on the caller's first record and keeps its slug and id in the caller's node state (key `tool_masky.conversation.<digest of the account, Default Avatar and Default Look>`, the account being a digest of the key and base URL, or of the connection's stable id on a connection), so all of that caller's requests, in any pipeline with the same Masky account, avatar and look, go to the same conversation, and no other caller's ever do. Each request finds it again by its slug, and a conversation Masky no longer has (deleted, for example with `delete_conversation`) is replaced by a new one, saved in its place. The read, the check and the save run under the state's lock, so two requests of one caller starting together make one conversation. The saved conversation is kept for seven days after its last use, the longest node state keeps a value; after that the caller's next record starts a new one. A configured **Conversation** always wins and nothing is saved for the caller.
 
 ### Live conversations
 

@@ -41,9 +41,24 @@
 	// Optional:
 	//		Local property definitions. The app registration lives in the
 	//		"parameters" group, which is where the C++ node reads it; the
-	//		client secret is a secret the account variable supplies.
+	//		client secret is a secret the account variable supplies. With
+	//		authMode "connection" the node signs in with its microsoft
+	//		connection instead (see "credentials"), and reads no client id
+	//		or secret: the two are not required, so a pipe in that mode
+	//		leaves them empty (the client-secret mode's node still refuses
+	//		either missing when it starts). The tenant is required in both.
 	//
 	"propertyDefinitions": {
+		"ms.authMode": {
+			"type": "string",
+			"title": "Sign in with",
+			"description": "How the node signs in to Microsoft Graph: with the app registration's client id and secret below (the default), or with a SharePoint (app) connection (Settings > Agent Connections), which holds the app's client id and secret so the node never sees them. The tenant below is the node's in both, and a connection must be for that tenant.",
+			"default": "settings",
+			"enum": [
+				["settings", "The client id and secret below"],
+				["connection", "A SharePoint (app) connection"]
+			]
+		},
 		"ms.tenant": {
 			"type": "string",
 			"title": "Tenant",
@@ -52,16 +67,14 @@
 		"ms.clientId": {
 			"type": "string",
 			"title": "Client id",
-			"description": "Application (client) id.",
-			"required": true
+			"description": "Application (client) id."
 		},
 		"ms.clientSecret": {
 			"type": "string",
 			"title": "Client secret",
 			"description": "Application client secret.",
 			"secret": true,
-			"env": "ROCKETRIDE_SHAREPOINT_CLIENT_SECRET",
-			"required": true
+			"env": "ROCKETRIDE_SHAREPOINT_CLIENT_SECRET"
 		}
 	},
 	//
@@ -71,6 +84,7 @@
 	"properties": [
 		"type",
 		"source.mode",
+		"ms.authMode",
 		{
 			"name": "parameters",
 			"properties": [
@@ -91,5 +105,23 @@
 			"description": "Example path: sitename/drivename/folder/*",
 			"item": "Pipe.exclude.path"
 		}
-	]
+	],
+	//
+	// Optional:
+	//		The connection mode (authMode "connection" only): a keyring
+	//		connection of the shared "microsoft" type
+	//		(core/services.credentials.json), which holds the tenant, the
+	//		app's client id and its secret. Every Graph request goes to the
+	//		egress proxy, which signs in with them and writes the token; the
+	//		node holds none of them. Every other mode, the default included,
+	//		is a node with no credential, signing in as it always did. The
+	//		tenant stays the node's (the endpoint's key, unchanged): a start or
+	//		a validation refuses a connection for another tenant, naming
+	//		both (matches)
+	//
+	"credentials": {
+		"type": "microsoft",
+		"when": { "authMode": ["connection"] },
+		"matches": { "tenantId": "parameters.tenant" }
+	}
 }

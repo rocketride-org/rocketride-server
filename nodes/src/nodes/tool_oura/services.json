@@ -14,20 +14,33 @@
 	"lanes": {},
 	//
 	// Optional:
-	//		Local property definitions. The access token is a required secret the
-	//		account variable supplies.
+	//		Local property definitions. The access token is a secret the account
+	//		variable supplies; with none set, the node runs on its Oura connection
+	//		(see "credentials").
 	//
 	"propertyDefinitions": {
 		"oura.token": {
 			"type": "string",
 			"title": "Access Token",
-			"description": "Oura API bearer token: an OAuth2 access token from a registered app at cloud.ouraring.com (personal access tokens were deprecated in Dec 2025; previously issued ones still work). Grants read-only access to the token owner's data.",
+			"description": "Oura API bearer token: an OAuth2 access token from a registered app at cloud.ouraring.com (personal access tokens were deprecated in Dec 2025; previously issued ones still work). Grants read-only access to the token owner's data. Leave empty to use the node's Oura connection (Settings > Agent Connections).",
 			"secret": true,
 			"env": "ROCKETRIDE_OURA_TOKEN",
-			"required": true
+			"optional": true
 		}
 	},
 	"properties": ["type", "oura.token"],
+	//
+	// Optional:
+	//		The connection the node reaches Oura with when it holds no token: a
+	//		keyring connection of the shared "oura" type
+	//		(core/services.credentials.json), which holds the access token. It
+	//		applies only when no token is set (null: absent, or empty once
+	//		resolved; a ${...} reference counts as set until the run resolves it):
+	//		a node with a token of its own needs no connection and runs as before.
+	//		Each level (a person, a team, the workspace) chooses a connection for
+	//		the node, and the egress proxy writes its token into each request.
+	//
+	"credentials": { "type": "oura", "when": { "token": [null] } },
 	"legacy": {
 		"selector": "profile",
 		"default": "default",

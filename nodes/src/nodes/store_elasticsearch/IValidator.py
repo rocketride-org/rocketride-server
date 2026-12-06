@@ -43,7 +43,7 @@ from rocketlib import IValidatorBase, warning
 from ai.common.config import warn_if_credential_unresolved
 
 from .backend import resolve_backend
-from .constants import BACKEND_OPENSEARCH, CONNECTION_PROFILES
+from .constants import BACKEND_OPENSEARCH, CONNECTION_PROFILES, OPENSEARCH_CONNECTION_AUTH
 
 # Index/collection name: 1-255 chars, lowercase letters, digits, . _ - ; no /
 INDEX_NAME_RE = re.compile(r'^[a-z0-9._-]{1,255}$')
@@ -130,10 +130,19 @@ def check_opensearch(config: Mapping) -> None:
     text is a problem too: the resolver skips the type check for a value
     holding a ${...}, a list or dict holding one included.
 
+    The OpenSearch connection (``OPENSEARCH_CONNECTION_AUTH``) reads no
+    Host: its cluster's URL is the connection's, so an empty Host is no
+    problem there. Its collection must also start with a letter or a digit:
+    the ``opensearch`` connection lets through no call to a hidden or system
+    index (a name starting with ``.``), and OpenSearch refuses a name
+    starting with ``_`` or ``-`` in any case. Basic and no authentication
+    are checked as before.
+
     Args:
         config: The resolved node config (host, collection, auth; username on the basic branch).
     """
     use_auth = config['auth'] == 'basic'
+    on_connection = config['auth'] in OPENSEARCH_CONNECTION_AUTH
     fields = [('Host', config['host']), ('Collection name', config['collection'])]
     if use_auth:
         fields.append(('Username', config['username']))
@@ -145,7 +154,7 @@ def check_opensearch(config: Mapping) -> None:
     collection = (config['collection'] or '').strip()
     username = (config['username'] or '').strip() if use_auth else None
 
-    if not host:
+    if not host and not on_connection:
         warning('Host is required for OpenSearch')
         return
     if collection and not INDEX_NAME_RE.fullmatch(collection):
@@ -153,6 +162,11 @@ def check_opensearch(config: Mapping) -> None:
         return
     if use_auth and not username:
         warning('Username is required when basic auth is enabled')
+    if on_connection and collection and not collection[0].isalnum():
+        warning(
+            'Collection name must start with a lowercase letter or a digit on an OpenSearch connection: '
+            'the connection reaches no hidden or system index'
+        )
 
 
 class IValidator(IValidatorBase):

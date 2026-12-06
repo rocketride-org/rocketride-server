@@ -32,6 +32,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import httpx
 import pytest
 
 # ---------------------------------------------------------------------------
@@ -412,7 +413,7 @@ def test_date_helpers_reject_non_iso_types():
 
 
 # ---------------------------------------------------------------------------
-# IGlobal token: the node config only (a ${ROCKETRIDE_OURA_TOKEN} reference per call)
+# IGlobal token: the node config only (a ${ROCKETRIDE_OURA_TOKEN} reference per call); none means the connection
 # ---------------------------------------------------------------------------
 
 
@@ -432,17 +433,58 @@ def test_begin_global_reads_and_strips_the_configured_token():
         assert _begin({'token': '  cfg-token  '}).token == 'cfg-token'
 
 
+def _begin_on_connection(conn_config):
+    """Start the node's IGlobal on a config with no token: return it, and how often it asked for its connection."""
+    import types
+
+    asked = []
+    credential = types.SimpleNamespace(name='the connection')
+    server = types.SimpleNamespace(credential=lambda: asked.append(1) or credential)
+    client = MagicMock()
+    with (
+        patch.object(glb_mod.IGlobal, 'server', server, create=True),
+        patch('ai.egress.client.http_client', return_value=client) as built,
+    ):
+        glb = _begin(conn_config)
+    built.assert_called_once_with(credential)
+    assert glb.client is client
+    return glb, len(asked)
+
+
 def test_begin_global_has_no_process_env_fallback():
-    from rocketlib.config import ConfigError
-
+    """No token in the config: the variable on the host is not read, and the node takes its connection."""
     with patch.dict('os.environ', {'ROCKETRIDE_OURA_TOKEN': 'env-token'}):
-        with pytest.raises(ConfigError, match='"token" is required'):
-            _begin({})
+        glb, asked = _begin_on_connection({})
+    assert glb.token == '' and asked == 1
 
 
-def test_begin_global_rejects_a_whitespace_only_token():
-    with pytest.raises(Exception, match='token is required'):
-        _begin({'token': '   '})
+def test_begin_global_reads_a_whitespace_only_token_as_none():
+    """Whitespace is no token (as the server's credentials.when reads it): the node takes its connection."""
+    glb, asked = _begin_on_connection({'token': '   '})
+    assert glb.token == '' and asked == 1
+
+
+def test_begin_global_with_a_token_asks_for_no_connection():
+    """Token mode: no credential is asked for, no client is built, and calls carry the token as before."""
+    import types
+
+    def refused():
+        raise AssertionError('token mode asked for a connection')
+
+    with patch.object(glb_mod.IGlobal, 'server', types.SimpleNamespace(credential=refused), create=True):
+        glb = _begin({'token': 'cfg-token'})
+    assert glb.token == 'cfg-token' and glb.client is None
+    inst = inst_mod.IInstance.__new__(inst_mod.IInstance)
+    inst.IGlobal = glb
+    assert inst._auth() == 'cfg-token'
+
+
+def test_end_global_closes_the_connections_client():
+    glb, _ = _begin_on_connection({})
+    client = glb.client
+    glb.endGlobal()
+    client.close.assert_called_once_with()
+    assert glb.client is None and glb.token == ''
 
 
 # ---------------------------------------------------------------------------
@@ -713,6 +755,70 @@ def test_call_connection_error_survives_retry_as_request_failed():
     with patch.object(mod, 'get_with_retry', side_effect=mod.requests.ConnectionError('boom')):
         with pytest.raises(ValueError, match='request failed'):
             mod.call('tok', '/usercollection/daily_sleep')
+
+
+def _status_error(response):
+    """The httpx error get_with_retry raises for a final error status through a client, carrying ``response``."""
+    return httpx.HTTPStatusError('error status', request=httpx.Request('GET', 'http://proxy/x'), response=response)
+
+
+def test_call_on_the_connection_sends_through_the_client_with_no_token():
+    """Connection mode: the path goes to the control's client, no Authorization rides along, None params dropped."""
+    fake = MagicMock(return_value=_resp(200, {'data': []}))
+    client = httpx.Client()
+    try:
+        with patch.object(mod, 'get_with_retry', fake):
+            assert mod.call(
+                client, '/usercollection/daily_sleep', params={'start_date': '2026-07-01', 'next_token': None}
+            ) == {'data': []}
+    finally:
+        client.close()
+    (path,) = fake.call_args.args
+    kwargs = fake.call_args.kwargs
+    assert path == '/usercollection/daily_sleep'
+    assert kwargs['client'] is client
+    assert {name.lower() for name in kwargs['headers']} == {'accept'}
+    assert kwargs['params'] == {'start_date': '2026-07-01'}
+
+
+def test_call_on_the_connection_maps_ouras_error_as_token_mode_does():
+    err = _status_error(httpx.Response(401, json={'detail': 'invalid token'}))
+    client = httpx.Client()
+    try:
+        with patch.object(mod, 'get_with_retry', side_effect=err):
+            with pytest.raises(ValueError, match='authentication failed'):
+                mod.call(client, '/usercollection/daily_sleep')
+    finally:
+        client.close()
+
+
+def test_call_on_the_connection_names_a_refusal_by_the_egress_proxy():
+    refusal = httpx.Response(
+        403,
+        headers={'x-rr-proxy': 'refused'},
+        json={'error': 'request_not_allowed', 'message': 'The oura credential does not allow this request'},
+    )
+    client = httpx.Client()
+    try:
+        with patch.object(mod, 'get_with_retry', side_effect=_status_error(refusal)):
+            with pytest.raises(ValueError) as exc_info:
+                mod.call(client, '/usercollection/daily_sleep')
+    finally:
+        client.close()
+    assert str(exc_info.value) == (
+        'Oura request refused by the egress proxy: The oura credential does not allow this request'
+    )
+
+
+def test_call_on_the_connection_names_a_transport_failure_by_type_only():
+    client = httpx.Client()
+    try:
+        with patch.object(mod, 'get_with_retry', side_effect=httpx.ConnectError('refused by 127.0.0.1:7480')):
+            with pytest.raises(ValueError) as exc_info:
+                mod.call(client, '/usercollection/daily_sleep')
+    finally:
+        client.close()
+    assert str(exc_info.value) == 'Oura request failed (ConnectError)'
 
 
 def test_call_non_json_success_body_raises():

@@ -79,7 +79,8 @@ authentication first if that runtime clone needs a private remote.
 ### Authentication Type
 
 Choose `none` for public repositories, `token` for HTTPS username-and-token credentials,
-or `ssh` for an SSH key. An unrecognized value falls back to `none` with a warning;
+`ssh` for an SSH key, or `connection` for HTTPS through a Git connection whose token the
+node never holds (see **Connection** below). An unrecognized value falls back to `none` with a warning;
 missing credentials for the selected authenticated mode also warn, so correct them before an
 agent starts remote work.
 
@@ -103,6 +104,20 @@ analysis-only agents.
 For HTTPS, set **Authentication Type** to `token`, then provide **Username** and
 **Token / Password**. For SSH, select `ssh` and provide the PEM private key plus an optional
 passphrase. Secret fields are stored as secure configuration fields.
+
+**Connection.** Set **Authentication Type** to `connection` to keep the token out of the
+pipeline: a Git connection (Settings > Agent Connections) holds the server's address
+(`https://github.com`, no path), a user name (`git` by default; Bitbucket takes your
+username, or `x-token-auth` for an access token) and the token, and the egress proxy writes
+them into each of git's HTTPS requests as HTTP Basic. The token, username and SSH fields are
+not used in this mode, and every other mode works exactly as before. The connection names its
+server and the node cannot tell another host from it, so in this mode a remote repository is
+its **path** on that server (`acme/tools.git`), in **Repository Path** and for `clone`: a URL
+with a host is refused. A local repository is an absolute path, opened in place; its remotes
+are reached on the connection's server by their URL's path (their host is not checked). The
+connection reaches only git's smart HTTP calls (a repository's refs, fetch and push), every
+repository the token can, so scope the token to the repositories the agent needs. SSH remotes,
+git:// remotes and a repository on another server need the `token`, `ssh` or `none` mode.
 
 ## Notes
 
@@ -332,6 +347,12 @@ If the key has a passphrase, set `sshPassphrase` as well.
 
 The key content is written to a temporary file with `chmod 0400` during remote operations
 and deleted immediately after.
+
+### Git connection (HTTPS)
+
+Set `authType: connection` and choose a Git connection for the node; the pipeline holds no
+token. `repoPath` and `clone` take the repository's path on the connection's server
+(`acme/tools.git`), never a URL.
 
 ---
 

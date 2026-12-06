@@ -45,6 +45,7 @@ from .constants import (
     CONNECTION_PROFILES,
     DEFAULT_HIGHLIGHT_FRAGMENT_SIZE,
     MODE_VSTORE,
+    OPENSEARCH_CONNECTION_AUTH,
 )
 
 # The start check's own bound, in seconds: the save-time probe it replaces gave
@@ -115,8 +116,12 @@ def _proxy_refusal(e: BaseException) -> str | None:
 
     elasticsearch-py raises an ``ApiError`` for any answer that is not 2xx,
     holding the answer's headers (``meta.headers``) and its parsed body
-    (``body``): a refusal is the proxy's when it carries ``x-rr-proxy:
-    refused``, which the relay strips from every upstream answer. Read as
+    (``body``); opensearch-py raises a ``TransportError`` holding its status
+    (``status_code``) and parsed body (``info``), to which the OpenSearch
+    client on its connection adds the answer's headers
+    (``answer_headers``, ``opensearch_client._proxy_connection_class``). A
+    refusal is the proxy's when it carries ``x-rr-proxy: refused``, which
+    the relay strips from every upstream answer. Read as
     :func:`ai.egress.client.proxy_refusal` reads an httpx answer: the body's
     sentence, else ``x-rr-proxy-error`` (a HEAD's answer has no body). The
     sentence names the connection's type and what was refused, never a key,
@@ -133,11 +138,15 @@ def _proxy_refusal(e: BaseException) -> str | None:
     while current is not None and depth < 8:
         meta = getattr(current, 'meta', None)
         headers = getattr(meta, 'headers', None)
+        body = getattr(current, 'body', None)
+        status = getattr(meta, 'status', 0)
+        if headers is None:
+            # opensearch-py's error, its headers kept by the connection to the proxy
+            headers = getattr(current, 'answer_headers', None)
+            body = getattr(current, 'info', None) if headers is not None else None
+            status = getattr(current, 'status_code', 0) if headers is not None else 0
         if headers is not None and hasattr(headers, 'get'):
-            body = getattr(current, 'body', None)
-            answer = SimpleNamespace(
-                headers=headers, status_code=getattr(meta, 'status', 0), json=lambda body=body: body
-            )
+            answer = SimpleNamespace(headers=headers, status_code=status, json=lambda body=body: body)
             reason = proxy_refusal(answer)
             if reason:
                 return reason
@@ -233,6 +242,12 @@ class IGlobal(IGlobalBase):
 
     def _begin_opensearch(self, config: Mapping) -> None:
         """Open the OpenSearch client and load the search options."""
+        # The OpenSearch connection (the service's credentials.when names the same value) is its
+        # own path; basic and no authentication run below exactly as before
+        if config['auth'] in OPENSEARCH_CONNECTION_AUTH:
+            self._begin_opensearch_connection(config)
+            return
+
         from .opensearch_client import OpenSearchClient
 
         use_auth = config['auth'] == 'basic'
@@ -291,6 +306,51 @@ class IGlobal(IGlobalBase):
         self._load_search_flags(config)
         debug(f'OpenSearch beginGlobal host={self.host} collection={self.collection}')
 
+    def _begin_opensearch_connection(self, config: Mapping) -> None:
+        """
+        Open the OpenSearch client on the node's OpenSearch connection and load the search options.
+
+        The connection holds the cluster's URL, user name and password: the
+        client goes to the egress proxy with the connection's label and no
+        credential (``opensearch_client.connection_client``), and the proxy
+        writes ``Authorization: Basic``. The node's root Host, user name and
+        password are not read. The start check is the one the other modes
+        make (one attempt, ``START_CHECK_TIMEOUT``, on a probe client closed
+        after it), its sentences naming the connection, and a call the proxy
+        refuses is named in the proxy's own words.
+
+        Args:
+            config: The resolved node config.
+        """
+        from .opensearch_client import connection_client
+
+        credential = self.server.credential()
+        self.host = ''
+        self.collection = (config['collection'] or '').strip()
+        self.mode = config['mode']
+        # The vector-store branch carries the dimension and the score
+        self.vector_dim = int(config['dim']) if 'dim' in config else 0
+        self.score = float(config['score']) if 'score' in config else 0.0
+        debug(f'OpenSearch client init on the connection collection={self.collection}')
+        self.client = connection_client(credential)
+
+        # The probe of the other modes: its own client, one attempt, closed after it
+        probe = connection_client(credential, max_retries=0, retry_on_status=(), retry_on_timeout=False)
+        field = 'OpenSearch connection'
+        try:
+            client = probe.client
+            self._check_reachable(
+                lambda: client.info(request_timeout=START_CHECK_TIMEOUT),
+                "OpenSearch: OpenSearch refused the sign-in: check the node's " + field,
+                "OpenSearch: could not reach OpenSearch ({reason}): check the node's " + field,
+                "OpenSearch: the egress proxy refused the request ({reason}): check the node's " + field,
+            )
+        finally:
+            probe.close()
+
+        self._load_search_flags(config)
+        debug(f'OpenSearch beginGlobal on the connection collection={self.collection}')
+
     def _check_reachable(
         self,
         first_call: Callable[[], object],
@@ -307,7 +367,8 @@ class IGlobal(IGlobalBase):
         False. A refused credential, TLS, a timeout or no connection is raised
         as one fixed sentence that carries neither the host, the credential
         nor the client's text (that stays chained, for the log). The egress
-        proxy's refusal (an Elastic Cloud deployment's calls go through it) is
+        proxy's refusal (an Elastic Cloud deployment's calls, and an OpenSearch
+        connection's, go through it) is
         raised with the proxy's own sentence: it is a 403, which from the
         cluster would mean the cluster is there, but from the proxy means the
         call never left. Any other answer (a 403 for a key scoped to an
@@ -317,7 +378,8 @@ class IGlobal(IGlobalBase):
 
         Args:
             first_call: Calls ``info()`` on the raw Elasticsearch or OpenSearch client, bounded.
-            refused: The sentence for a refused credential.
+            refused: The sentence for a refused credential (a 401: on a connection, the cluster
+                refused the user or key the proxy wrote).
             unreachable: The sentence for the other reasons, with a ``{reason}`` slot.
             proxy_refused: The sentence for the egress proxy's refusal, with a
                 ``{reason}`` slot for the proxy's own; None for a client that

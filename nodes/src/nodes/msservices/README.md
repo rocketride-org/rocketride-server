@@ -27,6 +27,29 @@ then a drive.
 
 Set `tenant` to the directory (tenant) id the application belongs to.
 
+### Connection
+
+`authMode` chooses how the node signs in. `settings`, the default and what a
+pipe without `authMode` gets, is the sign-in above: the node signs in with
+`clientId` and `clientSecret` itself, exactly as before. `connection` runs the
+node on a SharePoint (app) connection of the `microsoft` type (Settings >
+Agent Connections), which holds the tenant, the app's client id and its
+secret: every Graph request goes to the egress proxy, which signs in with them
+and writes the token, and the node holds none of them. Leave `clientId` and
+`clientSecret` empty in that mode. `tenant` stays required in both modes and
+is still the endpoint's key, so a pipe switched to its connection keeps its
+objects' URLs and its scan state; a start or a validation refuses a connection
+whose tenant is not the node's, naming both.
+
+In the connection mode a small file is written as two requests (its content,
+then its times) where the settings mode sends one `$batch`, which the
+connection does not allow. Graph's next-page links are followed through the
+proxy; a link that is not Graph's own is not followed. Download and upload
+links Graph hands back (pre-authorized URLs on the SharePoint host) are used
+directly in both modes, and carry no key. Saving the node no longer signs in
+when it is in the connection mode: the connection is first used when the
+pipeline runs.
+
 ## Notes
 
 ### What a lasting failure costs

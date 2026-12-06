@@ -17,18 +17,31 @@
 	},
 	//
 	// Optional:
-	//		Local property definitions. The bot token is a required secret the account
+	//		Local property definitions. The bot token is a secret the account
 	//		variable supplies. The leaves sit in the `parameters` group the endpoint
-	//		reads (serviceConfig['parameters']).
+	//		reads (serviceConfig['parameters']); authMode is a root setting, since
+	//		credentials.when reads root settings only. The token is not "required":
+	//		the resolver has no conditional required, and a connection-mode pipe
+	//		holds none. The settings mode refuses an empty token at its start
+	//		instead (IEndpoint._startup: "Telegram Bot: missing bot token").
 	//
 	"propertyDefinitions": {
+		"telegram.authMode": {
+			"type": "string",
+			"title": "Authentication",
+			"description": "Bot Token: the token in this pipeline's Bot Token field. Telegram Connection: the bot token held by a Telegram connection (Settings > Agent Connections), which the egress proxy uses for each Bot API call; the pipeline holds none, and files sent to the bot are answered with a note that it reads text only.",
+			"default": "settings",
+			"enum": [
+				["settings", "Bot Token"],
+				["connection", "Telegram Connection"]
+			]
+		},
 		"telegram.botToken": {
 			"type": "string",
 			"title": "Bot Token",
 			"description": "Telegram bot token from @BotFather (e.g. 123456:ABC-DEF1234ghIkl-zyx57W2v1u123ew11)",
 			"secret": true,
-			"env": "ROCKETRIDE_TELEGRAM_BOT_TOKEN",
-			"required": true
+			"env": "ROCKETRIDE_TELEGRAM_BOT_TOKEN"
 		},
 		"telegram.mode": {
 			"type": "string",
@@ -49,12 +62,23 @@
 	},
 	"properties": [
 		"type",
+		"telegram.authMode",
 		{
 			"name": "parameters",
 			"title": "Bot Configuration",
 			"properties": ["telegram.botToken", "telegram.mode", "telegram.webhookUrl"]
 		}
 	],
+	//
+	// The connection mode (authMode "connection") holds no token: the server resolves the
+	// telegram connection its caller's levels chose, and the egress proxy writes the token into
+	// the path of each Bot API call (https://api.telegram.org/bot<token>/<method>). A pipe with
+	// no authMode is in the settings mode, the bot token path, and is asked for no connection
+	//
+	"credentials": {
+		"type": "telegram",
+		"when": { "authMode": ["connection"] }
+	},
 	"legacy": {
 		"selector": "profile",
 		"default": "default",

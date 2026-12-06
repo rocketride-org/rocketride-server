@@ -30,6 +30,14 @@ resent) through ``masky_core.with_retries``, and turns every failure into
 a ``MaskyError`` whose message names the cause and the fix. The API key is
 only ever placed in the Authorization header; it never appears in an error
 message or a log line.
+
+Two modes. With the node's own key (``api_key``), every request goes straight
+to Masky with ``Authorization: Bearer <key>``, as it always has. On the node's
+Masky connection (``session``), the client holds no key: every API request
+goes through the connection's requests session
+(``ai.egress.sdk.sdk_requests_session``) to the connection's URL at the egress
+proxy, which writes the connection's key in; the client sends no Authorization
+header, and a request the proxy refuses is named in the proxy's own words.
 """
 
 from __future__ import annotations
@@ -38,6 +46,15 @@ import urllib.parse
 from typing import Any, Dict, List, Optional
 
 from .masky_core import MASKY_BASE_URL, MAX_DOWNLOAD_BYTES, MaskyError, error_for_status, with_retries
+
+# How a request the egress proxy would not send is named (connection mode); the proxy's sentence follows
+_REFUSED = 'Masky request refused by the egress proxy'
+
+# A request the connection's session never sent because a redirect pointed it away from the proxy
+_OFF_PROXY = (
+    'Masky request not sent: it was redirected away from the egress proxy, and this node reaches '
+    'Masky only through its connection.'
+)
 
 
 def normalize_base_url(base_url: str) -> str:
@@ -53,33 +70,99 @@ def normalize_base_url(base_url: str) -> str:
 class MaskyClient:
     """Thin wrapper over the Masky REST API."""
 
-    def __init__(self, api_key: str, *, base_url: str = MASKY_BASE_URL, timeout: float = 30) -> None:  # noqa: D107
+    def __init__(
+        self,
+        api_key: str,
+        *,
+        base_url: str = MASKY_BASE_URL,
+        timeout: float = 30,
+        session: Any = None,  # noqa: ANN401
+    ) -> None:
+        """Build the client on the node's own key, or on its connection.
+
+        Args:
+            api_key: The node's own key; ``''`` on a connection.
+            base_url: Masky's API root; on a connection, Masky's API at the
+                proxy (``credential.url``, the type's ``/api`` client base included).
+            timeout: Seconds each API request may take.
+            session: The connection's requests session at the egress proxy
+                (``sdk_requests_session(credential)``), or None for the node's
+                own key. It sends only to the proxy, adds the connection's label
+                and the engine's token, and raises the proxy's refusal
+                (``ProxyRefused``) in its words.
+        """
         self._api_key = api_key
         self._base_url = normalize_base_url(base_url)
         self._timeout = timeout
+        self._session = session
 
     def close(self) -> None:
-        """Drop the API key so it does not outlive the pipeline run."""
+        """Drop the API key, and close the connection's session, so neither outlives the pipeline run."""
         self._api_key = ''
+        session, self._session = self._session, None
+        if session is not None:
+            session.close()
 
     # ------------------------------------------------------------------
     # Transport
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def _refusal(method: str, path: str, exc: PermissionError) -> Optional[MaskyError]:
+        """Name a request the egress proxy refused, or one the connection's session never sent; None otherwise.
+
+        The session raises ``ProxyRefused`` (the proxy's sentence, and its code
+        as ``code``) for the proxy's own answer, and ``OffProxyRequest`` for a
+        redirect away from the proxy; both are a ``PermissionError``. A refusal
+        coded ``upstream_slow`` or ``upstream_broken`` came after the request
+        had begun to go out to Masky, so a write may have landed: it says so,
+        as a timeout does.
+        """
+        # The engine's, imported where they are used: the stubbed unit suite loads this module without them
+        from ai.egress.client import SENT_ERROR_CODES
+        from ai.egress.sdk import OffProxyRequest, ProxyRefused
+
+        if isinstance(exc, OffProxyRequest):
+            return MaskyError(_OFF_PROXY)
+        if not isinstance(exc, ProxyRefused):
+            return None
+        reason = str(exc).rstrip('.')
+        if exc.code in SENT_ERROR_CODES:
+            if method.upper() == 'GET':
+                return MaskyError(
+                    f'Masky {method} {path} broke off after it had begun to go out through the egress proxy: {reason}. '
+                    'Try again shortly.'
+                )
+            return MaskyError(
+                f'Masky {method} {path} broke off after it had begun to go out through the egress proxy: {reason}. '
+                'The request may still have been accepted: check get_generation or masky.ai before sending it again, '
+                'so it is not charged twice.'
+            )
+        return MaskyError(f'{_REFUSED} ({method} {path}): {reason}.')
+
     def _send(self, method: str, path: str, body: Optional[Dict[str, Any]], auth: bool) -> Any:  # noqa: ANN401
         import requests  # deferred: installed by load_depends in beginGlobal
 
         headers = {'Accept': 'application/json'}
-        if auth:
+        # On a connection the egress proxy writes the connection's key in: the client sends none
+        if auth and self._session is None:
             headers['Authorization'] = f'Bearer {self._api_key}'
+        send = requests.request if self._session is None else self._session.request
         try:
-            return requests.request(
+            return send(
                 method,
                 f'{self._base_url}{path}',
                 headers=headers,
                 json=body,
                 timeout=self._timeout,
             )
+        except PermissionError as e:
+            # Only the connection's session raises one: ProxyRefused or OffProxyRequest,
+            # never retried, named in the proxy's words
+            refused = self._refusal(method, path, e) if self._session is not None else None
+            if refused is None:
+                raise
+            raise refused from None
         except requests.Timeout:
             if method.upper() == 'GET':
                 raise MaskyError(
@@ -126,7 +209,9 @@ class MaskyClient:
                 err_body: Any = resp.json()
             except ValueError:
                 err_body = resp.text or ''
-            raise error_for_status(resp.status_code, err_body, method=method, path=path)
+            raise error_for_status(
+                resp.status_code, err_body, method=method, path=path, on_connection=self._session is not None
+            )
 
         if not resp.content:
             return resp.status_code, {}
@@ -136,7 +221,13 @@ class MaskyClient:
             raise MaskyError(f'Masky returned a non-JSON response for {method} {path}.') from None
 
     def download(self, url: str, *, max_bytes: int = MAX_DOWNLOAD_BYTES) -> bytes:
-        """Fetch a finished media file from its signed URL. Never sends the Masky key."""
+        """Fetch a finished media file from its signed URL. Never sends the Masky key.
+
+        In both modes the URL is fetched directly: it is on Masky's storage host
+        (Firebase or Cloud Storage), not the API, and carries its own signature,
+        so it needs no key and never goes through the connection's session
+        (which sends only to the proxy).
+        """
         import requests  # deferred: installed by load_depends in beginGlobal
 
         def send() -> Any:  # noqa: ANN401
@@ -224,11 +315,17 @@ class MaskyClient:
         """GET /videos/pricing (no auth). One short attempt, no retries: callers fall back on any failure."""
         import requests  # deferred: installed by load_depends in beginGlobal
 
+        # On a connection it goes through the connection's session like every API call (the
+        # proxy writes the key in, which Masky ignores here); a proxy refusal is unreachable pricing
+        get = requests.get if self._session is None else self._session.get
         try:
-            resp = requests.get(
-                f'{self._base_url}/videos/pricing', headers={'Accept': 'application/json'}, timeout=timeout
-            )
+            resp = get(f'{self._base_url}/videos/pricing', headers={'Accept': 'application/json'}, timeout=timeout)
         except requests.RequestException as e:
+            raise MaskyError(f'Masky pricing is unreachable ({type(e).__name__}).') from None
+        except PermissionError as e:
+            # Only the connection's session raises one (the proxy's refusal)
+            if self._session is None:
+                raise
             raise MaskyError(f'Masky pricing is unreachable ({type(e).__name__}).') from None
         if resp.status_code >= 400:
             raise MaskyError(f'Masky pricing returned HTTP {resp.status_code}.', status=resp.status_code)

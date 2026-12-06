@@ -33,11 +33,20 @@ uses it for that request's tool calls and deletes it when the request ends. A
 clone on one engine's disk cannot be reached from another request or engine,
 so nothing of it is kept. A configured local path is opened in place by each
 request and never deleted.
+
+In connection mode (``authType`` ``"connection"``) the node holds no token: its
+service's credentials ``when`` gives it a git connection, and libgit2 reaches the
+connection's server through the egress proxy (``git_repo.ConnectionRoute``), which
+writes the connection's user name and token into each request. The credential
+names the proxy, never the server, so a remote repository is configured by its
+path on that server (``acme/tools.git``) and a URL with a host is refused; a local
+repository is an absolute path. Every other mode is read and run as before.
 """
 
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import stat
 import sys
@@ -46,7 +55,7 @@ from urllib.parse import urlparse, urlunparse
 
 from rocketlib import IGlobalBase
 
-from .git_repo import GitError, GitRepo, scrub_credentials
+from .git_repo import ConnectionRoute, GitError, GitRepo, scrub_credentials
 
 
 # ---------------------------------------------------------------------------
@@ -93,6 +102,10 @@ class IGlobal(IGlobalBase):
     ssh_key: str = ''
     ssh_passphrase: str = ''
 
+    # The Git connection at the egress proxy, in connection mode only. A class default, set on the
+    # instance only in that mode, so every other mode's global holds exactly what it held before
+    route: ConnectionRoute | None = None
+
     def beginGlobal(self) -> None:
         """Read the repository location and the credentials; no repository is opened or cloned here."""
         # Step 1: the resolved node config. The active authType branch is
@@ -108,9 +121,34 @@ class IGlobal(IGlobalBase):
         self.ssh_key = str(cfg.get('sshKey') or '').strip()
         self.ssh_passphrase = str(cfg.get('sshPassphrase') or '').strip()
 
+        # Step 2: connection mode: the connection's URL and label at the proxy, no token in either,
+        # and a hooked client for naming a proxy refusal. Every other mode builds nothing here
+        if self.auth_type == 'connection':
+            # Imported here: the stubbed unit suite imports this module without the engine's packages
+            from ai.egress.client import http_client
+
+            credential = self.server.credential()
+            self.route = ConnectionRoute(credential, http_client(credential))
+
+    def endGlobal(self) -> None:
+        """Close the connection mode's hooked client, then the base's own cleanup, as before."""
+        route = self.route
+        if route is not None:
+            # Set on the instance in connection mode only: deleting it leaves the class default, None
+            del self.route
+            route.close()
+        super().endGlobal()
+
     @property
     def is_remote(self) -> bool:
-        """Whether the configured repository is a remote URL, cloned by each request that needs it."""
+        """Whether the configured repository is a remote one, cloned by each request that needs it.
+
+        A remote URL; in connection mode, anything but an absolute local path:
+        the repository's path on the connection's server (a URL there is
+        refused when it is cloned, by ``ConnectionRoute.url_for``).
+        """
+        if self.route is not None:
+            return bool(self.repo_path) and not _is_local_path(self.repo_path)
         return _is_url(self.repo_path)
 
     def new_repo(self) -> GitRepo:
@@ -122,6 +160,7 @@ class IGlobal(IGlobalBase):
             token=self.token,
             ssh_key=self.ssh_key,
             ssh_passphrase=self.ssh_passphrase,
+            route=self.route,
         )
 
     def bind_configured(self, git: GitRepo, clone_path: Callable[[], str]) -> None:
@@ -165,6 +204,11 @@ class IGlobal(IGlobalBase):
 def _is_url(value: str) -> bool:
     """Return True if value looks like a remote git URL."""
     return value.startswith(('http://', 'https://', 'git://', 'git@', 'ssh://'))
+
+
+def _is_local_path(value: str) -> bool:
+    """Whether value is an absolute local path (``/srv/repo``, ``C:/repo``, a UNC share): connection mode's local repository."""
+    return value.startswith(('/', '\\')) or os.path.isabs(value) or bool(re.match(r'^[A-Za-z]:[\\/]', value))
 
 
 def _redacted(url: str) -> str:

@@ -28,6 +28,13 @@ MCP tool client node - global (shared) state.
   config (the active transport branch is flattened in: commandLine for stdio,
   endpoint/headers/bearer for streamable-http, sse_endpoint/headers/bearer
   for the legacy SSE transport)
+- An HTTP transport runs in one of two modes (``authMode``): the settings
+  mode (the default, every pipe saved before the choice existed) reaches the
+  endpoint with the bearer token and headers as configured; the connection
+  mode reaches the node's MCP server connection through the egress proxy,
+  sending only the endpoint's path and query, and holds no token. Butterbase
+  (``authMode`` a constant, ``when-no-bearer``) is in the connection mode
+  when its API key is left empty
 - Builds MCP clients of that transport; it keeps none. The session is the
   caller's working area: the instance starts it (or rejoins a remote one by
   the id kept in the caller's node state) and holds it for one request
@@ -50,6 +57,7 @@ import re
 import shlex
 import threading
 import time
+import urllib.parse
 from typing import Any, Callable, Dict, List, Optional
 
 from rocketlib import IGlobalBase, warning
@@ -101,6 +109,45 @@ def _headers(cfg, bearer: str) -> Optional[Dict[str, str]]:
     return headers
 
 
+#: ``authMode`` of a service whose connection mode is its bearer token left empty (Butterbase's constant):
+#: a token set is the settings mode, none is the connection
+WHEN_NO_BEARER = 'when-no-bearer'
+
+#: What the node says when the server gave it no connection because its bearer read as set, yet it is empty here
+_SAVED_EMPTY = (
+    'the bearer token is saved empty (or its variable is empty), so this pipe was given no connection: '
+    'clear the variable reference to use the connection, or give the variable the token; '
+    'a token saved empty is fixed by saving the pipe again'
+)
+
+
+def _uses_connection(cfg) -> bool:
+    """Whether an HTTP transport's config is in the connection mode.
+
+    ``authMode`` says it: ``connection`` (mcp_client's choice) is the
+    connection mode, ``settings`` or none (every pipe saved before it) the
+    settings mode, unchanged. Butterbase's constant ``when-no-bearer`` makes
+    the bearer decide, as the service's ``credentials.when`` does: empty is
+    the connection mode.
+    """
+    mode = str(cfg.get('authMode') or 'settings').strip()
+    if mode == WHEN_NO_BEARER:
+        return not str(cfg.get('bearer') or '').strip()
+    return mode == 'connection'
+
+
+def _path_and_query(endpoint: str) -> str:
+    """An endpoint URL's path and query: where the connection mode sends under the connection's URL.
+
+    Its scheme, host and port are dropped (the connection names the server),
+    and so is a fragment. The path starts with exactly one ``/``, so it can
+    never read as a URL of another host.
+    """
+    parts = urllib.parse.urlsplit(endpoint)
+    path = '/' + parts.path.lstrip('/')
+    return path + (f'?{parts.query}' if parts.query else '')
+
+
 def _env(cfg) -> Optional[Dict[str, str]]:
     """The environment variables of the stdio branch, as strings; None when none are set."""
     raw = cfg.get('env') or None
@@ -120,14 +167,19 @@ class IGlobal(IGlobalBase):
         self.transport = cfg.transport
 
         try:
-            # Step 2: what a client of the transport is built from; the bearer
-            # token reaches the node through its config (a
-            # ${ROCKETRIDE_MCP_CLIENT_BEARER} reference resolved per call)
+            # Step 2: what a client of the transport is built from. In the settings
+            # mode the bearer token reaches the node through its config (a
+            # ${ROCKETRIDE_MCP_CLIENT_BEARER} reference resolved per call); in the
+            # connection mode the node holds none: the egress proxy writes the
+            # connection's token into each request
             if self.transport == 'stdio':
                 parts = shlex.split(cfg.commandLine)
                 if not parts:
                     raise Exception('mcp_client commandLine must not be empty')
                 self._client_args = {'command': parts[0], 'args': parts[1:], 'env': _env(cfg)}
+            elif _uses_connection(cfg):
+                # The connection mode: the server and its token are the node's connection's
+                self._client_args = self._connection_args(cfg)
             else:
                 headers = _headers(cfg, str(cfg.get('bearer') or '').strip())
                 endpoint = (cfg.sse_endpoint if self.transport == 'sse' else cfg.endpoint).strip()
@@ -136,10 +188,16 @@ class IGlobal(IGlobalBase):
 
             # Step 3: how long a remote session stays its caller's, and the name it
             # is kept under in the caller's state: the endpoint and every header,
-            # hashed, so no token appears there
+            # hashed, so no token appears there. In the connection mode the proxy's
+            # client is no part of it, and the connection's id is: a session is
+            # never rejoined on another connection's server
             keep = cfg.get('sessionKeepMinutes')
             self.session_keep_minutes = DEFAULT_SESSION_KEEP_MINUTES if keep is None else int(keep)
-            shape = json.dumps([self.transport, self._client_args], sort_keys=True)
+            if 'http' in self._client_args:
+                args = {name: value for name, value in self._client_args.items() if name != 'http'}
+                shape = json.dumps([self.transport, args, self._connection_id], sort_keys=True)
+            else:
+                shape = json.dumps([self.transport, self._client_args], sort_keys=True)
             self.session_area = hashlib.sha256(shape.encode('utf-8')).hexdigest()[:16]
 
             # Step 4: the catalog, read on a session of the global's own and
@@ -152,12 +210,64 @@ class IGlobal(IGlobalBase):
             finally:
                 probe.stop()
         except Exception as e:
+            self._close_http()
             warning(str(e))
             raise
 
     def endGlobal(self) -> None:
-        """Drop the catalog; no session is held here."""
+        """Drop the catalog; no session is held here. The connection mode's proxy client is closed."""
         self._tools_by_original = {}
+        self._close_http()
+
+    def _connection_args(self, cfg) -> Dict[str, Any]:
+        """What a client of an HTTP transport is built from in the connection mode: the proxy's client and a path.
+
+        The client is ``ai.egress.client.http_client`` on the node's
+        connection: its base URL is the connection at the egress proxy, its
+        hook adds the label and the engine's token, and the proxy sends each
+        request to the connection's server with the connection's token. The
+        endpoint setting gives only its path and query (its server is the
+        connection's); the headers setting goes as it is, with no bearer.
+
+        Raises:
+            Exception: A bearer token is set as well: the connection holds the token in this mode.
+        """
+        # Step 1: no token of the node's own beside the connection's
+        if str(cfg.get('bearer') or '').strip():
+            raise Exception(
+                'mcp_client: the connection mode takes no bearer token: clear Bearer token, '
+                "the node's MCP server connection holds the token"
+            )
+
+        # Step 2: the connection's client at the proxy. Imported here: the settings mode never loads the egress client
+        from ai.egress.client import http_client
+
+        try:
+            credential = self.server.credential()
+        except Exception as e:
+            # A bearer that the server read as set (a variable's reference) and that is empty here:
+            # the server gave no connection, and the message says what to do
+            from rocketlib import NoConnectionError
+
+            if isinstance(e, NoConnectionError) and str(cfg.get('authMode') or '') == WHEN_NO_BEARER:
+                raise NoConnectionError(f'mcp_client: {_SAVED_EMPTY}') from e
+            raise
+        self._connection_id = credential.connection
+
+        # Step 3: the endpoint's path and query under the connection's URL
+        endpoint = (cfg.sse_endpoint if self.transport == 'sse' else cfg.endpoint).strip()
+        key = 'sse_endpoint' if self.transport == 'sse' else 'endpoint'
+        return {
+            key: _path_and_query(endpoint),
+            'headers': _headers(cfg, ''),
+            'http': http_client(credential, follow_redirects=True),
+        }
+
+    def _close_http(self) -> None:
+        """Close the connection mode's proxy client, if one was built; the settings mode holds none."""
+        http = (getattr(self, '_client_args', None) or {}).get('http')
+        if http is not None:
+            http.close()
 
     # ------------------------------------------------------------------
     # Sessions: built here, held by the request

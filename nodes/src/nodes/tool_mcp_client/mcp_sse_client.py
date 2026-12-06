@@ -84,8 +84,19 @@ class McpSseClient:
         client_name: str = 'RocketRideToolsMcpClient',
         client_version: str = '0.1.0',
         timeout_s: float = 20.0,
+        http: Any = None,  # noqa: ANN401 - an httpx.Client, imported only in connection mode
     ) -> None:
-        """Create an MCP SSE client; ``process`` is the node's ``self.process``, which starts its reader thread."""
+        """Create an MCP SSE client; ``process`` is the node's ``self.process``, which starts its reader thread.
+
+        Without ``http`` (the settings mode) ``sse_endpoint`` is the server's
+        SSE URL and every request goes to the server with urllib. With
+        ``http`` (the connection mode: the node's connection at the egress
+        proxy) ``sse_endpoint`` is the SSE path and query under the
+        connection's URL, and the message path the server names is kept
+        under it too (:func:`_message_path`).
+        """
+        self._http = http
+        self._failure: str | None = None
         self._process = process
         self._sse_endpoint = str(sse_endpoint).strip()
         if not self._sse_endpoint:
@@ -209,6 +220,9 @@ class McpSseClient:
         data = json.dumps(msg, ensure_ascii=False).encode('utf-8')
         headers = dict(self._headers)
         headers['Content-Type'] = 'application/json'
+        if self._http is not None:
+            self._post_json_via_proxy(data, headers)
+            return
         req = urllib.request.Request(self._endpoint_url, data=data, headers=headers, method='POST')
         try:
             with urllib.request.urlopen(req, timeout=self._timeout_s) as resp:
@@ -264,6 +278,9 @@ class McpSseClient:
                 raise TimeoutError('Timed out waiting for SSE endpoint event')
             if self._stop.is_set():
                 raise RuntimeError('MCP SSE client stopped while waiting for endpoint')
+            if self._failure:
+                # Connection mode: the stream's GET was refused (by the proxy or the server)
+                raise RuntimeError(self._failure)
             endpoint = self._endpoint_url
             if endpoint:
                 return endpoint
@@ -271,8 +288,12 @@ class McpSseClient:
 
     def _reader_loop(self) -> None:
         try:
-            req = urllib.request.Request(self._sse_endpoint, headers=dict(self._headers), method='GET')
-            self._resp = urllib.request.urlopen(req, timeout=self._timeout_s)
+            if self._http is not None:
+                # Connection mode: the stream through the proxy, read line by line as it arrives
+                self._resp = self._open_via_proxy()
+            else:
+                req = urllib.request.Request(self._sse_endpoint, headers=dict(self._headers), method='GET')
+                self._resp = urllib.request.urlopen(req, timeout=self._timeout_s)
 
             event_name: str | None = None
             data_lines: List[str] = []
@@ -322,6 +343,11 @@ class McpSseClient:
                 pass
 
     def _handle_sse_event(self, *, event: str, data: str) -> None:
+        if event == 'endpoint' and self._http is not None:
+            # Connection mode: the message path under the connection's URL, whatever origin the server named
+            self._endpoint_url = _message_path(self._sse_endpoint, data)
+            return
+
         if event == 'endpoint':
             # The server provides a relative URL; resolve against the SSE origin.
             base = self._origin(self._sse_endpoint)
@@ -349,6 +375,30 @@ class McpSseClient:
         if isinstance(msg, dict):
             self._incoming.put(msg)
 
+    # ------------------------------------------------------------------
+    # Connection mode: the same requests on the egress proxy's client
+    # ------------------------------------------------------------------
+    def _open_via_proxy(self) -> '_StreamLines':
+        """Open the SSE stream through the proxy; a refused GET is kept in ``_failure`` for the waiting start to raise."""
+        request = self._http.build_request(
+            'GET', self._sse_endpoint, headers=dict(self._headers), timeout=self._timeout_s
+        )
+        resp = self._http.send(request, stream=True)
+        if resp.status_code >= 400:
+            try:
+                resp.read()
+                self._failure = _failure_text('GET', self._sse_endpoint, resp)
+            finally:
+                resp.close()
+            raise RuntimeError(self._failure)
+        return _StreamLines(resp)
+
+    def _post_json_via_proxy(self, data: bytes, headers: Dict[str, str]) -> None:
+        """POST one message through the proxy; any 2xx accepts it, as the urllib path does."""
+        resp = self._http.post(self._endpoint_url, content=data, headers=headers, timeout=self._timeout_s)
+        if not (200 <= resp.status_code < 300):
+            raise RuntimeError(_failure_text('POST', self._endpoint_url, resp))
+
     @staticmethod
     def _origin(url: str) -> str:
         p = urllib.parse.urlparse(url)
@@ -366,3 +416,57 @@ class McpSseClient:
         elif scheme == 'http' and netloc.endswith(':80'):
             netloc = netloc[:-3]
         return f'{scheme}://{netloc}'
+
+
+#: The base the message path a server names is resolved against in connection mode: no host, only a
+#: shape urljoin reads; whatever origin the server names is dropped (see _message_path).
+_SERVER_BASE = 'http://mcp-server.invalid'
+
+
+def _message_path(sse_path: str, data: str) -> str:
+    """The message endpoint's path and query under the connection's URL, from the URL the server's endpoint event names.
+
+    The server names it relative to its SSE URL (a path, usually with the
+    session's id in the query) or as an absolute URL on its own origin. Only
+    the path and the query are kept: the request goes to the connection's URL
+    at the egress proxy, which sends it to the connection's server and to no
+    other host, so a URL naming another origin cannot lead a request there
+    (the origin check the settings mode makes, for its own token, is the
+    proxy's here).
+    """
+    resolved = urllib.parse.urlsplit(urllib.parse.urljoin(_SERVER_BASE + sse_path, data.strip()))
+    if resolved.scheme not in ('http', 'https'):
+        raise McpProtocolError(f'MCP endpoint event names no http(s) URL: {data[:200]!r}')
+    path = '/' + resolved.path.lstrip('/')
+    return path + (f'?{resolved.query}' if resolved.query else '')
+
+
+class _StreamLines:
+    """An httpx streamed response read with ``readline()`` and ended with ``close()``, as the reader uses a urllib one."""
+
+    def __init__(self, resp: Any) -> None:  # noqa: ANN401
+        """Read ``resp``'s lines as they arrive."""
+        self._resp = resp
+        self._lines = resp.iter_lines()
+
+    def readline(self) -> bytes:
+        """The next line with its line end, or ``b''`` once the stream has ended."""
+        try:
+            return next(self._lines).encode('utf-8') + b'\n'
+        except StopIteration:
+            return b''
+
+    def close(self) -> None:
+        """End the stream and give its connection back."""
+        self._resp.close()
+
+
+def _failure_text(method: str, path: str, resp: Any) -> str:  # noqa: ANN401
+    """What a refused request says: the egress proxy's own reason when it refused, else the status and the body's start."""
+    # Imported here, in connection mode only: the settings mode never loads the egress client
+    from ai.egress.client import proxy_refusal
+
+    refusal = proxy_refusal(resp)
+    if refusal:
+        return f'the egress proxy refused {method} {path}: {refusal}'
+    return f'{method} {path} failed status={resp.status_code} body={resp.content[:200]!r}'

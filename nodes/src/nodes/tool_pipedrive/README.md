@@ -431,7 +431,11 @@ List functions generally use `start` (offset) and `limit`; return values include
 
 ## Authentication
 
-Set `apiToken` to a Pipedrive API token or OAuth access token. The client sends JWT-style, long, or values formatted as `Bearer <token>` using the Authorization header; it sends other values as the `api_token` query parameter. A missing token prevents startup.
+Set `apiToken` to a Pipedrive API token or OAuth access token. The client sends JWT-style, long, or values formatted as `Bearer <token>` using the Authorization header; it sends other values as the `api_token` query parameter.
+
+### Connection
+
+Leave `apiToken` empty to run the node on a **Pipedrive connection** instead (Settings > Agent Connections): the connection holds a personal API token and, optionally, the company's subdomain (`acme` for `acme.pipedrive.com`; left empty, requests go to `api.pipedrive.com`). Every request then goes through the egress proxy, which sends it to the connection's company host with the token in the `x-api-token` header; the node never sees the token, and its own `companyDomain` is not read. Without a chosen connection the pipeline does not start, and a request the proxy refuses fails with the proxy's own reason (`Pipedrive request refused by the egress proxy: ...`). A node with `apiToken` set (a value or a variable reference) works exactly as before and is asked for no connection. The connection takes a personal API token only, not an OAuth access token.
 
 ## Notes
 
@@ -476,7 +480,7 @@ The client retries rate-limited responses up to three times, honoring `Retry-Aft
 | Field | Type | Description | Default |
 |---|---|---|---|
 | `pipedrive.allowRawRequest` | `boolean` | **Allow raw API requests**<br/>Publishes the generic <b>request</b> tool, which can call any Pipedrive v1 endpoint by method and path. It uses the same authentication, rate-limit handling and read-only enforcement as the typed tools. Disable to restrict the agent to the typed tools only. | `true` |
-| `pipedrive.apiToken` | `string` | **API Token**<br/>Pipedrive API token (Settings -> Personal preferences -> API), or an OAuth access token. Tokens starting with a JWT-style prefix are sent as a Bearer header; everything else is sent as the api_token query parameter. | `""` |
+| `pipedrive.apiToken` | `string` | **API Token**<br/>Pipedrive API token (Settings -> Personal preferences -> API), or an OAuth access token. Tokens starting with a JWT-style prefix are sent as a Bearer header; everything else is sent as the api_token query parameter. Leave empty to use the node's Pipedrive connection (Settings > Agent Connections). | `""` |
 | `pipedrive.companyDomain` | `string` | **Company Domain**<br/>Your Pipedrive company domain, i.e. the "acme" in https://acme.pipedrive.com. When set, requests go to https://{domain}.pipedrive.com/api/v1; otherwise https://api.pipedrive.com/api/v1 is used. | `""` |
 | `pipedrive.readOnly` | `boolean` | **Read-only mode**<br/>When enabled, every create, update and delete tool is blocked, and the generic request tool only accepts GET. Safe for agents that should only inspect the CRM. | `false` |
 | `pipedrive.toolGroups` | `array` | **Tool groups**<br/>Which groups of Pipedrive tools this node publishes to the agent. The full API is 255 tools, which is more than an LLM can choose between reliably, so only the selected groups are exposed. Pick one or more from the list; tool counts are shown per group, and selections totalling more than 120 log a warning but still run. Selecting <b>All groups</b> publishes everything and skips that warning. | `["deals","persons","organizations","activities","pipelines","stages","notes","search"]` |

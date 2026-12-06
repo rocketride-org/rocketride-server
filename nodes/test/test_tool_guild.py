@@ -39,7 +39,6 @@ which is the point of keeping the vendor logic in its own module.
 from __future__ import annotations
 
 import importlib.util
-import json
 import sys
 import types
 from pathlib import Path
@@ -166,7 +165,10 @@ def _reset_requests():
 
 
 def _services():
-    return json.loads(_SERVICES_PATH.read_text(encoding='utf-8'))
+    # The services file is JSONC (comments allowed), parsed as the test framework parses it
+    from test.framework.discovery import _parse_service_json
+
+    return _parse_service_json(str(_SERVICES_PATH))
 
 
 def test_services_declares_a_dual_data_tool_node():
@@ -185,9 +187,24 @@ def test_services_marks_both_credential_halves_secret():
         ('tool_guild.apiKeySecret', 'ROCKETRIDE_GUILD_KEY_SECRET'),
     ):
         assert fields[key].get('secret') is True, f'{key} must be secret'
-        assert fields[key]['required'] is True, f'{key} is one half of the Basic credential'
+        # Not required: both empty is the connection mode (beginGlobal refuses one half without the other)
+        assert 'required' not in fields[key] and fields[key]['optional'] is True, f'{key} may be left empty'
         assert fields[key]['env'] == env, f'{key} names the account variable that supplies it'
         assert 'default' not in fields[key], f'{key} must not ship a default'
+
+
+def test_services_declares_the_guild_connection_only_when_both_key_fields_are_empty():
+    svc = _services()
+    assert svc['credentials'] == {'type': 'guild', 'when': {'apiKeyId': [None], 'apiKeySecret': [None]}}
+    # Nothing is dropped: the key, Base URL and TLS switch stay for the key-holding mode
+    assert svc['legacy']['dropped'] == [] and 'warn' not in svc['legacy']
+    for key in ('baseUrl', 'apiKeyId', 'apiKeySecret', 'verifyTls'):
+        assert f'tool_guild.{key}' in svc['propertyDefinitions'] and f'tool_guild.{key}' in svc['properties']
+    # The live case's connection reads the key from the environment, as rrext_credentials takes it
+    assert svc['test']['connection'] == {
+        'fields': {'keyId': '${ROCKETRIDE_GUILD_KEY_ID}'},
+        'secretFields': {'keySecret': '${ROCKETRIDE_GUILD_KEY_SECRET}'},
+    }
 
 
 def test_services_properties_list_only_declared_definitions():
@@ -402,6 +419,141 @@ def test_a_failing_get_is_retried(monkeypatch):
 def test_a_non_json_body_becomes_an_empty_dict():
     gc._fake_requests.responses = [_FakeResponse(200, ValueError('not json'))]
     assert gc.call('https://app.guild.ai', 'k', 's', 'GET', '/api/sessions/x') == {}
+
+
+# ---------------------------------------------------------------------------
+# call() on the node's connection (both key fields empty): through the egress
+# proxy's session, with no key of the node's. The real session against a
+# stand-in proxy is tool_guild/test_connection.py's.
+# ---------------------------------------------------------------------------
+
+#: The node's connection URL at the egress proxy, as ``credential.url`` gives it.
+_PROXY = 'http://127.0.0.1:7480/h/guild'
+
+#: The proxy's refusal sentence: names the type and what was refused, never a value.
+_REFUSAL = 'The guild credential does not allow this request'
+
+
+class _FakeSession:
+    """Stands in for the egress proxy's requests session: records each request, replays scripted responses."""
+
+    def __init__(self, responses=(), raise_with=None):
+        self.calls = []
+        self.responses = list(responses)
+        self.raise_with = raise_with
+
+    def request(self, method, url, **kwargs):
+        self.calls.append({'method': method, 'url': url, **kwargs})
+        if self.raise_with is not None:
+            exc, self.raise_with = self.raise_with, None
+            raise exc
+        if self.responses:
+            return self.responses.pop(0)
+        return _FakeResponse(200, {})
+
+
+def _refused(status=403, code='request_not_allowed', message=_REFUSAL):
+    """The egress proxy's own refusal, as the relay answers one: its header, its code and sentence."""
+    return _FakeResponse(status, {'error': code, 'message': message}, headers={'x-rr-proxy': 'refused'})
+
+
+def _on_connection(session, method='GET', path='/api/sessions/x', **kwargs):
+    """``call`` on the connection, the node's own base URL, key and TLS switch empty as a keyless node holds them."""
+    return gc.call('', '', '', method, path, conn=gc.Connection(session, _PROXY), **kwargs)
+
+
+def test_on_the_connection_call_sends_no_credential_of_its_own():
+    """The proxy writes the connection's key: no auth, no Authorization, no TLS switch, never requests.request."""
+    session = _FakeSession([_FakeResponse(200, {'ok': True})])
+    assert _on_connection(session) == {'ok': True}
+    (sent,) = session.calls
+    assert sent['url'] == f'{_PROXY}/api/sessions/x'
+    assert 'auth' not in sent and 'verify' not in sent
+    assert {name.lower() for name in sent['headers']} == {'accept'}
+    assert gc._fake_requests.calls == []
+
+
+def test_on_the_connection_a_401_names_the_connection_and_trigger_scoping():
+    session = _FakeSession([_FakeResponse(401, {})])
+    with pytest.raises(RuntimeError, match='scoped to a specific trigger') as raised:
+        _on_connection(session)
+    assert 'Guild connection chosen for this node' in str(raised.value)
+
+
+@pytest.mark.parametrize('method', ['GET', 'POST'])
+def test_on_the_connection_a_refusal_is_named_in_the_proxys_words_and_never_retried(monkeypatch, method):
+    """A 403 the proxy wrote is not Guild's "unauthorized", and a GET refused is not retried."""
+    monkeypatch.setattr(gc.time, 'sleep', lambda _s: None)
+    session = _FakeSession([_refused(), _FakeResponse(200, {'ok': True})])
+    with pytest.raises(RuntimeError) as raised:
+        _on_connection(session, method)
+    assert str(raised.value) == f'Guild request refused by the egress proxy: {_REFUSAL}'
+    assert len(session.calls) == 1
+
+
+def test_on_the_connection_guild_unreachable_from_the_proxy_is_named_and_not_retried(monkeypatch):
+    monkeypatch.setattr(gc.time, 'sleep', lambda _s: None)
+    session = _FakeSession([_refused(502, 'upstream_unreachable', 'guild could not be reached')] * 3)
+    with pytest.raises(RuntimeError, match='refused by the egress proxy: guild could not be reached'):
+        _on_connection(session)
+    assert len(session.calls) == 1
+
+
+def test_on_the_connection_guilds_own_5xx_on_a_get_is_retried_as_before(monkeypatch):
+    monkeypatch.setattr(gc.time, 'sleep', lambda _s: None)
+    session = _FakeSession([_FakeResponse(503, {}), _FakeResponse(200, {'ok': True})])
+    assert _on_connection(session) == {'ok': True}
+    assert len(session.calls) == 2
+
+
+def test_on_the_connection_a_session_start_guild_broke_off_says_it_may_have_started():
+    session = _FakeSession([_refused(502, 'upstream_broken', 'Guild broke off the request')])
+    with pytest.raises(RuntimeError) as raised:
+        _on_connection(session, 'POST', '/api/workspaces/o~w/sessions', body={})
+    assert 'the session may have been started on Guild' in str(raised.value)
+    assert 'refused' not in str(raised.value)
+    assert len(session.calls) == 1
+
+
+@pytest.mark.parametrize('kind', ['refused', 'off-proxy'])
+def test_on_the_connection_the_sessions_own_refusals_are_named_without_where_they_pointed(kind):
+    """The egress session raises ProxyRefused (its hook) or OffProxyRequest (a redirect off the proxy)."""
+    from ai.egress.sdk import OffProxyRequest, ProxyRefused
+
+    error = (
+        ProxyRefused(_REFUSAL)
+        if kind == 'refused'
+        else OffProxyRequest('A request to https://evil.example:443 was not sent')
+    )
+    session = _FakeSession(raise_with=error)
+    with pytest.raises(RuntimeError) as raised:
+        _on_connection(session)
+    text = str(raised.value)
+    assert 'evil.example' not in text
+    if kind == 'refused':
+        assert text == f'Guild request refused by the egress proxy: {_REFUSAL}'
+    else:
+        assert text.startswith('Guild request not sent: it was redirected away from the egress proxy')
+    assert raised.value.__cause__ is None and raised.value.__context__ is None
+    assert len(session.calls) == 1
+
+
+def test_on_the_connection_every_session_call_carries_it():
+    """start_session, get_session, get_session_events and wait_for_session all go through the connection."""
+    conn = gc.Connection(_FakeSession(), _PROXY)
+    conn.session.responses = [_FakeResponse(200, {'id': 's-1'})]
+    gc.start_session('', '', '', 'acme', 'ws', 'hi', conn=conn)
+    conn.session.responses = [_FakeResponse(200, {'root_task': {'status': 'DONE'}})]
+    gc.wait_for_session('', '', '', 's-1', timeout=5, conn=conn)
+    conn.session.responses = [_FakeResponse(200, {'items': [], 'pagination': {'has_more': False}})]
+    gc.get_session_events('', '', '', 's-1', conn=conn)
+    assert [(c['method'], c['url']) for c in conn.session.calls] == [
+        ('POST', f'{_PROXY}/api/workspaces/acme~ws/sessions'),
+        ('GET', f'{_PROXY}/api/sessions/s-1'),
+        ('GET', f'{_PROXY}/api/sessions/s-1/events'),
+    ]
+    assert conn.session.calls[2]['params'] == {'limit': gc.DEFAULT_EVENT_LIMIT, 'offset': 0}
+    assert gc._fake_requests.calls == []
 
 
 # ---------------------------------------------------------------------------
@@ -1010,11 +1162,23 @@ def test_has_more_reads_flag_then_total_count():
 _FULL_CONFIG = {'apiKeyId': 'kid', 'apiKeySecret': 'ksec', 'owner': 'acme', 'workspace': 'ws'}
 
 
-def _run_begin_global(cfg):
-    """Start the node's IGlobal on a stored config; ``self.config`` resolves it through the engine's schema."""
+def _no_connection():
+    raise AssertionError('the node asked for a connection although it holds its own key')
+
+
+def _run_begin_global(cfg, credential=_no_connection):
+    """Start the node's IGlobal on a stored config; ``self.config`` resolves it through the engine's schema.
+
+    ``credential`` stands in for ``self.server.credential()``: by default a node that asks for
+    a connection fails the test, so a node holding its own key is shown to ask for none.
+    """
+    from unittest.mock import patch
+
     g = _gmod.IGlobal()
     g.glb = types.SimpleNamespace(logicalType='tool_guild', connConfig=cfg)
-    g.beginGlobal()
+    # ``server`` is a property of the engine's base class: the node's own class shadows it
+    with patch.object(_gmod.IGlobal, 'server', types.SimpleNamespace(credential=credential), create=True):
+        g.beginGlobal()
     return g
 
 
@@ -1030,11 +1194,17 @@ def test_begin_global_reads_config():
     assert g.base_url == 'https://self.example.com'  # trailing slash stripped
     assert (g.key_id, g.key_secret, g.owner, g.workspace) == ('kid', 'ksec', 'acme', 'ws')
     assert g.config.overlay(None).agent == 'bot'  # the call's default agent
+    # Its own key: no connection asked for (_run_begin_global's default refuses one), none built
+    assert g.connection is None
 
 
 def test_begin_global_has_no_process_env_fallback(monkeypatch):
-    """The credentials arrive through the node config only (a ${ROCKETRIDE_GUILD_*} reference per call)."""
-    from rocketlib.config import ConfigError
+    """The credentials arrive through the node config only (a ${ROCKETRIDE_GUILD_*} reference per call).
+
+    With the key variables set in the process and no key in the config, the node does not read
+    them: it is a keyless node, which asks for its connection.
+    """
+    from test._egress import egress_credential
 
     for name, val in [
         ('ROCKETRIDE_GUILD_KEY_ID', 'envid'),
@@ -1043,8 +1213,52 @@ def test_begin_global_has_no_process_env_fallback(monkeypatch):
         ('ROCKETRIDE_GUILD_WORKSPACE', 'envws'),
     ]:
         monkeypatch.setenv(name, val)
-    with pytest.raises(ConfigError, match='"apiKeyId" is required'):
-        _run_begin_global({})
+    g = _run_begin_global({'owner': 'acme', 'workspace': 'ws'}, credential=lambda: egress_credential(_PROXY))
+    try:
+        assert (g.key_id, g.key_secret) == ('', '')
+        assert g.connection is not None
+    finally:
+        g.endGlobal()
+
+
+def test_begin_global_with_both_key_fields_empty_builds_the_session_at_the_proxy():
+    """The connection mode: the connection's URL at the proxy and the egress session; no key anywhere in the node."""
+    from ai.egress.client import EgressRequestsAuth
+    from test._egress import egress_credential
+
+    g = _run_begin_global(
+        {'owner': 'acme', 'workspace': 'ws', 'agent': 'b'}, credential=lambda: egress_credential(_PROXY)
+    )
+    try:
+        assert g.connection.base_url == _PROXY
+        assert isinstance(g.connection.session.auth, EgressRequestsAuth)
+        assert g.connection.session.trust_env is False
+        # The node holds no key: its key fields are empty, and the session's auth carries only the label
+        assert (g.key_id, g.key_secret) == ('', '')
+        assert not any(isinstance(v, str) and v for v in (g.key_id, g.key_secret))
+    finally:
+        g.endGlobal()
+    assert g.connection is None
+
+
+def test_begin_global_with_no_connection_chosen_keeps_none_and_fails_as_a_keyless_node_did():
+    """The server chose no connection (a ${...} key that resolved empty): the first call fails in the old words."""
+    from rocketlib import NoConnectionError
+
+    def refused():
+        raise NoConnectionError('this node has no connection: its service declares none')
+
+    g = _run_begin_global({'owner': 'acme', 'workspace': 'ws'}, credential=refused)
+    assert g.connection is None
+    with pytest.raises(ValueError, match='Guild API key is required'):
+        gc.call(g.base_url, g.key_id, g.key_secret, 'GET', '/api/sessions/x', conn=g.connection)
+
+
+@pytest.mark.parametrize(('held', 'missing'), [('apiKeyId', 'apiKeySecret'), ('apiKeySecret', 'apiKeyId')])
+def test_begin_global_refuses_one_half_of_the_key_naming_the_other(held, missing):
+    """One half set: the node's own-key mode, refused at start naming the missing half; no connection asked."""
+    with pytest.raises(ValueError, match=f'"{missing}" is required when the other half of the key is set'):
+        _run_begin_global({'owner': 'acme', 'workspace': 'ws', held: 'x'})
 
 
 def test_begin_global_unset_numerics_mean_the_defaults():
@@ -1077,15 +1291,16 @@ def test_begin_global_refuses_a_blank_owner_or_workspace(field):
         _run_begin_global({**_FULL_CONFIG, field: '   '})
 
 
-def test_begin_global_requires_both_key_halves_owner_and_workspace():
-    """Guild authenticates with HTTP Basic and addresses /api/workspaces/<owner>/<workspace>: all four are required."""
+def test_begin_global_requires_owner_and_workspace():
+    """Guild addresses /api/workspaces/<owner>~<workspace>: both are required (the key halves may both be empty)."""
     from rocketlib.config import ConfigError
 
     with pytest.raises(ConfigError) as raised:
         _run_begin_global({'apiKeyId': 'x'})
     message = str(raised.value)
-    for key in ('apiKeySecret', 'owner', 'workspace'):
+    for key in ('owner', 'workspace'):
         assert f'"{key}" is required' in message
+    assert '"apiKeySecret" is required' not in message
 
 
 # ---------------------------------------------------------------------------
@@ -1122,6 +1337,39 @@ def test_run_agent_tool_falls_back_to_default_agent(monkeypatch):
     inst = _make_instance(monkeypatch, _CapClient(), default_agent='configured-bot')
     inst.run_agent({'input': 'hi'})  # no 'agent' arg
     assert captured['agent'] == 'configured-bot'
+
+
+@pytest.mark.parametrize('connection', [None, 'the-connection'], ids=['own key', 'connection'])
+def test_every_tool_hands_guild_client_the_nodes_connection_or_none(monkeypatch, connection):
+    """With its own key the node passes conn=None (the old path); with none, its connection."""
+    seen = []
+
+    class _ConnClient(_StubClient):
+        def start_session(self, *a, **k):
+            seen.append(k['conn'])
+            return super().start_session(*a, **k)
+
+        def wait_for_session(self, *a, **k):
+            seen.append(k['conn'])
+            return super().wait_for_session(*a, **k)
+
+        def get_session_events(self, *a, **k):
+            seen.append(k['conn'])
+            return super().get_session_events(*a, **k)
+
+        def get_session(self, *a, **k):
+            seen.append(k['conn'])
+            return {'root_task': {'status': 'DONE'}}
+
+        def session_status(self, s):
+            return 'completed'
+
+    inst = _make_instance(monkeypatch, _ConnClient())
+    inst.IGlobal.connection = connection
+    inst.run_agent({'input': 'hi'})
+    inst.get_session({'session_id': 'sess-9'})
+    inst.get_session_events({'session_id': 'sess-9'})
+    assert seen == [connection] * 5
 
 
 def test_get_session_tool_end_to_end(monkeypatch):

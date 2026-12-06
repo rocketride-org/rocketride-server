@@ -84,6 +84,30 @@ Guild uses HTTP Basic authentication with a trigger API key: **API Key ID** is t
 and **API Key Secret** is the password. Configure both halves, along with the workspace owner
 and workspace; the secret is a secure field.
 
+### Connection
+
+Leave **API Key ID** and **API Key Secret** both empty and the node holds no key: it uses the
+trigger API key held by an **Agent Connections** connection of the Guild.ai type. Add a Guild.ai
+connection in Settings > Agent Connections with the key's **API key ID** and **API key secret**,
+then choose it for the node (for yourself, your team or the workspace). The connection reaches
+Guild Cloud (`https://app.guild.ai`); for an enterprise or self-hosted Guild, set its address as
+the connection's **Custom endpoint**, and for one behind a private CA or with a self-signed
+certificate, give that certificate as the connection's **CA certificate**. The node then reaches
+Guild through the egress proxy, which writes the connection's key into each request as
+`Authorization: Basic`; the node's requests carry no key, and its **Guild Base URL** and **Verify
+TLS certificate** settings are not read (TLS is always checked on the connection). A pipeline
+started with both key fields empty and no connection chosen is refused naming the node. Setting
+only one of the two key fields is refused at start, naming the missing one. A key field set from a
+`${...}` reference counts as set: the node uses its own key, and no connection is asked for.
+
+On the connection, exactly the three calls the node makes are allowed: `POST
+/api/workspaces/<owner>~<workspace>/sessions`, `GET /api/sessions/<id>` and `GET
+/api/sessions/<id>/events` (with `limit` and `offset`). A request the egress proxy refuses itself
+(a call the connection does not allow, Guild unreachable from the server) fails as `Guild request
+refused by the egress proxy: <reason>`, the proxy's own sentence, which names the connection's
+type and what was refused, never the key; it is never retried. A `401` or `403` from Guild itself
+names the connection's key and Guild's per-trigger key scoping.
+
 ## Notes
 
 ### Session output and identifiers

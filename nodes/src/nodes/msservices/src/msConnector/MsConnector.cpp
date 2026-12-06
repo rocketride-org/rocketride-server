@@ -193,6 +193,215 @@ Error MsNode::requestToken() noexcept {
 
 //-----------------------------------------------------------------
 /// @details
+///		Connection mode (authMode "connection"): the client on the egress
+///		proxy's URL for the node's microsoft connection, in place of the
+///		sign-in. The proxy signs in with the connection's app and writes
+///		"Authorization: Bearer <token>" into each request; the node holds
+///		no client id, secret or token, and sends no Authorization of its
+///		own. No proxy of the environment is used, no redirect is followed
+///		(it would carry the label and the engine's token wherever it
+///		pointed), and under Kubernetes the hop's TLS is verified with the
+///		proxy's CA bundle
+///	@param[in]	credential
+///		The node's credential (egress::nodeCredential): the proxy's URL,
+///		<proxy>/h/microsoft/v1.0, the label, the engine's token and the
+///		hop's TLS settings
+///	@returns
+///		Error
+//------------------------------------------------------------------
+Error MsNode::connect(const egress::NodeCredential &credential) noexcept {
+    // Step 1: the proxy's URL, which ends with the type's clientBase
+    // (/v1.0), as the client's base: every request names a path under it
+    // ("sites/..."), as it did under Graph's own base
+    if (credential.url.empty())
+        return APERR(Ec::InvalidParam,
+                     "The node's microsoft connection names no egress proxy "
+                     "URL");
+    Text base = credential.url;
+    if (base.back() != '/') base += '/';
+
+    // Step 2: the client's settings: no proxy of the environment, no
+    // redirect, certificates verified
+    http_client_config config;
+    config.set_proxy(web::web_proxy(web::web_proxy::disabled));
+    config.set_max_redirects(0);
+    config.set_validate_certificates(true);
+
+    // Step 3: the hop is TLS under Kubernetes: trust the proxy's CA bundle
+    if (credential.ca) {
+#if ROCKETRIDE_PLAT_UNX
+        const Text caFile = credential.ca;
+        config.set_ssl_context_callback(
+            [caFile](boost::asio::ssl::context &context) {
+                auto res = _call([&] {
+                    context.load_verify_file(caFile);
+                    context.set_verify_mode(boost::asio::ssl::verify_peer);
+
+                    // Disable weaker context
+                    context.set_options(
+                        boost::asio::ssl::context::default_workarounds |
+                        boost::asio::ssl::context::no_sslv2 |
+                        boost::asio::ssl::context::no_sslv3 |
+                        boost::asio::ssl::context::no_tlsv1 |
+                        boost::asio::ssl::context::no_tlsv1_1 |
+                        boost::asio::ssl::context::no_compression);
+
+                    // Allow only strong ciphers
+                    return SSL_CTX_set_cipher_list(context.native_handle(),
+                                                   "HIGH:!DSS:!aNULL@STRENGTH");
+                });
+
+                if (res.check())
+                    LOG(Always, "Failed to trust the egress proxy's CA bundle:",
+                        res.ccode());
+            });
+#else
+        // WinHTTP trusts the system's roots only: a CA bundle (Kubernetes,
+        // which runs no Windows engine) cannot be given to it
+        return APERR(Ec::NotSupported,
+                     "The egress proxy's hop is TLS with a CA bundle, which "
+                     "this platform's HTTP client cannot trust");
+#endif
+    }
+
+    // Step 4: the client; a URL that does not parse throws in cpprest
+    try {
+        web::uri uri(U_STRING_T(base));
+        m_api = std::make_shared<http_client>(uri, config);
+    } catch (...) {
+        return APERR(Ec::InvalidUrl,
+                     "The egress proxy's URL for the node's microsoft "
+                     "connection does not parse");
+    }
+    m_label = credential.label;
+    m_token = credential.token;
+    m_viaProxy = true;
+    return {};
+}
+
+//-----------------------------------------------------------------
+/// @details
+///		Connection mode: a link Graph handed back (a next page's), as the
+///		path to send under the proxy's URL. Graph names its own base
+///		(https://graph.microsoft.com/v1.0/...); a link under it is mapped
+///		onto the proxy, which judges it by the connection's rules. Any other
+///		link is never followed: the label and the engine's token go to the
+///		proxy alone. The error names what the link was, never the link: it
+///		may hold a delta token
+///	@param[in]	link
+///		The link as Graph wrote it
+///	@param[in]	what
+///		What the link is, for the error
+///	@returns
+///		The path under the proxy's URL, or the error
+//------------------------------------------------------------------
+ErrorOr<Text> MsNode::graphPath(const utility::string_t &link,
+                                TextView what) const noexcept {
+    const Text text{link};
+    if (text.size() <= GRAPH_API_ENDPOINT.size() ||
+        text.compare(0, GRAPH_API_ENDPOINT.size(), GRAPH_API_ENDPOINT) != 0)
+        return APERR(Ec::InvalidUrl, "Microsoft Graph handed back", what,
+                     "that is not under", GRAPH_API_ENDPOINT,
+                     ": it is not followed, so the connection reaches Graph "
+                     "alone");
+    return Text{text.substr(GRAPH_API_ENDPOINT.size())};
+}
+
+//-----------------------------------------------------------------
+/// @details
+///		How a next page is asked for, once per try of requestWithCallBack.
+///		Connection mode: its link mapped onto the proxy (graphPath) and
+///		sent through the node's one client. Client-secret mode, as it always
+///		was: the token renewed first when it has expired (where the caller
+///		did so), then a client of its own on the link, with the token
+///	@param[in]	nextLink
+///		The page's @odata.nextLink
+///	@param[in]	renewToken
+///		Whether the client-secret mode renews an expired token first
+///	@returns
+///		The request, or the error that stops the listing
+//------------------------------------------------------------------
+ErrorOr<RequestCallBack> MsNode::nextPageRequest(
+    const utility::string_t &nextLink, bool renewToken) noexcept {
+    if (m_viaProxy) {
+        auto path = graphPath(nextLink, "a next page's link");
+        if (!path) return path.ccode();
+        return RequestCallBack{
+            [this, page = *path]() -> ErrorOr<const http_response> {
+                return request(methods::GET, page);
+            }};
+    }
+
+    if (renewToken && m_msConfig->m_expires_at <= std::time(0))
+        if (auto ccode = requestToken()) return ccode;
+
+    // A next link that is not an http(s) URL stops the listing part way
+    auto client = graphClient(nextLink, "a next page's link", getHttpConfig());
+    if (!client) return client.ccode();
+    return RequestCallBack{
+        [this, pageClient = *client]() -> ErrorOr<const http_response> {
+            return request(*pageClient, methods::GET);
+        }};
+}
+
+//-----------------------------------------------------------------
+/// @details
+///		Connection mode: the egress proxy's own refusal of a request
+///		(x-rr-proxy: refused), in the proxy's words: its sentence (its code
+///		when it gave none) from its JSON body ({"error", "message"}), else
+///		from x-rr-proxy-error ("<code>: <sentence>"), kept to printable
+///		ASCII and 300 characters, never the proxy's address. A 502 or 504
+///		is a provider the proxy could not reach, never a refusal: an error
+///		the callers retry as a failed request. Any other is final, never
+///		retried (Ec::NoPermissions), and reported to the monitor
+///	@param[in]	response
+///		The proxy's answer
+///	@returns
+///		The error, or none when the proxy did not refuse it
+//------------------------------------------------------------------
+Error MsNode::proxyRefusal(http_response &response) noexcept {
+    auto &headers = response.headers();
+    if (!headers.has(U_STRING_T(MS_PROXY_REFUSAL_HEADER)) ||
+        headers[U_STRING_T(MS_PROXY_REFUSAL_HEADER)] != U_STRING_T("refused"))
+        return {};
+
+    const auto printable = [](const Text &text) {
+        Text out;
+        for (const auto chr : text) {
+            if (out.size() >= 300) break;
+            if (chr >= 0x20 && chr < 0x7f) out += chr;
+        }
+        return out;
+    };
+
+    // Its sentence, else its code, from the JSON body
+    web::json::value body = extract_data<web::json::value>(
+        response, [](http_response &res) { return res.extract_json(true); });
+    Text reason = printable(Text{graphText(body, "message")});
+    if (reason.empty()) reason = printable(Text{graphText(body, "error")});
+
+    // An answer with no body names it in a header too
+    if (reason.empty() && headers.has(U_STRING_T(MS_PROXY_REASON_HEADER))) {
+        const Text named =
+            printable(Text{headers[U_STRING_T(MS_PROXY_REASON_HEADER)]});
+        const auto colon = named.find(": ");
+        reason = colon == Text::npos ? named : Text{named.substr(colon + 2)};
+    }
+    if (reason.empty()) reason = "refused";
+
+    const auto status = response.status_code();
+    if (status == status_codes::BadGateway ||
+        status == status_codes::GatewayTimeout)
+        return APERR(Ec::RequestFailed,
+                     "Microsoft Graph could not be reached through the egress "
+                     "proxy:",
+                     reason);
+    return MONERR(error, Ec::NoPermissions,
+                  "Refused by the egress proxy:", reason);
+}
+
+//-----------------------------------------------------------------
+/// @details
 ///		make a request with http_request
 ///	@param[in]	request
 ///		http_request to be requested
@@ -202,6 +411,35 @@ Error MsNode::requestToken() noexcept {
 ErrorOr<const http_response> MsNode::request(
     const http_request &request) noexcept {
     if (!m_api) return APERR(Ec::Failed, "Client not initialized");
+
+    // Connection mode: the proxy signs in, the node never does; the label,
+    // the engine's token and the binding the request is made for (R396,
+    // read on this thread as it is sent) go on every request to it
+    if (m_viaProxy) {
+        try {
+            http_request hooked = request;
+            auto &headers = hooked.headers();
+            headers.remove(U_STRING_T(egress::CredentialHeader));
+            headers.remove(U_STRING_T(egress::EngineHeader));
+            headers.remove(U_STRING_T(egress::BindingHeader));
+            headers.add(U_STRING_T(egress::CredentialHeader),
+                        U_STRING_T(m_label));
+            headers.add(U_STRING_T(egress::EngineHeader), U_STRING_T(m_token));
+            headers.add(U_STRING_T(egress::BindingHeader),
+                        U_STRING_T(egress::sentBinding()));
+
+            pplx::task<http_response> task = m_api->request(hooked);
+            auto taskComplete = task.wait();
+            if (taskComplete != pplx::task_group_status::completed)
+                return APERR(Ec::RequestFailed, "Task did not complete, retry");
+            http_response response = task.get();
+            if (auto refused = proxyRefusal(response)) return refused;
+            return response;
+        } catch (...) {
+            return APERR(Ec::RequestFailed, "Task did not complete, retry");
+        }
+    }
+
     if (m_msConfig->m_expires_at <= std::time(0))
         if (auto ccode = requestToken()) return ccode;
 
@@ -248,6 +486,9 @@ ErrorOr<const http_response> MsNode::request(
         }
         auto reqCcode = request(req);
         if (reqCcode.hasCcode()) {
+            // The egress proxy's refusal is final: asking again gets the same
+            // one (connection mode; the client-secret mode never has one)
+            if (reqCcode.ccode() == Ec::NoPermissions) return reqCcode.ccode();
             waitBeforeNextRequest();
             ++retries;
             continue;
@@ -298,6 +539,9 @@ ErrorOr<const http_response> MsNode::request(
         req.set_body(body);
         auto reqCcode = request(req);
         if (reqCcode.hasCcode()) {
+            // The egress proxy's refusal is final: asking again gets the same
+            // one (connection mode; the client-secret mode never has one)
+            if (reqCcode.ccode() == Ec::NoPermissions) return reqCcode.ccode();
             waitBeforeNextRequest();
             ++retries;
             continue;
@@ -412,6 +656,8 @@ ErrorOr<const http_response> MsNode::requestWithCallBack(
         auto ccode = callback();
 
         if (ccode.hasCcode()) {
+            // The egress proxy's refusal is final, never asked again
+            if (ccode.ccode() == Ec::NoPermissions) return ccode.ccode();
             ++retries;
             continue;
         }
@@ -671,22 +917,18 @@ ErrorOr<MsContainer> MsNode::requestValuesWithCallBack(
         if (!fetchedLinks.insert(nextLink).second || ++pages > MS_MAX_PAGES)
             return listingNeverEnds();
 
-        // check if config has expired: a sign-in that fails here stops the
-        // listing part way, an error, never the pages before it as success
-        if (m_msConfig->m_expires_at <= std::time(0))
-            if (auto ccode = requestToken()) return listingCutShort(ccode);
-
-        // A next link that is not an http(s) URL stops the listing part way
-        auto tempClient =
-            graphClient(nextLink, "a next page's link", getHttpConfig());
-        if (!tempClient) return listingCutShort(tempClient.ccode());
-        const RequestCallBack requestCallBackNextLink =
-            [this, &tempClient]() -> ErrorOr<const http_response> {
-            return request(**tempClient, methods::GET);
-        };
+        // The page's request (nextPageRequest): through the proxy in the
+        // connection mode; with the client-secret mode's token, renewed when
+        // it has expired, on a client of its own on the link otherwise. A
+        // sign-in that fails here, or a next link that cannot be followed,
+        // stops the listing part way, an error, never the pages before it as
+        // success
+        auto requestCallBackNextLink = nextPageRequest(nextLink, true);
+        if (!requestCallBackNextLink)
+            return listingCutShort(requestCallBackNextLink.ccode());
 
         // make a request and check for codes OK, NOTFOUND, GONE
-        auto ccode = requestWithCallBack(requestCallBackNextLink,
+        auto ccode = requestWithCallBack(*requestCallBackNextLink,
                                          CODE_FOR_OK_OR_NOT_FOUND_WITH_DELTA,
                                          MS_MAX_RETRIES);
 
@@ -779,21 +1021,17 @@ ErrorOr<MsContainer> MsNode::requestValues(const method &mtd, Text url,
         if (!fetchedLinks.insert(nextLink).second || ++pages > MS_MAX_PAGES)
             return listingNeverEnds();
 
-        // check if config has expired: a sign-in that fails here stops the
-        // listing part way, an error, never the pages before it as success
-        if (m_msConfig->m_expires_at <= std::time(0))
-            if (auto ccode = requestToken()) return listingCutShort(ccode);
+        // The page's request (nextPageRequest): through the proxy in the
+        // connection mode; with the client-secret mode's token, renewed when
+        // it has expired, on a client of its own on the link otherwise. A
+        // sign-in that fails here, or a next link that cannot be followed,
+        // stops the listing part way, an error, never the pages before it as
+        // success
+        auto requestCallBackNextLink = nextPageRequest(nextLink, true);
+        if (!requestCallBackNextLink)
+            return listingCutShort(requestCallBackNextLink.ccode());
 
-        // A next link that is not an http(s) URL stops the listing part way
-        auto tempClient =
-            graphClient(nextLink, "a next page's link", getHttpConfig());
-        if (!tempClient) return listingCutShort(tempClient.ccode());
-        const RequestCallBack requestCallBackNextLink =
-            [this, &tempClient]() -> ErrorOr<const http_response> {
-            return request(**tempClient, methods::GET);
-        };
-
-        auto ccode = requestWithCallBack(requestCallBackNextLink, CODE_FOR_OK,
+        auto ccode = requestWithCallBack(*requestCallBackNextLink, CODE_FOR_OK,
                                          MS_MAX_RETRIES);
         // A page after the first that fails is the listing's error, never a
         // short list

@@ -29,7 +29,6 @@
 import re
 import sys
 from typing import Any, Callable, Dict, List, Mapping, Optional
-from urllib.parse import urlsplit
 from uuid import uuid4
 
 import numpy as np
@@ -40,6 +39,7 @@ from ai.common.schema import Doc, DocFilter, DocMetadata, QuestionText
 from ai.common.store import DocumentStoreBase
 from ai.egress.client import Credential
 
+from .backend import proxy_hop
 from .constants import (
     CONTENT_FIELD,
     DEFAULT_HIGHLIGHT_FRAGMENT_SIZE,
@@ -80,9 +80,10 @@ def connection_client(credential: Credential) -> Elasticsearch:
     as "follow no redirect" (the 3xx is returned): so the label and the
     token go to the proxy and nowhere else. The proxy's URL is given as a
     host mapping, its path the client's path prefix, so a URL with no port
-    takes its scheme's. The hop's TLS context (``credential.verify``) is
-    passed only for an https hop: elastic-transport refuses a TLS option on
-    an http node.
+    takes its scheme's (``backend.proxy_hop``, which the OpenSearch client
+    on its connection splits the URL with too). The hop's TLS context
+    (``credential.verify``) is passed only for an https hop:
+    elastic-transport refuses a TLS option on an http node.
 
     Args:
         credential: The node's connection at the proxy (``self.server.credential()``).
@@ -90,16 +91,10 @@ def connection_client(credential: Credential) -> Elasticsearch:
     Returns:
         The client, which makes no request until it is used.
     """
-    parts = urlsplit(credential.url)
-    https = parts.scheme == 'https'
-    host = {
-        'scheme': parts.scheme,
-        'host': parts.hostname,
-        'port': parts.port or (443 if https else 80),
-        'path_prefix': parts.path,
-    }
+    hop = proxy_hop(credential.url)
+    host = {'scheme': hop.scheme, 'host': hop.host, 'port': hop.port, 'path_prefix': hop.path}
     options: Dict[str, Any] = {'headers': credential.headers(), 'request_timeout': 60}
-    if https:
+    if hop.https:
         options['ssl_context'] = credential.verify
     return Elasticsearch([host], **options)
 

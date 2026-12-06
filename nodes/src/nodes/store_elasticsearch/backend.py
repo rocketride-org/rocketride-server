@@ -21,11 +21,56 @@
 # SOFTWARE.
 # =============================================================================
 
-"""Backend selection and host normalisation shared by the global and the validator (import-light)."""
+"""Backend selection, host normalisation and the egress proxy's hop, shared by both clients (import-light)."""
 
-from typing import Any
+from typing import Any, NamedTuple, Optional
+from urllib.parse import urlsplit
 
 from .constants import BACKEND_ELASTICSEARCH, BACKEND_OPENSEARCH
+
+
+class ProxyHop(NamedTuple):
+    """
+    Where a client on a connection sends its requests: the egress proxy's URL for the connection, split.
+
+    Attributes:
+        scheme: ``http`` or ``https``.
+        host: The proxy's host name.
+        port: Its port; the scheme's (443 or 80) when the URL names none.
+        path: The URL's path (``/h/<type>``), every request's prefix.
+    """
+
+    scheme: str
+    host: Optional[str]
+    port: int
+    path: str
+
+    @property
+    def https(self) -> bool:
+        """Whether the hop is TLS: only then does a client take the credential's TLS context."""
+        return self.scheme == 'https'
+
+
+def proxy_hop(url: str) -> ProxyHop:
+    """
+    Split the proxy's URL for a connection (``credential.url``) as both clients take it.
+
+    elasticsearch-py and opensearch-py are each given the proxy as a host
+    mapping, never as a URL string: opensearch-py's Connection takes port
+    9200 for a host with none, so the scheme's own port is filled in here.
+    The values are exactly the ones the Elasticsearch client on its
+    connection was built with before it was shared (``urlsplit``'s hostname,
+    port or the scheme's, and path).
+
+    Args:
+        url: The proxy's URL for the connection.
+
+    Returns:
+        The hop.
+    """
+    parts = urlsplit(url)
+    https = parts.scheme == 'https'
+    return ProxyHop(parts.scheme, parts.hostname, parts.port or (443 if https else 80), parts.path)
 
 
 def resolve_backend(logical_type: Any) -> str:

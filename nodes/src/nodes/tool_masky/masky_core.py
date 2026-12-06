@@ -97,9 +97,19 @@ def _body_text(body: Any) -> str:  # noqa: ANN401
     return ''
 
 
-def error_for_status(status: int, body: Any, *, method: str, path: str) -> MaskyError:  # noqa: ANN401
-    """Turn a failed Masky response into an actionable MaskyError."""
+def error_for_status(status: int, body: Any, *, method: str, path: str, on_connection: bool = False) -> MaskyError:  # noqa: ANN401
+    """Turn a failed Masky response into an actionable MaskyError.
+
+    ``on_connection``: the node reached Masky through its connection, so a 401 names
+    the connection's key, not the node's own field.
+    """
     if status == 401:
+        if on_connection:
+            return MaskyError(
+                "Masky rejected the connection's API key. Update the key of the node's Masky connection "
+                '(Settings > Agent Connections).',
+                status=401,
+            )
         return MaskyError(f'Masky rejected the API key. Set it on the node or in {ENV_API_KEY}.', status=401)
     if status == 403:
         text = _body_text(body)

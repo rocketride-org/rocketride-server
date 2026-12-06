@@ -25,13 +25,15 @@ import asyncio
 import secrets
 import threading
 import uuid
-from typing import Any, Callable, Dict
+from collections.abc import Mapping
+from typing import Any, Callable, Dict, Optional
 from urllib.parse import urlparse
 from requests.status_codes import codes as status_codes
 from fastapi.responses import JSONResponse
 
 from rocketlib import (
     IEndpointBase,
+    NoConnectionError,
     monitorUser,
     monitorStatus,
     monitorCompleted,
@@ -41,6 +43,29 @@ from rocketlib import (
     AVI_ACTION,
 )
 
+from ai.egress.client import proxy_refusal
+
+#: The authMode that runs on the node's telegram connection; any other value (or none) is the bot token path.
+_CONNECTION_MODE = 'connection'
+
+#: The root key of the node's config under which the server puts its connection's resolved value
+#: (``rocketlib.config.CREDENTIAL_KEY``); a self-driven source's endpoint reads it from its serviceConfig.
+_CREDENTIAL_KEY = 'credential'
+
+#: What a connection-mode node with no connection says.
+_NO_CONNECTION = (
+    'Telegram Bot has no connection: its Authentication is Telegram Connection, so its bot token is held by '
+    'a Telegram connection: choose one for this node in Settings > Agent Connections'
+)
+
+#: The message kinds that carry a file. In the connection mode no file is downloaded: Telegram serves a
+#: file's bytes only from https://api.telegram.org/file/bot<token>/<path>, a second key prefix the
+#: telegram connection cannot write (its one url placement is "/bot$token").
+_FILE_KINDS = ('photo', 'document', 'audio', 'voice', 'video')
+
+#: The reply a file message gets in the connection mode, so its sender is not left without an answer.
+_FILES_NOT_READ = 'This bot reads text messages only; files sent to it are not read.'
+
 
 class IEndpoint(IEndpointBase):
     """
@@ -49,14 +74,28 @@ class IEndpoint(IEndpointBase):
     Receives messages from a Telegram bot via long polling or webhook,
     routes each message type to the appropriate pipeline lane, and
     sends the pipeline response back to the Telegram chat.
+
+    Two authentication modes (the root setting ``authMode``):
+
+    * ``settings`` (the default, and every pipe saved without the setting):
+      the pipeline's Bot Token, sent by an aiohttp session straight to
+      https://api.telegram.org/bot<token>/<method>, as always.
+    * ``connection``: the node holds no token. Every Bot API call goes
+      through the egress proxy on the node's telegram connection (an httpx
+      client, ``self.server.async_http``), which writes the token into the
+      call's path. Files are not downloaded in this mode (see
+      :data:`_FILE_KINDS`): a file message gets :data:`_FILES_NOT_READ`.
     """
 
     _MAX_FILE_BYTES: int = 20 * 1024 * 1024  # 20 MB — Telegram's own bot file limit
 
     target: IEndpointBase | None = None
     _poll_task: asyncio.Task | None = None
-    _http_session = None  # aiohttp.ClientSession
+    _http_session = None  # aiohttp.ClientSession (settings mode)
     _bot_token: str = ''
+    _client = None  # httpx.AsyncClient on the node's connection at the egress proxy (connection mode)
+    _account: Optional[Mapping] = None
+    _auth_mode: str = 'settings'
     _mode: str = 'polling'
     _webhook_url: str = ''
     _webhook_secret: str = ''
@@ -80,27 +119,108 @@ class IEndpoint(IEndpointBase):
             debug(f'Telegram _get_telegram_config: EXCEPTION {e}')
             return {}
 
+    def _get_auth_mode(self) -> str:
+        """Read the root setting ``authMode`` from the serviceConfig.
+
+        A pipe saved before the setting existed holds none: it is in the
+        settings mode, the bot token path, exactly as before.
+
+        Returns:
+            str: ``connection`` or ``settings``.
+        """
+        try:
+            mode = self.endpoint.serviceConfig['authMode']
+        except Exception:  # noqa: BLE001 - no such key (a pipe saved before the setting): the default
+            return 'settings'
+        return _CONNECTION_MODE if mode == _CONNECTION_MODE else 'settings'
+
+    def _get_credential_account(self) -> Optional[Mapping]:
+        """Read the node's connection, as the server resolved it, from the endpoint's serviceConfig.
+
+        A self-driven source's endpoint is built from its task file, whose
+        config for this component carries the connection's resolved value at
+        its root under ``credential`` (written by the server, never by the
+        pipeline, and only in the connection mode). It names this control and
+        the proxy URL; it holds no token.
+
+        Returns:
+            Optional[Mapping]: The resolved value, or None when the config holds none.
+        """
+        try:
+            account = self.endpoint.serviceConfig[_CREDENTIAL_KEY]
+        except Exception:  # noqa: BLE001 - no such key, or no config at all: the node has no connection
+            return None
+        return account if isinstance(account, Mapping) else None
+
+    async def _proxy_api(self, http_method: str, method: str, **kwargs: Any) -> Dict[str, Any]:
+        """Call one Bot API method on the node's connection, through the egress proxy (connection mode).
+
+        The client's base URL is the connection's at the proxy and its hook
+        adds the connection's label and the engine's token; the proxy writes
+        ``/bot<token>`` in front of the method's path. A request the proxy
+        refuses itself (a method the connection does not allow, Telegram
+        unreachable from the server) comes back as Telegram's own failures
+        do, ``ok`` false, its ``description`` the proxy's sentence, which
+        names the connection's type and what was refused, never the token.
+
+        Args:
+            http_method (str): ``GET`` or ``POST``.
+            method (str): The Bot API method, such as ``sendMessage``.
+            **kwargs: Further ``httpx.AsyncClient.request`` arguments
+                (``json``, ``params``, ``timeout``).
+
+        Returns:
+            Dict[str, Any]: Telegram's answer (``{'ok': ..., 'result': ...}``),
+                or ``{'ok': False, 'description': ...}`` for a refusal or an
+                answer that is not a JSON object.
+        """
+        resp = await self._client.request(http_method, f'/{method}', **kwargs)
+        refused = proxy_refusal(resp)
+        if refused:
+            return {'ok': False, 'description': f'refused by the egress proxy: {refused}'}
+        try:
+            data = resp.json()
+        except ValueError:
+            data = None
+        if not isinstance(data, dict):
+            return {'ok': False, 'description': f'HTTP {resp.status_code} with no Bot API answer'}
+        return data
+
     async def _startup(self):
         """Initialize the bot session and start the chosen update-delivery mode.
 
         Called by the WebServer on startup. Reads the already-loaded config from
-        instance attributes, opens an aiohttp session, and either registers a
-        webhook with Telegram or starts the long-polling background task.
+        instance attributes, opens an aiohttp session (settings mode) or builds
+        the client on the node's connection at the egress proxy (connection
+        mode), and either registers a webhook with Telegram or starts the
+        long-polling background task.
         Publishes connection info and a ready status via monitorUser/monitorStatus.
 
         Returns:
             None
+
+        Raises:
+            NoConnectionError: Connection mode, and the node's config holds no connection.
+            RuntimeError: Settings mode with no bot token, or webhook mode and
+                Telegram did not accept the webhook.
         """
         self._inflight = set()
 
-        # Config was already loaded in _run() (sync context) — use stored values
-        if not self._bot_token:
-            monitorStatus('Telegram Bot: missing bot token')
-            raise RuntimeError('Telegram Bot startup aborted: bot token not configured')
+        if self._auth_mode == _CONNECTION_MODE:
+            # The connection's URL and label at the proxy, with no token in either
+            if self._account is None:
+                monitorStatus('Telegram Bot: no connection')
+                raise NoConnectionError(_NO_CONNECTION)
+            self._client = self.server.async_http(self._account)
+        else:
+            # Config was already loaded in _run() (sync context) — use stored values
+            if not self._bot_token:
+                monitorStatus('Telegram Bot: missing bot token')
+                raise RuntimeError('Telegram Bot startup aborted: bot token not configured')
 
-        import aiohttp
+            import aiohttp
 
-        self._http_session = aiohttp.ClientSession()
+            self._http_session = aiohttp.ClientSession()
 
         if self._mode == 'webhook':
             self._webhook_secret = secrets.token_hex(32)
@@ -111,12 +231,21 @@ class IEndpoint(IEndpointBase):
             await self._clear_webhook()
             self._poll_task = asyncio.create_task(self._poll_loop())
 
-        info = {
-            'url-text': 'Telegram Bot',
-            'url-link': 'https://t.me/',
-            'auth-text': 'Bot Token (last 6 chars)',
-            'auth-key': f'...{self._bot_token[-6:]}' if len(self._bot_token) >= 6 else '(set)',
-        }
+        if self._client is not None:
+            # The token is the connection's: nothing of it is shown, not even its last characters
+            info = {
+                'url-text': 'Telegram Bot',
+                'url-link': 'https://t.me/',
+                'auth-text': 'Bot Token',
+                'auth-key': 'held by the Telegram connection',
+            }
+        else:
+            info = {
+                'url-text': 'Telegram Bot',
+                'url-link': 'https://t.me/',
+                'auth-text': 'Bot Token (last 6 chars)',
+                'auth-key': f'...{self._bot_token[-6:]}' if len(self._bot_token) >= 6 else '(set)',
+            }
         monitorUser([info])
         monitorStatus('Telegram Bot ready - waiting for messages')
 
@@ -125,7 +254,8 @@ class IEndpoint(IEndpointBase):
 
         Called by the WebServer on shutdown. Cancels the polling task (if any),
         awaits all in-flight message handlers, removes the registered webhook
-        from Telegram (webhook mode only), and closes the aiohttp session.
+        from Telegram (webhook mode only), and closes the aiohttp session
+        (settings mode) or the connection's client (connection mode).
         Clears the monitor user-info panel via monitorUser.
 
         Returns:
@@ -142,12 +272,16 @@ class IEndpoint(IEndpointBase):
         if self._inflight:
             await asyncio.gather(*self._inflight, return_exceptions=True)
 
-        if self._mode == 'webhook' and self._bot_token:
+        if self._mode == 'webhook' and (self._bot_token or self._client is not None):
             await self._delete_webhook()
 
         if self._http_session:
             await self._http_session.close()
             self._http_session = None
+
+        if self._client is not None:
+            await self._client.aclose()
+            self._client = None
 
         monitorUser()
 
@@ -171,6 +305,16 @@ class IEndpoint(IEndpointBase):
             debug('Telegram: webhook mode selected but no webhook URL configured')
             return False
         await self._delete_webhook()
+        if self._client is not None:
+            # Connection mode. The secret_token is this run's own random value, which Telegram
+            # echoes in the X-Telegram-Bot-Api-Secret-Token header of each update; not the bot token
+            data = await self._proxy_api(
+                'POST', 'setWebhook', json={'url': self._webhook_url, 'secret_token': self._webhook_secret}
+            )
+            if not data.get('ok'):
+                debug(f'Telegram: setWebhook failed: {data}')
+                return False
+            return True
         url = f'https://api.telegram.org/bot{self._bot_token}/setWebhook'
         async with self._http_session.post(
             url, json={'url': self._webhook_url, 'secret_token': self._webhook_secret}
@@ -191,6 +335,12 @@ class IEndpoint(IEndpointBase):
             None
         """
         try:
+            if self._client is not None:
+                # Connection mode: through the proxy; a refusal is named in its words
+                data = await self._proxy_api('POST', 'deleteWebhook')
+                if not data.get('ok'):
+                    debug(f'Telegram: deleteWebhook failed: {data}')
+                return
             url = f'https://api.telegram.org/bot{self._bot_token}/deleteWebhook'
             async with self._http_session.post(url) as resp:
                 await resp.json()
@@ -232,15 +382,19 @@ class IEndpoint(IEndpointBase):
         poll_count = 0
         while True:
             try:
-                url = f'https://api.telegram.org/bot{self._bot_token}/getUpdates'
                 params = {'offset': offset, 'timeout': 30, 'limit': 100}
 
-                async with self._http_session.get(
-                    url,
-                    params=params,
-                    timeout=aiohttp.ClientTimeout(total=35),
-                ) as resp:
-                    data = await resp.json()
+                if self._client is not None:
+                    # Connection mode: the same call through the proxy, the same 35-second limit
+                    data = await self._proxy_api('GET', 'getUpdates', params=params, timeout=35.0)
+                else:
+                    url = f'https://api.telegram.org/bot{self._bot_token}/getUpdates'
+                    async with self._http_session.get(
+                        url,
+                        params=params,
+                        timeout=aiohttp.ClientTimeout(total=35),
+                    ) as resp:
+                        data = await resp.json()
 
                 poll_count += 1
                 ok = data.get('ok')
@@ -313,7 +467,9 @@ class IEndpoint(IEndpointBase):
         photo, document, audio, voice, or video) and calls the corresponding
         pipeline helper. Sends the pipeline reply back to the originating chat
         via _send_message if a non-empty answer is returned. Unsupported
-        message types are silently ignored.
+        message types are silently ignored. In the connection mode a file
+        message is not downloaded (see :data:`_FILE_KINDS`): its sender gets
+        :data:`_FILES_NOT_READ`.
 
         Args:
             update (dict): A single Telegram Update object as returned by
@@ -338,6 +494,11 @@ class IEndpoint(IEndpointBase):
             if 'text' in message:
                 text = message['text']
                 reply = await asyncio.to_thread(self._run_text_pipeline, text, chat_id)
+            elif self._client is not None and any(kind in message for kind in _FILE_KINDS):
+                # Connection mode: a file's bytes are served only under a second key prefix
+                # (/file/bot<token>/...), which the connection cannot write
+                debug(f'Telegram: update {uid} carries a file, which is not downloaded on a connection')
+                reply = _FILES_NOT_READ
             elif 'photo' in message:
                 file_id = message['photo'][-1]['file_id']
                 reply = await self._run_file_pipeline(file_id, 'image/jpeg', chat_id)
@@ -570,6 +731,12 @@ class IEndpoint(IEndpointBase):
             # Telegram message limit is 4096 chars; truncate if needed
             if len(text) > 4096:
                 text = text[:4093] + '...'
+            if self._client is not None:
+                # Connection mode: through the proxy; a refusal is named in its words
+                data = await self._proxy_api('POST', 'sendMessage', json={'chat_id': chat_id, 'text': text})
+                if not data.get('ok'):
+                    debug(f'Telegram: sendMessage failed: {data}')
+                return
             url = f'https://api.telegram.org/bot{self._bot_token}/sendMessage'
             async with self._http_session.post(url, json={'chat_id': chat_id, 'text': text}) as resp:
                 data = await resp.json()
@@ -601,10 +768,19 @@ class IEndpoint(IEndpointBase):
         """
         # Read config HERE (sync context)
         config = self._get_telegram_config()
-        self._bot_token = config.get('botToken', '')
+        self._auth_mode = self._get_auth_mode()
+        if self._auth_mode == _CONNECTION_MODE:
+            # The connection holds the token: a Bot Token the pipe still stores is never read
+            self._account = self._get_credential_account()
+            self._bot_token = ''
+        else:
+            self._bot_token = config.get('botToken', '')
         self._mode = config.get('mode', 'polling')
         self._webhook_url = config.get('webhookUrl', '')
-        debug(f'Telegram _run: mode={self._mode!r} token_present={bool(self._bot_token)}')
+        if self._auth_mode == _CONNECTION_MODE:
+            debug(f'Telegram _run: mode={self._mode!r} connection_present={self._account is not None}')
+        else:
+            debug(f'Telegram _run: mode={self._mode!r} token_present={bool(self._bot_token)}')
 
         # Discover the shared server. The lazy attribute lookup is
         # required — node.py assigns to its module-level

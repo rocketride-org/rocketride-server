@@ -11,10 +11,11 @@ services.elasticsearch.json declares an ``elasticsearch`` credential with
 deployment types the node holds no host, port or key, and ``IGlobal`` builds
 its client from ``self.server.credential()``; a self-managed cluster is
 reached at the node's own host and port with no key, exactly as before, and
-the node asks for no connection. OpenSearch (its own registration) is
-untouched. A pipe saved with an Elastic Cloud type converts: its host, port
-and key are dropped by their qualified names, the host and port named so the
-connection is made for that deployment, the key never named.
+the node asks for no connection. OpenSearch (its own registration) has a
+connection type of its own (test_opensearch_connection.py). A pipe saved
+with an Elastic Cloud type converts: its host, port and key are dropped
+by their qualified names, the host and port named so the connection is
+made for that deployment, the key never named.
 
 The schema and conversion tests resolve THIS tree's definition through the
 engine as a custom service (its ``credentials`` block left out: the schema
@@ -96,8 +97,12 @@ def test_the_two_elastic_cloud_types_declare_an_elasticsearch_connection():
     assert tuple(service['credentials']['when']['profile']) == CONNECTION_PROFILES
 
 
-def test_opensearch_declares_no_connection():
-    assert 'credentials' not in _service('services.opensearch.json')
+def test_opensearch_declares_its_own_connection_for_its_connection_mode():
+    """OpenSearch (its own registration) has a connection type of its own: test_opensearch_connection.py."""
+    assert _service('services.opensearch.json')['credentials'] == {
+        'type': 'opensearch',
+        'when': {'auth': ['connection']},
+    }
 
 
 def _branches(service: dict) -> dict:

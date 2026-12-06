@@ -95,6 +95,32 @@ struct SharePointCppConfig : public MsConfig {
     //---------------------------------------------------------------------
     static Error __fromJson(engine::store::IServiceConfig &serviceConfig,
                             std::shared_ptr<MsConfig> msConfig) noexcept {
+        // Connection mode (authMode "connection"): the node's microsoft
+        // connection signs in, through the egress proxy. The tenant stays
+        // the node's, the endpoint's key as before (the server holds the
+        // connection to it: credentials.matches); no client id or secret is
+        // read, so none is in the node's process. The config is read through
+        // a const reference: a lookup must not add the key to it
+        const json::Value &service = serviceConfig.serviceConfig;
+        const auto &authMode = service["authMode"];
+        if (!authMode.isNull() && !authMode.isString())
+            return APERR(Ec::InvalidParam, "authMode is not a mode's name");
+        msConfig->m_viaConnection =
+            authMode.isString() &&
+            authMode.asString() == MS_AUTH_MODE_CONNECTION;
+        if (msConfig->m_viaConnection) {
+            msConfig->m_clientId.clear();
+            msConfig->m_clientSecret.clear();
+            if (auto ccode = serviceConfig.parameters.lookupAssign(
+                    "tenant", msConfig->m_tenantId))
+                return ccode;
+            if (!msConfig->m_tenantId)
+                return APERR(Ec::InvalidParam, "Missing required tenantId");
+            return {};
+        }
+
+        // The client-secret mode (authMode "settings", the default), as the
+        // node always read it
         if (auto ccode = serviceConfig.parameters.lookupAssign(
                              "tenant", msConfig->m_tenantId) ||
                          serviceConfig.parameters.lookupAssign(
@@ -129,6 +155,7 @@ public:
 
     Error setConfig(engine::store::IServiceConfig &serviceConfig) noexcept;
     Error createConnection() noexcept;
+    Error createConnection(const egress::NodeCredential &credential) noexcept;
     ErrorOr<Text> getUploadSession(const Entry *entry, const Text &siteId,
                                    const file::Path &filePath) noexcept;
     Error uploadFile(const Entry *entry, const Text &siteId,

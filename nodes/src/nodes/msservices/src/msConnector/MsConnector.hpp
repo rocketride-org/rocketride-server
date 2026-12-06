@@ -114,6 +114,19 @@ inline ErrorOr<Text> msEndpoint(const char *variable,
     return Text{standIn};
 }
 
+// The header the egress proxy marks its own refusals with, and the one it
+// names the refusal's code and sentence in as well ("<code>: <sentence>"),
+// for an answer with no body (ai.egress.http_relay). Read in the connection
+// mode only
+static const Text MS_PROXY_REFUSAL_HEADER = "x-rr-proxy";
+static const Text MS_PROXY_REASON_HEADER = "x-rr-proxy-error";
+
+// The authMode that runs the node on its microsoft connection, through the
+// egress proxy (services.sharepoint.json: credentials.when). Any other, the
+// default "settings" included, signs in with the parameters group's client id
+// and secret, as the node always did
+static constexpr char MS_AUTH_MODE_CONNECTION[] = "connection";
+
 // 5 mins in seconds
 static const int64_t EARLY_REQUEST = 300;
 
@@ -273,6 +286,16 @@ struct MsConfig {
 
     //-------------------------------------------------------------------------
     /// @details
+    ///		Whether the node runs on its microsoft connection (authMode
+    ///		"connection"): every Graph request goes to the egress proxy, which
+    ///		signs in with the connection's app and writes the token; the node
+    ///		holds no client id or secret. False: the node signs in itself with
+    ///		the parameters group's client id and secret, as it always did
+    //-------------------------------------------------------------------------
+    bool m_viaConnection = false;
+
+    //-------------------------------------------------------------------------
+    /// @details
     ///		http client config for the connection
     //-------------------------------------------------------------------------
     http_client_config m_http_config;
@@ -386,6 +409,7 @@ public:
 
     void updateConfig(std::shared_ptr<MsConfig> msConfig) noexcept;
     Error requestToken() noexcept;
+    Error connect(const egress::NodeCredential &credential) noexcept;
 
     ErrorOr<const http_response> request(
         const method &, Text url,
@@ -408,6 +432,19 @@ public:
 
 protected:
     http_client_config getHttpConfig() { return m_msConfig->m_http_config; }
+
+    ErrorOr<Text> graphPath(const utility::string_t &link,
+                            TextView what) const noexcept;
+    ErrorOr<RequestCallBack> nextPageRequest(const utility::string_t &nextLink,
+                                             bool renewToken) noexcept;
+
+    //-------------------------------------------------------------------------
+    /// @details
+    ///		Whether this client runs on the node's connection, through the
+    ///		egress proxy (connect): no sign-in and no token of its own, the
+    ///		label and the engine's token on every request instead
+    //-------------------------------------------------------------------------
+    bool m_viaProxy = false;
 
     // Template function to extract data from an HTTP response and handle errors
     template <typename T, typename F>
@@ -456,7 +493,23 @@ private:
     //-------------------------------------------------------------------------
     std::shared_ptr<http_client> m_api;
 
+    //-------------------------------------------------------------------------
+    /// @details
+    ///		Connection mode: the credential's label (<control>~<node>~<scopes>),
+    ///		which each request to the proxy carries in egress::CredentialHeader.
+    ///		Not a secret: it works only together with the engine's token
+    //-------------------------------------------------------------------------
+    Text m_label;
+
+    //-------------------------------------------------------------------------
+    /// @details
+    ///		Connection mode: the engine's per-launch token, which each request
+    ///		to the proxy carries in egress::EngineHeader. Never logged
+    //-------------------------------------------------------------------------
+    Text m_token;
+
     ErrorOr<const http_response> request(const http_request &request) noexcept;
+    Error proxyRefusal(http_response &response) noexcept;
     inline void setupSslOptions() noexcept(false);
     ErrorOr<const http_response> requestAndCheck(http_client &client,
                                                  const http_request &request,

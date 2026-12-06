@@ -37,6 +37,8 @@ Documents must be run through an embedding node before reaching this node (vecto
 | Embedding Dimension | vector only | Must match the dimension of your embedding model                  |
 | Retrieval Score     | vector only | Minimum similarity score to include a result (0–1, default `0.5`) |
 
+Authentication can also be **OpenSearch connection**: the cluster's URL, user name and password then come from an OpenSearch connection (Settings › Agent Connections), sent as HTTP Basic by the egress proxy, and the node holds none of them (its Host is not used). Basic authentication and no authentication work as before.
+
 ## Index mode: search options
 
 | Field                      | Default | Description                                                |

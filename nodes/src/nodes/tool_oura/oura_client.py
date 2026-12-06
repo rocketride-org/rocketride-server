@@ -37,13 +37,24 @@ endpoint is a GET. The base URL is fixed and only whitelisted collection
 names or URL-escaped document IDs are ever interpolated into the request
 path, so no user- or agent-supplied value can redirect the request
 elsewhere.
+
+Two auth modes share every function here. Given the node's token (a
+``str``), a call goes to the fixed base URL with requests and the token as
+Bearer, as it always has. Given the control's httpx client on the node's
+``oura`` connection (``ai.egress.client.http_client``), a call goes
+through that client instead: its base URL is the Oura API's ``/v2`` at the
+egress proxy, the proxy writes the connection's access token into each
+request, and the node sends no Authorization of its own. A request the
+proxy refuses (no connection chosen, a call the connection does not allow,
+Oura unreachable from it) is named in the proxy's words.
 """
 
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta, timezone
-from typing import Any
+from typing import Any, Union
 
+import httpx
 import requests
 from requests.status_codes import codes as status_codes
 
@@ -97,7 +108,12 @@ _DETAIL_FIELDS = frozenset(
 )
 
 
-def call(token: str, path: str, *, params: dict | None = None) -> Any:
+#: What a call is authorized with: the node's token (token mode), or the control's httpx client
+#: on its connection at the egress proxy (connection mode).
+Auth = Union[str, httpx.Client]
+
+
+def call(auth: Auth, path: str, *, params: dict | None = None) -> Any:
     """Make an authenticated GET request to the Oura API and return parsed JSON.
 
     Transport goes through the shared ``get_with_retry`` helper, which retries
@@ -106,10 +122,17 @@ def call(token: str, path: str, *, params: dict | None = None) -> Any:
     which fans out four sequential collection calls — without retry a single
     transient blip fails the whole summary.
 
+    Given the node's token, the request goes to the fixed base URL with the
+    token as Bearer; given the control's client on its connection, it goes
+    through :func:`_call_on_connection`.
+
     Raises ``ValueError`` with a human-readable, status-specific message on
     HTTP errors so agents can self-correct (bad token vs. missing
     subscription vs. rate limit).
     """
+    if not isinstance(auth, str):
+        return _call_on_connection(auth, path, params=params)
+    token = auth
     url = BASE_URL + path
     try:
         resp = get_with_retry(
@@ -133,13 +156,66 @@ def call(token: str, path: str, *, params: dict | None = None) -> Any:
         raise ValueError('Oura returned a non-JSON response') from exc
 
 
+def _call_on_connection(client: httpx.Client, path: str, *, params: dict | None = None) -> Any:
+    """Make a GET request through the node's connection at the egress proxy and return parsed JSON.
+
+    The same retry policy as token mode (``get_with_retry`` on the client),
+    the same error mapping for Oura's own answers, and the proxy's own
+    refusal named in its words.
+
+    Args:
+        client: The control's httpx client on its ``oura`` connection
+            (``ai.egress.client.http_client``); its base URL is the API's
+            ``/v2`` at the proxy.
+        path: The path under ``/v2``, such as ``/usercollection/personal_info``.
+        params: The query parameters; a ``None`` value is left out.
+
+    Returns:
+        The answer's parsed JSON.
+
+    Raises:
+        ValueError: Oura's error, status-specific as :func:`_map_error`
+            words it, or the egress proxy's own reason when it refused the
+            request.
+    """
+    # The engine's, imported where it is used: the stubbed unit suite loads this module without it
+    from ai.egress.client import proxy_refusal
+
+    try:
+        resp = get_with_retry(
+            path,
+            # No Authorization: the egress proxy writes the connection's token into the request
+            headers={'Accept': 'application/json'},
+            params={k: v for k, v in (params or {}).items() if v is not None},
+            timeout=DEFAULT_TIMEOUT,
+            client=client,
+        )
+    except httpx.HTTPStatusError as exc:
+        # The proxy's own refusal first, in its words (they name the connection's
+        # type and what was refused, never a value): its JSON body is not Oura's
+        refused = proxy_refusal(exc.response)
+        if refused is not None:
+            raise ValueError(f'Oura request refused by the egress proxy: {refused}') from exc
+        raise _map_error(exc.response) from exc
+    except httpx.TimeoutException as exc:
+        raise ValueError('Oura request timed out') from exc
+    except httpx.HTTPError as exc:
+        # Type name only: the transport's text names the proxy's address
+        raise ValueError(f'Oura request failed ({type(exc).__name__})') from exc
+
+    try:
+        return resp.json()
+    except ValueError as exc:
+        raise ValueError('Oura returned a non-JSON response') from exc
+
+
 # Error details end up in exception messages fed to the LLM; cap them so a
 # non-JSON body (e.g. an HTML 502 page from Oura's edge) can't flood the
 # agent context.
 _MAX_ERROR_DETAIL = 500
 
 
-def _map_error(resp: requests.Response) -> ValueError:
+def _map_error(resp: Union[requests.Response, httpx.Response]) -> ValueError:
     """Translate an Oura HTTP error into a descriptive ValueError."""
     try:
         payload = resp.json()
@@ -147,7 +223,8 @@ def _map_error(resp: requests.Response) -> ValueError:
         if isinstance(detail, list):
             detail = '; '.join(str(d.get('msg', d)) if isinstance(d, dict) else str(d) for d in detail)
     except Exception:
-        detail = resp.text or resp.reason or 'unknown error'
+        # requests names the status's phrase reason, httpx (connection mode) reason_phrase
+        detail = resp.text or getattr(resp, 'reason', None) or getattr(resp, 'reason_phrase', None) or 'unknown error'
 
     # Classify on the full body, then truncate for the message — a scope
     # mention past the cap must still be recognized.
@@ -188,7 +265,7 @@ def _map_error(resp: requests.Response) -> ValueError:
 
 
 def fetch_collection(
-    token: str,
+    auth: Auth,
     collection: str,
     *,
     params: dict | None = None,
@@ -200,7 +277,9 @@ def fetch_collection(
     Follows ``next_token`` links until the collection is exhausted or
     ``max_pages`` is reached. Returns ``{'data': [...], 'next_token': ...}``
     where ``next_token`` is non-None only when the page cap truncated the
-    result (pass it back in to continue).
+    result (pass it back in to continue). Every page is authorized with
+    ``auth``, the node's token or the control's client on its connection, as
+    :func:`call` takes it.
     """
     if collection not in COLLECTIONS:
         raise ValueError(f'Unknown Oura collection: {collection!r}')
@@ -214,7 +293,7 @@ def fetch_collection(
             # Oura ignores date filters when next_token is present; sending
             # both triggers a 422, so the token replaces the other params.
             page_params = {'next_token': token_param}
-        body = call(token, f'/usercollection/{collection}', params=page_params)
+        body = call(auth, f'/usercollection/{collection}', params=page_params)
         merged.extend(body.get('data') or [])
         token_param = body.get('next_token')
         pages += 1

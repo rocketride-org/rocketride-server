@@ -27,18 +27,18 @@
 		"tool_guild.apiKeyId": {
 			"type": "string",
 			"title": "API Key ID",
-			"description": "The id half of a Guild trigger API key. Guild authenticates with HTTP Basic: the key id is the username. Create a key on the trigger's page in the Guild app.",
+			"description": "The id half of a Guild trigger API key. Guild authenticates with HTTP Basic: the key id is the username. Create a key on the trigger's page in the Guild app. Leave both key fields empty to reach Guild through the node's Guild connection (Settings > Agent Connections).",
 			"secret": true,
 			"env": "ROCKETRIDE_GUILD_KEY_ID",
-			"required": true
+			"optional": true
 		},
 		"tool_guild.apiKeySecret": {
 			"type": "string",
 			"title": "API Key Secret",
-			"description": "The secret half of the Guild trigger API key (the Basic auth password). Shown once when the key is created.",
+			"description": "The secret half of the Guild trigger API key (the Basic auth password). Shown once when the key is created. Leave both key fields empty to reach Guild through the node's Guild connection (Settings > Agent Connections).",
 			"secret": true,
 			"env": "ROCKETRIDE_GUILD_KEY_SECRET",
-			"required": true
+			"optional": true
 		},
 		"tool_guild.owner": {
 			"type": "string",
@@ -104,8 +104,34 @@
 		}
 	},
 	"properties": ["type", "tool_guild.baseUrl", "tool_guild.apiKeyId", "tool_guild.apiKeySecret", "tool_guild.owner", "tool_guild.workspace", "tool_guild.agent", "tool_guild.resultMode", "tool_guild.timeout", "tool_guild.maxSessions", "tool_guild.verifyTls"],
+	//
+	// Optional:
+	//		The connection the node reaches Guild with when it holds no key: a
+	//		keyring connection of the shared "guild" type
+	//		(core/services.credentials.json), which holds the trigger API key's id
+	//		and secret and, for an enterprise or self-hosted Guild, its address
+	//		and CA. It applies only when BOTH key fields are empty (null: absent,
+	//		or empty once resolved; a ${...} reference counts as set until the run
+	//		resolves it, and a saved pipe's encrypted value as present). A node
+	//		with either half set runs as it always has, with its own key, Base
+	//		URL and TLS switch, and asks for no connection. On the connection the
+	//		egress proxy writes the key into each request as Authorization: Basic,
+	//		and the node's Base URL and TLS switch are not read.
+	//
+	"credentials": { "type": "guild", "when": { "apiKeyId": [null], "apiKeySecret": [null] } },
+	//
+	// Optional:
+	//		Test configuration for automated node testing. "connection" is the
+	//		connection the test adds to the keyring and chooses for the node:
+	//		its fields and secret fields, as rrext_credentials create takes them
+	//		(${NAME} reads the environment).
+	//
 	"test": {
 		"requires": ["ROCKETRIDE_GUILD_KEY_ID", "ROCKETRIDE_GUILD_KEY_SECRET", "ROCKETRIDE_GUILD_OWNER", "ROCKETRIDE_GUILD_WORKSPACE", "ROCKETRIDE_GUILD_AGENT"],
+		"connection": {
+			"fields": { "keyId": "${ROCKETRIDE_GUILD_KEY_ID}" },
+			"secretFields": { "keySecret": "${ROCKETRIDE_GUILD_KEY_SECRET}" }
+		},
 		"profiles": ["default"],
 		"cases": [
 			{

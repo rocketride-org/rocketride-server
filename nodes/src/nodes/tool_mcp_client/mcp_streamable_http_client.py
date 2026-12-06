@@ -67,12 +67,18 @@ class McpProtocolError(RuntimeError):
 
 
 class McpHttpStatusError(RuntimeError):
-    def __init__(self, *, status: int, body: bytes | None = None, url: str | None = None) -> None:
-        """Create an HTTP status error with response context."""
-        super().__init__(f'HTTP status={status} url={url!r} body={(body or b"")[:200]!r}')
+    def __init__(
+        self, *, status: int, body: bytes | None = None, url: str | None = None, refusal: str | None = None
+    ) -> None:
+        """Create an HTTP status error with response context; ``refusal`` is the egress proxy's own reason, when it refused."""
+        if refusal:
+            super().__init__(f'the egress proxy refused the MCP request (HTTP {status}): {refusal}')
+        else:
+            super().__init__(f'HTTP status={status} url={url!r} body={(body or b"")[:200]!r}')
         self.status = int(status)
         self.body = body
         self.url = url
+        self.refusal = refusal
 
 
 @dataclass(frozen=True)
@@ -93,8 +99,19 @@ class McpStreamableHttpClient:
         client_name: str = 'RocketRideToolsMcpClient',
         client_version: str = '0.1.0',
         timeout_s: float = 20.0,
+        http: Any = None,  # noqa: ANN401 - an httpx.Client, imported only in connection mode
     ) -> None:
-        """Create an MCP streamable HTTP client."""
+        """Create an MCP streamable HTTP client.
+
+        Without ``http`` (the settings mode) ``endpoint`` is the server's URL
+        and every request goes there with urllib, the headers holding
+        whatever bearer token the settings gave. With ``http`` (the
+        connection mode: the node's connection at the egress proxy, built by
+        ``ai.egress.client.http_client``) ``endpoint`` is the endpoint's path
+        and query under the connection's URL, and the proxy writes the
+        connection's token into each request.
+        """
+        self._http = http
         self._endpoint = str(endpoint).strip()
         if not self._endpoint:
             raise ValueError('endpoint is required')
@@ -167,6 +184,13 @@ class McpStreamableHttpClient:
 
         headers = self._build_headers()
         headers['Mcp-Session-Id'] = sid
+        if self._http is not None:
+            # Connection mode: the same best-effort DELETE, through the proxy
+            try:
+                self._http.delete(self._endpoint, headers=headers, timeout=self._timeout_s)
+            except Exception:
+                return
+            return
         req = urllib.request.Request(self._endpoint, headers=headers, method='DELETE')
         try:
             with urllib.request.urlopen(req, timeout=self._timeout_s) as resp:
@@ -250,6 +274,9 @@ class McpStreamableHttpClient:
         headers['Content-Type'] = 'application/json'
         if self._session_id:
             headers['Mcp-Session-Id'] = self._session_id
+        if self._http is not None:
+            self._post_notification_via_proxy(data, headers)
+            return
 
         req = urllib.request.Request(self._endpoint, data=data, headers=headers, method='POST')
         try:
@@ -273,6 +300,8 @@ class McpStreamableHttpClient:
         headers['Content-Type'] = 'application/json'
         if self._session_id:
             headers['Mcp-Session-Id'] = self._session_id
+        if self._http is not None:
+            return self._post_request_via_proxy(data, headers, req_id=req_id)
 
         req = urllib.request.Request(self._endpoint, data=data, headers=headers, method='POST')
         try:
@@ -331,9 +360,60 @@ class McpStreamableHttpClient:
                 continue
             # ignore event:, id:, retry:
 
+    # ------------------------------------------------------------------
+    # Connection mode: the same requests on the egress proxy's client
+    # ------------------------------------------------------------------
+    def _post_notification_via_proxy(self, data: bytes, headers: Dict[str, str]) -> None:
+        """POST one notification through the proxy; any 2xx accepts it, as the urllib path does."""
+        resp = self._http.post(self._endpoint, content=data, headers=headers, timeout=self._timeout_s)
+        if resp.status_code >= 400:
+            raise _status_error(resp, self._endpoint)
+
+    def _post_request_via_proxy(
+        self, data: bytes, headers: Dict[str, str], *, req_id: str
+    ) -> tuple[Any, Dict[str, str]]:  # noqa: ANN401
+        """POST one request through the proxy and read its answer: JSON, or an event stream read as it arrives."""
+        with self._http.stream('POST', self._endpoint, content=data, headers=headers, timeout=self._timeout_s) as resp:
+            # Step 1: an error status, the proxy's refusal named in its own words
+            if resp.status_code >= 400:
+                resp.read()
+                raise _status_error(resp, self._endpoint)
+            resp_headers = dict(resp.headers.items())
+            if resp.status_code == 202:
+                return None, resp_headers
+
+            # Step 2: an event stream is read line by line as the relay passes it on, never whole
+            ctype = resp.headers.get('content-type', '').lower()
+            if 'text/event-stream' in ctype:
+                return self._read_sse_until_response(_LineReader(resp), req_id=req_id), resp_headers
+            return _parse_jsonrpc_response_body(body=resp.read() or b'', req_id=req_id), resp_headers
+
     def _build_headers(self) -> Dict[str, str]:
         # Make a fresh headers dict per request.
         return dict(self._headers)
+
+
+class _LineReader:
+    """An httpx streamed response read with ``readline()``, as the SSE parser reads a urllib response."""
+
+    def __init__(self, resp: Any) -> None:  # noqa: ANN401
+        """Read ``resp``'s lines as they arrive."""
+        self._lines = resp.iter_lines()
+
+    def readline(self) -> bytes:
+        """The next line with its line end, or ``b''`` once the stream has ended."""
+        try:
+            return next(self._lines).encode('utf-8') + b'\n'
+        except StopIteration:
+            return b''
+
+
+def _status_error(resp: Any, url: str) -> McpHttpStatusError:  # noqa: ANN401
+    """The error for an httpx response's error status (its body read), naming the egress proxy's refusal when it refused."""
+    # Imported here, in connection mode only: the settings mode never loads the egress client
+    from ai.egress.client import proxy_refusal
+
+    return McpHttpStatusError(status=resp.status_code, body=resp.content, url=url, refusal=proxy_refusal(resp))
 
 
 def _safe_read_http_error(e: urllib.error.HTTPError) -> bytes:

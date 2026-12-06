@@ -1639,6 +1639,339 @@ TEST_CASE("store::Services::credentialTypes") {
         CHECK(microsoft["allow"].size() == 6u);
     }
 
+    SECTION(
+        "the shared file loads: the types of N1's connection modes, each "
+        "with its origin, placements, fields, test and allow rules as "
+        "resolved") {
+        // Each type's members as the engine resolves them (the snapshot,
+        // packages/ai/tests/ai/egress/credential_types.json): a member
+        // listed here is pinned whole, and every other one of these keys
+        // is absent (no Test, no client base, no custom origin ...)
+        struct Field {
+            const char *path;
+            bool secret;    // "secret": true, else no "secret" at all
+            bool required;  // "required": true, else no "required" at all
+        };
+        struct Pinned {
+            const char *name;
+            json::Value members;        // the pinned members, as resolved
+            std::vector<Field> fields;  // its fields, in order
+        };
+        const Pinned pinned[] = {
+            // Aparavi: the server a connection names, signed in to with
+            // HTTP Basic; its AQL query endpoint run and validated, and a
+            // Test that validates a fixed query, never runs it
+            {"aparavi",
+             R"js({
+                 "label": "Aparavi",
+                 "origin": "$url",
+                 "auth": [{ "type": "header", "name": "authorization",
+                            "basic": { "user": "$user", "password": "$password" } }],
+                 "allow": [
+                     { "url": "^/server/api/v3/database/query$", "method": "POST" },
+                     { "url": "^/server/api/v3/database/query$", "method": "GET",
+                       "queryNames": "^(select|options)$" }
+                 ],
+                 "test": {
+                     "method": "GET",
+                     "path": "/server/api/v3/database/query?select=SELECT%20name%20FROM%20STORE%20LIMIT%201&options=%7B%22validate%22%3Atrue%7D",
+                     "expect": [200]
+                 }
+             })js"_json,
+             {{"url", false, true}, {"user", false, true}, {"password", true, false}}},
+            // Oura: read-only, a ring owner's token, under its client base
+            {"oura",
+             R"js({
+                 "label": "Oura",
+                 "origin": "https://api.ouraring.com",
+                 "clientBase": "/v2",
+                 "auth": [{ "type": "header", "name": "authorization", "value": "Bearer $token" }],
+                 "allow": [
+                     { "url": "^/v2/usercollection/personal_info$", "method": "GET" },
+                     { "url": "^/v2/usercollection/(daily_activity|daily_cardiovascular_age|daily_readiness|daily_resilience|daily_sleep|daily_spo2|daily_stress|enhanced_tag|heartrate|rest_mode_period|ring_battery_level|ring_configuration|session|sleep|sleep_time|vO2_max|workout)$",
+                       "method": "GET",
+                       "queryNames": "^(start_date|end_date|start_datetime|end_datetime|next_token)$" },
+                     { "url": "^/v2/usercollection/(daily_activity|daily_cardiovascular_age|daily_readiness|daily_resilience|daily_sleep|daily_spo2|daily_stress|enhanced_tag|rest_mode_period|ring_configuration|session|sleep|sleep_time|vO2_max|workout)/[^/]+$",
+                       "method": "GET" }
+                 ],
+                 "test": { "method": "GET", "path": "/v2/usercollection/personal_info", "expect": [200] }
+             })js"_json,
+             {{"token", true, true}}},
+            // Guild.ai: a trigger API key as HTTP Basic, an enterprise or
+            // self-hosted Guild as the connection's own endpoint and its
+            // private CA; no Test (Guild has no "who am I" call)
+            {"guild",
+             R"js({
+                 "label": "Guild.ai",
+                 "origin": "https://app.guild.ai",
+                 "customOrigin": "$customEndpoint",
+                 "tls": { "ca": "$caCertificate" },
+                 "auth": [{ "type": "header", "name": "authorization",
+                            "basic": { "user": "$keyId", "password": "$keySecret" } }],
+                 "allow": [
+                     { "url": "^/api/workspaces/[^/]+/sessions$", "method": "POST" },
+                     { "url": "^/api/sessions/[^/]+$", "method": "GET" },
+                     { "url": "^/api/sessions/[^/]+/events$", "method": "GET",
+                       "queryNames": "^(limit|offset)$" }
+                 ]
+             })js"_json,
+             {{"keyId", false, true},
+              {"keySecret", true, true},
+              {"customEndpoint", false, false},
+              {"caCertificate", false, false}}},
+            // Telegram: the bot token in the URL path (a url placement),
+            // the rules judging the path after it
+            {"telegram",
+             R"js({
+                 "label": "Telegram bot",
+                 "origin": "https://api.telegram.org",
+                 "auth": [{ "type": "url", "value": "/bot$token" }],
+                 "allow": [
+                     { "url": "^/getMe$", "method": "GET" },
+                     { "url": "^/getUpdates$", "method": "GET", "queryNames": "^(offset|timeout|limit)$" },
+                     { "url": "^/setWebhook$", "method": "POST" },
+                     { "url": "^/deleteWebhook$", "method": "POST" },
+                     { "url": "^/sendMessage$", "method": "POST" }
+                 ],
+                 "test": { "method": "GET", "path": "/getMe", "expect": [200] }
+             })js"_json,
+             {{"token", true, true}}},
+            // HTTP: Bearer or Basic on one type, each placement optional
+            // and a connection holding one group of fields (oneOf); every
+            // path by every method the node offers; no Test
+            {"http",
+             R"js({
+                 "label": "HTTP server (Bearer or Basic)",
+                 "origin": "$url",
+                 "auth": [
+                     { "type": "header", "name": "authorization", "value": "Bearer $token", "optional": true },
+                     { "type": "header", "name": "authorization",
+                       "basic": { "user": "$username", "password": "$password" }, "optional": true }
+                 ],
+                 "oneOf": [["token"], ["username"]],
+                 "allow": [{ "url": "^/",
+                             "method": ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"] }]
+             })js"_json,
+             {{"url", false, true},
+              {"token", true, false},
+              {"username", false, false},
+              {"password", true, false}}},
+            // OpenSearch: an internal user as HTTP Basic, a private CA,
+            // and one index named in each path that names one
+            {"opensearch",
+             R"js({
+                 "label": "OpenSearch",
+                 "origin": "$url",
+                 "tls": { "ca": "$caCertificate" },
+                 "auth": [{ "type": "header", "name": "authorization",
+                            "basic": { "user": "$username", "password": "$password" } }],
+                 "allow": [
+                     { "url": "^/$", "method": "GET" },
+                     { "url": "^/_plugins/_security/authinfo$", "method": "GET" },
+                     { "url": "^/[a-z0-9][a-z0-9._-]{0,254}$", "method": ["HEAD", "PUT", "DELETE"] },
+                     { "url": "^/[a-z0-9][a-z0-9._-]{0,254}/_mapping$", "method": "GET" },
+                     { "url": "^/[a-z0-9][a-z0-9._-]{0,254}/_search$", "method": "POST",
+                       "queryNames": "^(scroll|size)$" },
+                     { "url": "^/[a-z0-9][a-z0-9._-]{0,254}/_doc$", "method": "POST",
+                       "queryNames": "^refresh$" },
+                     { "url": "^/[a-z0-9][a-z0-9._-]{0,254}/_doc/[^/]+$", "method": "PUT",
+                       "queryNames": "^refresh$" },
+                     { "url": "^/_search/scroll$", "method": ["POST", "DELETE"] }
+                 ],
+                 "test": { "method": "GET", "path": "/_plugins/_security/authinfo", "expect": [200] }
+             })js"_json,
+             {{"url", false, true},
+              {"username", false, true},
+              {"password", true, true},
+              {"caCertificate", false, false}}},
+            // Masky: every call tool_masky's client makes, under its client
+            // base, and a staging host as the connection's own endpoint
+            {"masky",
+             R"js({
+                 "label": "Masky",
+                 "origin": "https://masky.ai",
+                 "customOrigin": "$customEndpoint",
+                 "clientBase": "/api",
+                 "auth": [{ "type": "header", "name": "authorization", "value": "Bearer $apikey" }],
+                 "allow": [
+                     { "url": "^/api/avatars(/public)?$", "method": "GET" },
+                     { "url": "^/api/avatars/lookup$", "method": "GET", "queryNames": "^user$" },
+                     { "url": "^/api/avatars$", "method": "POST" },
+                     { "url": "^/api/avatars/[^/]+$", "method": "PATCH" },
+                     { "url": "^/api/avatars/[^/]+/(train|voice|public)$", "method": "POST" },
+                     { "url": "^/api/avatars/stream-identity$", "method": ["GET", "PUT"] },
+                     { "url": "^/api/voices$", "method": "GET" },
+                     { "url": "^/api/avatars/[^/]+/images$", "method": "GET", "queryNames": "^avatarowneruserid$" },
+                     { "url": "^/api/avatars/[^/]+/images$", "method": "POST" },
+                     { "url": "^/api/avatars/[^/]+/speak$", "method": "POST" },
+                     { "url": "^/api/avatars/speak/[^/]+$", "method": "GET" },
+                     { "url": "^/api/videos/generate$", "method": "POST" },
+                     { "url": "^/api/videos/[^/]+$", "method": "GET" },
+                     { "url": "^/api/images/(generate|edit)$", "method": "POST" },
+                     { "url": "^/api/conversations$", "method": "POST" },
+                     { "url": "^/api/conversations/by-slug/[^/]+$", "method": "GET" },
+                     { "url": "^/api/conversations/[^/]+/(turn|visibility|avatar-image)$", "method": "POST" },
+                     { "url": "^/api/conversations/[^/]+$", "method": "DELETE" },
+                     { "url": "^/api/conversations/[^/]+/turns/[^/]+$", "method": "DELETE" },
+                     { "url": "^/api/conversations/[^/]+/turns/[^/]+/restore$", "method": "POST" },
+                     { "url": "^/api/avatars/[^/]+/agent-binding$", "method": ["GET", "PUT", "DELETE"] }
+                 ],
+                 "test": { "method": "GET", "path": "/api/avatars", "expect": [200] }
+             })js"_json,
+             {{"apikey", true, true}, {"customEndpoint", false, false}}},
+            // Git: smart HTTP only, a user name and a token as HTTP Basic,
+            // the refs' service pinned (query) and its one query name; no
+            // Test (no one request proves a token on every forge)
+            {"git",
+             R"js({
+                 "label": "Git (HTTPS)",
+                 "origin": "$url",
+                 "auth": [{ "type": "header", "name": "authorization",
+                            "basic": { "user": "$username", "password": "$token" } }],
+                 "allow": [
+                     { "url": "^(/(?:[A-Za-z0-9._~-]|%20)+){1,24}/info/refs$", "method": "GET",
+                       "query": { "service": "^git-(upload|receive)-pack$" },
+                       "queryNames": "^service$" },
+                     { "url": "^(/(?:[A-Za-z0-9._~-]|%20)+){1,24}/git-(upload|receive)-pack$",
+                       "method": "POST" }
+                 ]
+             })js"_json,
+             {{"url", false, true}, {"username", false, true}, {"token", true, true}}},
+            // MCP: any path on the server, each rule a method and the
+            // header the node always sends with it (header conditions,
+            // passed through as authored), a POST's query the session id;
+            // the token optional; no Test
+            {"mcp",
+             R"js({
+                 "label": "MCP server",
+                 "origin": "$url",
+                 "auth": [{ "type": "header", "name": "authorization", "value": "Bearer $bearer",
+                            "optional": true }],
+                 "allow": [
+                     { "url": "^/.*$", "method": "POST", "header": { "content-type": "^application/json$" },
+                       "queryNames": "^session_?id$" },
+                     { "url": "^/.*$", "method": "GET", "header": { "accept": "^text/event-stream$" } },
+                     { "url": "^/.*$", "method": "DELETE", "header": { "mcp-session-id": "^[!-~]+$" } }
+                 ]
+             })js"_json,
+             {{"url", false, true}, {"bearer", true, false}}},
+            // Butterbase: its MCP endpoint alone, by the same header
+            // conditions, and another deployment as the connection's own
+            // endpoint; no Test
+            {"butterbase",
+             R"js({
+                 "label": "Butterbase",
+                 "origin": "https://api.butterbase.ai",
+                 "customOrigin": "$customEndpoint",
+                 "auth": [{ "type": "header", "name": "authorization", "value": "Bearer $apikey" }],
+                 "allow": [
+                     { "url": "^/mcp$", "method": "POST", "header": { "content-type": "^application/json$" }, "queryNames": "^session_?id$" },
+                     { "url": "^/mcp$", "method": "DELETE", "header": { "mcp-session-id": "^[!-~]+$" } }
+                 ]
+             })js"_json,
+             {{"apikey", true, true}, {"customEndpoint", false, false}}},
+        };
+        for (const auto &pin : pinned) {
+            INFO(pin.name);
+            REQUIRE(types->isMember(pin.name));
+            const auto &type = (*types)[pin.name];
+            CHECK(type["type"] == pin.name);
+            CHECK(type["description"].isString());
+            for (const auto *key :
+                 {"label", "origin", "customOrigin", "clientBase", "tls", "auth",
+                  "oneOf", "allow", "test", "deny", "token", "regions",
+                  "hostLabels", "usage", "bodyTargets", "transport", "testList"}) {
+                INFO(key);
+                if (pin.members.isMember(key))
+                    CHECK(type[key] == pin.members[key]);
+                else
+                    CHECK_FALSE(type.isMember(key));
+            }
+
+            // Its fields in order, each secret and required only as listed
+            const auto &properties = type["properties"];
+            REQUIRE(properties.size() == pin.fields.size());
+            for (unsigned at = 0; at < properties.size(); ++at) {
+                const auto &want = pin.fields[at];
+                INFO(want.path);
+                const auto &field = properties[at];
+                CHECK(field["path"] == want.path);
+                if (want.secret)
+                    CHECK(field["secret"] == true);
+                else
+                    CHECK_FALSE(field.isMember("secret"));
+                if (want.required)
+                    CHECK(field["required"] == true);
+                else
+                    CHECK_FALSE(field.isMember("required"));
+            }
+        }
+
+        // A password's whitespace is its own: never trimmed (R376)
+        CHECK((*types)["aparavi"]["properties"][2]["trim"] == false);
+        CHECK((*types)["opensearch"]["properties"][2]["trim"] == false);
+        // The user names a connection starts with
+        CHECK((*types)["opensearch"]["properties"][1]["default"] == "admin");
+        CHECK((*types)["git"]["properties"][1]["default"] == "git");
+    }
+
+    SECTION(
+        "the shipped nodes load with their credentials blocks: each when "
+        "(and matches) as authored, the type resolved without them") {
+        // One auth mode of each node on a connection (checkWhen and
+        // checkMatches take the blocks, or the nodes tree would not have
+        // loaded): the block stays in the node's definition as authored,
+        // for the server to read (task_credentials.read_when); the
+        // resolved schema carries the shared type, never the node's when
+        // or matches
+        for (const auto &[node, block] :
+             std::vector<std::pair<const char *, json::Value>>{
+                 {"aparavi_aql", R"js({ "type": "aparavi",
+                     "when": { "url": [null], "password": [null] } })js"_json},
+                 {"tool_pipedrive", R"js({ "type": "pipedrive",
+                     "when": { "apiToken": [null] } })js"_json},
+                 {"tool_oura", R"js({ "type": "oura",
+                     "when": { "token": [null] } })js"_json},
+                 {"tool_guild", R"js({ "type": "guild",
+                     "when": { "apiKeyId": [null], "apiKeySecret": [null] } })js"_json},
+                 {"telegram", R"js({ "type": "telegram",
+                     "when": { "authMode": ["connection"] } })js"_json},
+                 {"tool_http_request", R"js({ "type": "http",
+                     "when": { "authMode": ["connection"] } })js"_json},
+                 // store_elasticsearch's services.opensearch.json
+                 {"opensearch", R"js({ "type": "opensearch",
+                     "when": { "auth": ["connection"] } })js"_json},
+                 {"tool_masky", R"js({ "type": "masky",
+                     "when": { "apikey": [null] } })js"_json},
+                 {"tool_git", R"js({ "type": "git",
+                     "when": { "authType": ["connection"] } })js"_json},
+                 // tool_mcp_client's services.json and services.butterbase.json
+                 {"mcp_client", R"js({ "type": "mcp",
+                     "when": { "authMode": ["connection"],
+                               "transport": ["streamable-http", "sse"] } })js"_json},
+                 {"tool_butterbase", R"js({ "type": "butterbase",
+                     "when": { "bearer": [null] } })js"_json},
+                 // msservices' services.sharepoint.json: the connection's
+                 // tenant is the node's
+                 {"ms-sharepointcpp", R"js({ "type": "microsoft",
+                     "when": { "authMode": ["connection"] },
+                     "matches": { "tenantId": "parameters.tenant" } })js"_json}}) {
+            INFO(node);
+            auto def = IServices::getServiceDefinition(Text{node});
+            REQUIRE_NO_ERROR(def);
+            CHECK((*def)->serviceDefinition["credentials"] == block);
+
+            const auto name = block["type"].asString();
+            const auto &resolved = (*def)->serviceSchema["credentials"];
+            CHECK(resolved["type"] == block["type"]);
+            CHECK(resolved["auth"] == (*types)[name]["auth"]);
+            CHECK(resolved["allow"] == (*types)[name]["allow"]);
+            CHECK(resolved["properties"] == (*types)[name]["properties"]);
+            for (const auto *member : {"when", "matches", "scopes"})
+                CHECK_FALSE(resolved.isMember(member));
+        }
+    }
+
     SECTION("a node that references a shared type carries it resolved") {
         auto def = resolveDefinition(credentialNode(
             R"js({ "type": "qdrant", "scopes": [{ "field": "collection" }] })js"_json));

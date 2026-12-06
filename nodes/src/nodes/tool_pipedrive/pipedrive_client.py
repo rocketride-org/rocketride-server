@@ -30,6 +30,14 @@ Thin wrapper around requests — handles auth, the Pipedrive response envelope,
 rate-limit retries, error parsing, and response normalisation. All tool methods
 in IInstance call through here.
 
+Two ways in. A node whose ``apiToken`` is set sends it itself, as it always has
+(the ``api_token`` query parameter, or ``Authorization: Bearer`` for an OAuth
+token). A node whose ``apiToken`` is empty runs on its ``pipedrive`` connection:
+its "token" is a :class:`ConnectionRoute`, which holds no secret, and each call goes
+through the egress session to the connection's URL at the proxy, which sends it on
+to ``https://<company>.pipedrive.com/api`` with the connection's API token in
+``x-api-token``. A refusal by the proxy is named in its own words.
+
 Pipedrive wraps every response in ``{"success": bool, "data": ..., "additional_data":
 {"pagination": {...}}}``; :func:`call` unwraps that to ``data`` and :func:`call_envelope`
 returns the whole thing for callers that need pagination or ``related_objects``.
@@ -217,6 +225,81 @@ def base_url_v2_for(company_domain: str | None) -> str:
 
 
 # ---------------------------------------------------------------------------
+# The connection (apiToken empty): the egress proxy
+# ---------------------------------------------------------------------------
+
+#: The v1 API under the connection's URL (which ends in the type's ``clientBase``, ``/api``).
+API_V1 = '/v1'
+
+#: The v2 API under the connection's URL: the search tools only (see ``BASE_URL_V2``).
+API_V2 = '/v2'
+
+#: A request the egress proxy refused: it never left the proxy, so nothing was applied.
+PROXY_REFUSED = 'Pipedrive request refused by the egress proxy'
+
+#: A request Pipedrive failed after it had begun to go out (a timeout, a broken connection):
+#: Pipedrive may have acted on it, so a write's outcome is unknown.
+PROXY_BROKEN_OFF = 'Pipedrive request broken off after it had begun to go out through the egress proxy'
+
+#: A request the session would not send because Pipedrive redirected it to another origin.
+OFF_PROXY = (
+    'Pipedrive request not sent: it was redirected away from the egress proxy, and this node reaches '
+    'Pipedrive only through its connection'
+)
+
+
+class ConnectionRoute(str):
+    """The "token" of a node on its Pipedrive connection: the egress session, and no secret.
+
+    Empty as text, so nothing that reads the node's token finds a credential in it,
+    and :func:`_auth` never sees it: :func:`call_envelope` sends a call that carries
+    it through ``session`` (``ai.egress.sdk.sdk_requests_session``), which reaches the
+    egress proxy only; the proxy writes the connection's token into the request.
+    """
+
+    session: Any
+
+    def __new__(cls, session: Any) -> ConnectionRoute:
+        """Hold the session.
+
+        Args:
+            session: The control's session on its connection at the egress proxy.
+
+        Returns:
+            The route, ``''`` as text.
+        """
+        route = super().__new__(cls, '')
+        route.session = session
+        return route
+
+
+def _proxy_refused(exc: PermissionError) -> str:
+    """Name a request the egress session would not complete, without a value.
+
+    The session raises ``ProxyRefused`` for the proxy's own refusal (no connection chosen,
+    a call the connection does not allow, Pipedrive unreachable from the proxy), whose
+    text is the proxy's sentence: the connection's type and what was refused, never a
+    key, a label or a value. It raises ``OffProxyRequest`` for a redirect away from the
+    proxy, whose text names the other origin, so that one is a fixed sentence.
+
+    Args:
+        exc: What the session raised.
+
+    Returns:
+        The sentence.
+    """
+    # Imported here: the stubbed unit suite loads this module without the engine's packages
+    from ai.egress.client import SENT_ERROR_CODES
+    from ai.egress.sdk import ProxyRefused
+
+    if not isinstance(exc, ProxyRefused):
+        return OFF_PROXY
+    if getattr(exc, 'code', None) in SENT_ERROR_CODES:
+        return f'{PROXY_BROKEN_OFF}: {exc}'
+    return f'{PROXY_REFUSED}: {exc}'
+
+
+# ---------------------------------------------------------------------------
 # Errors
 # ---------------------------------------------------------------------------
 
@@ -267,8 +350,15 @@ def call_envelope(
     Returns the parsed ``{"success": ..., "data": ..., "additional_data": ...}`` dict.
     With ``raw=True`` the undecoded response body is returned instead (file downloads).
     Raises :class:`PipedriveAPIError` with a human-readable message on HTTP errors.
+
+    ``token`` is the node's API token (sent by :func:`_auth`, as always), or a
+    :class:`ConnectionRoute` for a node on its connection: then no credential is sent,
+    the call goes through the route's egress session to ``base_url`` at the proxy, and
+    a refusal by the proxy raises ``ValueError`` in the proxy's words, never retried.
     """
-    auth_headers, auth_params = _auth(token)
+    # The connection's route carries no secret: the proxy writes the connection's token
+    route = token if isinstance(token, ConnectionRoute) else None
+    auth_headers, auth_params = _auth(token) if route is None else ({}, {})
     headers = {'Accept': 'application/json', **auth_headers}
 
     query = {k: v for k, v in (params or {}).items() if v is not None}
@@ -278,7 +368,9 @@ def call_envelope(
 
     def _attempt() -> Any:
         try:
-            resp = requests.request(
+            # The connection's egress session, or requests itself for a node with its own token
+            send = requests.request if route is None else route.session.request
+            resp = send(
                 method.upper(),
                 url,
                 headers=headers,
@@ -288,6 +380,12 @@ def call_envelope(
                 files=files,
                 timeout=timeout,
             )
+        except PermissionError as exc:
+            if route is None:
+                raise
+            # The proxy's refusal (ProxyRefused) or a redirect off the proxy (OffProxyRequest):
+            # never retried, never read as Pipedrive's answer
+            raise ValueError(_proxy_refused(exc)) from None
         except requests.RequestException as exc:
             # Never let this exception near the message. On the personal-token path
             # _auth() puts the credential in the query string, so requests bakes it

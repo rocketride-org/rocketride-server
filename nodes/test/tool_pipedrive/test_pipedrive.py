@@ -111,6 +111,10 @@ with _scoped_stubs():
         BASE_URL,
         BASE_URL_V2,
         MAX_LIMIT,
+        OFF_PROXY,
+        PROXY_BROKEN_OFF,
+        PROXY_REFUSED,
+        ConnectionRoute,
         PipedriveAPIError,
         _auth,
         _use_bearer,
@@ -244,6 +248,102 @@ class TestAuth:
     def test_long_opaque_token_uses_bearer(self):
         token = 'x' * 70
         assert _use_bearer(token) is True
+
+
+# ---------------------------------------------------------------------------
+# The connection (apiToken empty): no token in the node, and the proxy's refusals named
+#
+# The node's "token" is a ConnectionRoute: the egress session, '' as text. The company
+# host and the token placement are the connection type's (core/services.credentials.json,
+# "pipedrive"). test_connection.py runs the same mode through the real egress session.
+# ---------------------------------------------------------------------------
+
+#: Pipedrive's API at the egress proxy, as the connection's URL names it (clientBase /api included).
+PROXY_URL = 'http://127.0.0.1:7480/h/pipedrive/api'
+
+#: The session's send: the class attribute, so the route's plain session answers through the patch.
+_SESSION_SEND = 'requests.Session.request'
+
+
+def _connected(**overrides):
+    """An IInstance on the connection: its token a route over a plain session, its bases at the proxy."""
+    route = ConnectionRoute(requests.Session())
+    return _instance(token=route, base_url=f'{PROXY_URL}/v1', base_url_v2=f'{PROXY_URL}/v2', **overrides)
+
+
+class TestConnectionMode:
+    def test_the_route_holds_no_secret(self):
+        route = ConnectionRoute(requests.Session())
+        assert route == '' and str(route) == ''
+
+    @patch('tool_pipedrive.pipedrive_client.requests.request')
+    @patch(_SESSION_SEND)
+    def test_a_tool_goes_to_the_proxy_with_no_credential(self, session_send, direct_send):
+        """The egress proxy writes the connection's token into x-api-token; the node sends none."""
+        session_send.return_value = _ok({'id': 7, 'title': 'Deal'})
+        result = _connected().deal_get({'deal_id': 7})
+
+        assert result['id'] == 7
+        direct_send.assert_not_called()
+        args, kwargs = session_send.call_args
+        assert args == ('GET', f'{PROXY_URL}/v1/deals/7')
+        assert kwargs['headers'] == {'Accept': 'application/json'}
+        assert 'api_token' not in kwargs['params']
+
+    @patch(_SESSION_SEND)
+    def test_a_search_tool_goes_to_the_v2_api_at_the_proxy(self, session_send):
+        session_send.return_value = _ok({'items': []})
+        _connected().deal_search({'term': 'acme'})
+        assert session_send.call_args[0] == ('GET', f'{PROXY_URL}/v2/deals/search')
+
+    @patch(_SESSION_SEND)
+    def test_a_refusal_by_the_egress_proxy_names_the_proxys_reason(self, session_send):
+        from ai.egress.sdk import ProxyRefused
+
+        session_send.side_effect = ProxyRefused('The pipedrive credential does not allow this request')
+        with pytest.raises(ValueError) as exc:
+            _connected().request({'method': 'GET', 'path': '/goals'})
+
+        assert session_send.call_count == 1  # never retried
+        assert str(exc.value) == f'{PROXY_REFUSED}: The pipedrive credential does not allow this request'
+        assert not isinstance(exc.value, PipedriveAPIError)
+
+    @patch(_SESSION_SEND)
+    def test_a_write_broken_off_after_it_went_out_is_not_called_refused(self, session_send):
+        """Pipedrive may have applied a write the proxy lost the answer to: not "refused"."""
+        from ai.egress.sdk import ProxyRefused
+
+        broken = ProxyRefused('Pipedrive did not answer in time')
+        broken.code = 'upstream_slow'
+        session_send.side_effect = broken
+        with pytest.raises(ValueError) as exc:
+            _connected().deal_create({'title': 'x'})
+
+        assert session_send.call_count == 1
+        assert str(exc.value) == f'{PROXY_BROKEN_OFF}: Pipedrive did not answer in time'
+
+    @patch(_SESSION_SEND)
+    def test_a_redirect_off_the_proxy_names_no_origin(self, session_send):
+        from ai.egress.sdk import OffProxyRequest
+
+        session_send.side_effect = OffProxyRequest('A request to https://elsewhere.example:443 was not sent')
+        with pytest.raises(ValueError) as exc:
+            _connected().request({'method': 'GET', 'path': '/files/1/download'})
+
+        assert str(exc.value) == OFF_PROXY
+        assert 'elsewhere.example' not in str(exc.value)
+
+    @patch('tool_pipedrive.pipedrive_client.requests.request')
+    @patch(_SESSION_SEND)
+    def test_a_node_with_its_own_token_never_touches_a_session(self, session_send, direct_send):
+        """With apiToken set, the old path runs: the token in the query, as before."""
+        direct_send.return_value = _ok([])
+        _instance().request({'method': 'GET', 'path': '/goals'})
+
+        session_send.assert_not_called()
+        args, kwargs = direct_send.call_args
+        assert args == ('GET', f'{BASE_URL}/goals')
+        assert kwargs['params'] == {'api_token': TEST_TOKEN}
 
 
 # ---------------------------------------------------------------------------
@@ -905,9 +1005,14 @@ class TestToolCountGuardRail:
         assert len(published) > RECOMMENDED_TOOL_LIMIT
 
 
+# services.json is JSONC: its comments are whole lines starting with //, dropped before parsing
 _MANIFEST = json.loads(
-    (Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'tool_pipedrive' / 'services.json').read_text(
-        encoding='utf-8'
+    '\n'.join(
+        line
+        for line in (Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'tool_pipedrive' / 'services.json')
+        .read_text(encoding='utf-8')
+        .splitlines()
+        if not line.lstrip().startswith('//')
     )
 )
 

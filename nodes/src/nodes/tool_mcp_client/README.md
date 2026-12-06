@@ -26,7 +26,7 @@ like an empty result.
 
 Tools are namespaced as `serverName.toolName` (e.g. `mcp.search_docs`), where `serverName` is set in configuration. Tools are discovered at pipeline startup and cached, and the cache is re-read from the server whenever an agent discovers its tools or asks for a tool the cache does not know (at most once per second), so a server that adds or renames tools while the pipeline runs is picked up without a restart. A changed catalog is reported as a pipeline warning naming the added and removed tools. A tool that is still unknown after that refresh is refused with an explicit `ToolUnavailableError` and is never sent to the server, so an agent sees a clear failure rather than a plausible-looking answer.
 
-The implementation is pure Python standard library (`subprocess`, `urllib`, JSON-RPC 2.0), no MCP SDK dependency and no extra packages to install. Each request has a 20-second timeout.
+The implementation is pure Python standard library (`subprocess`, `urllib`, JSON-RPC 2.0), no MCP SDK dependency and no extra packages to install; the [connection mode](#connection) uses the engine's own egress client (httpx). Each request has a 20-second timeout.
 
 ---
 
@@ -101,6 +101,14 @@ For the HTTP transports (`streamable-http` and `sse`), set `bearer` to send an `
 
 The STDIO transport has no authentication fields. Pass a server's API key as an environment variable under **Environment variables**. Unlike the bearer token, environment variables and headers are not masked in the configuration panel.
 
+### Connection
+
+**Authentication (HTTP transports)** (`authMode`) chooses how an HTTP transport reaches its server. **Settings**, the default, is everything above: the endpoint URL, the headers and the bearer token, exactly as before; every pipe saved before this choice existed is in this mode. **Connection** uses the node's **MCP server** connection (Settings > Agent Connections) instead: the connection holds the server's address and its bearer token (optional, for a server that takes none), and the node holds no token. The endpoint's path and query are sent to the connection's server, and its host is not used; the headers go as they are, and the bearer token is left empty (the node refuses to start with one). Requests go through the egress proxy, which writes the connection's token into each one and allows only the MCP calls: a JSON-RPC `POST`, the legacy stream's `GET` and a session's `DELETE`. For the legacy SSE transport, give the connection the server's origin with no path: the server names its message path from its root, and the node sends that path and its query under the connection.
+
+The connection mode cannot do some things the settings mode does: a server on the engine's own machine or private network is reached only where the workspace's network rules allow private addresses, and a public server only over https; an `Authorization`, `X-Api-Key` or `Api-Key` entry in **Headers** is dropped by the proxy (a key goes in the connection); and an endpoint whose query names anything but the session's id is refused. Use the settings mode for those.
+
+The Butterbase preset has no choice to make: with its **API Key** set it runs as before, and with the key left empty it uses the node's **Butterbase** connection, which holds the key (and, as its Custom endpoint, another Butterbase server where the endpoint setting named one). Its requests go to `/mcp` on the connection's server.
+
 ---
 
 ## Notes
@@ -117,7 +125,7 @@ The tool catalog is not a caller's: it is read once when the pipeline starts, on
 
 ### Butterbase preset
 
-`services.butterbase.json` in this directory defines **Butterbase MCP Client**, a branded preset that reuses this node's implementation (not a separate node). It pins the transport to `streamable-http` with endpoint `https://api.butterbase.ai/mcp`, namespaces tools as `butterbase.<tool>` (e.g. `butterbase.init_app`), and surfaces the bearer field as a Butterbase API key (`bb_sk_...`, created in the Butterbase dashboard). Prerequisite: enable Developer Mode on your Butterbase app so the agent can create and modify resources.
+`services.butterbase.json` in this directory defines **Butterbase MCP Client**, a branded preset that reuses this node's implementation (not a separate node). It pins the transport to `streamable-http` with endpoint `https://api.butterbase.ai/mcp`, namespaces tools as `butterbase.<tool>` (e.g. `butterbase.init_app`), and surfaces the bearer field as a Butterbase API key (`bb_sk_...`, created in the Butterbase dashboard); left empty, the node uses its Butterbase connection (see [Connection](#connection)). Prerequisite: enable Developer Mode on your Butterbase app so the agent can create and modify resources.
 
 ---
 

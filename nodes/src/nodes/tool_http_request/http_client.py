@@ -49,6 +49,22 @@ from ai.common.utils import (
 DEFAULT_TIMEOUT_SECONDS = 30
 MAX_TIMEOUT_SECONDS = 300
 
+#: The sentence a full URL is refused with on the connection. It never echoes the URL, which names another host.
+OTHER_ORIGIN_REFUSED = (
+    'url must be a path on the connection\'s server, such as "/users/1": Bearer and Basic run on the '
+    "node's connection, which reaches only its own server, so a URL that names a scheme or a host "
+    '(another origin) is refused'
+)
+
+#: The sentence a path the connection will not be sent is refused with. It never echoes the path.
+PATH_REFUSED = (
+    'url must be a path that starts with a single "/": no backslash, no "#", no "@" before the query, '
+    'no ".." and no encoded "/" or "\\"'
+)
+
+#: ``%2f`` and ``%5c`` in any case: an encoded "/" or "\", which a server may decode into a separator.
+_ENCODED_SEPARATOR = re.compile(r'%(2f|5c)', re.IGNORECASE)
+
 # (family, socktype, proto, sockaddr) from ai.common.utils.resolve_public_addresses.
 ResolvedAddress = tuple[int, int, int, tuple]
 
@@ -109,6 +125,106 @@ def execute_request(
     elapsed_ms = round((time.monotonic() - start) * 1000)
 
     return _build_response(resp, elapsed_ms)
+
+
+def connection_path(url: str, path_params: Optional[Dict[str, str]] = None) -> str:
+    """
+    The path a call on the connection sends, its ``:name`` placeholders replaced; refused unless it can only address the connection's server.
+
+    The path is appended to the connection's URL at the egress proxy, and the
+    session sends to the proxy's origin only. The node never sees the
+    connection's own server, so a full URL (a scheme, or a ``//host`` prefix)
+    cannot be told to be that server's and is refused as another origin. Every
+    other spelling that could steer a URL parser (the node's, the proxy's or
+    the server's) toward another path root is refused too: a backslash, a ``#``
+    (dropped before sending, so the path checked would not be the path sent),
+    an ``@`` before the query, a ``..`` segment and an encoded ``/`` or ``\\``.
+
+    Args:
+        url: The ``url`` the agent gave.
+        path_params: Path-only parameter replacements, each kept one segment.
+
+    Returns:
+        The path, with its query when it carried one.
+
+    Raises:
+        ValueError: The URL names an origin, or the path is one the connection is never sent.
+    """
+    if urlsplit(url).scheme or url.startswith('//') or '://' in url:
+        raise ValueError(OTHER_ORIGIN_REFUSED)
+    path = _resolve_path_params(url, path_params)
+    route = path.split('?', 1)[0]
+    if not path.startswith('/') or path.startswith('//') or '\\' in path or '#' in path:
+        raise ValueError(PATH_REFUSED)
+    if '@' in route or url_has_dot_segments(f'http://h{route}') or '..' in route or _ENCODED_SEPARATOR.search(route):
+        raise ValueError(PATH_REFUSED)
+    return path
+
+
+def execute_connection_request(
+    *,
+    session: Any,
+    base_url: str,
+    path: str,
+    method: str,
+    query_params: Optional[Dict[str, str]] = None,
+    headers: Optional[Dict[str, str]] = None,
+    body: Optional[Dict[str, Any]] = None,
+    timeout: Optional[float] = None,
+) -> Dict[str, Any]:
+    """
+    Send one request on the node's connection and return the same structured response as :func:`execute_request`.
+
+    The request goes to the egress proxy (``base_url`` is the connection's URL
+    there), which writes the connection's credential into it; the node adds no
+    Authorization of its own. No DNS or public-address check runs here: the
+    proxy is the engine's own, and it judges the connection's server under the
+    server's network rules. A refusal of the proxy's own is raised by the
+    session as ``ProxyRefused``, in the proxy's words (``proxy_refusal``).
+
+    Args:
+        session: The control's session at the proxy (``ai.egress.sdk.sdk_requests_session``).
+        base_url: The connection's URL at the proxy.
+        path: The path on the connection's server (:func:`connection_path`).
+        method: The HTTP method.
+        query_params: Query parameters appended to the path.
+        headers: The request's headers (defaults merged under the call's).
+        body: The canonical body descriptor.
+        timeout: Seconds, capped at :data:`MAX_TIMEOUT_SECONDS`; the default when unset.
+
+    Returns:
+        The structured response.
+
+    Raises:
+        requests.RequestException: A transport failure, with no request URL in it.
+        ProxyRefused: The egress proxy refused the request; the message is its own sentence.
+    """
+    start = time.monotonic()
+    req_headers = dict(headers or {})
+    if any(name.lower() == 'host' for name in req_headers):
+        raise ValueError('The Host header is derived from the connection and cannot be overridden')
+
+    req_kwargs: Dict[str, Any] = {
+        'method': method.upper(),
+        'url': base_url.rstrip('/') + path,
+        'headers': req_headers,
+        'params': query_params or None,
+        # A redirect target is no path on the connection: return 3xx responses as before
+        'allow_redirects': False,
+    }
+    _apply_body(body, req_headers, req_kwargs)
+    req_kwargs['timeout'] = (
+        min(timeout, MAX_TIMEOUT_SECONDS) if timeout is not None and timeout > 0 else DEFAULT_TIMEOUT_SECONDS
+    )
+
+    transport_error = None
+    try:
+        resp = session.request(**req_kwargs)
+    except requests.RequestException as error:
+        transport_error = _sanitize_transport_error(error)
+    if transport_error is not None:
+        raise transport_error
+    return _build_response(resp, round((time.monotonic() - start) * 1000))
 
 
 # ---------------------------------------------------------------------------

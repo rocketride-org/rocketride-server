@@ -145,14 +145,36 @@ REGION_TOOLS = {'deepl', 'landing_ai', 'llamaparse'}
 #: two memory services (a Cognee server at its own URL, xTrace with regions) and Firestore over gRPC.
 DELIVERED = {'notion', 'gohighlevel', 'cognee', 'xtrace', 'firestore'}
 #: The types of the third nodes delivery: Elasticsearch on Elastic Cloud with an API key, GitHub with a
-#: personal access token, a Slack bot's Web API, and Microsoft Graph as an app for the users a connection lists.
-THIRD_DELIVERY = {'elasticsearch', 'github', 'slack', 'microsoft_users'}
+#: personal access token, a Slack bot's Web API, Microsoft Graph as an app for the users a connection lists,
+#: and the Oura API v2 with the ring owner's access token (N1).
+THIRD_DELIVERY = {'elasticsearch', 'github', 'slack', 'microsoft_users', 'oura'}
+#: The types of PR N1's node conversions: an Aparavi server at its own URL, signed in to with HTTP Basic,
+#: Guild.ai with a trigger API key as HTTP Basic, a Telegram bot's Bot API, its token in the URL path, an
+#: OpenSearch cluster with an internal user's Basic credential, Masky's API with an API key, and git over
+#: smart HTTP (tool_git's connection mode).
+N1_DELIVERY = {'aparavi', 'guild', 'telegram', 'opensearch', 'masky', 'git'}
+#: N1's generic type (tool_http_request): any HTTP server at a connection's URL, with a Bearer token or a Basic
+#: user name and password, one of them per connection (oneOf).
+GENERIC_HTTP = {'http'}
+#: The MCP types of N1: an MCP server at its own URL with an optional bearer (tool_mcp_client's connection mode),
+#: and Butterbase's MCP server with its API key.
+MCP_TYPES = {'mcp', 'butterbase'}
 
 
 def test_the_engines_types_are_the_22_providers_those_added_since_the_login_types_and_the_tools_and_all_parse():
     types = fixture_types()
     assert {t.name for t in types} == (
-        PORTED | ADDED | LOGIN_TYPES | API_KEY_TOOLS | DATABASE_APIS | REGION_TOOLS | DELIVERED | THIRD_DELIVERY
+        PORTED
+        | ADDED
+        | LOGIN_TYPES
+        | API_KEY_TOOLS
+        | DATABASE_APIS
+        | REGION_TOOLS
+        | DELIVERED
+        | THIRD_DELIVERY
+        | N1_DELIVERY
+        | GENERIC_HTTP
+        | MCP_TYPES
     )
     assert {t.name for t in types if t.protocol} == LOGIN_TYPES
 
@@ -190,10 +212,13 @@ def test_each_ported_provider_keeps_its_placement_origin_base_and_usage():
         ('header', 'authorization', 'Bearer $apikey', True)
     ]
     assert compatible.fields == ('url', 'apikey')
-    # ... and a Chroma, a Cognee, a Milvus or a Qdrant may take none either
+    # ... and a Chroma, a Cognee, an MCP server, a Milvus or a Qdrant may take none either; an http connection
+    # writes one of its two optional placements, the one whose oneOf group it holds
     assert sorted(t.name for t in types if any(p.optional for p in t.auth)) == [
         'chroma',
         'cognee',
+        'http',
+        'mcp',
         'milvus',
         'openai_compatible',
         'qdrant',
@@ -226,6 +251,9 @@ def test_each_ported_provider_keeps_its_placement_origin_base_and_usage():
         *REGION_TOOLS,
         *DELIVERED,
         *THIRD_DELIVERY,
+        *N1_DELIVERY,
+        *GENERIC_HTTP,
+        *MCP_TYPES,
     }
 
 
@@ -372,6 +400,48 @@ def test_the_shipped_hotdata_writes_its_key_and_workspace_and_allows_only_the_no
     ] == [(url, methods, (), (), names) for url, methods, names in HOTDATA_ALLOW]
 
 
+# ==== PR N1's types =====================================================================
+
+#: Every call tool_guild makes to Guild's API, as the guild type allows it: (url, methods, query names).
+GUILD_ALLOW = [
+    ('^/api/workspaces/[^/]+/sessions$', {'POST'}, None),
+    ('^/api/sessions/[^/]+$', {'GET'}, None),
+    ('^/api/sessions/[^/]+/events$', {'GET'}, '^(limit|offset)$'),
+]
+
+
+def test_the_shipped_guild_writes_its_key_as_basic_and_allows_only_the_nodes_calls():
+    guild = fixture_types().get('guild')
+    assert (guild.origin, guild.origin_field, guild.client_base) == ('https://app.guild.ai', '', '')
+    assert guild.fields == ('keyId', 'keySecret', 'customEndpoint', 'caCertificate')
+    # The trigger API key as HTTP Basic: the key id the user, the key secret the password
+    (placement,) = guild.auth
+    assert (placement.kind, placement.name, placement.value, placement.encoding, placement.optional) == (
+        'header',
+        'authorization',
+        None,
+        '',
+        False,
+    )
+    assert placement.basic.names == ('keyId', 'keySecret')
+    grant = Grant(
+        '=control/' + 'a' * 32, 'n_1', 'guild', 'https://app.guild.ai', {'keySecret': 's3cr'}, (), {'keyId': 'kid'}
+    )
+    written = 'Basic ' + base64.b64encode(b'kid:s3cr').decode()
+    assert render_auth(guild, grant).headers == (('authorization', written),)
+    # An enterprise or self-hosted Guild (the node's Guild Base URL) and a private CA for one; never the check off
+    assert guild.custom_origin_field == 'customEndpoint'
+    assert (guild.tls.ca, guild.tls.verify) == ('caCertificate', '')
+    # No connection Test: Guild has no "who am I" call
+    assert guild.test is None
+    assert not guild.scoped and not guild.usage and not guild.body_targets and guild.regions == ()
+    assert guild.signing is None and guild.token_flow is None and guild.transport == 'http'
+    assert guild.rules.enforced and guild.rules.deny == ()
+    assert [
+        (rule.url, set(rule.methods), rule.headers, rule.query, rule.query_names) for rule in guild.rules.allow
+    ] == [(url, methods, (), (), names) for url, methods, names in GUILD_ALLOW]
+
+
 # ==== The third nodes delivery's types ==================================================
 
 #: An Elasticsearch index as its rules name one: a letter or digit first, so no hidden or system index.
@@ -398,6 +468,25 @@ SLACK_ALLOW = [
     ('^/api/conversations\\.history$', {'GET'}, '^(channel|limit|oldest|latest|cursor)$'),
 ]
 
+#: The collections tool_oura reads (oura_client.COLLECTIONS), and those with per-document reads: all but two.
+OURA_COLLECTIONS = (
+    'daily_activity|daily_cardiovascular_age|daily_readiness|daily_resilience|daily_sleep|daily_spo2|daily_stress|'
+    'enhanced_tag|heartrate|rest_mode_period|ring_battery_level|ring_configuration|session|sleep|sleep_time|vO2_max|'
+    'workout'
+)
+OURA_DOCUMENT_COLLECTIONS = OURA_COLLECTIONS.replace('heartrate|', '').replace('ring_battery_level|', '')
+
+#: Every call tool_oura makes, as the oura type allows it: (url, methods, query names). GET only: the node is read-only.
+OURA_ALLOW = [
+    ('^/v2/usercollection/personal_info$', {'GET'}, None),
+    (
+        f'^/v2/usercollection/({OURA_COLLECTIONS})$',
+        {'GET'},
+        '^(start_date|end_date|start_datetime|end_datetime|next_token)$',
+    ),
+    (f'^/v2/usercollection/({OURA_DOCUMENT_COLLECTIONS})/[^/]+$', {'GET'}, None),
+]
+
 #: Each type as the engine resolves it: (origin, origin field, client base, fields, its one placement's
 #: header and value, its test's method, path and statuses or None, token flow).
 THIRD_DELIVERY_TYPES = {
@@ -422,6 +511,16 @@ THIRD_DELIVERY_TYPES = {
     ),
     # no Test: Slack answers a wrong token with 200 and {"ok": false}
     'slack': ('https://slack.com', '', '/api', ('token',), ('authorization', 'Bearer $token'), None, ''),
+    # the ring owner's access token as Bearer, under the /v2 client base; its Test the token owner's personal info
+    'oura': (
+        'https://api.ouraring.com',
+        '',
+        '/v2',
+        ('token',),
+        ('authorization', 'Bearer $token'),
+        ('GET', '/v2/usercollection/personal_info', (200,)),
+        '',
+    ),
     # the client secret traded at the proxy for a token, as the microsoft type's
     'microsoft_users': (
         'https://graph.microsoft.com',
@@ -462,9 +561,9 @@ def test_each_third_delivery_type_loads_with_its_origin_placement_test_and_token
     assert ctype.transport == 'http' and ctype.label
 
 
-def test_the_shipped_elasticsearch_and_slack_allow_only_their_nodes_calls():
+def test_the_shipped_elasticsearch_slack_and_oura_allow_only_their_nodes_calls():
     types = fixture_types()
-    for name, allow in (('elasticsearch', ELASTICSEARCH_ALLOW), ('slack', SLACK_ALLOW)):
+    for name, allow in (('elasticsearch', ELASTICSEARCH_ALLOW), ('slack', SLACK_ALLOW), ('oura', OURA_ALLOW)):
         assert [
             (rule.url, set(rule.methods), rule.headers, rule.query, rule.query_names)
             for rule in types.get(name).rules.allow
@@ -473,6 +572,138 @@ def test_the_shipped_elasticsearch_and_slack_allow_only_their_nodes_calls():
     properties = {prop['name']: prop for prop in fixture_schemas()['elasticsearch']['properties']}
     assert properties['apikey'].get('secret') is True and properties['apikey'].get('required') is True
     assert properties['url'].get('required') is True and not properties['url'].get('secret')
+
+
+# ==== PR N1's types ======================================================================
+
+#: Every call store_elasticsearch's OpenSearch client makes, as the opensearch type allows it:
+#: (url, methods, query names).
+OPENSEARCH_ALLOW = [
+    ('^/$', {'GET'}, None),
+    ('^/_plugins/_security/authinfo$', {'GET'}, None),
+    (ES_INDEX + '$', {'HEAD', 'PUT', 'DELETE'}, None),
+    (ES_INDEX + '/_mapping$', {'GET'}, None),
+    (ES_INDEX + '/_search$', {'POST'}, '^(scroll|size)$'),
+    (ES_INDEX + '/_doc$', {'POST'}, '^refresh$'),
+    (ES_INDEX + '/_doc/[^/]+$', {'PUT'}, '^refresh$'),
+    ('^/_search/scroll$', {'POST', 'DELETE'}, None),
+]
+
+
+def test_the_shipped_opensearch_writes_basic_from_its_user_and_password_and_allows_only_the_nodes_calls():
+    opensearch = fixture_types().get('opensearch')
+    # A cluster at the connection's own URL, with a CA for a private or self-signed certificate
+    assert (opensearch.origin, opensearch.origin_field, opensearch.client_base) == ('', 'url', '')
+    assert opensearch.fields == ('url', 'username', 'password', 'caCertificate')
+    assert (opensearch.tls.ca, opensearch.tls.verify) == ('caCertificate', '')
+    # One placement: Basic base64(user:password), as opensearch-py's http_auth wrote it; never left out
+    (placement,) = opensearch.auth
+    assert (placement.kind, placement.name, placement.value, placement.optional) == (
+        'header',
+        'authorization',
+        None,
+        False,
+    )
+    assert placement.basic.names == ('username', 'password')
+    assert placement.basic.render({'username': 'admin', 'password': 'pw'}.get) == 'Basic YWRtaW46cHc='
+    # The security plugin's "who am I", which any user that signs in may call
+    assert (opensearch.test.method, opensearch.test.path, opensearch.test.expect, opensearch.test.scoped) == (
+        'GET',
+        '/_plugins/_security/authinfo',
+        (200,),
+        False,
+    )
+    # No scopes, regions, custom origin, signer, token trade, usage parser or body targets
+    assert not opensearch.scoped and opensearch.regions == () and opensearch.custom_origin_field == ''
+    assert opensearch.signing is None and opensearch.token_flow is None
+    assert not opensearch.usage and not opensearch.body_targets and opensearch.transport == 'http'
+    # Only the calls its node makes: an allow list and no deny list
+    assert opensearch.rules.enforced and opensearch.rules.deny == ()
+    assert [
+        (rule.url, set(rule.methods), rule.headers, rule.query, rule.query_names) for rule in opensearch.rules.allow
+    ] == [(url, methods, (), (), names) for url, methods, names in OPENSEARCH_ALLOW]
+    # The password is secret, required and kept as typed; the user name and URL plain and required
+    properties = {prop['name']: prop for prop in fixture_schemas()['opensearch']['properties']}
+    assert properties['password'].get('secret') is True and properties['password'].get('required') is True
+    assert properties['password'].get('trim') is False
+    for name in ('url', 'username'):
+        assert properties[name].get('required') is True and not properties[name].get('secret')
+    assert not properties['caCertificate'].get('secret') and not properties['caCertificate'].get('required')
+
+
+#: The header each MCP call carries as tool_mcp_client sends it, as a rule pins it.
+MCP_JSON = (('content-type', '^application/json$'),)
+MCP_SESSION = (('mcp-session-id', '^[!-~]+$'),)
+
+#: Each MCP type: (origin, origin field, custom origin field, fields, its one placement's header, value and
+#: whether it is optional, its allow rules as (url, methods, headers, query names)). Neither has a Test: MCP
+#: has no cheap GET that proves a token.
+MCP_TYPE_TABLE = {
+    # a server the user names, its token optional; any path (the endpoint is the user's), each call held
+    # to its method and the header the node sends with it, a POST's query to the session's id
+    'mcp': (
+        '',
+        'url',
+        '',
+        ('url', 'bearer'),
+        ('authorization', 'Bearer $bearer', True),
+        [
+            ('^/.*$', {'POST'}, MCP_JSON, '^session_?id$'),
+            ('^/.*$', {'GET'}, (('accept', '^text/event-stream$'),), None),
+            ('^/.*$', {'DELETE'}, MCP_SESSION, None),
+        ],
+    ),
+    # Butterbase's server, or another a connection names as its Custom endpoint; its /mcp endpoint only
+    'butterbase': (
+        'https://api.butterbase.ai',
+        '',
+        'customEndpoint',
+        ('apikey', 'customEndpoint'),
+        ('authorization', 'Bearer $apikey', False),
+        [
+            ('^/mcp$', {'POST'}, MCP_JSON, '^session_?id$'),
+            ('^/mcp$', {'DELETE'}, MCP_SESSION, None),
+        ],
+    ),
+}
+
+
+@pytest.mark.parametrize('name', sorted(MCP_TYPE_TABLE))
+def test_each_mcp_type_loads_with_its_origin_placement_and_rules(name):
+    origin, origin_field, custom, fields, (header, value, optional), allow = MCP_TYPE_TABLE[name]
+    ctype = fixture_types().get(name)
+    assert (ctype.origin, ctype.origin_field, ctype.custom_origin_field, ctype.client_base) == (
+        origin,
+        origin_field,
+        custom,
+        '',
+    )
+    assert ctype.fields == fields
+    (placement,) = ctype.auth
+    assert (placement.kind, placement.name, placement.value.text, placement.optional) == (
+        'header',
+        header,
+        value,
+        optional,
+    )
+    assert [
+        (rule.url, set(rule.methods), rule.headers, rule.query, rule.query_names) for rule in ctype.rules.allow
+    ] == [(url, methods, headers, (), names) for url, methods, headers, names in allow]
+    # no Test, scopes, deny list, region, host template, CA, signer, token flow or usage parser
+    assert ctype.test is None and not ctype.scoped and ctype.rules.enforced and ctype.rules.deny == ()
+    assert ctype.regions == () and ctype.host_template is None and ctype.tls is None and ctype.signing is None
+    assert ctype.token_flow is None and not ctype.usage and not ctype.body_targets
+    assert ctype.transport == 'http' and ctype.label
+
+
+def test_the_shipped_mcp_keys_are_secret_and_only_butterbases_is_required():
+    schemas = fixture_schemas()
+    mcp = {prop['name']: prop for prop in schemas['mcp']['properties']}
+    butterbase = {prop['name']: prop for prop in schemas['butterbase']['properties']}
+    assert mcp['bearer'].get('secret') is True and not mcp['bearer'].get('required')
+    assert mcp['url'].get('required') is True and not mcp['url'].get('secret')
+    assert butterbase['apikey'].get('secret') is True and butterbase['apikey'].get('required') is True
+    assert not butterbase['customEndpoint'].get('secret') and not butterbase['customEndpoint'].get('required')
 
 
 def test_the_shipped_github_reaches_a_repository_by_name_or_by_id_and_graphql():
@@ -506,6 +737,160 @@ def test_the_shipped_github_reaches_a_repository_by_name_or_by_id_and_graphql():
     )
 
 
+#: Every call the telegram source makes, and the connection's Test, as the telegram type allows them:
+#: (url, methods, query names). The rules judge the path after the url placement's /bot<token>.
+TELEGRAM_ALLOW = [
+    ('^/getMe$', {'GET'}, None),
+    ('^/getUpdates$', {'GET'}, '^(offset|timeout|limit)$'),
+    ('^/setWebhook$', {'POST'}, None),
+    ('^/deleteWebhook$', {'POST'}, None),
+    ('^/sendMessage$', {'POST'}, None),
+]
+
+
+def test_the_shipped_telegram_takes_its_token_in_the_path_and_allows_only_its_nodes_calls():
+    telegram = fixture_types().get('telegram')
+    assert (telegram.origin, telegram.origin_field, telegram.client_base) == ('https://api.telegram.org', '', '')
+    assert telegram.fields == ('token',)
+    # one url placement, the token after /bot, and nothing in a header or a query
+    (placement,) = telegram.auth
+    assert (placement.kind, placement.value.text, placement.optional) == ('url', '/bot$token', False)
+    assert telegram.placements('header') == () and telegram.placements('query') == ()
+    # the Test: the bot itself, which Telegram answers 401 for a wrong token
+    assert (telegram.test.method, telegram.test.path, telegram.test.expect, telegram.test.scoped) == (
+        'GET',
+        '/getMe',
+        (200,),
+        False,
+    )
+    assert [
+        (rule.url, set(rule.methods), rule.headers, rule.query, rule.query_names) for rule in telegram.rules.allow
+    ] == [(url, methods, (), (), names) for url, methods, names in TELEGRAM_ALLOW]
+    # an allow list and no deny list; no scopes, region, host template, custom origin, CA, signer, flow or usage
+    assert telegram.rules.enforced and telegram.rules.deny == () and not telegram.scoped
+    assert telegram.regions == () and telegram.host_template is None and telegram.custom_origin_field == ''
+    assert telegram.tls is None and telegram.signing is None and telegram.token_flow is None
+    assert not telegram.usage and not telegram.body_targets and telegram.transport == 'http'
+    # the token is secret and required, the shared bot token field
+    (token,) = fixture_schemas()['telegram']['properties']
+    assert (token['name'], token['title'], token.get('secret'), token.get('required')) == (
+        'token',
+        'Bot token',
+        True,
+        True,
+    )
+
+
+def test_the_telegram_token_slot_is_taken_out_of_the_path_and_the_proxy_writes_the_token_there():
+    telegram = fixture_types().get('telegram')
+    label = str(Label('0123456789abcdef0123456789abcdef', 'telegram_1'))
+    # the node's own path, with the hook's label: nothing to take out, the rules see /sendMessage
+    assert label_and_path(telegram, {'x-rr-credential': label}.get, {}.get, '/sendMessage') == (
+        label,
+        '/sendMessage',
+    )
+    # a client with no hook puts the label where the token goes: taken out the same
+    assert label_and_path(telegram, {}.get, {}.get, f'/bot{label}/getUpdates') == (label, '/getUpdates')
+    # the token rendered in front of the node's path, escaped to stay in one segment
+    grant = Grant('0123456789abcdef0123456789abcdef', 'telegram_1', 'telegram', telegram.origin, {'token': '123:AB/C'})
+    assert render_auth(telegram, grant).path_prefix == '/bot123:AB%2FC'
+
+
+# ==== PR N1's types ====================================================================
+
+#: Every call tool_masky's client makes (masky_client.py), as the masky type allows it: (url, methods, query names).
+MASKY_ALLOW = [
+    ('^/api/avatars(/public)?$', {'GET'}, None),
+    ('^/api/avatars/lookup$', {'GET'}, '^user$'),
+    ('^/api/avatars$', {'POST'}, None),
+    ('^/api/avatars/[^/]+$', {'PATCH'}, None),
+    ('^/api/avatars/[^/]+/(train|voice|public)$', {'POST'}, None),
+    ('^/api/avatars/stream-identity$', {'GET', 'PUT'}, None),
+    ('^/api/voices$', {'GET'}, None),
+    ('^/api/avatars/[^/]+/images$', {'GET'}, '^avatarowneruserid$'),
+    ('^/api/avatars/[^/]+/images$', {'POST'}, None),
+    ('^/api/avatars/[^/]+/speak$', {'POST'}, None),
+    ('^/api/avatars/speak/[^/]+$', {'GET'}, None),
+    ('^/api/videos/generate$', {'POST'}, None),
+    ('^/api/videos/[^/]+$', {'GET'}, None),
+    ('^/api/images/(generate|edit)$', {'POST'}, None),
+    ('^/api/conversations$', {'POST'}, None),
+    ('^/api/conversations/by-slug/[^/]+$', {'GET'}, None),
+    ('^/api/conversations/[^/]+/(turn|visibility|avatar-image)$', {'POST'}, None),
+    ('^/api/conversations/[^/]+$', {'DELETE'}, None),
+    ('^/api/conversations/[^/]+/turns/[^/]+$', {'DELETE'}, None),
+    ('^/api/conversations/[^/]+/turns/[^/]+/restore$', {'POST'}, None),
+    ('^/api/avatars/[^/]+/agent-binding$', {'GET', 'PUT', 'DELETE'}, None),
+]
+
+
+def test_the_shipped_masky_writes_its_key_as_bearer_and_allows_only_the_nodes_calls():
+    masky = fixture_types().get('masky')
+    # masky.ai with the /api client base; a connection's own endpoint (the node's staging baseUrl before)
+    assert (masky.origin, masky.origin_field, masky.client_base) == ('https://masky.ai', '', '/api')
+    assert masky.custom_origin_field == 'customEndpoint'
+    assert masky.fields == ('apikey', 'customEndpoint')
+    (placement,) = masky.auth
+    assert (placement.kind, placement.name, placement.value.text, placement.optional) == (
+        'header',
+        'authorization',
+        'Bearer $apikey',
+        False,
+    )
+    # The Test: the key's own avatars, a 401 for a wrong key
+    assert (masky.test.method, masky.test.path, masky.test.expect, masky.test.scoped) == (
+        'GET',
+        '/api/avatars',
+        (200,),
+        False,
+    )
+    # no scopes, regions, host template, CA, signer, token trade or usage parser
+    assert not masky.scoped and masky.regions == () and masky.host_template is None and masky.tls is None
+    assert masky.signing is None and masky.token_flow is None and not masky.usage and not masky.body_targets
+    assert masky.transport == 'http' and masky.label == 'Masky'
+    # only the calls its node makes: an allow list and no deny list
+    assert masky.rules.enforced and masky.rules.deny == ()
+    assert [
+        (rule.url, set(rule.methods), rule.headers, rule.query, rule.query_names) for rule in masky.rules.allow
+    ] == [(url, methods, (), (), names) for url, methods, names in MASKY_ALLOW]
+    # the key is secret and required; the custom endpoint a plain, optional field
+    properties = {prop['name']: prop for prop in fixture_schemas()['masky']['properties']}
+    assert properties['apikey'].get('secret') is True and properties['apikey'].get('required') is True
+    assert not properties['customEndpoint'].get('secret') and not properties['customEndpoint'].get('required')
+
+
+# ==== PR N1's types =====================================================================
+
+#: A repository's path as the git type's rules name one: 1 to 24 segments of unreserved characters or %20.
+GIT_REPO = '^(/(?:[A-Za-z0-9._~-]|%20)+){1,24}'
+
+
+def test_the_shipped_git_type_writes_basic_at_the_connections_server_and_allows_only_smart_http():
+    git = fixture_types().get('git')
+    # the forge the connection names, no client base: a repository's path starts at the server's root
+    assert (git.origin, git.origin_field, git.client_base) == ('', 'url', '')
+    assert git.fields == ('url', 'username', 'token')
+    # HTTP Basic, the user name and the token as the password: what libgit2 sent (pygit2.UserPass)
+    (placement,) = git.auth
+    assert (placement.kind, placement.name, placement.optional) == ('header', 'authorization', False)
+    assert placement.basic is not None and placement.basic.names == ('username', 'token')
+    # git's smart HTTP only: the refs (the service pinned, the one query name), then a fetch's or a push's POST
+    assert git.rules.enforced and git.rules.deny == ()
+    assert [(rule.url, set(rule.methods), rule.headers, rule.query, rule.query_names) for rule in git.rules.allow] == [
+        (GIT_REPO + '/info/refs$', {'GET'}, (), (('service', '^git-(upload|receive)-pack$'),), '^service$'),
+        (GIT_REPO + '/git-(upload|receive)-pack$', {'POST'}, (), (), None),
+    ]
+    # no Test (no one request proves a token on every forge), no scopes, region, custom origin, CA or signer
+    assert git.test is None and not git.scoped and git.regions == () and git.custom_origin_field == ''
+    assert git.tls is None and git.signing is None and git.token_flow is None and not git.usage
+    assert git.transport == 'http' and git.label == 'Git (HTTPS)'
+    # the token is secret and required; the user name required, git by default; the URL a plain field
+    properties = {prop['name']: prop for prop in fixture_schemas()['git']['properties']}
+    assert properties['token'].get('secret') is True and properties['token'].get('required') is True
+    assert properties['username'].get('default') == 'git' and not properties['username'].get('secret')
+    assert properties['url'].get('required') is True and not properties['url'].get('secret')
+
+
 def test_the_shipped_microsoft_users_reaches_the_users_listed_and_one_users_id_by_name():
     users = fixture_types().get('microsoft_users')
     rules = users.rules.allow
@@ -535,6 +920,52 @@ def test_the_shipped_microsoft_users_reaches_the_users_listed_and_one_users_id_b
     properties = {prop['name']: prop for prop in fixture_schemas()['microsoft_users']['properties']}
     assert (properties['scopes']['type'], properties['scopes']['item']['path']) == ('array', 'scopes[].user')
     assert properties['accessToken'].get('hidden') is True and properties['clientSecret'].get('secret') is True
+
+
+# ==== PR N1's types =====================================================================
+
+#: Every call aparavi_aql's client makes, as the aparavi type allows it: (url, methods, query names).
+APARAVI_ALLOW = [
+    ('^/server/api/v3/database/query$', {'POST'}, None),
+    ('^/server/api/v3/database/query$', {'GET'}, '^(select|options)$'),
+]
+
+
+def test_the_shipped_aparavi_signs_in_with_basic_at_the_connections_url_and_allows_only_the_nodes_calls():
+    aparavi = fixture_types().get('aparavi')
+    # an Aparavi server at the URL the connection names, its path the node's own (no clientBase)
+    assert (aparavi.origin, aparavi.origin_field, aparavi.client_base) == ('', 'url', '')
+    assert aparavi.fields == ('url', 'user', 'password')
+    # the user and password as requests' HTTPBasicAuth wrote them, never optional
+    (placement,) = aparavi.auth
+    assert (placement.kind, placement.name, placement.value, placement.optional) == (
+        'header',
+        'authorization',
+        None,
+        False,
+    )
+    assert placement.basic.names == ('user', 'password')
+    assert placement.write({'user': 'root', 'password': 'openSesame'}.get) == 'Basic cm9vdDpvcGVuU2VzYW1l'
+    # the two calls of aql_client, and nothing else
+    assert aparavi.rules.enforced and aparavi.rules.deny == ()
+    assert [
+        (rule.url, set(rule.methods), rule.headers, rule.query, rule.query_names) for rule in aparavi.rules.allow
+    ] == [(url, methods, (), (), names) for url, methods, names in APARAVI_ALLOW]
+    # its Test validates a fixed query without running it
+    assert (aparavi.test.method, aparavi.test.expect, aparavi.test.scoped) == ('GET', (200,), False)
+    assert aparavi.test.path.startswith('/server/api/v3/database/query?select=')
+    assert 'options=%7B%22validate%22%3Atrue%7D' in aparavi.test.path
+    # no scopes, region, host template, custom origin, CA, signer, token trade or usage parser
+    assert not aparavi.scoped and aparavi.regions == () and aparavi.host_template is None
+    assert aparavi.custom_origin_field == '' and aparavi.tls is None and aparavi.signing is None
+    assert aparavi.token_flow is None and not aparavi.usage and not aparavi.body_targets
+    assert aparavi.transport == 'http' and aparavi.label == 'Aparavi'
+    # the user is required and plain; the password secret, optional (Basic writes an empty one) and kept exactly
+    properties = {prop['name']: prop for prop in fixture_schemas()['aparavi']['properties']}
+    assert properties['url'].get('required') is True and not properties['url'].get('secret')
+    assert properties['user'].get('required') is True and not properties['user'].get('secret')
+    assert properties['password'].get('secret') is True and not properties['password'].get('required')
+    assert aparavi.untrimmed == frozenset({'password'})
 
 
 def test_the_microsoft_type_is_relabelled_sharepoint_and_nothing_else_of_it_changes():
@@ -1101,9 +1532,11 @@ SENDING_FIELDS = {
     # origin "$url", and a CA
     'qdrant': {'url', 'caCertificate'},
     'milvus': {'url', 'caCertificate'},
+    'opensearch': {'url', 'caCertificate'},
     # customOrigin
     'reducto': {'customEndpoint'},
     'google_storage': {'customEndpoint'},
+    'masky': {'customEndpoint'},
     # regions; a host template
     'qianfan': {'region'},
     'pipedrive': {'company'},
@@ -1214,7 +1647,7 @@ def test_qdrant_s_and_milvus_s_urls_with_no_port_go_where_their_old_nodes_went()
 
 
 def test_the_types_whose_old_nodes_read_an_endpoint_from_the_environment_take_a_custom_one():
-    for name in ('google_storage', 'twelvelabs', 'reducto'):
+    for name in ('google_storage', 'twelvelabs', 'reducto', 'masky'):
         assert fixture_types().get(name).custom_origin_field == 'customEndpoint'
 
 
@@ -1815,24 +2248,37 @@ def test_a_single_line_secret_loses_the_whitespace_around_it_and_no_other_does()
 #: plain field (a CA's PEM, a flag, a region's id, a field no placement names) keeps its value.
 PLACED_PLAIN = {
     'hotdata.workspace': 'header',
+    'git.username': 'header',
     'xtrace.orgId': 'header',
+    'aparavi.user': 'header',
+    'aparavi.url': 'origin',
+    'http.username': 'header (a Basic user)',
+    'opensearch.username': 'header',
     'astra.url': 'origin',
     'azure_blob.endpoint': 'origin',
     'chroma.url': 'origin',
     'cognee.url': 'origin',
     'dashscope.url': 'origin',
     'elasticsearch.url': 'origin',
+    'http.url': 'origin',
+    'git.url': 'origin',
+    'mcp.url': 'origin',
     'milvus.url': 'origin',
     'openai_compatible.url': 'origin',
+    'opensearch.url': 'origin',
     'qdrant.url': 'origin',
     's3.endpoint': 'origin',
     'google_storage.customEndpoint': 'customOrigin',
     'hotdata.customEndpoint': 'customOrigin',
+    'butterbase.customEndpoint': 'customOrigin',
     'hydradb.customEndpoint': 'customOrigin',
     'reducto.customEndpoint': 'customOrigin',
+    'masky.customEndpoint': 'customOrigin',
     'twelvelabs.customEndpoint': 'customOrigin',
     'llamaparse.customEndpoint': 'customOrigin',
     'xtrace.customEndpoint': 'customOrigin',
+    'guild.customEndpoint': 'customOrigin',
+    'guild.keyId': 'header',
     'gmi.deployment': 'host template',
     'pipedrive.company': 'host template',
     'azure_blob.account': 'sign',
@@ -2165,6 +2611,52 @@ def test_xtrace_reaches_production_by_default_and_writes_the_org_id_from_a_plain
     properties = {prop['name']: prop for prop in fixture_schemas()['xtrace']['properties']}
     assert properties['orgId'].get('required') is True and not properties['orgId'].get('secret')
     assert properties['apikey'].get('secret') is True
+
+
+def test_the_shipped_http_type_reaches_any_path_of_its_url_with_a_bearer_token_or_a_basic_user():
+    """tool_http_request's connection: one server by its URL, every method the node offers, Bearer or Basic."""
+    http = fixture_types().get('http')
+    assert (http.origin, http.origin_field, http.client_base) == ('', 'url', '')
+    assert http.fields == ('url', 'token', 'username', 'password')
+    # two optional placements on Authorization, kept apart by the oneOf: a connection holds one group
+    assert http.one_of == (('token',), ('username',))
+    bearer, basic = http.auth
+    assert (bearer.kind, bearer.name, bearer.value.text, bearer.optional, bearer.shared) == (
+        'header',
+        'authorization',
+        'Bearer $token',
+        True,
+        True,
+    )
+    assert (basic.kind, basic.name, basic.basic.names, basic.optional, basic.shared) == (
+        'header',
+        'authorization',
+        ('username', 'password'),
+        True,
+        True,
+    )
+    # a token connection writes Bearer only; a user connection writes Basic only, its password possibly empty
+    token = {'url': 'https://api.example.com', 'token': 't-1'}.get
+    user = {'url': 'https://api.example.com', 'username': 'svc', 'password': ''}.get
+    assert not bearer.left_out(token) and basic.left_out(token)
+    assert bearer.left_out(user) and not basic.left_out(user)
+    assert basic.write(user) == 'Basic c3ZjOg=='
+    # every path of the server by the seven methods the node offers, any query; nothing denied
+    assert http.rules.enforced and http.rules.deny == ()
+    assert [(rule.url, set(rule.methods), rule.query, rule.query_names) for rule in http.rules.allow] == [
+        ('^/', {'GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'}, (), None)
+    ]
+    # no Test (a server named by its URL has no known "who am I"), and none of the other members
+    assert http.test is None and http.token_flow is None and http.signing is None
+    assert not http.scoped and not http.usage and not http.body_targets and http.regions == ()
+    assert http.host_template is None and http.custom_origin_field == '' and http.tls is None
+    assert http.transport == 'http' and http.label
+    # the URL required and plain; the token and the password secret; no credential field required
+    properties = {prop['name']: prop for prop in fixture_schemas()['http']['properties']}
+    assert properties['url'].get('required') is True and not properties['url'].get('secret')
+    assert properties['token'].get('secret') is True and properties['password'].get('secret') is True
+    assert not properties['username'].get('secret')
+    assert not any(properties[name].get('required') for name in ('token', 'username', 'password'))
 
 
 def test_firestore_trades_its_key_for_a_token_and_serves_its_one_grpc_service():
