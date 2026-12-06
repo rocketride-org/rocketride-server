@@ -79,23 +79,11 @@
 	// Optional:
 	//		Local property definitions. The model is the selector (one branch per
 	//		model, the branch value is the model id); each branch pins its context
-	//		window and capabilities as constants, and the leaves every model shares
-	//		(credentials, generation settings) sit at the root and are stored flat.
-	//		The "custom" branch takes a model id the catalog does not list.
+	//		window and capabilities as constants. The "custom" branch takes a
+	//		model id the catalog does not list. The key and the endpoint host are
+	//		the connection's (see "credentials"), not the node's.
 	//
 	"propertyDefinitions": {
-		"llm_gmi_cloud.apikey": {
-			"base": "llm.cloud.apikey",
-			"description": "GMI Cloud API key",
-			"env": "ROCKETRIDE_LLM_GMI_CLOUD_APIKEY",
-			"required": true
-		},
-		"llm_gmi_cloud.serverbase": {
-			"type": "string",
-			"title": "Endpoint URL",
-			"description": "Deploy the model in the GMI Cloud console and paste its endpoint URL here.",
-			"required": true
-		},
 		"llm_gmi_cloud.customModel": {
 			"param": true,
 			"tool": false,
@@ -112,12 +100,6 @@
 			"title": "Output Tokens",
 			"description": "Most tokens the model may write in one reply (at least 1,024). Leave it empty to keep the node's default. Reasoning models count their thinking against this limit: set it well above the reply you expect, or they can spend it all thinking and return nothing. It cannot exceed Tokens; a larger value is lowered to it.",
 			"minimum": 1024
-		},
-		"llm_gmi_cloud.custom.serverbase": {
-			"type": "string",
-			"title": "Server URL",
-			"description": "Base URL of the OpenAI-compatible endpoint serving the model",
-			"default": "https://api.gmi-serving.com/v1"
 		}
 	},
 	//
@@ -131,154 +113,133 @@
 			"tool": false,
 			"type": "string",
 			"title": "Model",
-			"description": "GMI Cloud LLM model",
+			"description": "GMI Cloud LLM model. The Llama, Qwen and DeepSeek R1 Distill models run on a dedicated deployment: choose a GMI Cloud connection whose endpoint host is that deployment's. The others run on the serverless API (endpoint host api).",
 			"default": "deepseek-ai/DeepSeek-V3-0324",
 			"enum": {
 				"meta-llama/Llama-4-Scout-17B-16E-Instruct": {
 					"title": "Llama 4 Scout",
 					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 1048576 },
-						"llm_gmi_cloud.serverbase"
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1048576 }
 					]
 				},
 				"meta-llama/Llama-4-Maverick-17B-128E-Instruct-FP8": {
 					"title": "Llama 4 Maverick",
 					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 1048576 },
-						"llm_gmi_cloud.serverbase"
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1048576 }
 					]
 				},
 				"Qwen/Qwen3-235B-A22B-FP8": {
 					"title": "Qwen3 235B",
 					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 131072 },
-						"llm_gmi_cloud.serverbase"
+						{ "name": "modelTotalTokens", "type": "constant", "default": 131072 }
 					]
 				},
 				"Qwen/Qwen3-32B-FP8": {
 					"title": "Qwen3 32B",
 					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 131072 },
-						"llm_gmi_cloud.serverbase"
+						{ "name": "modelTotalTokens", "type": "constant", "default": 131072 }
 					]
 				},
 				"Qwen/Qwen3-30B-A3B": {
 					"title": "Qwen3 30B",
 					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 131072 },
-						"llm_gmi_cloud.serverbase"
+						{ "name": "modelTotalTokens", "type": "constant", "default": 131072 }
 					]
 				},
 				"Qwen/Qwen3-Coder-480B-A35B-Instruct-FP8": {
 					"title": "Qwen3 Coder 480B",
 					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 131072 },
-						"llm_gmi_cloud.serverbase"
+						{ "name": "modelTotalTokens", "type": "constant", "default": 131072 }
 					]
 				},
 				"deepseek-ai/DeepSeek-V3.2": {
 					"title": "DeepSeek V3.2",
 					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 163840 },
-						{ "name": "serverbase", "type": "constant", "default": "https://api.gmi-serving.com/v1" }
+						{ "name": "modelTotalTokens", "type": "constant", "default": 163840 }
 					]
 				},
 				"deepseek-ai/DeepSeek-V3-0324": {
 					"title": "DeepSeek V3",
 					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 163840 },
-						{ "name": "serverbase", "type": "constant", "default": "https://api.gmi-serving.com/v1" }
+						{ "name": "modelTotalTokens", "type": "constant", "default": 163840 }
 					]
 				},
 				"deepseek-ai/DeepSeek-R1": {
 					"title": "DeepSeek R1",
 					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 131072 },
-						{ "name": "serverbase", "type": "constant", "default": "https://api.gmi-serving.com/v1" }
+						{ "name": "modelTotalTokens", "type": "constant", "default": 131072 }
 					]
 				},
 				"deepseek-ai/DeepSeek-R1-Distill-Qwen-32B": {
 					"title": "DeepSeek R1 Distill 32B",
 					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 131072 },
-						"llm_gmi_cloud.serverbase"
+						{ "name": "modelTotalTokens", "type": "constant", "default": 131072 }
 					]
 				},
 				"deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B": {
 					"title": "DeepSeek R1 Distill 1.5B",
 					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 131072 },
-						"llm_gmi_cloud.serverbase"
+						{ "name": "modelTotalTokens", "type": "constant", "default": 131072 }
 					]
 				},
 				"deepseek-ai/DeepSeek-Prover-V2-671B": {
 					"title": "DeepSeek Prover V2",
 					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 131072 },
-						{ "name": "serverbase", "type": "constant", "default": "https://api.gmi-serving.com/v1" }
+						{ "name": "modelTotalTokens", "type": "constant", "default": 131072 }
 					]
 				},
 				"openai/gpt-5.2": {
 					"title": "GPT-5.2",
 					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 },
-						{ "name": "serverbase", "type": "constant", "default": "https://api.gmi-serving.com/v1" }
+						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 }
 					]
 				},
 				"openai/gpt-5.1": {
 					"title": "GPT-5.1",
 					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 },
-						{ "name": "serverbase", "type": "constant", "default": "https://api.gmi-serving.com/v1" }
+						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 }
 					]
 				},
 				"openai/gpt-5": {
 					"title": "GPT-5",
 					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 },
-						{ "name": "serverbase", "type": "constant", "default": "https://api.gmi-serving.com/v1" }
+						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 }
 					]
 				},
 				"openai/gpt-4o": {
 					"title": "GPT-4o",
 					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 },
-						{ "name": "serverbase", "type": "constant", "default": "https://api.gmi-serving.com/v1" }
+						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 }
 					]
 				},
 				"anthropic/claude-opus-4.5": {
 					"title": "Claude Opus 4.5",
 					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 200000 },
-						{ "name": "serverbase", "type": "constant", "default": "https://api.gmi-serving.com/v1" }
+						{ "name": "modelTotalTokens", "type": "constant", "default": 200000 }
 					]
 				},
 				"anthropic/claude-sonnet-4.5": {
 					"title": "Claude Sonnet 4.5",
 					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 200000 },
-						{ "name": "serverbase", "type": "constant", "default": "https://api.gmi-serving.com/v1" }
+						{ "name": "modelTotalTokens", "type": "constant", "default": 200000 }
 					]
 				},
 				"google/gemini-3.1-pro-preview": {
 					"title": "Gemini 3.1 Pro",
 					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 },
-						{ "name": "serverbase", "type": "constant", "default": "https://api.gmi-serving.com/v1" }
+						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 }
 					]
 				},
 				"google/gemini-3-flash-preview": {
 					"title": "Gemini 3 Flash",
 					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 },
-						{ "name": "serverbase", "type": "constant", "default": "https://api.gmi-serving.com/v1" }
+						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 }
 					]
 				},
 				"google/gemini-3.1-flash-lite-preview": {
 					"title": "Gemini 3.1 Flash Lite",
 					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 },
-						{ "name": "serverbase", "type": "constant", "default": "https://api.gmi-serving.com/v1" }
+						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 }
 					]
 				},
 				"custom": {
@@ -286,22 +247,37 @@
 					"properties": [
 						"llm_gmi_cloud.customModel",
 						"llm_gmi_cloud.custom.modelTotalTokens",
-						"llm_gmi_cloud.custom.modelOutputTokens",
-						"llm_gmi_cloud.custom.serverbase"
+						"llm_gmi_cloud.custom.modelOutputTokens"
 					]
 				}
 			}
-		},
-		"llm_gmi_cloud.apikey"
+		}
 	],
+	//
+	// Optional:
+	//		The connection this node reaches GMI Cloud with: a keyring connection
+	//		of the shared "gmi" type (core/services.credentials.json), which holds
+	//		the API key and the endpoint host: the serverless API (api, the
+	//		default) or a dedicated deployment's host before .gmi-serving.com.
+	//		The type's host template appends that suffix to every value, so no
+	//		connection reaches outside gmi-serving.com. The node's config names
+	//		none and holds no key: each level (a person, a team, the workspace)
+	//		chooses a connection for the node, and the egress proxy writes its key
+	//		into each request it sends to that host.
+	//
+	"credentials": { "type": "gmi" },
 	//
 	// Optional:
 	//		Test configuration for automated node testing. "profiles" lists
 	//		values of the "model" selector; the framework writes the selected one
-	//		at "model" and the mock credentials at their paths.
+	//		at "model". "connection" is the connection the test adds to the
+	//		keyring and chooses for the node: its fields and secret fields, as
+	//		rrext_credentials create takes them.
 	//
 	"test": {
 		"profiles": ["deepseek-ai/DeepSeek-V3-0324"],
+		// A dummy key: the mocked SDK sends nothing
+		"connection": { "fields": { "deployment": "api" }, "secretFields": { "apikey": "sk-mock-placeholder-for-tests" } }, // gitleaks:allow
 		"outputs": ["answers"],
 		"cases": [
 			{
@@ -319,161 +295,138 @@
 		"profiles": {
 			"custom": {
 				"model": "",
-				"modelTotalTokens": 16384,
-				"serverbase": "https://api.gmi-serving.com/v1",
-				"apikey": ""
+				"modelTotalTokens": 16384
 			},
 			"llama-4-scout": {
 				"title": "Llama 4 Scout",
 				"model": "meta-llama/Llama-4-Scout-17B-16E-Instruct",
-				"serverbase": "",
-				"apikey": "",
 				"modelTotalTokens": 1048576
 			},
 			"llama-4-maverick": {
 				"title": "Llama 4 Maverick",
 				"model": "meta-llama/Llama-4-Maverick-17B-128E-Instruct-FP8",
-				"serverbase": "",
-				"apikey": "",
 				"modelTotalTokens": 1048576
 			},
 			"qwen3-235b": {
 				"title": "Qwen3 235B",
 				"model": "Qwen/Qwen3-235B-A22B-FP8",
-				"serverbase": "",
-				"apikey": "",
 				"modelTotalTokens": 131072
 			},
 			"qwen3-32b": {
 				"title": "Qwen3 32B",
 				"model": "Qwen/Qwen3-32B-FP8",
-				"serverbase": "",
-				"apikey": "",
 				"modelTotalTokens": 131072
 			},
 			"qwen3-30b": {
 				"title": "Qwen3 30B",
 				"model": "Qwen/Qwen3-30B-A3B",
-				"serverbase": "",
-				"apikey": "",
 				"modelTotalTokens": 131072
 			},
 			"qwen3-coder-480b": {
 				"title": "Qwen3 Coder 480B",
 				"model": "Qwen/Qwen3-Coder-480B-A35B-Instruct-FP8",
-				"serverbase": "",
-				"apikey": "",
 				"modelTotalTokens": 131072
 			},
 			"deepseek-v3-2": {
 				"title": "DeepSeek V3.2",
 				"model": "deepseek-ai/DeepSeek-V3.2",
-				"serverbase": "https://api.gmi-serving.com/v1",
-				"apikey": "",
 				"modelTotalTokens": 163840
 			},
 			"deepseek-v3": {
 				"title": "DeepSeek V3",
 				"model": "deepseek-ai/DeepSeek-V3-0324",
-				"serverbase": "https://api.gmi-serving.com/v1",
-				"apikey": "",
 				"modelTotalTokens": 163840
 			},
 			"deepseek-r1": {
 				"title": "DeepSeek R1",
 				"model": "deepseek-ai/DeepSeek-R1",
-				"serverbase": "https://api.gmi-serving.com/v1",
-				"apikey": "",
 				"modelTotalTokens": 131072
 			},
 			"deepseek-r1-distill-32b": {
 				"title": "DeepSeek R1 Distill 32B",
 				"model": "deepseek-ai/DeepSeek-R1-Distill-Qwen-32B",
-				"serverbase": "",
-				"apikey": "",
 				"modelTotalTokens": 131072
 			},
 			"deepseek-r1-distill-1-5b": {
 				"title": "DeepSeek R1 Distill 1.5B",
 				"model": "deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B",
-				"serverbase": "",
-				"apikey": "",
 				"modelTotalTokens": 131072
 			},
 			"deepseek-prover-v2": {
 				"title": "DeepSeek Prover V2",
 				"model": "deepseek-ai/DeepSeek-Prover-V2-671B",
-				"serverbase": "https://api.gmi-serving.com/v1",
-				"apikey": "",
 				"modelTotalTokens": 131072
 			},
 			"gpt-5-2": {
 				"title": "GPT-5.2",
 				"model": "openai/gpt-5.2",
-				"serverbase": "https://api.gmi-serving.com/v1",
-				"apikey": "",
 				"modelTotalTokens": 128000
 			},
 			"gpt-5-1": {
 				"title": "GPT-5.1",
 				"model": "openai/gpt-5.1",
-				"serverbase": "https://api.gmi-serving.com/v1",
-				"apikey": "",
 				"modelTotalTokens": 128000
 			},
 			"gpt-5": {
 				"title": "GPT-5",
 				"model": "openai/gpt-5",
-				"serverbase": "https://api.gmi-serving.com/v1",
-				"apikey": "",
 				"modelTotalTokens": 128000
 			},
 			"gpt-4o": {
 				"title": "GPT-4o",
 				"model": "openai/gpt-4o",
-				"serverbase": "https://api.gmi-serving.com/v1",
-				"apikey": "",
 				"modelTotalTokens": 128000
 			},
 			"claude-opus-4-5": {
 				"title": "Claude Opus 4.5",
 				"model": "anthropic/claude-opus-4.5",
-				"serverbase": "https://api.gmi-serving.com/v1",
-				"apikey": "",
 				"modelTotalTokens": 200000
 			},
 			"claude-sonnet-4-5": {
 				"title": "Claude Sonnet 4.5",
 				"model": "anthropic/claude-sonnet-4.5",
-				"serverbase": "https://api.gmi-serving.com/v1",
-				"apikey": "",
 				"modelTotalTokens": 200000
 			},
 			"gemini-3-pro": {
 				"title": "Gemini 3.1 Pro",
 				"model": "google/gemini-3.1-pro-preview",
-				"serverbase": "https://api.gmi-serving.com/v1",
-				"apikey": "",
 				"modelTotalTokens": 128000
 			},
 			"gemini-3-flash": {
 				"title": "Gemini 3 Flash",
 				"model": "google/gemini-3-flash-preview",
-				"serverbase": "https://api.gmi-serving.com/v1",
-				"apikey": "",
 				"modelTotalTokens": 128000
 			},
 			"gemini-3-1-flash-lite": {
 				"title": "Gemini 3.1 Flash Lite",
 				"model": "google/gemini-3.1-flash-lite-preview",
-				"serverbase": "https://api.gmi-serving.com/v1",
-				"apikey": "",
 				"modelTotalTokens": 128000
 			}
 		},
-		"dropped": [],
+		"dropped": ["apikey", "serverbase"],
 		"renamed": {
 			"custom.model": "customModel"
-		}
+		},
+		// A serverbase off gmi-serving.com was a server of the user's own (the old node refused to
+		// run on one): refused, never re-aimed at GMI Cloud. A host is matched with its subdomains,
+		// since every dedicated deployment has its own host under gmi-serving.com
+		"refuse": [
+			{
+				"key": "serverbase",
+				"hostNotUnder": ["gmi-serving.com"],
+				"message": "this node now reaches only GMI Cloud's API (a host under gmi-serving.com); for your own server use the OpenAI-compatible node with an OpenAI-compatible connection"
+			}
+		],
+		// The endpoint a pipe used is named, so a connection for that host is picked for it: the
+		// serverless API (api) or the dedicated deployment the model ran on. The refusal above
+		// judges the host only, and the connection builds https://<host>.gmi-serving.com/v1 from
+		// up to three labels, so the warning says plainly that a path, a port or a longer host
+		// the pipe stored is not carried over
+		"warn": [
+			{
+				"key": "serverbase",
+				"message": "this pipe used the GMI Cloud endpoint {value}: choose a GMI Cloud connection whose endpoint host is the part of that host before .gmi-serving.com (api for the serverless API) in Settings > Agent Connections. Only the endpoint host is kept: the connection reaches https://<endpoint host>.gmi-serving.com/v1, so a stored path other than /v1, a port, or a host of more than three labels before gmi-serving.com is not kept. A node now reaches one GMI host: if this pipe also calls models served on another one (the serverless API and a dedicated deployment), add a second GMI Cloud connection with the same key for that host, and a second GMI Cloud node that uses it for those models"
+			}
+		]
 	}
 }

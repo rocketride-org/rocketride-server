@@ -47,6 +47,27 @@ export const START_APPS: Record<FirstUseMode, readonly string[]> = {
 	user: ['rocketride.world'],
 };
 
+/**
+ * Each start app's name, as its manifest gives it (`appManifest.name` in
+ * apps/rocket-ui, apps/monitor-ui and apps/world-ui): what the person is told
+ * when one cannot be added, since it is not on the desktop to name itself.
+ */
+export const START_APP_NAMES: Readonly<Record<string, string>> = {
+	'rocketride.pipeBuilder': 'Rocket Builder',
+	'rocketride.monitor': 'Server Monitor',
+	'rocketride.world': 'Hello World',
+};
+
+/**
+ * A start app's name.
+ *
+ * @param appId - The app id.
+ * @returns Its name, or the id itself for an app this list does not know.
+ */
+export function startAppName(appId: string): string {
+	return START_APP_NAMES[appId] ?? appId;
+}
+
 /** What the SaaS server puts on every new account's desktop (account_service `_seed_default_desktop`). */
 export const SIGNUP_DESKTOP: readonly string[] = ['rocketride.pipeBuilder'];
 

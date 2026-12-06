@@ -32,12 +32,22 @@ the same string so the proxy's cache treats them as one.
 
 from __future__ import annotations
 
+import re
 import string
 from urllib.parse import quote
 
 import pytest
 
-from ai.egress.label import CONTROL_ID_PREFIX, Label, LabelError, parse_label
+from ai.egress.label import (
+    BINDING_HEADER,
+    BINDING_SEPARATOR,
+    CONTROL_ID_PREFIX,
+    NO_BINDING,
+    Label,
+    LabelError,
+    parse_binding,
+    parse_label,
+)
 
 CONTROL = '0123456789abcdef0123456789abcdef'
 UNRESERVED = set(string.ascii_letters + string.digits + '-._~')
@@ -191,3 +201,45 @@ def test_the_engines_client_loads_without_the_servers_relay():
     done = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True, timeout=120)
     assert done.returncode == 0, done.stderr
     assert done.stdout.strip() == ''
+
+
+# ==== The binding a request names beside its label (R396) ==============================
+
+
+@pytest.mark.parametrize('text', [None, ''])
+def test_no_binding_part_is_an_unhooked_request(text):
+    # R396: no part at all is the unhooked lane's, never the explicit none
+    assert parse_binding(text) is None
+
+
+def test_the_explicit_none_is_hooked_engine_level_work():
+    # Failing first: '-' alone matches the binding grammar, so read as a binding it would be one
+    assert NO_BINDING == '-'
+    assert parse_binding(NO_BINDING) == ''
+    # the pair: a binding is never mistaken for it, nor is it mistaken for no part
+    assert parse_binding('--') == '--'
+    assert parse_binding(NO_BINDING) is not None
+
+
+def test_the_explicit_none_can_never_be_a_correlation_id():
+    # the server mints a correlationId as uuid4().hex: 32 hex digits
+    assert not re.fullmatch(r'[0-9a-f]{32}', NO_BINDING)
+
+
+@pytest.mark.parametrize('text', ['0123456789abcdef0123456789abcdef', 'req-1', 'A_b-9', 'x' * 64])
+def test_a_binding_is_kept_as_sent(text):
+    assert parse_binding(text) == text
+
+
+@pytest.mark.parametrize('text', ['has/slash', 'has~tilde', 'has space', 'x' * 65, 'é', 42])
+def test_a_binding_that_is_not_well_formed_is_refused_without_quoting_it(text):
+    with pytest.raises(LabelError) as info:
+        parse_binding(text)
+    assert str(text) not in str(info.value)
+
+
+def test_the_binding_rides_a_header_of_its_own_and_the_login_users_last_part():
+    # '/' is in no label part, so a login user <type>/<label>/<binding> splits one way only
+    assert BINDING_HEADER == 'x-rr-binding'
+    assert BINDING_SEPARATOR == '/'
+    assert BINDING_SEPARATOR not in str(Label('0' * 32, 'node_1', ('read',)))

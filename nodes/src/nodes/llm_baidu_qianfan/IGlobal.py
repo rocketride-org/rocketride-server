@@ -29,11 +29,25 @@ from rocketlib import IGlobalBase
 
 
 class IGlobal(IGlobalBase):
-    """Global handler for the Baidu Qianfan LLM node."""
+    """
+    The control's Baidu Qianfan chat.
+
+    The node holds no key: its service declares a ``qianfan`` credential, so
+    the server resolves the connection its caller's levels chose (which names
+    the region: China's API or the international one), and the chat reaches
+    Qianfan through the egress proxy, which writes the connection's key into
+    each request.
+    """
 
     chat: Optional[ChatBase] = None
 
     def beginGlobal(self):
+        """
+        Build the control's chat on the node's connection at the egress proxy.
+
+        Raises:
+            GatewayError: This engine has no egress proxy, or the node has no connection.
+        """
         from depends import depends  # type: ignore
 
         requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt'
@@ -42,8 +56,15 @@ class IGlobal(IGlobalBase):
         from .qianfan_client import Chat
 
         bag = self.IEndpoint.endpoint.bag
+
+        # The connection's URL and label at the proxy; no key is in either
+        credential = self.server.credential()
+
         config = self.config
-        self._chat = Chat(self.config.node.provider, config, bag)
+        self._chat = Chat(self.config.node.provider, config, bag, credential)
 
     def endGlobal(self):
-        self._chat = None
+        """Close the chat's clients and let it go."""
+        chat, self._chat = getattr(self, '_chat', None), None
+        if chat is not None:
+            chat.close()

@@ -61,12 +61,12 @@ of concerns through specialized command handler classes.
 
 import asyncio
 import time
-from typing import TYPE_CHECKING, Dict, Any, Union, Optional
+from typing import TYPE_CHECKING, Dict, Any, Union, Optional, Tuple
 from rocketride import EVENT_TYPE
 from ai.common.dap import DAPConn, TransportBase
 from ai.constants import CONST_ACCEPT_PROTOCOL_1, CONST_AUTH_MAX_ATTEMPTS_PER_CONN, CONST_WIRE_PROTOCOL
 from . import legacy_wire
-from .types import TaskError
+from .types import SessionChanged, TaskError, handler_refusals, holding_standing, note_refusal, session_standing
 from .commands.cmd_task import TaskCommands
 from .commands.cmd_data import DataCommands
 from .commands.cmd_submit import SubmitCommands
@@ -151,6 +151,37 @@ SCOPED_KEY_COMMANDS = frozenset(
         'rrext_list_tasks',
         'rrext_log',
     }
+)
+
+
+# ---------------------------------------------------------------------------
+# A reply after another principal took the connection (R324)
+# ---------------------------------------------------------------------------
+#
+# A second ``auth`` on a connection replaces the session (``_account_info``)
+# while handlers dispatched under the previous one may be suspended at an
+# await; a ``deauth`` ends it the same way. The handlers R314 and R324 guard
+# refuse for themselves, each saying what stands. The dispatch covers every
+# reply, under the same rule (``session_standing``): when an auth or a deauth
+# left ANOTHER principal holding the connection by the time a handler answers
+# (another person, another org, fewer rights, or no one), the answer, or the
+# failure whose text may name the previous session's objects, goes to no one.
+# A refresh of the same person's token with the same rights is not another
+# principal: whatever spans it is answered as before.
+
+#: The commands that change the session themselves: each answers the session it installs or ends
+SESSION_COMMANDS = frozenset({'auth', 'deauth'})
+
+#: The commands whose handler decides for itself what a session that changed under it is answered,
+#: by a ruling of its own: ``rrext_validate`` answers the .pipe's own checks and never the keyring's
+#: findings (R324, Status's ruling B), so the dispatch does not put its refusal in that answer's place
+OWN_ANSWER_COMMANDS = frozenset({'rrext_validate'})
+
+#: The refusal that replaces a reply once another principal holds the connection (R324). The request may
+#: have changed something before its answer was withheld, so the caller reads before it resends
+REPLY_SESSION_CHANGED = (
+    'The session changed while the request ran, so its answer was withheld: '
+    'read the current state before sending it again'
 )
 
 
@@ -301,6 +332,11 @@ class TaskConn(
         # True while a replacing auth ends the previous session: the dispatch
         # gate answers "session changing" instead of serving or disconnecting
         self._session_transition: bool = False
+        # While a replacing auth ends the previous session: the successor's
+        # session_standing, set before the end's first await. The old identity
+        # stays installed until the end is done, so a reply is judged by who
+        # holds the connection once it is (types.holding_standing, R324)
+        self._replaced_by: Optional[Tuple[Any, ...]] = None
 
         # Client IP — set by task_server.listen() immediately after construction,
         # used for per-IP unauthenticated connection tracking.
@@ -347,7 +383,93 @@ class TaskConn(
         # Step 2: a task error's structured fields, beside its code
         if isinstance(e, TaskError):
             response.update(e.wire_fields())
+
+        # Step 3: a handler's own session refusal is noted for the dispatch
+        # (_call_method), which keeps it rather than putting its own in its place
+        if isinstance(e, SessionChanged):
+            note_refusal(str(e))
         return response
+
+    async def _call_method(self, message: Dict[str, Any], method_name: str, default_name: str):
+        """
+        Dispatch one request to its handler; its answer goes only to the principal that sent it (R324).
+
+        ``DAPConn.on_receive`` dispatches every request here (``on_<command>``,
+        then ``on_command``), and what this returns is the reply it sends.
+        The session (its epoch) and its standing (``session_standing``: who
+        it is and what it may do) are read before the handler runs, with no
+        await between the dispatch gate (``on_receive``) and this read. When
+        another principal holds the connection by the time the handler
+        returns (a second ``auth`` signed in someone else, or a ``deauth``
+        ended the session, while the handler awaited: the epoch moved AND
+        the standing differs), its result, or its failure, whose text may
+        name the previous session's objects, is replaced by a
+        ``SessionChanged`` refusal (``REPLY_SESSION_CHANGED``). While a
+        replacing auth is still ending the old session, the standing that
+        counts is its successor's (``types.holding_standing``): the old identity
+        is installed until then, but the new principal's auth is accepted.
+
+        Not another principal, so the reply goes out:
+
+        - a second ``auth`` refreshing the same person's token with the same
+          rights (the epoch moved, the standing did not);
+        - the server's own refresh of the session in place
+          (``TaskServer._refresh_identity``, after a team or org change: the
+          standing may differ, the epoch does not move). It is the same
+          session, and often the handler's own doing: an account verb that
+          changes the caller's teams pushes the caller's new identity
+          before it answers. The handlers R324 guards one by one still
+          compare the standing for themselves.
+
+        A refusal the handler answered with itself stays: it says what that
+        handler did and what stands, which this dispatch cannot know. A
+        raised one is noted where it becomes the response
+        (``build_exception``); a returned one by its handler
+        (``types.note_refusal``).
+
+        ``auth`` and ``deauth`` are not checked: they change the session
+        themselves, and their reply is the session they install or end.
+        Nor is a command whose handler answers a changed session by a ruling
+        of its own (``OWN_ANSWER_COMMANDS``).
+
+        A handler that sends its own reply and returns None (``on_launch``)
+        checks the session itself before it sends (R314); there is nothing
+        here to withhold.
+
+        Args:
+            message: The DAP request.
+            method_name: The handler tried first (``on_<command>``).
+            default_name: The fallback handler (``on_command``).
+
+        Returns:
+            ``(handled, response)`` as ``DAPBase._call_method`` answers them,
+            the response replaced by the refusal once another principal
+            holds the connection.
+        """
+        # Step 1: a command that changes the session answers for the session it
+        # leaves in place; one with a ruling of its own answers by that ruling
+        command = message.get('command')
+        if command in SESSION_COMMANDS or command in OWN_ANSWER_COMMANDS:
+            return await super()._call_method(message, method_name, default_name)
+
+        # Step 2: the session and its standing before the handler's first
+        # await, and the refusals it builds itself, collected for this dispatch alone
+        epoch = getattr(self, '_session_epoch', 0)
+        standing = session_standing(getattr(self, '_account_info', None))
+        with handler_refusals() as refusals:
+            handled, response = await super()._call_method(message, method_name, default_name)
+
+        # Step 3: nothing to withhold, or the handler's own refusal, which stays
+        if response is None or refusals:
+            return handled, response
+
+        # Step 4: an auth or a deauth replaced the session, and another
+        # principal (or no one) holds the connection, or will once a replacing
+        # auth's end of the old session is done: the reply goes to no one
+        if getattr(self, '_session_epoch', 0) != epoch and holding_standing(self) != standing:
+            self.debug_message(f'The reply to {command!r} was withheld: the session changed')
+            response = self.build_exception(message, SessionChanged(REPLY_SESSION_CHANGED))
+        return handled, response
 
     async def send(self, message: Dict[str, Any]) -> None:
         """
@@ -506,10 +628,22 @@ class TaskConn(
             replacing = self._authenticated
             if replacing:
                 try:
-                    await self._end_session(replacing=True)
+                    ended = await self._end_session(replacing=True, successor=result)
                     self._account_info = result
+                    # A data open of the ending session answered while its end
+                    # awaited is recorded after the first sweep: a second one,
+                    # with no await since the new identity went in, closes it
+                    # too, and nothing of the new session is open yet (R324)
+                    if ended:
+                        try:
+                            self._close_session_pipes()
+                        except Exception as e:
+                            self.debug_message(f'Error closing data pipes after the session changed: {e}')
                 finally:
+                    # The successor is installed (or the switch failed): the
+                    # installed identity's standing counts again
                     self._session_transition = False
+                    self._replaced_by = None
             else:
                 self._account_info = result
             self._authenticated = True
@@ -647,7 +781,7 @@ class TaskConn(
         self._transport.disconnect()
         return True
 
-    async def _end_session(self, replacing: bool = False) -> None:
+    async def _end_session(self, replacing: bool = False, successor: Optional[AccountInfo] = None) -> bool:
         """
         End the connection's current session: on deauth, and on an auth that
         replaces the identity of a live connection.
@@ -661,40 +795,83 @@ class TaskConn(
                 socket is not dropped. The caller clears the transition once
                 the new identity is installed. On deauth the identity is
                 cleared first instead.
+            successor: On a replacing auth, the identity about to be
+                installed: whether it is another principal decides whether
+                the session's data pipes close (R324).
 
         Everything the session acquired on the socket is owned by the
         connection rather than the identity, so whatever is left behind would
-        be usable by whoever authenticates next: every monitor is dropped and
-        its open file-store handles are closed.
+        be usable by whoever authenticates next: every monitor is dropped,
+        the data pipes it opened are closed when no one or another principal
+        follows it (R324), and so are its open file-store handles.
+
+        A refresh of the same person's token with the same rights
+        (``session_standing`` equal) is the same principal: its data pipes
+        and file-store handles stay open, so a long stream or a store read
+        goes on across it.
+
+        A disconnect does not come here (``TaskServer._dapbase_on_disconnected``).
 
         The caller holds ``_session_lock``, so no new session can start until
         this cleanup has finished.
+
+        Returns:
+            True when the session's pipes and handles were closed (deauth, or
+            another principal follows), so a replacing auth sweeps the pipes
+            once more after installing the new identity.
         """
-        # Step 1: end the session before the first await. The transport
+        # Step 1: whether the pipes end with the session, read before the
+        # identity is cleared: on deauth always, on a replacing auth only for
+        # another principal (another person, org, or fewer rights)
+        close_pipes = not replacing or session_standing(successor) != session_standing(self._account_info)
+
+        # Step 2: end the session before the first await. The transport
         # dispatches requests concurrently: on deauth, clearing the identity
         # makes the dispatch gate refuse every request that arrives from here
         # on; on a replacing auth the old identity stays until the new one is
         # installed, so an in-window request is served rather than dropped.
         # Either way the epoch bump lets a store open still in flight see,
-        # when it resumes, that its session ended (StoreCommands._store_fs_open)
+        # when it resumes, that its session ended (StoreCommands._store_fs_open).
+        # On a replacing auth the successor is named now too: a handler of the
+        # old session that answers during an await below (the handles' close)
+        # is judged by who holds the connection once this ends, so its reply
+        # goes to no one when that is another principal (_call_method), and
+        # an open answered then closes its own pipe (DataCommands Step 5, R324)
         if replacing:
             self._session_transition = True
+            self._replaced_by = session_standing(successor)
         else:
             self._authenticated = False
             self._account_info = None
         self._session_epoch += 1
 
-        # Step 2: drop every subscription made under the ending session.
+        # Step 3: drop every subscription made under the ending session.
         # Event delivery filters by the session's account, so one retained
         # past it would keep receiving: a '*' monitor would get every server
         # event (no account left to scope it)
         self._monitors.clear()
 
-        # Step 3: close the session's file-store handles, as disconnect does
-        try:
-            await self._server.store.close_all_handles(self._connection_id)
-        except Exception as e:
-            self.debug_message(f'Error closing file handles on session end: {e}')
+        # Step 4: close the data pipes the session opened (R324), before the
+        # first await. Their records live on the callers' controls, not on the
+        # socket, so one left open would outlive the session that opened it,
+        # its id known to no one who holds the connection now: each is retired
+        # as a binding that did not complete, its usage billed to the session
+        # that opened it (DataCommands._close_session_pipes)
+        if close_pipes:
+            try:
+                self._close_session_pipes()
+            except Exception as e:
+                self.debug_message(f'Error closing data pipes on session end: {e}')
+
+        # Step 5: close the session's file-store handles, as disconnect does,
+        # under the same rule as its pipes: a same-person refresh keeps them,
+        # so a store read across it goes on (R324, Status's ruling)
+        if close_pipes:
+            try:
+                await self._server.store.close_all_handles(self._connection_id)
+            except Exception as e:
+                self.debug_message(f'Error closing file handles on session end: {e}')
+        return close_pipes
 
     def has_permission(self, perm: Union[list, str]) -> bool:
         """Check if the user holds the permission on ANY of their membership teams.
