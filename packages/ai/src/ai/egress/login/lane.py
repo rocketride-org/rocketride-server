@@ -73,7 +73,7 @@ from urllib.parse import urlsplit
 from ..credential_types import CredentialType, CredentialTypes, FieldMissing
 from ..destination import DestinationRefused, IPAddress, NameUnresolved, resolve_destination
 from ..identity import EngineRef, Grant, Identity, IdentityError
-from ..label import LabelError, parse_label
+from ..label import BINDING_SEPARATOR, LabelError, parse_binding, parse_label
 from ..trust import OperatorRoots, verified_context
 
 # =============================================================================
@@ -798,7 +798,12 @@ class LoginLane:
 
         Args:
             protocol: The listener's protocol.
-            user: The login user the driver sent: ``<type>/<label>``.
+            user: The login user the driver sent: ``<type>/<label>/<binding>``
+                inside a request, ``<type>/<label>/-`` for a hooked
+                connection opened outside one, or ``<type>/<label>`` for an
+                unhooked one (R396). A driver's login carries nothing but its
+                user and password (the password is the engine's proof), so
+                the binding rides in the user.
             database: The database the driver named.
             engine: The engine the login was proven to come from.
 
@@ -806,25 +811,35 @@ class LoginLane:
             ``(grant, upstream)``.
 
         Raises:
-            LoginRefused: ``bad_user`` (not ``<type>/<label>``), ``unknown_type``,
-                ``bad_label``, the identity's codes (``not_held``, a scope
-                outside the approval ...), ``database_not_allowed``,
+            LoginRefused: ``bad_user`` (not ``<type>/<label>[/<binding>]``), ``unknown_type``,
+                ``bad_label``, the identity's codes (``not_held``,
+                ``no_binding``, ``not_bound``, a scope outside the approval
+                ...), ``database_not_allowed``,
                 ``no_scope``, ``no_read_user``, ``no_login``, ``no_origin``,
                 ``bad_origin``, ``bad_destination``, ``bad_sslmode``.
         """
-        # Step 1: the login user names a type and a label: '/' is in no label part
+        # Step 1: the login user names a type, a label and its binding part:
+        # '/' is in no label part and in no binding. Three states (R396):
+        # <type>/<label>/<binding> is hooked inside a request,
+        # <type>/<label>/- hooked engine-level work (label.NO_BINDING), and
+        # <type>/<label> unhooked (a node's own engine built from db_url())
         name, slash, text = (user or '').partition('/')
         if not slash or not name or not text:
             raise LoginRefused('bad_user', 'The login user is not <type>/<label>')
+        text, separator, binding_text = text.partition(BINDING_SEPARATOR)
+        if separator and not binding_text:
+            raise LoginRefused('bad_user', 'The login user is not <type>/<label>/<binding>')
         ctype = self.login_type(protocol, name)
         try:
             label = parse_label(text)
+            binding = parse_binding(binding_text) if separator else None
         except LabelError:
-            raise LoginRefused('bad_label', 'The login user does not carry a label') from None
+            raise LoginRefused('bad_label', 'The login user does not carry a well-formed label, or binding') from None
 
-        # Step 2: the grant: the engine must hold the label's control, within the approval
+        # Step 2: the grant: the engine must hold the label's control, inside a
+        # request of that control (R396), within the approval
         try:
-            grant = await self._identity.grant(engine, label, name)
+            grant = await self._identity.grant(engine.with_binding(binding, name), label, name)
         except IdentityError as error:
             raise LoginRefused(error.code, str(error)) from None
 

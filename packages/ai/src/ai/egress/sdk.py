@@ -44,16 +44,80 @@ timeout with it, as it did before the proxy.
   ``ChatOpenAI`` at an OpenAI-compatible connection.
 - :func:`sdk_requests_session`: the ``requests`` session, for SDKs built on
   it (google-cloud-storage). ``requests`` is imported only when called.
+- :func:`carry_context_into_threads`: an SDK that starts threads of its own
+  (apify-client) starts them in its caller's context, so their requests name
+  the caller's binding (R396).
 """
 
 from __future__ import annotations
 
+import contextvars
+import sys
+import threading
 from functools import lru_cache
+from types import SimpleNamespace
 from typing import Any, Dict, Tuple
 
 import httpx
 
 from .client import PLACEHOLDER_KEY, Credential, EgressAuth, EgressRequestsAuth, _origin, proxy_refusal
+
+
+# ==== An SDK's own threads carry the request (R396) ==============================
+#
+# An SDK that starts raw threads of its own (apify-client's run log and status
+# watcher) starts them in an empty context: the request its caller was made in
+# is not current there, and the proxy hook names no binding for their requests
+# (the explicit none). carry_context_into_threads gives the SDK's modules a
+# Thread that runs in a copy of its starter's context. It walks sys.modules for
+# the SDK's own package, which node code never does (the node contract's
+# introspection rule), so it lives here.
+
+
+class ContextThread(threading.Thread):  # noqa: TID251 - stands in for an SDK's own Thread, not a thread of a node's
+    """A thread that runs in a copy of the context it was made in: the request current where the SDK starts it."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        """Take the maker's context with the thread's arguments, as ``threading.Thread`` takes them."""
+        super().__init__(*args, **kwargs)
+        self._starter_context = contextvars.copy_context()
+
+    def run(self) -> None:
+        """Run the target (or a subclass's run) inside the maker's context."""
+        self._starter_context.run(super().run)
+
+
+#: ``threading`` as the SDK's modules see it: everything as it is, but ``Thread`` carries its starter's context.
+_THREADING = SimpleNamespace(**{**vars(threading), 'Thread': ContextThread})
+
+
+def carry_context_into_threads(prefix: str) -> int:
+    """
+    Make every loaded module of one SDK start its threads in the starter's context.
+
+    A module that imported ``threading`` gets :data:`_THREADING` in its
+    place; one that imported ``Thread`` itself gets :class:`ContextThread`.
+    Only the SDK's own package (``prefix`` and its submodules) is touched.
+    Idempotent, and cheap enough to call before each run: a module the SDK
+    imports late is covered by the next call.
+
+    Args:
+        prefix: The SDK's package name (``apify_client``).
+
+    Returns:
+        How many module attributes were replaced by this call.
+    """
+    replaced = 0
+    for name, module in list(sys.modules.items()):
+        if module is None or not (name == prefix or name.startswith(f'{prefix}.')):
+            continue
+        if getattr(module, 'threading', None) is threading:
+            module.threading = _THREADING
+            replaced += 1
+        if getattr(module, 'Thread', None) is threading.Thread:  # noqa: TID251 - finds the SDK's own Thread to replace
+            module.Thread = ContextThread
+            replaced += 1
+    return replaced
 
 
 class OffProxyRequest(PermissionError):

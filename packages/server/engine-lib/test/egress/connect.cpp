@@ -189,6 +189,10 @@ TEST_CASE("egress::connectGet") {
         REQUIRE(tunnel.header(egress::EngineHeader) == TunnelToken);
         REQUIRE(!tunnel.has(egress::CredentialHeader));
         REQUIRE(!tunnel.has("authorization"));
+        // No binding is current on this thread: engine-level work names the
+        // explicit none, never no binding part (the CONNECT is hooked, R396)
+        REQUIRE(tunnel.has(egress::BindingHeader));
+        REQUIRE(tunnel.header(egress::BindingHeader) == egress::NoBinding);
         // The CONNECT never carries the URL's path or query
         REQUIRE(tunnel.target.find(TunnelSecret) == Text::npos);
 
@@ -200,6 +204,46 @@ TEST_CASE("egress::connectGet") {
         REQUIRE(get.params()["tempauth"] == TunnelSecret);
         REQUIRE(get.header("range") == "bytes=0-4");
         requireNoCredentials(get);
+    }
+
+    SECTION("the binding current on the thread rides the CONNECT, and only the CONNECT") {
+        // R396: the engine makes a binding current where it dispatches the
+        // binding's call (Binder::callMethods); the tunnel names it
+        const Text binding = "0123456789abcdef0123456789abcdef";
+        auto discard = [](InputData) -> Error { return {}; };
+        {
+            egress::BindingScope scope{binding};
+            REQUIRE_NO_ERROR(egress::connectGet(
+                tunnelCredential(), tunnelUrl(proxy, "/download/file.bin"),
+                discard, {{"Range", "bytes=0-4"}}));
+        }
+        auto requests = proxy.requests();
+        REQUIRE(requests.size() == 2);
+        REQUIRE(requests[0].method == "CONNECT");
+        REQUIRE(requests[0].header(egress::BindingHeader) == binding);
+        REQUIRE(!requests[1].has(egress::BindingHeader));
+        // The scope ended: the thread names no binding again
+        REQUIRE(egress::currentBinding().empty());
+    }
+
+    SECTION("after a binding's scope ends, the next CONNECT names the explicit none") {
+        // R396: the pair of the section above, on the same thread: the
+        // binding does not outlive its scope, and the none is not omitted
+        auto discard = [](InputData) -> Error { return {}; };
+        {
+            egress::BindingScope scope{"0123456789abcdef0123456789abcdef"};
+            REQUIRE_NO_ERROR(egress::connectGet(
+                tunnelCredential(), tunnelUrl(proxy, "/download/file.bin"),
+                discard, {{"Range", "bytes=0-4"}}));
+        }
+        REQUIRE_NO_ERROR(egress::connectGet(
+            tunnelCredential(), tunnelUrl(proxy, "/download/file.bin"),
+            discard, {{"Range", "bytes=0-4"}}));
+        auto requests = proxy.requests();
+        REQUIRE(requests.size() == 4);
+        REQUIRE(requests[2].method == "CONNECT");
+        REQUIRE(requests[2].header(egress::BindingHeader) == egress::NoBinding);
+        REQUIRE(!requests[3].has(egress::BindingHeader));
     }
 
     SECTION("the engine's HTTPS_PROXY, HTTP_PROXY and NO_PROXY are ignored") {
@@ -475,7 +519,8 @@ TEST_CASE("egress: the CONNECT client fails closed") {
         for (auto name :
              {"Content-Length", "Transfer-Encoding", "Connection", "TE",
               "Upgrade", "Keep-Alive", "Trailer", "Expect", "Proxy-Connection",
-              "Proxy-Anything", "x-rr-engine", "X-RR-Credential"}) {
+              "Proxy-Anything", "x-rr-engine", "X-RR-Credential",
+              "X-RR-Binding"}) {
             REQUIRE(!egress::connectGet(tunnelCredential(),
                                         tunnelUrl(proxy, "/download/file.bin"),
                                         discard, {{name, "1"}}));
