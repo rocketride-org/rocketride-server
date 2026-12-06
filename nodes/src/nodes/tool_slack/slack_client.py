@@ -26,25 +26,37 @@
 """
 Slack client wrapper for the RocketRide pipeline.
 
-Wraps the official ``slack_sdk`` WebClient (bot-token mode) and WebhookClient
-(incoming-webhook mode). Exactly one of the two auth modes must be configured:
+Two auth modes; exactly one is in use:
 
-* **token mode** — a bot token unlocks every operation (``check_connection``,
-  ``message_post``, ``channels_list``, ``channel_history``).
-* **webhook mode** — an incoming-webhook URL supports ``message_post`` only;
-  the message always goes to the channel the webhook was created for.
+* **bot mode** — the node's Slack connection (Agent Connections) unlocks every
+  operation (``check_connection``, ``message_post``, ``channels_list``,
+  ``channel_history``). The node holds no token: each Web API call goes
+  through the control's httpx client on its ``slack`` connection at the
+  egress proxy (``ai.egress.client.http_client``), whose base URL is Slack's
+  Web API under the connection (the type's clientBase is /api, so a path here
+  is ``/auth.test``, not ``/api/auth.test``). The proxy writes the
+  connection's bot token into each request's ``Authorization: Bearer``
+  header. A redirect is never followed (httpx's default; the Web API does not
+  redirect): it comes back as an error.
+* **webhook mode** — an incoming-webhook URL (the official ``slack_sdk``
+  WebhookClient) supports ``message_post`` only; the message always goes to
+  the channel the webhook was created for. No connection is used.
 
 Error messages are built exclusively from Slack's structured response fields
-(error code, ``needed`` scope, ``Retry-After`` header) — never from raw
-exception text — so the configured token can never leak into an error or log.
+(error code, ``needed`` scope, ``Retry-After`` header) and the egress proxy's
+own refusal sentence — never from raw exception or body text — so no token or
+webhook URL can leak into an error or log.
 """
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional
+import re
+import time
+from typing import Any, Dict, List, Mapping, Optional
 
-from slack_sdk import WebClient
-from slack_sdk.errors import SlackApiError
+import httpx
+
+from ai.egress.client import proxy_refusal
 from slack_sdk.webhook import WebhookClient
 
 # Hard caps enforced regardless of what the caller requests.
@@ -57,6 +69,23 @@ MAX_MESSAGE_TEXT_CHARS = 40_000
 
 # Per-request page size for cursor pagination (Slack recommends <= 200).
 _PAGE_SIZE = 200
+
+# Each Web API call's timeout in seconds (slack_sdk's WebClient default).
+_TIMEOUT = 30
+
+# A call that got no answer is sent once more after this wait, as slack_sdk's
+# default retry handler (connection errors only, one retry) did; an answer is
+# never retried, a rate limit included.
+_CONNECT_RETRIES = 1
+_CONNECT_RETRY_DELAY = 0.5
+
+# Where a bot-mode token is fixed: the node's connection, never a field of its own.
+_CONNECTION_FIX = 'check the Slack connection chosen for this node in Agent Connections'
+
+# The shape of Slack's error codes and scope lists (``channel_not_found``,
+# ``channels:read,groups:read``). Anything else in those fields is not Slack's
+# structured answer and is never shown.
+_SLACK_CODE = re.compile(r'[A-Za-z0-9_.:,-]{1,100}')
 
 
 # ---------------------------------------------------------------------------
@@ -105,14 +134,10 @@ _BAD_REQUEST_HINTS = {
 }
 
 
-def _response_data(resp: Any) -> Dict[str, Any]:
-    """Return the response payload as a plain dict.
-
-    ``slack_sdk`` responses expose their payload as ``.data``; plain dicts
-    (used by tests and mocks) pass through unchanged.
-    """
-    data = getattr(resp, 'data', resp)
-    return data if isinstance(data, dict) else {}
+def _slack_code(value: Any) -> str:
+    """Return ``value`` when it has the shape of a Slack error code or scope list, else ``''``."""
+    text = str(value or '').strip()
+    return text if _SLACK_CODE.fullmatch(text) else ''
 
 
 def _parse_retry_after(headers: Any) -> Optional[int]:
@@ -133,32 +158,42 @@ def _parse_retry_after(headers: Any) -> Optional[int]:
     return None
 
 
-def _map_api_error(exc: SlackApiError) -> SlackError:
-    """Translate a ``SlackApiError`` into the node's typed hierarchy.
+def _map_api_error(data: Mapping[str, Any], status: int, headers: Any) -> SlackError:
+    """Translate a failed Web API answer into the node's typed hierarchy.
 
-    The message is assembled from structured response fields only (error
-    code, ``needed`` scope, ``Retry-After``) — never from ``str(exc)`` — so
-    the token cannot appear in any error message.
+    A failure is what slack_sdk's ``SlackResponse.validate`` called one: any
+    status but 200, or a body without ``ok: true``. The message is assembled
+    from structured response fields only (error code, ``needed`` scope,
+    ``Retry-After``), each kept only in the shape Slack gives it — never from
+    the body's other text — so no token can appear in any error message.
+
+    Args:
+        data: The answer's JSON object (``{}`` when it was not one).
+        status: The HTTP status.
+        headers: The answer's headers.
+
+    Returns:
+        The typed error to raise.
     """
-    data = _response_data(exc.response)
-    code = str(data.get('error') or '')
-    status = getattr(exc.response, 'status_code', None) or 0
+    code = _slack_code(data.get('error'))
 
     if code == 'ratelimited' or status == 429:
-        retry_after = _parse_retry_after(getattr(exc.response, 'headers', None))
+        retry_after = _parse_retry_after(headers)
         suffix = f' (retry after {retry_after}s)' if retry_after is not None else ''
         return SlackRateLimitError(f'Slack rate limit exceeded{suffix}', retry_after=retry_after)
     if code == 'missing_scope':
-        needed = str(data.get('needed') or 'unknown')
+        needed = _slack_code(data.get('needed')) or 'unknown'
         return SlackMissingScopeError(
             f'Slack token is missing the "{needed}" OAuth scope — add it to the app and reinstall'
         )
-    if code in _AUTH_ERROR_CODES:
-        return SlackAuthenticationError(f'Slack authentication failed ({code}) — check the configured bot token')
+    if code in _AUTH_ERROR_CODES or (not code and status == 401):
+        return SlackAuthenticationError(f'Slack authentication failed ({code or "HTTP 401"}) — {_CONNECTION_FIX}')
     if code in _SERVER_ERROR_CODES or status >= 500:
         return SlackServerError(f'Slack server error ({code or f"HTTP {status}"})')
     hint = _BAD_REQUEST_HINTS.get(code, '')
-    return SlackBadRequestError(f'Slack API error: {code or "unknown_error"}{hint}')
+    # A status other than 200 with no code of Slack's (a redirect, which is never followed) is named by its status
+    fallback = f'HTTP {status}' if status != 200 else 'unknown_error'
+    return SlackBadRequestError(f'Slack API error: {code or fallback}{hint}')
 
 
 def _coerce_limit(value: Any, *, name: str, cap: int, default: int) -> int:
@@ -232,61 +267,117 @@ def _clean_message(msg: Dict[str, Any]) -> Dict[str, Any]:
 class SlackClient:
     """Wraps the Slack Web/Webhook APIs for use in RocketRide pipelines."""
 
-    def __init__(self, logicalType: str, config: Dict[str, Any], bag: Dict[str, Any]):
+    def __init__(
+        self,
+        logicalType: str,
+        config: Dict[str, Any],
+        bag: Dict[str, Any],
+        web: Optional[httpx.Client] = None,
+    ):
         """Initialize the Slack client in exactly one auth mode.
 
         Args:
             logicalType: The logical type of the node (``tool_slack``).
-            config: Configuration dict with ``token`` and/or ``webhookUrl``.
+            config: Configuration dict; ``webhookUrl`` selects webhook mode.
             bag: Shared bag for cross-node communication.
+            web: Bot mode: the control's httpx client on its ``slack``
+                connection at the egress proxy (``IGlobal`` builds it). The
+                client is the caller's to close.
 
         Raises:
-            ValueError: If both or neither of token/webhook URL are set, or
-                a value has the wrong type/format.
+            ValueError: If both or neither of the connection's client and a
+                webhook URL are given, or the URL has the wrong type/format.
         """
         self._logicalType = logicalType
 
-        token = config.get('token', '')
         webhook_url = config.get('webhookUrl', '')
-        if token is not None and not isinstance(token, str):
-            raise ValueError('Slack bot token must be a string')
         if webhook_url is not None and not isinstance(webhook_url, str):
             raise ValueError('Slack webhook URL must be a string')
-        token = (token or '').strip()
         webhook_url = (webhook_url or '').strip()
 
-        if token and webhook_url:
-            raise ValueError('Configure either a Slack bot token or a webhook URL, not both')
-        if not token and not webhook_url:
-            raise ValueError('A Slack bot token or webhook URL is required')
+        if web is not None and webhook_url:
+            raise ValueError('Configure either a Slack connection or a webhook URL, not both')
+        if web is None and not webhook_url:
+            raise ValueError('A Slack connection or webhook URL is required')
         if webhook_url and not webhook_url.startswith('https://'):
             raise ValueError('Slack webhook URL must start with https://')
 
-        self._web: Optional[WebClient] = WebClient(token=token) if token else None
+        self._web: Optional[httpx.Client] = web
         self._webhook: Optional[WebhookClient] = WebhookClient(webhook_url) if webhook_url else None
 
     # -----------------------------------------------------------------------
     # Helpers
     # -----------------------------------------------------------------------
 
-    def _require_web(self, operation: str) -> WebClient:
-        """Return the WebClient or raise when running in webhook mode."""
+    def _require_web(self, operation: str) -> httpx.Client:
+        """Return the connection's client or raise when running in webhook mode."""
         if self._web is None:
             raise SlackBadRequestError(f'{operation} requires a bot token — webhook mode only supports message_post')
         return self._web
 
     @staticmethod
-    def _call(method: Any, **kwargs: Any) -> Dict[str, Any]:
-        """Invoke a WebClient method and map failures to typed errors."""
+    def _call(
+        web: httpx.Client,
+        http_method: str,
+        api_method: str,
+        *,
+        params: Optional[Dict[str, Any]] = None,
+        body: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Call one Web API method through the connection and map failures to typed errors.
+
+        The four calls are the ones slack_sdk's WebClient made, with its verbs:
+        ``auth.test`` and ``chat.postMessage`` (a JSON body) as POST,
+        ``conversations.list`` and ``conversations.history`` as GET with a
+        query. The egress proxy's own refusal (no connection chosen, a call
+        the connection does not allow, Slack unreachable from the proxy) is
+        named in the proxy's words, which name the connection's type and what
+        was refused, never a value.
+
+        Args:
+            web: The connection's client.
+            http_method: ``GET`` or ``POST``.
+            api_method: The Web API method's path under the connection, such as ``/auth.test``.
+            params: The query parameters (GET).
+            body: The JSON body (POST).
+
+        Returns:
+            The answer's JSON object (``ok`` is true).
+
+        Raises:
+            SlackError: The proxy or Slack refused the call, or Slack could not be reached.
+        """
+        resp = None
+        for attempt in range(_CONNECT_RETRIES + 1):
+            try:
+                resp = web.request(http_method, api_method, params=params, json=body, timeout=_TIMEOUT)
+                break
+            except httpx.TransportError as e:
+                if attempt < _CONNECT_RETRIES:
+                    time.sleep(_CONNECT_RETRY_DELAY)
+                    continue
+                # Type name only — the transport's text names the proxy's address.
+                raise SlackServerError(f'Unexpected Slack error ({type(e).__name__})') from e
+            except Exception as e:
+                # Type name only — raw exception text could echo request details.
+                raise SlackServerError(f'Unexpected Slack error ({type(e).__name__})') from e
+
+        status = resp.status_code
+        refused = proxy_refusal(resp)
+        if refused:
+            message = f'Slack request refused by the egress proxy: {refused}'
+            # The proxy's 5xx is Slack unreachable from it: retryable, as Slack's own 5xx is
+            raise SlackServerError(message) if status >= 500 else SlackBadRequestError(message)
+
         try:
-            return _response_data(method(**kwargs))
-        except SlackApiError as e:
-            raise _map_api_error(e) from e
-        except SlackError:
-            raise
-        except Exception as e:
-            # Type name only — raw exception text could echo request details.
-            raise SlackServerError(f'Unexpected Slack error ({type(e).__name__})') from e
+            data = resp.json()
+        except ValueError:
+            data = None
+        if not isinstance(data, dict):
+            data = {}
+        if status == 200 and data.get('ok'):
+            return data
+        raise _map_api_error(data, status, resp.headers)
 
     # -----------------------------------------------------------------------
     # Operations
@@ -303,7 +394,7 @@ class SlackClient:
             SlackError: Typed error on failure (auth, rate limit, server).
         """
         web = self._require_web('check_connection')
-        data = self._call(web.auth_test)
+        data = self._call(web, 'POST', '/auth.test')
         return {
             'ok': True,
             'team': data.get('team'),
@@ -324,21 +415,21 @@ class SlackClient:
         """Post a message via ``chat.postMessage`` (or the webhook).
 
         Args:
-            channel: Channel ID or name. Required in token mode; ignored in
+            channel: Channel ID or name. Required in bot mode; ignored in
                 webhook mode (the webhook's channel is fixed at creation).
             text: Message text (required, non-empty).
             thread_ts: Parent message ``ts`` to reply in a thread. Ignored in
                 webhook mode.
-            unfurl_links: Whether Slack should unfurl links (token mode only).
+            unfurl_links: Whether Slack should unfurl links (bot mode only).
 
         Returns:
-            Token mode: dict with ``channel``/``ts`` (and ``thread_ts`` when
+            Bot mode: dict with ``channel``/``ts`` (and ``thread_ts`` when
             replying in a thread). Webhook mode: dict with a ``note`` stating
             that channel/thread arguments were ignored.
 
         Raises:
             ValueError: On missing/empty ``text``, ``text`` longer than
-                ``MAX_MESSAGE_TEXT_CHARS``, or missing ``channel`` in token mode.
+                ``MAX_MESSAGE_TEXT_CHARS``, or missing ``channel`` in bot mode.
             SlackError: Typed error on API failure.
         """
         if not isinstance(text, str) or not text.strip():
@@ -357,7 +448,7 @@ class SlackClient:
         kwargs: Dict[str, Any] = {'channel': channel.strip(), 'text': text, 'unfurl_links': bool(unfurl_links)}
         if thread_ts is not None and str(thread_ts).strip():
             kwargs['thread_ts'] = str(thread_ts).strip()
-        data = self._call(self._web.chat_postMessage, **kwargs)
+        data = self._call(self._web, 'POST', '/chat.postMessage', body=kwargs)
         result = {'ok': True, 'channel': data.get('channel'), 'ts': data.get('ts')}
         message_thread_ts = (data.get('message') or {}).get('thread_ts') or kwargs.get('thread_ts')
         if message_thread_ts:
@@ -419,7 +510,7 @@ class SlackClient:
             kwargs: Dict[str, Any] = {'types': 'public_channel', 'limit': min(_PAGE_SIZE, limit - len(channels))}
             if cursor:
                 kwargs['cursor'] = cursor
-            data = self._call(web.conversations_list, **kwargs)
+            data = self._call(web, 'GET', '/conversations.list', params=kwargs)
             batch = data.get('channels') or []
             for ch in batch:
                 channels.append(_clean_channel(ch))
@@ -487,7 +578,7 @@ class SlackClient:
                 kwargs['latest'] = str(latest)
             if cursor:
                 kwargs['cursor'] = cursor
-            data = self._call(web.conversations_history, **kwargs)
+            data = self._call(web, 'GET', '/conversations.history', params=kwargs)
             batch = data.get('messages') or []
             for msg in batch:
                 messages.append(_clean_message(msg))

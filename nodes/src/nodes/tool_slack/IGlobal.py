@@ -24,43 +24,45 @@
 """
 Slack tool node - global (shared) state.
 
-Reads the bot token or incoming-webhook URL from the resolved node config and
-builds the shared SlackClient. Exactly one of the two auth modes must be
-configured; both are optional in the schema, so that check lives here.
+The resolved node config's incoming-webhook URL chooses the auth mode and
+builds the shared SlackClient in it:
+
+* webhook mode (a webhook URL is set): the client posts through the webhook;
+  the node uses no connection.
+* bot mode (no webhook URL): the node holds no token. Its service declares a
+  ``slack`` credential that applies only when no webhook URL is set
+  (``"when": {"webhookUrl": [null]}``), so the server resolves the connection
+  its caller's levels chose, and the client reaches Slack's Web API through
+  the egress proxy, which writes the connection's bot token into each request.
 """
 
 from __future__ import annotations
 
 import os
 from collections.abc import Mapping
+from typing import Optional
+
+import httpx
 
 from rocketlib import IGlobalBase
 
+from ai.egress.client import http_client
 
-def _resolve_auth(cfg: Mapping) -> tuple[str, str]:
-    """Return ``(token, webhook_url)`` from the resolved config.
 
-    The credentials reach the node through its config (``${ROCKETRIDE_SLACK_*}``
-    references resolved per call); there is no process-env fallback.
+def _resolve_webhook_url(cfg: Mapping) -> str:
+    """Return the webhook URL from the resolved config, or ``''`` for bot mode.
+
+    The URL reaches the node through its config (a ``${ROCKETRIDE_SLACK_WEBHOOK_URL}``
+    reference resolved per call); there is no process-env fallback.
     """
-    token = str(cfg.get('token') or '').strip()
-    webhook_url = str(cfg.get('webhookUrl') or '').strip()
-    return token, webhook_url
-
-
-def _auth_config_error(token: str, webhook_url: str) -> str | None:
-    """Return a config error message, or None when exactly one mode is set."""
-    if token and webhook_url:
-        return 'configure either a bot token or a webhook URL, not both'
-    if not token and not webhook_url:
-        return 'a bot token or webhook URL is required (set one in the node config, a ${ROCKETRIDE_SLACK_*} reference)'
-    return None
+    return str(cfg.get('webhookUrl') or '').strip()
 
 
 class IGlobal(IGlobalBase):
     """Global state for tool_slack."""
 
     _slack = None
+    _web: Optional[httpx.Client] = None
 
     def _ensure_dependencies(self) -> None:
         """Install the SDK this node's requirements name (the node reads no environment variable, R427)."""
@@ -70,21 +72,39 @@ class IGlobal(IGlobalBase):
         depends(requirements)
 
     def beginGlobal(self) -> None:
+        """
+        Build the shared SlackClient: on the webhook URL, else on the node's connection at the egress proxy.
+
+        Raises:
+            ValueError: The webhook URL is not valid.
+            GatewayError: Bot mode, and this engine has no egress proxy or the node has no connection.
+        """
         self._ensure_dependencies()
         from .slack_client import SlackClient
 
-        token, webhook_url = _resolve_auth(self.config)
-        problem = _auth_config_error(token, webhook_url)
-        if problem:
-            raise ValueError(f'tool_slack: {problem}')
+        webhook_url = _resolve_webhook_url(self.config)
+        web = None
+        if not webhook_url:
+            # The connection's URL and label at the proxy; no token is in either.
+            # The client's base URL is Slack's Web API (/api) at the proxy, and
+            # its hook adds the label and the engine's token to each request
+            web = http_client(self.server.credential())
         try:
             self._slack = SlackClient(
                 self.config.node.provider,
-                {'token': token, 'webhookUrl': webhook_url},
+                {'webhookUrl': webhook_url},
                 self.IEndpoint.endpoint.bag,
+                web=web,
             )
         except ValueError as e:
+            if web is not None:
+                web.close()
             raise ValueError(f'tool_slack: {e}') from e
+        self._web = web
 
     def endGlobal(self) -> None:
+        """Let the client go, and close the connection's HTTP client in bot mode."""
+        web, self._web = self._web, None
         self._slack = None
+        if web is not None:
+            web.close()
