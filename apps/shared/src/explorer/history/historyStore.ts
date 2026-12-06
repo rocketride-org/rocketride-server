@@ -51,10 +51,17 @@
 // immediately instead of riding the debounce, and any switch that could not
 // be written (no bridge mounted) is remembered in `unsavedRecording` until a
 // hydrate can land it.
+//
+// A DIFFERENT SIGNED-IN USER: the store outlives the user, and the shell keeps
+// the app mounted when another user signs in on the same page. The bridge
+// names whose preferences it reads (the workspace writers the shell mints per
+// user), detaches while the new user's workspace loads, and on the new owner
+// the store drops everything it holds (entries, switches, queued runs) rather
+// than merging it into the new user's file at the hydrate.
 // =============================================================================
 
 import React, { useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
-import { usePrefs } from 'shell';
+import { useOptionalWorkspace, usePrefs } from 'shell';
 import type { IPrefsApi } from 'shell';
 import type { HistoryEntryBase, HistoryTextField } from './types';
 import type { HistoryBag, HistoryLimits } from './trim';
@@ -109,8 +116,12 @@ export interface HistoryStoreOptions<E extends HistoryEntryBase> {
 
 /** One app's history store. */
 export interface IHistoryStore<E extends HistoryEntryBase> {
-	/** Attach the shell's preference accessor (ref-counted); returns detach. */
-	attachPrefs(api: IPrefsApi): () => void;
+	/**
+	 * Attach the shell's preference accessor (ref-counted); returns detach.
+	 * `owner` names whose preferences these are: under another owner than
+	 * the last, everything in memory is dropped before the hydrate.
+	 */
+	attachPrefs(api: IPrefsApi, owner?: unknown): () => void;
 	/** Forget one entry. */
 	removeEntry(key: string, id: string): void;
 	/** Flip one entry's pinned state. */
@@ -279,11 +290,22 @@ function createPrefsSeam(hooks: IPrefsSeamHooks): IPrefsSeam {
  * document whose workbench tab was closed. Multiple mounts are safe.
  *
  * @param attachPrefs - The store's ref-counted attach; returns detach.
+ * @param claim - Names the owner while the bridge waits for the workspace.
  * @returns The null-rendering bridge component.
  */
-function createHistoryPrefsBridge(attachPrefs: (api: IPrefsApi) => () => void): React.FC {
+function createHistoryPrefsBridge(attachPrefs: (api: IPrefsApi, owner?: unknown) => () => void, claim: (owner: unknown) => void): React.FC {
 	const HistoryPrefsBridge: React.FC = () => {
 		const api = usePrefs();
+		// The shell mints the workspace writers per signed-in user (and per
+		// workspace): `updatePrefs` keeps one identity for one user's
+		// workspace, so it names whose prefs `api` reads. The
+		// app stays mounted across a user change, and until the new user's
+		// workspace has loaded `api` reads the defaults: the bridge detaches
+		// then, drops the previous user's history at once, and attaches again
+		// once the load lands. No workspace (a standalone host): always attached.
+		const workspace = useOptionalWorkspace();
+		const owner = workspace?.updatePrefs;
+		const ready = workspace ? workspace.loaded : true;
 
 		// The shell hands out a NEW accessor object whenever any preference
 		// changes; the store needs one stable identity for the mount's lifetime,
@@ -296,7 +318,11 @@ function createHistoryPrefsBridge(attachPrefs: (api: IPrefsApi) => () => void): 
 			setPref: (key: string, value: unknown) => latest.current.setPref(key, value),
 		}), []);
 
-		useEffect(() => attachPrefs(stable), [stable]);
+		useEffect(() => {
+			if (ready) return attachPrefs(stable, owner);
+			claim(owner);
+			return undefined;
+		}, [stable, ready, owner]);
 
 		return null;
 	};
@@ -348,11 +374,35 @@ export function createHistoryStore<E extends HistoryEntryBase>(options: HistoryS
 	 */
 	let pendingRuns: { key: string; entry: E }[] = [];
 
+	/** Whose preferences the state in memory came from (undefined: not yet named). */
+	let owner: unknown = undefined;
+
 	const listeners = new Set<() => void>();
 
 	/** Notify every subscribed component that the store changed. */
 	const notify = (): void => {
 		listeners.forEach((listener) => listener());
+	};
+
+	/**
+	 * Name whose preferences the store now serves. Under another owner than
+	 * the last, everything in memory is the previous owner's (their entries,
+	 * their switches, their queued runs) and is dropped, never merged: the
+	 * hydrate merges the in-memory bag into the stored one and writes it.
+	 *
+	 * @param next - The owner; undefined leaves the current one.
+	 */
+	const claim = (next: unknown): void => {
+		if (next === undefined || next === owner) return;
+		const previous = owner;
+		owner = next;
+		if (previous === undefined) return;
+		bag = {};
+		recording = {};
+		unsavedRecording = {};
+		pendingRuns = [];
+		hydrated = false;
+		notify();
 	};
 
 	// ── HYDRATION AND PERSISTENCE ────────────────────────────────────────────
@@ -455,9 +505,13 @@ export function createHistoryStore<E extends HistoryEntryBase>(options: HistoryS
 	 * detach drops) live here rather than in React.
 	 *
 	 * @param api - The `{ getPref, setPref }` accessor; must be stable.
+	 * @param next - Whose preferences these are (see `claim`).
 	 * @returns The detach function.
 	 */
-	const attachPrefs = (api: IPrefsApi): (() => void) => seam.attach(api);
+	const attachPrefs = (api: IPrefsApi, next?: unknown): (() => void) => {
+		claim(next);
+		return seam.attach(api);
+	};
 
 	// ── ACTIONS ──────────────────────────────────────────────────────────────
 
@@ -504,7 +558,7 @@ export function createHistoryStore<E extends HistoryEntryBase>(options: HistoryS
 	};
 
 	/** Mounts the store's access to workspace preferences; renders nothing. */
-	const HistoryPrefsBridge = createHistoryPrefsBridge(attachPrefs);
+	const HistoryPrefsBridge = createHistoryPrefsBridge(attachPrefs, claim);
 
 	// ── RUN SUBSCRIPTION ─────────────────────────────────────────────────────
 	// The runner emits every finished run; recording is decided here, so the
