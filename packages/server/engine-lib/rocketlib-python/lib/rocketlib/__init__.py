@@ -68,7 +68,7 @@ from .doors import DoorError
 from .doors import NodeFiles
 from .doors import NodeState
 from .doors import setNodeChannel
-from .gateway import GatewayError
+from .gateway import GatewayError, NoConnectionError
 from .gateway import NodeServer
 from .gateway import setNodeGateway
 from .filters import BindingLogger
@@ -173,6 +173,7 @@ __all__ = [
     'monitorStatus',
     'monitorDependencyDownload',
     'NO_CALLER',
+    'NoConnectionError',
     'NodeFiles',
     'NodeInfo',
     'NodeServer',

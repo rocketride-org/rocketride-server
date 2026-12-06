@@ -79,7 +79,8 @@ def _validator(logical_type, **config):
     'logical_type, config',
     [
         ('elasticsearch', {}),
-        ('elasticsearch', {'profile': 'cloud-hosted', 'cloud-hosted': {'host': 'my.es.io', 'apikey': _KEY}}),
+        # An Elastic Cloud type holds no host or key: they are its connection's
+        ('elasticsearch', {'profile': 'cloud-hosted'}),
         ('opensearch', {'basic': {'password': 'pw'}}),
         ('opensearch', {'auth': 'none'}),
     ],
@@ -296,11 +297,29 @@ def test_an_unreachable_elasticsearch_names_the_host_and_port_without_the_host(m
     assert error.__cause__ is cause
 
 
-def test_a_refused_elastic_cloud_key_names_the_api_key_without_the_key(monkeypatch):
-    stored = {'profile': 'cloud-hosted', 'cloud-hosted': {'host': 'my.es.io', 'apikey': _KEY}}
-    error = _begin_elasticsearch(monkeypatch, stored, _AuthenticationException(f'401 for key {_KEY}'))
+def test_a_refused_elastic_cloud_key_names_the_connection_without_the_key(monkeypatch):
+    """The key is the node's Elasticsearch connection's now: the sentence sends the person there."""
 
-    assert str(error) == "Elasticsearch: Elasticsearch refused the key: check the node's API key"
+    class _Global(IGlobal):
+        server = None  # the engine's base makes it a read-only property
+
+    stub = types.ModuleType('nodes.store_elasticsearch.elasticsearch_store')
+    stub.Store = MagicMock()
+    stub.Store.return_value.client.options.return_value.info.side_effect = _AuthenticationException(f'401 for {_KEY}')
+    monkeypatch.setitem(sys.modules, 'nodes.store_elasticsearch.elasticsearch_store', stub)
+    glb = _Global.__new__(_Global)
+    glb.glb = SimpleNamespace(logicalType='elasticsearch', connConfig={'profile': 'cloud-hosted'})
+    glb.IEndpoint = MagicMock()
+    glb.server = MagicMock()
+
+    with pytest.raises(RuntimeError) as raised:
+        glb._begin_elasticsearch(_resolve('elasticsearch', {'profile': 'cloud-hosted'}), {})
+
+    assert (
+        str(raised.value) == "Elasticsearch: Elasticsearch refused the key: check the node's Elasticsearch connection"
+    )
+    assert _KEY not in str(raised.value)
+    glb.server.credential.assert_called_once_with()
 
 
 def test_a_self_managed_server_that_wants_a_key_names_the_deployment_type(monkeypatch):

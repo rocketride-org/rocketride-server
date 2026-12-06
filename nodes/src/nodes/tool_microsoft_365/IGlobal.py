@@ -34,7 +34,12 @@ here - Graph is plain REST, so ``build_auth`` returns a :class:`GraphAuth`
 credential object rather than a service handle. Service-specific post-build
 state hooks in via :meth:`_after_begin`.
 
-The credential (``authType`` and its branch) is the control's. The access
+The credential (``authType`` and its branch) is the control's. The app
+(``service``) mode holds none: it runs on the node's Microsoft 365 users
+connection (``self.server.credential()``, the services' ``credentials``
+block with ``when`` on ``authType``), where the egress proxy holds the app's
+tenant, client and secret and the users it may act as. The ``user`` mode
+signs in as before and asks for no connection. The access
 tier and the gate flags are per-call parameters: Graph never binds the tier
 into a token, so one auth serves every tier and each call resolves and
 checks its own.
@@ -47,7 +52,7 @@ from typing import Any, Mapping
 
 from rocketlib import IGlobalBase
 
-from .graph_client import GraphService, build_auth
+from .graph_client import GraphService, build_auth, connection_auth
 
 
 class MicrosoftToolGlobalBase(IGlobalBase):
@@ -81,7 +86,11 @@ class MicrosoftToolGlobalBase(IGlobalBase):
         cfg = self.config
         self.spec = self._spec()
         self.cfg = cfg
-        self.auth = build_auth(self.SERVICE, cfg['authType'], cfg)
+        if cfg['authType'] == 'user':
+            self.auth = build_auth(self.SERVICE, cfg['authType'], cfg)
+        else:
+            # The app mode's connection: the proxy holds the app and writes its token
+            self.auth = connection_auth(self.SERVICE, self.server.credential())
         self._after_begin(cfg)
 
     def endGlobal(self) -> None:

@@ -2742,8 +2742,9 @@ static Text checkSharedHeaders(const json::Value &auth,
 ///		or a node's block that declares one
 ///	@param[in] inNode
 ///		A node's block, which also names its "type" and may carry the
-///		node's "scopes", "matches" and "needs" (checkCredentialsBlock
-///		reads the last two; none is one of the type's keys)
+///		node's "scopes", "matches", "needs" and "when"
+///		(checkCredentialsBlock reads the last three; none is one of the
+///		type's keys)
 ///	@param[out] refs
 ///		The credential fields the origin and the auth templates read (a
 ///		login type's origin, login placement and read tier)
@@ -2760,7 +2761,8 @@ static Text checkTypeShape(const json::Value &decl, bool inNode,
             TypeKeys.end())
             continue;
         if (inNode && (member == "type" || member == "scopes" ||
-                       member == "matches" || member == "needs"))
+                       member == "matches" || member == "needs" ||
+                       member == "when"))
             continue;
         return _ts("has the unknown member \"", member, "\"");
     }
@@ -3424,11 +3426,55 @@ static Text checkMatches(const json::Value &block) {
 
 //-------------------------------------------------------------------------
 /// @details
+///		A node block's "when": an object of the node's root setting to the
+///		values under which the declaration applies (one auth mode of a node
+///		on a connection, its other modes on none). A null among the values
+///		is the setting absent or empty once resolved. The server decides at
+///		a start and a validation whether it applies to a node; the engine
+///		checks only the shape. Whether each key is a root setting of the
+///		node, and each text one its enum lists, is the server's check,
+///		which sees the node's schema (task_credentials.read_when)
+///	@param[in] block
+///		The node's "credentials" block
+//-------------------------------------------------------------------------
+static Text checkWhen(const json::Value &block) {
+    if (!block.isMember("when")) return {};
+    const auto &when = block["when"];
+    if (!when.isObject() || when.empty())
+        return "has \"when\" that is not an object of root setting to values";
+    for (const auto &key : when.getMemberNames()) {
+        if (key.empty()) return "has \"when\" naming a setting with no name";
+        const auto &values = when[key];
+        bool listed = values.isArray() && !values.empty();
+        // The texts seen so far, in a set: a long list is read once, not
+        // searched again for every value. A null is tracked apart
+        bool sawNull = false;
+        std::unordered_set<std::string> seen;
+        for (const auto &value : values) {
+            if (!listed) break;
+            if (value.isNull()) {
+                // Null once: the setting absent or empty
+                if (sawNull) listed = false;
+                sawNull = true;
+            } else if (!value.isString() || value.asString().empty() ||
+                       !seen.insert(value.asString()).second)
+                listed = false;
+        }
+        if (!listed)
+            return _ts("has \"when\" whose \"", key,
+                       "\" is not a list of values, each non-empty text or "
+                       "null, and each once");
+    }
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
 ///		Reads a node's "credentials" block: one object naming its "type".
 ///		With none of a type's members it references a shared type and may
-///		add only the node's "scopes", "matches" and "needs"; with any it
-///		declares a type of its own, read whole by checkTypeShape. Its
-///		"matches" and "needs" are read first, either way
+///		add only the node's "scopes", "matches", "needs" and "when"; with
+///		any it declares a type of its own, read whole by checkTypeShape.
+///		Its "matches", "when" and "needs" are read first, either way
 ///	@param[in] block
 ///		The block as authored
 //-------------------------------------------------------------------------
@@ -3437,6 +3483,7 @@ static Text checkCredentialsBlock(const json::Value &block) {
     if (!block["type"].isString() || !isTypeName(block["type"].asString()))
         return "names no \"type\" of 1 to 64 lowercase letters, digits or _";
     if (auto wrong = checkMatches(block)) return wrong;
+    if (auto wrong = checkWhen(block)) return wrong;
     // What the node needs of its database ("pgvector"), which its connection's
     // Test checks: a list of known needs, each once, whether the block
     // references a shared type or declares its own. Whether the type can
@@ -3465,7 +3512,7 @@ static Text checkCredentialsBlock(const json::Value &block) {
     }
     for (const auto &member : block.getMemberNames())
         if (member != "type" && member != "scopes" && member != "matches" &&
-            member != "needs")
+            member != "needs" && member != "when")
             return _ts("has the unknown member \"", member, "\"");
     if (block.isMember("scopes") && !block["scopes"].isArray())
         return "has \"scopes\" that are not a list";
@@ -5360,6 +5407,38 @@ static Error checkShape(const json::Value &info, const iText &protocol) {
 
 //-------------------------------------------------------------------------
 /// @details
+///		Visits each condition of a service definition: the "when" of its
+///		"credentials" block and of each conditional "legacy.dropped" entry
+///		({"key": ..., "when": {...}}). A condition maps a root setting to
+///		its values, and a node may key one by a setting named
+///		"description": resolveDescriptions must not join that list of
+///		values into one text, as it does a description given as lines.
+///		Which slots are visited depends only on the members present, never
+///		on a condition's value, so two visits find the same slots in the
+///		same order
+///	@param[in,out] info
+///		The service definition as authored
+///	@param[in] visit
+///		Called with each condition's slot
+//-------------------------------------------------------------------------
+template <typename Visit>
+static void forEachCondition(json::Value &info, Visit &&visit) {
+    if (!info.isObject()) return;
+    if (info.isMember("credentials")) {
+        auto &block = info["credentials"];
+        if (block.isObject() && block.isMember("when")) visit(block["when"]);
+    }
+    if (!info.isMember("legacy")) return;
+    auto &legacy = info["legacy"];
+    if (!legacy.isObject() || !legacy.isMember("dropped")) return;
+    auto &dropped = legacy["dropped"];
+    if (!dropped.isArray()) return;
+    for (auto &entry : dropped)
+        if (entry.isObject() && entry.isMember("when")) visit(entry["when"]);
+}
+
+//-------------------------------------------------------------------------
+/// @details
 ///		Turns one service definition into a ServiceDefinition: the
 ///		start-up scan stores what it returns, a call with custom services
 ///		keeps it for that call only. An old-format definition is refused.
@@ -5391,8 +5470,19 @@ ErrorOr<std::optional<IServices::ServiceDefinition>> IServices::parseDefinition(
     // Refuse the members read later as a type they are not
     if (auto ccode = checkShape(serviceInfo, protocol)) return ccode;
 
-    // Resolve all the descriptions fields
+    // Resolve all the descriptions fields. The conditions are set aside
+    // first and put back after, unchanged: a "when" keyed by a setting
+    // named "description" holds a list of values, never lines of text
+    std::vector<json::Value> conditions;
+    forEachCondition(serviceInfo, [&](json::Value &when) {
+        conditions.emplace_back();
+        conditions.back().swap(when);
+    });
     resolveDescriptions(serviceInfo);
+    size_t restored = 0;
+    forEachCondition(serviceInfo, [&](json::Value &when) {
+        if (restored < conditions.size()) when.swap(conditions[restored++]);
+    });
 
     // Resolve the icon reference to its absolute file location.
     // The icon field in a services.json is relative to the file's
