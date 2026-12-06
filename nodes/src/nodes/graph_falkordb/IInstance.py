@@ -25,8 +25,9 @@
 
 """FalkorDB graph node instance.
 
-Inherits the graph tool surface (``get_data``, ``get_schema``, ``get_query``,
-``execute``, ``dialect``) and the questions lane from ``GraphInstanceBase``.
+Inherits the graph tool surface (``get_data``, ``get_schema``,
+``refresh_schema``, ``get_query``, ``execute``, ``dialect``) and the questions
+lane from ``GraphInstanceBase``.
 
 Adds the two tools specific to FalkorDB, which hosts many graphs on one server:
 ``query`` (parameterised read-only Cypher against any graph) and ``list_graphs``.

@@ -34,9 +34,10 @@ from __future__ import annotations
 
 import importlib.util
 import sys
+import threading
 import types
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import Iterator
 
@@ -583,6 +584,28 @@ def test_get_schema_filters_by_label():
     assert out['labels'] == ['Person']
     assert 'City' not in out['nodes']
     assert out['database'] == 'neo4j'
+
+
+def test_a_strict_reflection_raises_on_a_timeout_instead_of_falling_back_to_bare_names():
+    err = _StubNeo4jError('The transaction has been terminated (timeout)')
+    err.code = 'Neo.ClientError.Transaction.TransactionTimedOut'
+    failing = ['nodeTypeProperties']
+
+    def run(query):
+        if any(name in query for name in failing):
+            raise err
+        return [{'label': 'Person', 'relationshipType': 'WORKS_AT'}]
+
+    session = types.SimpleNamespace(run=run)
+    glb = _FakeGlobal(types.SimpleNamespace(session=lambda **kw: nullcontext(session)))
+    glb._refresh_lock = threading.Lock()
+    assert glb._reflect_schema()['nodes'] == {'Person': []}
+    for failing[0] in ('nodeTypeProperties', 'visualization'):
+        with pytest.raises(_StubNeo4jError, match='timeout'):
+            glb.refresh_schema({})
+        assert glb.graph_schema == {'nodes': {}, 'relationships': []}
+    err.code = 'Neo.ClientError.Procedure.ProcedureNotFound'
+    assert glb.refresh_schema({})['relationships'] == [{'type': 'WORKS_AT', 'start': '', 'end': ''}]
 
 
 def test_get_schema_unknown_label_returns_error():

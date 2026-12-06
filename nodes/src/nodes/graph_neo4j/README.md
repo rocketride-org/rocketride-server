@@ -48,6 +48,7 @@ The functions are registered under the `neo4j` service prefix: for example,
 | --- | --- |
 | `neo4j.get_data` | Turn a natural-language request into a read-only Cypher query, run it, and return rows. |
 | `neo4j.get_schema` | Return the reflected labels, properties, and relationship types. |
+| `neo4j.refresh_schema` | Re-read the schema, replace the cache, and return it. |
 | `neo4j.get_query` | Return generated read-only Cypher without executing it. |
 | `neo4j.execute` | Run raw Cypher only when direct execution is enabled. |
 | `neo4j.dialect` | Return `{"dialect": "neo4j"}`. |
@@ -62,6 +63,12 @@ instead of rows.
 
 `get_schema` accepts an optional `label`; an unknown label returns an `error`,
 otherwise the response includes `{database, labels, nodes, relationships}`.
+It serves the schema reflected at start until `refresh_schema` replaces it, so
+labels and relationship types created since are invisible to it. `refresh_schema`
+takes no arguments and returns the same shape (unfiltered) plus `refreshed_at`;
+a failed reflection raises `Schema refresh failed: ...` and keeps the old schema.
+Where the schema procedures are missing or not allowed to the user, it reads
+bare labels and relationship types instead, as the reflection at start does.
 `execute` requires a non-empty raw `query`, accepts an optional object `params`
 whose values bind to `$name` placeholders, and returns `{rows, affected_rows}`;
 it raises an error while direct execution is disabled. `dialect` accepts no

@@ -304,7 +304,12 @@ class IGlobal(GraphGlobalBase):
         except Exception as e:
             return False, str(e)
 
-    def _reflect_schema(self, graph: Optional[str] = None) -> Dict[str, Any]:
+    def refresh_schema(self, settings: Mapping) -> Dict[str, Any]:
+        """Refuse a read-only refresh of a missing default graph, then re-reflect it (see the base)."""
+        self.require_graph(settings)
+        return super().refresh_schema(settings)
+
+    def _reflect_schema(self, graph: Optional[str] = None, *, strict: bool = False) -> Dict[str, Any]:
         """Reflect the default graph: labels with their properties, plus the relationship patterns in use.
 
         Runs once per control, before any call, so it uses the default query
@@ -317,7 +322,7 @@ class IGlobal(GraphGlobalBase):
 
             # One sampling query per label, so bound the fan-out on a wide schema.
             for label in self._column(graph, 'CALL db.labels()')[:SCHEMA_LABEL_LIMIT]:
-                schema['nodes'][label] = self._sample_properties(graph, label)
+                schema['nodes'][label] = self._sample_properties(graph, label, strict)
 
             result = graph.ro_query(
                 'MATCH (a)-[r]->(b) '
@@ -332,6 +337,8 @@ class IGlobal(GraphGlobalBase):
             ]
 
         except Exception as e:
+            if strict:
+                raise
             warning(f'FalkorDB schema reflection failed: {e}')
 
         return schema
@@ -371,7 +378,7 @@ class IGlobal(GraphGlobalBase):
             return None
         return size if size > 0 else None
 
-    def _sample_properties(self, graph, label: str) -> List[Tuple[str, str]]:
+    def _sample_properties(self, graph, label: str, strict: bool = False) -> List[Tuple[str, str]]:
         """Read property names off one node of ``label``; FalkorDB has no schema catalog."""
         try:
             # The label is interpolated because Cypher has no parameter slot for
@@ -385,7 +392,12 @@ class IGlobal(GraphGlobalBase):
                 return []
             props = rows[0][0] or {}
             return [(str(key), _type_name(value)) for key, value in props.items()]
-        except (RedisError, ValueError, TypeError):
+        except RedisError:
+            # A failed read; strict raises so refresh_schema publishes nothing partial
+            if strict:
+                raise
+            return []
+        except (ValueError, TypeError):
             return []
 
     def _column(self, graph, cypher: str) -> List[str]:

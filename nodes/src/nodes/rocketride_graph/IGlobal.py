@@ -229,10 +229,37 @@ class IGlobal(GraphGlobalBase):
                 schema = {'nodes': {}, 'relationships': []}
 
             # Step 4: keep it, dropping the least recently used entry past the bound
-            self._schemas[name] = schema
-            while len(self._schemas) > SCHEMA_CACHE_LIMIT:
-                self._schemas.popitem(last=False)
+            self._cache_schema(name, schema)
             return schema
+
+    def refresh_schema(self, settings: Mapping) -> Dict[str, Any]:
+        """Re-reflect the graph this call addresses and replace its cache entry only.
+
+        A missing graph, or a failed label listing or sample, raises, and the
+        cache is left as it was.
+
+        Args:
+            settings: The calling instance's ``self.settings``.
+
+        Returns:
+            Dict[str, Any]: ``{'nodes': {...}, 'relationships': [...]}``.
+
+        Raises:
+            RuntimeError: The graph does not exist in the tenant database.
+        """
+        name = graph_name(settings)
+        with self._schema_lock:
+            self._require_graph(name)
+            schema = self._reflect_schema(name, strict=True)
+            self._cache_schema(name, schema)
+        return schema
+
+    def _cache_schema(self, name: str, schema: Dict[str, Any]) -> None:
+        """Store ``schema`` as the most recent entry, dropping the least recent past the bound; hold _schema_lock."""
+        self._schemas[name] = schema
+        self._schemas.move_to_end(name)
+        while len(self._schemas) > SCHEMA_CACHE_LIMIT:
+            self._schemas.popitem(last=False)
 
     def _require_graph(self, name: str) -> None:
         """Raise when the tenant database has no AGE graph called ``name``."""
@@ -456,11 +483,12 @@ class IGlobal(GraphGlobalBase):
     # Schema reflection — AGE catalog + bounded sampling
     # ------------------------------------------------------------------
 
-    def _reflect_schema(self, graph: Optional[str] = None) -> Dict[str, Any]:
+    def _reflect_schema(self, graph: Optional[str] = None, *, strict: bool = False) -> Dict[str, Any]:
         """Labels of ``graph`` from ``ag_catalog.ag_label``; property types by sampling.
 
         Best-effort by contract: any failure warns and degrades to a partial
-        (or empty) schema rather than blocking startup.
+        (or empty) schema rather than blocking startup. With ``strict``, a
+        failed label listing or sample raises.
         """
         schema: Dict[str, Any] = {'nodes': {}, 'relationships': []}
         if self.client is None:
@@ -482,6 +510,8 @@ class IGlobal(GraphGlobalBase):
                     self.client.rollback()
                     raise
         except Exception as e:
+            if strict:
+                raise
             warning(f'rocketride_graph: unable to list graph labels: {e}')
             return schema
 
@@ -489,16 +519,16 @@ class IGlobal(GraphGlobalBase):
         edge_labels = [name for name, kind in labels if kind == 'e'][:SCHEMA_REL_LIMIT]
 
         for label in vertex_labels:
-            schema['nodes'][label] = self._sample_properties(graph, label)
+            schema['nodes'][label] = self._sample_properties(graph, label, strict)
 
         for etype in edge_labels:
-            start, end = self._sample_edge_endpoints(graph, etype)
+            start, end = self._sample_edge_endpoints(graph, etype, strict)
             schema['relationships'].append({'type': etype, 'start': start, 'end': end})
 
         return schema
 
-    def _sample_properties(self, graph: str, label: str) -> List[Tuple[str, str]]:
-        """One-row property sample from the label's backing table in ``graph``."""
+    def _sample_properties(self, graph: str, label: str, strict: bool = False) -> List[Tuple[str, str]]:
+        """One-row property sample from the label's backing table in ``graph``; ``strict`` raises."""
         try:
             with self._conn_lock:
                 try:
@@ -510,6 +540,8 @@ class IGlobal(GraphGlobalBase):
                     self.client.rollback()
                     raise
         except Exception as e:
+            if strict:
+                raise
             warning(f'rocketride_graph: unable to sample label {label!r}: {e}')
             return []
         if row is None:
@@ -517,8 +549,8 @@ class IGlobal(GraphGlobalBase):
         properties = decode_agtype(row[0]) or {}
         return [(key, type(value).__name__) for key, value in properties.items()]
 
-    def _sample_edge_endpoints(self, graph: str, etype: str) -> Tuple[str, str]:
-        """Start/end labels for one sampled edge of the given type in ``graph``."""
+    def _sample_edge_endpoints(self, graph: str, etype: str, strict: bool = False) -> Tuple[str, str]:
+        """Start/end labels for one sampled edge of the given type in ``graph``; ``strict`` raises on a failed sample."""
         # The one Cypher string the node assembles itself, so hold the label
         # to the same identifier rule the layer applies to graph names: AGE
         # allows backtick-quoted labels with arbitrary characters, and those
@@ -537,6 +569,8 @@ class IGlobal(GraphGlobalBase):
             )
             raw = self._execute_plan(plan, fetch_cap=1)
         except Exception as e:
+            if strict:
+                raise
             warning(f'rocketride_graph: unable to sample relationship {etype!r}: {e}')
             return '', ''
         if not raw:
