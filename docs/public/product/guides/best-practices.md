@@ -9,33 +9,42 @@ Practical guidance for building reliable, maintainable RocketRide pipelines.
 
 ## Credential management
 
-**Store API keys in environment variables, never in `.pipe` files.**
+**Keep API keys out of `.pipe` files.**
 
-A `.pipe` file is plain JSON. If you hard-code an API key, it will end up in
-version control. Use `${ENV_VAR}` substitution in the config instead:
+A `.pipe` file is plain JSON, and anything written in it ends up in version
+control. Most nodes that call a service (the LLM, embedding and vector store
+nodes, among others) take their key from a connection: add each key once in
+Settings > Agent Connections, where it is stored encrypted, and choose that
+connection for the node. The pipeline itself names no key:
 
 ```json
 {
   "provider": "llm_openai",
   "config": {
     "profile": "openai-4o",
-    "openai-4o": { "apikey": "${ROCKETRIDE_OPENAI_KEY}" }
+    "openai-4o": {}
   }
 }
 ```
 
-`${...}` references are expanded server-side when the run is submitted: the SDK
-sends `ROCKETRIDE_`-prefixed variables from the client environment, the server
-merges them over its stored secrets, and only `ROCKETRIDE_`-prefixed references
-are substituted. References to any other variable (such as `${OPENAI_API_KEY}`)
-are replaced with `<REDACTED>`, not passed through.
+A pipeline saved with an `apikey` in the config of a node that now takes its key
+from a connection (such as `llm_openai` or `llm_anthropic`) still opens: the key
+is dropped when the pipeline is converted, with a warning, and the node uses its
+connection.
 
-Credentials are **per-node**: each node holds only its own key, and nodes do not
-share credential state. A compromised node config does not expose keys belonging
-to other nodes in the pipeline.
+A few nodes still declare their own key field (for example `tool_n8n`'s
+`apiKey`, `telegram`'s `botToken` and `llm_baidu_qianfan`'s `apikey`). Set that
+field with a `${ROCKETRIDE_...}` reference, never the key itself, and put the
+value in the environment the run is started from.
 
-For production deployments, inject keys via a secrets manager (AWS Secrets
-Manager, HashiCorp Vault, Doppler) rather than a `.env` file.
+`${...}` references are otherwise for non-secret configuration. They are expanded
+server-side when the run is submitted: the SDK sends `ROCKETRIDE_`-prefixed
+variables from the client environment, and only `ROCKETRIDE_`-prefixed
+references are substituted. References to any other variable (such as
+`${OPENAI_API_KEY}`) are replaced with `<REDACTED>`, not passed through.
+
+Connections are chosen **per node**: a node gets only the connection chosen for
+it, and nodes do not share credential state.
 
 ## Choosing a preprocessor
 

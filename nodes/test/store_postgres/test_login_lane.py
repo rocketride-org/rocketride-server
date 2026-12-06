@@ -28,7 +28,21 @@ import rocketlib
 from rocketlib.config import CREDENTIAL_KEY, resolveConfig
 from rocketlib.gateway import NodeServer
 
-from .._login_lane import HEX, NODES_SRC, PORTS, TOKEN, bound, converted, gateway, login, service
+from ai.egress.label import NO_BINDING
+
+from .._login_lane import (
+    BINDING,
+    HEX,
+    NODES_SRC,
+    PORTS,
+    TOKEN,
+    bound,
+    converted,
+    gateway,
+    login,
+    request_current,
+    service,
+)
 
 #: The package the node's modules are loaded under.
 PACKAGE = '_store_postgres_login_lane'
@@ -79,8 +93,13 @@ def _settings(**config):
 # =============================================================================
 
 
-def test_the_service_declares_a_postgres_credential_scoped_by_its_database():
-    assert service('store_postgres')['credentials'] == {'type': 'postgres', 'scopes': ['write', {'field': 'database'}]}
+def test_the_service_declares_a_postgres_credential_scoped_by_its_database_that_needs_pgvector():
+    # The vector store needs pgvector in its database: its connection's Test, run for this node, checks it
+    assert service('store_postgres')['credentials'] == {
+        'type': 'postgres',
+        'scopes': ['write', {'field': 'database'}],
+        'needs': ['pgvector'],
+    }
 
 
 def test_the_node_holds_no_host_port_user_or_password():
@@ -189,7 +208,8 @@ def test_through_the_real_gateway_psycopg2_gets_the_login_and_under_spawn_the_to
     psycopg2.connect.assert_called_once_with(
         host='127.0.0.1',
         port=PORTS['postgres'],
-        user=f'postgres/{HEX}~db_1~write',
+        # Outside a request the login names the explicit none (R396)
+        user=f'postgres/{HEX}~db_1~write/{NO_BINDING}',
         dbname='sales',
         # Every libpq parameter the environment could set to change the target or the login, given explicitly
         hostaddr='127.0.0.1',
@@ -199,6 +219,15 @@ def test_through_the_real_gateway_psycopg2_gets_the_login_and_under_spawn_the_to
         passfile=os.devnull,
         password=TOKEN,
     )
+
+
+def test_through_the_real_gateway_a_request_current_names_its_binding_beside_the_token(node):
+    postgres, _, _, psycopg2 = node
+    with gateway(), request_current():
+        postgres.Store(LOGICAL_TYPE, _settings(), {}, NodeServer(login()))
+
+    assert psycopg2.connect.call_args.kwargs['user'] == f'postgres/{HEX}~db_1~write/{BINDING}'
+    assert psycopg2.connect.call_args.kwargs['password'] == TOKEN
 
 
 def test_under_docker_psycopg2_gets_no_password(node):
@@ -216,8 +245,13 @@ def test_the_iglobal_opens_each_store_on_its_own_connection(node):
         store = iglobal._open_store(LOGICAL_TYPE, _settings(), {})
 
     assert store.server.account == login()
-    assert psycopg2.connect.call_args.kwargs['user'] == f'postgres/{HEX}~db_1~write'
+    assert psycopg2.connect.call_args.kwargs['user'] == f'postgres/{HEX}~db_1~write/{NO_BINDING}'
     assert psycopg2.connect.call_args.kwargs['password'] == TOKEN
+
+    # A store opened inside a request names the request's binding
+    with gateway(), request_current():
+        iglobal._open_store(LOGICAL_TYPE, _settings(), {})
+    assert psycopg2.connect.call_args.kwargs['user'] == f'postgres/{HEX}~db_1~write/{BINDING}'
 
 
 def test_with_no_connection_chosen_the_store_is_refused(node):
@@ -261,12 +295,9 @@ def test_a_bad_table_name_is_reported_and_nothing_is_probed(node, monkeypatch):
     psycopg2.connect.assert_not_called()
 
 
-def test_with_the_connection_bound_the_probe_logs_in_through_the_lane(node, monkeypatch):
+def test_with_the_connection_bound_a_save_still_opens_nothing(node, monkeypatch):
+    """R418: a save runs on the server's event loop, so the bound connection is not opened; the store's open checks it."""
     _, _, _, psycopg2 = node
 
     assert _validate(node, monkeypatch, {CREDENTIAL_KEY: login(), 'collection': 'docs', 'database': 'sales'}) == []
-    kwargs = psycopg2.connect.call_args.kwargs
-    assert (kwargs['dbname'], kwargs['connect_timeout'], kwargs['password']) == ('sales', 3, TOKEN)
-    cursor = psycopg2.connect.return_value.cursor.return_value.__enter__.return_value
-    assert [call.args[0] for call in cursor.execute.call_args_list] == ['SELECT 1', 'SELECT NULL::vector']
-    psycopg2.connect.return_value.close.assert_called_once_with()
+    psycopg2.connect.assert_not_called()

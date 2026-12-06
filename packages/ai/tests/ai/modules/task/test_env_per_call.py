@@ -36,6 +36,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from ai.modules.task import caller_stamp
+from ai.modules.task.launcher.base import LaunchLine
 from ai.modules.task.pipeline import validate_placeholders
 from ai.modules.task.task_control import typed_caller_config
 from ai.modules.task.types import TaskError
@@ -302,10 +303,13 @@ async def test_a_private_engines_default_env_is_its_owners_referenced_values():
 
     assert await engine._default_env(spec) == {'ROCKETRIDE_TONE': 'dry'}
     assert (await engine._resolve_pipeline(spec))['components'][0]['config']['instructions'] == 'dry'
-    task = engine._build_task(spec, {'ROCKETRIDE_TONE': 'dry'})
-    # The task file is the SHAPE (C.22): no config at all, the default env beside it
+    line = LaunchLine()
+    task = engine._build_task(spec, {'ROCKETRIDE_TONE': 'dry'}, line=line)
+    # The task file is the SHAPE (C.22): no config at all; the default env
+    # rides the launch line, never the file (R293)
     assert task['config']['pipeline']['components'][0] == {'id': 'c', 'provider': 'prompt', 'config': {}}
-    assert task['config']['env'] == {'ROCKETRIDE_TONE': 'dry'}
+    assert task['config']['env'] == {} and task['launchLine'] == 1
+    assert line.env == {'ROCKETRIDE_TONE': 'dry'}
 
 
 @pytest.mark.asyncio
@@ -329,4 +333,6 @@ async def test_a_shared_engine_has_no_default_env():
 
     assert await engine._default_env(spec) == {}
     source.assert_not_awaited()
-    assert engine._build_task(spec, {})['config']['env'] == {}
+    line = LaunchLine()
+    task = engine._build_task(spec, {}, line=line)
+    assert task['config']['env'] == {} and line.env == {}

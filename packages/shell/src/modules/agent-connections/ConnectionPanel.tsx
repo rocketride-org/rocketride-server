@@ -36,6 +36,16 @@
  * type no longer takes) says why above its fields; Delete is in the footer
  * as for any other.
  *
+ * An edit that changes where a connection's key goes, or how safely (one of
+ * its type's `sendingFields`: endpoint, region, host, port, TLS), needs the
+ * key entered again: each secret field says so inline, and Save sends the key
+ * with the move. Should the server still refuse the move without it, its
+ * sentence shows there and in the error banner, and the edit stays. Every
+ * key Save sends states where the person sees it go (`destination`); should
+ * the server answer that the connection points elsewhere now (moved by
+ * someone else since it loaded), the panel loads it again, says where it
+ * points, shows the server's sentence, and the key is entered again.
+ *
  * The footer contract: [Delete] on the left (edit only); [Save] / [Add
  * connection] appears on the first change, left of a stationary [Cancel]; a
  * dirty Cancel, X or Escape asks "Discard changes?"; Save commits and the
@@ -55,6 +65,7 @@ import NodeConfigForm from '../../components/node-config/NodeConfigForm';
 import type { INodeConfigFormHandle } from '../../components/node-config/NodeConfigForm';
 import { OAuthEnvProvider } from '../../components/node-config/OAuthEnvContext';
 import type { IOAuthEnv } from '../../components/node-config/OAuthEnvContext';
+import BooleanWidget from '../../components/node-config/widgets/BooleanWidget';
 import EnumWidget from '../../components/node-config/widgets/EnumWidget';
 import PropertyField from '../../components/node-config/widgets/PropertyField';
 import { commonStyles } from '../../themes/styles';
@@ -62,8 +73,8 @@ import { commonStyles } from '../../themes/styles';
 import { ConnectionTestView } from './ConnectionTestView';
 import { CREDENTIAL_NAME_HINT, credentialNamePlaceholder, credentialNameProblem, errorMessage, signInRequired } from './connectionForm';
 import type { ConnectionTestTarget, IAgentConnectionsContext, IConnection, IConnectionTestResult, IConnectionType, ICreateConnectionInput, IUpdateConnectionInput, LevelRef } from './api';
-import { buildConnectionCreate, buildConnectionUpdate, configOfConnection, connectionDraftDirty, connectionPanelTitle, deleteConfirmMessage, footerVerbs, levelHeading, levelObject, shownVerdict, testVerb } from './model';
-import type { ITestRun } from './model';
+import { buildConnectionCreate, buildConnectionUpdate, configOfConnection, connectionDraftDirty, connectionPanelTitle, deleteConfirmMessage, destinationRefusal, everyScopeHelp, everyScopeLabel, footerVerbs, formFieldsFor, keptScopes, keyAgainNotes, keyAgainRefusal, levelHeading, levelObject, pointsToWords, scopeChoiceOf, scopeWordsOf, shownVerdict, testVerb, withoutTypedSecrets, withScopeChoice } from './model';
+import type { IKeyAgainRefusal, ITestRun, ScopeChoice } from './model';
 import { TypeTile } from './TypeTile';
 
 // =============================================================================
@@ -75,6 +86,9 @@ const NAME_ID = 'rr-connection-name';
 
 /** The Service field's element id (adding from the Connections landing). */
 const SERVICE_ID = 'rr-connection-service';
+
+/** The reach's on/off control's element id (a storage type: every bucket in the account). */
+const EVERY_SCOPE_ID = 'rr-connection-every-scope';
 
 /** The tile's word before a service is picked. */
 const NEW_CONNECTION_LABEL = 'Connection';
@@ -150,6 +164,8 @@ export interface IConnectionActions {
 	remove(connectionId: string): Promise<void>;
 	/** Tests a saved one, or one not added yet. */
 	test(target: ConnectionTestTarget): Promise<IConnectionTestResult>;
+	/** Loads one again as the server now holds it; undefined when it is gone. */
+	refresh(connectionId: string): Promise<IConnection | undefined>;
 }
 
 /** Props for {@link ConnectionPanel}. */
@@ -218,9 +234,20 @@ export function ConnectionPanel({ type: givenType, services, level, connection, 
 	const [error, setError] = useState<string | null>(null);
 	const [tested, setTested] = useState<ITestRun | null>(null);
 	const [confirm, setConfirm] = useState<Confirm>(null);
+	// The server's refusal of a move without the key: the field it named joins the sending fields until a save goes through
+	const [refused, setRefused] = useState<IKeyAgainRefusal | null>(null);
+	// After a refused destination and the reload: where the connection sends its key now, in words
+	const [pointsTo, setPointsTo] = useState('');
+
+	// A storage type's reach, an on/off control: off, the buckets it names; on, every one in the
+	// account ("*"), which stands in the bucket list's place; the named ones are kept while it is on,
+	// from the start the ones a saved connection names beside "*"
+	const scopeWords = scopeWordsOf(fields);
+	const scopeChoice = scopeChoiceOf(type, config);
+	const namedScopes = useRef<unknown[]>(keptScopes([], baseline.config.scopes));
 
 	// The fields render through the node-config form as a schema of their own
-	const schema = useMemo((): INodeSchema => ({ properties: fields ?? [] }), [fields]);
+	const schema = useMemo((): INodeSchema => ({ properties: formFieldsFor(fields ?? [], scopeChoice) }), [fields, scopeChoice]);
 	const dirty = connectionDraftDirty(name, config, baseline.name, baseline.config);
 	// The last test's verdict, while the form is the one it ran against: an edit to the fields or a save retires it
 	const verdict = shownVerdict(tested, config, baseline);
@@ -232,16 +259,66 @@ export function ConnectionPanel({ type: givenType, services, level, connection, 
 	// A sign-in cannot finish here: a new connection holding one cannot be added yet
 	const needsSignIn = !editing && fields !== null && signInRequired(fields, config);
 	const current = baseline.connection;
+	// The fields deciding where the key goes, as the server answers them, and any its refusal named
+	const sending = useMemo(() => [...(type?.sendingFields ?? []), ...(refused?.paths ?? [])], [type, refused]);
+	// An edit moving where the key goes: each secret field says the key is needed again
+	const notes = useMemo(() => (current ? keyAgainNotes(current, fields, config, sending, refused?.sentence) : {}), [current, fields, config, sending, refused]);
+
+	/**
+	 * Loads the connection again after the server refused where its key would
+	 * go: the form shows it as the server holds it now (the typed key gone, so
+	 * it is entered again only once the person has seen where it points), and
+	 * says where that is.
+	 *
+	 * @param connectionId - The connection.
+	 */
+	const reloadAfterRefusal = async (connectionId: string): Promise<void> => {
+		let fresh: IConnection | undefined;
+		try {
+			fresh = await actions.refresh(connectionId);
+		} catch {
+			fresh = undefined;
+		}
+		if (!fresh) {
+			// A reload that failed (or found no record): where the connection points now is not known, so the
+			// typed key goes, and is entered again once the person has checked the address. The refusal and its
+			// sentence stay, as does every other edit
+			setConfig((now) => withoutTypedSecrets(fields, now));
+			return;
+		}
+		const freshConfig = configOfConnection(fresh, fields);
+		// The named buckets kept aside start again from what the server holds, as when the form opened
+		namedScopes.current = keptScopes([], freshConfig.scopes);
+		setBaseline({ name: fresh.name, config: freshConfig, connection: fresh });
+		setName(fresh.name);
+		setConfig(freshConfig);
+		setRefused(null);
+		setPointsTo(pointsToWords(fresh, fields, type?.sendingFields ?? []));
+	};
+
+	/**
+	 * An edit made in the form: one that puts every bucket ("*") among the
+	 * buckets enters every-bucket mode, so the named ones it held, saved or
+	 * not, are kept aside first, as the toggle keeps them.
+	 *
+	 * @param next - The config the form now holds.
+	 */
+	const handleFormChange = (next: IConfigTree): void => {
+		if (scopeChoice === 'named' && scopeChoiceOf(type, next) === 'every') namedScopes.current = keptScopes(namedScopes.current, config.scopes);
+		setConfig(next);
+	};
 
 	/**
 	 * Commits the validated values: adds (then returns to the opener) or saves
 	 * (the panel stays open, clean).
 	 *
-	 * @param values - The fields' config, validated by the form.
+	 * @param submitted - The fields' config, validated by the form.
 	 */
-	const persist = async (values: IConfigTree): Promise<void> => {
+	const persist = async (submitted: IConfigTree): Promise<void> => {
 		// The name by the keyring's rule; no new sign-in connection; nothing twice
 		if (credentialNameProblem(name) !== null || busy || needsSignIn) return;
+		// Every bucket is "*", whatever the form (which no longer draws the list) hands back
+		const values = scopeChoice === 'every' ? withScopeChoice(submitted, 'every', []) : submitted;
 		setBusy('saving');
 		setError(null);
 		try {
@@ -252,15 +329,29 @@ export function ConnectionPanel({ type: givenType, services, level, connection, 
 				onCreated?.(created);
 				return;
 			}
-			// Step 1 (edit): only what changed; nothing changed is already saved
-			const changes = buildConnectionUpdate(current, name, fields, values);
+			// Step 1 (edit): only what changed, the key with a move of where it goes; nothing changed is already saved
+			const changes = buildConnectionUpdate(current, name, fields, values, sending);
 			const saved = changes ? await actions.update(current.id, changes) : current;
 			// Step 2: the saved state is the new baseline, so the form is clean and stays open
 			const savedConfig = configOfConnection(saved, fields);
+			// The named ones kept aside follow the save: while every bucket is on, any the server added meanwhile join them
+			namedScopes.current = keptScopes(scopeChoice === 'every' ? namedScopes.current : [], savedConfig.scopes);
 			setBaseline({ name: saved.name, config: savedConfig, connection: saved });
 			setName(saved.name);
 			setConfig(savedConfig);
+			setRefused(null);
+			setPointsTo('');
 		} catch (caught) {
+			// A refused destination (moved since the form loaded): load it again, say where it points, and the key is entered again
+			const elsewhere = current ? destinationRefusal(caught) : null;
+			if (elsewhere !== null && current) {
+				await reloadAfterRefusal(current.id);
+				setError(elsewhere);
+				return;
+			}
+			// The edit stays in the form; a refusal of a move without the key asks for it at the secret fields
+			const refusal = keyAgainRefusal(caught);
+			if (refusal) setRefused(refusal);
 			setError(errorMessage(caught));
 		} finally {
 			setBusy(null);
@@ -323,6 +414,22 @@ export function ConnectionPanel({ type: givenType, services, level, connection, 
 		setTested(null);
 	};
 
+	/**
+	 * The reach turned on or off: on (every bucket) keeps the named ones
+	 * aside, and off brings those back.
+	 *
+	 * @param every - On: every bucket in the account.
+	 */
+	const handleEveryScope = (every: boolean): void => {
+		const choice: ScopeChoice = every ? 'every' : 'named';
+		if (choice === scopeChoice) return;
+		if (choice === 'every') {
+			const scopes = config.scopes;
+			namedScopes.current = Array.isArray(scopes) ? scopes : [];
+		}
+		setConfig(withScopeChoice(config, choice, namedScopes.current));
+	};
+
 	/** Cancel: a dirty form asks first; silent discard is banned. */
 	const handleCancel = (): void => {
 		if (busy) return;
@@ -379,6 +486,13 @@ export function ConnectionPanel({ type: givenType, services, level, connection, 
 					</div>
 				)}
 
+				{/* Reloaded after a refused destination: where the key goes now, before it is entered again */}
+				{pointsTo && (
+					<div style={styles.problem}>
+						<Banner variant="warning">{pointsTo}</Banner>
+					</div>
+				)}
+
 				{/* Adding from the landing: the service first; its fields follow once picked */}
 				{services && (
 					<PropertyField id={SERVICE_ID} title="Service" required>
@@ -394,7 +508,13 @@ export function ConnectionPanel({ type: givenType, services, level, connection, 
 				{type &&
 					(fields ? (
 						<OAuthEnvProvider value={NO_OAUTH}>
-							<NodeConfigForm key={type.type} ref={formRef} schema={schema} config={config} onChange={setConfig} onSubmit={(values) => void persist(values)} nodeId={`connection-${type.type}`} disabled={busy !== null} />
+							<NodeConfigForm key={type.type} ref={formRef} schema={schema} config={config} onChange={handleFormChange} onSubmit={(values) => void persist(values)} nodeId={`connection-${type.type}`} disabled={busy !== null} notes={notes} />
+							{/* A storage type's reach, under its bucket list (its last field): off, the named buckets; on, every one in the account */}
+							{scopeChoice && scopeWords && (
+								<PropertyField id={EVERY_SCOPE_ID} title={everyScopeLabel(scopeWords)} description={everyScopeHelp(scopeWords)}>
+									<BooleanWidget id={EVERY_SCOPE_ID} value={scopeChoice === 'every'} onChange={handleEveryScope} disabled={busy !== null} describedBy={`${EVERY_SCOPE_ID}-help`} />
+								</PropertyField>
+							)}
 						</OAuthEnvProvider>
 					) : (
 						<Banner variant="warning">The fields of a {type.label} connection are not available here yet.</Banner>

@@ -90,14 +90,18 @@ Toward the database (the proxy as the client):
    ``SCRAM-SHA-256`` (gs2 header ``n,,``, no channel binding; the server's
    signature is verified, and an ``AuthenticationOk`` before it is refused;
    once SCRAM has started, any request but its continuation and final is
-   refused ``28000`` with nothing written).
+   refused ``28000`` with nothing written). A connection with no password
+   logs in where the database asks for none (trust); asked for one, it is
+   refused ``28000`` (:data:`NO_PASSWORD`) with nothing sent, as libpq's
+   "no password supplied".
    SCRAM's PBKDF2 runs on the shared worker pool, at most
-   :data:`MAX_DERIVATIONS` at once per terminator, each holding its slot
+   :data:`MAX_DERIVATIONS` at once per lane (a Test's login too), each holding its slot
    until its worker is done; a database asking for more than
    :data:`MAX_SCRAM_ITERATIONS` rounds is refused ``28000`` with nothing
    derived. A database's ErrorResponse reaches the node with the database's own
-   SQLSTATE and severity (``28P01`` when it sent no usable SQLSTATE) and the
-   fixed :data:`LOGIN_FAILED` as its message; every other field is dropped,
+   SQLSTATE and severity (``28P01`` when it sent no usable SQLSTATE) and a
+   fixed message for that SQLSTATE (:func:`login_failed_text`: the cause the
+   code names, else :data:`LOGIN_FAILED`); every other field is dropped,
    and its text, which names the real user, goes only to the server log (D6).
 7. On ``AuthenticationOk`` the node gets its own ``AuthenticationOk``, then
    the database's messages one by one up to ``ReadyForQuery``. Its
@@ -131,6 +135,7 @@ import asyncio
 import base64
 import binascii
 import dataclasses
+import functools
 import hashlib
 import hmac
 import ipaddress
@@ -141,12 +146,39 @@ import stringprep
 import struct
 import unicodedata
 from dataclasses import dataclass, field
-from typing import Awaitable, Callable, Dict, Iterable, List, NamedTuple, Optional, Tuple, Union
+from typing import (
+    Awaitable,
+    Callable,
+    Dict,
+    Iterable,
+    List,
+    NamedTuple,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+    TypeVar,
+    Union,
+)
 
+from ..credential_types import LOGIN_BUDGETS
 from ..identity import EngineRef
-from .lane import PRE_PROOF_TIMEOUT, LoginLane, LoginRefused, Upstream, buffered, is_loopback
+from .lane import (
+    MAX_DERIVATIONS,
+    PRE_PROOF_TIMEOUT,
+    LoginLane,
+    LoginRefused,
+    Upstream,
+    buffered,
+    host_order,
+    is_loopback,
+    login_budget,
+)
 
 _log = logging.getLogger(__name__)
+
+#: What one host's bounded login returns (:func:`_within_host`)
+_T = TypeVar('_T')
 
 # =============================================================================
 # CONSTANTS
@@ -172,11 +204,49 @@ MAX_PASSWORD = 4096
 #: The longest message the database may send before ReadyForQuery, in bytes
 MAX_LOGIN_MESSAGE = 1 << 20
 
-#: Seconds from the node's connection to ReadyForQuery (Postgres's authentication_timeout)
-LOGIN_TIMEOUT = 60.0
+#: The most the database's messages after its login and before ReadyForQuery may come to together, in
+#: bytes, each counted with its 5-byte header: held back from the node until a host list's server is chosen
+MAX_LOGIN_HELD = 1 << 20
+
+#: Seconds from the node's connection to ReadyForQuery: its whole-login budget (LOGIN_BUDGETS), two
+#: of its type's 60 s addresses, since libpq and psycopg set no whole-login limit at all
+LOGIN_TIMEOUT = LOGIN_BUDGETS['postgres']
 
 #: What the node is told when the database refuses the login (D6); the database's own text names the real user
 LOGIN_FAILED = "the database refused the connection's login"
+
+#: What the node is told (28000, ``no_password``) when the connection has no password and the database asks for
+#: one: refused by the lane with nothing sent, as libpq's "no password supplied", never a 28P01 for a password unset
+NO_PASSWORD = 'The connection has no password and the database asked for one'
+
+#: What the node is told for the login refusals whose SQLSTATE says why (R121 A3): each a fixed
+#: text that names the cause and nothing the database said (never the real user, the database's
+#: name or its objects, D6). Any other SQLSTATE is told :data:`LOGIN_FAILED`.
+LOGIN_FAILED_BY_SQLSTATE = {
+    '28P01': "the database refused the connection's password for its user",
+    '28000': (
+        "the database does not let the connection's user log in "
+        '(no such role, a role that may not log in, or no pg_hba.conf entry for it)'
+    ),
+    '3D000': 'the database the node names does not exist on the server',
+    '42501': "the connection's user may not connect to the database the node names",
+    '53300': 'the database has no connection slot free (too many connections)',
+    '57P03': 'the database is starting up, shutting down or in recovery; try again',
+}
+
+
+def login_failed_text(sqlstate: str) -> str:
+    """
+    What the node is told of a database's login refusal with this SQLSTATE: its fixed cause, else :data:`LOGIN_FAILED`.
+
+    Args:
+        sqlstate: The refusal's SQLSTATE, as the node gets it.
+
+    Returns:
+        A fixed text; never anything the database sent.
+    """
+    return LOGIN_FAILED_BY_SQLSTATE.get(sqlstate, LOGIN_FAILED)
+
 
 #: Why a connection from another machine is refused at accept (28000): the
 #: password is the engine's token, sent in clear text, which only a loopback
@@ -203,9 +273,6 @@ MAX_SCRAM_ITERATIONS = 1_000_000
 SCRAM_TOO_COSTLY = (
     f'the database asks for more than {MAX_SCRAM_ITERATIONS:,} SCRAM iterations, the most the login lane derives'
 )
-
-#: PBKDF2 derivations one terminator runs at once, so its logins never take the shared pool's every worker
-MAX_DERIVATIONS = 4
 
 #: Cancel requests one terminator forwards at once, a budget apart from the
 #: login places so a busy engine can still cancel; one past it is dropped
@@ -300,6 +367,10 @@ class _Fail(Exception):
         self.sqlstate = sqlstate
         self.message = message
         self.severity = severity
+
+
+class _Refusal(_Fail):
+    """The database's own ErrorResponse during login (:func:`_upstream_refusal`): a host that answered and refused."""
 
 
 # =============================================================================
@@ -400,7 +471,6 @@ class PostgresTerminator:
         self._login_timeout = login_timeout
         self._pre_proof_timeout = pre_proof_timeout
         self._cancels: Dict[Tuple[int, bytes], _CancelRoute] = {}
-        self._derivations = asyncio.Semaphore(MAX_DERIVATIONS)
         self._cancel_forwards = 0
         # Forwards in flight per engine, inside the budget above (R298)
         self._engine_cancel_forwards: Dict[str, int] = {}
@@ -438,7 +508,8 @@ class PostgresTerminator:
         try:
             # Step 2: the login, bounded in time as a whole
             try:
-                ready = await asyncio.wait_for(self._login(session), self._login_timeout)
+                with login_budget(self._login_timeout):
+                    ready = await asyncio.wait_for(self._login(session), self._login_timeout)
             except LoginRefused as refusal:
                 # An engine whose logins already fill its places and its queue: try again later
                 sqlstate = BUSY_SQLSTATE if refusal.code == 'busy' else '28000'
@@ -587,38 +658,164 @@ class PostgresTerminator:
         """
         writer, params = session.writer, proof.params
 
-        # Step 1: the grant names the upstream and the user to log in as
+        # Step 1: the grant names the upstream (a host list's first, its others
+        # in order) and the user to log in as
         _grant, upstream = await self._lane.authorize(PROTOCOL, proof.user, proof.database, proof.engine)
         session.secrets.append(upstream.password)
-        session.upstream = upstream
 
-        # Step 2: the database, tracked at once so a revocation cuts the login
-        # too; one that came after the epoch refuses it here
+        # Step 2: each host in order, as libpq tries a host list: one that does
+        # not answer, or breaks off before the login, is skipped; a login the
+        # database refuses (class 28) ends the try, as libpq's does; a server
+        # that is not what targetSessionAttrs asks for is closed and the next
+        # tried. prefer-standby tries for a standby first, then for any (host_order);
+        # a host found gone in the first pass (no answer, or a login that
+        # stalled past its bound) is not waited on again in the second, so the
+        # login's budget is left for the hosts that answer. One host's failure is
+        # its own answer, after its last try (_ends_walk)
+        single = not upstream.alternates
+        skipped: Optional[Exception] = None
+        refused: Optional[_Refusal] = None
+        gone: Set[Tuple[str, int]] = set()
+        # One host taking any server: the node hears AuthenticationOk as soon as
+        # the database's login is done, as before host lists; otherwise only
+        # once a server is chosen, so nothing reaches the node from one given up on
+        announce = single and upstream.target_session_attrs == 'any'
+        tries = list(host_order(upstream))
+        for index, (wanted, candidate) in enumerate(tries):
+            if (candidate.host, candidate.port) in gone:
+                continue
+            try:
+                messages = await self._login_on(session, candidate, params, since, wanted, announce)
+            except (LoginRefused, _Fail, OSError, asyncio.IncompleteReadError) as error:
+                if _ends_walk(single, index == len(tries) - 1, error):
+                    raise
+                skipped = error
+                if isinstance(error, _Refusal):
+                    refused = error
+                if _host_gone(error):
+                    gone.add((candidate.host, candidate.port))
+                self._drop_upstream(session)
+                continue
+            if messages is None:
+                # It answered, but is not the server asked for
+                self._drop_upstream(session)
+                continue
+            # Step 3: the node is in; the database's messages up to ReadyForQuery
+            if not announce:
+                writer.write(_message(b'R', struct.pack('!i', AUTH_OK)))
+            await self._deliver(session, messages)
+            return
+        if refused is not None:
+            # A host answered and refused the session (no such database there, too many
+            # connections): its SQLSTATE and fixed words say more than that none answers
+            raise refused
+        if skipped is not None and upstream.target_session_attrs == 'any':
+            raise LoginRefused('upstream_unreachable', 'No host of the connection answers')
+        raise LoginRefused(
+            'no_suitable_host', f'No host of the connection is a {upstream.target_session_attrs} server that answers'
+        )
+
+    async def _login_on(
+        self,
+        session: _Session,
+        upstream: Upstream,
+        params: Dict[str, str],
+        since: int,
+        wanted: str,
+        announce: bool = False,
+    ) -> Optional[List[Tuple[bytes, bytes]]]:
+        """
+        Log in on one host of the connection: open, TLS, startup, the database's login, its messages to ReadyForQuery.
+
+        Everything after the TCP connect is bounded per host
+        (:meth:`LoginLane.host_bound`): a host that accepts and then stalls is
+        refused ``upstream_timeout``, and a host list goes on to its next host.
+
+        Args:
+            session: The connection; its upstream becomes this host's.
+            upstream: The host to log in on.
+            params: The node's startup parameters.
+            since: The revocation epoch taken before the engine was proven.
+            wanted: libpq's target_session_attrs for this pass.
+            announce: Tell the node AuthenticationOk as soon as the database's
+                login is done (one host taking any server, as before host lists).
+
+        Returns:
+            The database's messages up to and including ReadyForQuery, its
+            BackendKeyData not yet replaced; None when the server answered
+            but is not one ``wanted`` asks for.
+
+        Raises:
+            LoginRefused, _Fail, OSError, asyncio.IncompleteReadError: as one host's login raises them.
+        """
+        # This host alone, never a host list's others: their records carry the password,
+        # which the session and its cancel route must not keep once the login is over
+        session.upstream = dataclasses.replace(upstream, alternates=()) if upstream.alternates else upstream
+        # The database, tracked at once so a revocation cuts the login too;
+        # one that came after the epoch refuses it here
         up_reader, up_writer = await self._lane.open(upstream)
         session.upstream_reader, session.upstream_writer = up_reader, up_writer
         session.untrack = self._lane.track(
-            upstream.engine_id, upstream.control_id, writer, up_writer, since=since, row_id=upstream.row_id
+            upstream.engine_id, upstream.control_id, session.writer, up_writer, since=since, row_id=upstream.row_id
         )
+        after = self._login_after_connect(session, up_reader, up_writer, upstream, params, wanted, announce)
+        return await _within_host(self._lane.host_bound(upstream), upstream, after)
 
-        # Step 3: TLS as the policy says, then the startup as the connection's user
+    async def _login_after_connect(
+        self,
+        session: _Session,
+        up_reader: asyncio.StreamReader,
+        up_writer: asyncio.StreamWriter,
+        upstream: Upstream,
+        params: Dict[str, str],
+        wanted: str,
+        announce: bool,
+    ) -> Optional[List[Tuple[bytes, bytes]]]:
+        """
+        One host's login once its TCP connection is up and tracked: TLS, startup, authentication, the kind of server.
+
+        Args:
+            session: The connection; its upstream streams are this host's.
+            up_reader: The host's stream, read side.
+            up_writer: The host's stream, write side.
+            upstream: The host.
+            params: The node's startup parameters.
+            wanted: libpq's target_session_attrs for this pass.
+            announce: Tell the node AuthenticationOk as soon as the database's login is done.
+
+        Returns:
+            As :meth:`_login_on`.
+        """
+        # TLS as the policy says, then the startup as the connection's user, then its login as its client
         await _negotiate_tls(up_reader, up_writer, upstream)
         up_writer.write(_startup_message(upstream, params))
         await up_writer.drain()
-
-        # Step 4: the database's login, as its client
         await _authenticate(up_reader, up_writer, upstream, session.secrets, self._derive)
+        if announce:
+            session.writer.write(_message(b'R', struct.pack('!i', AUTH_OK)))
 
-        # Step 5: the node is in; the database's messages up to ReadyForQuery
-        writer.write(_message(b'R', struct.pack('!i', AUTH_OK)))
-        await self._until_ready(session)
+        messages = await self._startup_messages(session)
+        if wanted == 'any' or await session_suits(up_reader, up_writer, messages, wanted, upstream, session.secrets):
+            return messages
+        return None
+
+    def _drop_upstream(self, session: _Session) -> None:
+        """
+        Close one host's connection that did not become the session's: untracked, closed.
+
+        Args:
+            session: The connection, its upstream the host given up on.
+        """
+        if session.untrack is not None:
+            session.untrack()
+            session.untrack = None
+        if session.upstream_writer is not None:
+            session.upstream_writer.close()
+        session.upstream_reader = session.upstream_writer = None
 
     async def _derive(self, password: bytes, salt: bytes, iterations: int) -> bytes:
         """
-        SCRAM's salted password, on the worker pool, at most :data:`MAX_DERIVATIONS` at once.
-
-        A derivation keeps its slot until its worker is done, even when its
-        login is cut meanwhile (a running worker cannot be stopped), so the
-        terminator never has more than that many workers busy.
+        SCRAM's salted password, on the worker pool, through the lane's :meth:`LoginLane.derive`.
 
         Args:
             password: The SASLprep'd password.
@@ -628,35 +825,52 @@ class PostgresTerminator:
         Returns:
             PBKDF2-HMAC-SHA-256 of the password.
         """
-        await self._derivations.acquire()
-        loop = asyncio.get_running_loop()
-        future = loop.run_in_executor(None, _pbkdf2, 'sha256', password, salt, iterations)
-        future.add_done_callback(lambda _: self._derivations.release())
-        return await asyncio.shield(future)
+        # _pbkdf2 read now, so a test's stand-in for it is the one run
+        return await self._lane.derive(functools.partial(_pbkdf2, 'sha256', password, salt, iterations))
 
-    async def _until_ready(self, session: _Session) -> None:
+    async def _startup_messages(self, session: _Session) -> List[Tuple[bytes, bytes]]:
         """
-        Pass the database's messages to the node one by one up to ReadyForQuery, its cancel key replaced by the proxy's.
+        The database's messages after its login, up to and including ReadyForQuery, held back from the node.
+
+        Held so a host list's server can be judged (targetSessionAttrs)
+        before the node sees any of them; a short run of ParameterStatus,
+        BackendKeyData and ReadyForQuery.
 
         Args:
-            session: The connection, logged in on both sides.
+            session: The connection, logged in upstream.
+
+        Returns:
+            The messages, ``(kind, body)``, in order.
 
         Raises:
             _Fail: The database refused the session (an ErrorResponse: its
                 SQLSTATE and severity, the fixed message) or broke the protocol.
         """
         assert session.upstream is not None and session.upstream_reader is not None
+        messages: List[Tuple[bytes, bytes]] = []
+        held = 0
         while True:
             kind, body = await _upstream_message(session.upstream_reader)
             if kind == b'E':
                 raise _upstream_refusal(session.upstream, body, session.secrets)
+            held = _hold(messages, held, kind, body)
+            if kind == b'Z':
+                return messages
+
+    async def _deliver(self, session: _Session, messages: List[Tuple[bytes, bytes]]) -> None:
+        """
+        Pass the database's startup messages to the node, its cancel key replaced by the proxy's.
+
+        Args:
+            session: The connection, its upstream the host it logged in on.
+            messages: What :meth:`_startup_messages` held.
+        """
+        for kind, body in messages:
             if kind == b'K':
                 # The node gets the proxy's key, never the database's own
                 body = self._remember_cancel(session, body)
             session.writer.write(_message(kind, body))
-            await session.writer.drain()
-            if kind == b'Z':
-                return
+        await session.writer.drain()
 
     async def _relay(self, session: _Session) -> None:
         """
@@ -854,8 +1068,9 @@ async def _negotiate_tls(reader: asyncio.StreamReader, writer: asyncio.StreamWri
 
     Raises:
         LoginRefused: ``tls_required`` when the database offers no TLS and the
-            policy needs it; ``tls_failed`` when the handshake or the
-            certificate check fails.
+            policy needs it (its sslmode, or a client certificate, which is
+            never dropped for a plaintext login); ``tls_failed`` when the
+            handshake or the certificate check fails.
         _Fail: The database answered the SSLRequest with neither ``S`` nor ``N``.
     """
     # Step 1: nothing to ask for under 'disable'
@@ -864,12 +1079,13 @@ async def _negotiate_tls(reader: asyncio.StreamReader, writer: asyncio.StreamWri
         return
 
     # Step 2: ask, and take no for an answer only when the policy allows it
+    # (prefer with a client certificate does not: the password would go in plaintext, the certificate unsent)
     writer.write(struct.pack('!II', 8, SSL_REQUEST))
     await writer.drain()
     answer = await _upstream_read(reader, 1)
     if answer == b'N':
         if tls.needs:
-            raise LoginRefused('tls_required', 'The database does not offer TLS, which the connection requires')
+            raise LoginRefused('tls_required', tls.missing_tls)
         return
     if answer != b'S':
         raise _Fail('08P01', 'the database answered the TLS request with neither S nor N')
@@ -909,6 +1125,9 @@ async def _authenticate(
         derive: SCRAM's PBKDF2 (``(password, salt, rounds) -> salted``), bounded by the terminator.
 
     Raises:
+        LoginRefused: ``no_password`` (:data:`NO_PASSWORD`) when the
+            connection has no password and the database asks for one
+            (cleartext, MD5 or SASL), nothing sent.
         _Fail: The database's own SQLSTATE (``28P01`` when it sent none
             usable) and the fixed message when it refused the login, its text
             logged only; ``28000`` for a method the lane does not speak, a
@@ -944,6 +1163,11 @@ async def _authenticate(
                 code,
             )
             raise _Fail('28000', 'the database changed its authentication method during SCRAM')
+        if code in (AUTH_CLEARTEXT, AUTH_MD5, AUTH_SASL) and not upstream.password:
+            # A connection with no password logs in where the database asks for none (trust); asked for
+            # one, it is refused here with nothing sent, as libpq's "no password supplied", never told
+            # the database refused a password the connection does not have
+            raise LoginRefused('no_password', NO_PASSWORD)
         if code == AUTH_CLEARTEXT:
             writer.write(_message(b'p', upstream.password.encode('utf-8') + b'\x00'))
         elif code == AUTH_MD5 and len(data) == 4:
@@ -969,12 +1193,188 @@ async def _authenticate(
         await writer.drain()
 
 
+#: The lane's refusals of one host that send a host list on to its next host
+_NEXT_HOST_REFUSALS = frozenset({'upstream_unreachable', 'upstream_timeout', 'tls_required', 'tls_failed'})
+
+#: The refusals that say a host is not there to log in on (no TCP answer, or a login that stalled past
+#: its bound): a host list's walk does not spend its time on that host again in a later pass
+_HOST_GONE_REFUSALS = frozenset({'upstream_unreachable', 'upstream_timeout'})
+
+
+def _host_gone(error: BaseException) -> bool:
+    """True when one host's failure says it is not there now (:data:`_HOST_GONE_REFUSALS`): a later pass skips it."""
+    return isinstance(error, LoginRefused) and error.code in _HOST_GONE_REFUSALS
+
+
+async def _within_host(bound: Optional[float], upstream: Upstream, work: Awaitable[_T]) -> _T:
+    """
+    One host's login after its TCP connect (TLS, startup, authentication ...), within the host's own bound.
+
+    libpq's connect_timeout is per host: a host that accepts and then stalls
+    is given up on, never left to hold the whole login (:meth:`LoginLane.host_bound`).
+
+    Args:
+        bound: The seconds the host has; None when the login's own budget is the nearer bound.
+        upstream: The host, named in the refusal.
+        work: The rest of the host's login.
+
+    Returns:
+        What ``work`` returns.
+
+    Raises:
+        LoginRefused: ``upstream_timeout`` when the host did not finish in time
+            (a host list goes on to its next host); else what ``work`` raises.
+    """
+    try:
+        return await asyncio.wait_for(work, bound)
+    except asyncio.TimeoutError:
+        # wait_for's own (on 3.11+ an OSError too): named here, never taken for a host that broke off
+        raise LoginRefused(
+            'upstream_timeout', f'The database at {upstream.host}:{upstream.port} did not finish the login in time'
+        ) from None
+
+
+def try_next_host(error: BaseException) -> bool:
+    """
+    Whether a failure on one host of a host list sends the login on to the next, as libpq's does.
+
+    A host that does not answer, closes or breaks off before the login,
+    stalls past its own bound after it accepts (``upstream_timeout``), or
+    fails its TLS, is skipped; so is a database error that is no refusal of
+    the login (starting up, too many connections, no such database there).
+    A login the database refuses (SQLSTATE class 28) ends the try, as
+    libpq's does, and so does any other refusal of the lane's own (revoked,
+    busy).
+
+    Args:
+        error: What one host's login raised.
+
+    Returns:
+        True to try the next host.
+    """
+    if isinstance(error, LoginRefused):
+        return error.code in _NEXT_HOST_REFUSALS
+    if isinstance(error, _Fail):
+        return not error.sqlstate.startswith('28')
+    return isinstance(error, (OSError, asyncio.IncompleteReadError))
+
+
+def _ends_walk(single: bool, last: bool, error: BaseException) -> bool:
+    """
+    Whether one try's failure ends a walk of :func:`host_order` there, raised as that host's own.
+
+    A failure :func:`try_next_host` does not pass over ends it, whatever is
+    left. One host (one resolved, or one written) is its own answer, never
+    "no host answers": at its last try, or when it is gone (a later pass
+    skips a gone host, so nothing is left). Before that, prefer-standby's
+    second pass still tries it for any server, as libpq starts its walk over
+    after a first pass that found no standby: a host starting up (57P03) on
+    the standby pass may be ready by then.
+
+    Args:
+        single: The walk has one host.
+        last: This is the walk's last try.
+        error: What the try raised.
+
+    Returns:
+        True to raise it.
+    """
+    if not try_next_host(error):
+        return True
+    return single and (last or _host_gone(error))
+
+
+#: For each target_session_attrs, the query that answers it on a server that reports
+#: neither in_hot_standby nor default_transaction_read_only (before PostgreSQL 14), and the
+#: answer that suits it
+_SUITS_QUERY = {
+    'read-write': ('SHOW transaction_read_only', 'off'),
+    'read-only': ('SHOW transaction_read_only', 'on'),
+    'primary': ('SELECT pg_catalog.pg_is_in_recovery()', 'f'),
+    'standby': ('SELECT pg_catalog.pg_is_in_recovery()', 't'),
+}
+
+
+async def session_suits(
+    reader: asyncio.StreamReader,
+    writer: asyncio.StreamWriter,
+    messages: List[Tuple[bytes, bytes]],
+    wanted: str,
+    upstream: Upstream,
+    secrets: Iterable[str],
+) -> bool:
+    """
+    Whether a server that answered is the one targetSessionAttrs asks for, judged as libpq judges it.
+
+    From the ParameterStatus a server of PostgreSQL 14 or later reports at
+    startup (``in_hot_standby``, ``default_transaction_read_only``); else
+    with one query on the upstream before the node's session starts (the
+    node never sees it): ``SHOW transaction_read_only`` for read-write and
+    read-only, ``pg_is_in_recovery()`` for primary and standby.
+
+    Args:
+        reader: The database's stream, read side, past ReadyForQuery.
+        writer: The database's stream, write side.
+        messages: The database's startup messages.
+        wanted: One of read-write, read-only, primary, standby.
+        upstream: The host, for a refusal.
+        secrets: The secrets to keep out of a log line.
+
+    Returns:
+        True when it suits.
+
+    Raises:
+        _Fail: The query broke the protocol, or the server refused it (a
+            :class:`_Refusal` with its SQLSTATE: a host list tries its next
+            host, and reports this when no host suits).
+    """
+    reported: Dict[str, str] = {}
+    for kind, body in messages:
+        if kind == b'S':
+            name, _, rest = body.partition(b'\x00')
+            value = rest.split(b'\x00', 1)[0]
+            reported[name.decode('utf-8', 'replace')] = value.decode('utf-8', 'replace')
+    hot, read_only = reported.get('in_hot_standby'), reported.get('default_transaction_read_only')
+    if hot is not None and read_only is not None:
+        writable = hot == 'off' and read_only == 'off'
+        return {
+            'read-write': writable,
+            'read-only': not writable,
+            'primary': hot == 'off',
+            'standby': hot == 'on',
+        }[wanted]
+    if hot is not None and wanted in ('primary', 'standby'):
+        return (hot == 'on') == (wanted == 'standby')
+
+    # An older server: ask, on the session before the node's starts
+    query, suits = _SUITS_QUERY[wanted]
+    writer.write(_message(b'Q', query.encode('ascii') + b'\x00'))
+    await writer.drain()
+    answer: Optional[str] = None
+    while True:
+        kind, body = await _upstream_message(reader)
+        if kind == b'D' and answer is None and len(body) >= 6 and struct.unpack('!h', body[:2])[0] >= 1:
+            length = struct.unpack('!i', body[2:6])[0]
+            if length >= 0:
+                answer = body[6 : 6 + length].decode('utf-8', 'replace')
+        elif kind == b'E':
+            # Asked of a server that refuses to say: its refusal, as libpq's "failed" goes on to the next
+            # host and is reported if none suits (a SHOW answered with the wrong value is only no match)
+            raise _upstream_refusal(upstream, body, secrets)
+        if kind == b'Z':
+            return answer == suits
+
+
 def _startup_message(upstream: Upstream, params: Dict[str, str]) -> bytes:
     """
     The StartupMessage to the database: the node's parameters as the connection's user.
 
+    The connection's options (``Upstream.options``, libpq's PGOPTIONS), when
+    it has any, are sent as the ``options`` parameter in place of the node's
+    (which pins its own empty): they are the connection owner's settings.
+
     Args:
-        upstream: The upstream: its user and database.
+        upstream: The upstream: its user, database and options.
         params: The node's startup parameters.
 
     Returns:
@@ -982,6 +1382,8 @@ def _startup_message(upstream: Upstream, params: Dict[str, str]) -> bytes:
     """
     sent = {'user': upstream.user, 'database': upstream.database}
     sent.update((name, value) for name, value in params.items() if name not in _NOT_FORWARDED)
+    if upstream.options:
+        sent['options'] = upstream.options
     body = struct.pack('!I', PROTOCOL_3_0)
     body += b''.join(_wire(name) + b'\x00' + _wire(value) + b'\x00' for name, value in sent.items()) + b'\x00'
     return struct.pack('!I', len(body) + 4) + body
@@ -1004,12 +1406,13 @@ def _md5_response(user: str, password: str, salt: bytes) -> bytes:
     return b'md5' + outer.encode('ascii') + b'\x00'
 
 
-def _upstream_refusal(upstream: Upstream, body: bytes, scrubbed: Iterable[str]) -> _Fail:
+def _upstream_refusal(upstream: Upstream, body: bytes, scrubbed: Iterable[str]) -> _Refusal:
     """
     What the node is told of a database's ErrorResponse during login (D6), its text logged only.
 
-    The node gets the database's SQLSTATE and severity and the fixed
-    :data:`LOGIN_FAILED`. Every other field (the message, detail, hint,
+    The node gets the database's SQLSTATE and severity and the fixed text
+    for that SQLSTATE (:func:`login_failed_text`: its cause where the code
+    says one, else :data:`LOGIN_FAILED`). Every other field (the message, detail, hint,
     where, schema/table/column, file/line/routine) is dropped, because it may
     name the real user or the database's objects; the message and detail go to
     the server log.
@@ -1020,7 +1423,7 @@ def _upstream_refusal(upstream: Upstream, body: bytes, scrubbed: Iterable[str]) 
         scrubbed: The secrets to keep out of the log line.
 
     Returns:
-        The failure to raise: the SQLSTATE when it is five digits or capital
+        The failure to raise (a :class:`_Refusal`): the SQLSTATE when it is five digits or capital
         letters, else ``28P01``; the non-localized severity when it is one of
         :data:`_SEVERITIES`, else the localized one if it is, else ``FATAL``.
     """
@@ -1039,9 +1442,10 @@ def _upstream_refusal(upstream: Upstream, body: bytes, scrubbed: Iterable[str]) 
         _scrub(' '.join(fields[letter] for letter in 'MD' if fields.get(letter)), scrubbed),
     )
 
-    # Step 3: what the node may see: the code and the severity, checked
+    # Step 3: what the node may see: the code and the severity, checked, and the
+    # cause the database's own code names (a code it did not send names none)
     severity = next((value for value in (fields.get('V'), fields.get('S')) if value in _SEVERITIES), 'FATAL')
-    return _Fail(sqlstate, LOGIN_FAILED, severity)
+    return _Refusal(sqlstate, login_failed_text(code) if sqlstate == code else LOGIN_FAILED, severity)
 
 
 # =============================================================================
@@ -1471,6 +1875,29 @@ def _pinned(upstream: Upstream, writer: Optional[asyncio.StreamWriter]) -> Upstr
     return dataclasses.replace(upstream, addresses=addresses, password='')
 
 
+def _hold(messages: List[Tuple[bytes, bytes]], held: int, kind: bytes, body: bytes) -> int:
+    """
+    Keep one of the database's messages before ReadyForQuery, within :data:`MAX_LOGIN_HELD` for them all.
+
+    Args:
+        messages: The messages held so far; this one is added.
+        held: Their bytes so far, each with its header.
+        kind: The message's type.
+        body: Its body.
+
+    Returns:
+        The bytes held, this message's included.
+
+    Raises:
+        _Fail: ``08P01`` when the messages come to more than :data:`MAX_LOGIN_HELD`.
+    """
+    held += 5 + len(body)
+    if held > MAX_LOGIN_HELD:
+        raise _Fail('08P01', 'the database sent too much before ReadyForQuery')
+    messages.append((kind, body))
+    return held
+
+
 def _draw_cancel_key() -> Tuple[int, bytes]:
     """
     A random cancel key for a node, from :mod:`secrets`; by a module name so a test can script it.
@@ -1542,15 +1969,214 @@ __all__: List[str] = [
     'CANCEL_REQUEST',
     'GSSENC_REQUEST',
     'LOGIN_FAILED',
+    'LOGIN_FAILED_BY_SQLSTATE',
     'LOGIN_FAILED_SQLSTATE',
     'LOGIN_TIMEOUT',
     'MAX_CANCEL_FORWARDS',
     'MAX_DERIVATIONS',
     'MAX_SCRAM_ITERATIONS',
+    'NO_PASSWORD',
     'PRE_PROOF_CUT',
     'PROTOCOL',
     'PROTOCOL_3_0',
     'SCRAM_TOO_COSTLY',
     'SSL_REQUEST',
     'PostgresTerminator',
+    'login_failed_text',
+    'session_suits',
+    'try_next_host',
 ]
+
+
+# =============================================================================
+# A CONNECTION'S TEST (postgres item 14)
+# =============================================================================
+
+#: The application name a connection's Test logs in with, so a database's own log can tell it apart.
+PROBE_APPLICATION = 'rocketride-connection-test'
+
+
+async def probe(
+    lane: LoginLane,
+    upstream: Upstream,
+    statements: Sequence[bytes],
+    *,
+    tried: Optional[List[Tuple[str, Optional[str]]]] = None,
+    ran: Optional[List[Optional[str]]] = None,
+) -> List[Optional[str]]:
+    """
+    Log in to a database exactly as a run does, run each statement, and log out (a connection's Test).
+
+    The lane's own steps: :meth:`LoginLane.open` (the checked addresses, the
+    type's connect timeout), the TLS policy, the startup as the connection's
+    user, the database's own login (SCRAM, MD5 or cleartext, as for a run,
+    deriving through :meth:`LoginLane.derive`), then each statement as a
+    simple query, then Terminate.
+
+    A host list is walked as the terminator walks it: :func:`host_order`
+    (prefer-standby's two passes), :func:`try_next_host` to skip a host and
+    :func:`session_suits` for a server that is not the kind asked for, so a
+    Test passes exactly where a run's login would: each host's login after
+    its TCP connect within :meth:`LoginLane.host_bound` (``upstream_timeout``
+    past it), and a host found gone in a first pass not tried in the second.
+    The statements run on the host that answered.
+
+    Args:
+        lane: The login lane (its ``open``, ``host_bound`` and ``derive``).
+        upstream: Where and as whom (``LoginLane.upstream_for``), a host
+            list's other hosts in its ``alternates``.
+        statements: The statements to run, each one simple query.
+        tried: Filled as the walk goes, so a Test cut off by its time still
+            says what it reached: ``(host:port, why it was skipped)`` per host
+            tried, why None for the one that answered.
+        ran: Filled as each statement finishes, so a Test cut off by its
+            time still has the answers of the statements that finished.
+
+    Returns:
+        Per statement, None when it ran, else the SQLSTATE it failed with;
+        never the database's message.
+
+    Raises:
+        LoginRefused: The lane's own codes (``upstream_unreachable``,
+            ``upstream_timeout``, ``tls_required``, ``tls_failed``,
+            ``no_password``), ``login_refused`` with the
+            database's SQLSTATE and the lane's fixed words when it refused the
+            login, ``upstream_lost`` when it broke off; for a host list,
+            ``login_refused`` with the SQLSTATE of the last host that answered
+            and refused (no such database there), ``upstream_unreachable`` when no host answered and
+            ``no_suitable_host`` when none was the server asked for, as the
+            terminator says them.
+    """
+    tried = [] if tried is None else tried
+    single = not upstream.alternates
+    skipped = False
+    refused: Optional[_Refusal] = None
+    # A host found gone in prefer-standby's first pass is not waited on again in its second (as a run's walk)
+    gone: Set[Tuple[str, int]] = set()
+    tries = list(host_order(upstream))
+    for index, (wanted, candidate) in enumerate(tries):
+        if (candidate.host, candidate.port) in gone:
+            continue
+        where = _host_words(candidate)
+        writer: Optional[asyncio.StreamWriter] = None
+        # Once the TCP connect is up, the socket is closed however the host's turn ends: a skip, a refusal, the
+        # statements' end, or the Test's own time cancelling the probe mid-login (which still propagates)
+        try:
+            try:
+                reader, writer = await lane.open(candidate)
+                # Everything after the TCP connect within the host's own bound, as a run's login
+                suits = await _within_host(
+                    lane.host_bound(candidate), candidate, _probe_host(lane, reader, writer, candidate, wanted)
+                )
+            except (LoginRefused, _Fail, OSError, asyncio.IncompleteReadError) as error:
+                if _ends_walk(single, index == len(tries) - 1, error):
+                    raise _probe_refusal(error) from None
+                tried.append((where, _probe_refusal(error).message))
+                skipped = True
+                if isinstance(error, _Refusal):
+                    refused = error
+                if _host_gone(error):
+                    gone.add((candidate.host, candidate.port))
+                continue
+            if not suits:
+                # It answered, but is not the server asked for
+                tried.append((where, f'is not a {wanted} server'))
+                continue
+            tried.append((where, None))
+            try:
+                return await _probe_statements(reader, writer, statements, [] if ran is None else ran)
+            except (asyncio.IncompleteReadError, ConnectionError, OSError, _Fail):
+                raise LoginRefused('upstream_lost', 'The database closed the connection during the test') from None
+        finally:
+            if writer is not None:
+                writer.close()
+    if refused is not None:
+        # As the terminator says it: a host that answered and refused, its SQLSTATE
+        raise _probe_refusal(refused)
+    if skipped and upstream.target_session_attrs == 'any':
+        raise LoginRefused('upstream_unreachable', 'No host of the connection answers')
+    raise LoginRefused(
+        'no_suitable_host', f'No host of the connection is a {upstream.target_session_attrs} server that answers'
+    )
+
+
+async def _probe_host(
+    lane: LoginLane, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, upstream: Upstream, wanted: str
+) -> bool:
+    """
+    One host's login for a Test once its TCP connection is up, and whether it is the server ``wanted`` asks for.
+
+    Raises:
+        LoginRefused, _Fail, OSError, asyncio.IncompleteReadError: as a run's login on one host raises them.
+    """
+    messages = await _probe_login(lane, reader, writer, upstream)
+    return wanted == 'any' or await session_suits(reader, writer, messages, wanted, upstream, [upstream.password])
+
+
+def _host_words(upstream: Upstream) -> str:
+    """One host as a Test names it to the connection's owner: ``host:port``, an IPv6 address bracketed."""
+    host = f'[{upstream.host}]' if ':' in upstream.host else upstream.host
+    return f'{host}:{upstream.port}'
+
+
+def _probe_refusal(error: BaseException) -> LoginRefused:
+    """What one host's failed login is, in the lane's words: its own refusal, the database's, or a break."""
+    if isinstance(error, LoginRefused):
+        return error
+    if isinstance(error, _Fail):
+        return LoginRefused('login_refused', f'{error.message} (SQLSTATE {error.sqlstate})')
+    return LoginRefused('upstream_lost', 'The database closed the connection during the test')
+
+
+async def _probe_login(
+    lane: LoginLane, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, upstream: Upstream
+) -> List[Tuple[bytes, bytes]]:
+    """
+    One host's login for a Test: TLS, the startup, the database's login, its messages up to ReadyForQuery.
+
+    Raises:
+        LoginRefused, _Fail, OSError, asyncio.IncompleteReadError: as a run's login on one host raises them.
+    """
+
+    async def derive(password: bytes, salt: bytes, iterations: int) -> bytes:
+        # the lane's one derivation slot pool, a run's logins' too (_pbkdf2 read now, for a test's stand-in)
+        return await lane.derive(functools.partial(_pbkdf2, 'sha256', password, salt, iterations))
+
+    await _negotiate_tls(reader, writer, upstream)
+    writer.write(_startup_message(upstream, {'application_name': PROBE_APPLICATION}))
+    await writer.drain()
+    await _authenticate(reader, writer, upstream, [upstream.password], derive)
+    # the database's messages up to ReadyForQuery; a refusal here is the login's too
+    messages: List[Tuple[bytes, bytes]] = []
+    held = 0
+    while True:
+        kind, body = await _upstream_message(reader)
+        if kind == b'E':
+            raise _upstream_refusal(upstream, body, [upstream.password])
+        held = _hold(messages, held, kind, body)
+        if kind == b'Z':
+            return messages
+
+
+async def _probe_statements(
+    reader: asyncio.StreamReader,
+    writer: asyncio.StreamWriter,
+    statements: Sequence[bytes],
+    states: List[Optional[str]],
+) -> List[Optional[str]]:
+    """Each statement as one simple query, its SQLSTATE or None added to ``states`` as it finishes, then Terminate."""
+    for statement in statements:
+        writer.write(_message(b'Q', statement + b'\x00'))
+        await writer.drain()
+        state: Optional[str] = None
+        while True:
+            kind, body = await _upstream_message(reader)
+            if kind == b'E' and state is None:
+                sent = _error_fields(body).get('C', '')
+                state = sent if _SQLSTATE.fullmatch(sent) else 'XX000'
+            if kind == b'Z':
+                break
+        states.append(state)
+    writer.write(_message(b'X', b''))
+    await writer.drain()
+    return states

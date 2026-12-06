@@ -26,7 +26,7 @@
 """
 Shared plumbing for the GoHighLevel tool mixins.
 
-Holds the credential and location accessors, the read-only gate, the ``Version`` resolver,
+Holds the connection and location accessors, the read-only gate, the ``Version`` resolver,
 the pagination builders and the small schema helpers every group module uses, so the tool
 definitions themselves stay readable.
 
@@ -716,15 +716,14 @@ def upsert_result(payload: Any, key: str, cleaner) -> dict:
 
 
 class GoHighLevelToolsBase:
-    """Credential access, request helpers, and the read-only gate.
+    """Connection access, request helpers, and the read-only gate.
 
-    Every group mixin inherits from this; ``IInstance`` supplies ``IGlobal``.
+    Every group mixin inherits from this; ``IInstance`` supplies ``IGlobal``, whose session
+    reaches GoHighLevel through the node's connection at the egress proxy. The node holds no
+    token: the proxy writes the connection's into each request.
     """
 
-    # -- credentials and scope --------------------------------------------
-
-    def _token(self) -> str:
-        return self.IGlobal.token
+    # -- scope ------------------------------------------------------------
 
     def _location(self) -> str:
         """Configured sub-account id.
@@ -779,10 +778,38 @@ class GoHighLevelToolsBase:
     # -- requests ---------------------------------------------------------
 
     def _call(self, method: str, path: str, *, version: str | None = None, **kwargs: Any) -> Any:
-        return call(self._token(), method, path, version=self._version_for(path, version), **kwargs)
+        """One call on the control's session, under GoHighLevel's API at the proxy.
+
+        Args:
+            method: The HTTP method.
+            path: The API path.
+            version: The ``Version`` header, when the path's own is not the operation's.
+            **kwargs: As for :func:`call` (``params``, ``body`` ...).
+
+        Returns:
+            The parsed payload.
+        """
+        glb = self.IGlobal
+        return call(
+            glb.session, method, path, base_url=glb.base_url, version=self._version_for(path, version), **kwargs
+        )
 
     def _call_envelope(self, method: str, path: str, *, version: str | None = None, **kwargs: Any) -> Any:
-        return call_envelope(self._token(), method, path, version=self._version_for(path, version), **kwargs)
+        """:meth:`_call` without the JSON ``null`` normalisation (the raw ``request`` tool's).
+
+        Args:
+            method: The HTTP method.
+            path: The API path.
+            version: The ``Version`` header, when the path's own is not the operation's.
+            **kwargs: As for :func:`call_envelope`.
+
+        Returns:
+            The parsed body.
+        """
+        glb = self.IGlobal
+        return call_envelope(
+            glb.session, method, path, base_url=glb.base_url, version=self._version_for(path, version), **kwargs
+        )
 
     def _fetch(
         self,

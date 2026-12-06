@@ -423,7 +423,7 @@ def test_answer_carries_the_turn_token_usage():
     """
     from ai.web.metrics.metrics import metrics
 
-    metrics.reset()
+    metrics._reset()
     ii = _FakeIInstance()
     driver = _make_driver(_report_two_calls)
     driver.run_agent(ii, _FakeQuestion(), emit_answers_lane=True)
@@ -437,7 +437,7 @@ def test_answer_has_no_tokens_when_none_were_reported():
     """A run with no model call must not invent an empty grid."""
     from ai.web.metrics.metrics import metrics
 
-    metrics.reset()
+    metrics._reset()
     ii = _FakeIInstance()
     driver = _make_driver(_call_one_tool)
     driver.run_agent(ii, _FakeQuestion(), emit_answers_lane=True)
@@ -453,7 +453,7 @@ def test_a_prior_turn_does_not_bleed_into_the_next():
     """
     from ai.web.metrics.metrics import metrics
 
-    metrics.reset()
+    metrics._reset()
     driver = _make_driver(_report_two_calls)
 
     ii1 = _FakeIInstance()
@@ -475,7 +475,7 @@ def test_outer_agent_total_includes_sub_agent_calls():
     """
     from ai.web.metrics.metrics import metrics
 
-    metrics.reset()
+    metrics._reset()
     sub_driver = _make_driver(_report_two_calls)  # 2 calls: 30 in / 12 out
 
     def _outer_run(_driver, _context, _question):

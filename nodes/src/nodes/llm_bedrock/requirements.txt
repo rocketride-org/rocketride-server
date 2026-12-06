@@ -8,6 +8,8 @@ langchain
 # Version check of langchain-aws
 packaging
 
-# AWS SDK deps
-boto3
-botocore
+# AWS SDK deps. bedrock.py builds its client Config with auth_scheme_preference and
+# ignore_configured_endpoint_urls (R427), which an older botocore refuses; this floor is the
+# one langchain-aws 1.10 already asks of boto3
+boto3>=1.43.64
+botocore>=1.43.64

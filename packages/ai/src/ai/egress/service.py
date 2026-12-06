@@ -44,7 +44,9 @@ thread, loop and worker pool): an HTTP listener serving the HTTP relay with
 the WebSocket relay installed, behind the target guard that keeps it from ever
 being a forward proxy (:mod:`ai.egress.target`), and a CONNECT listener for
 open egress. Both ask one :class:`~ai.egress.identity.CachedIdentity` over a
-:class:`~ai.egress.task_identity.TaskIdentity`.
+:class:`~ai.egress.task_identity.TaskIdentity`. Starting it holds the relays'
+libraries' loggers (httpx, httpcore, hpack, grpc and the rest) at WARNING and
+redacts what they log (:mod:`ai.egress.http_logs`, R287 follow-up), and starts the WebSocket relay only on an httpcore it was tested with (R287).
 
 Only the spawn runtime is wired: docker and k8s add the address map and, under
 k8s, TLS with our CA (plan §2, §3) when they are, and the authority their
@@ -62,16 +64,19 @@ from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Mapping, Opti
 
 import httpx
 
-from .connect import DefaultPolicy, connect_handler, default_checker
+from .connect import TypeConnectPolicy, connect_handler, default_checker
 from .credential_types import CredentialTypes, credential_types
 from .core import DEFAULT_WORKERS, ProxyCore, ProxyCoreError
-from .grpc_relay import GrpcRelay
+from .grpc_relay import GrpcRelay, upstream_context
+from .http_logs import UntestedHttpcore, check_httpcore, quiet_http_logs
 from .http_relay import Meter, TlsClients, create_http_app, create_upstream_client
 from .identity import CachedIdentity
 from .label import Label
 from .login.lane import SERVED_PROTOCOLS, LoginLane
+from .trust import http_context, operator_roots
+from .upstream_proxy import proxy_settings
 from .target import TargetGuard
-from .task_identity import AccountStore, Holds, TaskIdentity
+from .task_identity import AccountStore, BindingOf, Holds, TaskIdentity
 from .ws_relay import SocketCuts, install_websocket_relay
 
 #: The listeners this service opens; a configured port is used as is, else the system picks one.
@@ -244,6 +249,7 @@ class EgressService:
         self,
         *,
         holds: Holds,
+        binding: Optional[BindingOf] = None,
         accounts: Optional[AccountStore] = None,
         types: Optional[CredentialTypes] = None,
         host: str = '127.0.0.1',
@@ -259,6 +265,10 @@ class EgressService:
             holds: ``holds(engine_id, control_id)``: whether that engine holds
                 that control now. It runs on the proxy's loop, so it must not
                 block and must be safe to call from the proxy's thread.
+            binding: ``binding(engine_id, correlation_id)``: the id of the
+                control a binding of that engine works for now, or None
+                (R396; ``TaskIdentity``). Under the same rules as ``holds``.
+                The server always passes it; None checks no binding.
             accounts: The account store (the keyring), or None until it exists;
                 without one every label is refused.
             types: The credential types: where each one's credential goes and
@@ -315,7 +325,7 @@ class EgressService:
 
         # Step 2: the identity exists before the proxy starts, so an engine can
         # be registered whenever the server launches one
-        self._tasks = TaskIdentity(holds=holds, accounts=accounts)
+        self._tasks = TaskIdentity(holds=holds, binding=binding, accounts=accounts)
         self._identity = CachedIdentity(self._tasks, ttl=IDENTITY_TTL)
 
         # Step 3: what start() builds; start, stop and the cache calls from the
@@ -340,15 +350,27 @@ class EgressService:
         Raises:
             ProxyCoreError: Already started, or a listener could not start; on
                 a failure everything already started is stopped again.
+            OperatorBundleError: RR_EGRESS_CA_BUNDLE names a path that does not
+                load (``trust.operator_roots``); nothing is started.
         """
         with self._lifecycle:
             # Step 1: one start per service
             if self._core is not None:
                 raise ProxyCoreError('The egress service is already started')
+            # The operator's CA bundles, read once: every upstream context trusts them beside its own roots
+            roots = operator_roots()
+            # The operator's outbound proxy (R368), read once: every upstream connection goes through it,
+            # on a hosted server too (Rod's decision a, upstream_proxy.HONOURED_WHEN_HOSTED)
+            proxy = proxy_settings()
             core = self._core = ProxyCore(workers=self._workers, name='egress')
             _raise_open_files()
 
             try:
+                # httpx, httpcore and hpack log the upstream requests' URLs and
+                # headers, which hold the keys the relays write: each library
+                # the relays use is held at WARNING, and what it logs at any
+                # level is redacted (R287 follow-up)
+                quiet_http_logs()
                 core.start()
 
                 # Step 2: the upstream clients, built on the proxy's loop where
@@ -357,10 +379,24 @@ class EgressService:
                 # address it connects to: a connection may name its own origin
                 async def make_clients() -> Tuple[httpx.AsyncClient, httpx.AsyncClient]:
                     private, refused = self._allow_private, self._extra_refused
+                    # each its own context (httpcore sets its ALPN on the context as it connects)
                     return (
-                        create_upstream_client(public_only=True, allow_private=private, extra_refused=refused),
                         create_upstream_client(
-                            http2=False, public_only=True, allow_private=private, extra_refused=refused
+                            public_only=True,
+                            allow_private=private,
+                            extra_refused=refused,
+                            verify=http_context(roots),
+                            proxy=proxy,
+                            roots=roots,
+                        ),
+                        create_upstream_client(
+                            http2=False,
+                            public_only=True,
+                            allow_private=private,
+                            extra_refused=refused,
+                            verify=http_context(roots),
+                            proxy=proxy,
+                            roots=roots,
                         ),
                     )
 
@@ -386,10 +422,12 @@ class EgressService:
                         allow_private=self._allow_private,
                         extra_refused=self._extra_refused,
                         verify=verify,
+                        proxy=proxy,
+                        roots=roots,
                     )
 
                 # Kept, so a connection's Test uses the same clients (R344 group 4b)
-                tls_clients = self._tls_clients = TlsClients(http_client, tls_factory)
+                tls_clients = self._tls_clients = TlsClients(http_client, tls_factory, roots)
                 app = create_http_app(
                     identity=self._identity,
                     types=self._types,
@@ -398,7 +436,19 @@ class EgressService:
                     tls_clients=tls_clients,
                 )
                 sockets = self._sockets = SocketCuts()
-                install_websocket_relay(app, identity=self._identity, types=self._types, client=ws_client, cuts=sockets)
+                # The WebSocket relay keeps no copy of a handshake key only
+                # through httpcore's internals (R287): on a version it was not
+                # tested with it is not started, and says why, rather than
+                # relaying sockets that may hold the key for their life. The
+                # HTTP relay does not depend on them and starts either way
+                try:
+                    check_httpcore()
+                except UntestedHttpcore as untested:
+                    _log.error('%s', untested)
+                else:
+                    install_websocket_relay(
+                        app, identity=self._identity, types=self._types, client=ws_client, cuts=sockets
+                    )
                 guard = TargetGuard(app)
                 http = core.add_http_app('http', guard, self._host, self._configured['http'])
                 guard.allow(own_authorities(self._engine_host, http.port))
@@ -406,7 +456,16 @@ class EgressService:
                 # Step 4: the CONNECT listener for open egress, under the default
                 # policy until E8 wires each org's own
                 handler = connect_handler(
-                    identity=self._identity, policy=DefaultPolicy(), checker=default_checker(self._extra_refused)
+                    identity=self._identity,
+                    # a label whose connection lists its hosts reaches those only (R295); any
+                    # other request under the default policy until E8 wires each org's own
+                    policy=TypeConnectPolicy(self._identity, self._types),
+                    checker=default_checker(self._extra_refused),
+                    # the operator's own proxy, as the nodes' libraries honoured it (R368)
+                    proxy=proxy,
+                    http_proxy=proxy_settings(for_scheme='http'),
+                    roots=roots,
+                    extra_refused=self._extra_refused,
                 )
                 connect = core.add_tcp_listener('connect', handler, self._host, self._configured['connect'])
 
@@ -423,6 +482,10 @@ class EgressService:
                         allow_private=self._allow_private,
                         # the cluster's own ranges, refused as on every other lane (R98 item 32)
                         extra_refused=self._extra_refused,
+                        # the system's roots and the operator's bundles; a connection's CA beside them
+                        context=upstream_context(roots=roots),
+                        roots=roots,
+                        proxy=proxy,
                     )
                     grpc_port['grpc'] = core.add_tcp_listener(
                         'grpc',
@@ -441,6 +504,8 @@ class EgressService:
                     allow_private=self._allow_private,
                     hosted=self._hosted,
                     extra_refused=self._extra_refused,
+                    # the operator's bundles trusted beside the system's; never its proxy (LoginLane's docstring)
+                    roots=roots,
                 )
                 login_host = '127.0.0.1' if self._host == 'localhost' else self._host
                 logins = {}
@@ -472,7 +537,7 @@ class EgressService:
     def _shutdown(self) -> None:
         """Close the clients, then stop the core; the caller holds the lifecycle lock."""
         # Step 1: nothing running
-        core, clients, sweeper = self._core, self._clients, self._sweeper
+        core, clients, sweeper, tls_clients = self._core, self._clients, self._sweeper, self._tls_clients
         self._core, self._clients, self._ports, self._sweeper = None, (), {}, None
         self._lane, self._grpc, self._sockets, self._tls_clients = None, None, None, None
         if core is None:
@@ -483,10 +548,16 @@ class EgressService:
             core.call_soon(sweeper.cancel)
 
         # Step 3: the clients, so a long stream still open ends now
-        # rather than holding the listener's close for its full wait
+        # rather than holding the listener's close for its full wait: the
+        # shared ones, and each connection's own CA's or with the check off (O7)
         for client in clients:
             try:
                 core.call(client.aclose(), _CALL_WAIT)
+            except Exception:
+                pass
+        if tls_clients is not None:
+            try:
+                core.call(tls_clients.aclose(), _CALL_WAIT)
             except Exception:
                 pass
         core.stop()
@@ -568,8 +639,9 @@ class EgressService:
 
         What it does not stop is what is already under way: work the loop
         had queued runs first, and a grant served from the cache there is
-        served without ``holds`` being asked (a cache hit asks nothing), so a
-        released hold's grant can serve in it as well as a changed account's.
+        served after ``holds`` and ``binding`` are asked (a cache hit asks
+        both, R396, before it serves), so a changed account's grant can serve
+        in it.
         That window is the one the waiting form had too (the loop ran its
         queued work before the change then as well); only the caller no
         longer waits through it. An HTTP request that already holds its grant
@@ -718,6 +790,8 @@ class EgressService:
         *,
         listing: bool = False,
         audit: Callable[[str], None] = lambda _line: None,
+        release: Callable[[], None] = lambda: None,
+        needs: Sequence[str] = (),
     ) -> Dict[str, Any]:
         """
         Run a connection's Test on the proxy's loop, with the listener's upstream client and TLS clients (R344 group 4b).
@@ -730,6 +804,13 @@ class EgressService:
             targets: The targets a scoped test is run for.
             listing: Run the type's ``testList``.
             audit: Where each request's audit line goes, marked as a test.
+            release: Called exactly once on the server's loop, when the Test
+                no longer holds the connection: as it ends, or, when a gRPC
+                call's worker thread outlives it (its time ran out, or the
+                Test was cancelled), once the last such thread has ended. The
+                caller releases its one-at-a-time guard there (R357).
+            needs: What the node the Test runs for needs of its database
+                (``pgvector``); none for a connection's own Test.
 
         Returns:
             The Test's answer.
@@ -740,11 +821,14 @@ class EgressService:
         """
         from .connection_test import row_grants, run_connection_test
 
+        server_loop = asyncio.get_running_loop()
         core, clients = self._core, self._clients
         if core is None or clients is None:
+            release()
             raise ProxyCoreError('The egress proxy is not running')
         ctype = self._types.get(provider)
         if ctype is None:
+            release()
             raise ValueError(f'The egress proxy knows no {provider!r} credential type')
 
         # A gRPC test's relay is made as the listener's is: the same upstream TLS, destinations and token flow
@@ -762,21 +846,47 @@ class EgressService:
                     extra_refused=served.extra_refused,
                     resolver=served.resolver,
                     context=served.context,
+                    roots=served.roots,
+                    proxy=served.proxy,
                 )
 
-        pending = asyncio.run_coroutine_threadsafe(
-            run_connection_test(
-                ctype,
-                targets,
-                grant_for=row_grants(ctype, row_id),
-                client=clients[0],
-                tls_clients=self._tls_clients,
-                grpc_relay=grpc_relay,
-                listing=listing,
-                audit=audit,
-            ),
-            core.loop,
-        )
+        async def guarded() -> Dict[str, Any]:
+            # On the proxy's loop: the Test, then the release, once every worker it left has ended
+            lingering: List['asyncio.Future[Any]'] = []
+            try:
+                return await run_connection_test(
+                    ctype,
+                    targets,
+                    grant_for=row_grants(ctype, row_id),
+                    client=clients[0],
+                    tls_clients=self._tls_clients,
+                    grpc_relay=grpc_relay,
+                    listing=listing,
+                    audit=audit,
+                    linger=lingering.append,
+                    lane=self._lane,
+                    needs=needs,
+                )
+            finally:
+                left = [worker for worker in lingering if not worker.done()]
+                if not left:
+                    server_loop.call_soon_threadsafe(release)
+                else:
+                    remaining = [len(left)]
+
+                    def ended(_worker: Any) -> None:
+                        remaining[0] -= 1
+                        if remaining[0] == 0:
+                            server_loop.call_soon_threadsafe(release)
+
+                    for worker in left:
+                        worker.add_done_callback(ended)
+
+        try:
+            pending = asyncio.run_coroutine_threadsafe(guarded(), core.loop)
+        except BaseException:
+            release()
+            raise
         return await asyncio.wrap_future(pending)
 
     def task_file_block(self, token: str, runtime: str = 'spawn') -> Dict[str, Any]:

@@ -40,6 +40,7 @@ target resolution, the scope walk, the entitlement checks) runs for real.
 
 import io
 import json
+import re
 import zipfile
 from types import SimpleNamespace
 
@@ -48,6 +49,9 @@ import pytest
 from ai.account import account as account_singleton
 from ai.account import manifest_push
 from ai.account.app_deploy import (
+    _APP_DONE_SESSION_CHANGED,
+    _APP_READ_SESSION_CHANGED,
+    _APP_SESSION_CHANGED,
     _REPLY_MAX_CHARS,
     _rail_entry,
     artifact_file_url,
@@ -540,6 +544,28 @@ def test_pipes_of_zip_lists_every_runnable_pipe_at_its_zip_path():
     ]
 
 
+def test_pipe_record_is_the_record_pipes_of_zip_gives_each_file():
+    """ONE rule for a deploy's zip and the platform seeder's source folder (R303): the same record per file."""
+    from ai.account.app_deploy import pipe_record, pipes_of_zip
+
+    files = {
+        'app/pipelines/summarize.pipe': _SUMMARIZE_PIPE.encode(),
+        'shared/flat.pipe': _SHARED_PIPE.encode(),
+        'app/pipelines/broken.pipe': b'{not json',
+        'app/pipelines/nameless.pipe': json.dumps({'pipeline': {'components': []}}).encode(),
+        'app/pipelines/listed.pipe': json.dumps([{'project_id': 'not-an-object'}]).encode(),
+    }
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, 'w') as archive:
+        for path, raw in files.items():
+            archive.writestr(path, raw)
+
+    records = [pipe_record(path, raw) for path, raw in files.items()]
+
+    assert records[2:] == [None, None, None]
+    assert pipes_of_zip(zipfile.ZipFile(io.BytesIO(buffer.getvalue()))) == [r for r in records if r is not None]
+
+
 @pytest.mark.asyncio
 async def test_add_records_the_versions_pipes_and_a_client_sent_list_never_stands(registry, content_store):
     """metadata.pipes is the server's, listed from the zip, written after the caller's metadata (R252)."""
@@ -598,6 +624,224 @@ async def test_add_rejects_unsafe_zip_entries(registry, content_store):
     assert result['success'] is False
     assert 'unsafe path' in result['message']
     assert _written(content_store) == {}
+
+
+#: Paths the env-file rule refuses: every spelling of a developer .env file (R456)
+_ENV_FILES = (
+    '.env',
+    '.env.local',
+    '.env.production',
+    '.ENV',
+    '.env ',
+    '.env.',
+    'prod.env',
+    '.flaskenv',
+    '.envrc',
+    '.env-production',
+    '.env_local',
+    '.env~',
+    'apps/brandy-ui/.env.local',
+    'apps\\brandy-ui\\.env',
+    'cfg/.env/x',
+    'cfg/.ENV/settings.json',
+    'cfg/.env/.env.example',
+    # The credentials files beside them (R469): exact names, any case, trailing dots/spaces trimmed
+    'apps/brandy-ui/.Dev.Vars ',
+    '.netrc.',
+)
+
+#: Paths the rule allows: the secret-free templates and names that only resemble an env file
+_NOT_ENV_FILES = (
+    # A token-free .npmrc is legitimate registry config, not refused by name (R469)
+    '.npmrc',
+    '.env.example',
+    '.env.sample',
+    '.ENV.TEMPLATE',
+    'apps/brandy-ui/.env.example',
+    '.environment',
+    '.envoy.yaml',
+    'environment.ts',
+    'src/env.ts',
+    'envs/prod.json',
+    '',
+)
+
+
+@pytest.mark.parametrize('path', _ENV_FILES)
+def test_is_env_file_names_every_spelling_of_a_env_file(path):
+    """Any case, trailing dots and spaces, either separator, and anything under a .env folder."""
+    from ai.account.file_store import is_env_file
+
+    assert is_env_file(path) is True
+
+
+@pytest.mark.parametrize('path', _NOT_ENV_FILES)
+def test_is_env_file_allows_the_templates_and_lookalikes(path):
+    """``.env.example`` and friends are secret-free; ``.environment`` and ``environment.ts`` are not env files."""
+    from ai.account.file_store import is_env_file
+
+    assert is_env_file(path) is False
+
+
+@pytest.mark.parametrize('entry', ['apps/brandy-ui/.Dev.Vars ', '.netrc.', '.netrc'])
+def test_a_credentials_file_is_refused_as_what_it_is(entry):
+    """``.dev.vars`` and ``.netrc`` are refused by name, but the refusal never calls them .env files (R469)."""
+    from ai.account.app_deploy import env_file_refusal
+
+    assert env_file_refusal(entry) == (
+        f'{entry} is a credentials file: uploads never include it. Remove it or add it to .gitignore. '
+        'Credentials live in Agent Connections.'
+    )
+
+
+def test_a_env_file_keeps_the_env_file_refusal():
+    """The .env family keeps its own wording (R456)."""
+    from ai.account.app_deploy import env_file_refusal
+
+    assert env_file_refusal('apps/brandy-ui/.env.local') == _env_refusal('apps/brandy-ui/.env.local')
+
+
+def _env_refusal(entry):
+    """The refusal every door and packer words for an upload carrying a .env file (R456).
+
+    A credentials file (``.dev.vars``, ``.netrc``) gets its own wording (R469).
+    """
+    if re.split(r'[\\/]', entry)[-1].rstrip('. ').lower() in ('.dev.vars', '.netrc'):
+        return (
+            f'{entry} is a credentials file: uploads never include it. Remove it or add it to .gitignore. '
+            'Credentials live in Agent Connections.'
+        )
+    return (
+        f'{entry} is a .env file: uploads never include .env files. Remove it or add it to .gitignore. '
+        'Credentials live in Agent Connections; public build-time settings do not come from .env files; '
+        "put them in the app's own source (a config module)."
+    )
+
+
+def _raw_zip(entries):
+    """An app source zip whose extra entry names are written VERBATIM.
+
+    ``zipfile`` rewrites ``os.sep`` to ``/`` when it builds a ``ZipInfo``
+    from a name (so on Windows ``writestr('a\\\\b')`` stores ``a/b``);
+    setting ``filename`` after construction keeps a backslash or a
+    trailing slash exactly as a hand-made zip would carry it. A name
+    listed twice is written twice (a duplicate entry).
+
+    Args:
+        entries: ``[(name, content)]`` in zip order.
+
+    Returns:
+        The zip bytes.
+    """
+    import warnings
+
+    buffer = io.BytesIO(_app_zip())
+    with zipfile.ZipFile(buffer, 'a') as archive, warnings.catch_warnings():
+        warnings.simplefilter('ignore')  # zipfile warns on a duplicate name
+        for name, content in entries:
+            info = zipfile.ZipInfo('placeholder')
+            info.filename = name
+            archive.writestr(info, content)
+    return buffer.getvalue()
+
+
+def _entry_as_read(data, name):
+    """The entry name as the server's ``zipfile`` reads it back (Windows turns ``\\\\`` into ``/``)."""
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        return next(n for n in archive.namelist() if n.replace('\\', '/') == name.replace('\\', '/'))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('entry', _ENV_FILES)
+async def test_add_refuses_an_upload_carrying_a_env_file(registry, content_store, entry):
+    """A zip carrying a .env file is refused whole, naming the entry, before any row or byte is stored (R456).
+
+    Backslash names are written verbatim (``_raw_zip``), so the door sees
+    them as a hand-made zip carries them on every platform.
+    """
+    conn = _FakeConn()
+    data = _raw_zip([(entry, 'OPENAI_API_KEY=sk-secret')])
+    result = await handle_app_add(conn, _add_request(data=data))
+
+    assert result['success'] is False
+    assert result['message'] == _env_refusal(_entry_as_read(data, entry))
+    assert registry.publish_calls == []
+    assert _written(content_store) == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'entries, named',
+    [
+        # A directory entry named .env (trailing slash): the folder alone is refused
+        ([('cfg/.env/', '')], 'cfg/.env/'),
+        # Backslash separators all the way down, under a .env folder
+        ([('cfg\\.env\\settings.json', '{}')], 'cfg\\.env\\settings.json'),
+        # The same .env entry twice: refused by name, not passed on the second copy
+        ([('.env.local', 'A=1'), ('.env.local', 'A=2')], '.env.local'),
+        # A benign duplicate does not hide a .env file behind it
+        ([('src/util.ts', 'x'), ('src/util.ts', 'y'), ('prod.env', 'A=1')], 'prod.env'),
+    ],
+)
+async def test_add_refuses_a_env_file_in_any_entry_shape(registry, content_store, entries, named):
+    """Directory entries, backslash names and duplicate entries are all read by the one rule (R456)."""
+    conn = _FakeConn()
+    data = _raw_zip(entries)
+    result = await handle_app_add(conn, _add_request(data=data))
+
+    assert result['success'] is False
+    assert result['message'] == _env_refusal(_entry_as_read(data, named))
+    assert registry.publish_calls == []
+    assert _written(content_store) == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('entry', ['.env::$DATA', '.env:x', 'src/a:b.ts', 'docs/README.md:Zone.Identifier'])
+async def test_add_refuses_an_entry_name_holding_a_colon_before_anything_is_stored(registry, content_store, entry):
+    """A ':' in an entry name is refused at the guard, not at the store write after a version is allocated."""
+    conn = _FakeConn()
+    result = await handle_app_add(conn, _add_request(data=_raw_zip([(entry, 'x')])))
+
+    assert result['success'] is False
+    assert result['message'] == f"{entry}: a file name may not contain ':'."
+    assert registry.publish_calls == []
+    assert _written(content_store) == {}
+
+
+@pytest.mark.parametrize(
+    'entry, message',
+    [
+        ('sample.env', _env_refusal('sample.env')),
+        ('docs/.env.local', _env_refusal('docs/.env.local')),
+        ('.env:x', ".env:x: a file name may not contain ':'."),
+    ],
+)
+def test_a_pipe_bundle_is_refused_by_the_same_guard(entry, message):
+    """The pipe-bundle door shares ``_zip_guard``: a hand-made bundle carrying a .env file or a ':' name is refused."""
+    import re
+
+    from ai.account.pipe_bundle import read_pipe_bundle
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, 'w') as archive:
+        archive.writestr('docBrain.pipe', json.dumps({'project_id': 'docBrain', 'name': 'Doc Brain', 'components': []}))
+        archive.writestr(entry, 'OPENAI_API_KEY=sk-secret')
+    with pytest.raises(ValueError, match=f'^{re.escape(message)}$'):
+        read_pipe_bundle(buffer.getvalue())
+
+
+@pytest.mark.asyncio
+async def test_add_accepts_the_env_templates(registry, content_store):
+    """The secret-free templates and lookalike names deploy and unpack like any source file."""
+    conn = _FakeConn()
+    files = {'.env.example': 'OPENAI_API_KEY=', '.environment': 'x', 'src/environment.ts': 'x', '.envoy.yaml': 'x'}
+    result = await handle_app_add(conn, _add_request(data=_app_zip(files=files)))
+
+    assert result['success'] is True, result
+    home = 'orgs/org1/files/.deployments/acme.brandy/v000001-shanew00'
+    writes = _written(content_store)
+    for name in files:
+        assert f'{home}/source/{name}' in writes
 
 
 @pytest.mark.asyncio
@@ -730,16 +974,17 @@ async def test_publish_refuses_a_version_whose_stored_manifest_no_entry_can_carr
 async def test_add_requires_a_developer_id(registry):
     """An org with no developer id owns no namespace and cannot deploy apps.
 
-    The refusal names the ways a user can actually register (the Deploy tab,
-    the npm CLI verb and both SDK spellings), never ``rrext_app
-    developer_register``, a subcommand ``rrext_app`` rejects (#2471).
+    The refusal names the ways a user can actually register (Rocket Builder
+    or the VS Code extension, the npm CLI verb and both SDK spellings), never
+    ``rrext_app developer_register``, a subcommand ``rrext_app`` rejects
+    (#2471).
     """
     conn = _FakeConn(developer_id=None)
     result = await handle_app_add(conn, _add_request(data=_app_zip()))
     assert result['success'] is False
     message = result['message']
     assert 'developer id' in message
-    assert 'Deploy tab' in message
+    assert 'Rocket Builder or the VS Code extension' in message
     assert 'npm CLI' in message
     assert 'rocketride app developer register <id>' in message
     assert 'registerDeveloper(id)' in message
@@ -2353,7 +2598,7 @@ def test_developer_id_required_names_the_ways_in():
     """One refusal for every door that needs a developer id (#3077)."""
     message = developer_id_required('Running a deployment')
     assert message.startswith('Running a deployment requires a registered developer id')
-    assert 'Deploy tab' in message
+    assert 'Rocket Builder or the VS Code extension' in message
     assert 'npm CLI' in message
     assert 'rocketride app developer register <id>' in message
     assert 'registerDeveloper(id)' in message
@@ -2494,3 +2739,147 @@ async def test_public_pages_gate_fails_closed_without_an_artifact_path(registry,
     result = await handle_deploy_app(dev, _platform_request('publish', version=1, target='@public'))
     assert result['success'] is False and 'no artifact path' in result['message']
     assert registry.set_calls == []
+
+
+# =============================================================================
+# ONE SESSION PER VERB (R324)
+# =============================================================================
+
+
+def _another_person():
+    """Another person's session in another org: what a second auth on the connection installs."""
+    return SimpleNamespace(
+        userId='u2',
+        displayName='User Two',
+        email='u2@example.com',
+        organization={'id': 'org2', 'teams': [], 'developerId': 'other'},
+    )
+
+
+def _refreshed(conn, **changes):
+    """The same person's session again (a token refresh), with ``changes`` to what it carries."""
+    fields = dict(vars(conn._account_info))
+    fields['organization'] = {**fields['organization'], **changes}
+    return SimpleNamespace(**fields)
+
+
+def _then_session(monkeypatch, name, conn, info):
+    """Once the registry call ``name`` answers, ``info`` holds the connection, as a second auth leaves it."""
+    original = getattr(account_singleton, name)
+
+    async def answered_then_replaced(*args, **kwargs):
+        result = await original(*args, **kwargs)
+        conn._account_info = info
+        return result
+
+    monkeypatch.setattr(account_singleton, name, answered_then_replaced, raising=False)
+
+
+@pytest.mark.asyncio
+async def test_a_publish_binds_nothing_once_another_person_holds_the_connection(registry, quiet_push, monkeypatch):
+    registry.add_version(1, '1.0.0', publisher_id='u1')
+    conn = _FakeConn(teams=_TEAMS)
+    # The first await (the app's home org) answers, and another person signs in on the connection
+    _then_session(monkeypatch, 'deployments_versions', conn, _another_person())
+
+    result = await handle_deploy_app(conn, _request('publish', version=1, target='@me'))
+
+    assert result == {'success': False, 'message': _APP_SESSION_CHANGED}
+    assert registry.set_calls == []
+    assert quiet_push == []
+
+
+@pytest.mark.asyncio
+async def test_a_publish_made_before_the_session_changed_names_its_own_session_and_answers_no_one(
+    registry, quiet_push, monkeypatch
+):
+    registry.add_version(1, '1.0.0', publisher_id='u1')
+    conn = _FakeConn(teams=_TEAMS)
+    _then_session(monkeypatch, 'publish_set', conn, _another_person())
+
+    result = await handle_deploy_app(conn, _request('publish', version=1, target='@me'))
+
+    # The binding stands, for the person who asked, and their manifest is refreshed, never the next person's
+    assert registry.set_calls[0]['audience'] == {'type': 'user', 'id': 'u1', 'name': 'User One'}
+    assert quiet_push == [{'user_id': 'u1', 'source': 'app-publish'}]
+    # The next person gets no row: a refusal saying the change was made
+    assert result == {'success': False, 'message': _APP_DONE_SESSION_CHANGED}
+
+
+@pytest.mark.asyncio
+async def test_a_refresh_of_the_same_persons_session_with_the_same_rights_still_publishes(
+    registry, quiet_push, monkeypatch
+):
+    registry.add_version(1, '1.0.0', publisher_id='u1')
+    conn = _FakeConn(teams=_TEAMS)
+    _then_session(monkeypatch, 'deployments_versions', conn, _refreshed(conn))
+
+    result = await handle_deploy_app(conn, _request('publish', version=1, target='@me'))
+
+    assert result['success'] is True
+    assert len(registry.set_calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_refresh_that_takes_a_team_away_is_a_change(registry, quiet_push, monkeypatch):
+    registry.add_version(1, '1.0.0', publisher_id='u1')
+    conn = _FakeConn(teams=_TEAMS)
+    _then_session(monkeypatch, 'deployments_versions', conn, _refreshed(conn, teams=[]))
+
+    result = await handle_deploy_app(conn, _request('publish', version=1, target='@me'))
+
+    assert result == {'success': False, 'message': _APP_SESSION_CHANGED}
+    assert registry.set_calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_read_goes_only_to_the_session_that_asked(registry, monkeypatch):
+    registry.add_version(1, '1.0.0', publisher_id='u1')
+    conn = _FakeConn(teams=_TEAMS)
+    _then_session(monkeypatch, 'deployments_versions', conn, _another_person())
+
+    result = await handle_deploy_app(conn, _request('versions'))
+
+    assert result == {'success': False, 'message': _APP_READ_SESSION_CHANGED}
+
+
+@pytest.mark.asyncio
+async def test_an_error_naming_the_apps_versions_goes_only_to_the_session_that_asked(registry, quiet_push, monkeypatch):
+    registry.add_version(1, '1.0.0', publisher_id='u1')
+    conn = _FakeConn(teams=_TEAMS)
+    _then_session(monkeypatch, 'deployments_versions', conn, _another_person())
+
+    # Version 9 does not exist: the asker would hear so, the next person hears only that the session changed
+    result = await handle_deploy_app(conn, _request('publish', version=9, target='@team'))
+
+    assert result == {'success': False, 'message': _APP_SESSION_CHANGED}
+
+
+@pytest.mark.asyncio
+async def test_a_deploy_writes_every_row_as_the_deploying_session_and_answers_no_one_after_it(
+    registry, content_store, monkeypatch
+):
+    from ai.modules.task.types import SessionChanged
+
+    registry.add_version(1, '1.0.0', state='submit')
+    actors = []
+    set_state = account_singleton.set_artifact_state
+
+    async def recorded(org_id, project_id, version, new_state, actor):
+        actors.append((org_id, version, actor['userId']))
+        return await set_state(org_id, project_id, version, new_state, actor)
+
+    monkeypatch.setattr(account_singleton, 'set_artifact_state', recorded, raising=False)
+    conn = _FakeConn()
+    # The version is allocated, and another person signs in before its content, review and build
+    _then_session(monkeypatch, 'deployments_publish', conn, _another_person())
+
+    with pytest.raises(SessionChanged) as refused:
+        await handle_app_add(conn, _add_request(data=_app_zip()))
+
+    assert str(refused.value) == _APP_DONE_SESSION_CHANGED
+    # The version and the withdrawn review are the deploying person's, in their org
+    assert registry.publish_calls[0]['actor']['userId'] == 'u1'
+    assert actors == [('org1', 1, 'u1')]
+    states = {int(v['version']): str(v['state']) for v in registry.versions}
+    assert states == {1: 'private', 2: 'private'}

@@ -93,6 +93,15 @@ def test_a_section_that_cannot_be_used_is_refused(section):
         NodeGateway.from_task({'egress': section})
 
 
+def test_the_proxy_origins_are_each_listeners_scheme_host_and_port_and_hold_no_token():
+    # what the engine-wide botocore hook (R401) names the binding to, and nothing else
+    origins = _gateway().proxy_origins()
+    assert origins == {('http', '127.0.0.1', 7480), ('http', '127.0.0.1', 7489), ('http', '127.0.0.1', 7481)}
+    assert TOKEN not in repr(origins)
+    # an IPv6 host as the hooks read a URL's: no brackets
+    assert _gateway(host='::1', ports={'http': 7480}).proxy_origins() == {('http', '::1', 7480)}
+
+
 # ==== credential and db_url =====================================================
 
 

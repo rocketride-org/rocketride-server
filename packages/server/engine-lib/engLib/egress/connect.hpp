@@ -34,7 +34,10 @@
 // instead, as ai.egress.client.open_egress_client sends it:
 //
 //  - the CONNECT carries `Proxy-Authorization: Bearer <label>` and
-//    `x-rr-engine: <token>` (ai/egress/connect.py), so the proxy knows the
+//    `x-rr-engine: <token>`, and `x-rr-binding: <correlationId>`, the
+//    binding current on the thread, or `-` when none is (R396;
+//    egress::sentBinding)
+//    (ai/egress/connect.py), so the proxy knows the
 //    control asking. Today its listener runs DefaultPolicy
 //    (ai/egress/service.py): it refuses a request with no label (outside
 //    the platform hosts), a label the calling engine does not hold, and a
