@@ -210,6 +210,39 @@ Like every warn rule it reads only the blocks that take effect: a key held in a
 profile the pipe does not select is removed with the converter's own warning,
 which names the keys it removed from such blocks, not with this notice.
 
+A `dropped` entry is a key, dropped always, or an object that drops its key
+only where a condition holds:
+
+```jsonc
+"dropped": ["serverbase", { "key": "token", "when": { "credentialMap": [null] } }]
+```
+
+The `when` has the grammar of [`credentials.when`](#credentialswhen-one-auth-mode-on-a-connection)
+(root settings that are no parameter, a list of texts or `null` each) and is
+decided by the same function. A current pipe is judged on its config as
+stored; an old pipe on its config as the old node read it (the profile's
+values overlaid by the profile block and the top-level keys), since an old
+pipe holds its values in a profile block, not at the root; a `when` on the
+legacy selector key reads the profile the old pipe selects. Where the `when`
+holds, the key goes at the root and from the blocks that take effect (the
+selected profile's or branch's, a root selector's default branch a current
+config does not store), never from the block of a mode the config does not
+select, which keeps its settings for a switch back; and a `warn` rule on it
+gives its notice. A key the pipe holds encrypted (its path in
+`secureParameters.secure`) goes from that list too, as a plainly dropped
+key's path does: the whole block goes when no setting the node still declares
+is left in it, and the notice names the key and the connection to make for
+it, and says to rotate the key if the pipe was shared; when such a setting
+stays, the block stays and its ciphertext with it until the pipe is saved
+again, which the notice says too. Where the `when` is false, the key is a
+setting like any other: it is placed and kept, it is no sign of the old
+format, and no notice names it. So
+the key must still be a setting of the schema (a plain entry's key usually is
+not); the CI check (`test_task_convert`'s `_dropped_entry_problems`) refuses
+a conditional entry whose key the schema does not take, or whose `when` is
+malformed. Example, tool_github: a PAT pipe with a credential map keeps its
+token as before; one without a map loses it, with its secret notice.
+
 ## `credentials`: the node's connection type, and every place a type is pinned
 
 `"credentials": { "type": "<type>" }` makes the node hold no key: the egress
@@ -251,6 +284,82 @@ Change a type, or convert a node onto a new one, in one pass over:
    secret it holds (`grep -rn '"provider": "<node>"'` over the engine's and
    `packages/ai`'s tests) needs another holder once the node converts: the
    engine's `pipeline_config.cpp` uses a fixture service of its own for this.
+9. A node whose `credentials` carries a [`when`](#credentialswhen-one-auth-mode-on-a-connection):
+   its `services.json` pins each key the `when` names (a root setting, an enum
+   listing every text), and its tests cover a pipe in each mode (the
+   connection mode asks for a connection, every other mode runs with none);
+   `services.cpp` (item 6) holds the engine's shape check of `when`
+   (`checkWhen`); and
+   `packages/ai/tests/ai/modules/mcp/test_credentials_real_definitions.py`
+   walks every shipped services file and fails on a `when` the server would
+   refuse.
+
+## `credentials.when`: one auth mode on a connection
+
+A node's `credentials` block may carry `when`, which makes the declaration
+apply only to a node whose **resolved** config (its defaults with the
+`.pipe`'s values) holds, for every listed key, one of that key's values. It
+converts one auth mode of a node onto a connection while its other modes
+keep working with none:
+
+```jsonc
+"credentials": {
+  "type": "github",
+  "when": { "authType": ["pat"], "credentialMap": [null] }
+}
+```
+
+- **Keys** are ROOT settings of the node (a leaf at the top of its
+  `properties`, not in a group or a selector's branch), and never a
+  parameter (`"param": true`): the decision is made at validate and start
+  from the node's config, and a call's value would switch modes after the
+  connection was decided. **Values** are compared for equality, nothing
+  else: no expressions, no nesting.
+- **`null`** in a list means the key is absent or empty once resolved:
+  missing, `null`, `""`, whitespace only, `[]` or `{}`. Whitespace counts as
+  empty because the resolver keeps a string as stored (only a credential
+  type's secret is trimmed) and a node reads whitespace as no value. It may
+  sit beside texts: `["x", null]` holds for `"x"` or for an empty key.
+- **A `${ROCKETRIDE_X}` reference** is kept unexpanded when the server
+  decides, and it is a set value like any other, compared as its text: it is
+  never empty, so `null` does not hold for it, and no enum value is it. A
+  Slack pipe whose `webhookUrl` is `${ROCKETRIDE_SLACK_WEBHOOK_URL}` is in
+  webhook mode, so `{"webhookUrl": [null]}` does not apply to it.
+- **A secret setting** (`"secret": true`) is lifted into the pipe's encrypted
+  `secureParameters` when the pipe is saved, and the server never decrypts:
+  a key whose path the `secure` list names (and the tree does not hold) is
+  SET, an opaque value that no text and no `null` matches. So a `when` lists
+  only `[null]` for a secret setting (whether it is set): a Slack pipe saved
+  with its webhook URL stays in webhook mode.
+- **A config that does not resolve** (a pipe being edited) is read as
+  stored: each key's root value, else the schema default; a key the schema
+  declares with no default and the config does not set is empty, as the
+  resolver reads it. Only a key no schema declares and the config does not
+  hold cannot be determined, and such a key never rules the node out: the
+  declaration applies unless another key's known value does, so a node that
+  may need a connection is asked for one (fail closed).
+
+Well formed: `when` is a non-empty object; each key a non-empty name of a
+root setting that is no parameter; each value a non-empty list of distinct entries, each a
+non-empty text or `null`; for a setting with an `enum`, every text is one of
+its values; a setting that never holds text (a boolean, number, integer,
+array or object) and a secret setting list only `null`. The engine checks the
+shape at load (`services.cpp`, `checkWhen`); the server checks the keys and
+values against the node's schema (`task_credentials.read_when`) when the
+catalog and the node store load (each bad declaration logged), and refuses a
+bad one where any bad `credentials` block is refused.
+
+When the declaration does not apply, the node is exactly a node whose service
+declares no credential: no connection is asked, nothing is refused at
+validate or start, it is not in the run's requirements or in Settings ›
+Agent Connections, and a call to `self.server.credential()` is refused in
+words ("this node has no connection: its service declares none, or its
+configuration selects a mode that uses none; name the one to use"). One
+function decides (`task_credentials.node_credential`); the shell asks the
+server, never the services file.
+
+A node that uses `when` is pinned with the rest of its type: item 9 of the
+[checklist](#credentials-the-nodes-connection-type-and-every-place-a-type-is-pinned).
 
 ## Full example
 

@@ -208,10 +208,15 @@ class NodeServer:
         The node's own credential's resolved value.
 
         Raises:
-            GatewayError: The node has no credential of its own.
+            GatewayError: The node has no credential of its own: its service
+                declares none, or its config selects a mode its service's
+                ``credentials.when`` leaves out.
         """
         if self._account is None:
-            raise GatewayError('this node has no credential: its service declares none, so name the one to use')
+            raise GatewayError(
+                'this node has no connection: its service declares none, or its configuration selects '
+                'a mode that uses none; name the one to use'
+            )
         return self._account
 
     def db_url(self, account: Mapping[str, Any], database: str, scopes: Iterable[str] = (), **kwargs: Any) -> str:

@@ -153,7 +153,7 @@ def test_a_node_with_no_connection_builds_no_client(monkeypatch):
         IEndpoint=SimpleNamespace(endpoint=SimpleNamespace(bag={})), server=rocketlib.NodeServer(), chat=None
     )
 
-    with pytest.raises(rocketlib.GatewayError, match='no credential'):
+    with pytest.raises(rocketlib.GatewayError, match='has no connection'):
         IGlobal.beginGlobal(glb)
     assert glb.chat is None
 

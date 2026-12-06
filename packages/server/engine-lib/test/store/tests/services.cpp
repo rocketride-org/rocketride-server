@@ -1615,6 +1615,69 @@ TEST_CASE("store::Services::credentialTypes") {
         }
     }
 
+    SECTION("a node's when names the root settings its declaration applies for") {
+        // One auth mode of a node on a connection, its other modes on none:
+        // the engine takes the member and checks its shape; whether each key
+        // is a root setting of the node, and each text one its enum lists,
+        // is the server's check (task_credentials.read_when). A null is the
+        // setting absent or empty once resolved, alone or beside texts
+        for (const auto *block : {
+                 R"js({ "type": "qdrant", "when": { "collection": ["docs", "notes"] } })js",
+                 R"js({ "type": "qdrant", "when": { "collection": [null] } })js",
+                 R"js({ "type": "qdrant", "when": { "collection": ["docs", null] } })js",
+             }) {
+            INFO(block);
+            REQUIRE_NO_ERROR(
+                resolveDefinition(credentialNode(json::parse(block).value())));
+        }
+
+        for (const auto *block : {
+                 R"js({ "type": "qdrant", "when": "collection" })js",
+                 R"js({ "type": "qdrant", "when": ["collection"] })js",
+                 R"js({ "type": "qdrant", "when": {} })js",
+             }) {
+            INFO(block);
+            auto refused =
+                resolveDefinition(credentialNode(json::parse(block).value()));
+            REQUIRE_ERROR(refused, Ec::InvalidParam,
+                          "has \"when\" that is not an object of root setting "
+                          "to values");
+        }
+        REQUIRE_ERROR(
+            resolveDefinition(credentialNode(
+                R"js({ "type": "qdrant", "when": { "": ["docs"] } })js"_json)),
+            Ec::InvalidParam, "has \"when\" naming a setting with no name");
+        for (const auto *block : {
+                 R"js({ "type": "qdrant", "when": { "collection": "docs" } })js",
+                 R"js({ "type": "qdrant", "when": { "collection": [] } })js",
+                 R"js({ "type": "qdrant", "when": { "collection": [""] } })js",
+                 R"js({ "type": "qdrant", "when": { "collection": [7] } })js",
+                 R"js({ "type": "qdrant", "when": { "collection": ["docs", "docs"] } })js",
+                 R"js({ "type": "qdrant", "when": { "collection": [null, null] } })js",
+                 R"js({ "type": "qdrant", "when": { "collection": [false] } })js",
+             }) {
+            INFO(block);
+            auto refused =
+                resolveDefinition(credentialNode(json::parse(block).value()));
+            REQUIRE_ERROR(refused, Ec::InvalidParam,
+                          "has \"when\" whose \"collection\" is not a list of "
+                          "values, each non-empty text or null, and each once");
+        }
+
+        // A node that declares a type of its own may carry when too: read as
+        // the node's, never one of the type's keys
+        auto inlineWhen = ownType();
+        inlineWhen["when"] = R"js({ "collection": ["docs"] })js"_json;
+        auto declared = resolveDefinition(credentialNode(inlineWhen));
+        REQUIRE_NO_ERROR(declared);
+        CHECK_FALSE(declared->serviceSchema["credentials"].isMember("when"));
+        inlineWhen["when"] = R"js({ "collection": [] })js"_json;
+        REQUIRE_ERROR(resolveDefinition(credentialNode(inlineWhen)),
+                      Ec::InvalidParam,
+                      "has \"when\" whose \"collection\" is not a list of "
+                      "values, each non-empty text or null, and each once");
+    }
+
     SECTION("a node that declares a shared type again is refused") {
         auto again = ownType();
         again["type"] = "openai";

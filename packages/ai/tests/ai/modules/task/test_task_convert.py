@@ -1545,9 +1545,70 @@ def _scope_rule_problems(where: str, legacy: dict, service: dict, schema_of) -> 
     ]
 
 
+def _dropped_entry_problems(where: str, legacy: dict, service: dict, schema_of) -> list:
+    """
+    A malformed conditional ``legacy.dropped`` entry, read against the node's schema as the converter reads it (D15).
+
+    An entry is a key, dropped always, or ``{"key": ..., "when": {...}}``,
+    dropped only where its ``when`` holds. The ``when`` has a credentials
+    block's grammar (``task_credentials.read_when``: root settings of the
+    schema that are no parameter, a non-empty list of distinct texts or
+    null, each text one its enum lists), and the key is still a setting
+    of the schema: where the ``when`` is false the key is kept, and a key
+    the schema does not take would fail the config. The converter skips a
+    malformed entry, so its key would never be dropped.
+
+    Args:
+        where: The file, as the problems name it.
+        legacy: Its ``legacy`` block.
+        service: The whole services file (its ``protocol`` names the node).
+        schema_of: ``provider -> resolved schema or None``.
+
+    Returns:
+        The problems, one line each.
+    """
+    from ai.modules.task.task_credentials import read_when
+
+    entries = legacy.get('dropped')
+    conditional = [
+        (index, entry)
+        for index, entry in enumerate(entries if isinstance(entries, list) else [])
+        if isinstance(entry, dict)
+    ]
+    problems = [
+        f'{where} legacy.dropped[{index}]: neither a key nor {{key, when}}'
+        for index, entry in enumerate(entries if isinstance(entries, list) else [])
+        if not isinstance(entry, (str, dict))
+    ]
+    if not conditional:
+        return problems
+    schema = _schema_for_service(service, schema_of)
+    if schema is None:
+        return [*problems, f'{where}: no schema for {service.get("protocol")!r} to check legacy.dropped against']
+    leaves = task_convert._index_schema(schema).all_leaf_names()
+    for index, entry in conditional:
+        at = f'{where} legacy.dropped[{index}]'
+        key = entry.get('key')
+        if set(entry) != task_convert.DROPPED_ENTRY_MEMBERS:
+            problems.append(f'{at}: members {sorted(entry)}, not key and when')
+        if not isinstance(key, str) or not key:
+            problems.append(f'{at}: no string key')
+        elif key.split('.')[-1] not in leaves:
+            problems.append(f'{at}: key {key!r} is no setting of the schema, so it cannot be kept where when is false')
+        if entry.get('when') is None:
+            problems.append(f'{at}: no when')
+            continue
+        try:
+            read_when(entry['when'], schema, 'when')
+        except ValueError as error:
+            problems.append(f'{at}: {error}')
+    return problems
+
+
 def _refuse_rule_problems(root: Path, schema_of=_engine_schema) -> list:
     """
-    Every malformed ``legacy.refuse``, ``legacy.warn`` or ``legacy.scopeFromPaths`` rule under ``root``'s nodes.
+    Every malformed ``legacy.refuse``, ``legacy.warn`` or ``legacy.scopeFromPaths`` rule, or conditional
+    ``legacy.dropped`` entry, under ``root``'s nodes.
 
     Args:
         root: A repository root (``nodes/src/nodes/*/services*.json`` under it).
@@ -1569,6 +1630,7 @@ def _refuse_rule_problems(root: Path, schema_of=_engine_schema) -> list:
         problems.extend(_state_key_rule_problems(where, legacy, service))
         problems.extend(_scope_rule_problems(where, legacy, service, schema_of))
         problems.extend(_dotted_key_problems(where, legacy, service, schema_of))
+        problems.extend(_dropped_entry_problems(where, legacy, service, schema_of))
         if 'refuse' not in legacy:
             continue
         rules = legacy['refuse']
@@ -3002,3 +3064,651 @@ async def test_a_stored_pipe_with_its_dropped_key_encrypted_validates_and_starts
     config = run['components'][0]['config']
     assert config == {'schema_file': SCHEMA_FILE}
     assert node_config.resolve_node_config('landing_ai_extract', config)['schema_file'] == SCHEMA_FILE
+
+
+# =============================================================================
+# A conditional legacy.dropped entry (D15): a key dropped only where its when holds
+# =============================================================================
+
+#: The notice a pipe gets when its token went.
+TOKEN_GONE = 'this pipe held a personal access token, which a connection holds now: choose one for the node'
+
+#: tool_github's shape: a token under the pat branch, a credential map, and a per-call setting.
+GITHUB_SCHEMA = {
+    'capabilities': 0,
+    'params': [{'field': 'defaultRepo'}],
+    'properties': [
+        {
+            'name': 'authType',
+            'path': 'authType',
+            'type': 'string',
+            'default': 'pat',
+            'enum': {
+                'pat': {'properties': [{'name': 'token', 'path': 'pat.token', 'type': 'string', 'secret': True}]},
+                'app': {
+                    'properties': [
+                        {'name': 'appId', 'path': 'app.appId', 'type': 'string'},
+                        {'name': 'privateKey', 'path': 'app.privateKey', 'type': 'string', 'secret': True},
+                    ]
+                },
+            },
+        },
+        {
+            'name': 'credentialMap',
+            'path': 'credentialMap',
+            'type': 'array',
+            'secret': True,
+            'item': {'name': 'repository', 'type': 'string'},
+            'default': [],
+        },
+        {'name': 'defaultRepo', 'path': 'defaultRepo', 'type': 'string', 'default': ''},
+    ],
+}
+
+#: Its legacy block: the token goes only where no credential map holds the credentials.
+GITHUB_LEGACY = {
+    'selector': 'profile',
+    'default': 'default',
+    'profiles': {
+        'default': {
+            'title': 'GitHub',
+            'authType': 'pat',
+            'token': '',
+            'appId': '',
+            'credentialMap': [],
+            'defaultRepo': '',
+        }
+    },
+    'dropped': [{'key': 'token', 'when': {'credentialMap': [None]}}],
+    'warn': [{'key': 'token', 'message': TOKEN_GONE, 'secret': True}],
+}
+
+#: A credential map with one row.
+MAP = ['acme/*']
+
+
+def _github(config, **legacy):
+    """Convert one tool_github-shaped component: (result, its config as it stands); ``legacy`` overrides members."""
+
+    def lookup_github(provider):
+        return (
+            (GITHUB_SCHEMA, {'title': 'GitHub', 'legacy': {**GITHUB_LEGACY, **legacy}})
+            if provider == 'tool_github'
+            else (None, None)
+        )
+
+    result = convert_pipeline(pipe(config, provider='tool_github'), lookup_github)
+    return result, result.pipeline['components'][0]['config']
+
+
+def _messages(entries):
+    return [entry['message'] for entry in entries]
+
+
+def test_a_current_pat_pipe_with_a_map_keeps_its_token_as_today():
+    config = {'pat': {'token': 'ghp_x'}, 'credentialMap': MAP}
+    result, converted = _github(config)
+
+    assert result.errors == [] and not result.touched
+    assert converted == config
+    assert TOKEN_GONE not in _messages(result.warnings)
+
+
+def test_a_current_pipe_with_no_map_loses_its_token_with_the_notice():
+    for map_value in ({}, {'credentialMap': []}):
+        result, converted = _github({'pat': {'token': 'ghp_x'}, **map_value})
+
+        assert result.errors == []
+        assert converted == {'pat': {}, **map_value}
+        assert _messages(result.warnings) == [
+            'removed pat.token, which tool_github no longer takes in this configuration; '
+            'the rest of its config is kept as written',
+            TOKEN_GONE,
+        ]
+
+
+def test_an_old_profile_pipe_with_a_map_keeps_its_token_read_from_the_profile_block():
+    # The map sits in the profile block, never at the root: the when reads the config as the old node did
+    result, converted = _github({'profile': 'default', 'default': {'token': 'ghp_x', 'credentialMap': MAP}})
+
+    assert result.errors == []
+    assert converted == {'pat': {'token': 'ghp_x'}, 'credentialMap': MAP}
+    assert TOKEN_GONE not in _messages(result.warnings)
+
+
+def test_an_old_profile_pipe_with_no_map_loses_its_token_with_the_notice():
+    result, converted = _github({'profile': 'default', 'default': {'token': 'ghp_x'}})
+
+    assert result.errors == []
+    assert converted == {}
+    assert TOKEN_GONE in _messages(result.warnings)
+
+
+def test_an_old_flat_pipe_reads_its_map_at_the_root():
+    kept, kept_config = _github({'token': 'ghp_x', 'credentialMap': MAP})
+    gone, gone_config = _github({'token': 'ghp_x'})
+
+    assert kept.errors == [] and kept_config == {'pat': {'token': 'ghp_x'}, 'credentialMap': MAP}
+    assert gone.errors == [] and gone_config == {} and TOKEN_GONE in _messages(gone.warnings)
+
+
+def test_a_plain_dropped_entry_drops_its_key_everywhere_as_today():
+    """D15: a plain string entry behaves exactly as before conditional entries existed."""
+    worker = task_convert._Component('c', 'tool_github', GITHUB_SCHEMA, {**GITHUB_LEGACY, 'dropped': ['token', 'x']})
+    assert worker.dropped == worker.always == {'token', 'x'} and worker.conditional == {}
+    worker.settle_dropped({'credentialMap': MAP})
+    assert worker.dropped == {'token', 'x'}
+
+    plain = {'dropped': ['token']}
+    # As before: a plain entry drops a key the schema has no place for, so a token the schema
+    # still takes is placed in an old pipe, map or none, and a current one keeps it as written
+    _, with_map = _github({'profile': 'default', 'default': {'token': 'ghp_x', 'credentialMap': MAP}}, **plain)
+    _, without = _github({'profile': 'default', 'default': {'token': 'ghp_x'}}, **plain)
+    current, as_written = _github({'pat': {'token': 'ghp_x'}}, **plain)
+    assert with_map == {'pat': {'token': 'ghp_x'}, 'credentialMap': MAP}
+    assert without == {'pat': {'token': 'ghp_x'}}
+    assert not current.touched and as_written == {'pat': {'token': 'ghp_x'}}
+
+
+def test_an_inactive_block_keeps_its_token_whatever_the_when_says():
+    # M2: the app profile selected, a pat block left behind. A conditional key is dropped at the root
+    # and in a block that takes effect, never from another mode's block, which keeps its settings
+    legacy = {
+        'profiles': {
+            'default': GITHUB_LEGACY['profiles']['default'],
+            'pat': {'title': 'PAT', 'authType': 'pat'},
+            'app': {'title': 'App', 'authType': 'app'},
+        }
+    }
+    _, kept = _github({'profile': 'app', 'app': {'appId': '7', 'credentialMap': MAP}, 'pat': {'token': 'x'}}, **legacy)
+    _, gone = _github({'profile': 'app', 'app': {'appId': '7'}, 'pat': {'token': 'x'}}, **legacy)
+
+    assert kept['pat'] == {'token': 'x'}
+    assert gone['pat'] == {'token': 'x'}
+
+
+def test_the_well_formed_check_reads_a_conditional_dropped_entry_against_the_schema(tmp_path):
+    def services(node, dropped):
+        _services(tmp_path, node, {'protocol': f'{node}://', 'legacy': {'dropped': dropped}})
+
+    services('gh_good', ['apikey', {'key': 'token', 'when': {'credentialMap': [None], 'authType': ['pat', None]}}])
+    services('gh_members', [{'key': 'token', 'when': {'credentialMap': [None]}, 'extra': 1}])
+    services('gh_unknown_key', [{'key': 'apikey', 'when': {'credentialMap': [None]}}])
+    services('gh_no_when', [{'key': 'token'}])
+    services('gh_nested', [{'key': 'token', 'when': {'token': [None]}}])
+    services('gh_param', [{'key': 'token', 'when': {'defaultRepo': [None]}}])
+    services('gh_enum', [{'key': 'token', 'when': {'authType': ['oauth']}}])
+    services('gh_shape', [{'key': 'token', 'when': {'credentialMap': [None, None]}}])
+    services('gh_entry', [7])
+    schemas = {node: GITHUB_SCHEMA for node in ('gh_good', 'gh_members', 'gh_unknown_key', 'gh_no_when')}
+    schemas.update({node: GITHUB_SCHEMA for node in ('gh_nested', 'gh_param', 'gh_enum', 'gh_shape', 'gh_entry')})
+
+    report = '\n'.join(_refuse_rule_problems(tmp_path, schemas.get))
+
+    for expected in (
+        "gh_members/services.json legacy.dropped[0]: members ['extra', 'key', 'when'], not key and when",
+        "gh_unknown_key/services.json legacy.dropped[0]: key 'apikey' is no setting of the schema",
+        'gh_no_when/services.json legacy.dropped[0]: no when',
+        'gh_nested/services.json legacy.dropped[0]: when names "token", which is not at the root',
+        'gh_param/services.json legacy.dropped[0]: when names "defaultRepo", which is a parameter',
+        'gh_enum/services.json legacy.dropped[0]: when gives "authType" \'oauth\', which is not one of its values',
+        'gh_shape/services.json legacy.dropped[0]: when gives "credentialMap" no list of values',
+        'gh_entry/services.json legacy.dropped[0]: neither a key nor {key, when}',
+    ):
+        assert expected in report, expected
+    assert 'gh_good' not in report, report
+
+
+def test_a_malformed_conditional_entry_is_skipped_so_its_key_is_never_dropped():
+    _, converted = _github(
+        {'profile': 'default', 'default': {'token': 'ghp_x'}},
+        dropped=[{'key': 'token', 'when': {'defaultRepo': [None]}}],
+    )
+    assert converted == {'pat': {'token': 'ghp_x'}}
+
+
+def _shipped_legacy(node: str):
+    """
+    A shipped node's legacy block as its services file holds it, and its schema as the engine resolves it.
+
+    The schema mirrors the engine's resolution of the node's one root selector
+    (``model``): each branch's leaves at ``<branch>.<name>``, a definition
+    name read from the file's own ``propertyDefinitions``, and every
+    ``"param": true`` leaf listed in ``params``. No engine catalog is read.
+    """
+    service = json.loads(_strip_jsonc()((REPO / 'nodes' / 'src' / 'nodes' / node / 'services.json').read_text('utf-8')))
+    definitions = service.get('propertyDefinitions') or {}
+    params = []
+
+    def leaf(spec, prefix):
+        descriptor = dict(definitions[spec]) if isinstance(spec, str) else dict(spec)
+        name = spec.rsplit('.', 1)[-1] if isinstance(spec, str) else descriptor['name']
+        descriptor.update(name=name, path=f'{prefix}{name}')
+        if descriptor.pop('param', False):
+            params.append({'field': descriptor['path']})
+        descriptor.pop('tool', None)
+        return descriptor
+
+    properties = []
+    for prop in service['properties']:
+        selector = leaf(prop, '')
+        if isinstance(selector.get('enum'), dict):
+            selector['enum'] = {
+                branch: {**body, 'properties': [leaf(spec, f'{branch}.') for spec in body.get('properties') or []]}
+                for branch, body in selector['enum'].items()
+            }
+        properties.append(selector)
+    return {'capabilities': 0, 'params': params, 'properties': properties}, service['legacy']
+
+
+def _services_schema(relative: str):
+    """
+    A shipped services file's legacy block, and its schema resolved from the files alone (no engine catalog).
+
+    As the engine resolves it: a property definition by name (the file's own
+    over core/services.common*.json, a ``base`` chain merged under its
+    overrides), a group's members under the group, a selector's branch
+    leaves under the branch, a leaf every branch names identically hoisted
+    to the selector's level, and every ``"param": true`` leaf in ``params``.
+
+    Args:
+        relative: The services file under nodes/src/nodes.
+
+    Returns:
+        ``(schema, legacy)``.
+    """
+    strip_jsonc = _strip_jsonc()
+    nodes = REPO / 'nodes' / 'src' / 'nodes'
+    named = {}
+    for path in sorted((nodes / 'core').glob('services.common*.json')):
+        named.update(json.loads(strip_jsonc(path.read_text('utf-8'))).get('propertyDefinitions') or {})
+    service = json.loads(strip_jsonc((nodes / relative).read_text('utf-8')))
+    named.update(service.get('propertyDefinitions') or {})
+    params = []
+
+    # The engine's own "type": a constant naming the service
+    named.setdefault('type', {'type': 'constant', 'default': service['protocol'].split(':')[0]})
+
+    def resolve(spec):
+        if isinstance(spec, str):
+            found, name = dict(named[spec]), spec.rsplit('.', 1)[-1]
+        else:
+            found = dict(spec)
+            name = found.get('name') or found['base'].rsplit('.', 1)[-1]
+        while isinstance(found.get('base'), str):
+            base = found.pop('base')
+            found = {**named[base], **found}
+        found['name'] = name
+        found.pop('tool', None)
+        return found
+
+    def walk(specs, prefix, hoisted=(), level=''):
+        out = []
+        for spec in specs or []:
+            prop = resolve(spec)
+            if isinstance(prop.get('properties'), list) and not isinstance(prop.get('enum'), dict):
+                prop['properties'] = walk(prop['properties'], f'{prefix}{prop["name"]}.')
+                out.append(prop)
+                continue
+            # A leaf every branch names identically sits at its selector's level
+            at = level if json.dumps(spec, sort_keys=True) in hoisted else prefix
+            prop['path'] = f'{at}{prop["name"]}'
+            if prop.pop('param', False) and {'field': prop['path']} not in params:
+                params.append({'field': prop['path']})
+            if isinstance(prop.get('enum'), dict):
+                bodies = {branch: body or {} for branch, body in prop['enum'].items()}
+                shared = set.intersection(
+                    *(
+                        {json.dumps(item, sort_keys=True) for item in body.get('properties') or []}
+                        for body in bodies.values()
+                    )
+                )
+                prop['enum'] = {
+                    branch: {**body, 'properties': walk(body.get('properties'), f'{prefix}{branch}.', shared, prefix)}
+                    for branch, body in bodies.items()
+                }
+            out.append(prop)
+        return out
+
+    properties = walk(service['properties'], '')
+    return {'capabilities': 0, 'params': params, 'properties': properties}, service['legacy']
+
+
+@pytest.mark.parametrize(
+    'node, branch',
+    [
+        # The default branch of the root model selector; the legacy default profile is another name
+        ('llm_minimax', 'MiniMax-M2'),
+        ('llm_baidu_qianfan', 'ernie-4.5-turbo-128k'),
+    ],
+)
+def test_a_shipped_refuse_rule_reads_the_blocks_it_read_before_conditional_drops(node, branch):
+    """
+    The default-branch reading of D15 is the conditional-drop notice's alone: refuse and warn are unchanged.
+
+    A current config that stores no model and holds a serverbase in the default branch's block
+    converts exactly as it did before conditional legacy.dropped entries existed (3457096f03):
+    the block is not one that takes effect for legacy.refuse or legacy.warn.
+    """
+    schema, legacy = _shipped_legacy(node)
+    assert not any(isinstance(entry, dict) for entry in legacy.get('dropped') or [])
+    config = {branch: {'serverbase': 'https://llm.internal.example'}}
+
+    def lookup_shipped(provider):
+        return (schema, {'title': 'Shipped', 'legacy': legacy}) if provider == node else (None, None)
+
+    result = convert_pipeline(pipe(copy.deepcopy(config), provider=node), lookup_shipped)
+
+    assert result.errors == []
+    assert result.warnings == [
+        {
+            'id': 'chunker_1',
+            'message': f'removed {branch}.serverbase, which {node} no longer takes; '
+            'the rest of its config is kept as written',
+        }
+    ]
+    assert result.pipeline['components'][0]['config'] == {branch: {}}
+
+
+def test_a_key_the_active_profiles_qualified_entry_drops_is_never_placed_in_another_branch():
+    """
+    An old pipe's cloud.host goes, though the local branch has a host leaf of the same name (store_elasticsearch).
+
+    The old cloud profile's host and port are that profile's: a qualified legacy.dropped entry names them, and
+    they must never land in the local branch, where switching the selector later would point it at the cloud.
+    """
+    schema = {
+        'capabilities': 0,
+        'params': [],
+        'properties': [
+            {
+                'name': 'deployment',
+                'path': 'deployment',
+                'type': 'string',
+                'default': 'local',
+                'enum': {
+                    'local': {
+                        'properties': [
+                            {'name': 'host', 'path': 'local.host', 'type': 'string'},
+                            {'name': 'port', 'path': 'local.port', 'type': 'number'},
+                        ]
+                    },
+                    'cloud': {'properties': [{'name': 'index', 'path': 'cloud.index', 'type': 'string'}]},
+                },
+            }
+        ],
+    }
+    legacy = {
+        'selector': 'profile',
+        'default': 'local',
+        'profiles': {'local': {}, 'cloud': {}},
+        'dropped': ['cloud.host', 'cloud.port'],
+    }
+
+    def lookup_fixture(provider):
+        return (schema, {'title': 'Fixture', 'legacy': legacy}) if provider == 'fixture_store' else (None, None)
+
+    old = {'profile': 'cloud', 'cloud': {'host': 'abc.es.example.cloud', 'port': 9243, 'index': 'docs'}}
+    result = convert_pipeline(pipe(old, provider='fixture_store'), lookup_fixture)
+
+    assert result.errors == []
+    converted = config_of(result)
+    assert converted.get('deployment') == 'cloud'
+    assert 'abc.es.example.cloud' not in json.dumps(converted) and '9243' not in json.dumps(converted)
+    assert 'host' not in (converted.get('local') or {}) and 'port' not in (converted.get('local') or {})
+
+
+# ==== c45697ee60's pins: each shipped node with a profile-qualified legacy.dropped entry ===============
+
+
+def _convert_shipped(relative: str, provider: str, config):
+    """Convert one component of a shipped node, its schema and legacy block read from its services file."""
+    schema, legacy = _services_schema(relative)
+
+    def lookup_shipped(name):
+        return (schema, {'title': 'Shipped', 'legacy': legacy}) if name == provider else (None, None)
+
+    result = convert_pipeline(pipe(copy.deepcopy(config), provider=provider), lookup_shipped)
+    return result.errors, result.warnings, config_of(result)
+
+
+#: store_elasticsearch's notices for an Elastic Cloud Hosted pipe at abc.es.example.io:9243 with a key.
+ES_NOTICES = [
+    "this pipe's Elastic Cloud Hosted deployment was abc.es.example.io: choose an Elasticsearch connection to it in "
+    'Settings > Agent Connections, its URL with https:// and the port this pipe used (9243 unless it named another)',
+    "this pipe reached Elastic Cloud Hosted on port 9243: the Elasticsearch connection's URL names that port",
+    "this pipe's Elastic Cloud API key was removed: give it (the Encoded value Kibana shows for the key) to the "
+    'Elasticsearch connection chosen for this node',
+    "if this pipe's API key for abc.es.example.io was the variable ROCKETRIDE_ELASTICSEARCH_APIKEY, give its value "
+    'to that Elasticsearch connection: the pipe no longer reads the variable',
+]
+
+
+def test_pin_store_elasticsearch_drops_the_cloud_profiles_host_and_port():
+    """
+    BEFORE c45697ee60 (its check removed, the rest as now) the same pipe converted to
+    {"profile": "cloud-hosted", "mode": "index", "self-managed": {"host": "abc.es.example.io", "port": 9243},
+    "index": "docs"}, the same warnings, no error: the cloud host and port landed in the self-managed block, which
+    the pipe does not select and so never read (the resolver flattens the selected branch only), but which a later
+    switch to self-managed would read.
+    """
+    old = {
+        'profile': 'cloud-hosted',
+        'cloud-hosted': {'host': 'abc.es.example.io', 'port': 9243, 'apikey': 'K', 'index': 'docs', 'mode': 'index'},
+    }
+    errors, warnings, converted = _convert_shipped(
+        'store_elasticsearch/services.elasticsearch.json', 'elasticsearch', old
+    )
+
+    assert errors == []
+    assert [entry['message'] for entry in warnings] == ES_NOTICES
+    assert converted == {'profile': 'cloud-hosted', 'mode': 'index', 'index': 'docs'}
+
+
+def test_pin_store_elasticsearch_old_pipe_with_its_store_mode_fails_alike_before_and_after():
+    """
+    BEFORE c45697ee60: the same error, warnings and unchanged config. The old profile's own "mode" (the deployment
+    type, "cloud-hosted") lands on the new "mode" leaf (vstore or index), and the store_mode the pipe holds renames
+    to the default "vstore", which is not written: the converted config does not resolve.
+    """
+    old = {
+        'profile': 'cloud-hosted',
+        'cloud-hosted': {'host': 'abc.es.example.io', 'port': 9243, 'apikey': 'K', 'index': 'docs', 'store_mode': True},
+    }
+    errors, warnings, converted = _convert_shipped(
+        'store_elasticsearch/services.elasticsearch.json', 'elasticsearch', old
+    )
+
+    assert [entry['message'] for entry in errors] == [
+        "the converted config of elasticsearch does not resolve: \"mode\" must be one of ['vstore', 'index']"
+    ]
+    assert [entry['message'] for entry in warnings] == ES_NOTICES
+    assert converted == old
+
+
+@pytest.mark.parametrize(
+    'old, messages, expected',
+    [
+        # BEFORE c45697ee60: identical (no branch has a tune leaf, so nothing could take it)
+        (
+            {'profile': 'album', 'album': {'tune': 3, 'maxDepth': 5}},
+            ['removed album.tune, which scan_cropper no longer takes; the rest of its config is kept as written'],
+            {'profile': 'album', 'album': {'maxDepth': 5}},
+        ),
+        ({'profile': 'album', 'tune': 3, 'maxDepth': 5}, [], {'album': {'maxDepth': 5}}),
+    ],
+)
+def test_pin_scan_cropper_drops_a_profiles_tune(old, messages, expected):
+    errors, warnings, converted = _convert_shipped('scan_cropper/services.json', 'scan_cropper', old)
+
+    assert errors == []
+    assert [entry['message'] for entry in warnings] == messages
+    assert converted == expected
+
+
+def test_pin_tool_google_workspace_drops_the_service_customer_id():
+    """BEFORE c45697ee60: identical (its only profile is "default", which the qualified "service." entry never names)."""
+    old = {
+        'profile': 'default',
+        'default': {'authType': 'service', 'customerId': 'C01', 'service': {'customerId': 'C02'}},
+    }
+    errors, warnings, converted = _convert_shipped('tool_google_workspace/services.drive.json', 'tool_drive', old)
+
+    assert (errors, warnings, converted) == ([], [], {})
+
+
+def test_pin_llm_qwen_reads_no_stale_block_of_its_default_branch():
+    """
+    M1: llm_qwen's default model branch, qwen-flash, is also an old profile name. An old pipe on qwen-max that still
+    holds a qwen-flash block converts exactly as at 3457096f03 (the block is not read: no refusal, no notice);
+    83df292822 refused it, reading the stale base_url.
+    """
+    for base_url in ('https://my-proxy.example/v1', 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1'):
+        old = {'profile': 'qwen-max', 'qwen-flash': {'base_url': base_url, 'region': 'intl'}, 'qwen-max': {}}
+        errors, warnings, converted = _convert_shipped('llm_qwen/services.json', 'llm_qwen', old)
+
+        assert errors == []
+        assert [entry['message'] for entry in warnings] == [
+            'removed qwen-flash.base_url, qwen-flash.region from the settings of a profile the pipe does not select '
+            '(llm_qwen keeps no such setting there)'
+        ]
+        assert converted == {'model': 'qwen-max'}
+
+
+# ==== M2 and L1: a conditional dropped key, read where the selected mode is =============================
+
+#: store_elasticsearch's shape: a profile selector whose self-managed branch has the host, port and key.
+ES_SCHEMA = {
+    'capabilities': 0,
+    'params': [],
+    'properties': [
+        {
+            'name': 'profile',
+            'path': 'profile',
+            'type': 'string',
+            'default': 'self-managed',
+            'enum': {
+                'self-managed': {
+                    'properties': [
+                        {'name': 'host', 'path': 'self-managed.host', 'type': 'string'},
+                        {'name': 'port', 'path': 'self-managed.port', 'type': 'number'},
+                        {'name': 'apikey', 'path': 'self-managed.apikey', 'type': 'string'},
+                    ]
+                },
+                'cloud-hosted': {'properties': [{'name': 'index', 'path': 'cloud-hosted.index', 'type': 'string'}]},
+                'cloud-serverless': {
+                    'properties': [{'name': 'index', 'path': 'cloud-serverless.index', 'type': 'string'}]
+                },
+            },
+        },
+        {'name': 'storeMode', 'path': 'storeMode', 'type': 'boolean', 'default': False},
+    ],
+}
+
+#: The reviewer's entries: host and port go in the cloud modes only.
+CLOUD = ['cloud-hosted', 'cloud-serverless']
+ES_LEGACY = {
+    'selector': 'profile',
+    'default': 'self-managed',
+    'profiles': {'self-managed': {}, 'cloud-hosted': {}, 'cloud-serverless': {}},
+    'dropped': [{'key': 'host', 'when': {'profile': CLOUD}}, {'key': 'port', 'when': {'profile': CLOUD}}],
+    'renamed': {'store_mode': 'storeMode'},
+}
+
+
+def _es(config, **legacy):
+    def lookup_es(provider):
+        return (ES_SCHEMA, {'title': 'ES', 'legacy': {**ES_LEGACY, **legacy}}) if provider == 'es' else (None, None)
+
+    result = convert_pipeline(pipe(copy.deepcopy(config), provider='es'), lookup_es)
+    return result, config_of(result)
+
+
+def test_m2_a_conditional_key_stays_in_the_block_of_a_mode_the_config_does_not_select():
+    # The reviewer's config: the cloud mode selected, the self-managed block kept for a switch back
+    config = {'profile': 'cloud-hosted', 'self-managed': {'host': 'es.internal', 'port': 9200}}
+    result, converted = _es(config)
+
+    assert result.errors == [] and result.warnings == [] and not result.touched
+    assert converted == config
+
+
+def test_m2_a_conditional_key_goes_at_the_root_and_from_the_selected_block():
+    result, converted = _es({'profile': 'cloud-hosted', 'cloud-hosted': {'index': 'docs'}, 'host': 'h'})
+
+    assert result.errors == []
+    assert converted == {'profile': 'cloud-hosted', 'cloud-hosted': {'index': 'docs'}}
+
+
+def test_l1_a_when_on_the_legacy_selector_reads_the_profile_an_old_pipe_selects():
+    # The old pipe selects the cloud profile; its renamed store_mode keeps it out of the "current less dropped"
+    # path. Its apikey is dropped on the profile the pipe selects, not on the schema default (self-managed)
+    legacy = {'dropped': [{'key': 'apikey', 'when': {'profile': ['cloud-hosted']}}]}
+    result, converted = _es({'profile': 'cloud-hosted', 'apikey': 'K', 'store_mode': True}, **legacy)
+
+    assert result.errors == []
+    assert converted == {'profile': 'cloud-hosted', 'storeMode': True}
+    # On the self-managed profile the when is false: the key is that mode's setting, kept
+    _, kept = _es({'profile': 'self-managed', 'apikey': 'K', 'store_mode': True}, **legacy)
+    assert kept == {'self-managed': {'apikey': 'K'}, 'storeMode': True}
+
+
+# ==== H1: a conditional key the pipe holds encrypted (secureParameters) =================================
+
+
+def _decrypted(config):
+    """The config as the engine's decrypt hands it to the node: every path the secure list names restored."""
+    out = copy.deepcopy(config)
+    block = out.pop('secureParameters', None) or {}
+    for path in block.get('secure') or []:
+        task_convert._set_path(out, path, f'<decrypted {path}>')
+    return out
+
+
+def test_a_conditional_drop_of_an_encrypted_token_removes_the_whole_block_when_no_secret_remains():
+    saved = {'secureParameters': {'secure': ['pat.token'], 'token': 'ZW5j'}}
+    result, converted = _github(saved)
+
+    assert result.errors == []
+    assert converted == {}
+    assert _messages(result.warnings) == [
+        'removed pat.token, which tool_github no longer takes in this configuration; '
+        'the rest of its config is kept as written',
+        'tool_github no longer holds pat.token: make a tool_github connection with that key and choose it for this '
+        'node (Settings > Agent Connections), and rotate the key if this pipe was shared',
+    ]
+    # Validates and starts: it resolves, and the decrypt restores nothing into it
+    assert resolveConfig(GITHUB_SCHEMA, _decrypted(converted)).to_dict()['credentialMap'] == []
+
+
+def test_a_conditional_drop_of_an_encrypted_token_keeps_the_block_another_secret_needs():
+    saved = {'authType': 'pat', 'secureParameters': {'secure': ['pat.token', 'app.privateKey'], 'token': 'ZW5j'}}
+    result, converted = _github(saved)
+
+    assert result.errors == []
+    assert converted == {'authType': 'pat', 'secureParameters': {'secure': ['app.privateKey'], 'token': 'ZW5j'}}
+    assert _messages(result.warnings)[-1] == (
+        'tool_github no longer holds pat.token: make a tool_github connection with that key and choose it for this '
+        'node (Settings > Agent Connections), and rotate the key if this pipe was shared. The old value stays, '
+        'encrypted and unused, in the stored pipe until the pipe is saved again'
+    )
+    # The decrypt restores the private key alone: the token is never decrypted into the node again
+    restored = _decrypted(converted)
+    assert restored == {'authType': 'pat', 'app': {'privateKey': '<decrypted app.privateKey>'}}
+    resolveConfig(GITHUB_SCHEMA, restored)
+
+
+def test_an_encrypted_map_keeps_the_token_as_a_plaintext_map_does():
+    # The map is set (encrypted): the token's when is false, and nothing is stripped
+    saved = {'secureParameters': {'secure': ['pat.token', 'credentialMap'], 'token': 'ZW5j'}}
+    result, converted = _github(saved)
+
+    assert result.errors == [] and not result.touched and converted == saved
+    # An old pipe whose profile block's map is encrypted reads it as set too
+    old = {
+        'profile': 'default',
+        'default': {'token': 'ghp_x'},
+        'secureParameters': {'secure': ['default.credentialMap']},
+    }
+    _, kept = _github(old)
+    assert kept['pat'] == {'token': 'ghp_x'}

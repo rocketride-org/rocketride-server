@@ -289,7 +289,7 @@ def test_a_node_with_no_connection_builds_no_chat(monkeypatch):
     monkeypatch.setattr(glm, 'Chat', lambda *args: pytest.fail('no chat without a connection'))
     node = _iglobal(monkeypatch, {'model': 'glm-5.2'})
 
-    with pytest.raises(GatewayError, match='no credential'):
+    with pytest.raises(GatewayError, match='has no connection'):
         node.beginGlobal()
     assert getattr(node, '_chat', None) is None
 

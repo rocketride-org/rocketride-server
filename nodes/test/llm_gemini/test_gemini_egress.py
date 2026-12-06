@@ -132,7 +132,7 @@ def test_a_node_with_no_connection_builds_no_client(monkeypatch):
     monkeypatch.setattr(rocketlib.gateway, '_gateway', SimpleNamespace(credential=lambda account, scopes=(): None))
     glb = SimpleNamespace(IEndpoint=SimpleNamespace(endpoint=SimpleNamespace(bag={})), server=rocketlib.NodeServer())
 
-    with pytest.raises(rocketlib.GatewayError, match='no credential'):
+    with pytest.raises(rocketlib.GatewayError, match='has no connection'):
         IGlobal.beginGlobal(glb)
     assert getattr(glb, '_chat', None) is None
 
