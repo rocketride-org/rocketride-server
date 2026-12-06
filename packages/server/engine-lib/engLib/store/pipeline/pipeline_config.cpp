@@ -446,7 +446,24 @@ Error PipelineConfig::decryptSection(json::Value &section,
                                      bool overwrite) noexcept {
     if (!section.isMember("secureParameters")) return {};
 
+    // The block's shape is checked before anything indexes it. json::Value's
+    // operator[] THROWS on a non-object, this function is noexcept, and a
+    // throw out of a noexcept function is std::terminate - so a config whose
+    // block is a string or an array ended the process that read it, rather
+    // than failing the config. validateSecureParameters checks the same shape
+    // (and is the reason this went unnoticed), but validatePipeline collects
+    // that error and calls decrypt() anyway (validate_pipeline.cpp:279-285),
+    // so the check has to be here too, where the indexing happens
     const auto &secureParams = section["secureParameters"];
+    if (!secureParams.isObject())
+        return APERR(Ec::InvalidParam, "'secureParameters' must be an object");
+    if (!secureParams["secure"].isArray())
+        return APERR(Ec::InvalidParam,
+                     "'secureParameters.secure' must be an array");
+    if (!secureParams["token"].isString())
+        return APERR(Ec::InvalidParam,
+                     "'secureParameters.token' must be a string");
+
     const auto &secureNames = secureParams["secure"];
     Text token = secureParams["token"].asString();
 
@@ -464,6 +481,11 @@ Error PipelineConfig::decryptSection(json::Value &section,
     // literally contains those sequences now comes back byte for byte.
     auto secureValues = json::parseData(decryptedValues->toTextView());
     if (!secureValues) return secureValues.ccode();
+
+    // The decoded content is read by member name, so it must be an object
+    if (!secureValues->isObject())
+        return APERR(Ec::InvalidParam,
+                     "'secureParameters.token' must hold an object");
 
     // Restore secure parameters into the config parameters
     for (const auto &jname : secureNames) {

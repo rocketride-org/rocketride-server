@@ -833,3 +833,56 @@ TEST_CASE("PipelineConfig") {
         }
     }
 }
+
+//-----------------------------------------------------------------------------
+// A secureParameters block of the wrong shape fails the config. json::Value
+// reads a member only from an object and a string only from a string, so each
+// shape is checked where it is read, and the decoded content is checked before
+// it is read by name. validateSecureParameters checks the block's own shapes,
+// but it is not the only entry to a decrypt, so the checks live here as well.
+//-----------------------------------------------------------------------------
+TEST_CASE("PipelineConfig::secureParameters::malformedBlockRefused") {
+    struct Shape {
+        const char *what;
+        json::Value block;
+        const char *says;
+    };
+
+    // A token in the original format holding the given content
+    const auto sealing = [](TextView content) {
+        auto token = crypto::paramTokenEncrypt(content, {});
+        REQUIRE_NO_ERROR(token);
+        return crypto::base64Encode(InputData{*token});
+    };
+
+    std::vector<Shape> shapes = {
+        {"the block is a string", R"("x")"_json,
+         "'secureParameters' must be an object"},
+        {"the block is an array", R"([1])"_json,
+         "'secureParameters' must be an object"},
+        {"secure is not an array", R"({"secure":"nope","token":"t"})"_json,
+         "'secureParameters.secure' must be an array"},
+        {"token is not a string", R"({"secure":[],"token":{}})"_json,
+         "'secureParameters.token' must be a string"},
+    };
+
+    // A well-formed block whose decoded content is not an object: it is read
+    // by member name, so it has to be one
+    json::Value contentNotObject = R"({"secure":["apikey"],"token":""})"_json;
+    contentNotObject["token"] = sealing(R"([1])"_tv);
+    shapes.push_back({"the decoded content is not an object",
+                      _mv(contentNotObject),
+                      "'secureParameters.token' must hold an object"});
+
+    for (const auto &shape : shapes) {
+        // The provider is unregistered on purpose: the shape is refused
+        // before anything needs a definition
+        json::Value component =
+            R"({"id":"c1","provider":"any_provider","config":{}})"_json;
+        component["config"]["secureParameters"] = shape.block;
+
+        INFO(shape.what);
+        REQUIRE_ERROR(PipelineConfig::decryptComponent(component),
+                      Ec::InvalidParam, shape.says);
+    }
+}
