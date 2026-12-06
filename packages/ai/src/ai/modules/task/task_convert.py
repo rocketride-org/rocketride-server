@@ -1021,7 +1021,7 @@ def _dropped_key(entry: Any) -> Any:
 
 def _conditional_drops(entries: Any, schema: Mapping[str, Any]) -> Dict[str, Any]:
     """
-    The conditional ``legacy.dropped`` entries, ``{key: its when}``, each read against the node's schema.
+    The conditional ``legacy.dropped`` entries, ``{key: its whens}``, each read against the node's schema.
 
     An entry ``{"key": ..., "when": {...}}`` drops its key only where its
     ``when`` holds, decided by the function that decides a credentials
@@ -1037,7 +1037,8 @@ def _conditional_drops(entries: Any, schema: Mapping[str, Any]) -> Dict[str, Any
         schema: The node's resolved schema.
 
     Returns:
-        ``{key: when pairs}`` per well-formed conditional entry.
+        ``{key: [when pairs, ...]}``: every well-formed conditional entry of a key, in order. A key
+        named by several entries is dropped where ANY of their whens holds (:meth:`_Component._holding`).
     """
     found: Dict[str, Any] = {}
     for entry in entries if isinstance(entries, list) else []:
@@ -1050,7 +1051,7 @@ def _conditional_drops(entries: Any, schema: Mapping[str, Any]) -> Dict[str, Any
         from .task_credentials import read_when
 
         try:
-            found[key] = read_when(entry['when'], schema, f'legacy.dropped {key!r} when')
+            found.setdefault(key, []).append(read_when(entry['when'], schema, f'legacy.dropped {key!r} when'))
         except ValueError:
             continue
     return found
@@ -1192,14 +1193,58 @@ class _Component:
 
     def _conditional_drop_blocks(self, config: Mapping[str, Any]) -> Set[str]:
         """
-        The blocks a conditional ``legacy.dropped`` key's notice reads: :meth:`active_blocks`, and default branches.
+        The blocks a conditional ``legacy.dropped`` key is dropped from: the branches the config's selectors take.
 
-        Read ONLY for a key a conditional entry drops here (D15): every
-        other rule (``legacy.refuse``, ``legacy.warn`` on any other key)
-        reads :meth:`active_blocks` alone. A current config never writes a
-        root selector's default, yet the node reads that branch's block (a
-        PAT pipe's token under ``pat``), so the notice that its key went
-        reads there too.
+        Each root selector's stored value, else its default (a current
+        config never writes a root selector's default, yet the node reads
+        that branch's block: a PAT pipe's token under ``pat``), an old
+        pipe's profile (else the legacy default), and the schema's groups.
+        Never a block merely named by another setting's text, which
+        :meth:`active_blocks` counts (right for a refuse rule's fail-closed
+        reading): a drop must not reach another mode's block, which keeps
+        its settings for a switch back. With a selector whose value cannot
+        be resolved, every block, as :meth:`active_blocks`.
+
+        Args:
+            config: The stored config.
+
+        Returns:
+            The block names.
+        """
+        if self._selector_unresolved(config):
+            # Which branch takes effect is unknown: read as active_blocks does (every block)
+            return self.active_blocks(config)
+        # From the selectors themselves, never from any other root text: active_blocks
+        # counts every root string as a block name (right for a refuse rule's fail-closed
+        # reading), but a drop must not reach a block another setting's text happens to name
+        names = set(self.plan.groups)
+        for selector in self.plan.selectors:
+            if '.' in selector.path:
+                continue
+            value = config.get(selector.path)
+            if isinstance(value, str):
+                names.add(value)
+            elif selector.path not in config and isinstance(selector.default, str):
+                names.add(selector.default)
+        # An old pipe's profile, or the legacy default when it stores none
+        profile = config.get(self.selector_key)
+        if isinstance(profile, str):
+            names.add(profile)
+        elif self.selector_key not in config and isinstance(self.legacy.get('default'), str):
+            names.add(self.legacy['default'])
+        return names
+
+    def _warn_blocks(self, config: Mapping[str, Any]) -> Set[str]:
+        """
+        The blocks a ``legacy.warn`` rule on a key the node DROPS reads: :meth:`active_blocks`, and default branches.
+
+        A notice is for a value being removed, so it reads every block the
+        removal reads (D29): the blocks that take effect, and a root
+        selector's default branch, which a current config never writes (a
+        Microsoft 365 app pipe's tenant under ``service`` with ``authType``
+        left at its default). A superset of :meth:`active_blocks`, so such a
+        rule only ever gains a notice. A rule on a key the node keeps, and
+        every ``legacy.refuse`` rule, read :meth:`active_blocks` alone.
 
         Args:
             config: The stored config.
@@ -1208,7 +1253,9 @@ class _Component:
             The block names.
         """
         names = self.active_blocks(config)
-        if self._selector_unresolved(config):
+        # An old config selects by its legacy profile, which active_blocks reads: a schema
+        # selector it never stored has no default branch there (llm_qwen's stale qwen-flash)
+        if self._selector_unresolved(config) or self.is_old_shape(config):
             return names
         for selector in self.plan.selectors:
             if '.' not in selector.path and selector.path not in config and isinstance(selector.default, str):
@@ -1321,8 +1368,11 @@ class _Component:
         value, so it holds no ``{value}``, and it is given once when the key
         holds any non-empty value. It is how a notice reaches exactly the
         pipes saved before a conversion when the only key they all hold is
-        the secret itself. Applies to a current config and an old one alike,
-        reading only the blocks that take effect (``active_blocks``).
+        the secret itself. Applies to a current config and an old one alike.
+        A rule on a key the node drops (plainly or on its condition) reads
+        the blocks that take effect and a root selector's default branch
+        (:meth:`_warn_blocks`, D29); a rule on a key it keeps reads only the
+        blocks that take effect (``active_blocks``).
 
         Args:
             config: The stored config.
@@ -1343,10 +1393,12 @@ class _Component:
             # setting the node still reads: no notice says it went
             if self._kept_on_condition(key):
                 continue
-            # One it drops here is read in the default branch's block too; every other rule
-            # reads exactly the blocks that take effect, as before conditional entries
-            if self._dropped_on_its_condition(key):
-                active = self._conditional_drop_blocks(config)
+            # A key the node drops here, plainly or on its condition, is read in a default
+            # branch's block too (D29): the notice is for a value being removed, from
+            # wherever it is removed. A rule on a key the node keeps reads exactly the
+            # blocks that take effect, as before
+            if self._dropped_on_its_condition(key) or self._is_dropped(key, None, self.always):
+                active = self._warn_blocks(config)
             else:
                 active = self.active_blocks(config)
             if rule.get('secret') is True:
@@ -1782,8 +1834,12 @@ class _Component:
         One notice per encrypted setting a conversion could not carry over (:meth:`split_secured`), naming no value.
 
         Its new name is ``legacy.renamed``'s target when the table maps the
-        old path (whole or by its last segment); else the person is asked to
-        enter it again only if the node still needs it.
+        old path (whole or by its last segment); else, for a path in an old
+        block (an old profile's ``default.credentialMap``), the setting the
+        rest of it names when the node still declares it (``credentialMap``):
+        the engine seals each value under its path, so the ciphertext cannot
+        be moved there without decrypting. Else the person is asked to enter
+        it again only if the node still needs it.
 
         Args:
             lost: The paths.
@@ -1792,10 +1848,13 @@ class _Component:
             The notices, in the order given.
         """
         renamed = self.legacy.get('renamed') or {}
+        declared = self.declared_paths()
         notes: List[str] = []
         for path in lost:
             rule = next((renamed[name] for name in (path, path.split('.')[-1]) if name in renamed), None)
             target = rule if isinstance(rule, str) else rule.get('to') if isinstance(rule, dict) else None
+            if not (isinstance(target, str) and target) and '.' in path and path.split('.', 1)[1] in declared:
+                target = path.split('.', 1)[1]
             if isinstance(target, str) and target:
                 notes.append(f'{path} could not be carried over: enter {target} again')
             else:
@@ -1901,10 +1960,14 @@ class _Component:
         self.dropped = set(self.always) | self._holding(self._old_view(config))
 
     def _holding(self, view: Mapping[str, Any]) -> Set[str]:
-        """The conditional keys whose ``when`` holds on ``view`` (``task_credentials.when_holds``)."""
+        """The conditional keys one of whose ``when``s holds on ``view`` (``task_credentials.when_holds``)."""
         from .task_credentials import when_holds
 
-        return {key for key, when in self.conditional.items() if when_holds(when, self.provider, view, self.schema)}
+        return {
+            key
+            for key, whens in self.conditional.items()
+            if any(when_holds(when, self.provider, view, self.schema) for when in whens)
+        }
 
     def _old_view(self, config: Mapping[str, Any]) -> Dict[str, Any]:
         """
@@ -2752,15 +2815,17 @@ def convert_pipeline(
             ):
                 _note(result.errors, component_id, _MALFORMED_SCOPE_RULE.format(provider=provider))
             continue
+        # Which conditional legacy.dropped keys this config drops, decided once, before
+        # anything reads the dropped keys: the refusal's "absent" evidence (a current config
+        # still holding a dropped key was saved before the conversion), the notices, the
+        # detection and the conversion
+        worker.settle_dropped(config)
         # A pipe saved against an endpoint the node no longer reaches is refused with the
         # node's own message, before anything is dropped: it never runs somewhere else
         refusal = worker.refusal(config)
         if refusal is not None:
             _note(result.errors, component_id, refusal)
             continue
-        # Which conditional legacy.dropped keys this config drops, decided once, before
-        # anything reads the dropped keys (the notices, the detection, the conversion)
-        worker.settle_dropped(config)
         # A dropped key that said where requests went is named, in either shape, never dropped silently
         notices = worker.notices(config)
         # A dropped key the pipe holds encrypted goes from its secureParameters too, in every

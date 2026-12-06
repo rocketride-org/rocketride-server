@@ -1585,7 +1585,11 @@ def _dropped_entry_problems(where: str, legacy: dict, service: dict, schema_of) 
     schema = _schema_for_service(service, schema_of)
     if schema is None:
         return [*problems, f'{where}: no schema for {service.get("protocol")!r} to check legacy.dropped against']
-    leaves = task_convert._index_schema(schema).all_leaf_names()
+    plan = task_convert._index_schema(schema)
+    leaves = plan.all_leaf_names()
+    paths = {leaf.path for leaf in plan.root_leaves.values()} | {
+        leaf.path for selector in plan.selectors for branch in selector.branches.values() for leaf in branch.values()
+    }
     for index, entry in conditional:
         at = f'{where} legacy.dropped[{index}]'
         key = entry.get('key')
@@ -1595,6 +1599,14 @@ def _dropped_entry_problems(where: str, legacy: dict, service: dict, schema_of) 
             problems.append(f'{at}: no string key')
         elif key.split('.')[-1] not in leaves:
             problems.append(f'{at}: key {key!r} is no setting of the schema, so it cannot be kept where when is false')
+        elif '.' in key and (key.count('.') != 1 or key not in paths):
+            # The converter matches a qualified key by its whole path, one block deep (a root
+            # selector's branch, a legacy profile or a root group): a qualifier that names no
+            # block holding the setting would never drop it
+            problems.append(
+                f'{at}: key {key!r} is not the path of a setting one block deep (<block>.<setting>, '
+                'as the schema stores it), so the converter would never drop it'
+            )
         if entry.get('when') is None:
             problems.append(f'{at}: no when')
             continue
@@ -3373,8 +3385,13 @@ def test_the_well_formed_check_reads_a_conditional_dropped_entry_against_the_sch
     services('gh_enum', [{'key': 'token', 'when': {'authType': ['oauth']}}])
     services('gh_shape', [{'key': 'token', 'when': {'credentialMap': [None, None]}}])
     services('gh_entry', [7])
+    # A qualified key is the path of a setting one block deep: pat.token is, forgotten.token and pat.x.token are not
+    services('gh_qualified', [{'key': 'pat.token', 'when': {'credentialMap': [None]}}])
+    services('gh_qualifier', [{'key': 'forgotten.token', 'when': {'credentialMap': [None]}}])
+    services('gh_deep', [{'key': 'pat.x.token', 'when': {'credentialMap': [None]}}])
     schemas = {node: GITHUB_SCHEMA for node in ('gh_good', 'gh_members', 'gh_unknown_key', 'gh_no_when')}
     schemas.update({node: GITHUB_SCHEMA for node in ('gh_nested', 'gh_param', 'gh_enum', 'gh_shape', 'gh_entry')})
+    schemas.update({node: GITHUB_SCHEMA for node in ('gh_qualified', 'gh_qualifier', 'gh_deep')})
 
     report = '\n'.join(_refuse_rule_problems(tmp_path, schemas.get))
 
@@ -3387,9 +3404,11 @@ def test_the_well_formed_check_reads_a_conditional_dropped_entry_against_the_sch
         'gh_enum/services.json legacy.dropped[0]: when gives "authType" \'oauth\', which is not one of its values',
         'gh_shape/services.json legacy.dropped[0]: when gives "credentialMap" no list of values',
         'gh_entry/services.json legacy.dropped[0]: neither a key nor {key, when}',
+        "gh_qualifier/services.json legacy.dropped[0]: key 'forgotten.token' is not the path of a setting one block deep",
+        "gh_deep/services.json legacy.dropped[0]: key 'pat.x.token' is not the path of a setting one block deep",
     ):
         assert expected in report, expected
-    assert 'gh_good' not in report, report
+    assert 'gh_good' not in report and 'gh_qualified' not in report, report
 
 
 def test_a_malformed_conditional_entry_is_skipped_so_its_key_is_never_dropped():
@@ -3517,11 +3536,14 @@ def _services_schema(relative: str):
 )
 def test_a_shipped_refuse_rule_reads_the_blocks_it_read_before_conditional_drops(node, branch):
     """
-    The default-branch reading of D15 is the conditional-drop notice's alone: refuse and warn are unchanged.
+    The default-branch reading is for notices of a dropped key alone (D15, widened by D29): refuse is unchanged.
 
     A current config that stores no model and holds a serverbase in the default branch's block
-    converts exactly as it did before conditional legacy.dropped entries existed (3457096f03):
-    the block is not one that takes effect for legacy.refuse or legacy.warn.
+    is refused by nothing, exactly as before conditional legacy.dropped entries existed
+    (3457096f03): that block is not one that takes effect for legacy.refuse. Its config is
+    unchanged too. Since D29 the warn rule on serverbase, a key the node drops, also reads the
+    default branch's block, so the notice naming the endpoint is ADDED: the one line this pin
+    gained, and the only one.
     """
     schema, legacy = _shipped_legacy(node)
     assert not any(isinstance(entry, dict) for entry in legacy.get('dropped') or [])
@@ -3533,14 +3555,49 @@ def test_a_shipped_refuse_rule_reads_the_blocks_it_read_before_conditional_drops
     result = convert_pipeline(pipe(copy.deepcopy(config), provider=node), lookup_shipped)
 
     assert result.errors == []
+    endpoint = next(rule['message'] for rule in legacy['warn'] if rule['key'] == 'serverbase')
     assert result.warnings == [
         {
             'id': 'chunker_1',
             'message': f'removed {branch}.serverbase, which {node} no longer takes; '
             'the rest of its config is kept as written',
-        }
+        },
+        # D29: the notice for the dropped serverbase reads the default branch's block too
+        {'id': 'chunker_1', 'message': endpoint.replace('{value}', 'https://llm.internal.example')},
     ]
     assert result.pipeline['components'][0]['config'] == {branch: {}}
+
+
+@pytest.mark.parametrize('provider', ['tool_outlook_calendar', 'tool_outlook_mail', 'tool_word'])
+def test_a_current_app_pipe_at_the_default_auth_type_is_told_its_tenant_and_client_id(provider):
+    """
+    D29: a current config that leaves authType at its default (service) keeps the app's settings under ``service``.
+
+    Its tenant, client ID and secret are dropped (the connection holds them), and their warn rules read the default
+    branch's block, so the notices name the tenant and the client ID (never the secret) the person needs to make the
+    Microsoft 365 users connection. Before D29 these rules read only the blocks a stored selector names, so the keys
+    went with no notice of their values. Only notices change: the config is the one it was.
+    """
+    schema, service = _shipped(provider)
+    secret = 's3cr3t-value'
+    stored = {
+        'service': {
+            'userPrincipalName': 'alice@contoso.com',
+            'tenantId': 'contoso.onmicrosoft.com',
+            'clientId': '11111111-2222-3333-4444-555555555555',
+            'clientSecret': secret,
+        }
+    }
+    result = convert_pipeline(
+        pipe(stored, provider=provider), lambda p: (schema, service) if p == provider else (None, None)
+    )
+
+    assert result.errors == []
+    messages = _messages(result.warnings)
+    assert any('contoso.onmicrosoft.com' in message for message in messages), messages
+    assert any('11111111-2222-3333-4444-555555555555' in message for message in messages), messages
+    assert all(secret not in message for message in messages)
+    assert config_of(result) == {'service': {'userPrincipalName': 'alice@contoso.com'}}
 
 
 def test_a_key_the_active_profiles_qualified_entry_drops_is_never_placed_in_another_branch():
@@ -3766,6 +3823,57 @@ def test_m2_a_conditional_key_stays_in_the_block_of_a_mode_the_config_does_not_s
     assert converted == config
 
 
+def test_a_conditional_key_stays_in_an_unselected_block_another_settings_text_happens_to_name():
+    """
+    The blocks a conditional drop reaches come from the selectors, never from any root text.
+
+    A root ``label`` whose text is ``self-managed`` names that block for active_blocks (a refuse rule's reading),
+    but the profile selects cloud-hosted: the self-managed host and port are that mode's, kept for a switch back.
+    """
+    schema = copy.deepcopy(ES_SCHEMA)
+    schema['properties'].append({'name': 'label', 'path': 'label', 'type': 'string'})
+    config = {'profile': 'cloud-hosted', 'label': 'self-managed', 'self-managed': {'host': 'es.internal', 'port': 9200}}
+
+    def lookup(provider):
+        return (schema, {'title': 'ES', 'legacy': ES_LEGACY}) if provider == 'es' else (None, None)
+
+    result = convert_pipeline(pipe(copy.deepcopy(config), provider='es'), lookup)
+
+    assert result.errors == [] and result.warnings == [] and not result.touched
+    assert config_of(result) == config
+
+
+def test_a_refuse_rule_reads_a_key_dropped_on_its_condition_as_evidence_of_a_pipe_saved_before():
+    """
+    The conditional drops are settled before the refusal: a stored token the when drops shows a pre-conversion save.
+
+    A refuse rule's ``absent`` (the old default endpoint, never written) then counts for a pipe that stores no
+    endpoint; before, the refusal ran first, saw no dropped key, and the pipe converted on the refused default.
+    """
+    refuse = [{'key': 'serverbase', 'in': ['https://ghe.old.example'], 'absent': 'https://ghe.old.example'}]
+    refuse[0]['message'] = 'this pipe ran on the retired GitHub Enterprise host'
+    result, _ = _github({'pat': {'token': 'ghp_x'}}, refuse=refuse)
+    assert [entry['message'] for entry in result.errors] == ['this pipe ran on the retired GitHub Enterprise host']
+    # No token, so no sign of an earlier save: the existing no-evidence path, no refusal
+    result, _ = _github({}, refuse=refuse)
+    assert result.errors == []
+
+
+def test_a_key_two_conditional_entries_name_goes_where_either_holds():
+    """Two entries for one key: each is kept and the key is dropped where ANY of their whens holds."""
+    dropped = [
+        {'key': 'token', 'when': {'credentialMap': [None]}},
+        {'key': 'token', 'when': {'authType': ['app']}},
+    ]
+    # A PAT pipe with no map: the first entry holds (before, the second replaced it, and the token stayed)
+    result, converted = _github({'pat': {'token': 'ghp_x'}}, dropped=dropped)
+    assert result.errors == []
+    assert 'ghp_x' not in json.dumps(converted)
+    # With a map neither holds: the token is the map's fallback, kept
+    _, kept = _github({'pat': {'token': 'ghp_x'}, 'credentialMap': MAP}, dropped=dropped)
+    assert kept['pat'] == {'token': 'ghp_x'}
+
+
 def test_m2_a_conditional_key_goes_at_the_root_and_from_the_selected_block():
     result, converted = _es({'profile': 'cloud-hosted', 'cloud-hosted': {'index': 'docs'}, 'host': 'h'})
 
@@ -3872,5 +3980,10 @@ def test_an_encrypted_map_keeps_the_token_as_a_plaintext_map_does():
         'default': {'token': 'ghp_x'},
         'secureParameters': {'secure': ['default.credentialMap']},
     }
-    _, kept = _github(old)
+    result, kept = _github(old)
     assert kept['pat'] == {'token': 'ghp_x'}
+    # Its encrypted map cannot be moved to the root credentialMap (the engine seals each value under its
+    # path): the notice names the setting to enter again, and never calls it a key the node no longer takes
+    messages = _messages(result.warnings)
+    assert 'default.credentialMap could not be carried over: enter credentialMap again' in messages
+    assert not any('no longer takes' in message and 'credentialMap' in message for message in messages)
