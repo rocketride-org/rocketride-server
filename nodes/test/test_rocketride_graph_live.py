@@ -391,6 +391,16 @@ class TestSafePath:
         finally:
             glb.endGlobal()
 
+    def test_query_ending_in_dollar_tag_runs(self, rr_env, age_graph):
+        # The body ends in the dollar-quote tag minus its closing '$'.
+        glb = _begin(rr_env)
+        try:
+            query = "MATCH (p:Person) WHERE p.name = 'carol' RETURN p.age + $rr_cypher"
+            rows = glb._run_query(query, params={'rr_cypher': 1}, settings=glb._resolved())
+            assert [list(r.values()) for r in rows] == [[42]]
+        finally:
+            glb.endGlobal()
+
     def test_limit_contract_returns_at_most_limit_plus_one(self, rr_env, age_graph):
         glb = _begin(rr_env)
         try:

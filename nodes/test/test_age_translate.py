@@ -611,6 +611,16 @@ class TestEmit:
         plan = age.translate("MATCH (n) WHERE n.note = '$rr_cypher$x' RETURN n.note", graph_name='g')
         assert '$rr_cypher1$' in plan.statements[plan.result_index]
 
+    @pytest.mark.parametrize(
+        ('query', 'params'),
+        [('RETURN $rr_cypher', {'rr_cypher': 1}), ('MATCH (n) RETURN n // $rr_cypher', None)],
+    )
+    def test_dollar_tag_not_closed_by_body_end(self, query, params):
+        # A body ending in the tag minus its last '$' must not close the quote early.
+        statement = age.translate(query, params=params, graph_name='g').statements[2]  # PREPARE or SELECT
+        parts = statement.split('$rr_cypher1$')
+        assert len(parts) == 3 and parts[1] == query
+
     def test_invalid_graph_name_rejected(self):
         with pytest.raises(age.AgeTranslationError, match='Invalid graph name'):
             age.translate('MATCH (n) RETURN n', graph_name='bad-name; DROP')
