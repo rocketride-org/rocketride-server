@@ -21,7 +21,7 @@ import type { AppDevOpMap } from 'shared/ops/appdevOps';
 import type { NewAppIdentity } from 'shared/tools/appdev/types';
 import type { ConnectionManager } from '../connection/connection';
 import { listAppFolders, scaffoldApp } from '../appdev/scaffolder';
-import { DeveloperIdentity, IdentityFeed, STATUS_TIMEOUT_MS, makeRegisterDeveloperHandler, toWizardIdentity } from '../appdev/developerIdentity';
+import { DeveloperIdentity, IdentityFeed, STATUS_TIMEOUT_MS, toWizardIdentity } from '../appdev/developerIdentity';
 import { getLogger } from '../shared/util/output';
 
 /** What the registrations need from the host. */
@@ -46,13 +46,13 @@ export function registerVscodeAppDevOps(bus: IOpBus, deps: IAppDevOpsDeps): void
 	const logError = (message: string): void => {
 		getLogger().error(`[appdev] ${message}`);
 	};
-	/** Resolves and claims the org's developer id (see appdev/developerIdentity). */
+	/** Resolves the org's developer id (see appdev/developerIdentity). */
 	const developer = new DeveloperIdentity(connectionManager, STATUS_TIMEOUT_MS, logError);
 
 	const buildIdentity = async (): Promise<NewAppIdentity> => {
-		// For the wizard's registry-name preview and its Register field only:
-		// the files carry the slug, and the deploy door attaches whatever id
-		// the organization holds then.
+		// For the wizard's registry-name preview only: the files carry the
+		// slug, and the deploy door attaches whatever id the organization
+		// holds then (an org with none is registered on the developer-id gate).
 		return toWizardIdentity(await developer.resolve(), {
 			workspaceOpen: (vscode.workspace.workspaceFolders?.length ?? 0) > 0,
 			existingFolders: await listAppFolders(),
@@ -76,7 +76,6 @@ export function registerVscodeAppDevOps(bus: IOpBus, deps: IAppDevOpsDeps): void
 			// The real builder is open — retire the untitled document.
 			closeWizard();
 		},
-		'host.appdev.registerDeveloper': makeRegisterDeveloperHandler({ identity: developer, feed, log: logError }),
 		'host.appdev.closeWizard': async () => closeWizard(),
 	};
 	registerOpHandlers<AppDevOpMap>(bus, impls);

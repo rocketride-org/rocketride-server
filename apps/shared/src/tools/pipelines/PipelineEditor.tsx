@@ -27,7 +27,6 @@ import React, { useState, useCallback, useRef, useEffect, useMemo } from 'react'
 import type { EndpointKeyMinter } from './components/pipeline-actions/endpointKey';
 import type { OpenToolHandler } from './components/pipeline-actions/PipelineActions';
 import { NewPipelineForm } from './components/NewPipelineForm';
-import { DeveloperIdBanner } from './components/DeveloperIdBanner';
 import type { NewPipelineIdentity } from './components/NewPipelineForm';
 import { INITIAL_CONVERT_STATE, applyConvertResult, currentBanner, documentSig, gearMessages, markAttempted, shouldConvert } from './convertOnOpen';
 import type { IConvertOnOpenState, IConversionBanner } from './convertOnOpen';
@@ -152,8 +151,6 @@ export interface IPipelineEditorHost {
 	/** The org's developer id, '' when none is claimed (plan §2.1). A host
 	 *  whose shell identity already carries it may omit this. */
 	getDeveloperId?(): Promise<string>;
-	/** Claims the org's developer id (org admins); answers the registered id. */
-	registerDeveloper?(developerId: string): Promise<string>;
 	/** The New Pipeline form's identity (plan §2.1, §9): developer id, create
 	 *  target, names in use. A host that offers this shows the form for an
 	 *  untitled document that has no pipeline yet. */
@@ -231,10 +228,11 @@ export const PipelineEditor: React.FC<IPipelineEditorProps> = ({ project, host }
 	// The org's developer id: the shell identity carries it where a shell
 	// signs the user in (rocket-ui); a host without that context (the VS Code
 	// webview) answers it through the host seam. '' = the org has none yet
-	// (the onboarding banner), undefined = unknown (no banner either way).
+	// (the developer-id gate stands in front of this editor then), undefined
+	// = unknown.
 	const [hostDeveloperId, setHostDeveloperId] = useState<string | undefined>(undefined);
 	// A lookup that failed (the connection was down) is retried on the next
-	// connection status change, so a recovered connection shows the banner.
+	// connection status change, so a recovered connection reads the id.
 	const [developerIdLookup, setDeveloperIdLookup] = useState(0);
 	useEffect(() => {
 		const off = ConnectionManager.getInstance().on('shell:statusChange', () => setDeveloperIdLookup((n) => n + 1));
@@ -257,24 +255,9 @@ export const PipelineEditor: React.FC<IPipelineEditorProps> = ({ project, host }
 			live = false;
 		};
 	}, [host, developerIdLookup]);
-	// A claim made here wins over a shell identity that has not refreshed yet.
+	// The host's answer wins over a shell identity that has not refreshed yet.
 	const knownDeveloperId = hostDeveloperId || (authUser?.organization ? (authUser.organization.developerId || '') : hostDeveloperId);
 	const developerId = knownDeveloperId || undefined;
-	// Who may claim: org admins. Unknown (no shell identity, the VS Code
-	// webview) shows the form and lets the server decide.
-	const canRegisterDeveloper = authUser?.organization ? authUser.organization.permissions.includes('org.admin') : undefined;
-	/** Claim through the host, then show the claimed id at once. */
-	const registerDeveloper = useMemo(
-		() =>
-			host.registerDeveloper
-				? async (id: string): Promise<string> => {
-						const assigned = await host.registerDeveloper!(id);
-						setHostDeveloperId(assigned);
-						return assigned;
-					}
-				: undefined,
-		[host]
-	);
 
 	// --- Framework state off the bus (mirrors + retained topics) --------------
 
@@ -910,12 +893,7 @@ export const PipelineEditor: React.FC<IPipelineEditorProps> = ({ project, host }
 		if (!newIdentity) {
 			return <div style={{ padding: 24, fontSize: 12, color: 'var(--rr-text-secondary)' }}>{newIdentityError ? `Could not load your identity: ${newIdentityError}` : 'Loading…'}</div>;
 		}
-		return (
-			<>
-				<DeveloperIdBanner developerId={knownDeveloperId} onRegister={registerDeveloper} canRegister={canRegisterDeveloper} />
-				<NewPipelineForm identity={{ ...newIdentity, developerId: knownDeveloperId || newIdentity.developerId }} creating={creating} error={createError} onCreate={handleCreatePipeline} onCancel={() => host.cancelNew?.()} />
-			</>
-		);
+		return <NewPipelineForm identity={{ ...newIdentity, developerId: knownDeveloperId || newIdentity.developerId }} creating={creating} error={createError} onCreate={handleCreatePipeline} onCancel={() => host.cancelNew?.()} />;
 	}
 
 	return (
@@ -941,9 +919,6 @@ export const PipelineEditor: React.FC<IPipelineEditorProps> = ({ project, host }
 				onValidate={handleValidate}
 				getNodeSchema={handleGetNodeSchema}
 				{...(developerId ? { developerId } : {})}
-				knownDeveloperId={knownDeveloperId}
-				onRegisterDeveloper={registerDeveloper}
-				canRegisterDeveloper={canRegisterDeveloper}
 				onUnknownConfigKeys={handleUnknownConfigKeys}
 				configMessages={configMessages}
 				conversion={shownBanner}
