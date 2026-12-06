@@ -1465,7 +1465,7 @@ async def test_a_credential_holds_every_secret_field_its_type_declares_and_no_ot
 
     schemas = {'postgres': {**login('postgres'), 'type': 'postgres'}}
     table = CredentialTypes.from_mapping(schemas, strict=True)
-    monkeypatch.setattr(cmd_credentials, 'load_credential_types', lambda: schemas)
+    monkeypatch.setattr('ai.egress.credential_types.load_credential_types', lambda: schemas)
     monkeypatch.setattr(cmd_credentials, 'credential_types', lambda: table)
     fields = {'host': 'db.example.com', 'port': 5432, 'user': 'app', 'readUser': 'reader', 'scopes': ['read', 'write']}
 
@@ -1548,7 +1548,7 @@ TWO_KEYS = {
 @pytest.mark.asyncio
 async def test_a_create_without_a_required_secret_is_refused(keyring, monkeypatch):
     table = CredentialTypes.from_mapping({'twokey': TWO_KEYS}, strict=True)
-    monkeypatch.setattr(cmd_credentials, 'load_credential_types', lambda: {'twokey': TWO_KEYS})
+    monkeypatch.setattr('ai.egress.credential_types.load_credential_types', lambda: {'twokey': TWO_KEYS})
     monkeypatch.setattr(cmd_credentials, 'credential_types', lambda: table)
 
     with pytest.raises(TaskError, match='needs apikey') as refused:
@@ -1715,7 +1715,7 @@ async def test_a_database_connections_bad_root_certificate_is_refused_in_the_for
 
     schemas = {'postgres': {**login('postgres'), 'type': 'postgres'}}
     table = CredentialTypes.from_mapping(schemas, strict=True)
-    monkeypatch.setattr(cmd_credentials, 'load_credential_types', lambda: schemas)
+    monkeypatch.setattr('ai.egress.credential_types.load_credential_types', lambda: schemas)
     monkeypatch.setattr(cmd_credentials, 'credential_types', lambda: table)
     fields = {'host': 'db.example.com', 'port': 5432, 'user': 'app', 'sslrootcert': rootcert, 'scopes': ['write']}
 
@@ -1743,7 +1743,7 @@ async def test_a_database_connections_client_certificate_is_loaded_with_its_key_
     schema['properties'] = [*schema['properties'], field('sslcert'), *secret]
     schemas = {'postgres': {**schema, 'type': 'postgres'}}
     table = CredentialTypes.from_mapping(schemas, strict=True)
-    monkeypatch.setattr(cmd_credentials, 'load_credential_types', lambda: schemas)
+    monkeypatch.setattr('ai.egress.credential_types.load_credential_types', lambda: schemas)
     monkeypatch.setattr(cmd_credentials, 'credential_types', lambda: table)
     cert, key = _client_pair(password='right')
     fields = {'host': 'db.example.com', 'port': 5432, 'user': 'app', 'sslcert': cert, 'scopes': ['write']}
@@ -1770,7 +1770,7 @@ def _postgres_with_client_cert(monkeypatch) -> None:
     schema['properties'] = [*schema['properties'], field('sslcert'), *secret]
     schemas = {'postgres': {**schema, 'type': 'postgres'}}
     table = CredentialTypes.from_mapping(schemas, strict=True)
-    monkeypatch.setattr(cmd_credentials, 'load_credential_types', lambda: schemas)
+    monkeypatch.setattr('ai.egress.credential_types.load_credential_types', lambda: schemas)
     monkeypatch.setattr(cmd_credentials, 'credential_types', lambda: table)
 
 
@@ -1881,7 +1881,7 @@ async def test_a_postgres_connections_bad_options_are_refused_in_the_form(keyrin
     schema['properties'] = [*schema['properties'], field('options')]
     schemas = {'postgres': {**schema, 'type': 'postgres'}}
     table = CredentialTypes.from_mapping(schemas, strict=True)
-    monkeypatch.setattr(cmd_credentials, 'load_credential_types', lambda: schemas)
+    monkeypatch.setattr('ai.egress.credential_types.load_credential_types', lambda: schemas)
     monkeypatch.setattr(cmd_credentials, 'credential_types', lambda: table)
     fields = {'host': 'db.example.com', 'port': 5432, 'user': 'app', 'options': options, 'scopes': ['write']}
 
@@ -1916,7 +1916,7 @@ async def test_a_stores_bad_tls_fields_are_refused_in_the_form(keyring, monkeypa
 
     schemas = {'s3': {**fixture_schemas()['s3'], 'type': 's3'}}
     table = CredentialTypes.from_mapping(schemas, strict=True)
-    monkeypatch.setattr(cmd_credentials, 'load_credential_types', lambda: schemas)
+    monkeypatch.setattr('ai.egress.credential_types.load_credential_types', lambda: schemas)
     monkeypatch.setattr(cmd_credentials, 'credential_types', lambda: table)
     base = {'endpoint': 'https://minio.example.com', 'region': 'us-east-1', 'accessKeyId': 'AKIA', 'scopes': ['b']}
 
@@ -1943,7 +1943,7 @@ async def test_a_custom_endpoint_that_is_no_url_is_refused_in_the_form_and_one_t
 
     schemas = {'reducto': {**fixture_schemas()['reducto'], 'type': 'reducto'}}
     table = CredentialTypes.from_mapping(schemas, strict=True)
-    monkeypatch.setattr(cmd_credentials, 'load_credential_types', lambda: schemas)
+    monkeypatch.setattr('ai.egress.credential_types.load_credential_types', lambda: schemas)
     monkeypatch.setattr(cmd_credentials, 'credential_types', lambda: table)
 
     with pytest.raises(TaskError, match='customEndpoint is an http or https URL') as refused:
@@ -1965,7 +1965,7 @@ def _serve_arangoish(monkeypatch) -> None:
 
     schemas = {'arangoish': {**arangoish(), 'type': 'arangoish'}}
     table = CredentialTypes.from_mapping(schemas, strict=True)
-    monkeypatch.setattr(cmd_credentials, 'load_credential_types', lambda: schemas)
+    monkeypatch.setattr('ai.egress.credential_types.load_credential_types', lambda: schemas)
     monkeypatch.setattr(cmd_credentials, 'credential_types', lambda: table)
 
 
@@ -3407,7 +3407,7 @@ def _all_fixture_types(monkeypatch) -> None:
 
     schemas = {name: {**schema, 'type': name} for name, schema in fixture_schemas().items()}
     table = CredentialTypes.from_mapping(schemas, strict=True)
-    monkeypatch.setattr(cmd_credentials, 'load_credential_types', lambda: schemas)
+    monkeypatch.setattr('ai.egress.credential_types.load_credential_types', lambda: schemas)
     monkeypatch.setattr(cmd_credentials, 'credential_types', lambda: table)
 
 
@@ -4085,7 +4085,7 @@ def _with_strict_mysql(monkeypatch) -> None:
             prop['default'] = 'require'
     schemas['mysql_strict'] = {**strict, 'type': 'mysql_strict'}
     table = CredentialTypes.from_mapping(schemas, strict=True)
-    monkeypatch.setattr(cmd_credentials, 'load_credential_types', lambda: schemas)
+    monkeypatch.setattr('ai.egress.credential_types.load_credential_types', lambda: schemas)
     monkeypatch.setattr(cmd_credentials, 'credential_types', lambda: table)
 
 
@@ -5315,7 +5315,7 @@ async def test_a_buckets_pattern_is_kept_and_one_that_is_not_a_pattern_is_refuse
 
     schemas = {'s3': {**fixture_schemas()['s3'], 'type': 's3', 'scopePatterns': True}}
     table = CredentialTypes.from_mapping(schemas, strict=True)
-    monkeypatch.setattr(cmd_credentials, 'load_credential_types', lambda: schemas)
+    monkeypatch.setattr('ai.egress.credential_types.load_credential_types', lambda: schemas)
     monkeypatch.setattr(cmd_credentials, 'credential_types', lambda: table)
     base = {'endpoint': 'https://minio.example.com', 'region': 'us-east-1', 'accessKeyId': 'AKIA'}
 

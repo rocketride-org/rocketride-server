@@ -780,7 +780,7 @@ def _saving_types(monkeypatch):
     )
     resolved = {**schema, 'properties': [{**p, 'secret': True} for p in schema['properties']]}
     resolved['properties'][0]['required'] = True
-    monkeypatch.setattr(cmd_credentials, '_served_types', lambda: {'gfs': resolved})
+    monkeypatch.setattr(cmd_credentials, 'catalogue_types', lambda: {'gfs': resolved})
     monkeypatch.setattr(cmd_credentials, 'credential_types', lambda: types_of(gfs=schema))
     return cmd_credentials
 
