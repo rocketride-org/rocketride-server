@@ -3247,6 +3247,21 @@ def test_a_lifted_secret_the_node_dropped_still_goes_with_its_notice(never_opene
     assert LANDING_NOTICE in [w['message'] for w in result.warnings]
 
 
+def test_a_sealed_secret_of_any_type_counts_as_present_and_its_stand_in_is_never_saved(never_opened):
+    """tool_github's credentialMap is a secret ARRAY: sealed, it counts as present for the resolver's check
+    (the stand-in is a placeholder the resolver types only once expanded), and the stand-in stays out of the
+    converted config. Before: "credentialMap expects array, got str", and the pipe did not convert.
+    """
+    block = _develop_block('credentialMap', 'token')
+    stored = {'profile': 'default', 'default': {'authType': 'pat', 'secureParameters': block}}
+
+    result, config = _converted('tool_github', stored)
+
+    assert not result.errors, result.errors
+    assert config['secureParameters'] == block
+    assert task_convert._SEALED_STAND_IN not in json.dumps(config)
+
+
 def test_two_sealed_blocks_are_refused_naming_both(never_opened):
     """Two tokens cannot be merged unopened: the conversion refuses, naming where each is, never a value."""
     stored = {

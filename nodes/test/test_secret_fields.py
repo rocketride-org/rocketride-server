@@ -48,7 +48,7 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
-from typing import Dict, Iterator, Tuple
+from typing import Dict, Iterable, Iterator, Tuple
 
 import pytest
 
@@ -160,21 +160,35 @@ def _definitions() -> Iterator[Tuple[str, str, dict]]:
             yield relative, name, definition
 
 
-def _credential_named() -> Dict[Tuple[str, str], bool]:
+def _credential_marks(definitions: Iterable[Tuple[str, str, dict]]) -> Dict[Tuple[str, str], bool]:
     """
-    The fields that hold a credential, each with whether it is secret.
+    The fields among ``definitions`` that hold a credential, each with whether it is secret.
 
     A field holds one when its name's last segment names a credential (``_CREDENTIAL_NAME``) or its type is
-    a credential (``_CREDENTIAL_TYPES``: an ``oauth2`` grant, a login).
+    a credential (``_CREDENTIAL_TYPES``: an ``oauth2`` grant, a login). A name defined more than once in a
+    file counts as secret only when EVERY definition of it is, so a marked one never hides an unmarked one.
+
+    Args:
+        definitions: ``(file, name, definition)`` triples (``_definitions``).
 
     Returns:
         ``{(file, name): marked}``.
     """
-    return {
-        (file, name): definition.get('secret') is True
-        for file, name, definition in _definitions()
-        if _CREDENTIAL_NAME.search(name.split('.')[-1]) or definition.get('type') in _CREDENTIAL_TYPES
-    }
+    marks: Dict[Tuple[str, str], bool] = {}
+    for file, name, definition in definitions:
+        if _CREDENTIAL_NAME.search(name.split('.')[-1]) or definition.get('type') in _CREDENTIAL_TYPES:
+            marks[(file, name)] = marks.get((file, name), True) and definition.get('secret') is True
+    return marks
+
+
+def _credential_named() -> Dict[Tuple[str, str], bool]:
+    """
+    The fields that hold a credential in every services file, each with whether it is secret.
+
+    Returns:
+        ``{(file, name): marked}`` (``_credential_marks`` over ``_definitions``).
+    """
+    return _credential_marks(_definitions())
 
 
 # ==== Tests =====================================================================
@@ -205,6 +219,19 @@ def test_an_inline_property_is_read_by_its_own_name():
     found = {name: definition.get('secret') is True for name, definition in _definitions_in(document)}
 
     assert found == {'vendor.apiKey': False, 'vendor.refreshToken': True, 'vendor.signIn': False}
+
+
+def test_a_name_defined_twice_is_secret_only_when_every_definition_is():
+    """A marked definition never hides an unmarked one of the same name in the same file, in either order."""
+    unmarked = {'type': 'string'}
+    marked = {'type': 'string', 'secret': True}
+
+    for first, second in ((unmarked, marked), (marked, unmarked)):
+        marks = _credential_marks([('f.json', 'vendor.apiKey', first), ('f.json', 'vendor.apiKey', second)])
+        assert marks == {('f.json', 'vendor.apiKey'): False}
+    assert _credential_marks([('f.json', 'vendor.apiKey', marked), ('f.json', 'vendor.apiKey', marked)]) == {
+        ('f.json', 'vendor.apiKey'): True
+    }
 
 
 def test_every_credential_named_field_is_secret():

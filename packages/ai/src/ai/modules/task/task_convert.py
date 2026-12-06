@@ -299,8 +299,11 @@ def default_schema_lookup(provider: str) -> Tuple[Optional[Dict[str, Any]], Opti
 
 
 #: What a setting the config's encrypted block holds stands in as while the resolver checks the config: its
-#: value is there, encrypted, and the engine's decrypt restores it before the node starts.
-_SEALED_STAND_IN = '\x00sealed'
+#: value is there, encrypted, and the engine's decrypt restores it before the node starts. A ``${ROCKETRIDE_*}``
+#: placeholder, which the resolver counts as present and types only once expanded (rocketlib.config
+#: ``_validate_value``), so it stands in for a secret of any type: a string, an array (tool_github's
+#: credentialMap), an object. It is written only into the resolver's working copy, never the saved config.
+_SEALED_STAND_IN = '${ROCKETRIDE_SEALED_VALUE}'
 
 
 def _sealed_paths(plan: '_Plan', config: Mapping[str, Any]) -> List[str]:
