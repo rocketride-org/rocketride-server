@@ -1062,6 +1062,40 @@ def proxy_refusal(response: Any) -> Optional[str]:
     return _folded(body.get('error')) or f'the egress proxy refused the request (HTTP {status})'
 
 
+#: The header a destination refusal carries its stable code in (``http_relay.REFUSAL_REASON_CODE_HEADER``).
+REFUSAL_REASON_CODE_HEADER = 'x-rr-proxy-reason'
+
+
+def proxy_refusal_reason(response: Any) -> Optional[str]:
+    """
+    The stable code of the egress proxy's destination refusal (R493), or None.
+
+    A node that tells refusals apart (a plain-http key, a private address,
+    a name that does not resolve) branches on this code, never on the
+    sentence :func:`proxy_refusal` returns, whose words may change. The codes
+    are ``ai.egress.destination.REFUSAL_REASONS``.
+
+    Args:
+        response: An ``httpx.Response`` (its body read), or anything without headers (then None).
+
+    Returns:
+        The body's ``reason``, else the header's; None when the response is
+        not the proxy's refusal or carries no code (a refusal other than a
+        destination's).
+    """
+    headers = getattr(response, 'headers', None)
+    if headers is None or headers.get(REFUSED_HEADER) != 'refused':
+        return None
+    try:
+        body = response.json()
+    except Exception:  # noqa: BLE001 - no body, or one that is not JSON: the header says it
+        body = None
+    reason = body.get('reason') if isinstance(body, dict) else None
+    if not isinstance(reason, str) or not reason:
+        reason = headers.get(REFUSAL_REASON_CODE_HEADER)
+    return reason if isinstance(reason, str) and reason else None
+
+
 def http_client(credential_: Credential, **kwargs: Any) -> httpx.Client:
     """
     An httpx client aimed at the proxy for one account.

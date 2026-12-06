@@ -58,6 +58,7 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import json
+import logging
 import re
 from dataclasses import dataclass
 from typing import Awaitable, Callable, Iterable, List, Optional, Protocol, Tuple, Union
@@ -80,6 +81,26 @@ from .upstream_proxy import (
     tunnel_streams,
     tunnels_by_name,
 )
+
+_log = logging.getLogger(__name__)
+
+
+def _loggable(value: object) -> str:
+    """
+    A value from the request as one operator log line can carry it: every control character escaped.
+
+    A CONNECT host is split from the request line on ``\\r\\n`` only, so a bare
+    newline (or an escape sequence) can ride in it; written as is, it would
+    start a log line the caller wrote.
+
+    Args:
+        value: The value (a host, a refusal naming one).
+
+    Returns:
+        Its text, each unprintable character written as its escape (``\\n``, ``\\x1b``).
+    """
+    return ''.join(c if c.isprintable() else c.encode('unicode_escape').decode('ascii') for c in str(value))
+
 
 #: The longest request head the listener reads before giving up, in bytes.
 MAX_HEAD = 16 * 1024
@@ -287,7 +308,7 @@ def default_checker(extra_refused: Iterable[str] = ()) -> Checker:
     return check
 
 
-def _reply(status: int, reason: str, code: str = '', message: str = '') -> bytes:
+def _reply(status: int, reason: str, code: str = '', message: str = '', refusal: str = '') -> bytes:
     """
     A short HTTP reply on the raw stream: the proxy's own refusal, or the tunnel's 200.
 
@@ -296,17 +317,24 @@ def _reply(status: int, reason: str, code: str = '', message: str = '') -> bytes
         reason: The reason phrase.
         code: An error code for a refusal.
         message: A sentence for the user.
+        refusal: A destination refusal's class as a stable code (R493), in the body's ``reason`` and the
+            ``X-RR-Proxy-Reason`` header; empty for none.
 
     Returns:
         The bytes to write.
     """
     if status == 200:
         return b'HTTP/1.1 200 Connection Established\r\n\r\n'
-    body = json.dumps({'error': code, 'message': message}).encode()
+    fields = {'error': code, 'message': message}
+    extra = ''
+    if refusal:
+        fields['reason'] = refusal
+        extra = f'X-RR-Proxy-Reason: {refusal}\r\n'
+    body = json.dumps(fields).encode()
     head = (
         f'HTTP/1.1 {status} {reason}\r\n'
         f'Content-Type: application/json\r\nContent-Length: {len(body)}\r\n'
-        f'X-RR-Proxy: refused\r\nConnection: close\r\n\r\n'
+        f'X-RR-Proxy: refused\r\n{extra}Connection: close\r\n\r\n'
     )
     return head.encode('latin-1') + body
 
@@ -818,13 +846,24 @@ def connect_handler(
                 if not targets:
                     targets = list(await checker(host, port))
             except DestinationRefused as error:
-                writer.write(_reply(403, 'Forbidden', 'destination_refused', str(error)))
+                # The class, never the address a name resolved to, to the node (R493); the whole refusal (the host
+                # and the address) to the operator's log
+                _log.warning('The egress proxy refused a CONNECT to %s:%s: %s', _loggable(host), port, _loggable(error))
+                writer.write(
+                    _reply(
+                        403,
+                        'Forbidden',
+                        'destination_refused',
+                        f'The proxy does not reach this destination: {error.kind}',
+                        refusal=error.reason,
+                    )
+                )
                 return
 
             # Step 5: connect to an address the proxy resolved, never to the name:
             # direct, or through the operator's proxy (R368) to that very address
             upstream_reader = None
-            failure = f'{host}:{port} could not be reached'
+            failure = 'The destination could not be reached'
             for address in targets:
                 try:
                     tunnelled = through_proxy(chosen, host, port, None if isinstance(address, str) else address)
@@ -859,6 +898,8 @@ def connect_handler(
                 except (OSError, asyncio.TimeoutError):
                     continue
             if upstream_reader is None or upstream_writer is None:
+                # host:port to the operator's log, never to the node (R493)
+                _log.warning('The egress proxy could not reach %s:%s: %s', _loggable(host), port, _loggable(failure))
                 writer.write(_reply(502, 'Bad Gateway', 'upstream_unreachable', failure))
                 return
 
