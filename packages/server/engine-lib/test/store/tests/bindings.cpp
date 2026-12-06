@@ -2306,13 +2306,17 @@ TEST_CASE("store::concurrent calls over Python nodes") {
         auto pipe = endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE);
         REQUIRE_NO_ERROR(pipe);
         ServicePipe held = *pipe;
-        if (!bindingId.empty()) {
-            engine::python::LockPython lock;
-            pybind11::dict caller;
-            caller["correlationId"] = bindingId;
-            caller["controlId"] = "control-a";
-            held->setCaller(caller);
-        }
+        // What this section needs is the pipe's BINDING, which putPipe's pass
+        // reads and records with the deferral (R396) — not a caller. Setting a
+        // caller also keys the node's global slot by the caller's controlId
+        // (IPythonGlobalBase::acquireSlot: the key is caller['globalKey'] else
+        // its controlId), and a caller carrying a controlId but none of the
+        // configuration an open carries left the cold build stalling in that
+        // path with its error swallowed, so the section never reached its
+        // deferred end. The binding alone is the one difference between this
+        // section and the no-caller one, which is what they are here to tell
+        // apart
+        if (!bindingId.empty()) held->setBinding(Text{bindingId});
         auto lastNode = nodeOf(endpoint, held, "cc_last");
         REQUIRE(lastNode);
 
