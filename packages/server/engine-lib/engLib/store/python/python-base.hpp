@@ -406,6 +406,22 @@ private:
 
     //-------------------------------------------------------------
     /// @details
+    ///		The node's service definition, COPIED once at construction
+    ///		for the same reason m_physicalType is resolved there: a
+    ///		custom service lives only inside the starter's
+    ///		withCustomServices scope, which is THREAD-LOCAL, so a slot
+    ///		built later - on whatever worker thread first touches the
+    ///		node - can neither look the definition up nor safely hold a
+    ///		pointer into that scope's map. buildSlot's secure restore
+    ///		needs the declarations, so the definition is kept here by
+    ///		value and never looked up again. A definition that was not
+    ///		found leaves this default-constructed and the error in
+    ///		m_boundError, which every later call returns
+    //-------------------------------------------------------------
+    IServices::ServiceDefinition m_serviceDef;
+
+    //-------------------------------------------------------------
+    /// @details
     ///		Handle to the imported <path>.IGlobal (or, in config mode,
     ///		<path>.IValidator) submodule - empty when the file is absent
     //-------------------------------------------------------------

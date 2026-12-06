@@ -362,6 +362,128 @@ TEST_CASE("PipelineConfig::secureParameters::onlyDeclaredNamesRestored") {
 }
 
 namespace {
+// A node whose declarations and a saved pipe's listed names disagree about
+// where the object boundary sits, in the three shapes a conversion leaves
+// behind (#3764, and #3761's no-longer-secret setting):
+//   auth       - once one secret object leaf, now a group: auth.user is
+//                declared secret and auth.password is dropped
+//   creds      - a declared secret OBJECT leaf, which takes any member: a
+//                pipe may list a member of it by path
+//   oldsecret  - still declared, no longer marked secret: the value is
+//                still needed, so it must come back (#3761)
+const auto SHAPE_SECRET_SERVICES = R"([{
+    "title": "fixture_shape_secret",
+    "protocol": "fixture_shape_secret://",
+    "path": "nodes.fixture_shape_secret",
+    "prefix": "fixture_shape_secret",
+    "register": "filter", "node": "python", "classType": ["text"],
+    "capabilities": [], "lanes": {"text": ["text"]},
+    "icon": "data:image/svg+xml;base64,PHN2Zy8+",
+    "propertyDefinitions": {
+        "fixture_shape_secret.user": { "type": "string", "title": "User", "secret": true },
+        "fixture_shape_secret.creds": { "type": "object", "title": "Credentials", "secret": true },
+        "fixture_shape_secret.oldsecret": { "type": "string", "title": "Former secret" },
+        "fixture_shape_secret.host": { "type": "string", "title": "Host" }
+    },
+    "properties": [
+        "fixture_shape_secret.creds",
+        "fixture_shape_secret.oldsecret",
+        "fixture_shape_secret.host",
+        {
+            "name": "mode",
+            "type": "string",
+            "title": "Mode",
+            "default": "auth",
+            "enum": {
+                "auth": { "title": "Auth", "properties": ["fixture_shape_secret.user"] },
+                "none": { "title": "None", "properties": [] }
+            }
+        }
+    ],
+    "legacy": { "dropped": ["auth.password"] }
+}])"_json;
+
+// The sealed block of a pipe saved before those declarations changed: the
+// container by its own name (holding a kept and a dropped member), a member
+// of the declared object leaf by path, and the setting that is no longer
+// marked secret
+const auto SHAPE_PLAINTEXT =
+    R"({"auth":{"user":"u-declared","password":"p-dropped-PLAINTEXT"},
+        "creds.password":"p-creds","oldsecret":"v-still-needed"})"_tv;
+
+// One fixture_shape_secret component listing exactly `names`. The token
+// holds all three values whatever is listed, as a saved pipe's does; each
+// case lists one shape so it meets that shape's own outcome
+json::Value shapeComponent(json::Value names) {
+    json::Value component = R"({"id":"c1","provider":"fixture_shape_secret",
+        "config":{"host":"h.example.com","secureParameters":{"token":""}}})"_json;
+    component["config"]["secureParameters"]["secure"] = _mv(names);
+    component["config"]["secureParameters"]["token"] = sealed(SHAPE_PLAINTEXT);
+    return component;
+}
+}  // namespace
+
+//-----------------------------------------------------------------------------
+// A listed name whose shape no longer matches the node's declarations must
+// follow the DECLARATION, and must never vanish in silence: the next save
+// rebuilds the block from the config alone (encryptSection lifts only
+// declared secrets it can find there and then replaces the block), so a value
+// the decrypt does not put back is erased by that save, with the token the
+// only copy that held it.
+//
+// These cases pin the intended end state for the three shapes. They are
+// written before the engine implements them, so a failure here reports what
+// the decrypt does today
+//-----------------------------------------------------------------------------
+TEST_CASE("PipelineConfig::secureParameters::shapeMismatch") {
+    auto scope = IServices::withCustomServices(SHAPE_SECRET_SERVICES);
+    REQUIRE_NO_ERROR(scope);
+    REQUIRE_NO_ERROR(IServices::getServiceDefinition("fixture_shape_secret"));
+
+    SECTION("a listed container the node now declares members of is refused") {
+        auto component = shapeComponent(R"(["auth"])"_json);
+        auto ccode = PipelineConfig::decryptComponent(component);
+        REQUIRE_ERROR(ccode, Ec::InvalidParam, "now declares members of");
+
+        // The refusal names the declared member it found, and says what to
+        // do. It must never tell a user merely to save: encryptSection
+        // rebuilds the block from the config alone, so a save without the
+        // value drops the token that still holds it
+        REQUIRE(ccode.message().contains("auth.user"));
+        REQUIRE(ccode.message().contains("Enter the value again"));
+
+        // Nothing of the sealed block reached the config
+        REQUIRE_FALSE(
+            component["config"].stringify().contains("p-dropped-PLAINTEXT"));
+        REQUIRE_FALSE(component["config"].isMember("auth"));
+    }
+
+    SECTION("a listed member of a declared object leaf is refused") {
+        auto component = shapeComponent(R"(["creds.password"])"_json);
+        auto ccode = PipelineConfig::decryptComponent(component);
+        REQUIRE_ERROR(ccode, Ec::InvalidParam,
+                      "now declares as part of one setting");
+        REQUIRE(ccode.message().contains("creds"));
+        REQUIRE(ccode.message().contains("Enter the value again"));
+    }
+
+    SECTION("a listed name the node declares but no longer marks secret is restored") {
+        auto component = shapeComponent(R"(["oldsecret"])"_json);
+        REQUIRE_NO_ERROR(PipelineConfig::decryptComponent(component));
+        REQUIRE(component["config"]["oldsecret"] == "v-still-needed");
+    }
+
+    SECTION("a listed name the node does not declare at all is still dropped in silence") {
+        // A dropped key is not an error: the conversion took it away on
+        // purpose, and nothing reads it any more (F26's own case)
+        auto component = shapeComponent(R"(["auth.password"])"_json);
+        REQUIRE_NO_ERROR(PipelineConfig::decryptComponent(component));
+        REQUIRE_FALSE(
+            component["config"].stringify().contains("p-dropped-PLAINTEXT"));
+    }
+}
+
+namespace {
 // A selector over a leaf: the selector's path, the branch the leaf needs, the
 // branch an absent selector stands for, and the branch block's path prefix
 struct SweepStep {
@@ -432,7 +554,16 @@ std::vector<SweepService> secretServices() {
     std::vector<SweepService> services;
     auto schemas = IServices::getServiceSchemas(true);
     REQUIRE_NO_ERROR(schemas);
-    for (const auto &type : schemas->getMemberNames()) {
+
+    // getServiceSchemas answers an ENVELOPE: ["services"] holds the per-type
+    // map and ["version"] the contract version (services.cpp:6215-6220). The
+    // service types are the members of ["services"], never of the answer
+    // itself -- iterating the answer yields "services" and "version", and the
+    // first of those fails the definition lookup before a single service is
+    // swept, so the sweep tested nothing at all
+    const auto &byType = (*schemas)["services"];
+    REQUIRE(byType.isObject());
+    for (const auto &type : byType.getMemberNames()) {
         auto def = IServices::getServiceDefinition(Text{type});
         REQUIRE_NO_ERROR(def);
 
@@ -924,13 +1055,18 @@ TEST_CASE("PipelineConfig::secureParameters::bareNames") {
         }
     }
 
-    SECTION("a name the node keeps as a plain setting is never restored") {
-        // Restored, the encrypt (which lifts only secrets) would answer it
-        // in plain text
+    SECTION("a name the node keeps as a plain setting is restored") {
+        // The node's own declaration says this setting is not a secret, so
+        // the next encrypt (which lifts only secrets) leaves the value in
+        // plain text. That is the intended outcome and not a leak: losing a
+        // value the node still needs is worse, and the engine cannot tell
+        // "was secret, now plain" from "never secret" — both are a declared
+        // non-secret leaf (#3761). What stays unrestored is a name the node
+        // does not declare AT ALL, the case below
         auto component =
             bareComponent(json::objectValue, R"({"plainkey":"k-plain"})"_json);
         REQUIRE_NO_ERROR(PipelineConfig::decryptComponent(component));
-        REQUIRE_FALSE(component["config"].isMember("plainkey"));
+        REQUIRE(component["config"]["plainkey"] == "k-plain");
     }
 
     SECTION("a name the node dropped is never restored at another path") {

@@ -70,6 +70,7 @@ Error decryptParameters(json::Value &service) noexcept {
     auto secureValues = *res;
 
     // Extract each from the config
+    std::vector<Text> placed;
     for (auto &param : (*serviceInfo)->secureParameters) {
         // Get the key and flags from the parameter specs
         const auto keyName = param.first;
@@ -79,8 +80,12 @@ Error decryptParameters(json::Value &service) noexcept {
         switch (type) {
             case PARAM_TYPE::SECURE: {
                 // If this is already defined, we can skip it. This
-                // allows us to update passwords, etc
-                if (findNested(service, keyName)) continue;
+                // allows us to update passwords, etc - the sealed value is
+                // accounted for either way, the config's own winning
+                if (findNested(service, keyName)) {
+                    placed.push_back(keyName);
+                    continue;
+                }
 
                 // If it not here either, skip it. The token holds the
                 // values flat, keyed by the dotted path
@@ -88,12 +93,33 @@ Error decryptParameters(json::Value &service) noexcept {
 
                 // Save it back at its nested position
                 setNested(service, keyName, secureValues[keyName]);
+                placed.push_back(keyName);
                 break;
             }
             default:
                 // For other types, ignore it
                 continue;
         }
+    }
+
+    // Nothing the node still declares is dropped in silence. This loop walks
+    // the DECLARATIONS, so a sealed value whose name no longer sits at a
+    // declared secret path is never even looked at: a name the node does not
+    // declare at all is a dropped key and is ignored, as it must be, but
+    // anything else is refused out loud. The next save rebuilds this block
+    // from the config alone, so the token is the only copy such a value has
+    for (const auto &key : secureValues.getMemberNames()) {
+        const Text name{key};
+        if (std::find(placed.begin(), placed.end(), name) != placed.end())
+            continue;
+        if (auto why = pipeline::PipelineConfig::unplaceableSecureName(
+                *serviceInfo, name);
+            why)
+            return APERR(Ec::InvalidParam, "'secureParameters.token' holds",
+                         _ts("'", name, "'"), why,
+                         "so it is not put back where this node reads it. "
+                         "Enter the value again and save; saving without it "
+                         "drops the stored value");
     }
 
     // Remove the secure section now

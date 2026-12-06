@@ -55,6 +55,14 @@ public:
                                 bool overwrite = false) noexcept;
     Error resolveSecureParameters() noexcept;
 
+    /// Why a sealed name cannot be put back where the node reads it, empty
+    /// when it can be or when the node does not declare it at all (a
+    /// dropped key, which both decrypt sites ignore on purpose). Shared by
+    /// decryptSection and the endpoint's decryptParameters so neither skips
+    /// a declared value in silence
+    static Text unplaceableSecureName(IServices::ServiceDefinitionPtr def,
+                                      const Text &name) noexcept;
+
     Error encrypt() noexcept;
     static Error encryptComponent(json::Value &component) noexcept;
     static Error encryptSection(IServices::ServiceDefinitionPtr def,

@@ -86,6 +86,12 @@ IPythonGlobalBase::IPythonGlobalBase(const FactoryArgs &args) noexcept
         if (!service) return service.ccode();
         const auto &serviceDef = **service;
 
+        // Kept by value for the slots built later: a custom service is
+        // visible only here, inside the starter's thread-local
+        // withCustomServices scope, and buildSlot's secure restore needs
+        // the node's declarations (F26)
+        m_serviceDef = serviceDef;
+
         // Determine the package to import from serviceDef.nodePath, if
         // specified, or from pipeType.logicalType - otherwise
         auto servicePath = serviceDef.nodePath
@@ -432,11 +438,16 @@ Error IPythonGlobalBase::buildSlot(GlobalSlot &slot, const Text &controlId,
     // with the deployment secret before any node ran (Pipeline.cpp,
     // PipelineConfig::decrypt); the same decode runs here, so the node
     // reads plaintext exactly as it did from the task file: only the names
-    // the node still declares secret (F26), as the launch's decode does
-    auto service = IServices::getServiceDefinition(pipeType.logicalType);
-    if (!service) return service.ccode();
-    if (auto ccode =
-            pipeline::PipelineConfig::decryptSection(*service, connConfig))
+    // the node still declares secret (F26), as the launch's decode does.
+    //
+    // The declarations come from the copy taken at construction, NEVER from a
+    // lookup here: this runs on whichever worker thread first touches the
+    // node, and a node the server does not carry (one EaaS serves) is visible
+    // only inside the starter's withCustomServices scope, which is
+    // thread-local. Looking it up here failed the whole build on such a
+    // thread, so a served node did not come up at all
+    if (auto ccode = pipeline::PipelineConfig::decryptSection(&m_serviceDef,
+                                                              connConfig))
         return APERR(ccode, "IGlobal", slot.key, "config of", pipeType.id,
                      ccode.message());
 

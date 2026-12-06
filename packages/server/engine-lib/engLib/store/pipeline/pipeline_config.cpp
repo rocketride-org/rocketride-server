@@ -145,6 +145,40 @@ bool onSelectedBranch(IServices::ServiceDefinitionPtr def,
  * @param name The listed name, undotted.
  * @return The path, or empty when the name stands for none.
  */
+/**
+ * @brief How a listed name's shape disagrees with the node's declarations,
+ * empty when it does not.
+ *
+ * Two shapes, mirror images of one another, both left behind when a node's
+ * settings are regrouped after a pipe was saved (#3764):
+ *   - the node declares secret leaves UNDER this path, so the pipe sealed one
+ *     object where the node now reads members of it;
+ *   - the node declares a secret object leaf ABOVE this path, so the pipe
+ *     sealed a member where the node now reads the object.
+ * Restoring either means following the declaration into the sealed value,
+ * member by member, which is F47's work. Until then a decrypt refuses such a
+ * name instead of dropping it: the value is still wanted, and the next save
+ * rebuilds the block from the config alone, erasing the token that holds it.
+ *
+ * @param def The node's service definition.
+ * @param name The listed name.
+ * @return A phrase naming the disagreement, for the refusal; empty if none.
+ */
+Text mismatchedShape(IServices::ServiceDefinitionPtr def,
+                     const Text &name) noexcept {
+    const auto below = _ts(name, ".");
+    for (const auto &[declared, type] : def->secureParameters) {
+        if (type != PARAM_TYPE::SECURE) continue;
+        if (declared.startsWith(below))
+            return _ts("which this node now declares members of, such as '",
+                       declared, "',");
+        if (name.startsWith(_ts(declared, ".")))
+            return _ts("which this node now declares as part of one setting, '",
+                       declared, "',");
+    }
+    return {};
+}
+
 Text bareNamePath(IServices::ServiceDefinitionPtr def,
                   const json::Value &section, const Text &name) noexcept {
     // A plain setting of that path is the node's own, never a secret's
@@ -625,6 +659,44 @@ Error PipelineConfig::decryptComponent(json::Value &component,
  *                  the decrypted secure values.
  * @return An Error object.
  */
+/**
+ * @brief Why a sealed name cannot be put back where the node reads it.
+ *
+ * Empty for a name the restore places (one the node declares secret at that
+ * path) and for a name the node does not declare at all: a key its conversion
+ * dropped is ignored on purpose, and saying so would turn every converted pipe
+ * into an error. What is left is a name the node DOES declare something about
+ * and the restore cannot place, which neither decrypt site may skip in
+ * silence: the next save rebuilds the block from the config alone, so the
+ * token holding the only copy of the value is erased by it.
+ *
+ * @param def The node's service definition; null places nothing.
+ * @param name The sealed name.
+ * @return A phrase for the refusal, or empty.
+ */
+Text PipelineConfig::unplaceableSecureName(IServices::ServiceDefinitionPtr def,
+                                           const Text &name) noexcept {
+    if (!def) return {};
+
+    // The ordinary case: declared secret at its own path, so it is placed
+    auto declared = def->secureParameters.find(name);
+    if (declared != def->secureParameters.end() &&
+        declared->second == PARAM_TYPE::SECURE)
+        return {};
+
+    // The object boundary moved under the pipe's feet (F47)
+    if (auto shape = mismatchedShape(def, name)) return shape;
+
+    // Still a setting of this node, no longer marked secret
+    std::vector<BranchStep> steps;
+    if (declared != def->secureParameters.end() ||
+        findLeafSteps(def->serviceSchema["properties"], name, steps))
+        return _ts("which this node declares but no longer marks secret");
+
+    // Not declared at all: dropped, and ignored on purpose
+    return {};
+}
+
 Error PipelineConfig::decryptSection(IServices::ServiceDefinitionPtr def,
                                      json::Value &section,
                                      bool overwrite) noexcept {
@@ -664,17 +736,48 @@ Error PipelineConfig::decryptSection(IServices::ServiceDefinitionPtr def,
         // Only a path the node still declares secret comes back (F26)
         if (!def) continue;
         auto declared = def->secureParameters.find(name);
-        if (declared != def->secureParameters.end()) {
-            if (declared->second == PARAM_TYPE::SECURE)
-                restores.emplace_back(name, name);
+        if (declared != def->secureParameters.end() &&
+            declared->second == PARAM_TYPE::SECURE) {
+            restores.emplace_back(name, name);
             continue;
         }
 
         // A bare name from before the path-addressed tree, at the secret
-        // path it stands for
-        if (name.contains(".")) continue;
-        if (auto path = bareNamePath(def, section, name))
-            bareRestores.emplace_back(name, _mv(path));
+        // path it stands for. Tried BEFORE the shape test below, because a
+        // bare name standing for a leaf inside a branch block looks exactly
+        // like a container from the outside: db_arango seals the bare
+        // `token` for the declared `token.token`, where `token` is the
+        // selector's branch, not an object the node reads members of
+        if (!name.contains("."))
+            if (auto path = bareNamePath(def, section, name)) {
+                bareRestores.emplace_back(name, _mv(path));
+                continue;
+            }
+
+        // A name whose SHAPE no longer matches the declarations: the node
+        // declares members under this path (it was one secret object leaf
+        // when the pipe was saved), or it declares an object leaf this name
+        // is a member of. Either way the value is still wanted and the
+        // restore cannot yet follow the declaration (F47), so it is refused
+        // out loud rather than dropped in silence: the next save rebuilds
+        // the block from the config alone and would erase the token that
+        // still holds the value
+        if (auto shape = mismatchedShape(def, name); shape)
+            return APERR(Ec::InvalidParam, "'secureParameters.secure' lists",
+                         _ts("'", name, "'"), shape,
+                         "so its value cannot be put back where this node "
+                         "reads it. Enter the value again and save the "
+                         "pipeline; saving without it drops the stored value");
+
+        // A path the node still declares, but no longer marks secret: the
+        // value is still the node's own setting, so it comes back (#3761).
+        // The next save leaves it in plain text, which is what the node's
+        // declaration now says it is - the node's author has said this
+        // setting is not a secret any more
+        std::vector<BranchStep> steps;
+        if (declared != def->secureParameters.end() ||
+            findLeafSteps(def->serviceSchema["properties"], name, steps))
+            restores.emplace_back(name, name);
     }
     // A path the block also lists by itself takes that value, even when
     // asked to overwrite
