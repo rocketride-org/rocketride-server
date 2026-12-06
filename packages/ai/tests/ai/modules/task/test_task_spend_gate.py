@@ -6,8 +6,9 @@
 """
 EaaS answers a task's credit check, ``spend.check`` on the task channel.
 
-The handler asks account.check_spend for the task's own org; a failed ledger
-read is refused with a fixed message, and a refused pipe keeps its
+The handler asks account.check_spend for the unit the server's record says
+pays: a binding's control's org, or the task's own org for engine-level work
+on a private engine (R525); a failed ledger read is refused with a fixed message, and a refused pipe keeps its
 OUT_OF_CREDITS code on the way back to the client. The same answer is the
 engine-side backstop of the store gate (plan 8.4): a binding whose control
 serves a paid listing is refused with SUBSCRIPTION_REQUIRED when the caller's
@@ -27,7 +28,8 @@ from ai.constants import CONST_BILLING_UNAVAILABLE
 from ai.modules.task import task_channel
 from ai.modules.task.task_channel import ChannelRefused
 from ai.modules.task.task_control import DeploymentRef, Listing, TaskControl
-from ai.modules.task.task_engine import TaskEngine, _check_spend
+from ai.modules.task.task_engine import CONST_NO_PAYING_UNIT, TaskEngine, _check_spend
+from ai.modules.task.types import TaskError
 
 REFUSAL = 'Out of credits: add capacity on the Billing page to keep running pipelines'
 
@@ -86,11 +88,22 @@ async def test_a_refused_pipe_keeps_its_code_on_the_way_back():
 
 
 @pytest.mark.asyncio
-async def test_a_named_caller_is_the_paying_unit_not_the_engine_starter(monkeypatch):
-    """The gate names the binding's caller (plan 8.3): their org is asked, whoever started the engine."""
+async def test_a_bindings_paying_unit_is_asked_not_the_engine_starter(monkeypatch):
+    """The binding's control pays (plan 8.3): its org is asked, whoever started the engine.
+
+    The old expectation was wrong: it passed a caller with no binding id and
+    asked that caller's org, so the limit checked was whatever org the caller
+    named, not the unit the server's record debits.
+    """
     check = AsyncMock(return_value=None)
     monkeypatch.setattr(ai.account.account, 'check_spend', check)
-    reply = await _check_spend(_task('org-starter'), {'caller': {'orgId': 'org-caller', 'userId': 'u'}}, None)
+    task = _admitted_for('org-caller')
+    assert task.org_id == 'org-1'  # the engine starter's org
+
+    reply = await _check_spend(
+        task, {'caller': {'orgId': 'org-caller', 'userId': 'u-a', 'correlationId': CORRELATION}}, None
+    )
+
     check.assert_awaited_once_with('org-caller')
     assert reply.body == {'refusal': None}
 
@@ -192,13 +205,19 @@ async def test_a_binding_that_needs_no_subscription_is_never_asked(ledger, mode,
 
 @pytest.mark.asyncio
 async def test_a_binding_the_server_never_admitted_is_not_a_controls(ledger):
-    """The control is found by the server's record of the binding, never by what the subprocess claims."""
+    """The control is found by the server's record of the binding, never by what the subprocess claims.
+
+    The old expectation was wrong: it answered no refusal and went on to ask
+    the credit of the org the caller named, though no record of the binding
+    could say who pays. With nobody to name, the pipe is refused.
+    """
     task, _control = _bound()
 
     reply = await _check_spend(task, {'caller': {'orgId': 'org-2', 'correlationId': 'f' * 32}}, None)
 
-    assert reply.body == {'refusal': None}
+    assert reply.body == {'refusal': CONST_NO_PAYING_UNIT}
     ledger.has_subscription.assert_not_awaited()
+    ledger.check_spend.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -224,3 +243,129 @@ async def test_a_subscription_refusal_keeps_its_code_on_the_way_back():
     with pytest.raises(SubscriptionRequiredError, match='needs a subscription') as exc_info:
         await task._send_data({'command': 'rrext_process', 'arguments': {'subcommand': 'open'}})
     assert exc_info.value.code == 'SUBSCRIPTION_REQUIRED'
+
+
+# =============================================================================
+# R525: WHOSE LIMIT IS CHECKED COMES FROM THE SERVER'S RECORD OF THE BINDING
+# =============================================================================
+
+
+def _admitted_for(control_org='org-a', caller_org=None, shared=False):
+    """
+    An engine of org-1 with one binding EaaS admitted under a control of ``control_org``.
+
+    The record holds the binding's control and the caller it was opened for,
+    whose own organization is ``caller_org`` (the control's org by default).
+    """
+    from ai.account.models import AccountInfo
+
+    control = TaskControl(address='acme.docBrain.chat', orgId=control_org, rung='public', key='=control/' + 'b' * 32)
+    task = _task('org-1')
+    task.shared = shared
+    task._server.control_by_key = lambda key: control if key == control.key else None
+    org = caller_org or control_org
+    caller = AccountInfo(userId='u-a', organization={'id': org, 'name': '', 'permissions': [], 'teams': []})
+    task.admit_binding(CORRELATION, control.key, caller)
+    return task
+
+
+def _asked(ledger):
+    """The orgs whose credit was asked, in order."""
+    return [call.args[0] for call in ledger.check_spend.await_args_list]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('shared', [False, True], ids=['private', 'shared'])
+async def test_a_caller_naming_another_org_than_the_server_stamped_is_refused_and_no_limit_is_asked(ledger, shared):
+    task = _admitted_for('org-a', shared=shared)
+
+    reply = await _check_spend(
+        task, {'caller': {'orgId': 'org-b', 'userId': 'u-a', 'correlationId': CORRELATION}}, None
+    )
+
+    assert reply.body == {'refusal': CONST_NO_PAYING_UNIT}
+    assert _asked(ledger) == []
+
+
+@pytest.mark.asyncio
+async def test_a_binding_that_ended_is_refused(ledger):
+    task = _admitted_for('org-a')
+    task.end_binding(CORRELATION)
+
+    reply = await _check_spend(task, {'caller': {'orgId': 'org-a', 'correlationId': CORRELATION}}, None)
+
+    assert reply.body == {'refusal': CONST_NO_PAYING_UNIT}
+    assert _asked(ledger) == []
+
+
+@pytest.mark.asyncio
+async def test_a_binding_whose_control_is_gone_is_refused(ledger):
+    task = _admitted_for('org-a')
+    task._server.control_by_key = MagicMock(side_effect=TaskError(TaskError.NOT_REGISTERED, 'no such control'))
+
+    reply = await _check_spend(task, {'caller': {'orgId': 'org-a', 'correlationId': CORRELATION}}, None)
+
+    assert reply.body == {'refusal': CONST_NO_PAYING_UNIT}
+    assert _asked(ledger) == []
+
+
+@pytest.mark.asyncio
+async def test_a_caller_that_names_no_org_is_checked_on_the_bindings_paying_unit(ledger):
+    task = _admitted_for('org-a')
+
+    reply = await _check_spend(task, {'caller': {'userId': 'u-a', 'correlationId': CORRELATION}}, None)
+
+    assert reply.body == {'refusal': None}
+    assert _asked(ledger) == ['org-a']
+
+
+@pytest.mark.asyncio
+async def test_work_with_no_binding_id_on_a_private_engine_is_checked_on_the_owners_org_whatever_org_it_names(ledger):
+    task = _admitted_for('org-a')
+
+    reply = await _check_spend(task, {'caller': {'orgId': 'org-b', 'userId': 'u-z'}}, None)
+
+    assert reply.body == {'refusal': None}
+    assert _asked(ledger) == ['org-1']
+
+
+@pytest.mark.asyncio
+async def test_work_with_no_binding_id_on_a_shared_engine_is_refused_whatever_org_it_names(ledger):
+    task = _admitted_for('org-a', shared=True)
+
+    reply = await _check_spend(task, {'caller': {'orgId': 'org-b', 'userId': 'u-z'}}, None)
+
+    assert reply.body == {'refusal': CONST_NO_PAYING_UNIT}
+    assert _asked(ledger) == []
+
+
+@pytest.mark.asyncio
+async def test_an_admins_dev_run_on_another_orgs_team_is_checked_on_the_teams_org_that_pays(ledger):
+    """Who is checked now (R525): the run's usage is debited to the team's org, so that org's limit applies.
+
+    Before, the limit checked was the admin's own org, while the usage went to the team's org.
+    """
+    task = _admitted_for(control_org='org-team', caller_org='org-admin')
+
+    reply = await _check_spend(
+        task, {'caller': {'orgId': 'org-admin', 'userId': 'u-a', 'correlationId': CORRELATION}}, None
+    )
+
+    assert reply.body == {'refusal': None}
+    assert _asked(ledger) == ['org-team']
+
+
+@pytest.mark.asyncio
+async def test_a_caller_who_switched_active_org_is_checked_on_the_org_their_control_pays_from(ledger):
+    """Who is checked now (R525): a control opened before the switch still pays from the org it was opened in.
+
+    Before, the limit checked was the caller's new active org, while the usage went to the control's org.
+    """
+    task = _admitted_for(control_org='org-old', caller_org='org-new', shared=True)
+
+    reply = await _check_spend(
+        task, {'caller': {'orgId': 'org-new', 'userId': 'u-a', 'correlationId': CORRELATION}}, None
+    )
+
+    assert reply.body == {'refusal': None}
+    assert _asked(ledger) == ['org-old']

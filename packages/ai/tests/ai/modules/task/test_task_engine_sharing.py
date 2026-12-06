@@ -915,20 +915,33 @@ async def test_a_shared_engine_carries_no_user_identity_and_no_user_env(catalog,
 
 @pytest.mark.asyncio
 async def test_a_shared_engines_credit_check_asks_the_callers_org_and_refuses_no_caller(catalog, engines, monkeypatch):
-    """The paying unit is the binding's caller; a binding with no caller on a shared engine has nobody to pay."""
+    """The paying unit is the org of the binding's control, a caller's own; work with no binding on a shared engine has nobody to pay.
+
+    The old expectation was wrong: it asked the credit of whatever org a
+    caller with no binding named. The binding is now a real one, admitted
+    for user-b's control on the engine user-a published (R525).
+    """
     import ai.account
+    from ai.account.models import AccountInfo
 
     check = AsyncMock(return_value=None)
     monkeypatch.setattr(ai.account.account, 'check_spend', check, raising=False)
     ts = _server()
     engine = (await _publish(ts, _pipeline(), user='user-a', org='org-a')).task
+    b = await _publish(ts, _pipeline(project_id='docBeta'), user='user-b', org='org-b')
+    assert b.task is engine and b.orgId == 'org-b'
+    caller = AccountInfo(userId='user-b', organization={'id': 'org-b', 'name': '', 'permissions': [], 'teams': []})
+    engine.admit_binding('d' * 32, b.key, caller)
 
-    answered = await task_engine._check_spend(engine, {'caller': {'orgId': 'org-b', 'userId': 'user-b'}}, None)
+    answered = await task_engine._check_spend(
+        engine, {'caller': {'orgId': 'org-b', 'userId': 'user-b', 'correlationId': 'd' * 32}}, None
+    )
     assert answered.body == {'refusal': None}
     check.assert_awaited_once_with('org-b')
 
-    refused = await task_engine._check_spend(engine, {}, None)
-    assert refused.body == {'refusal': task_engine.CONST_NO_PAYING_UNIT}
+    for arguments in ({}, {'caller': {'orgId': 'org-b', 'userId': 'user-b'}}):
+        refused = await task_engine._check_spend(engine, arguments, None)
+        assert refused.body == {'refusal': task_engine.CONST_NO_PAYING_UNIT}
     assert check.await_count == 1
 
 
