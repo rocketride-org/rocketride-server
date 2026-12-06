@@ -89,3 +89,19 @@ def test_the_catalogue_is_empty_without_an_engine(monkeypatch):
     monkeypatch.setattr('ai.egress.credential_types.load_credential_types', lambda: {})
 
     assert catalogue.catalogue_types() == {}
+
+
+def test_the_shipped_catalogue_is_the_set_the_proxy_serves_today():
+    """Pinned on the shipped services.credentials.json: the engine parses 55 types and the egress proxy serves all of them.
+
+    The listing answers every type the engine parsed, whether or not the proxy serves it. Today the two sets are equal,
+    so moving the listing here showed no type that was not listed before. A type added, removed or refused changes
+    this test, so the day the two sets differ is a visible change.
+    """
+    from ai.egress.credential_types import credential_types
+
+    parsed = catalogue.catalogue_types()
+    served = credential_types()
+
+    assert len(parsed) == 55
+    assert sorted(name for name in parsed if name not in served) == []
