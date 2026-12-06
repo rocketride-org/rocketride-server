@@ -246,14 +246,14 @@ protected:
 
         // Close out the source endpoint if we have one
         if (m_sourceEndpoint) {
-            if (auto endCode = m_sourceEndpoint->endEndpoint())
+            if (auto endCode = m_sourceEndpoint->endEndpointRetrying())
                 ccode = APERRT(endCode, "Failed to end source endpoint");
             m_sourceEndpoint.reset();
         }
 
         // Close out the target endpoint if we have one
         if (m_targetEndpoint) {
-            if (auto endCode = m_targetEndpoint->endEndpoint())
+            if (auto endCode = m_targetEndpoint->endEndpointRetrying())
                 ccode =
                     (ccode || APERRT(endCode, "Failed to end target endpoint"));
             m_targetEndpoint.reset();

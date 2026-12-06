@@ -95,10 +95,17 @@ async def task_Execute(
         # Connect to the socket interface
         await client.connect()
 
-        # Add any trace flags
+        # Add any trace flags. On a hosted engine a trace that is not the engine's own level names
+        # (task_engine.CONST_TRACE_LEVELS, comma-separated), or that could spell the engine's $ENV[...] macro,
+        # refuses the run in words (task_engine.pipeline_arg_refusal; the engine's start asks again)
         args = []
         if trace:
+            from ai.modules.task.task_engine import _is_saas_engine, pipeline_arg_refusal
+
             args.append(f'--trace={trace}')
+            refusal = pipeline_arg_refusal(args[-1]) if _is_saas_engine() else None
+            if refusal:
+                raise ValueError(refusal)
 
         # Start the run as the caller; the address comes back in the token slot
         result = await client.use(

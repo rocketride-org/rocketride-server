@@ -122,7 +122,7 @@ class TestEngineCpuReader:
     def test_each_walk_is_followed_by_the_booking(self, monkeypatch):
         """The walk first, then the linked children's booking; a reused read within the gap does neither."""
         steps = []
-        monkeypatch.setattr(cpu, 'CHILDREN', SimpleNamespace(sample=lambda: steps.append('sample')))
+        monkeypatch.setattr(cpu, '_CHILDREN', SimpleNamespace(sample=lambda: steps.append('sample')))
         monkeypatch.setattr(cpu, 'children_cpu_ms', lambda: steps.append('walk') or 0.0)
         monkeypatch.setattr(cpu, 'busy_cpu_ms', lambda: None)
         moments = iter([0.0, 0.5, 1.0])
@@ -140,7 +140,7 @@ class TestEngineCpuReader:
         """
         manager = MetricsManager()
         meter = SimpleNamespace(
-            add_time_to=manager.add_time_to, hold=manager.hold_trace_open, release=manager.release_trace_hold
+            add_time_to=manager._add_time_to, hold=manager._hold_trace_open, release=manager._release_trace_hold
         )
         child = {'ms': 100.0}
 
@@ -151,16 +151,16 @@ class TestEngineCpuReader:
         monkeypatch.setattr(process, '_meter', meter)
         monkeypatch.setattr(process, '_process_state', lambda pid: (1.0, True))
         monkeypatch.setattr(process, 'subtree_cpu_ms', read)
-        table = process.ChildTable()
-        monkeypatch.setattr(cpu, 'CHILDREN', table)
+        table = process._ChildTable()
+        monkeypatch.setattr(cpu, '_CHILDREN', table)
         monkeypatch.setattr(cpu, 'children_cpu_ms', read)
         monkeypatch.setattr(cpu, 'busy_cpu_ms', lambda: None)
         table.link(4242, 7)
         moments = iter([0.0, 1.0, 2.0])
-        manager.set_engine_reader(cpu.EngineCpuReader(min_gap=1.0, clock=lambda: next(moments)))
+        manager._set_engine_reader(cpu.EngineCpuReader(min_gap=1.0, clock=lambda: next(moments)))
 
         for _ in range(3):
-            snapshot = manager.report()
+            snapshot = manager._take_snapshot()
             booked = snapshot['traces']['7']['timers'].get('cpu_child', 0.0)
             assert booked >= snapshot['engine']['children_cpu_ms']
 

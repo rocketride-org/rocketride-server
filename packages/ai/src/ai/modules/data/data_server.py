@@ -118,9 +118,10 @@ class DataServer(DAPBase):
         # Hold the server reference for lazy target lookup.
         self._server = server
 
-        # A hosted task asks EaaS for credit before every getPipe()
-        if is_hosted():
-            engLib.setPipeGate(require_credit)
+        # A hosted task asks EaaS for credit before every getPipe(); any other
+        # sets no gate. Either way the engine's one call is made here, at its
+        # start, so node code can never set the gate after (R389)
+        engLib.setPipeGate(require_credit if is_hosted() else None)
 
         # A node's self.state and self.files ask EaaS over this channel, which
         # decides whose state and files those are (plan 5.7)
@@ -128,7 +129,7 @@ class DataServer(DAPBase):
 
         # A node's self.server builds its clients from the egress section of
         # the task file (egress proxy plan §2); without one every call raises
-        setNodeGateway(node_gateway())
+        setNodeGateway(_node_gateway())
 
         # Only the token's hash is known here; None fails closed
         self._token_sha256 = token_sha256
@@ -388,7 +389,7 @@ def task_file_path(argv: Sequence[str]) -> Optional[str]:
     return None
 
 
-def node_gateway(argv: Optional[Sequence[str]] = None) -> Optional['NodeGateway']:
+def _node_gateway(argv: Optional[Sequence[str]] = None) -> Optional['NodeGateway']:
     """
     This engine's egress proxy, from the ``egress`` section of its launch line, else of its task file (egress proxy plan §2).
 
@@ -401,6 +402,10 @@ def node_gateway(argv: Optional[Sequence[str]] = None) -> Optional['NodeGateway'
     answers only on the engine's main task thread inside the task's window,
     which opens when ``processArguments`` runs, after this server started.
     Only the section is kept; the rest of the file is dropped at return.
+
+    The engine's alone (R389): the gateway it builds carries the engine's
+    token and aims at the real proxy, so it is built once, for the engine's
+    one ``setNodeGateway`` call, never handed to node code.
 
     Args:
         argv: The command line; ``sys.argv`` when None.

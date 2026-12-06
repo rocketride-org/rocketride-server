@@ -58,6 +58,12 @@ CONST_LAUNCH_LINE_TIMEOUT_MS = 10_000
 CONST_METRICS_SAMPLE_INTERVAL = 0.25  # seconds between metric samples (250ms)
 CONST_BILLING_REPORT_INTERVAL = 15.0  # seconds between billing reports (15 seconds)
 CONST_METRICS_STOP_TIMEOUT = 5.0  # seconds to wait for metrics monitoring to stop gracefully
+# Usage the ledger could not write is retried with a backoff, never dropped (R308): the longest wait between two
+# retries during an outage (the waits double from one billing report interval up to this)
+CONST_USAGE_RETRY_MAX_SECONDS = 300.0
+# How long an engine's end waits for its last usage writes before it hands what is unwritten to the server
+# process's carrier, which keeps retrying it (R308)
+CONST_USAGE_FINAL_FLUSH_SECONDS = 5.0
 
 # =============================================================================
 # Billing API Configuration
@@ -204,6 +210,9 @@ CONST_CHANNEL_REQUEST_TIMEOUT = 30.0  # seconds for one exchange (a request, or 
 CONST_CHANNEL_HANDLER_TIMEOUT = 60.0  # seconds a command handler may run on the engine
 CONST_CHANNEL_STREAM_IDLE = 60.0  # seconds an unread stream lives on the engine
 CONST_CHANNEL_MAX_INFLIGHT = 8  # task requests in flight per connection
+# Handlers of a task still finishing an operation past their answered deadline (a command registered with
+# outlives_deadline): as many as may be in flight, so a task's store work stays within twice the in-flight cap
+CONST_CHANNEL_MAX_OUTLIVING = 8
 CONST_CHANNEL_DATA_WAIT = 5.0  # seconds _send_data waits for the signalled connection
 CONST_CHANNEL_DIAL_LIMIT = 10  # dials per task per CONST_CHANNEL_DIAL_WINDOW
 CONST_CHANNEL_DIAL_WINDOW = 60.0  # seconds
@@ -219,6 +228,13 @@ CONST_STATE_MAX_KEYS_PER_SCOPE = 64  # live state keys of one scope (a user, a t
 CONST_STATE_FULL_PREFIXES_NAMED = 3  # key prefixes the refusal at the limit names, the largest first
 CONST_STATE_MAX_LEASE_SECONDS = 300.0  # the longest a node may hold a state lock unreleased
 CONST_STATE_MAX_ENTRIES = 100_000  # values the in-process (OSS) state store keeps
+
+# =============================================================================
+# The server bus (R320): one server process's word to every other
+# =============================================================================
+CONST_SERVER_BUS_MAX_FIELD_LENGTH = 256  # characters of one payload field (a keyring row id) on the server bus
+CONST_SERVER_BUS_MAX_SENDER_LENGTH = 64  # characters of the sending process's id in a server bus envelope
+CONST_SERVER_BUS_MAX_MESSAGE_BYTES = 4096  # bytes of one received envelope a networked bus decodes
 
 # =============================================================================
 # Desktop (plan 9.1, Step 6b)

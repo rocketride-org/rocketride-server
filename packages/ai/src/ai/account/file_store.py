@@ -45,7 +45,9 @@ Usage:
     shared = await fs.list_dir('@Development/reports')
 """
 
+import asyncio
 import json
+import re
 import uuid
 from dataclasses import dataclass, field
 from enum import Enum
@@ -68,7 +70,7 @@ from .roots import (
     parse_root,
     team_name_key,
 )
-from .store import IStore, StorageError
+from .store import IStore, StorageError, run_to_end
 
 # Sentinel file used to represent empty directories on object stores
 DIR_MARKER = '.dirmarker'
@@ -276,6 +278,87 @@ def normalize_path(path: str) -> str:
         normalized = ''
 
     return normalized
+
+
+# Name prefixes that make a file a .env file (`.env.local`, `.env-production`, `.env_local`, `.env~`)
+_ENV_FILE_PREFIXES = ('.env.', '.env-', '.env_', '.env~')
+
+# Whole names that are .env files without the `.env` stem's prefixes or suffix
+_ENV_FILE_NAMES = frozenset({'.env', '.envrc', '.flaskenv'})
+
+# Whole names of the credentials files refused beside them: Wrangler's `.dev.vars`, `.netrc` logins (R469)
+_CREDENTIALS_FILE_NAMES = frozenset({'.dev.vars', '.netrc'})
+
+# The conventionally secret-free templates a project commits beside its .env files
+_ENV_FILE_TEMPLATES = frozenset({'.env.example', '.env.sample', '.env.template'})
+
+
+def _path_segments(path: str) -> list:
+    """Split a path on ``/`` or ``\\``, each segment without trailing dots and spaces, lowercased, empties dropped."""
+    segments = [segment.rstrip('. ').lower() for segment in re.split(r'[\\/]', str(path or ''))]
+    return [segment for segment in segments if segment]
+
+
+def is_credentials_file(path: str) -> bool:
+    """
+    Whether a path's file name is ``.dev.vars`` or ``.netrc``, a credentials file no upload carries (R469).
+
+    Exact names, read as :func:`is_env_file` reads them (any case, trailing
+    dots and spaces dropped). :func:`is_env_file` refuses these too; this
+    test only picks the wording, since neither is a ``.env`` file. A
+    token-free ``.npmrc`` is legitimate registry config and is not refused
+    by name; a token-bearing one is a follow-up content check.
+
+    Args:
+        path: A file path, relative or absolute, with either separator.
+
+    Returns:
+        True when the file name is a credentials file name.
+    """
+    segments = _path_segments(path)
+    return bool(segments) and segments[-1] in _CREDENTIALS_FILE_NAMES
+
+
+def is_env_file(path: str) -> bool:
+    """
+    Whether a path is a ``.env`` file, or lies inside a folder named ``.env`` (R456).
+
+    The one server-side test shared by every door that must never store or
+    show developer env files (the app upload, the build worker's unpack, the
+    store reviewer's source view); the SDK packers apply the same rule
+    (``isEnvFile`` / ``is_env_file``). Credentials live in Agent Connections,
+    never in files an app ships.
+
+    The path is split on ``/`` or ``\\``; each segment is read without its
+    trailing dots and spaces (a Windows store drops them, so ``.env `` and
+    ``.env.`` open ``.env``) and in any case. The name matches when it is
+    ``.env``, ``.envrc`` or ``.flaskenv``, starts with ``.env.``, ``.env-``,
+    ``.env_`` or ``.env~``, or ends with ``.env`` (``prod.env``); any folder
+    segment named ``.env`` matches the whole path. The secret-free templates
+    ``.env.example``, ``.env.sample`` and ``.env.template`` are not env files
+    (outside a ``.env`` folder). ``.environment``, ``.envoy.yaml`` and
+    ``environment.ts`` are not env files either.
+
+    The credentials files ``.dev.vars`` and ``.netrc`` are refused too (exact
+    names, R469; :func:`is_credentials_file` words their refusal). A token-free
+    ``.npmrc`` is legitimate registry config and is not refused by name; a
+    token-bearing one is a follow-up content check.
+
+    Args:
+        path: A file path, relative or absolute, with either separator.
+
+    Returns:
+        True when the path is a ``.env`` file, a credentials file, or lies under a ``.env`` folder.
+    """
+    segments = _path_segments(path)
+    if not segments:
+        return False
+    name = segments.pop()
+    if '.env' in segments or name in _CREDENTIALS_FILE_NAMES:
+        return True
+    if name in _ENV_FILE_TEMPLATES:
+        return False
+    return name in _ENV_FILE_NAMES or name.startswith(_ENV_FILE_PREFIXES) or name.endswith('.env')
 
 
 def parse_scope(normalized: str) -> Root:
@@ -664,6 +747,10 @@ class FileHandle:
     context: Any = None
     bytes_written: int = 0
     closed: bool = False
+    # One operation at a time on the handle: a chunk write, its close (a commit), its discard and a teardown
+    # (Store._teardown_handle) never overlap, so a discard cannot strip a commit in flight nor a commit land a
+    # discarded write; whichever comes second finds the handle as the first left it
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False, compare=False)
 
 
 class FileStore:
@@ -812,20 +899,72 @@ class FileStore:
             Number of bytes written.
         """
         handle = self._get_handle(handle_id, FileHandleMode.WRITE)
-        written = await self._store.write_chunk(handle.path, handle.context, data)
-        handle.bytes_written += written
-        return written
+        async with handle.lock:
+            # Step 1: still open once it is this write's turn (a close, discard or teardown may have gone first)
+            self._check_still_open(handle)
+
+            # Step 2: the append, finished even if this caller is cancelled, so no close overtakes it
+            written = await run_to_end(self._store.write_chunk(handle.path, handle.context, data))
+            handle.bytes_written += written
+            return written
 
     async def close_write(self, handle_id: str) -> None:
-        """Close a write handle, committing the data."""
+        """
+        Close a write handle, committing the data.
+
+        Under the handle's lock (``FileHandle.lock``): a discard or teardown
+        that arrives during the commit waits for it and then finds the handle
+        closed. The commit runs to its end even when this caller is cancelled
+        (``run_to_end``), so the path's write lock is released only once the
+        backend is done: no later writer of the path can be overtaken by it.
+
+        Args:
+            handle_id: Handle returned by open_write.
+
+        Raises:
+            StorageError: If the handle is unknown, already closed or discarded, a read handle or
+                another connection's, or the commit fails.
+        """
         handle = self._get_handle(handle_id, FileHandleMode.WRITE)
-        try:
-            await self._store.close_write(handle.path, handle.context)
-        except StorageError as e:
-            # Enrich the error with bytes-written so callers can assess damage
-            raise StorageError(f'Close failed after {handle.bytes_written} bytes; file state indeterminate: {e}') from e
-        finally:
-            self._release_handle(handle)
+        async with handle.lock:
+            self._check_still_open(handle)
+            try:
+                await run_to_end(self._store.close_write(handle.path, handle.context))
+            except StorageError as e:
+                # Enrich the error with bytes-written so callers can assess damage
+                raise StorageError(
+                    f'Close failed after {handle.bytes_written} bytes; file state indeterminate: {e}'
+                ) from e
+            finally:
+                self._release_handle(handle)
+
+    async def discard_write(self, handle_id: str) -> None:
+        """
+        Close a write handle WITHOUT committing it: the file keeps the content it had before the open.
+
+        For a writer whose source failed partway: what it wrote so far never
+        reaches the file (``IStore.discard_write``). The handle is checked as
+        ``close_write`` checks it (a write handle, of this context's
+        connection), and is released, with its write lock, whatever the
+        backend answers. Under the handle's lock, as ``close_write``: a
+        discard that arrives during a commit waits for it and is then refused
+        (the handle is closed), and the discard runs to its end even when this
+        caller is cancelled.
+
+        Args:
+            handle_id: Handle returned by open_write.
+
+        Raises:
+            StorageError: If the handle is unknown, already closed or discarded, a read handle or
+                another connection's, or the backend cannot clean up (the file is untouched either way).
+        """
+        handle = self._get_handle(handle_id, FileHandleMode.WRITE)
+        async with handle.lock:
+            self._check_still_open(handle)
+            try:
+                await run_to_end(self._store.discard_write(handle.path, handle.context))
+            finally:
+                self._release_handle(handle)
 
     # =========================================================================
     # Handle-Based Read Operations
@@ -1440,6 +1579,17 @@ class FileStore:
         if handle.connection_id != self._ctx.conn_id:
             raise StorageError('Handle belongs to another connection')
         return handle
+
+    @staticmethod
+    def _check_still_open(handle: FileHandle) -> None:
+        """
+        Refuse an operation that waited for the handle's lock while another one closed or discarded the handle.
+
+        Raises:
+            StorageError: The handle was closed meanwhile (the words ``_get_handle`` uses).
+        """
+        if handle.closed:
+            raise StorageError(f'Handle already closed: {handle.handle_id}')
 
     def _release_handle(self, handle: FileHandle) -> None:
         """Remove a handle from the registry and release any write lock."""

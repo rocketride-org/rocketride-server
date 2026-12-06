@@ -273,6 +273,7 @@ class CredentialsApi:
         name: str | None = None,
         fields: Mapping[str, Any] | None = None,
         secret_fields: Mapping[str, str] | None = None,
+        destination: Mapping[str, Any] | None = None,
         status: Literal['active', 'disabled'] | None = None,
         scopes_loaded: Sequence[str] | None = None,
     ) -> CredentialRecord:
@@ -290,6 +291,13 @@ class CredentialsApi:
                 with scopes, ``scopes`` among them replaces what it allows.
             secret_fields: New secret fields, replacing the old, each
                 non-empty; the keyring seals them together.
+            destination: Beside ``secret_fields`` (``{}`` included), on a
+                type whose fields decide where its key goes: those sending
+                fields as the person entering the key sees them (as
+                ``sendingTo`` reports them), such as ``{'url': 'https://...'}``.
+                The server refuses the key when the connection will send it
+                anywhere else after this update, and refuses
+                ``secret_fields`` without it.
             status: ``active`` or ``disabled``.
             scopes_loaded: With ``scopes`` among the fields: the scopes as
                 they were read before this edit (what a form loaded). Then
@@ -307,6 +315,8 @@ class CredentialsApi:
             kwargs['fields'] = dict(fields)
         if secret_fields is not None:
             kwargs['secretFields'] = dict(secret_fields)
+        if destination is not None:
+            kwargs['destination'] = dict(destination)
         if status is not None:
             kwargs['status'] = status
         if scopes_loaded is not None:

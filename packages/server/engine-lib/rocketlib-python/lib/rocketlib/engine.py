@@ -90,9 +90,16 @@ def monitorDependencyDownload(*args) -> None:
 globals()['monitorDependencyDownload'] = engLib.monitorDependencyDownload  # noqa
 
 
-def monitorMetrics(*args) -> None:
+def monitorMetrics() -> None:
     """
-    Output the metrics.
+    Send the engine's metrics snapshot now: the engine builds it, writes it, and only then marks it written (R389).
+
+    It builds through the entry points ``ai.web.metrics`` bound once, as it
+    was first imported, never through a name looked up now. It takes no
+    snapshot: one handed in is refused (ValueError), logged, and never
+    written, so no caller names a request tree or a figure the engine's
+    metrics did not book. A snapshot that cannot be written is logged and
+    raised, and its closed request trees ride the next one.
     """
 
 

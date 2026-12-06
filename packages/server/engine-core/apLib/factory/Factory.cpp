@@ -75,6 +75,10 @@ ErrorOr<FACTORY> Factory::findFactory(iTextView type,
             return *iter;
     }
 
+    // A module refused at load says why, by name (R394)
+    if (auto refusal = nodeRefusal(name); !refusal.empty())
+        return APERRL(Error, Ec::FactoryNotFound, refusal);
+
     return APERRL(Error, Ec::FactoryNotFound,
                   "Could not find a factory for type:", string::enclose(type),
                   "name:", string::enclose(name));
@@ -96,6 +100,16 @@ Factory::Nodes &Factory::nodes() noexcept {
 bool &Factory::nodeModulesSupported() noexcept {
     static bool supported = true;
     return supported;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		The engine's layout stamp node modules are checked against at load
+///		(R394); 0 until the engine sets it
+//-------------------------------------------------------------------------
+uint64_t &Factory::nodeAbi() noexcept {
+    static uint64_t stamp = 0;
+    return stamp;
 }
 
 //-------------------------------------------------------------------------
@@ -191,8 +205,16 @@ void Factory::loadNode(iTextView name) noexcept {
         return;
     }
 
-    // Let the node register its factories
-    if (!(*initNode)()) {
+    // Let the node register its factories, if it was built against this
+    // engine's class layout (admitNode, R394); refused, the lookup that
+    // wanted it fails with the refusal's words
+    auto abiOf =
+        plat::dynamicBind<uint64_t()>(node.libPath, ROCKETRIDE_NODE_ABI);
+    bool initialized = false;
+    node.refusal = admitNode(name, node.libPath, nodeAbi(),
+                             abiOf ? *abiOf : nullptr, *initNode, initialized);
+    if (!node.refusal.empty()) return;
+    if (!initialized) {
         LOG(Factory, "The node", node.libPath, "failed to initialize");
         (*deinitNode)();
         return;
@@ -202,6 +224,75 @@ void Factory::loadNode(iTextView name) noexcept {
     node.deinit = *deinitNode;
 
     LOG(Factory, "Loaded node", string::enclose(name));
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		The gate a mapped node module passes before its initializeNode runs
+///		(R394). Mapping it has run its static initializers already; what it
+///		registers, and every instance the engine makes of it, waits for
+///		initializeNode. Its classes derive from the engine's and it reads
+///		their members by offset, so a module built against another layout
+///		reads and writes the wrong bytes: its exported stamp must be the
+///		engine's, or it is refused, loudly, naming the library, and its
+///		initializeNode is never called. A module exporting no stamp was
+///		built before the check, against a layout nobody can tell: refused
+///		too. Taken apart from loadNode so a test hands it a wrong and a
+///		missing stamp without building a stale module
+///	@param[in]	name
+///		The factory name the module was loaded for
+///	@param[in]	libPath
+///		The module's library, named in the refusal
+///	@param[in]	expected
+///		The engine's stamp (nodeAbi); 0 checks nothing
+///	@param[in]	abiOf
+///		The module's rocketrideNodeAbi, null if it exports none
+///	@param[in]	init
+///		The module's initializeNode
+///	@param[out]	initialized
+///		What init returned, when it ran; false otherwise
+///	@returns
+///		The refusal, empty when the module was admitted and init ran
+//-------------------------------------------------------------------------
+Text Factory::admitNode(iTextView name, const file::Path &libPath,
+                        uint64_t expected, RocketrideNodeAbi abiOf,
+                        RocketrideNodeInit init, bool &initialized) noexcept {
+    initialized = false;
+    if (expected) {
+        const uint64_t found = abiOf ? abiOf() : 0;
+        if (found != expected) {
+            Text refusal =
+                abiOf ? _ts("The node module ", libPath, " for ",
+                            string::enclose(name),
+                            " was built against another engine's class "
+                            "layout (its stamp ",
+                            found, ", this engine's ", expected,
+                            "); it is refused. Rebuild it against this "
+                            "engine")
+                      : _ts("The node module ", libPath, " for ",
+                            string::enclose(name), " exports no ",
+                            ROCKETRIDE_NODE_ABI,
+                            ": it was built before the engine checked node "
+                            "layouts, against an unknown one; it is refused. "
+                            "Rebuild it against this engine");
+            LOG(Always, refusal);
+            return refusal;
+        }
+    }
+
+    initialized = init && init();
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Why the node module declaring a name was refused at load, empty if
+///		it was not (R394)
+//-------------------------------------------------------------------------
+Text Factory::nodeRefusal(iTextView name) noexcept {
+    auto guard = nodeLock().acquire();
+    auto found = nodes().find(name);
+    return found == nodes().end() ? Text{} : found->second.refusal;
 }
 
 //-------------------------------------------------------------------------

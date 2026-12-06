@@ -85,6 +85,8 @@ from sqlalchemy.pool import NullPool
 
 from rocketlib import IGlobalBase, warning
 
+from .db_connection import exec_as_written
+
 DEFAULT_MAX_EXECUTE_ROWS = 25000
 
 #: Why a node that reaches its database only through its connection cannot connect: it runs with none. The server
@@ -1114,7 +1116,9 @@ class DatabaseGlobalBase(IGlobalBase, ABC):
         try:
             # The plan is asked for on the pipe's connection, made read-only for the one statement
             with self.read_only_connection(conn) as read_only:
-                read_only.execute(text(f'EXPLAIN {query}'))
+                # Sent as written, never through text(), which reads a :name inside a literal as a bind; on
+                # ClickHouse through the path that carries the block's readonly and time-limit settings
+                exec_as_written(read_only, f'EXPLAIN {query}')
             return True, ''
         except Exception as e:
             warning(f'EXPLAIN validation failed for the generated query: {e}')

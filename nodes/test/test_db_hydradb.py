@@ -369,40 +369,18 @@ def test_iglobal_builds_the_client_on_the_connection_and_endglobal_closes_it(nod
     assert g.client is None and g._http_client is None and http.closed
 
 
-def test_iglobal_refuses_to_start_when_the_legacy_variable_names_another_endpoint(node, monkeypatch):
-    """HYDRA_DB_BASE_URL naming a private deployment refuses the start, as the node did before (fail closed).
+@pytest.mark.parametrize('value', ['https://ops:hunter2@hydradb.example.internal/v2/', 'https://api.hydradb.com', ''])
+def test_iglobal_reads_no_legacy_endpoint_variable(node, monkeypatch, value):
+    """HYDRA_DB_BASE_URL is not read (R427): the node builds its client on the connection whatever it says.
 
-    The node cannot see which endpoint its connection names, so a connection at
-    the public default would send the key's memories to the public API: it
-    refuses, naming where the variable pointed and where that address goes now,
-    and builds no client.
+    Refusing a pipe while the variable names a private deployment is the server's pre-launch
+    check (task_engine CONST_ENGINE_ENV_REFUSALS); the node reads its connection and config only.
     """
-    monkeypatch.setenv('HYDRA_DB_BASE_URL', 'https://ops:hunter2@hydradb.example.internal/v2/?token=x')
-    g = _iglobal(node, monkeypatch, {'database': 'acme'})
-    with pytest.raises(ValueError) as refused:
-        g.beginGlobal()
-
-    message = str(refused.value)
-    assert message.startswith(
-        'HYDRA_DB_BASE_URL is set on this engine (https://hydradb.example.internal/v2/), '
-        'but the node no longer reads it'
-    )
-    assert "the Custom endpoint of the node's HydraDB connection" in message
-    assert 'unset it to use the public HydraDB API' in message
-    # What could be a secret in the variable is never echoed
-    assert 'hunter2' not in message and 'token' not in message
-    # Nothing was built: no call can reach the public default
-    assert g.client is None and g._http_client is None
-    assert _WARNINGS == []
-
-
-@pytest.mark.parametrize('value', ['https://api.hydradb.com', 'https://api.hydradb.com/', '   '])
-def test_iglobal_says_nothing_of_a_legacy_variable_naming_the_public_api_or_nothing(node, monkeypatch, value):
-    """A leftover variable that names the public endpoint itself, or a blank one, changes nothing."""
     monkeypatch.setenv('HYDRA_DB_BASE_URL', value)
     g = _iglobal(node, monkeypatch, {'database': 'acme'})
     g.beginGlobal()
-    assert g.client is not None and _WARNINGS == []
+    assert g._http_client.credential is _CREDENTIAL and g.client.http is g._http_client
+    assert _WARNINGS == []
 
 
 # ---------------------------------------------------------------------------

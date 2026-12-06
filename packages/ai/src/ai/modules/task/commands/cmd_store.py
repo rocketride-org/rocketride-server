@@ -36,7 +36,7 @@ from typing import TYPE_CHECKING, Dict, Any
 from ai.account.file_store import SYSTEM_TREES, normalize_path, parse_scope
 from ai.account.roots import KIND_ME, KIND_ORG, KIND_TEAM, RootError, format_root
 from ai.common.dap import DAPConn, TransportBase
-from ..types import SessionChanged, require_session, require_standing, session_standing
+from ..types import SessionChanged, require_session, require_standing, session_standing, standing_holds
 
 #: The store subcommands that change storage: once the session changed, what they changed stands (R324)
 _STORE_CHANGES = frozenset({'fs_write', 'fs_close', 'fs_delete', 'fs_mkdir', 'fs_rmdir', 'fs_rename', 'fs_put_json'})
@@ -167,7 +167,7 @@ class StoreCommands(DAPConn):
                 except SessionChanged:
                     raise
                 except Exception:
-                    if session_standing(getattr(self, '_account_info', None)) != standing:
+                    if not standing_holds(self, standing):
                         raise SessionChanged(_store_session_changed(subcommand, args)) from None
                     raise
                 require_standing(self, standing, _store_session_changed(subcommand, args))

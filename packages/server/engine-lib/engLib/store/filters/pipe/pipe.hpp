@@ -84,11 +84,35 @@ public:
     Error beginObjectMetrics(size_t pipeId, Entry &entry) noexcept;
     Error endObjectMetrics(size_t pipeId, Entry &entry) noexcept;
 
+    //-----------------------------------------------------------------
+    /// @details
+    ///		The engine's metrics entry points (R389): the four task hooks
+    ///		and the snapshot's build and written calls. ai.web.metrics
+    ///		hands them to the engine once, as it is first imported
+    ///		(engLib._bindMetrics); the engine holds them from then on and
+    ///		never looks a name up again, so node code that rebinds a
+    ///		public Python name cannot redirect them. Set once, under the
+    ///		GIL; leaked on purpose, so nothing is released after the
+    ///		interpreter has ended
+    //-----------------------------------------------------------------
+    struct MetricsEntry {
+        py::object build;
+        py::object written;
+        py::object taskBegin;
+        py::object objectBegin;
+        py::object objectEnd;
+        py::object taskEnd;
+        // The longest line the server's reader takes: a longer snapshot
+        // line is never written, nor marked written (R389)
+        size_t lineLimit = 0;
+    };
+    static inline MetricsEntry *metricsEntry = nullptr;
+
 private:
     //-----------------------------------------------------------------
     // Private API
     //-----------------------------------------------------------------
-    Error callMetrics(const Text &hookName, size_t pipeId = 0,
+    Error callMetrics(py::object MetricsEntry::*hook, size_t pipeId = 0,
                       Entry *entry = nullptr) noexcept;
 
     //-----------------------------------------------------------------
@@ -264,13 +288,30 @@ public:
 
     //-----------------------------------------------------------------
     /// @details
-    ///		Set by a putPipe() whose wait for the calls in flight timed
-    ///		out (R351): the pipe stays busy, so getPipe() skips it (and
-    ///		builds another when none is free), and the last of those
-    ///		calls to end gives it back. Taken by exchange, so it is given
-    ///		back once
+    ///		Unused: the place of the v3 layout's `quarantined` flag, kept
+    ///		the same size so the members after it keep their offsets
+    ///		(R394). Its role is quarantinedGeneration's, at the class's
+    ///		end
     //-----------------------------------------------------------------
-    std::atomic<bool> quarantined{false};
+    std::atomic<bool> quarantinedReserved{false};
+
+    //-----------------------------------------------------------------
+    /// @details
+    ///		Take the quarantine mark to give the pipe back: only while
+    ///		a generation is marked and no call is in flight, and only
+    ///		that generation's mark (compare and exchange), so it is
+    ///		taken once. Called by putPipe() once it has set the mark,
+    ///		and by every call that counts the pipe's last call out
+    ///	@returns
+    ///		true when this caller took the mark and gives the pipe back
+    //-----------------------------------------------------------------
+    bool takeQuarantine() noexcept;
+
+    // A test's hook (none in the engine): runs in takeQuarantine() between
+    // its read of the mark and its compare and exchange, the moment another
+    // thread may move the mark on to a later binding's (R351 item 8)
+    static inline std::function<void(IFilterInstance &)>
+        takeQuarantineBeforeExchange;
 
     //-----------------------------------------------------------------
     /// @details
@@ -377,6 +418,82 @@ public:
     //-----------------------------------------------------------------
     void emitTrace(TextView kind, IServiceFilterInstance *pInstance,
                    const json::Value &trace) noexcept;
+
+    //=================================================================
+    // Members added after the v3 layout, appended so every member
+    // before them keeps its offset (R394). A module built against an
+    // older layout is still refused at load (abi.hpp): appending does
+    // not keep a derived class's own members where they were
+    //=================================================================
+
+    //-----------------------------------------------------------------
+    /// @details
+    ///		The generation a putPipe() quarantined, 0 for none: set when
+    ///		its wait for the calls in flight timed out (R351). The pipe
+    ///		stays busy, so getPipe() skips it (and builds another when
+    ///		none is free), and the last of those calls to end gives it
+    ///		back. Taken by compare and exchange of the generation, and
+    ///		only while no call is in flight, so it is given back once,
+    ///		and a count-out that stalled past the pipe's next binding
+    ///		never takes that binding's mark (R351 item 8)
+    //-----------------------------------------------------------------
+    std::atomic<uint64_t> quarantinedGeneration{0};
+
+    //-----------------------------------------------------------------
+    /// @details
+    ///		Threads the engine drives through this pipe's chain right
+    ///		now, not counted in flight (R392): a lane of callMethods, a
+    ///		Python node's source-mode entry or a control, each counted by
+    ///		the thread's outermost InChain mark of the pipe (a C++ driver,
+    ///		or a holder writing through a raw instance). Python's putPipe
+    ///		refuses while any thread drives the pipe: putPipe() would not
+    ///		wait for it, and would free the slot under it
+    //-----------------------------------------------------------------
+    std::atomic<int> driving{0};
+
+    //-----------------------------------------------------------------
+    /// @details
+    ///		The binding generation a getPipe() from Python handed out, 0
+    ///		for none (R392). Python's putPipe puts back only a binding
+    ///		Python took: a binding a C++ driver took (pipetask's
+    ///		processItem, a task's source pipe) is put back by its driver,
+    ///		which writes through the raw pipe with no generation check,
+    ///		so a put of it from Python freed the slot for the next getPipe
+    ///		with the driver still writing into it, and the driver's own
+    ///		put then ended the next binding. Unlike driving, it holds
+    ///		between the driver's lanes too
+    //-----------------------------------------------------------------
+    std::atomic<uint64_t> pythonGeneration{0};
+
+    //-----------------------------------------------------------------
+    /// @details
+    ///		Bindings putPipe()'s pass could not end, each with its
+    ///		generation: a call from another thread was still building the
+    ///		node (releaseBinding's Ec::Timeout). They are not ended under
+    ///		that build; the pipe is quarantined, and its last call ends
+    ///		them before the pipe is given back (endUnended), so no node is
+    ///		left bound to a caller's binding, holding its global slot, for
+    ///		the next request (third round, item 2). Each keeps the
+    ///		request's binding, which its end runs in as the pass did
+    ///		(R396): the pipe's own is cleared by then
+    //-----------------------------------------------------------------
+    struct Unended {
+        ServiceInstance instance;
+        uint64_t generation = 0;
+        std::shared_ptr<const Text> binding;
+    };
+    std::mutex unendedLock;
+    std::vector<Unended> unended;
+
+    // Record a binding the pass could not end, with the request's binding
+    void deferEnd(const ServiceInstance &heldInstance, uint64_t heldGeneration,
+                  std::shared_ptr<const Text> heldBinding) noexcept;
+
+    // Whether any is recorded
+    bool hasUnended() noexcept;
+
+    // End every recorded binding still of its generation; the first error
+    Error endUnended() noexcept;
 };
 
 //-------------------------------------------------------------------------

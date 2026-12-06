@@ -1077,8 +1077,8 @@ def monitorDependencyDownload(*args: Any) -> None:
     """Emit a dependency-download progress event."""
     ...
 
-def monitorMetrics(*args: Any) -> None:
-    """Emit arbitrary metrics to the monitor."""
+def monitorMetrics() -> None:
+    """Send the engine's metrics snapshot now, read by the engine from ai.web.metrics; a snapshot handed in is refused with ValueError."""
     ...
 
 def busyCpuMs() -> float:
@@ -1161,8 +1161,8 @@ def processArguments(args: List[str]) -> None:
     """Process engine command-line arguments."""
     ...
 
-def setPipeGate(gate: Callable[[], None]) -> None:
-    """Set the callable run before every getPipe(); raising refuses the pipe. Call once, before any pipe is taken."""
+def setPipeGate(gate: Optional[Callable[[], None]]) -> None:
+    """The engine's: set the callable run before every getPipe() (raising refuses the pipe), or None for none; only the first call, at the engine's start, is taken (R389)."""
     ...
 
 def isCancelled() -> bool:

@@ -43,7 +43,7 @@ from ai.common.dap import DAPConn, TransportBase
 from .. import caller_stamp, store_gate
 from ..address import refuse_team_option
 from ..task_control import OpenPipe, is_control_id
-from ..types import SessionChanged, require_session, session_standing
+from ..types import SessionChanged, require_session, session_standing, standing_holds
 from .engine_access import engine_for, wait_running
 
 #: The refusal of a frame whose session was replaced before it went out (R314).
@@ -267,7 +267,7 @@ class DataCommands(DAPConn):
                         body['controlId'] = control.control_id
                         body['address'] = control.address
                 elif subcommand == 'tool' and pipe_id is None:
-                    self._note_borrowed(control, body)
+                    self._note_borrowed(control, frame, body)
             finally:
                 # A new binding that is not open now (a standalone tool call, a
                 # failed open) has ended: its nodes reach no state or files after it
@@ -282,8 +282,10 @@ class DataCommands(DAPConn):
             # read after the last await. Another principal holding the
             # connection now gets no body: what the frame did stands, and a
             # pipe an open opened is closed here, so it is never left open
-            # with no one holding its id
-            if session_standing(getattr(self, '_account_info', None)) != standing:
+            # with no one holding its id. A replacing auth still ending the old
+            # session is judged by its successor (standing_holds, R324): the old
+            # identity is installed until then, but the new one is accepted
+            if not standing_holds(self, standing):
                 if kept:
                     await self._close_unanswered(control, request, body, info)
                     raise SessionChanged(_OPEN_SESSION_CHANGED)
@@ -301,7 +303,7 @@ class DataCommands(DAPConn):
             # unless another principal holds the connection now: an engine's
             # error speaks of the pipe and the data of the one who sent it
             self.debug_message(f'Failed to process data request: {str(e)}')
-            if standing is not None and session_standing(getattr(self, '_account_info', None)) != standing:
+            if standing is not None and not standing_holds(self, standing):
                 raise SessionChanged(_ANSWER_SESSION_CHANGED) from None
             raise
 
@@ -517,7 +519,11 @@ class DataCommands(DAPConn):
         try:
             # A start that never confirms running is engine_start_failed
             await wait_running(frame.engine)
-            response = await frame.engine._send_data(forwarded)
+            # In flight from the send to the answer, per control and engine:
+            # the engine's CPU meanwhile is billable work (R190), and only
+            # then; an open pipe between frames is idle
+            with frame.engine.request_in_flight(control.key):
+                response = await frame.engine._send_data(forwarded)
         finally:
             control.end_request()
             # The engine the frame went to dates its idle time from it, at the
@@ -566,6 +572,8 @@ class DataCommands(DAPConn):
         )
         control.stats.totalCount += 1
         self._claim(control, trace_id)
+        # The tree is the binding's on the engine: it is final when the binding ends (R327)
+        frame.engine.bind_tree(frame.correlation_id, trace_id)
         return True
 
     def _claim(self, control: 'TaskControl', trace_id: str) -> None:
@@ -670,15 +678,17 @@ class DataCommands(DAPConn):
         self._server.trace_owners.release(record.trace_id)
         record.engine.end_binding(record.correlation_id)
 
-    def _note_borrowed(self, control: 'TaskControl', body: Any) -> None:
+    def _note_borrowed(self, control: 'TaskControl', frame: '_Frame', body: Any) -> None:
         """
         A standalone tool call opened and closed a binding in one frame: claim and release its tree.
 
         Its events may still arrive within the grace, so the owner is recorded
-        for that long and nothing else.
+        for that long and nothing else. The tree is the binding's on the
+        engine, final when the binding ends right after (R327).
 
         Args:
             control: The caller's control.
+            frame: The binding the tool call ran as.
             body: The tool response (``traceId`` of the borrowed pipe).
         """
         trace_id = str((body or {}).get('traceId') or '') if isinstance(body, dict) else ''
@@ -688,6 +698,42 @@ class DataCommands(DAPConn):
         control.stats.completedCount += 1
         self._claim(control, trace_id)
         self._server.trace_owners.release(trace_id)
+        frame.engine.bind_tree(frame.correlation_id, trace_id)
+
+    def _close_session_pipes(self) -> None:
+        """
+        Close every data pipe this connection opened: its session ended, or another principal replaced it (R324).
+
+        A pipe's record lives on the caller's control, not on the socket, so
+        one left open would outlive the session that opened it, with its id
+        known only to that session. The pipes are found from the request
+        trees this connection opened (``TraceOwners.opened_by``), never by a
+        walk of the registry, and each record goes through ``_retire``, the
+        close path every pipe ends by: retired as a binding that did not
+        complete, its tree released with the billing it was claimed with (the
+        session that opened it pays for what it did), and its binding ended,
+        so its nodes reach no state or files after it. A record the engine
+        gave no tree (an engine before traceIds) has no owner entry and is
+        left to the engine's idle reaper, as the engine's slot of every pipe
+        closed here is: nothing is sent to an engine.
+
+        Synchronous: ``TaskConn._end_session`` calls it before its first
+        await, so no frame of the ending session interleaves with it.
+        """
+        # Step 1: the live trees this connection opened, read once (each retire releases one)
+        for trace_id, owner in self._server.trace_owners.opened_by(self._connection_id):
+            control = self._server._task_control.get(owner.control_key)
+            if control is None:
+                continue
+
+            # Step 2: the tree's record on its control, retired as not completed
+            records = [record for held in control.open_pipes.values() for record in held if record.trace_id == trace_id]
+            for record in records:
+                self._retire(control, record, False)
+
+            # Step 3: a control a restart moved off an engine lets it go once its last pipe there is gone
+            if records:
+                self._server.settle_drains_soon(control)
 
     async def _require_credit(self, control: 'TaskControl') -> None:
         """
