@@ -4777,6 +4777,39 @@ async def test_data_connection_presents_the_token(monkeypatch):
     assert kwargs['headers']['X-Channel-Id']
 
 
+async def test_an_open_answered_after_a_relaunch_keeps_the_trace_prefix_of_the_launch_that_sent_it():
+    """CodeRabbit (#3750, AQ8Dy): the engine relaunches while an open is out; its answer names the launch that sent it.
+
+    On the code before, the wire traceId was built after the request's
+    await, from whichever launch was current then: the old launch's
+    counter came back with the new launch's prefix, and bind_tree took it
+    as one of the new launch's trees.
+    """
+    t = _task()
+    t._is_terminating = False
+    t._data_lock = asyncio.Lock()
+    t._provider = None
+    answered = asyncio.Event()
+
+    async def dap_request(**kwargs):
+        await answered.wait()
+        return {'success': True, 'body': {'traceId': 7}}
+
+    client = MagicMock(name='data-client')
+    client.dap_request = dap_request
+    client.did_fail = MagicMock(return_value=False)
+    t._data_client = client
+
+    sending = asyncio.create_task(TaskEngine._send_data(t, {'command': 'apaext_process', 'arguments': {}}))
+    await asyncio.sleep(0)
+    t.engine_id = 2  # the engine relaunched while the open was out
+    answered.set()
+    response = await sending
+
+    assert response['body']['traceId'] == '1.1.7'
+    assert t._own_trace(response['body']['traceId']) is None  # never one of the new launch's trees
+
+
 async def test_data_request_without_a_token_fails_at_once(monkeypatch):
     """A request that outlived the run fails clearly, with no retries and no ``Bearer None``."""
     from ai.modules.task import task_engine

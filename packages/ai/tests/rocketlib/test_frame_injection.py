@@ -783,18 +783,7 @@ print(f'NATIVE {started}', flush=True)
     )
     code = child.wait(timeout=60)
     assert 'NATIVE True' in child.lines, child.lines[-15:]
-    # The frame and the timely end hold everywhere (_assert_exits_with_its_frame's first three)
-    assert child.frame_at is not None, f'no exit frame: {child.lines[-15:]}'
-    assert code is not None, f'the child still ran after its exit frame: {child.lines[-10:]}'
-    assert child.ended_at - child.frame_at < 3.0, f'it ended {child.ended_at - child.frame_at:.1f} s after its frame'
-    if code != 0 and sys.platform.startswith('linux'):
-        # F37: on Linux this child exited -6 after its frame, within 3 s of
-        # it. The cause was the child's own: its native thread read a ctypes
-        # buffer the interpreter freed at finalization (SIGSEGV, then the
-        # engine's crash handler's abort). The buffer is malloc'd above now;
-        # this stays only until a Linux run confirms the exit code is 0
-        pytest.xfail(f'F37: the child ends after its frame with exit {code} on Linux')
-    assert code == 0, code
+    _assert_exits_with_its_frame(child, code)
 
 
 def test_a_real_stderr_read_late_during_the_run_loses_nothing(tmp_path):

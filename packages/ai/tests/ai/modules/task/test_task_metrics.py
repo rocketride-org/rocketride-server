@@ -4358,7 +4358,40 @@ def test_only_a_private_scan_engine_runs_its_own_source(monkeypatch, self_driven
         task_engine.node_store, 'served', lambda provider: {'sourceKind': kind} if provider == 'p' else None
     )
 
-    assert engine._runs_own_source() is expected
+    assert engine._runs_own_source(engine._pipeline) is expected
+
+
+def test_a_listener_named_through_a_variable_is_billed_as_the_literal_listener(monkeypatch):
+    """CodeRabbit (#3750, AQ8D2): a Discord source written ``${ROCKETRIDE_SOURCE}`` is the same listener as the literal one.
+
+    On the code before, the kind was read from the stored spec, which keeps
+    the variable: it named no definition, so the listener was judged a scan
+    and its owner billed its idle CPU. Now start_task judges the pipeline it
+    launches, resolved.
+    """
+    import inspect
+
+    from ai.modules.task import task_engine
+    from ai.modules.task.pipeline import resolve_pipeline_env
+    from ai.modules.task.task_engine import TaskEngine
+
+    engine = TaskEngine.__new__(TaskEngine)
+    engine.self_driven, engine.shared, engine.source = True, False, 'src'
+    engine.debug_message = MagicMock()
+    import rocketlib
+
+    monkeypatch.setattr(rocketlib, 'getServiceDefinition', lambda provider: None, raising=False)
+    monkeypatch.setattr(
+        task_engine.node_store, 'served', lambda provider: {'sourceKind': 'listener'} if provider == 'discord' else None
+    )
+    literal = {'components': [{'id': 'src', 'provider': 'discord'}]}
+    named = {'components': [{'id': 'src', 'provider': '${ROCKETRIDE_SOURCE}'}]}
+    engine._pipeline = named  # the stored spec keeps the variable
+
+    assert engine._runs_own_source(literal) is False
+    assert engine._runs_own_source(resolve_pipeline_env(named, {'ROCKETRIDE_SOURCE': 'discord'})) is False
+    # The launch judges the resolved pipeline, never the stored one
+    assert 'self._runs_own_source(resolved)' in inspect.getsource(TaskEngine.start_task)
 
 
 # ---------------------------------------------------------------------------
