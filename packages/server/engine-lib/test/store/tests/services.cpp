@@ -1245,6 +1245,216 @@ TEST_CASE("store::Services::credentialTypes") {
         }
     }
 
+    SECTION(
+        "the shared file loads: the types of 342's conversions, each with "
+        "its regions, placements, fields and allow rules as authored") {
+        // Regions in place of an origin, the first the old node's host and
+        // the default: a DeepL key's plan, Landing.ai's and LlamaCloud's
+        // environments, xTrace's hosts
+        for (const auto &[name, regions] :
+             std::vector<std::pair<const char *, json::Value>>{
+                 {"deepl", R"js([
+                     { "id": "pro", "label": "Pro", "origin": "https://api.deepl.com" },
+                     { "id": "free", "label": "Free", "origin": "https://api-free.deepl.com" }
+                 ])js"_json},
+                 {"landing_ai", R"js([
+                     { "id": "production", "label": "US (production)", "origin": "https://api.va.landing.ai" },
+                     { "id": "eu", "label": "EU (eu-west-1)", "origin": "https://api.va.eu-west-1.landing.ai" }
+                 ])js"_json},
+                 {"llamaparse", R"js([
+                     { "id": "na", "label": "North America", "origin": "https://api.cloud.llamaindex.ai" },
+                     { "id": "eu", "label": "Europe (EU)", "origin": "https://api.cloud.eu.llamaindex.ai" }
+                 ])js"_json},
+                 {"xtrace", R"js([
+                     { "id": "production", "label": "Production", "origin": "https://api.production.xtrace.ai" },
+                     { "id": "staging", "label": "Staging", "origin": "https://api.staging.xtrace.ai" }
+                 ])js"_json}}) {
+            INFO(name);
+            REQUIRE(types->isMember(name));
+            const auto &type = (*types)[name];
+            CHECK(type["type"] == name);
+            CHECK_FALSE(type.isMember("origin"));
+            CHECK(type["regions"] == regions);
+            // The region field the engine adds, last: each region by its
+            // label, the first the default
+            const auto &properties = type["properties"];
+            REQUIRE(properties.size() >= 2u);
+            const auto &region = properties[properties.size() - 1];
+            CHECK(region["path"] == "region");
+            CHECK(region["default"] == regions[0u]["id"]);
+            REQUIRE(region["enum"].size() == regions.size());
+            for (unsigned at = 0; at < regions.size(); ++at) {
+                CHECK(region["enum"][at][0u] == regions[at]["id"]);
+                CHECK(region["enum"][at][1u] == regions[at]["label"]);
+            }
+        }
+
+        // One key header each and its node's calls: DeepL's own scheme,
+        // Notion's under its client base, and GoHighLevel's raw request
+        // tool on every path of its host, by every method the API takes
+        struct Keyed {
+            const char *name;
+            const char *origin;      // "" for a type with regions
+            const char *value;       // its authorization header's
+            const char *clientBase;  // "" for none
+            json::Value allow;       // the allow list, as authored
+        };
+        const Keyed keyed[] = {
+            {"deepl", "", "DeepL-Auth-Key $apikey", "",
+             R"js([{ "url": "^/v2/(translate|write/rephrase)$", "method": "POST" }])js"_json},
+            {"landing_ai", "", "Bearer $apikey", "",
+             R"js([{ "url": "^/v1/ade/(parse|extract)$", "method": "POST" }])js"_json},
+            {"llamaparse", "", "Bearer $apikey", "",
+             R"js([{ "url": "^/api/parsing/upload$", "method": "POST" },
+                   { "url": "^/api/parsing/job/[^/]+$", "method": "GET" },
+                   { "url": "^/api/parsing/job/[^/]+/result/(text|markdown|json|structured)$",
+                     "method": "GET" }])js"_json},
+            {"notion", "https://api.notion.com", "Bearer $apikey", "/v1",
+             R"js([{ "url": "^/v1/search$", "method": "POST" },
+                   { "url": "^/v1/(databases|data_sources|pages)/[^/]+$", "method": "GET" },
+                   { "url": "^/v1/data_sources/[^/]+/query$", "method": "POST" },
+                   { "url": "^/v1/pages$", "method": "POST" },
+                   { "url": "^/v1/pages/[^/]+$", "method": "PATCH" },
+                   { "url": "^/v1/blocks/[^/]+/children$", "method": ["GET", "PATCH"] }])js"_json},
+            {"gohighlevel", "https://services.leadconnectorhq.com",
+             "Bearer $apikey", "",
+             R"js([{ "url": "^/",
+                     "method": ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"] }])js"_json},
+        };
+        for (const auto &tool : keyed) {
+            INFO(tool.name);
+            REQUIRE(types->isMember(tool.name));
+            const auto &type = (*types)[tool.name];
+            CHECK(type["type"] == tool.name);
+            CHECK(type["label"].isString());
+            CHECK(type["description"].isString());
+            if (*tool.origin)
+                CHECK(type["origin"] == tool.origin);
+            else
+                CHECK(type["regions"].isArray());
+            REQUIRE(type["auth"].size() == 1u);
+            CHECK(type["auth"][0]["type"] == "header");
+            CHECK(type["auth"][0]["name"] == "authorization");
+            CHECK(type["auth"][0]["value"] == tool.value);
+            CHECK_FALSE(type["auth"][0].isMember("optional"));
+            if (*tool.clientBase)
+                CHECK(type["clientBase"] == tool.clientBase);
+            else
+                CHECK_FALSE(type.isMember("clientBase"));
+            CHECK(type["allow"] == tool.allow);
+            CHECK_FALSE(type.isMember("deny"));
+
+            // The one API key field, secret and required; llamaparse also
+            // takes a connection's own endpoint (customOrigin, a
+            // self-hosted LlamaCloud), a plain field
+            const bool custom = Text{tool.name} == "llamaparse";
+            CHECK(type["properties"][0]["path"] == "apikey");
+            CHECK(type["properties"][0]["secret"] == true);
+            CHECK(type["properties"][0]["required"] == true);
+            if (custom) {
+                CHECK(type["properties"][1]["path"] == "customEndpoint");
+                CHECK_FALSE(type["properties"][1].isMember("secret"));
+                CHECK(type["customOrigin"] == "$customEndpoint");
+            } else
+                CHECK_FALSE(type.isMember("customOrigin"));
+        }
+        // GoHighLevel's key is a sub-account's Private Integration Token
+        CHECK((*types)["gohighlevel"]["properties"][0]["title"] ==
+              "Private Integration Token");
+
+        // xTrace: its key and the org id it belongs to, a plain field that
+        // is required, each its own header; any other xTrace host is a
+        // connection's own endpoint over its region (customOrigin); a
+        // memory written takes ?wait and no other query parameter
+        const auto &xtrace = (*types)["xtrace"];
+        CHECK(xtrace["auth"] == R"js([
+            { "type": "header", "name": "x-api-key", "value": "$apikey" },
+            { "type": "header", "name": "x-org-id", "value": "$orgId" }
+        ])js"_json);
+        REQUIRE(xtrace["properties"].size() == 4u);
+        CHECK(xtrace["properties"][0]["path"] == "apikey");
+        CHECK(xtrace["properties"][0]["secret"] == true);
+        CHECK(xtrace["properties"][0]["required"] == true);
+        const auto &orgId = xtrace["properties"][1];
+        CHECK(orgId["path"] == "orgId");
+        CHECK(orgId["required"] == true);
+        CHECK_FALSE(orgId.isMember("secret"));
+        CHECK(xtrace["properties"][2]["path"] == "customEndpoint");
+        CHECK_FALSE(xtrace["properties"][2].isMember("secret"));
+        CHECK(xtrace["customOrigin"] == "$customEndpoint");
+        CHECK_FALSE(xtrace.isMember("clientBase"));
+        CHECK(xtrace["allow"] == R"js([
+            { "url": "^/v1/memories$", "method": "POST", "queryNames": "^wait$" },
+            { "url": "^/v1/memories/search$", "method": "POST" },
+            { "url": "^/v1/memories/jobs/[^/]+$", "method": "GET" }
+        ])js"_json);
+
+        // Cognee: the server a connection names, its key optional (a
+        // keyless server's connection sends no X-Api-Key) and a private CA
+        // trusted beside the usual roots; its status poll names the
+        // cognify pipeline, and its datasets and pipeline alone
+        const auto &cognee = (*types)["cognee"];
+        CHECK(cognee["origin"] == "$url");
+        CHECK_FALSE(cognee.isMember("regions"));
+        CHECK_FALSE(cognee.isMember("customOrigin"));
+        CHECK(cognee["auth"] == R"js([
+            { "type": "header", "name": "x-api-key", "value": "$apikey", "optional": true }
+        ])js"_json);
+        REQUIRE(cognee["properties"].size() == 3u);
+        CHECK(cognee["properties"][0]["path"] == "url");
+        CHECK(cognee["properties"][0]["required"] == true);
+        const auto &cogneeKey = cognee["properties"][1];
+        CHECK(cogneeKey["path"] == "apikey");
+        CHECK(cogneeKey["secret"] == true);
+        CHECK_FALSE(cogneeKey.isMember("required"));
+        CHECK(cognee["properties"][2]["path"] == "caCertificate");
+        CHECK_FALSE(cognee["properties"][2].isMember("secret"));
+        CHECK(cognee["tls"] == R"js({ "ca": "$caCertificate" })js"_json);
+        CHECK(cognee["allow"] == R"js([
+            { "url": "^/api/v1/(remember|recall)$", "method": "POST" },
+            { "url": "^/api/v1/datasets$", "method": "GET" },
+            { "url": "^/api/v1/datasets/status$", "method": "GET",
+              "query": { "pipeline": "^cognify_pipeline$" },
+              "queryNames": "^(dataset|pipeline)$" }
+        ])js"_json);
+
+        // Firestore: Cloud Storage's key trade over the gRPC relay. The
+        // service account's key is traded at the proxy for a token, a
+        // hidden field never entered; the one service its streams reach,
+        // the routing metadata the client library sends, and the three
+        // methods db_firestore calls
+        const auto &firestore = (*types)["firestore"];
+        CHECK(firestore["origin"] == "https://firestore.googleapis.com");
+        CHECK(firestore["transport"] == "grpc");
+        CHECK(firestore["grpcServices"] ==
+              R"js(["google.firestore.v1.Firestore"])js"_json);
+        CHECK(firestore["grpcMetadata"] == R"js([
+            "google-cloud-resource-prefix", "x-goog-request-params"
+        ])js"_json);
+        CHECK(firestore["token"] == "google-service-account-datastore");
+        CHECK_FALSE(firestore.isMember("authorize"));
+        CHECK_FALSE(firestore.isMember("refresh"));
+        CHECK(firestore["auth"] == R"js([
+            { "type": "header", "name": "authorization", "value": "Bearer $accessToken" }
+        ])js"_json);
+        REQUIRE(firestore["properties"].size() == 2u);
+        const auto &serviceAccountKey = firestore["properties"][0];
+        CHECK(serviceAccountKey["path"] == "serviceAccountKey");
+        CHECK(serviceAccountKey["secret"] == true);
+        CHECK(serviceAccountKey["required"] == true);
+        const auto &accessToken = firestore["properties"][1];
+        CHECK(accessToken["path"] == "accessToken");
+        CHECK(accessToken["secret"] == true);
+        CHECK(accessToken["hidden"] == true);
+        CHECK_FALSE(accessToken.isMember("required"));
+        CHECK(firestore["allow"] == R"js([
+            { "url": "^/google\\.firestore\\.v1\\.Firestore/(ListCollectionIds|Commit|BatchGetDocuments)$" }
+        ])js"_json);
+        for (const auto *key :
+             {"clientBase", "usage", "tls", "regions", "customOrigin"})
+            CHECK_FALSE(firestore.isMember(key));
+    }
+
     SECTION("a node that references a shared type carries it resolved") {
         auto def = resolveDefinition(credentialNode(
             R"js({ "type": "qdrant", "scopes": [{ "field": "collection" }] })js"_json));

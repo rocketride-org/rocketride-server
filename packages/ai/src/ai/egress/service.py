@@ -73,7 +73,7 @@ from .login.lane import SERVED_PROTOCOLS, LoginLane
 from .trust import http_context, operator_roots
 from .upstream_proxy import proxy_settings
 from .target import TargetGuard
-from .task_identity import AccountStore, Holds, TaskIdentity
+from .task_identity import AccountStore, BindingOf, Holds, TaskIdentity
 from .ws_relay import SocketCuts, install_websocket_relay
 
 #: The listeners this service opens; a configured port is used as is, else the system picks one.
@@ -246,6 +246,7 @@ class EgressService:
         self,
         *,
         holds: Holds,
+        binding: Optional[BindingOf] = None,
         accounts: Optional[AccountStore] = None,
         types: Optional[CredentialTypes] = None,
         host: str = '127.0.0.1',
@@ -261,6 +262,10 @@ class EgressService:
             holds: ``holds(engine_id, control_id)``: whether that engine holds
                 that control now. It runs on the proxy's loop, so it must not
                 block and must be safe to call from the proxy's thread.
+            binding: ``binding(engine_id, correlation_id)``: the id of the
+                control a binding of that engine works for now, or None
+                (R396; ``TaskIdentity``). Under the same rules as ``holds``.
+                The server always passes it; None checks no binding.
             accounts: The account store (the keyring), or None until it exists;
                 without one every label is refused.
             types: The credential types: where each one's credential goes and
@@ -317,7 +322,7 @@ class EgressService:
 
         # Step 2: the identity exists before the proxy starts, so an engine can
         # be registered whenever the server launches one
-        self._tasks = TaskIdentity(holds=holds, accounts=accounts)
+        self._tasks = TaskIdentity(holds=holds, binding=binding, accounts=accounts)
         self._identity = CachedIdentity(self._tasks, ttl=IDENTITY_TTL)
 
         # Step 3: what start() builds; start, stop and the cache calls from the
@@ -614,8 +619,9 @@ class EgressService:
 
         What it does not stop is what is already under way: work the loop
         had queued runs first, and a grant served from the cache there is
-        served without ``holds`` being asked (a cache hit asks nothing), so a
-        released hold's grant can serve in it as well as a changed account's.
+        served after ``holds`` and ``binding`` are asked (a cache hit asks
+        both, R396, before it serves), so a changed account's grant can serve
+        in it.
         That window is the one the waiting form had too (the loop ran its
         queued work before the change then as well); only the caller no
         longer waits through it. An HTTP request that already holds its grant

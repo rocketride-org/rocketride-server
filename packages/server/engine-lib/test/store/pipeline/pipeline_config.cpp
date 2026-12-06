@@ -28,16 +28,16 @@ using namespace engine::store::pipeline;
 //-----------------------------------------------------------------------------
 // Publish-time encryption is keyed by the leaf PATH the service definition
 // registers and walks the component config itself as the root of the stored
-// tree (plan section 5.6.2): a root secret (deepl's "apikey") sits directly
-// under config, a branch secret (the fixture's "cloud.apikey", flagged secret
-// and referenced only in the cloud branch) under its branch block. A secret
-// under the UNSELECTED branch block is kept in the file, so it is a stored
-// secret and is lifted too.
+// tree (plan section 5.6.2): a root secret (a fixture's "apikey") sits
+// directly under config, a branch secret (the other fixture's "cloud.apikey",
+// flagged secret and referenced only in the cloud branch) under its branch
+// block. A secret under the UNSELECTED branch block is kept in the file, so
+// it is a stored secret and is lifted too.
 //
-// The branch secret is a fixture service's, seen by this test's calls only:
-// the shipped nodes that held one (chroma, then weaviate) move their keys to
-// a connection as they convert (R121), after which no node secret is left
-// under a branch block to lift
+// Both secrets are fixture services', seen by this test's calls only: the
+// shipped nodes that held one (chroma and weaviate under a branch, tool_deepl
+// at the root) move their keys to a connection as they convert (R121, R290),
+// after which no shipped node is left holding the secret to lift
 //-----------------------------------------------------------------------------
 namespace {
 const auto BRANCH_SECRET_SERVICES = R"([{
@@ -68,6 +68,19 @@ const auto BRANCH_SECRET_SERVICES = R"([{
             }
         }
     ]
+}, {
+    "title": "fixture_root_secret",
+    "protocol": "fixture_root_secret://",
+    "path": "nodes.fixture_root_secret",
+    "prefix": "fixture_root_secret",
+    "register": "filter", "node": "python", "classType": ["text"],
+    "capabilities": [], "lanes": {"text": ["text"]},
+    "icon": "data:image/svg+xml;base64,PHN2Zy8+",
+    "propertyDefinitions": {
+        "fixture_root_secret.apikey": { "type": "string", "title": "API key", "secret": true },
+        "fixture_root_secret.targetLang": { "type": "string", "title": "Target language" }
+    },
+    "properties": ["fixture_root_secret.apikey", "fixture_root_secret.targetLang"]
 }])"_json;
 
 const auto SECURE_PIPELINE = R"({
@@ -94,8 +107,8 @@ const auto SECURE_PIPELINE = R"({
                 }
             },
             {
-                "id": "deepl_1",
-                "provider": "tool_deepl",
+                "id": "root_1",
+                "provider": "fixture_root_secret",
                 "config": { "apikey": "k-root", "targetLang": "DE" }
             }
         ]
@@ -109,7 +122,7 @@ TEST_CASE("PipelineConfig::secureParameters") {
     auto scope = IServices::withCustomServices(BRANCH_SECRET_SERVICES);
     REQUIRE_NO_ERROR(scope);
     REQUIRE_NO_ERROR(IServices::getServiceDefinition("fixture_branch_secret"));
-    REQUIRE_NO_ERROR(IServices::getServiceDefinition("tool_deepl"));
+    REQUIRE_NO_ERROR(IServices::getServiceDefinition("fixture_root_secret"));
 
     PipelineConfig config(SECURE_PIPELINE);
 
@@ -117,7 +130,7 @@ TEST_CASE("PipelineConfig::secureParameters") {
 
     auto &branch = config.components()[0]["config"];
     auto &unselected = config.components()[1]["config"];
-    auto &deepl = config.components()[2]["config"];
+    auto &root = config.components()[2]["config"];
 
     SECTION("a branch secret is lifted from its nested position") {
         REQUIRE_FALSE(branch["cloud"].isMember("apikey"));
@@ -135,9 +148,9 @@ TEST_CASE("PipelineConfig::secureParameters") {
     }
 
     SECTION("a root secret is lifted from directly under config") {
-        REQUIRE_FALSE(deepl.isMember("apikey"));
-        REQUIRE(deepl["targetLang"] == "DE");
-        REQUIRE(deepl["secureParameters"]["secure"][0] == "apikey");
+        REQUIRE_FALSE(root.isMember("apikey"));
+        REQUIRE(root["targetLang"] == "DE");
+        REQUIRE(root["secureParameters"]["secure"][0] == "apikey");
     }
 
     SECTION("no plaintext secret remains anywhere in the tree") {
@@ -155,7 +168,7 @@ TEST_CASE("PipelineConfig::secureParameters") {
         REQUIRE_NO_ERROR(config.decrypt());
         REQUIRE(branch["cloud"]["apikey"] == "k-cloud");
         REQUIRE(unselected["cloud"]["apikey"] == "k-unsel");
-        REQUIRE(deepl["apikey"] == "k-root");
+        REQUIRE(root["apikey"] == "k-root");
     }
 
     SECTION("decrypt does not overwrite an updated value unless asked") {
@@ -183,7 +196,7 @@ TEST_CASE("PipelineConfig::secureParameters::validateRoundTrip") {
     auto scope = IServices::withCustomServices(BRANCH_SECRET_SERVICES);
     REQUIRE_NO_ERROR(scope);
     REQUIRE_NO_ERROR(IServices::getServiceDefinition("fixture_branch_secret"));
-    REQUIRE_NO_ERROR(IServices::getServiceDefinition("tool_deepl"));
+    REQUIRE_NO_ERROR(IServices::getServiceDefinition("fixture_root_secret"));
 
     auto response = validatePipelineOrComponent(SECURE_PIPELINE);
     REQUIRE_NO_ERROR(response);

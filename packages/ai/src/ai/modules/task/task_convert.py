@@ -1000,11 +1000,13 @@ class _Component:
         own names its domains instead (``hostNotUnder``): a non-empty value is
         refused unless it is a URL whose host is one of them or under one
         (a value with no host, a ``${...}`` included, is refused). Applies to a
-        current config and an old one alike.
-        A rule with ``"absent": true`` instead refuses an OLD-shape config in
-        which the key holds no value: an old pipe that relied on the key's
-        default, such as tool_gcs's ``authType`` defaulting to ADC. A current
-        config never meets it, since a converted pipe holds no such key.
+        current config and an old one alike. A rule's ``absent`` is the value
+        the OLD node ran on when the key was not stored (its default, which
+        the editor never wrote): a config saved before the conversion (an old
+        shape, or a current one still holding a dropped key) that stores no
+        value for the key is judged as holding it. A config with neither
+        signal is not, since it cannot be told from one saved after the
+        node lost the key.
 
         Args:
             config: The stored config.
@@ -1025,12 +1027,6 @@ class _Component:
             key, message = rule.get('key'), rule.get('message')
             if not isinstance(key, str) or not isinstance(message, str):
                 continue
-            if 'absent' in rule:
-                # An old pipe that relied on the key's default: no value where it takes effect
-                if rule['absent'] is True and self.is_old_shape(config):
-                    if not any(_endpoint_text(value) for value in _values_named(config, key, active)):
-                        return message
-                continue
             refused_values, allowed_values = rule.get('in', []), rule.get('notIn', [])
             domains = rule.get('hostNotUnder', [])
             if not all(isinstance(values, list) for values in (refused_values, allowed_values, domains)):
@@ -1038,7 +1034,15 @@ class _Component:
             refused = {_endpoint_text(value) for value in refused_values}
             allowed = {_endpoint_text(value) for value in allowed_values} if 'notIn' in rule else None
             under = [_endpoint_text(domain).rstrip('.') for domain in domains] if 'hostNotUnder' in rule else None
-            for value in _values_named(config, key, active):
+            values = list(_values_named(config, key, active))
+            # "absent": what the OLD node ran on when the key was not stored (its default, never
+            # written). Read only for a config saved before the conversion: a current one without
+            # the key cannot be told from one saved after the node lost it
+            absent = rule.get('absent')
+            if not values and isinstance(absent, str) and absent.strip():
+                if self.is_old_shape(config) or self.current_less_dropped(config) is not None:
+                    values = [absent]
+            for value in values:
                 text = _endpoint_text(value)
                 if text in refused or (allowed is not None and text and text not in allowed):
                     return message

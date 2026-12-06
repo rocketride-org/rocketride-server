@@ -442,6 +442,8 @@ _RESERVED_HEADERS = frozenset(
         'proxy-connection',
         'x-rr-credential',
         'x-rr-engine',
+        # The binding a request names (R396)
+        'x-rr-binding',
     }
 )
 

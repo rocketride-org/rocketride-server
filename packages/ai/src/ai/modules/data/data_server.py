@@ -35,7 +35,7 @@ from ai.account.base import OutOfCreditsError, SubscriptionRequiredError
 from ai.constants import CONST_CHANNEL_CHUNK, CONST_SPEND_ALLOW_SECONDS, CONST_SPEND_CHECK_TIMEOUT
 from .channel import ChannelError, ChannelUnavailable, task_channel
 from .caller_context import pending_caller
-from .data_conn import DataConn
+from .data_conn import DataConn, trace_binding
 
 if TYPE_CHECKING:
     from ai.egress.client import NodeGateway
@@ -439,11 +439,24 @@ def node_gateway(argv: Optional[Sequence[str]] = None) -> Optional['NodeGateway'
 
     # Step 3: the gateway; imported only now, so an engine with no proxy never
     # loads the egress client and its dependencies
-    from ai.egress.client import EgressConfigError, NodeGateway
+    from ai.egress.client import EgressConfigError, NodeGateway, set_binding_source
 
     try:
-        return NodeGateway.from_task(task)
+        gateway = NodeGateway.from_task(task)
     except EgressConfigError as e:
         # The messages name a field or a listener, never the token
         warning(f'egress: the engine names a proxy it cannot use: {e}')
         return None
+
+    # Step 3: every request to the proxy names the binding of the request
+    # current where it is made (R396), from the request trees this
+    # connection opens; engine work names the explicit none
+    set_binding_source(trace_binding)
+
+    # Step 4: a node's own boto3/botocore client names it too (R401): every
+    # botocore session built from now on adds it to its requests to the
+    # proxy, and to nothing else; without botocore nothing is installed
+    from ai.egress.aws_sdk import install_botocore_binding_hook
+
+    install_botocore_binding_hook(gateway.proxy_origins())
+    return gateway

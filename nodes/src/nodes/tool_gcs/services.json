@@ -70,20 +70,20 @@
 		// is the key); projectId stays
 		"dropped": ["authType", "serviceAccountKey"],
 		// Rod's ruling (2026-12-03): Application Default Credentials (the engine
-		// host's own identity) are not supported, and fail loudly
+		// host's own identity) are not supported, and fail loudly. ADC was
+		// authType's default, never written ("absent"): a pipe saved before the
+		// conversion (an old shape, or one still holding a dropped key, such as a
+		// key file stored with no authType, which the old node ignored for ADC)
+		// that stores no authType is refused as one that stored adc; one with
+		// neither signal is refused at start for having no connection. This one
+		// rule also covers an old profile-shaped pipe (gcp) that stored no
+		// authType: it is an old shape, so it is refused once, as one on adc
 		"refuse": [
 			{
 				"key": "authType",
 				"in": ["adc"],
+				"absent": "adc",
 				"message": "this node used the engine host's own Google credentials (ADC), which a node no longer holds; create a Google Cloud Storage connection with a service account key and choose it (Settings > Agent Connections)"
-			},
-			// gcp.authType DEFAULTS to adc: an old pipe that stored none signed in with ADC too, and is
-			// refused the same (absent: an old-shape config with no authType). A pipe with no profile
-			// and no authType looks like a current one; its run is refused at start, no connection chosen
-			{
-				"key": "authType",
-				"absent": true,
-				"message": "this node used the engine host's own Google credentials (ADC, the default when no Authentication Type was set), which a node no longer holds; create a Google Cloud Storage connection with a service account key and choose it (Settings > Agent Connections)"
 			}
 		],
 		"warn": [

@@ -723,17 +723,21 @@ def _provider(config, **legacy):
     return result, result.pipeline['components'][0]['config']
 
 
-def test_an_absent_rule_refuses_only_an_old_config_that_relied_on_the_keys_default():
-    # A key whose default is gone (tool_gcs's authType defaulting to ADC): an old pipe that stored none
-    # is refused; a current config, which holds no such key either, never is
+def test_an_absent_value_judges_only_a_config_saved_before_the_conversion():
+    # A key whose default is gone (tool_gcs's authType defaulting to ADC): a pipe saved before the
+    # conversion that stored none ran on the default and is refused once; a current config, which holds
+    # no such key either, is never judged by it
     rules = {
         'dropped': ['apikey', 'serverbase', 'authType'],
-        'refuse': [{'key': 'authType', 'absent': True, 'message': REFUSED}],
+        'refuse': [{'key': 'authType', 'in': ['adc'], 'absent': 'adc', 'message': REFUSED}],
     }
-    # Old (its profile marks it), no authType: refused
+    # Old (its profile marks it), no authType: refused, once
     result, _ = _provider({'profile': 'api', 'api': {'model': 'm'}}, **rules)
     assert [e['message'] for e in result.errors] == [REFUSED]
-    # Old, with an authType: the absent rule does not apply
+    # Current but still holding a dropped key, no authType: saved before the conversion too, refused
+    result, _ = _provider({'model': 'm', 'apikey': 'k'}, **rules)
+    assert [e['message'] for e in result.errors] == [REFUSED]
+    # Old, with an authType the rule does not refuse: the absent value does not apply
     result, _ = _provider({'profile': 'api', 'api': {'model': 'm', 'authType': 'service_account'}}, **rules)
     assert REFUSED not in [e['message'] for e in result.errors]
     # Current, no authType: never refused
@@ -1293,7 +1297,7 @@ def test_a_node_without_refuse_rules_converts_as_before():
 REPO = Path(__file__).resolve().parents[6]
 
 #: The members a refuse rule may have.
-REFUSE_RULE_MEMBERS = {'key', 'message', 'in', 'notIn', 'absent', 'hostNotUnder'}
+REFUSE_RULE_MEMBERS = {'key', 'message', 'in', 'notIn', 'hostNotUnder', 'absent'}
 
 
 def _strip_jsonc():
@@ -1580,18 +1584,24 @@ def _refuse_rule_problems(root: Path, schema_of=_engine_schema) -> list:
                 problems.append(f'{at}: no string key')
             if not isinstance(rule.get('message'), str) or not rule['message'].strip():
                 problems.append(f'{at}: no message')
-            modes = [mode for mode in ('in', 'notIn', 'absent', 'hostNotUnder') if mode in rule]
+            modes = [mode for mode in ('in', 'notIn', 'hostNotUnder') if mode in rule]
             if len(modes) != 1:
-                problems.append(f'{at}: needs exactly one of in / notIn / absent / hostNotUnder, has {modes}')
-                continue
-            if modes[0] == 'absent':
-                # An old pipe that relied on the key's default: only true is a rule
-                if rule['absent'] is not True:
-                    problems.append(f'{at}: absent is not true')
+                problems.append(f'{at}: needs exactly one of in / notIn / hostNotUnder, has {modes}')
                 continue
             values = rule[modes[0]]
             if not isinstance(values, list) or not values or not all(isinstance(v, str) and v.strip() for v in values):
                 problems.append(f'{at}: {modes[0]} is not a non-empty list of strings')
+                continue
+            # An absent value stands for the old default; one the rule would let through never acts
+            if 'absent' in rule:
+                absent = rule['absent']
+                if not isinstance(absent, str) or not absent.strip():
+                    problems.append(f'{at}: absent is not a non-empty string')
+                    continue
+                listed = {value.strip().lower().rstrip('/') for value in values}
+                said = absent.strip().lower().rstrip('/')
+                if (modes[0] == 'in' and said not in listed) or (modes[0] == 'notIn' and said in listed):
+                    problems.append(f'{at}: absent is a value the rule does not refuse')
     return problems
 
 
@@ -1600,7 +1610,7 @@ def test_every_shipped_refuse_rule_is_well_formed():
     The converter skips a malformed rule at run time, so a typo would fail OPEN: a pipe on a
     self-hosted server would convert onto the provider. CI catches it here instead: every rule a
     shipped services file carries has a string key, a non-empty message, and exactly one of
-    `in` / `notIn` / `hostNotUnder` as a non-empty list of strings, or `absent: true`; a dotted key names a schema path or one
+    `in` / `notIn` / `hostNotUnder` as a non-empty list of strings; a dotted key names a schema path or one
     legacy.dropped drops; a scopeFromPaths rule names two root arrays of the node's schema.
     """
     problems = _refuse_rule_problems(REPO)
@@ -1652,8 +1662,8 @@ def test_the_well_formed_check_catches_each_kind_of_typo(tmp_path):
                         {'message': 'M', 'in': ['a']},
                         {'key': 'serverbase', 'message': 'M', 'notIn': []},
                         {'key': 'serverbase', 'message': 'M', 'notin': ['b']},
-                        {'key': 'authType', 'message': 'M', 'absent': 'yes'},
-                        {'key': 'authType', 'message': 'M', 'absent': True, 'in': ['adc']},
+                        {'key': 'authType', 'message': 'M', 'in': ['adc'], 'absent': ' '},
+                        {'key': 'authType', 'message': 'M', 'in': ['adc'], 'absent': 'service_account'},
                     ],
                     'warn': [
                         'not an object',
@@ -1672,14 +1682,14 @@ def test_the_well_formed_check_catches_each_kind_of_typo(tmp_path):
     report = '\n'.join(_refuse_rule_problems(tmp_path))
     for expected in (
         'legacy.refuse[0]: not an object',
-        'legacy.refuse[1]: needs exactly one of in / notIn / absent / hostNotUnder',
-        'legacy.refuse[2]: needs exactly one of in / notIn / absent / hostNotUnder',
+        'legacy.refuse[1]: needs exactly one of in / notIn / hostNotUnder',
+        'legacy.refuse[2]: needs exactly one of in / notIn / hostNotUnder',
         'legacy.refuse[3]: no message',
         'legacy.refuse[4]: no string key',
         'legacy.refuse[5]: notIn is not a non-empty list of strings',
         "legacy.refuse[6]: unknown members ['notin']",
-        'legacy.refuse[7]: absent is not true',
-        "legacy.refuse[8]: needs exactly one of in / notIn / absent / hostNotUnder, has ['in', 'absent']",
+        'legacy.refuse[7]: absent is not a non-empty string',
+        'legacy.refuse[8]: absent is a value the rule does not refuse',
         'legacy.warn[0]: not an object',
         'legacy.warn[1]: no message naming {value}',
         'legacy.warn[2]: no string key',

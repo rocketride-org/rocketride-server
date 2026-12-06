@@ -41,12 +41,13 @@ constexpr long TunnelIdleSeconds = 300;
 
 /// The headers a caller may never set on a tunnelled request: credentials
 /// (a pre-authenticated URL carries its own, in the URL), the proxy's own
-/// headers, and the request's framing, which libcurl writes. Every proxy-*
-/// header is refused too (TunnelReservedPrefix)
-constexpr std::array<const char *, 11> TunnelReservedHeaders{
+/// headers (the binding, R396, among them), and the request's framing,
+/// which libcurl writes. Every proxy-* header is refused too
+/// (TunnelReservedPrefix)
+constexpr std::array<const char *, 12> TunnelReservedHeaders{
     "authorization",  "host",       "content-length", "transfer-encoding",
     "connection",     "te",         "upgrade",        "keep-alive",
-    "trailer",        "expect",     CredentialHeader};
+    "trailer",        "expect",     CredentialHeader, BindingHeader};
 
 /// The proxy's own headers: any name starting so is refused
 constexpr char TunnelReservedPrefix[] = "proxy-";
@@ -407,6 +408,12 @@ Error tunnelPerform(const NodeCredential &credential, TextView url,
                       _ts("Proxy-Authorization: Bearer ", credential.label)) ||
         !tunnelAppend(proxyHeaders,
                       _ts(EngineHeader, ": ", credential.token)))
+        return APERR(Ec::OutOfMemory, "Cannot build the CONNECT's headers");
+
+    // The binding the tunnel is opened for, current on this thread (R396):
+    // the proxy holds the label to it; NoBinding for engine-level work, so
+    // the CONNECT always names a binding part (it is hooked)
+    if (!tunnelAppend(proxyHeaders, _ts(BindingHeader, ": ", sentBinding())))
         return APERR(Ec::OutOfMemory, "Cannot build the CONNECT's headers");
 
     TunnelList requestHeaders;

@@ -295,6 +295,65 @@ public:
 
     //-----------------------------------------------------------------
     /// @details
+    ///		The binding's correlationId (R396), read from the caller
+    ///		context when the opener sets it, under the GIL, and cleared
+    ///		with it: what Binder::callMethods makes current on the thread
+    ///		it dispatches each of this binding's calls on
+    ///		(egress::BindingScope), so the C++ egress clients name it on
+    ///		every request. Null for C++-driven work. Held as one immutable
+    ///		shared string, since a node's handle may call from another
+    ///		thread (R325): every call takes a snapshot of the pointer with
+    ///		no copy of the text, and a new binding replaces the pointer
+    ///		whole. The pointer is read and replaced only through the
+    ///		shared_ptr atomic functions: libc++ (the Linux and macOS
+    ///		engines) has no std::atomic<std::shared_ptr>
+    //-----------------------------------------------------------------
+    std::shared_ptr<const Text> binding() const noexcept {
+        return std::atomic_load_explicit(&m_binding,
+                                         std::memory_order_acquire);
+    }
+    void setBinding(Text binding) noexcept {
+        std::atomic_store_explicit(
+            &m_binding,
+            binding.empty() ? std::shared_ptr<const Text>{}
+                            : std::make_shared<const Text>(_mv(binding)),
+            std::memory_order_release);
+    }
+
+    //-----------------------------------------------------------------
+    /// @details
+    ///		Set the binding's caller context (the instance API's `caller`
+    ///		setter), and its binding from the context's correlationId:
+    ///		a dict's key, or a frozen Caller's attribute
+    ///		(rocketlib.filters.Caller). None, or no text there, is no
+    ///		binding. Call it holding the GIL
+    ///	@param[in]	value
+    ///		The caller context, or None
+    //-----------------------------------------------------------------
+    void setCaller(py::object value) {
+        Text binding;
+        py::object id;
+        if (py::isinstance<py::dict>(value)) {
+            auto context = value.cast<py::dict>();
+            if (context.contains("correlationId"))
+                id = context["correlationId"];
+        } else if (!value.is_none() && py::hasattr(value, "correlationId")) {
+            id = value.attr("correlationId");
+        }
+        if (id && py::isinstance<py::str>(id))
+            binding = id.cast<std::string>();
+        caller = value.is_none() ? py::object{} : _mv(value);
+        setBinding(_mv(binding));
+    }
+
+private:
+    // Only through std::atomic_load_explicit / std::atomic_store_explicit
+    std::shared_ptr<const Text> m_binding;
+
+public:
+
+    //-----------------------------------------------------------------
+    /// @details
     ///		Emit one `>DBG` trace line for this binding, gated on
     ///		traceLevel >= METADATA. Fields, '*'-separated:
     ///		kind, pipeId, componentId, traceId, trace json. No engine-wide

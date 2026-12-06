@@ -28,30 +28,54 @@ DeepL tool node instance.
 
 Exposes ``deepl_translate`` (translate text into a target language) and
 ``deepl_write`` (rewrite text in a chosen style or tone) as @tool_function
-methods backed by the DeepL REST API.
+methods backed by the DeepL REST API, reached through the control's
+connection at the egress proxy (``IGlobal.client``). The connection's region
+(Pro or Free) decides the host; the node sends no key and picks no host.
 
 Structure: the @tool_function methods own all input validation and the
 "no HTTP call on invalid input" guarantee. The module-scope pure helpers
-(_base_url, _build_translate_payload, _build_write_payload, _shape_translate,
+(_build_translate_payload, _build_write_payload, _shape_translate,
 _shape_write) assume their inputs already passed validation and only build or
 shape — keeping them trivially unit-testable without a network or an engine.
 """
 
 from __future__ import annotations
 
-from typing import Any, Dict, List
+import ssl
+from typing import Any, Dict, List, Optional
 
-import requests
+import httpx
 
-from rocketlib import IInstanceBase, tool_function
+from rocketlib import IInstanceBase, debug, tool_function
 
+from ai.common.egress_chat import CONNECTION_FIX, sanitize_provider_message
 from ai.common.utils import normalize_tool_input, post_with_retry
+from ai.egress.client import proxy_refusal
 
 from .IGlobal import IGlobal
 
-# DeepL hosts. A key ending in ':fx' is a Free-tier key served by api-free.
-DEEPL_API_HOST = 'https://api.deepl.com'
-DEEPL_FREE_API_HOST = 'https://api-free.deepl.com'
+# The two DeepL calls, under the connection's URL (the deepl type has no clientBase).
+DEEPL_TRANSLATE_PATH = '/v2/translate'
+DEEPL_WRITE_PATH = '/v2/write/rephrase'
+
+# The node's title, which starts each first-use sentence.
+NODE_TITLE = 'DeepL'
+
+# A key DeepL refused: the connection's key, never a field of the node's.
+KEY_REFUSED = f'{NODE_TITLE}: DeepL refused the key: {CONNECTION_FIX}'
+
+# A key sent to the other plan's host: DeepL answers 403 "Wrong endpoint. Use
+# https://api-free.deepl.com" (a Free key on the Pro host) or "... Use
+# https://api.deepl.com" (a Pro key on the Free host). The old node chose the
+# host from the key; the connection's region chooses it now. The node knows
+# neither the key nor the region (its URL is the proxy's), so the host DeepL
+# names picks the sentence; one naming neither host covers both ways.
+WRONG_REGION_FREE_KEY = f'{KEY_REFUSED} (a DeepL API Free key, ending :fx, needs a connection of the Free region)'
+WRONG_REGION_PRO_KEY = f'{KEY_REFUSED} (a DeepL API Pro key, not ending :fx, needs a connection of the Pro region)'
+WRONG_REGION = (
+    f'{KEY_REFUSED} (the key and the region are of different plans: a DeepL API Free key, ending :fx, '
+    'needs a connection of the Free region, and any other key one of the Pro region)'
+)
 
 # DeepL caps a single request at 50 text entries.
 MAX_TEXT_ENTRIES = 50
@@ -167,8 +191,8 @@ class IInstance(IInstanceBase):
         payload['text'] = texts
 
         return _request(
-            f'{_base_url(self.IGlobal.apikey)}/v2/translate',
-            self.IGlobal.apikey,
+            self.IGlobal.client,
+            DEEPL_TRANSLATE_PATH,
             payload,
             _shape_translate,
             _translate_error,
@@ -240,8 +264,8 @@ class IInstance(IInstanceBase):
         payload['text'] = texts
 
         return _request(
-            f'{_base_url(self.IGlobal.apikey)}/v2/write/rephrase',
-            self.IGlobal.apikey,
+            self.IGlobal.client,
+            DEEPL_WRITE_PATH,
             payload,
             _shape_write,
             _write_error,
@@ -251,13 +275,6 @@ class IInstance(IInstanceBase):
 # ---------------------------------------------------------------------------
 # Pure helpers (no network, no engine) — unit-tested directly.
 # ---------------------------------------------------------------------------
-
-
-def _base_url(apikey: str) -> str:
-    """Return the DeepL host for ``apikey``: free for ':fx'-suffixed keys, else pro."""
-    if isinstance(apikey, str) and apikey.endswith(':fx'):
-        return DEEPL_FREE_API_HOST
-    return DEEPL_API_HOST
 
 
 def _resolve_str(arg: Any, default: Any) -> str:
@@ -427,54 +444,156 @@ def _write_error(message: str) -> Dict[str, Any]:
     return {'success': False, 'improvements': [], 'text': '', 'error': message}
 
 
-def _request(url, apikey, payload, shaper, error_factory):
-    """POST ``payload`` to DeepL and shape the response, returning an error dict on failure.
-
-    The apikey is sent only in the Authorization header and is never placed in
-    any returned error string. ``InvalidJSONError`` is caught before the generic
-    ``RequestException`` because it is a subclass of it.
+def _request(
+    client: Optional[httpx.Client], path: str, payload: Dict[str, Any], shaper: Any, error_factory: Any
+) -> Dict[str, Any]:
     """
-    headers = {
-        'Authorization': f'DeepL-Auth-Key {apikey}',
-        'Content-Type': 'application/json',
-    }
+    POST ``payload`` to DeepL through the connection and shape the response, returning an error dict on failure.
+
+    No key goes with the request: the egress proxy writes the connection's
+    into the ``Authorization`` header (``DeepL-Auth-Key <key>``) and sends the
+    request to the connection's region.
+
+    Args:
+        client: The control's httpx client on its connection (``IGlobal.client``), or None before ``beginGlobal``.
+        path: The DeepL path under the connection's URL.
+        payload: The JSON body.
+        shaper: Maps a parsed response body to the tool's result.
+        error_factory: Builds the tool's failure result from a message.
+
+    Returns:
+        The tool's result, or its failure result naming what went wrong.
+    """
+    if client is None:
+        return error_factory('DeepL client is not initialized')
+
+    headers = {'Content-Type': 'application/json'}
     try:
-        resp = post_with_retry(url, headers=headers, json=payload)
+        resp = post_with_retry(path, headers=headers, json=payload, client=client)
         body = resp.json()
-    except requests.exceptions.InvalidJSONError:
+    except ValueError:
+        # resp.json() raises json.JSONDecodeError (a ValueError) on a body that is not JSON
         return error_factory('DeepL returned a non-JSON response body')
-    except requests.RequestException as exc:
+    except httpx.HTTPError as exc:
+        # The failure's own text (DeepL's body, the proxy's address) is logged sanitized, never shown whole
+        debug(f'tool_deepl: request to {path} failed: {type(exc).__name__}: {sanitize_provider_message(str(exc))}')
         return error_factory(_error_message(exc))
 
     return shaper(body)
 
 
-def _error_message(exc: Exception) -> str:
-    """Build a redaction-safe error message from a DeepL request failure.
-
-    Maps the well-known DeepL status codes to actionable messages and never
-    includes the apikey (only the status and the server's own 'message' field).
+def _error_message(exc: httpx.HTTPError) -> str:
     """
-    resp = getattr(exc, 'response', None)
-    status = getattr(resp, 'status_code', None)
+    Name a failed DeepL request in one sentence, and where to fix it.
 
+    The egress proxy's own refusal is shown as the proxy words it (the
+    connection's type and what was refused, never a value). A refused key and
+    a service that could not be reached are a fixed classification naming the
+    connection, never a host, URL or key: a 403 DeepL answers with "Wrong
+    endpoint" is a key of the other plan than the connection's region, and the
+    host DeepL's message names says which way (``api-free.deepl.com``: a Free
+    key on a Pro connection; ``api.deepl.com``: a Pro key on a Free one;
+    neither: a sentence covering both); any other 401 or 403 is a key DeepL
+    refused. Quota and rate limits keep their own sentences, and any other
+    status names DeepL's own ``message`` field, sanitized and bounded (a 400
+    for a formality the target language does not take, which the node
+    surfaces).
+
+    Args:
+        exc: The failure ``post_with_retry`` raised: an ``httpx.HTTPStatusError``
+            or a transport error.
+
+    Returns:
+        The message for the tool's ``error`` field.
+    """
+    # Step 1: a transport failure: the timeout first (a timeout is a transport error too)
+    if isinstance(exc, httpx.TimeoutException):
+        return f'{NODE_TITLE}: could not reach DeepL (timed out): {CONNECTION_FIX}'
+    if not isinstance(exc, httpx.HTTPStatusError):
+        reason = 'TLS refused' if _caused_by_tls(exc) else 'unreachable'
+        return f'{NODE_TITLE}: could not reach DeepL ({reason}): {CONNECTION_FIX}'
+
+    # Step 2: the egress proxy's own refusal (no connection chosen, a rule), not DeepL's
+    resp = exc.response
+    refused = proxy_refusal(resp)
+    if refused:
+        return f'DeepL request refused by the egress proxy: {refused}'
+
+    # Step 3: DeepL's answer, by status
+    status = resp.status_code
+    message = _deepl_message(resp)
+    if status == 403 and 'wrong endpoint' in message.lower():
+        return _wrong_region(message)
+    if status in (401, 403):
+        return KEY_REFUSED
     if status == 456:
         return 'DeepL quota exceeded (HTTP 456): the character limit for this key was reached (the Free tier caps at 500,000 characters/month).'
-    if status == 403:
-        return (
-            'DeepL authentication failed (HTTP 403): the API key was rejected. Check that the key is valid and active.'
-        )
     if status == 429:
         return 'DeepL rate limit hit (HTTP 429): too many requests. Retry after a short delay.'
+    # DeepL's own words, sanitized (no URL, host or key; one line of at most 300 characters)
+    shown = sanitize_provider_message(message) if message else ''
+    detail = f': {shown}' if shown else ''
+    return f'DeepL request failed (HTTP {status}){detail}'
 
-    if status is not None:
-        detail = ''
-        try:
-            data = resp.json()
-            if isinstance(data, dict) and data.get('message'):
-                detail = f': {data["message"]}'
-        except Exception:
-            detail = ''
-        return f'DeepL request failed (HTTP {status}){detail}'
 
-    return f'DeepL request failed: {type(exc).__name__}'
+def _wrong_region(message: str) -> str:
+    """
+    Name which way a key and the connection's region differ, from the host DeepL's "Wrong endpoint" names.
+
+    Read from DeepL's raw message, before any sanitizing (which would turn
+    the host into ``<url>``); the message itself is never shown.
+
+    Args:
+        message: DeepL's ``message`` field of the 403.
+
+    Returns:
+        The Free-key sentence when DeepL names ``api-free.deepl.com``, the
+        Pro-key one when it names ``api.deepl.com``, else the one covering both.
+    """
+    said = message.lower()
+    if 'api-free.deepl.com' in said:
+        return WRONG_REGION_FREE_KEY
+    if 'api.deepl.com' in said:
+        return WRONG_REGION_PRO_KEY
+    return WRONG_REGION
+
+
+def _deepl_message(resp: httpx.Response) -> str:
+    """
+    DeepL's own ``message`` field from an error answer.
+
+    Args:
+        resp: The answer.
+
+    Returns:
+        The message, or '' when the body is not JSON or has none.
+    """
+    try:
+        data = resp.json()
+    except Exception:  # noqa: BLE001 - no body, or one that is not JSON: there is no message
+        return ''
+    message = data.get('message') if isinstance(data, dict) else None
+    return message if isinstance(message, str) else ''
+
+
+def _caused_by_tls(error: BaseException) -> bool:
+    """
+    Whether a TLS handshake or certificate failure lies anywhere in an error's chain.
+
+    Follows ``__cause__``, else ``__context__``, and stops at an error it has
+    already seen, so a chain that loops back on itself ends.
+
+    Args:
+        error: The transport error.
+
+    Returns:
+        True when an ``ssl.SSLError`` caused it.
+    """
+    seen = set()
+    current: Optional[BaseException] = error
+    while current is not None and id(current) not in seen:
+        if isinstance(current, ssl.SSLError):
+            return True
+        seen.add(id(current))
+        current = current.__cause__ or current.__context__
+    return False

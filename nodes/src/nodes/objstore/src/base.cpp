@@ -49,6 +49,12 @@ bool ProxySigner::SignRequest(Aws::Http::HttpRequest &request) const {
     request.SetHeaderValue(egress::CredentialHeader, m_label);
     request.SetHeaderValue(egress::EngineHeader, m_token);
 
+    // The binding the request is made for, read as it is sent (R396): the
+    // one current on this thread, or the one a task carried from where it
+    // was submitted (BindingExecutor); NoBinding for engine-level work, so
+    // the request always names a binding part (it is hooked)
+    request.SetHeaderValue(egress::BindingHeader, egress::sentBinding());
+
     // An aws-chunked body with a trailing checksum names its trailer; any
     // other body is sent unhashed
     request.SetHeaderValue(
@@ -185,6 +191,13 @@ ErrorOr<SharedPtr<Aws::S3::S3Client>> IBaseInstance::getClient(
             Aws::Client::RequestChecksumCalculation::WHEN_REQUIRED;
         clientCfg.checksumConfig.responseChecksumValidation =
             Aws::Client::ResponseChecksumValidation::WHEN_REQUIRED;
+
+        // Step 5b: a task the SDK runs on its own threads (an async call)
+        // carries the binding current where it was submitted (R396), so
+        // the signer names it there as on the calling thread. The SDK's
+        // own executor still runs it
+        clientCfg.executor =
+            Aws::MakeShared<BindingExecutor>(AllocTag, clientCfg.executor);
 
         // Step 6: path style (the bucket is the path's first segment, which
         // the connection's rules read), through the proxy signer

@@ -30,8 +30,10 @@ The engine imports this module alone in CONFIG mode, so it imports no SDK
 check is the resolver (``self.config``). The semantic check is the Tenki-era
 names: a ``tk_`` key or a ``tenki.cloud`` endpoint still works until Luxor
 retires it on 2027-01-01, and the user is warned while still editing the
-node. ``IGlobal.beginGlobal`` logs the same warnings from the same helpers
-when the pipeline starts.
+node. A sandbox gateway that is not a ws:// or wss:// URL with a host is
+warned about too. ``IGlobal.beginGlobal`` logs the same warnings from the
+same helpers when the pipeline starts. Every check is local: nothing here
+leaves the process.
 """
 
 from __future__ import annotations
@@ -89,12 +91,44 @@ def _retired_names(apikey: str, base_url: str) -> list[str]:
     return retired
 
 
+def _gateway_problem(gateway_url: str) -> str | None:
+    """
+    Why a configured sandbox gateway is not a gateway address, or None when it is one or is left blank.
+
+    A local shape check only, nothing is dialled: luxor-ai reaches its gateway over a websocket, so the value must
+    be a ws:// or wss:// URL with a host. The value is never repeated in the sentence, since a URL can carry a
+    credential in its user part.
+
+    Args:
+        gateway_url: The stripped tenki.gateway_url; blank means derived from tenki.base_url.
+
+    Returns:
+        A sentence naming the field and what it needs, or None.
+    """
+    if not gateway_url:
+        return None
+    try:
+        parts = urllib.parse.urlsplit(gateway_url)
+        _ = parts.port  # raises ValueError for a port that is not a number in range
+        well_formed = parts.scheme.lower() in ('ws', 'wss') and bool(parts.hostname)
+    except ValueError:  # a stray [ or ], or a bad port
+        well_formed = False
+    if well_formed:
+        return None
+    return (
+        'tenki.gateway_url is not a sandbox gateway address: it needs a wss:// (or ws://) URL with a host, such as '
+        'wss://sandbox-gateway.luxor.ai; leave it blank to derive it from tenki.base_url'
+    )
+
+
 class IValidator(IValidatorBase):
-    """Schema check through the resolver, then the names Luxor retires."""
+    """Schema check through the resolver, then the names Luxor retires and the gateway's shape."""
 
     def validateConfig(self, syntaxOnly: bool = False) -> None:
         """
-        Validate the stored config, then warn about a Tenki key or a tenki.cloud endpoint.
+        Validate the stored config, then warn about a Tenki key, a tenki.cloud endpoint or a malformed gateway.
+
+        Every check is local: nothing here leaves the process.
 
         Args:
             syntaxOnly (bool): True checks the shape only.
@@ -107,3 +141,6 @@ class IValidator(IValidatorBase):
             return
         for retired in _retired_names(str(cfg.apikey or '').strip(), str(cfg.base_url or '').strip()):
             warning(retired)
+        problem = _gateway_problem(str(cfg.gateway_url or '').strip())
+        if problem:
+            warning(problem)
