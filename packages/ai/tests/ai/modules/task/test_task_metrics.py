@@ -3476,6 +3476,54 @@ def test_an_engine_prices_only_gpu_and_never_the_egress_proxys_llm_count(fake_ps
     assert (status.tokens.gpu_inference, status.tokens.custom, status.tokens.total) == (1.0, {}, 1.0)
 
 
+_EGRESS_IN = 'egress.bytes_in:openai'
+
+
+@pytest.mark.parametrize('shared', [True, False], ids=['shared', 'private'])
+def test_llm_egress_and_cpu_memory_post_nothing_while_cpu_time_gpu_time_and_gpu_memory_still_do(
+    fake_psutil, no_gpu, monkeypatch, shared
+):
+    """Confirmed by Rod, 2026-12-06: LLM and egress usage is advisory, CPU memory is monitoring; CPU time, GPU time and GPU memory are billed.
+
+    One report holds every kind of figure, each with a rate row: the
+    request's tree carries CPU time, GPU time, GPU memory, CPU memory and the
+    egress proxy's LLM and egress counts, and the proxy adds the same counts
+    for its control. Only CPU time, GPU time and GPU memory become tokens;
+    the LLM, egress and CPU-memory figures post nothing, debit nothing, and
+    stay recorded as the snapshot carried them (shown, never priced).
+    """
+    rates = {**_TEST_BILLING_RATES, _LLM_INPUT: 0.001, _EGRESS_IN: 0.001, 'cpu_memory': 0.05}
+    monkeypatch.setattr(sys.modules['ai.account'].account.get_billing_rates, 'return_value', rates)
+    tm, status, posts = _engine_metrics(fake_psutil, {1: 'a'}, shared=shared)
+    _busy_cpu(tm, 1000.0)
+    snapshot = _snapshot(0.0, 0.0)
+    advisory = {_LLM_INPUT: 1500, _EGRESS_IN: 4096}
+    snapshot['counters'] = dict(advisory)
+    snapshot['traces'] = {
+        '1': {
+            # 200 ms of GPU (1.0 token), 0.5 GB-s of GPU memory (1.0), 3 GB-s of CPU memory (never priced)
+            'timers': {'cpu_thread': 100.0, 'gpu_compute': 200.0, 'gpu_memory': 0.5, 'cpu_memory': 3.0},
+            'counters': dict(advisory),
+            'closed': True,
+        }
+    }
+    tm.merge_subprocess_metrics(_ended(tm, snapshot))
+    tm.add_control_usage('a', timers={'cpu_memory': 3.0}, counters=dict(advisory))
+    debit = _report(tm, monkeypatch)
+
+    # Every post is tokens, and the tokens are the GPU's 2.0 (and on a shared engine the CPU share's 1.0)
+    assert all(set(tokens) == {'tokens'} for _key, tokens, _requests in posts), posts
+    assert _posted_tokens(posts) == pytest.approx(3.0 if shared else 2.0)
+    if shared:
+        assert _cpu_shares(posts) == pytest.approx({'a': 1.0})
+    # No owner line names an advisory or monitoring figure
+    lines = {call.kwargs['description'] for call in debit.await_args_list}
+    assert not lines & {_LLM_INPUT, _EGRESS_IN, 'cpu_memory'}, lines
+    # Shown, never priced: the counts stay as the snapshot carried them, and no token field names them
+    assert {name: tm._subprocess_counters.get(name) for name in advisory} == advisory
+    assert status.tokens.custom == {} and tm.control_tokens('a')['custom'] == {}
+
+
 def test_a_private_owner_is_never_debited_the_rounding_of_its_callers_usage(fake_psutil, no_gpu, monkeypatch):
     """CodeRabbit (#3750, APKhc): 0.05 tokens of GPU and 0.05 of egress posted to a caller leave the owner's lines at zero.
 
