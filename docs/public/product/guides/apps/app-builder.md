@@ -167,6 +167,15 @@ organization publishes or disables a version.
 A deploy packs the app folder plus any folders listed under
 `appManifest.include`, and nothing else. Every `include` entry must exist.
 
+A deploy never carries a `.env` file. If the app or an `include` folder holds
+one (`.env`, `.env.local`, `prod.env`, `.envrc`, or the credential files
+`.npmrc`, `.dev.vars` and `.netrc`), the deploy is refused and names the file:
+remove it or add it to `.gitignore`. The templates `.env.example`,
+`.env.sample` and `.env.template` are fine. The server build does not read
+`.env` files either, so `PUBLIC_*` values in one never reach the bundle.
+Credentials live in Agent Connections; public build-time settings go in the
+app's own source, such as a config module.
+
 ```bash
 rocketride app deploy ./apps/reports-ui --comment "first version"
 ```

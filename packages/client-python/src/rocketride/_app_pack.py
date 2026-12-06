@@ -110,8 +110,10 @@ _BASELINE_PATTERNS = ['node_modules/', 'dist/', '.git/']
 # Name prefixes that make a file a .env file (`.env.local`, `.env-production`, `.env_local`, `.env~`)
 _ENV_FILE_PREFIXES = ('.env.', '.env-', '.env_', '.env~')
 
-# Whole names that are .env files without the `.env` stem's prefixes or suffix
-_ENV_FILE_NAMES = frozenset({'.env', '.envrc', '.flaskenv'})
+# Whole names that are .env files without the `.env` stem's prefixes or suffix,
+# plus the credential files that sit beside them (`.npmrc` registry tokens,
+# Wrangler's `.dev.vars`, `.netrc` logins) (R469)
+_ENV_FILE_NAMES = frozenset({'.env', '.envrc', '.flaskenv', '.npmrc', '.dev.vars', '.netrc'})
 
 # The conventionally secret-free templates a project commits beside its .env files
 _ENV_FILE_TEMPLATES = frozenset({'.env.example', '.env.sample', '.env.template'})
@@ -136,6 +138,11 @@ def is_env_file(path: str) -> bool:
     ``.env.example``, ``.env.sample`` and ``.env.template`` are not env files
     (outside a ``.env`` folder). ``.environment``, ``.envoy.yaml`` and
     ``environment.ts`` are not env files either.
+
+    The credential files ``.npmrc``, ``.dev.vars`` and ``.netrc`` count as env
+    files too (exact names, R469). ``.npmrc`` is often committed for registry
+    config, so the scaffold's ``.gitignore`` does not list it: only this
+    refusal keeps it out of an upload.
 
     Args:
         path: A file path, relative or absolute, with either separator.
@@ -167,7 +174,8 @@ def env_file_refusal(path: str) -> str:
     """
     return (
         f'{path} is a .env file: uploads never include .env files. Remove it or add it to .gitignore. '
-        'Credentials live in Agent Connections; public build-time settings do not come from .env files.'
+        'Credentials live in Agent Connections; public build-time settings do not come from .env files; '
+        "put them in the app's own source (a config module)."
     )
 
 

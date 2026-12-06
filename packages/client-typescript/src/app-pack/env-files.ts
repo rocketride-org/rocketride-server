@@ -38,8 +38,12 @@ const WINDOWS_TRAILING = /[. ]+$/;
 /** Name prefixes that make a file a `.env` file (`.env.local`, `.env-production`, `.env_local`, `.env~`). */
 const ENV_FILE_PREFIXES = ['.env.', '.env-', '.env_', '.env~'] as const;
 
-/** Whole names that are `.env` files without the `.env` stem's prefixes or suffix. */
-const ENV_FILE_NAMES = new Set(['.env', '.envrc', '.flaskenv']);
+/**
+ * Whole names that are `.env` files without the `.env` stem's prefixes or suffix, plus the
+ * credential files that sit beside them (`.npmrc` registry tokens, Wrangler's `.dev.vars`,
+ * `.netrc` logins) (R469).
+ */
+const ENV_FILE_NAMES = new Set(['.env', '.envrc', '.flaskenv', '.npmrc', '.dev.vars', '.netrc']);
 
 /** The conventionally secret-free templates a project commits beside its `.env` files. */
 const ENV_FILE_TEMPLATES = new Set(['.env.example', '.env.sample', '.env.template']);
@@ -54,6 +58,11 @@ const ENV_FILE_TEMPLATES = new Set(['.env.example', '.env.sample', '.env.templat
  * path. The secret-free templates `.env.example`, `.env.sample` and
  * `.env.template` are not env files (outside a `.env` folder). `.environment`,
  * `.envoy.yaml` and `environment.ts` are not env files either.
+ *
+ * The credential files `.npmrc`, `.dev.vars` and `.netrc` count as env files
+ * too (exact names, R469). `.npmrc` is often committed for registry config, so
+ * the scaffold's `.gitignore` does not list it: only this refusal keeps it out
+ * of an upload.
  *
  * @param path - A file path, relative or absolute, with `/` or `\` separators.
  * @returns True when the path is a `.env` file or lies under a `.env` folder.
@@ -78,5 +87,5 @@ export function isEnvFile(path: string): boolean {
  * @returns The message, naming the file.
  */
 export function envFileRefusal(path: string): string {
-	return `${path} is a .env file: uploads never include .env files. Remove it or add it to .gitignore. Credentials live in Agent Connections; public build-time settings do not come from .env files.`;
+	return `${path} is a .env file: uploads never include .env files. Remove it or add it to .gitignore. Credentials live in Agent Connections; public build-time settings do not come from .env files; put them in the app's own source (a config module).`;
 }

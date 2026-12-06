@@ -260,7 +260,7 @@ describe('ensureGitignore (client-common provisioning)', () => {
 });
 
 describe('isEnvFile', () => {
-	it.each(['.env', '.env.local', '.env.production', '.ENV', '.env ', '.env.', 'prod.env', '.flaskenv', '.envrc', '.env-production', '.env_local', '.env~', 'apps/clock/.env.local', 'apps\\clock\\.env', 'cfg/.env/x', 'cfg/.env/.env.example'])('refuses %j', (name) => {
+	it.each(['.env', '.env.local', '.env.production', '.ENV', '.env ', '.env.', 'prod.env', '.flaskenv', '.envrc', '.env-production', '.env_local', '.env~', 'apps/clock/.env.local', 'apps\\clock\\.env', 'cfg/.env/x', 'cfg/.env/.env.example', '.npmrc', 'apps/clock/.Dev.Vars ', '.netrc.'])('refuses %j', (name) => {
 		expect(isEnvFile(name)).toBe(true);
 	});
 
@@ -270,7 +270,7 @@ describe('isEnvFile', () => {
 });
 
 describe('packAppSource .env refusal', () => {
-	const refusal = (name: string): string => `${name} is a .env file: uploads never include .env files. Remove it or add it to .gitignore. Credentials live in Agent Connections; public build-time settings do not come from .env files.`;
+	const refusal = (name: string): string => `${name} is a .env file: uploads never include .env files. Remove it or add it to .gitignore. Credentials live in Agent Connections; public build-time settings do not come from .env files; put them in the app's own source (a config module).`;
 
 	it.each(['.env', '.env.local', '.env.production', 'prod.env', '.flaskenv', 'cfg/.env/x'])('refuses an app carrying %s, naming it', (name) => {
 		writeApp('apps/clock', { id: 'clock', name: 'Clock' });

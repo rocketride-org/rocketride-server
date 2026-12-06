@@ -622,6 +622,10 @@ _ENV_FILES = (
     'cfg/.env/x',
     'cfg/.ENV/settings.json',
     'cfg/.env/.env.example',
+    # The credential files beside them (R469): exact names, any case, trailing dots/spaces trimmed
+    '.npmrc',
+    'apps/brandy-ui/.Dev.Vars ',
+    '.netrc.',
 )
 
 #: Paths the rule allows: the secret-free templates and names that only resemble an env file
@@ -659,7 +663,8 @@ def _env_refusal(entry):
     """The refusal every door and packer words for an upload carrying a .env file (R456)."""
     return (
         f'{entry} is a .env file: uploads never include .env files. Remove it or add it to .gitignore. '
-        'Credentials live in Agent Connections; public build-time settings do not come from .env files.'
+        'Credentials live in Agent Connections; public build-time settings do not come from .env files; '
+        "put them in the app's own source (a config module)."
     )
 
 

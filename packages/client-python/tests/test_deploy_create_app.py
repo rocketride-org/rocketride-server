@@ -150,7 +150,8 @@ def _env_refusal(path):
     """The refusal the packer and the server's deploy door both word."""
     return (
         f'{path} is a .env file: uploads never include .env files. Remove it or add it to .gitignore. '
-        'Credentials live in Agent Connections; public build-time settings do not come from .env files.'
+        'Credentials live in Agent Connections; public build-time settings do not come from .env files; '
+        "put them in the app's own source (a config module)."
     )
 
 
@@ -173,6 +174,10 @@ def _env_refusal(path):
         'apps\\clock\\.env',
         'cfg/.env/x',
         'cfg/.env/.env.example',
+        # The credential files beside them (R469): exact names, any case, trailing dots/spaces trimmed
+        '.npmrc',
+        'apps/clock/.Dev.Vars ',
+        '.netrc.',
     ],
 )
 def test_is_env_file_names_every_spelling_of_a_env_file(path):

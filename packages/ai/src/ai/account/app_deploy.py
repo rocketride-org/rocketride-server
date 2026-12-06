@@ -974,7 +974,8 @@ def env_file_refusal(entry: str) -> str:
     """
     return (
         f'{entry} is a .env file: uploads never include .env files. Remove it or add it to .gitignore. '
-        'Credentials live in Agent Connections; public build-time settings do not come from .env files.'
+        'Credentials live in Agent Connections; public build-time settings do not come from .env files; '
+        "put them in the app's own source (a config module)."
     )
 
 

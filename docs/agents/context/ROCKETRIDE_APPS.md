@@ -536,6 +536,17 @@ build output never ship — the server installs and builds from source. The
 zipped upload caps at 50 MB; hitting it usually means an over-broad
 `include` entry.
 
+**No `.env` files in an app.** The pack (and the server's deploy door
+again) refuses any `.env` file it would ship — `.env`, `.env.local`,
+`.env.<mode>`, `prod.env`, `.envrc`, `.flaskenv`, anything under a `.env`
+folder, and the credential files `.npmrc`, `.dev.vars` and `.netrc` — naming
+the file: remove it or add it to `.gitignore`. The templates `.env.example`,
+`.env.sample` and `.env.template` ship fine. The server build runs rsbuild
+with `.env` loading off, so a `PUBLIC_*` value in a `.env` file never reaches
+the bundle. Credentials live in Agent Connections; public build-time
+settings (a feature flag, a public endpoint) go in the app's own source — a
+config module such as `src/config.ts` — never in `.env` files.
+
 ---
 
 ## The App Descriptor
