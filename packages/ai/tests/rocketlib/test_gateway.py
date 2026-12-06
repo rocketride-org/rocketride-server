@@ -227,8 +227,13 @@ def test_a_node_without_a_credential_keeps_the_shared_server(gateway, conn_confi
     node, instance = _credentialed(conn_config)
     assert node.server is instance.server is node_server
     assert node_server.account is None
-    with pytest.raises(GatewayError, match='no credential'):
+    # In words that cover both reasons: no declaration, or a mode its "when" leaves out
+    with pytest.raises(GatewayError) as refused:
         node.server.credential()
+    assert str(refused.value) == (
+        'this node has no connection: its service declares none, or its configuration selects '
+        'a mode that uses none; name the one to use'
+    )
     assert gateway.calls == []
 
 
@@ -264,7 +269,7 @@ def test_a_database_node_gets_its_engine_and_raw_connection_on_its_own_login(gat
 )
 def test_a_node_without_a_credential_has_no_database_login(gateway, call):
     node, _ = _credentialed({})
-    with pytest.raises(GatewayError, match='no credential'):
+    with pytest.raises(GatewayError, match='has no connection'):
         call(node.server)
     assert gateway.calls == []
 

@@ -417,3 +417,30 @@ def test_an_index_it_cannot_use_keeps_no_schema(server, monkeypatch):
 
     assert node_store.custom() == [] and node_store.schema('provider_x') is None
     assert len(server['warnings']) == 1 and 'NODE_REGISTRY_UNAVAILABLE' in server['warnings'][0]
+
+
+def test_a_served_node_whose_credentials_block_breaks_a_rule_is_warned_about_once_at_start(server, monkeypatch):
+    """A block the engine took (it checks the shape) but whose when names no setting of the node: said at start."""
+    from ai.modules.task import task_credentials
+
+    from ...egress.types_fixture import fixture_schemas, fixture_types
+
+    # The credential types from the fixture, not the live egress catalogue: with no catalogue the check
+    # skips the block (no warning), and one without openai would warn of the type instead of the when
+    schemas, table = fixture_schemas(), fixture_types()
+    assert 'openai' in table
+    monkeypatch.setattr(task_credentials, 'credential_types', lambda: table)
+    monkeypatch.setattr(task_credentials, 'load_credential_types', lambda: schemas)
+    service = {**PACKAGED, 'credentials': {'type': 'openai', 'when': {'nope': ['x']}}}
+    index = _index()
+    index['nodes']['llm_x']['services'] = {'services.json': json.dumps(service)}
+    monkeypatch.setattr(node_store.account, 'node_index', lambda: index)
+    listed = {'version': 1, 'services': {'provider_x': X_SCHEMA}}
+    monkeypatch.setattr(node_store, 'getServiceDefinitions', lambda custom, internal: listed)
+
+    node_store.start()
+
+    # The node is still served: the engine took it, and a run that uses it is refused there
+    assert node_store.schema('provider_x') == X_SCHEMA
+    (said,) = server['warnings']
+    assert said.startswith('NODE_CREDENTIALS_INVALID: ') and 'provider_x' in said and '"nope"' in said
