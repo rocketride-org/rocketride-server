@@ -26,7 +26,7 @@ Every control carries a GLOBAL KEY: the SHA-256 of the canonical JSON of its
 resolved configuration with its env filled in (``resolved_caller_config()``),
 so two controls of one resolved configuration carry the same one however their
 specs spell it, and a control of another configuration (another value, another
-env value, another encrypted secret) carries its own.
+env value) carries its own.
 
 It is no longer what an IGlobal is SHARED by. The engine keys an IGlobal by
 control, org, user and this key, so one caller's IGlobal is never another's
@@ -141,21 +141,20 @@ async def test_two_controls_of_one_resolved_configuration_have_the_same_fingerpr
 
 
 @pytest.mark.asyncio
-async def test_the_key_hashes_each_nodes_resolved_values_and_its_encrypted_section(catalog, engines, monkeypatch):
+async def test_the_key_hashes_each_nodes_resolved_values_and_nothing_the_resolver_skips(catalog, engines, monkeypatch):
     """
-    The bytes are the resolved config by stack index: defaults in, env filled, ``secureParameters`` as stored.
+    The bytes are the resolved config by stack index: defaults in, env filled, a skipped key nowhere.
 
-    The resolver skips a stored ``secureParameters`` block, yet the engine
-    decrypts it into the node's values: two specs apart only there are two
-    keys, never one IGlobal holding the first caller's secret.
+    The resolver skips a stale ``secureParameters`` block a saved pipeline
+    may still carry (``ENGINE_OWNED_KEYS``), and nothing puts it back: specs
+    apart only in such a block hash to one key.
     """
-    # The small catalog's resolver, skipping the encrypted section at the
+    # The small catalog's resolver, skipping the engine-owned keys at the
     # config root as the engine's resolver does
     resolve = node_config.resolve_node_config
 
     def skipping(provider, config):
-        """Resolve ``config`` without the sections the engine owns."""
-        # The engine-owned keys never reach the resolved view
+        """Resolve ``config`` without the engine-owned keys."""
         return resolve(provider, {key: value for key, value in config.items() if key not in ENGINE_OWNED_KEYS})
 
     monkeypatch.setattr(node_config, 'resolve_node_config', skipping)
@@ -171,57 +170,53 @@ async def test_the_key_hashes_each_nodes_resolved_values_and_its_encrypted_secti
     assert plain.resolved_caller_config() == expected
     assert plain.global_key == global_key_of(expected)
 
-    # Two specs whose only difference is an encrypted section: two keys
-    secured = []
+    # Two specs whose only difference is a stale block: the plain spec's key
+    stale = []
     for token in ('sealed-a', 'sealed-b'):
-        spec = _pipeline(project_id=f'secured-{token}')
+        spec = _pipeline(project_id=f'stale-{token}')
         spec['components'][1]['config'] = {'secureParameters': {'token': token, 'secure': ['apikey']}}
-        secured.append(await _start(ts, spec))
-    first, second = secured
-    assert first.resolved_caller_config()[prompt]['secureParameters'] == {'token': 'sealed-a', 'secure': ['apikey']}
-    assert len({first.global_key, second.global_key, plain.global_key}) == 3
+        stale.append(await _start(ts, spec))
+    first, second = stale
+    assert first.resolved_caller_config() == expected
+    assert first.global_key == second.global_key == plain.global_key
 
 
-def _sealed(token: str):
-    """The plain pipeline whose prompt carries one encrypted section sealed with ``token``."""
-    # The prompt's whole stored config is the encrypted section
+def _stale(token: str):
+    """The plain pipeline whose prompt carries one stale ``secureParameters`` block holding ``token``."""
+    # The prompt's whole stored config is the stale block
     spec = _pipeline()
     spec['components'][1]['config'] = {'secureParameters': {'token': token, 'secure': ['apikey']}}
     return spec
 
 
 @pytest.mark.asyncio
-async def test_two_specs_apart_only_in_an_encrypted_secret_are_two_controls(catalog, engines, monkeypatch):
+async def test_two_specs_apart_only_in_a_stale_block_are_one_control(catalog, engines, monkeypatch):
     """
-    The control match hashes the stored ``secureParameters`` block beside the resolved values, as the global key does.
+    The control match hashes the resolved values only, as the global key does.
 
-    Both resolvers here skip the block, as the engine's does, so without it
-    the two specs resolve alike and the second submission would be served
-    by the first one's control, with the first one's secret.
+    Both resolvers here skip a stale ``secureParameters`` block, as the
+    engine's does: the node never sees it, so it is no other configuration.
     """
     # Step 1: the key resolver and the control's own resolver both skip the
-    # engine-owned section at the config root
+    # engine-owned keys at the config root
     resolve = node_config.resolve_node_config
 
     def skipping(provider, config):
-        """Resolve ``config`` without the sections the engine owns."""
-        # The engine-owned keys never reach the resolved view
+        """Resolve ``config`` without the engine-owned keys."""
         return resolve(provider, {key: value for key, value in config.items() if key not in ENGINE_OWNED_KEYS})
 
     monkeypatch.setattr(node_config, 'resolve_node_config', skipping)
     monkeypatch.setattr(task_engine, 'resolve_node_config', skipping)
 
-    # Step 2: the same spec twice, then one sealed with another secret
+    # Step 2: the same spec twice, then one whose stale block holds another token
     ts = _server()
-    first = await _start(ts, _sealed('sealed-a'))
-    again = await _start(ts, _sealed('sealed-a'))
-    other = await _start(ts, _sealed('sealed-b'))
+    first = await _start(ts, _stale('sealed-a'))
+    again = await _start(ts, _stale('sealed-a'))
+    other = await _start(ts, _stale('sealed-b'))
 
-    # The same secret is the same control; another secret is a second control beside it, on the same engine
-    assert again is first
-    assert other is not first and other.task is first.task
-    assert other.config_hash != first.config_hash and other.global_key != first.global_key
-    assert set(ts._task_control) == {first.key, other.key}
+    # All three are the one control
+    assert again is first and other is first
+    assert set(ts._task_control) == {first.key}
 
 
 @pytest.mark.asyncio

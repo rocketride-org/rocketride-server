@@ -64,7 +64,7 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Mapping,
 from rocketride.types.task import TASK_METRICS, TASK_STATE, TASK_STATUS, TASK_STATUS_FLOW, TASK_TOKENS
 
 from ai.llm_usage import fold_llm_models
-from rocketlib.config import CREDENTIAL_KEY, ENGINE_OWNED_KEYS, ConfigError, _coerce, _type_error
+from rocketlib.config import CREDENTIAL_KEY, ConfigError, _coerce, _type_error
 
 from ai.account.audience import compose_owner, parse_audience
 from ai.account.roots import KIND_ORG, KIND_PUBLIC, KIND_TEAM, KIND_USER
@@ -296,67 +296,22 @@ def is_control_id(value: Any) -> bool:
     return isinstance(value, str) and CONTROL_ID.match(value) is not None
 
 
-def with_engine_owned(resolved: Any, stored: Any) -> Any:
-    """
-    One component's resolved config with the sections the resolver skips but the engine reads, as the spec stores them.
-
-    The resolver drops a stored ``secureParameters`` block (``ENGINE_OWNED_KEYS``),
-    yet the engine decrypts it into the node's values, so two configs apart
-    only in an encrypted secret resolve to the same view. Both identities
-    built on a resolved config, the control match (``config_hash``) and the
-    key IGlobals are shared by (``TaskControl.resolved_caller_config``), put
-    the block back here, beside the resolved values, so they cannot disagree
-    on what counts as another configuration.
-
-    Args:
-        resolved: The component's resolved config (or what stands for it).
-        stored: The component's config as the spec stores it.
-
-    Returns:
-        ``resolved`` as given when it is not a config object or the stored
-        config carries none of those sections; otherwise a new dict with each
-        stored section copied in verbatim.
-    """
-    # Step 1: only a config object can carry a section, and only a stored
-    # config object holds one to copy
-    if not isinstance(resolved, dict) or not isinstance(stored, dict):
-        return resolved
-    owned = [key for key in sorted(ENGINE_OWNED_KEYS) if key in stored]
-    if not owned:
-        return resolved
-
-    # Step 2: a copy of the resolved values, each section beside them as stored
-    combined = dict(resolved)
-    for key in owned:
-        combined[key] = copy.deepcopy(stored[key])
-    return combined
-
-
 def config_hash(content: EngineContent) -> str:
     """
     The configuration half of a control's identity (plan section 1).
 
     Hashes each component's RESOLVED config by stack index (defaults applied,
-    ``${ROCKETRIDE_*}`` placeholders unexpanded) with its stored encrypted
-    sections beside it (``with_engine_owned``): a spelled-out default and an
-    omitted one are one control, and two specs apart only in an encrypted
-    secret are two.
+    ``${ROCKETRIDE_*}`` placeholders unexpanded): a spelled-out default and an
+    omitted one are one control, and so are two specs apart only in a key the
+    resolver skips.
 
     Args:
-        content: The spec's ``EngineContent``: its ``config_by_index`` and
-            ``stored_by_index`` are read.
+        content: The spec's ``EngineContent``: its ``config_by_index`` is read.
 
     Returns:
         sha256 over the sort-keyed JSON of the list.
     """
-    # Step 1: the resolved configs with the sections the resolver skipped
-    configs = [
-        with_engine_owned(resolved, stored)
-        for resolved, stored in zip(content.config_by_index, content.stored_by_index)
-    ]
-
-    # Step 2: their canonical digest
-    serialized = json.dumps(configs, sort_keys=True, default=str)
+    serialized = json.dumps(list(content.config_by_index), sort_keys=True, default=str)
     return hashlib.sha256(serialized.encode('utf-8')).hexdigest()
 
 
@@ -368,10 +323,8 @@ def global_key_of(resolved_config: List[Dict[str, Any]]) -> str:
     per component, in stack index order, holding the component's config as
     the node's schema RESOLVES it (defaults applied, the active branch only,
     under the resolver's short names: the view ``config_hash`` hashes), its
-    ``${ROCKETRIDE_*}`` placeholders filled from the control's env, a leaf
-    that was one whole placeholder typed to its declared scalar, and the
-    stored ``secureParameters`` block verbatim where the spec carries one
-    (the resolver skips it, the engine decrypts it into the node's values).
+    ``${ROCKETRIDE_*}`` placeholders filled from the control's env, and a
+    leaf that was one whole placeholder typed to its declared scalar.
     That list is serialised canonically: JSON with sorted keys at every
     depth, no whitespace (``,`` and ``:`` separators), ASCII escapes for
     anything else, encoded UTF-8. Nothing in it depends on the process (no
@@ -942,7 +895,7 @@ class TaskControl:
             component and that component's provider.
         pipeline: The spec this control submitted (placeholders unexpanded).
         config: The component config AS THE SPEC STORES IT (converted,
-            parameter tokens decoded, placeholders unexpanded) by STACK INDEX
+            placeholders unexpanded) by STACK INDEX
             (``engine_key.stack_order``, the order the task file writes): what
             the frame that starts a binding carries to the engine as
             ``_caller.config``, env-expanded (plan 5.3); the engine resolves
@@ -1400,13 +1353,10 @@ class TaskControl:
         the active branch only, under the resolver's short names: the view
         ``config_hash`` hashes), with the control's ``${ROCKETRIDE_*}``
         values filled in and a leaf that was one whole placeholder typed to
-        its declared scalar, exactly as ``caller_config`` types it; beside
-        those values, the stored ``secureParameters`` block verbatim where
-        the spec carries one: the resolver skips it, yet the engine decrypts
-        it into the node's values, so two configs apart only in an encrypted
-        secret are two keys; and, for a node with a credential, its resolved
-        value under ``credential``, which names this control, so such a
-        pipeline never shares an IGlobal with another control. Each view is
+        its declared scalar, exactly as ``caller_config`` types it; and, for
+        a node with a credential, its resolved value under ``credential``,
+        which names this control, so such a pipeline never shares an IGlobal
+        with another control. Each view is
         resolved here from the stored config itself, never taken from the
         parameters map's cache. An entry that is not a config object keys as
         the open carries it. What an open carries is still ``caller_config()``.
@@ -1439,13 +1389,9 @@ class TaskControl:
             for key, raw in values.items():
                 if isinstance(raw, str) and WHOLE_PLACEHOLDER.fullmatch(raw):
                     filled[key] = _typed_leaf(raw, filled.get(key), view.descriptor_of(key), view.path_of(key))
+            resolved.append(filled)
 
-            # Step 5: the sections the resolver skips but the engine reads
-            # (the encrypted secrets), as the spec stores them: the same
-            # helper the control match (config_hash) puts them back with
-            resolved.append(with_engine_owned(filled, stored))
-
-        # Step 6: each credentialed node's value, as the open carries it: it
+        # Step 5: each credentialed node's value, as the open carries it: it
         # names this control, so such a pipeline keys an IGlobal of its own
         return self._with_credentials(resolved, components)
 
