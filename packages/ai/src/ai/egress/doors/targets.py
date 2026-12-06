@@ -1,0 +1,507 @@
+# =============================================================================
+# MIT License
+# Copyright (c) 2024 RocketRide Inc.
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in
+# all copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+# =============================================================================
+
+"""
+Which physical database a resolved scope reaches (R7, plan Appendix K §7.3, §7.7).
+
+One physical database per owner backs all three doors, and only the server
+creates it, on first use. The owner is a :class:`~ai.modules.task.door_scope.DoorScope`
+the resolver already decided; this module maps it to a :class:`~.backend.Target`:
+
+======================  ======================================  ===============================================
+owner                   with a broker (the provisioner's key)   without one (OSS): the SQLite file
+======================  ======================================  ===============================================
+``=user/<uid>`` in org  ``user:<oid>:<uid>``                    ``<store root>/.node-db/<oid>/user-<uid>.sqlite``
+``=team/<tid>``         ``team:<tid>``                          ``<store root>/.node-db/<oid>/team-<tid>.sqlite``
+``=org/<oid>``          ``<oid>`` (body ``{"tenant_id": oid}``) ``<store root>/.node-db/<oid>/org.sqlite``
+======================  ======================================  ===============================================
+
+The kind is part of every key and every file name, so a user, a team and an
+org with the same id (``local`` on OSS) never share a database, and the user's
+key carries the org, so nothing crosses an org.
+
+A broker is configured when both ``RR_DB_BROKER_URL`` and ``RR_DB_BROKER_TOKEN``
+are set: its DSNs come from ``AccountBase.resolve_db_dsn`` and are kept for
+:data:`DSN_TTL` seconds per target, dropped by :func:`forget` (a login failure)
+and on a 409 (a retired target). Without one the files live under the store's
+own root, which must be a local disk. A DSN never leaves the server process
+and is never logged.
+
+**Creating nothing** (``create=False``, the doors' probe; review E15/P5). A
+door's open creates its database on first use: the OSS folder and file, or
+the provisioner's database (``resolve_db_dsn`` calls ``/provision``, which
+creates a database that does not exist yet; the provisioner has no call that
+only looks). Asked with ``create=False``, :meth:`TargetResolver.target_for`
+creates nothing: a missing OSS file, or a broker target whose DSN is not in
+the cache, raises :class:`TargetNotCreated`. On OSS the file's absence is
+known (``known``); with a broker it is not, since only the provisioner could
+say and asking it creates, so a database never created cannot be told from
+one this process has not cached.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import re
+import threading
+import time
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Callable, Dict, Mapping, Optional, Tuple
+
+from .backend import DoorRefusal, Target
+
+if TYPE_CHECKING:
+    from ai.modules.task.door_scope import DoorScope
+
+# ==== Constants ==================================================================
+
+#: Seconds a target's DSN is kept (C12).
+DSN_TTL = 300.0
+
+#: The broker's two settings; both set means the provisioner serves every target.
+BROKER_URL = 'RR_DB_BROKER_URL'
+BROKER_TOKEN = 'RR_DB_BROKER_TOKEN'
+
+#: The folder under the store's root that holds the OSS files, outside every org tree (C24).
+NODE_DB = '.node-db'
+
+#: An id that may name a file: the provisioner's owner-id shape, never ``..`` or a separator.
+_SAFE_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9._@-]{0,127}')
+
+#: The sentence for a store the files cannot live on (§7.7).
+BUCKET_REFUSAL = (
+    "the database and vector doors keep one SQLite file per owner on the server's own disk, and this "
+    "server's store is {scheme}://, not a local disk; set RR_DB_BROKER_URL and RR_DB_BROKER_TOKEN to serve "
+    'them from Postgres'
+)
+
+#: The sentence for a retired target (§7.3: HTTP 409 from the provisioner).
+RETIRED_REFUSAL = (
+    'the {kind} database this scope names has been retired (its team was deleted, or its user left the '
+    'organization) and cannot be used'
+)
+
+
+class TargetNotCreated(Exception):
+    """
+    ``target_for(..., create=False)``: the target is not there to reach without creating it (review E15/P5).
+
+    Never raised to a door's open, which always creates; only the probe asks with ``create=False``.
+
+    Attributes:
+        target: The target the scope names; its ``url`` is '' for a broker
+            target whose DSN is not cached.
+        known: True when the target is known not to exist yet (the OSS file
+            is not there); False when that cannot be told without creating it
+            (a broker target whose DSN is not cached: the provisioner's one
+            call creates).
+    """
+
+    def __init__(self, target: Target, *, known: bool) -> None:
+        """
+        Args:
+            target: The target the scope names.
+            known: Whether it is known not to exist yet.
+        """
+        super().__init__(f'the {target.kind} database of this scope is not created yet' if known else 'not cached')
+        self.target = target
+        self.known = known
+
+
+# ==== The SQLAlchemy URL =========================================================
+
+
+def to_sqlalchemy_url(dsn: str) -> str:
+    """
+    Normalise a libpq URL DSN to a SQLAlchemy psycopg2 URL.
+
+    ``psycopg2.connect`` accepts a bare ``postgresql://`` / ``postgres://`` URL,
+    but SQLAlchemy's ``create_engine`` needs an explicit driver in the scheme.
+    A DSN that already names a driver (``postgresql+psycopg2://``) or is a
+    key/value libpq string (``host=... dbname=...``) is passed through
+    unchanged.
+
+    Args:
+        dsn: The DSN.
+
+    Returns:
+        The SQLAlchemy URL.
+    """
+    if '+' in dsn.split(':', 1)[0]:
+        # The scheme already carries a driver (postgresql+psycopg2://)
+        return dsn
+    for prefix in ('postgresql://', 'postgres://'):
+        if dsn.startswith(prefix):
+            return 'postgresql+psycopg2://' + dsn[len(prefix) :]
+    return dsn
+
+
+# ==== Where the server's files live ==============================================
+
+
+def broker_configured(environ: Optional[Mapping[str, str]] = None) -> bool:
+    """
+    Whether the provisioner serves the targets: both broker settings set.
+
+    Args:
+        environ: The environment to read (default: this process's).
+
+    Returns:
+        True when both are set to something other than blanks.
+
+    Raises:
+        DoorRefusal: Exactly one of the two is set: a half-configured broker
+            is refused rather than quietly served from SQLite.
+    """
+    environ = os.environ if environ is None else environ
+    url = str(environ.get(BROKER_URL) or '').strip()
+    token = str(environ.get(BROKER_TOKEN) or '').strip()
+    if url and token:
+        return True
+    if url or token:
+        missing = BROKER_TOKEN if url else BROKER_URL
+        raise DoorRefusal(
+            f'this server names a database broker but not its {missing}; the doors serve no database until '
+            f'both {BROKER_URL} and {BROKER_TOKEN} are set'
+        )
+    return False
+
+
+def _plain_path(text: str) -> str:
+    """
+    A path without Windows' long-path prefix, which SQLite's URL does not take.
+
+    Args:
+        text: The path as the store holds it.
+
+    Returns:
+        The path, ``\\\\?\\UNC\\host\\share`` as ``\\\\host\\share`` and ``\\\\?\\C:\\x`` as ``C:\\x``.
+    """
+    if text.startswith('\\\\?\\UNC\\'):
+        return '\\\\' + text[len('\\\\?\\UNC\\') :]
+    if text.startswith('\\\\?\\'):
+        return text[len('\\\\?\\') :]
+    return text
+
+
+def store_root() -> Path:
+    """
+    The local directory the server's store lives in: where the OSS files go.
+
+    Read from the server's own store (``Store.instance()``, built from
+    ``RR_STORE_URL``), so the files sit beside what the server already keeps.
+
+    Returns:
+        The store's root directory.
+
+    Raises:
+        DoorRefusal: The store is a bucket (``s3://``, ``azure://``): the
+            files need a local disk or a broker (§7.7).
+    """
+    from ai.account.store import Store
+
+    # Step 1: the backend the server runs on; its URL is what RR_STORE_URL resolved to
+    backend = Store.instance().raw_store()
+    url = str(getattr(backend, '_url', '') or '')
+    scheme = url.split('://', 1)[0].lower() if '://' in url else ''
+
+    # Step 2: a local disk only
+    if scheme != 'filesystem':
+        raise DoorRefusal(BUCKET_REFUSAL.format(scheme=scheme or 'an unknown'))
+
+    # Step 3: the root the filesystem backend resolved (expanded and absolute)
+    root = getattr(backend, '_root_path', None)
+    return Path(_plain_path(str(root))) if root is not None else Path(url[len('filesystem://') :])
+
+
+# ==== The owner ==================================================================
+
+
+def _owner(scope: 'DoorScope') -> Tuple[str, str]:
+    """
+    The kind and id of a resolved scope's owner.
+
+    Args:
+        scope: The resolved scope.
+
+    Returns:
+        ``(kind, id)``: ``user``, ``team`` or ``org``, and its id.
+
+    Raises:
+        DoorRefusal: The owner is not a user, a team or an org.
+    """
+    from ai.account.audience import AudienceError, parse_owner
+
+    try:
+        owner = parse_owner(scope.owner)
+    except AudienceError:
+        raise DoorRefusal('this scope resolved to no user, team or organization the doors serve') from None
+    if owner.kind not in ('user', 'team', 'org') or not owner.id:
+        raise DoorRefusal('this scope resolved to no user, team or organization the doors serve')
+    return owner.kind, owner.id
+
+
+def _safe(value: str, what: str) -> str:
+    """
+    An id that may name a file.
+
+    Args:
+        value: The id.
+        what: What it is, for the refusal.
+
+    Returns:
+        The id.
+
+    Raises:
+        DoorRefusal: Not one: empty, too long, a separator or ``..`` in it.
+    """
+    if not _SAFE_ID.fullmatch(value or '') or '..' in value:
+        raise DoorRefusal(f'the {what} of this scope cannot name a database file')
+    return value
+
+
+# ==== The resolver ===============================================================
+
+
+class TargetResolver:
+    """
+    The owner-to-target map, and the DSN cache of the broker's targets.
+
+    Its cache is read on the server's loop (``target_for``) and dropped from
+    the proxy's (``forget``), so it takes a lock.
+    """
+
+    def __init__(
+        self,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+        environ: Optional[Mapping[str, str]] = None,
+        root: Optional[Callable[[], Path]] = None,
+    ) -> None:
+        """
+        Args:
+            clock: A monotonic clock, injectable for tests.
+            environ: The environment the broker is read from (default: this process's, read at each call).
+            root: Where the OSS files live (default: :func:`store_root`).
+        """
+        self._clock = clock
+        self._environ = environ
+        self._root = root or store_root
+        self._lock = threading.Lock()
+        self._dsns: Dict[str, Tuple[float, str]] = {}
+
+    def forget(self, target_key: str) -> None:
+        """
+        Drop a target's cached DSN: its next open asks the provisioner again.
+
+        Args:
+            target_key: The target's key (:attr:`Target.key`).
+        """
+        with self._lock:
+            self._dsns.pop(target_key, None)
+
+    async def target_for(self, account: Any, scope: 'DoorScope', *, create: bool = True) -> Target:
+        """
+        The physical database a resolved scope reaches.
+
+        Args:
+            account: The account layer (``resolve_db_dsn`` is called on it with a broker).
+            scope: The resolved scope.
+            create: False to create nothing (the doors' probe, review E15/P5):
+                no OSS folder or file is made, and the provisioner, whose one
+                call creates, is never asked.
+
+        Returns:
+            The target.
+
+        Raises:
+            DoorRefusal: The scope has no organization, an id cannot name a
+                target, the store is a bucket with no broker, the broker is
+                half configured, or the target is retired (409).
+            RuntimeError: The provisioner failed otherwise (unreachable, 403,
+                a bad answer); its message names no DSN, but is the server's
+                own, not a user's sentence.
+            TargetNotCreated: ``create`` is False, and the OSS file is not
+                there (``known``) or the broker target's DSN is not cached
+                (not ``known``).
+        """
+        # Step 1: the owner, and the org every target lives in
+        kind, owner_id = _owner(scope)
+        org_id = str(scope.org_id or '')
+        if not org_id:
+            raise DoorRefusal(f'this {kind} scope belongs to no organization, so it has no database')
+
+        # Step 2: the broker's target, or the OSS file
+        if broker_configured(self._environ):
+            return await self._provisioned(account, kind, owner_id, org_id, create=create)
+        return await self._file(kind, owner_id, org_id, create=create)
+
+    async def _provisioned(self, account: Any, kind: str, owner_id: str, org_id: str, *, create: bool = True) -> Target:
+        """
+        A target the provisioner serves: its key, and its DSN from the cache or ``resolve_db_dsn``.
+
+        Args:
+            account: The account layer.
+            kind: ``user``, ``team`` or ``org``.
+            owner_id: The user, team or org id.
+            org_id: The org.
+            create: False to answer a cached DSN only: ``resolve_db_dsn``
+                calls ``/provision``, which creates a database that does not
+                exist yet, and the provisioner has no call that only looks.
+
+        Returns:
+            The target.
+
+        Raises:
+            DoorRefusal: The target is retired (HTTP 409), or the provisioner refused its ids.
+            RuntimeError: The provisioner failed otherwise.
+            TargetNotCreated: ``create`` is False and no fresh DSN is cached (``known`` False).
+        """
+        # Step 1: the provisioner's key and the call that names it (provisioner.py:214-224)
+        if kind == 'user':
+            key, scope, owner = f'user:{org_id}:{owner_id}', 'user', owner_id
+        elif kind == 'team':
+            key, scope, owner = f'team:{owner_id}', 'team', owner_id
+        else:
+            key, scope, owner = org_id, 'org', ''
+
+        # Step 2: a DSN still fresh in the cache
+        now = self._clock()
+        with self._lock:
+            cached = self._dsns.get(key)
+        if cached is not None and cached[0] > now:
+            return Target(key, kind, owner_id, org_id, 'postgresql', cached[1])
+        if not create:
+            # Asking the provisioner would create the database were it not there: whether it is cannot be told
+            raise TargetNotCreated(Target(key, kind, owner_id, org_id, 'postgresql', ''), known=False)
+
+        # Step 3: the provisioner, through the account; a 409 is a retired target,
+        # and drops whatever was cached for it
+        try:
+            dsn = await account.resolve_db_dsn(org_id, scope, owner)
+        except RuntimeError as error:
+            if 'HTTP 409' in str(error):
+                self.forget(key)
+                raise DoorRefusal(RETIRED_REFUSAL.format(kind=kind)) from None
+            raise
+        except (ValueError, NotImplementedError) as error:
+            # The account's own sentence on the ids or the configuration: never a DSN
+            raise DoorRefusal(f'this {kind} database cannot be resolved: {error}') from None
+
+        # Step 4: kept for DSN_TTL, never logged
+        url = to_sqlalchemy_url(dsn)
+        with self._lock:
+            self._dsns[key] = (self._clock() + DSN_TTL, url)
+        return Target(key, kind, owner_id, org_id, 'postgresql', url)
+
+    async def _file(self, kind: str, owner_id: str, org_id: str, *, create: bool = True) -> Target:
+        """
+        The OSS target: one SQLite file per owner under ``<store root>/.node-db/<org>/``.
+
+        Args:
+            kind: ``user``, ``team`` or ``org``.
+            owner_id: The user, team or org id.
+            org_id: The org.
+            create: False to make no folder, and to answer only a file already there.
+
+        Returns:
+            The target, its key the file's path.
+
+        Raises:
+            DoorRefusal: An id cannot name a file, or the store is a bucket.
+            TargetNotCreated: ``create`` is False and the file is not there (``known``).
+        """
+        # Step 1: the file's name, the kind in it so equal ids of two kinds never meet
+        folder = _safe(org_id, 'organization')
+        if kind == 'user':
+            name = f'user-{_safe(owner_id, "user")}.sqlite'
+        elif kind == 'team':
+            name = f'team-{_safe(owner_id, "team")}.sqlite'
+        else:
+            name = 'org.sqlite'
+
+        # Step 2: the folder, made on first use (off the loop: it touches the disk). With create False
+        # nothing is made, and a file not there yet is said so: its first connection would create it
+        path = self._root() / NODE_DB / folder / name
+        target = Target(str(path), kind, owner_id, org_id, 'sqlite', 'sqlite:///' + path.as_posix())
+        if not create:
+            if not await asyncio.to_thread(path.is_file):
+                raise TargetNotCreated(target, known=True)
+            return target
+        await asyncio.to_thread(path.parent.mkdir, parents=True, exist_ok=True)
+
+        # Step 3: the file is created by its first connection
+        return target
+
+
+# ==== The process's resolver =====================================================
+
+_resolver = TargetResolver()
+
+
+async def target_for(account: Any, scope: 'DoorScope', *, create: bool = True) -> Target:
+    """
+    The physical database a resolved scope reaches, through the process's resolver.
+
+    Args:
+        account: The account layer.
+        scope: The resolved scope.
+        create: False to create nothing (see :meth:`TargetResolver.target_for`).
+
+    Returns:
+        The target.
+
+    Raises:
+        DoorRefusal: See :meth:`TargetResolver.target_for`.
+        RuntimeError: The provisioner failed otherwise.
+        TargetNotCreated: ``create`` is False and the target is not there to reach without creating it.
+    """
+    return await _resolver.target_for(account, scope, create=create)
+
+
+def forget(target_key: str) -> None:
+    """
+    Drop a target's cached DSN from the process's resolver (a login failure).
+
+    Args:
+        target_key: The target's key.
+    """
+    _resolver.forget(target_key)
+
+
+__all__ = [
+    'BROKER_TOKEN',
+    'BROKER_URL',
+    'BUCKET_REFUSAL',
+    'DSN_TTL',
+    'NODE_DB',
+    'RETIRED_REFUSAL',
+    'TargetNotCreated',
+    'TargetResolver',
+    'broker_configured',
+    'forget',
+    'store_root',
+    'target_for',
+    'to_sqlalchemy_url',
+]

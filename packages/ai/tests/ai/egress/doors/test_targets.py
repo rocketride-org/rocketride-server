@@ -1,0 +1,298 @@
+# =============================================================================
+# MIT License
+# Copyright (c) 2024 RocketRide Inc.
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in
+# all copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+# =============================================================================
+
+"""
+Unit tests for ai.egress.doors.targets: which physical database a resolved scope reaches (R7 §7.3, §7.7).
+
+The OSS files land in a temporary directory; the provisioner is a fake
+account whose ``resolve_db_dsn`` records its calls.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, List, Tuple
+
+import pytest
+
+from ai.common.server_env import check_server_environment
+from ai.egress.doors.backend import DoorRefusal
+from ai.egress.doors.targets import (
+    DSN_TTL,
+    TargetNotCreated,
+    TargetResolver,
+    broker_configured,
+    store_root,
+    to_sqlalchemy_url,
+)
+from ai.modules.task.door_scope import DoorScope
+
+BROKER = {'RR_DB_BROKER_URL': 'https://broker.example/provision', 'RR_DB_BROKER_TOKEN': 'broker-token'}
+
+
+class FakeProvisioner:
+    """The account's ``resolve_db_dsn``: a DSN per call, or a raise."""
+
+    def __init__(self, error: Exception = None) -> None:
+        self.calls: List[Tuple[str, str, str]] = []
+        self.error = error
+
+    async def resolve_db_dsn(self, client_id: str, scope: str = 'org', owner_id: str = '') -> str:
+        self.calls.append((client_id, scope, owner_id))
+        if self.error is not None:
+            raise self.error
+        return f'postgresql://role:pw{len(self.calls)}@pooler:5432/t_{scope}?sslmode=require'
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = 50.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def _resolve(resolver: TargetResolver, account: Any, owner: str, org: str = 'org-1'):
+    return asyncio.run(resolver.target_for(account, DoorScope(org, owner)))
+
+
+# ==== to_sqlalchemy_url ==========================================================
+
+
+@pytest.mark.parametrize(
+    'dsn, url',
+    [
+        ('postgresql://u:p@h/db', 'postgresql+psycopg2://u:p@h/db'),
+        ('postgres://u:p@h/db', 'postgresql+psycopg2://u:p@h/db'),
+        ('postgresql+psycopg2://u:p@h/db', 'postgresql+psycopg2://u:p@h/db'),
+        ('host=h dbname=db', 'host=h dbname=db'),
+    ],
+)
+def test_to_sqlalchemy_url_names_the_driver(dsn, url):
+    assert to_sqlalchemy_url(dsn) == url
+
+
+# ==== OSS: one SQLite file per owner =============================================
+
+
+def test_oss_files_are_one_per_owner_and_kind_under_the_store_root(tmp_path):
+    resolver = TargetResolver(environ={}, root=lambda: tmp_path)
+    user = _resolve(resolver, None, '=user/local', org='local')
+    team = _resolve(resolver, None, '=team/local', org='local')
+    org = _resolve(resolver, None, '=org/local', org='local')
+    folder = tmp_path / '.node-db' / 'local'
+    # The kind is in every name: three files though every id is 'local'
+    assert [Path(t.key) for t in (user, team, org)] == [
+        folder / 'user-local.sqlite',
+        folder / 'team-local.sqlite',
+        folder / 'org.sqlite',
+    ]
+    assert len({t.key for t in (user, team, org)}) == 3
+    assert folder.is_dir()
+    assert user.dialect == 'sqlite' and user.url == 'sqlite:///' + (folder / 'user-local.sqlite').as_posix()
+    assert (user.kind, user.owner_id, user.org_id) == ('user', 'local', 'local')
+
+
+def test_oss_users_of_two_orgs_never_share_a_file(tmp_path):
+    resolver = TargetResolver(environ={}, root=lambda: tmp_path)
+    a = _resolve(resolver, None, '=user/u1', org='org-a')
+    b = _resolve(resolver, None, '=user/u1', org='org-b')
+    assert a.key != b.key
+
+
+@pytest.mark.parametrize('owner, org', [('=user/u1', ''), ('=user/..', 'org-1'), ('=team/t1', '..')])
+def test_a_scope_with_no_org_or_an_id_that_cannot_name_a_file_is_refused(tmp_path, owner, org):
+    resolver = TargetResolver(environ={}, root=lambda: tmp_path)
+    with pytest.raises(DoorRefusal):
+        _resolve(resolver, None, owner, org=org)
+    assert not (tmp_path / '.node-db').exists() or not any((tmp_path / '.node-db').rglob('*.sqlite'))
+
+
+@pytest.mark.parametrize('url', ['s3://bucket/store', 'azureblob://account/container', 'azure://account/c'])
+def test_a_bucket_store_with_no_broker_is_refused_with_its_sentence(monkeypatch, url):
+    from ai.account.store import Store
+
+    monkeypatch.setattr(
+        Store, 'instance', classmethod(lambda cls: SimpleNamespace(raw_store=lambda: SimpleNamespace(_url=url)))
+    )
+    with pytest.raises(DoorRefusal) as refused:
+        store_root()
+    assert 'not a local disk' in str(refused.value) and 'RR_DB_BROKER_URL' in str(refused.value)
+
+    resolver = TargetResolver(environ={})
+    with pytest.raises(DoorRefusal):
+        _resolve(resolver, None, '=org/org-1')
+
+
+def test_the_store_root_is_the_filesystem_stores_own(monkeypatch, tmp_path):
+    from ai.account.store import Store
+
+    backend = SimpleNamespace(_url=f'filesystem://{tmp_path.as_posix()}', _root_path=tmp_path)
+    monkeypatch.setattr(Store, 'instance', classmethod(lambda cls: SimpleNamespace(raw_store=lambda: backend)))
+    assert store_root() == tmp_path
+
+
+# ==== create=False: the probe's resolver creates nothing (review E15/P5) ==========
+
+
+def test_without_create_a_missing_oss_file_is_not_created_and_no_folder_is_made(tmp_path):
+    resolver = TargetResolver(environ={}, root=lambda: tmp_path)
+    with pytest.raises(TargetNotCreated) as missing:
+        asyncio.run(resolver.target_for(None, DoorScope('org-1', '=team/t1'), create=False))
+    assert missing.value.known is True
+    assert missing.value.target.key == str(tmp_path / '.node-db' / 'org-1' / 'team-t1.sqlite')
+    assert missing.value.target.dialect == 'sqlite'
+    assert list(tmp_path.iterdir()) == []
+    # The pair: with create (a door's open) the folder is made; a file already there is answered without create
+    _resolve(resolver, None, '=team/t1')
+    assert (tmp_path / '.node-db' / 'org-1').is_dir()
+    (tmp_path / '.node-db' / 'org-1' / 'team-t1.sqlite').touch()
+    target = asyncio.run(resolver.target_for(None, DoorScope('org-1', '=team/t1'), create=False))
+    assert target.key == str(tmp_path / '.node-db' / 'org-1' / 'team-t1.sqlite')
+
+
+def test_without_create_a_broker_target_is_answered_from_the_cache_only(tmp_path):
+    account = FakeProvisioner()
+    clock = Clock()
+    resolver = TargetResolver(environ=BROKER, clock=clock, root=lambda: tmp_path)
+    scope = DoorScope('org-1', '=org/org-1')
+    # Not cached: the provisioner, whose one call creates, is never asked, and whether it exists is not known
+    with pytest.raises(TargetNotCreated) as missing:
+        asyncio.run(resolver.target_for(account, scope, create=False))
+    assert missing.value.known is False and missing.value.target.url == '' and missing.value.target.key == 'org-1'
+    assert account.calls == []
+    # The pair: once an open cached its DSN, it is answered from the cache, still with no call
+    opened = _resolve(resolver, account, '=org/org-1')
+    assert asyncio.run(resolver.target_for(account, scope, create=False)).url == opened.url
+    assert len(account.calls) == 1
+    # Past its time in the cache, it is not known again
+    clock.now += DSN_TTL + 1
+    with pytest.raises(TargetNotCreated):
+        asyncio.run(resolver.target_for(account, scope, create=False))
+    assert len(account.calls) == 1
+
+
+# ==== With a broker ==============================================================
+
+
+def test_broker_targets_carry_the_provisioners_keys(tmp_path):
+    account = FakeProvisioner()
+    resolver = TargetResolver(environ=BROKER, root=lambda: tmp_path)
+    user = _resolve(resolver, account, '=user/u1')
+    team = _resolve(resolver, account, '=team/t1')
+    org = _resolve(resolver, account, '=org/org-1')
+    assert [t.key for t in (user, team, org)] == ['user:org-1:u1', 'team:t1', 'org-1']
+    assert account.calls == [('org-1', 'user', 'u1'), ('org-1', 'team', 't1'), ('org-1', 'org', '')]
+    assert user.dialect == 'postgresql' and user.url.startswith('postgresql+psycopg2://')
+    # Nothing was written on disk
+    assert not (tmp_path / '.node-db').exists()
+
+
+def test_a_dsn_is_kept_five_minutes_per_target_then_asked_again(tmp_path):
+    account = FakeProvisioner()
+    clock = Clock()
+    resolver = TargetResolver(environ=BROKER, clock=clock)
+    first = _resolve(resolver, account, '=team/t1')
+    clock.now += DSN_TTL - 1
+    assert _resolve(resolver, account, '=team/t1').url == first.url
+    assert len(account.calls) == 1
+    clock.now += 2
+    assert _resolve(resolver, account, '=team/t1').url != first.url
+    assert len(account.calls) == 2
+
+
+def test_forget_drops_a_targets_dsn(tmp_path):
+    account = FakeProvisioner()
+    resolver = TargetResolver(environ=BROKER, clock=Clock())
+    target = _resolve(resolver, account, '=user/u1')
+    resolver.forget(target.key)
+    _resolve(resolver, account, '=user/u1')
+    assert len(account.calls) == 2
+
+
+def test_a_retired_target_is_refused_and_its_dsn_dropped():
+    clock = Clock()
+    resolver = TargetResolver(environ=BROKER, clock=clock)
+    _resolve(resolver, FakeProvisioner(), '=team/t1')
+    # The cache expired, and the provisioner now answers 409
+    clock.now += DSN_TTL + 1
+    retired = FakeProvisioner(
+        RuntimeError('this RocketRide cloud database has been retired and cannot be used (HTTP 409: dropping)')
+    )
+    with pytest.raises(DoorRefusal) as refused:
+        _resolve(resolver, retired, '=team/t1')
+    assert 'retired' in str(refused.value) and 'team database' in str(refused.value)
+    with pytest.raises(DoorRefusal):
+        _resolve(resolver, retired, '=team/t1')
+    assert len(retired.calls) == 2
+
+
+def test_another_provisioner_failure_is_raised_as_the_servers_own():
+    resolver = TargetResolver(environ=BROKER, clock=Clock())
+    with pytest.raises(RuntimeError):
+        _resolve(resolver, FakeProvisioner(RuntimeError('DB broker unreachable: timed out')), '=org/org-1')
+
+
+@pytest.mark.parametrize(
+    'environ, configured',
+    [
+        ({}, False),
+        (BROKER, True),
+        ({'RR_DB_BROKER_URL': ' ', 'RR_DB_BROKER_TOKEN': ''}, False),
+    ],
+)
+def test_the_broker_is_configured_by_both_rr_settings(environ, configured):
+    assert broker_configured(environ) is configured
+
+
+@pytest.mark.parametrize(
+    'environ, missing',
+    [
+        ({'RR_DB_BROKER_URL': 'https://b'}, 'RR_DB_BROKER_TOKEN'),
+        ({'RR_DB_BROKER_TOKEN': 't'}, 'RR_DB_BROKER_URL'),
+    ],
+)
+def test_a_half_configured_broker_is_refused_naming_what_is_missing(environ, missing):
+    with pytest.raises(DoorRefusal) as refused:
+        broker_configured(environ)
+    assert missing in str(refused.value)
+
+
+def test_the_retired_broker_names_are_not_read():
+    environ = {'ROCKETRIDE_DB_BROKER_URL': 'https://b', 'ROCKETRIDE_DB_BROKER_TOKEN': 't'}
+    assert broker_configured(environ) is False
+
+
+# ==== C27: the server refuses the retired names ==================================
+
+
+@pytest.mark.parametrize(
+    'old, new', [('ROCKETRIDE_DB_BROKER_URL', 'RR_DB_BROKER_URL'), ('ROCKETRIDE_DB_BROKER_TOKEN', 'RR_DB_BROKER_TOKEN')]
+)
+def test_the_server_refuses_to_start_with_a_retired_broker_name(old, new):
+    with pytest.raises(EnvironmentError) as refused:
+        check_server_environment({old: 'set'})
+    assert old in str(refused.value) and new in str(refused.value)
+    check_server_environment({new: 'set'})

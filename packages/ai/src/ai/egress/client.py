@@ -61,7 +61,9 @@ build their clients in ``beginGlobal`` (plan §5); ``self.server`` exposes
 from __future__ import annotations
 
 import ipaddress
+import itertools
 import os
+import socket
 import ssl
 import threading
 from dataclasses import dataclass, field
@@ -70,6 +72,7 @@ from urllib.parse import quote, urljoin
 
 import httpx
 
+from .doors import MAX_FRAME, MAX_HELLO_FRAME, FrameError, decode_message, encode_message, frame_length
 from .label import (
     BINDING_HEADER,
     BINDING_SEPARATOR,
@@ -314,6 +317,11 @@ class Credential:
             state by it (a scratch database per connection), never by its
             label (which names the control) or the provider's URL; empty
             when the server named none.
+        carry: What the node keys its own state by beside its connection
+            (R379): the digest its services file's ``carry`` names, of some
+            of the connection's fields and its own config, as the server
+            computed it; empty when it declares none. Never logged: kept out
+            of the repr.
     """
 
     url: str
@@ -321,6 +329,7 @@ class Credential:
     verify: ssl.SSLContext = field(repr=False)
     token: str = field(repr=False)
     connection: str = ''
+    carry: str = field(default='', repr=False)
 
     def headers(self) -> Dict[str, str]:
         """
@@ -493,12 +502,15 @@ def credential(endpoints: ProxyEndpoints, account_value: Mapping[str, Any], scop
     if not url:
         raise EgressConfigError("The credential's resolved value names no proxy URL")
     connection = account_value.get('connection')
+    # What it keys its own state by beside the connection (R379), when it declares a carry
+    carry = account_value.get('carry')
     return Credential(
         url=url.replace(LABEL_PLACEHOLDER, str(label)),
         key=str(label),
         verify=shared_ssl_context(endpoints.ca),
         token=endpoints.token,
         connection=connection if isinstance(connection, str) else '',
+        carry=carry if isinstance(carry, str) else '',
     )
 
 
@@ -1290,6 +1302,318 @@ def _account_value(account: Any) -> Mapping[str, Any]:
     return account
 
 
+#: Seconds a door connection has to connect and say hello.
+DOOR_CONNECT_TIMEOUT = 10.0
+
+#: Seconds a door request waits for its reply: past a statement's longest
+#: timeout (300 s), a provisioner call and a wait for the proxy's worker pool.
+DOOR_REPLY_TIMEOUT = 900.0
+
+
+def _door_exception(body: Any) -> Exception:
+    """
+    The rocketlib exception an error reply's class names (interface §2).
+
+    Args:
+        body: The reply body, ``{error: {class, kind?, message}}``.
+
+    Returns:
+        ``DoorRefused`` for ``refused`` (its ``kind`` set when the reply names
+        one, ``handle_gone`` among them), ``DoorQueryError(message, kind)`` for
+        ``query``, ``DoorMemoryError(message, kind)`` (a ``DoorQueryError``)
+        for ``memory`` with a kind, ``DoorError`` for anything else. A
+        ``memory`` refusal with no kind (a result whose unread pages the
+        server could not hold: the operation itself ran) is ``DoorRefused``,
+        as it always was: its sentence reaches the person as it is, and no
+        kind's meaning (``busy``: nothing ran) is claimed for it.
+    """
+    from rocketlib.doors import DoorError, DoorMemoryError, DoorQueryError, DoorRefused
+
+    # Step 1: the error, whatever shape the reply has
+    error = body.get('error') if isinstance(body, Mapping) else None
+    error = error if isinstance(error, Mapping) else {}
+    message = str(error.get('message') or 'the doors listener refused the request')
+    kind = error.get('kind')
+
+    # Step 2: the class; a memory refusal with a kind is a statement the server's memory held back
+    if error.get('class') == 'memory' and isinstance(kind, str) and kind:
+        return DoorMemoryError(message, kind)
+    if error.get('class') in ('refused', 'memory'):
+        refused = DoorRefused(message)
+        if isinstance(kind, str) and kind:
+            refused.kind = kind
+        return refused
+    if error.get('class') == 'query':
+        return DoorQueryError(message, kind if isinstance(kind, str) and kind else 'query')
+    return DoorError(message)
+
+
+def _door_error(message: str) -> Exception:
+    """A transport failure of the doors, as rocketlib's ``DoorError``."""
+    from rocketlib.doors import DoorError
+
+    return DoorError(message)
+
+
+def _recv_exact(sock: socket.socket, count: int) -> bytes:
+    """
+    Read exactly ``count`` bytes from a socket.
+
+    Raises:
+        ConnectionError: The connection ended first.
+    """
+    parts = []
+    while count:
+        chunk = sock.recv(min(count, 1 << 20))
+        if not chunk:
+            raise ConnectionError('the doors listener closed the connection')
+        parts.append(chunk)
+        count -= len(chunk)
+    return b''.join(parts)
+
+
+def _recv_frame(sock: socket.socket, limit: int) -> Tuple[Dict[str, Any], Optional[bytes]]:
+    """
+    Read one frame from a socket.
+
+    Raises:
+        ConnectionError: The connection ended.
+        FrameError: Too long, or not a JSON object.
+    """
+    length = frame_length(_recv_exact(sock, 4), limit)
+    return decode_message(_recv_exact(sock, length))
+
+
+class _DoorWaiter:
+    """One request's wait for its reply, filled by the reader thread."""
+
+    __slots__ = ('done', 'reply', 'failure')
+
+    def __init__(self) -> None:
+        """An empty wait."""
+        self.done = threading.Event()
+        self.reply: Optional[Tuple[Dict[str, Any], Optional[bytes]]] = None
+        self.failure = ''
+
+
+class _DoorConnection:
+    """
+    One proven connection to the doors listener: its socket, its reader thread and the requests waiting on it.
+
+    Replies are matched to requests by ``seq``, so the node threads of one
+    engine share the connection without waiting on one another's statements.
+    """
+
+    def __init__(self, sock: socket.socket) -> None:
+        """
+        Args:
+            sock: The socket, its hello already answered.
+        """
+        self._sock = sock
+        self._send = threading.Lock()
+        self._lock = threading.Lock()
+        self._pending: Dict[int, _DoorWaiter] = {}
+        self._seq = itertools.count(1)
+        self.alive = True
+        threading.Thread(target=self._read, name='rr-doors-reader', daemon=True).start()
+
+    def send(self, command: str, arguments: Mapping[str, Any], data: Optional[bytes]) -> _DoorWaiter:
+        """
+        Send one request; its reply arrives on the waiter.
+
+        Raises:
+            ConnectionError: The connection is dropped, or dropped as it was written.
+            FrameError: The request is larger than a frame holds.
+        """
+        # Step 1: a seq and a waiter, registered before anything is written
+        waiter = _DoorWaiter()
+        with self._lock:
+            if not self.alive:
+                raise ConnectionError('the connection to the doors listener dropped')
+            seq = next(self._seq)
+            self._pending[seq] = waiter
+        frame = encode_message({'seq': seq, 'command': command, 'arguments': dict(arguments)}, data)
+
+        # Step 2: the whole frame at once, under the send lock
+        try:
+            with self._send:
+                self._sock.sendall(frame)
+        except OSError:
+            self.drop('the connection to the doors listener dropped')
+            raise ConnectionError('the connection to the doors listener dropped') from None
+        return waiter
+
+    def forget(self, waiter: _DoorWaiter) -> None:
+        """Stop waiting for a reply that will not be read."""
+        with self._lock:
+            for seq, pending in list(self._pending.items()):
+                if pending is waiter:
+                    del self._pending[seq]
+
+    def _read(self) -> None:
+        """The reader thread: each reply to its waiter, until the connection ends."""
+        try:
+            while True:
+                header, data = _recv_frame(self._sock, MAX_FRAME)
+                with self._lock:
+                    waiter = self._pending.pop(header.get('seq'), None)
+                if waiter is not None:
+                    waiter.reply = (header, data)
+                    waiter.done.set()
+        except (OSError, ConnectionError, FrameError, ValueError):
+            self.drop('the connection to the doors listener dropped')
+
+    def drop(self, why: str) -> None:
+        """
+        End the connection: every request still waiting fails with ``why``.
+
+        Args:
+            why: The sentence the waiting requests fail with.
+        """
+        with self._lock:
+            self.alive = False
+            waiting, self._pending = list(self._pending.values()), {}
+        for waiter in waiting:
+            waiter.failure = why
+            waiter.done.set()
+        try:
+            self._sock.close()
+        except OSError:
+            pass
+
+
+class _DoorsLink:
+    """
+    This engine process's one connection to the proxy's doors listener, made on first use and again after a drop.
+
+    Thread-safe: nodes call from worker threads. Each request carries its own
+    ``seq``; one connection serves every thread at once.
+    """
+
+    def __init__(self, endpoints: ProxyEndpoints) -> None:
+        """
+        Args:
+            endpoints: This engine's proxy, from the task file.
+        """
+        self._endpoints = endpoints
+        self._lock = threading.Lock()
+        self._connection: Optional[_DoorConnection] = None
+
+    def _connect(self) -> _DoorConnection:
+        """
+        A proven connection: the current one, or a new one with its hello answered.
+
+        Raises:
+            DoorError: This engine has no doors listener, or it cannot be reached.
+            DoorRefused: The listener refused this engine's token.
+        """
+        with self._lock:
+            # Step 1: the current connection while it lives
+            current = self._connection
+            if current is not None and current.alive:
+                return current
+
+            # Step 2: the listener's address; an engine without one has no doors
+            endpoints = self._endpoints
+            port = endpoints.ports.get('doors')
+            if port is None:
+                raise _door_error("this engine has no doors: the server's egress proxy names no doors listener")
+
+            # Step 3: the socket, TLS with our CA under k8s
+            try:
+                sock = socket.create_connection((endpoints.host, port), timeout=DOOR_CONNECT_TIMEOUT)
+                if endpoints.ca:
+                    sock = shared_ssl_context(endpoints.ca).wrap_socket(sock, server_hostname=endpoints.host)
+            except OSError as error:
+                raise _door_error(f'the doors listener cannot be reached: {type(error).__name__}') from None
+
+            # Step 4: the hello with the engine's token, answered before anything else is sent
+            try:
+                sock.sendall(encode_message({'seq': 0, 'command': 'gw.hello', 'arguments': {'token': endpoints.token}}))
+                header, _ = _recv_frame(sock, MAX_HELLO_FRAME)
+            except (OSError, ConnectionError, FrameError, ValueError) as error:
+                sock.close()
+                raise _door_error(f'the doors listener did not answer its hello: {type(error).__name__}') from None
+            if not header.get('success'):
+                sock.close()
+                raise _door_exception(header.get('body'))
+            sock.settimeout(None)
+            self._connection = _DoorConnection(sock)
+            return self._connection
+
+    def exchange(
+        self, command: str, arguments: Mapping[str, Any], data: Optional[bytes]
+    ) -> Tuple[Dict[str, Any], Optional[bytes]]:
+        """
+        One request and its reply; an error reply raised as its rocketlib exception.
+
+        A connection found dropped before the request was written is made
+        again; one that drops after is not retried, since the request may
+        have run.
+
+        Raises:
+            DoorError: The transport failed, or the reply is a transport error.
+            DoorRefused: A refusal.
+            DoorQueryError: The database's failure.
+        """
+        # Step 1: the request on a live connection; one dropped before the write is made again once
+        for attempt in (1, 2):
+            connection = self._connect()
+            try:
+                waiter = connection.send(command, arguments, data)
+                break
+            except ConnectionError:
+                if attempt == 2:
+                    raise _door_error('the connection to the doors listener dropped') from None
+            except FrameError as error:
+                raise _door_error(str(error)) from None
+
+        # Step 2: the reply
+        if not waiter.done.wait(DOOR_REPLY_TIMEOUT):
+            connection.forget(waiter)
+            raise _door_error(f'{command}: the doors listener did not answer in {int(DOOR_REPLY_TIMEOUT)} seconds')
+        if waiter.reply is None:
+            raise _door_error(waiter.failure or 'the connection to the doors listener dropped')
+        header, payload = waiter.reply
+        body = header.get('body')
+        if not header.get('success'):
+            raise _door_exception(body)
+        return (body if isinstance(body, dict) else {}), payload
+
+    def request(
+        self, command: str, arguments: Mapping[str, Any], data: Optional[bytes]
+    ) -> Tuple[Dict[str, Any], Optional[bytes]]:
+        """
+        One door operation; a paged result read to its last page and returned whole.
+
+        Raises:
+            DoorError: The transport failed.
+            DoorRefused: A refusal.
+            DoorQueryError: The database's failure.
+        """
+        # Step 1: the operation
+        body, payload = self.exchange(command, arguments, data)
+
+        # Step 2: its further pages, until one names no cursor
+        cursor = body.pop('cursor', None) if command != 'gw.page' else None
+        if cursor:
+            rows = list(body.get('rows') or [])
+            while cursor:
+                page, _ = self.exchange(
+                    'gw.page',
+                    {
+                        'correlationId': arguments.get('correlationId', ''),
+                        'handle': arguments.get('handle'),
+                        'cursor': cursor,
+                    },
+                    None,
+                )
+                rows.extend(page.get('rows') or [])
+                cursor = page.get('cursor')
+            body['rows'] = rows
+        return body, payload
+
+
 class NodeGateway:
     """
     This engine's way out through its proxy: what a node's ``self.server`` calls (plan §5).
@@ -1306,7 +1630,7 @@ class NodeGateway:
     Every client shares the process's TLS context (:func:`shared_ssl_context`).
     """
 
-    __slots__ = ('_endpoints',)
+    __slots__ = ('_endpoints', '_doors', '_doors_lock')
 
     def __init__(self, endpoints: ProxyEndpoints) -> None:
         """
@@ -1314,6 +1638,39 @@ class NodeGateway:
             endpoints: This engine's proxy, from the task file.
         """
         self._endpoints = endpoints
+        self._doors: Optional[_DoorsLink] = None
+        self._doors_lock = threading.Lock()
+
+    def door_request(
+        self, command: str, arguments: Mapping[str, Any], data: Optional[bytes] = None
+    ) -> Tuple[Dict[str, Any], Optional[bytes]]:
+        """
+        One door operation over the proxy's doors listener (R7 §7.2): what a node's database, vector and graph doors send.
+
+        The engine process holds one connection to the listener, made on the
+        first call (its hello carries the engine's token) and again after a
+        drop. A paged result is read to its last page and returned whole.
+        Safe from any thread.
+
+        Args:
+            command: The command (``gw.open``, ``gw.db.execute`` ...).
+            arguments: Its arguments (``correlationId``, ``handle`` ...).
+            data: Its binary payload, or None.
+
+        Returns:
+            The reply body and its binary payload.
+
+        Raises:
+            DoorError: No doors listener for this engine, or the transport failed.
+            DoorRefused: A refusal (scope, authorization, a limit, a gone
+                handle: its ``kind`` is then ``handle_gone``).
+            DoorQueryError: The database refused the operation, by ``kind``.
+        """
+        with self._doors_lock:
+            if self._doors is None:
+                self._doors = _DoorsLink(self._endpoints)
+            link = self._doors
+        return link.request(command, arguments, data)
 
     @classmethod
     def from_task(cls, task: Mapping[str, Any]) -> Optional['NodeGateway']:

@@ -159,6 +159,18 @@ def test_a_credential_names_the_connection_it_runs_on_when_the_server_did():
     assert credential(ProxyEndpoints.from_task_file(_section()), _account()).connection == ''
 
 
+def test_a_credential_carries_what_its_node_keys_state_by_when_it_declares_a_carry_and_never_shows_it():
+    # R379: the digest the server computed; none declared (or not text), none; never in the repr.
+    # Not a run of HEX, which the credential's url carries in its label and so its repr shows
+    digest = 'fedcba9876543210'
+    carried = credential(ProxyEndpoints.from_task_file(_section()), _account(carry=digest))
+    assert carried.carry == digest
+    # The repr shows the url's label (HEX), and never the digest
+    assert HEX in repr(carried) and digest not in repr(carried)
+    assert credential(ProxyEndpoints.from_task_file(_section()), _account()).carry == ''
+    assert credential(ProxyEndpoints.from_task_file(_section()), _account(carry=7)).carry == ''
+
+
 def test_a_url_secret_gets_the_label_filled_in():
     cred = credential(
         ProxyEndpoints.from_task_file(_section()), _account(url='http://127.0.0.1:7480/h/slack/hook/{label}')

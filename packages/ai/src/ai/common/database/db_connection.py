@@ -36,10 +36,11 @@ own rolls back only itself. A generated query, SQL a model wrote, never runs whi
 refuses it, and its plan, before anything is sent.
 """
 
+import json
 import re
 import threading
 from contextlib import contextmanager
-from typing import Callable, Iterable, Iterator, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Iterable, Iterator, List, Optional, Sequence, Tuple
 
 from sqlalchemy.engine import Connection, Engine, NestedTransaction
 from sqlalchemy.exc import DBAPIError
@@ -363,7 +364,7 @@ def _postgres_wire(conn: Connection, sql: str, params: list) -> str:
     _placeholders_in_range(statement, params)
     text, values = statements.driver_sql(statement, params, 'postgresql')
     if values is None:
-        statements.one_wire_statement(text, 'postgresql', statement.first_keyword)
+        statements.one_wire_statement(text, 'postgresql', statement.first_keyword, rules=False)
         return text
     # Step 3: the text exactly as psycopg2's execute would send it, and each value's own text, by the same cursor
     codec = _postgres_codec(raw)
@@ -382,7 +383,7 @@ def _postgres_wire(conn: Connection, sql: str, params: list) -> str:
     wire = sent.decode(codec) if isinstance(sent, bytes) else sent
     own = {key: rendered.decode(codec) if isinstance(rendered, bytes) else rendered for key, rendered in own.items()}
     # Step 4: read again with the values in: one statement, the node's own; PostgreSQL alone runs a ;-chain
-    statements.one_wire_statement(wire, 'postgresql', statement.first_keyword)
+    statements.one_wire_statement(wire, 'postgresql', statement.first_keyword, rules=False)
     # Step 5: and outside its values, token for token the node's statement (a value cannot join the text beside it)
     renders = [own[f'p{int(statement.text[start + 1 : end])}'] for start, end in placeholders]
     original_tokens = [statement.span(i) for i in range(len(statement)) if statement.kind(i) != statements.PARAM]
@@ -673,6 +674,56 @@ def _execute_bound(conn: Connection, sql: str, params: list, before_send: Option
     return exec_as_written(conn, wire)
 
 
+def sanitize_value(val: Any) -> Any:
+    """Convert a single database value to a JSON-serializable type.
+
+    The tool layer's rule (``DatabaseInstanceBase._sanitize_value`` calls it), for what a tool hands a model. The
+    egress proxy's database door never applies it: ``self.database`` rows carry their types (bytes, Decimal, dates,
+    json, arrays) to the node, which sanitizes them here when a tool answers (review MEDIUM 7).
+
+    Args:
+        val: One value of a result row.
+
+    Returns:
+        The value as JSON can carry it.
+    """
+    if val is None or isinstance(val, (str, int, float, bool)):
+        return val
+    if isinstance(val, (dict, list, tuple)):
+        # psycopg2 parses json/jsonb into dict/list (and composites into
+        # tuples); repr() is not JSON and silently corrupts ORM clients
+        # that JSON.parse driver values.
+        return json.dumps(val, default=str)
+    if hasattr(val, '__float__'):
+        return float(val)
+    if hasattr(val, 'isoformat'):
+        return val.isoformat()
+    if isinstance(val, (bytes, bytearray, memoryview)):
+        # psycopg2 returns a bytea as a memoryview, whose str() is '<memory at 0x...>': the data lost and a heap
+        # address shown (review MEDIUM 7); its bytes are decoded as any binary value is
+        return bytes(val).decode('utf-8', errors='replace')
+    return str(val)
+
+
+def sanitize_row(row: Any) -> Any:
+    """Ensure every value in a result row is JSON-serializable.
+
+    ``DatabaseInstanceBase._sanitize_row`` calls it on every row a tool answers, so a tool's rows have one shape
+    whichever side ran the statement: the node's own connection, or the database door (whose rows carry their types).
+
+    Args:
+        row: A row as a dict (``row_mode='object'``), a list or tuple (``'array'``), or a single value.
+
+    Returns:
+        The row in the same shape, every value JSON-serializable.
+    """
+    if isinstance(row, dict):
+        return {k: sanitize_value(v) for k, v in row.items()}
+    if isinstance(row, (list, tuple)):
+        return [sanitize_value(v) for v in row]
+    return sanitize_value(row)
+
+
 def shape_execute_result(result, max_rows: int, row_mode: str = 'object') -> dict | None:
     """Shape a SQLAlchemy result into ``{'rows', 'affected_rows'}`` (or None).
 
@@ -750,6 +801,22 @@ GENERATED_QUERY_IN_TRANSACTION = (
 )
 
 
+#: What ``begin`` answers while the pipe's transaction is open, on a node's own connection or through the door
+TRANSACTION_ALREADY_OPEN = 'A transaction is already open on this pipe: commit or roll it back before beginning another'
+
+#: The refusal of a commit or rollback with no transaction open while work of the last one may be in the database. It
+#: carries no code (unlike NoTransactionOpenError), and the database door raises the same words for its own
+#: ``no_transaction_work`` kind (door_session.KIND_ERRORS).
+NO_TRANSACTION_WORK = (
+    'No transaction is open on this pipe, and work of its last one may be in the database: it '
+    'was committed, its commit did not answer, or the database kept work sent in it on its own. '
+    'Check what is in the database before repeating that work, then send begin.'
+)
+
+#: An EXECUTE result over its row cap, R10's words; the database door's ``overflow`` on execute is raised with them.
+EXECUTE_OVERFLOW = 'EXECUTE query exceeded max_execute_rows={max_rows}'
+
+
 def _transaction_aborted(conn: Connection) -> bool:
     """True when the backend reports the open transaction as unrecoverable.
 
@@ -815,8 +882,8 @@ def _run_statement(
     # Step 2: an overflowing result fails the statement rather than coming back cut short
     shaped = shape_execute_result(result, max_rows, row_mode)
     if shaped is None:
-        error(f'EXECUTE query exceeded max_execute_rows={max_rows}')
-        raise RuntimeError(f'EXECUTE query exceeded max_execute_rows={max_rows}')
+        error(EXECUTE_OVERFLOW.format(max_rows=max_rows))
+        raise RuntimeError(EXECUTE_OVERFLOW.format(max_rows=max_rows))
     return shaped
 
 
@@ -1121,9 +1188,7 @@ class PipeConnection:
         with self.connection() as conn:
             # Step 1: one transaction per pipe at a time; a nested one is a savepoint, sent through execute
             if self._trans is not None:
-                raise ValueError(
-                    'A transaction is already open on this pipe: commit or roll it back before beginning another'
-                )
+                raise ValueError(TRANSACTION_ALREADY_OPEN)
             # Step 2: connection() left nothing open after the pipe's last call, so the begin is the transaction's;
             # nothing of a new transaction can be committed yet
             self._trans = conn.begin()
@@ -1161,11 +1226,7 @@ class PipeConnection:
             # unanswered), the refusal says so, with no code
             if self._trans is None:
                 if self._may_be_durable:
-                    raise ValueError(
-                        'No transaction is open on this pipe, and work of its last one may be in the database: it '
-                        'was committed, its commit did not answer, or the database kept work sent in it on its own. '
-                        'Check what is in the database before repeating that work, then send begin.'
-                    )
+                    raise ValueError(NO_TRANSACTION_WORK)
                 raise NoTransactionOpenError('No transaction is open on this pipe: send begin on it first')
             with self.connection() as conn:
                 # Step 2: the transaction leaves the pipe whatever happens below; the caller begins anew to retry,

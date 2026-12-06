@@ -16,8 +16,15 @@ import depends
 
 @pytest.fixture
 def exe_dir(tmp_path, monkeypatch):
-    """Point depends at a throwaway engine directory and return it."""
+    """Point depends at a throwaway engine directory and return it.
+
+    Laid out as a deployed server: no `ai` is found by import, so ai's files are
+    the ones under the engine's own ai/ folder, and rocketlib sits under lib/.
+    Without this the real `ai` and rocketlib on the test's sys.path would be read.
+    """
     monkeypatch.setattr(depends, '_get_executable_dir', lambda: str(tmp_path))
+    monkeypatch.setattr(depends, '_imported_ai_root', lambda: None, raising=False)
+    monkeypatch.setattr(depends, '_get_lib_dir', lambda: str(tmp_path / 'lib'), raising=False)
     return tmp_path
 
 
@@ -33,6 +40,7 @@ class TestFindRequirementFiles:
         _write(exe_dir / 'nodes' / 'a' / 'requirements.txt')
         _write(exe_dir / 'nodes' / 'a' / 'requirements_gpu.txt')
         _write(exe_dir / 'ai' / 'x' / 'y' / 'requirements.txt')
+        _write(exe_dir / 'lib' / 'rocketlib' / 'requirements.txt')
         _write(exe_dir / 'other' / 'requirements.txt')  # outside every glob
         _write(exe_dir / 'nodes' / 'a' / 'notes.txt')  # wrong name
 
@@ -43,6 +51,7 @@ class TestFindRequirementFiles:
             os.path.join('nodes', 'a', 'requirements.txt'),
             os.path.join('nodes', 'a', 'requirements_gpu.txt'),
             os.path.join('ai', 'x', 'y', 'requirements.txt'),
+            os.path.join('lib', 'rocketlib', 'requirements.txt'),
         }
 
     def test_returns_absolute_paths_without_duplicates(self, exe_dir):
@@ -107,6 +116,48 @@ class TestCombineRequirements:
         text = out.read_text(encoding='utf-8')
         assert text == f'# Source: {a}\npkg-a\n\n# Source: {b}\npkg-b>=1\n\n'
         assert text.index('pkg-a') < text.index('pkg-b')
+
+    def test_a_relative_include_is_resolved_from_its_own_files_folder(self, tmp_path):
+        """packages/ai/tests/requirements.txt names ``-r ../src/ai/requirements.txt``: copied into the cache's
+        combined file it must still name that file, not cache/../src/... (the Linux gate's ai:test install failed:
+        "failed to read from file .../dist/server/cache/../src/ai/requirements.txt").
+        """
+        tests = tmp_path / 'packages' / 'ai' / 'tests'
+        tests.mkdir(parents=True)
+        absolute = os.path.abspath(tmp_path / 'abs' / 'constraints.txt')
+        req = _write(
+            tests / 'requirements.txt',
+            'pytest\n-r ../src/ai/requirements.txt\n  --requirement=../src/web.txt  # web\n'
+            f'-c {absolute}\n-r https://example.com/r.txt\n--constraint ../c.txt\n',
+        )
+        cache = tmp_path / 'dist' / 'cache'
+        cache.mkdir(parents=True)
+        out = cache / 'combined.txt'
+
+        depends._combine_requirements([str(req)], str(out))
+
+        lines = out.read_text(encoding='utf-8').splitlines()
+
+        def posix(path):
+            return os.path.abspath(path).replace('\\', '/')
+
+        assert lines[1] == 'pytest'
+        assert lines[2] == f'-r {posix(tmp_path / "packages" / "ai" / "src" / "ai" / "requirements.txt")}'
+        assert lines[3] == f'  --requirement={posix(tmp_path / "packages" / "ai" / "src" / "web.txt")}  # web'
+        # An absolute path and a URL are left as written
+        assert lines[4] == f'-c {absolute}'
+        assert lines[5] == '-r https://example.com/r.txt'
+        assert lines[6] == f'--constraint {posix(tmp_path / "packages" / "ai" / "c.txt")}'
+
+    def test_a_rewritten_include_has_no_backslash_for_uv_to_read_as_an_escape(self):
+        """Doors Audit DA-4: on Windows the absolute include was C:\\...\\requirements.txt, which uv read with its
+        backslashes taken as escapes (C:tmp...requirements.txt): every rewritten include is written with forward
+        slashes, which Windows takes as the same file.
+        """
+        line = depends._absolute_include('-r ../src/ai/requirements.txt', r'C:\tmp\wt\x\packages\ai\tests')
+        assert '\\' not in line and line.startswith('-r ') and line.endswith('/src/ai/requirements.txt')
+        # The pair: a line that is no include is never touched, backslashes and all
+        assert depends._absolute_include(r'pkg @ file:///C:\x', r'C:\tmp') == r'pkg @ file:///C:\x'
 
 
 class TestConstraintsArgs:
@@ -188,7 +239,7 @@ class TestEnsureConstraints:
         """Replace the uv compile with a recorder that writes a fake constraints file."""
         calls = []
 
-        def fake_compile(constraints_path):
+        def fake_compile(constraints_path, *inputs):
             calls.append(constraints_path)
             with open(constraints_path, 'w', encoding='utf-8') as f:
                 f.write('pyjwt==2.13.0\n')
@@ -204,7 +255,7 @@ class TestEnsureConstraints:
         assert compile_calls == []
 
     def test_compiles_once_then_reuses_cache(self, exe_dir, compile_calls):
-        _write(exe_dir / 'requirements.txt', 'pyjwt\n')
+        _write(exe_dir / 'ai' / 'requirements.txt', 'pyjwt\n')
 
         first = depends.ensure_constraints()
         second = depends.ensure_constraints()
@@ -214,7 +265,7 @@ class TestEnsureConstraints:
         assert (exe_dir / 'cache' / 'combined.txt').read_text(encoding='utf-8').endswith('pyjwt\n\n')
 
     def test_recompiles_when_a_requirement_file_changes(self, exe_dir, compile_calls):
-        req = _write(exe_dir / 'requirements.txt', 'pyjwt\n')
+        req = _write(exe_dir / 'ai' / 'requirements.txt', 'pyjwt\n')
         depends.ensure_constraints()
 
         req.write_text('pyjwt\nrequests\n', encoding='utf-8')
@@ -223,13 +274,101 @@ class TestEnsureConstraints:
         assert len(compile_calls) == 2
 
     def test_recompiles_when_constraints_file_was_deleted(self, exe_dir, compile_calls):
-        _write(exe_dir / 'requirements.txt', 'pyjwt\n')
+        _write(exe_dir / 'ai' / 'requirements.txt', 'pyjwt\n')
         constraints = depends.ensure_constraints()
 
         os.remove(constraints)
         depends.ensure_constraints()
 
         assert len(compile_calls) == 2
+
+    def test_ai_imported_from_a_source_tree_compiles_with_its_own_files_and_the_installed_one(
+        self, exe_dir, tmp_path_factory, monkeypatch
+    ):
+        """R309: dist/server/ai is absent while `ai` is imported from packages/ai/src.
+
+        The compile must read the imported ai's requirements and overrides (mcp>=2
+        over crewai's cap) and the file being installed, not a nodes-only set.
+        Driven through depends(), the entry point every install goes through.
+        """
+        _write(exe_dir / 'nodes' / 'agent_crewai' / 'requirements.txt', 'crewai\n')
+        source_ai = tmp_path_factory.mktemp('packages') / 'ai' / 'src' / 'ai'
+        ai_requirements = _write(source_ai / 'requirements.txt', 'mcp>=2.0.0,<3\n')
+        _write(source_ai / 'overrides.txt', 'mcp>=2.0.0,<3\n')
+        installed = _write(tmp_path_factory.mktemp('harness') / 'requirements.txt', 'pytest\n')
+        monkeypatch.setattr(depends, '_imported_ai_root', lambda: str(source_ai), raising=False)
+
+        # The compile's inputs, read while it runs: before a successful compile
+        # they need not be at the cached paths yet
+        compiled = []
+
+        def fake_compile(constraints_path, combined_path=None, overrides_path=None):
+            with open(combined_path or depends._get_combined_path(), encoding='utf-8') as f:
+                combined = f.read()
+            with open(overrides_path or depends._get_overrides_path(), encoding='utf-8') as f:
+                overrides = f.read()
+            compiled.append((combined, overrides))
+            with open(constraints_path, 'w', encoding='utf-8') as f:
+                f.write('mcp==2.1.0\n')
+
+        monkeypatch.setattr(depends, '_compile_constraints', fake_compile)
+        monkeypatch.setattr(depends, 'updateProgress', lambda message: None)
+        monkeypatch.setattr(depends, 'bootstrap', lambda: None)
+        monkeypatch.setattr(depends, '_install_requirements', lambda *a: None)
+        monkeypatch.setattr(depends, '_apply_pywin32_hack', lambda: None)
+        monkeypatch.setattr(depends, '_processed', set())
+
+        depends.depends(str(installed))
+
+        assert len(compiled) == 1
+        combined, overrides = compiled[0]
+        assert f'# Source: {ai_requirements}\n' in combined
+        assert f'# Source: {installed}\n' in combined
+        assert 'crewai' in combined
+        assert 'mcp>=2.0.0,<3' in overrides
+        cached = (exe_dir / 'cache' / 'overrides-combined.txt').read_text(encoding='utf-8')
+        assert 'mcp>=2.0.0,<3' in cached
+
+    def test_a_set_without_ai_requirements_is_refused_with_nothing_written(self, exe_dir, compile_calls, monkeypatch):
+        """No `ai` is reachable and the engine's ai/ is absent: a nodes-only set is never compiled."""
+        monkeypatch.setattr(depends, 'error', lambda message: None)
+        _write(exe_dir / 'nodes' / 'agent_crewai' / 'requirements.txt', 'crewai\n')
+
+        with pytest.raises(RuntimeError, match='ai requirements'):
+            depends.ensure_constraints()
+
+        assert compile_calls == []
+        assert os.listdir(exe_dir / 'cache') == []
+
+    def test_a_failed_compile_leaves_the_previous_combined_and_overrides_files(self, exe_dir, monkeypatch):
+        """Installs read the cached overrides; they must stay beside the constraints they were compiled with."""
+        monkeypatch.setattr(depends, 'updateProgress', lambda message: None)
+        _write(exe_dir / 'ai' / 'requirements.txt', 'mcp>=2.0.0,<3\n')
+        ai_overrides = _write(exe_dir / 'ai' / 'overrides.txt', 'mcp>=2.0.0,<3\n')
+
+        def compile_succeeds(constraints_path, *inputs):
+            with open(constraints_path, 'w', encoding='utf-8') as f:
+                f.write('mcp==2.1.0\n')
+
+        monkeypatch.setattr(depends, '_compile_constraints', compile_succeeds)
+        depends.ensure_constraints()
+        cache = exe_dir / 'cache'
+        previous = {name: (cache / name).read_text(encoding='utf-8') for name in sorted(os.listdir(cache))}
+        assert {'combined.txt', 'overrides-combined.txt', 'constraints.txt'} <= set(previous)
+
+        # A change whose compile fails: the override goes and crewai's cap comes in
+        ai_overrides.unlink()
+        _write(exe_dir / 'nodes' / 'agent_crewai' / 'requirements.txt', 'crewai\n')
+
+        def compile_fails(*args):
+            raise RuntimeError('Failed to compile constraints')
+
+        monkeypatch.setattr(depends, '_compile_constraints', compile_fails)
+        with pytest.raises(RuntimeError, match='Failed to compile constraints'):
+            depends.ensure_constraints()
+
+        after = {name: (cache / name).read_text(encoding='utf-8') for name in sorted(os.listdir(cache))}
+        assert after == previous
 
 
 class TestInstallRequirements:

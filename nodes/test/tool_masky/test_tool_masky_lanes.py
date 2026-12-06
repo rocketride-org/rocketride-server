@@ -41,7 +41,7 @@ def make_mp3(frames=50):
     return b'ID3\x04\x00\x00\x00\x00\x00\x00' + frame * frames
 
 
-def _box(kind, body):
+def _box(kind, body=b''):
     return (8 + len(body)).to_bytes(4, 'big') + kind + body
 
 
@@ -1020,10 +1020,6 @@ def test_live_receipt_has_no_warnings_when_every_turn_is_confirmed():
     run(inst, 'Hello there. How are you?')
     receipt = json.loads(inst.instance.of('writeText')[0][0])
     assert receipt['status'] == 'done' and 'warnings' not in receipt
-
-
-def _box(kind, body=b''):
-    return (8 + len(body)).to_bytes(4, 'big') + kind + body
 
 
 @pytest.mark.parametrize(

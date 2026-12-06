@@ -33,7 +33,7 @@ from typing import TYPE_CHECKING, Dict, Any, List, NamedTuple, Optional, TypedDi
 from .types import AVI_ACTION, OPEN_MODE, ENDPOINT_MODE, SERVICE_MODE, Entry, IControl, IInvoke, IJson
 from .error import APERR, Ec
 from .config import CREDENTIAL_KEY, ConfigError, ConfigView, NodeInfo, resolveConfig
-from .doors import NodeFiles, NodeState
+from .doors import NodeDatabase, NodeFiles, NodeGraph, NodeState, NodeVector
 from .gateway import NodeServer, node_server
 
 if TYPE_CHECKING:
@@ -1410,6 +1410,34 @@ def freeze_caller(envelope: Any) -> Caller:
 _CALLER_KEY = '_rocketlib_caller'
 _STATE_KEY = '_rocketlib_state'
 _FILES_KEY = '_rocketlib_files'
+_DATABASE_KEY = '_rocketlib_database'
+_VECTOR_KEY = '_rocketlib_vector'
+_GRAPH_KEY = '_rocketlib_graph'
+
+#: The doors that hold a handle on the server, which ``endInstance`` closes (each for every scope word taken).
+_HANDLE_DOOR_KEYS = (_DATABASE_KEY, _VECTOR_KEY, _GRAPH_KEY)
+
+
+def _close_instance_doors(instance: Any) -> None:
+    """
+    Close every database, vector and graph door an instance built, for every scope word; never raises.
+
+    The doors an instance built are the ones under its door keys: each holds
+    the binding's door of its kind for every word taken through ``team``,
+    ``org``, ``at()`` or ``scope()``, so closing each of those closes them all.
+
+    Args:
+        instance: The node's IInstance.
+    """
+    doors = getattr(instance, '__dict__', None) or {}
+    for key in _HANDLE_DOOR_KEYS:
+        door = doors.get(key)
+        if door is None:
+            continue
+        try:
+            door._close_every_scope()
+        except Exception:  # noqa: BLE001 - a close failure never escapes endInstance; the server closes the handle at the binding's end
+            pass
 
 
 class BindingLogger:
@@ -1615,7 +1643,11 @@ class IInstanceBase:
     # pipe (which serves the next binding after putPipe()). The server ends
     # that id with the binding, so an instance kept past it reaches nothing.
     # Whose scope each reaches the server decides from the binding; a node
-    # names a scope word at most (``self.state.at('@team')``).
+    # names a scope word at most (``self.state.at('@team')``,
+    # ``self.database.team``). The database, vector and graph doors hold a
+    # handle on the server, which the server closes when the binding ends
+    # (rolling back an open transaction); the base endInstance closes them
+    # sooner for a node that reaches it.
     # ------------------------------------------------------------------
 
     @property
@@ -1651,6 +1683,33 @@ class IInstanceBase:
         if door is None:
             door = NodeFiles(self._bound_correlation_id)
             self.__dict__[_FILES_KEY] = door
+        return door
+
+    @property
+    def database(self) -> NodeDatabase:
+        """SQL on the database of the scope the server resolves for this binding (R7); closed at ``endInstance``."""
+        # One door per instance, built on first use, reading the binding at each
+        # request like the state door. Two threads building it at once keep one,
+        # so endInstance finds every handle it opened
+        door = self.__dict__.get(_DATABASE_KEY)
+        if door is None:
+            door = self.__dict__.setdefault(_DATABASE_KEY, NodeDatabase(self._bound_correlation_id))
+        return door
+
+    @property
+    def vector(self) -> NodeVector:
+        """The vector collections of the scope the server resolves for this binding (R7); closed at ``endInstance``."""
+        door = self.__dict__.get(_VECTOR_KEY)
+        if door is None:
+            door = self.__dict__.setdefault(_VECTOR_KEY, NodeVector(self._bound_correlation_id))
+        return door
+
+    @property
+    def graph(self) -> NodeGraph:
+        """The graphs of the scope the server resolves for this binding (R7); closed at ``endInstance``."""
+        door = self.__dict__.get(_GRAPH_KEY)
+        if door is None:
+            door = self.__dict__.setdefault(_GRAPH_KEY, NodeGraph(self._bound_correlation_id))
         return door
 
     @property
@@ -1747,6 +1806,7 @@ class IInstanceBase:
         wrapper. Both names of the flush hook are wrapped, since the engine calls whichever one the node defines.
         A subclass that consumes a media lane is then given the per-object hooks it lacks (``_avi_default_hooks``),
         since the engine calls only the hooks a node defines.
+
         """
         super().__init_subclass__(**kwargs)
 
@@ -2318,8 +2378,18 @@ class IInstanceBase:
         pass
 
     def endInstance(self) -> None:
-        """End the instance lifecycle."""
-        pass
+        """
+        End the instance lifecycle.
+
+        Closes the database, vector and graph doors the instance built, for
+        every scope word, rolling back a transaction left open. A node that
+        overrides it calls ``super().endInstance()`` for that; whether or not
+        it does, the server closes the binding's handles when the binding
+        ends (R7, plan Appendix K §7.2), so nothing outlives the binding. The
+        engine calls ``endInstance`` only on a node that defines one, so
+        every node keeps its own lifecycle unchanged.
+        """
+        _close_instance_doors(self)
 
     def checkChanged(self, obj: Entry) -> None:
         """Check if the given object has changed."""
