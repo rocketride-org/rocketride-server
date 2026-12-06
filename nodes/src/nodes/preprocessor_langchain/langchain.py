@@ -87,12 +87,24 @@ class PreProcessor:
         """
         Filter kwargs so that only parameters accepted by cls.__init__ are passed.
 
-        This prevents 'unexpected keyword argument' errors across splitters.
+        A constructor that takes **kwargs also accepts its parent's parameters
+        (LangChain splitters pass chunk_size and the like to TextSplitter that
+        way), so the walk goes up the MRO until a constructor without **kwargs.
+        Names no constructor in the chain takes are dropped, which prevents
+        'unexpected keyword argument' errors across splitters.
         """
         try:
-            params = set(inspect.signature(cls.__init__).parameters.keys())
-            params.discard('self')
-            return {k: v for k, v in kwargs.items() if k in params}
+            accepted = set()
+            for klass in cls.__mro__:
+                init = klass.__dict__.get('__init__')
+                if init is None:
+                    continue
+                params = inspect.signature(init).parameters.values()
+                accepted.update(p.name for p in params if p.kind not in (p.VAR_POSITIONAL, p.VAR_KEYWORD))
+                if not any(p.kind is p.VAR_KEYWORD for p in params):
+                    break
+            accepted.discard('self')
+            return {k: v for k, v in kwargs.items() if k in accepted}
         except (ValueError, TypeError):
             # If signature cannot be inspected, return kwargs as-is
             return kwargs
