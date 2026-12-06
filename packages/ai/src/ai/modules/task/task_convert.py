@@ -423,12 +423,15 @@ def _strip_secure_paths(
     segment, or its being undeclared, does not remove it. A path the schema
     declares exactly is never removed.
 
-    A kept container is restored whole, so a member it holds that the node
-    retired (an encrypted ``auth`` holding ``auth.password`` beside today's
-    ``auth.user``) comes back with it: the ciphertext cannot be edited here,
-    and dropping the container would lose the members the node still takes.
-    Restoring only the declared members of a restored object is the
-    engine's decrypt's to do (F26). No shipped node has a secret object leaf.
+    A kept container (an encrypted ``auth`` holding ``auth.password`` beside
+    today's ``auth.user``) is kept so its value stays recoverable: the
+    ciphertext cannot be edited here, and dropping it would lose the
+    members the node still takes. What the decrypt does with such a listed
+    name is the engine's: until it restores only the declared members
+    (F47), F26 refuses a listed name whose shape no longer matches the
+    declarations, naming the path, as it does the reverse shape (a listed
+    ``auth.password`` where ``auth`` is the declared object leaf). No
+    shipped node has a secret object leaf.
 
     A listed path the schema no longer declares at all, and that
     ``legacy.dropped`` does not name, goes too and is returned with the

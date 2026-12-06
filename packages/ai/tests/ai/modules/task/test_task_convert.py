@@ -3001,9 +3001,9 @@ def test_a_kept_container_keeps_a_retired_member_sealed_inside_it_for_the_engine
     A listed ``auth`` that holds the declared ``auth.user`` is kept whole, a retired ``auth.password`` inside it too.
 
     The converter cannot edit the ciphertext, and dropping ``auth`` would lose ``auth.user``, which the node still
-    takes. The decrypt restores ``auth`` whole, so the retired member comes back with it: restoring only the declared
-    members of a restored object is the engine's (F26). No shipped node has a secret object leaf today; this pins
-    the converter's half so a change of it is seen.
+    takes, so it keeps the value recoverable. What the decrypt does with such a listed name is the engine's: until it
+    restores only the declared members (F47), F26 refuses it, naming the path. No shipped node has a secret object
+    leaf today; this pins the converter's half so a change of it is seen.
     """
     config = {'secureParameters': {'secure': ['auth'], 'token': 't'}}
     assert task_convert._strip_secure_paths(config, ['auth.password'], set(), {'auth.user'}) == (config, [])
