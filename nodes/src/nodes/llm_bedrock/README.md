@@ -8,7 +8,7 @@ Provides an `llm` invoke connection backed by Amazon Bedrock. It is used primari
 agents and other nodes that need an LLM, and can also be wired directly via lanes:
 text arriving on the `questions` lane is answered on the `answers` lane.
 
-Uses **langchain-aws (`ChatBedrock`)** on top of **boto3 / botocore**. The chat client is
+Uses **langchain-aws (`ChatBedrock`, and `ChatBedrockConverse` for a non-Anthropic ARN)** on top of **boto3 / botocore**. The chat client is
 created once per pipeline run with a fixed `temperature` of `0`; the output token cap is
 taken from the model's configured output-token limit. Token counts are estimated at
 about four characters a token, so no tokenizer package is needed. The estimate feeds
@@ -89,7 +89,18 @@ its own way, so a model given as an ARN also needs its **Model provider**: Anthr
 Amazon, Cohere, DeepSeek, Meta, Mistral AI, OpenAI, Qwen or Writer. Saving the node with
 an ARN and no provider produces a warning, and a call on it is refused before anything
 is sent. For a model ID that names its provider (`anthropic.claude-...`,
-`us.meta.llama...`) the setting is not read. Prompt caching (below) marks an ARN only
+`us.meta.llama...`) the setting is not read.
+
+An Anthropic ARN is called through InvokeModel, like every Claude. An ARN of any other
+provider is called through Bedrock's **Converse API**, which words one request and reply
+for every model: an ARN does not say which of a provider's models it is, and InvokeModel
+words each model's prompt its own way (a Llama 2 template is not a Llama 3 one, a Command
+body is not a Command R one). Converse streams replies for most models; a Llama or
+Mistral model streams text but answers a tool call in one piece, and a model whose ARN
+does not name it (a provisioned or custom model of Amazon, Cohere, DeepSeek, OpenAI, Qwen
+or Writer) answers in one piece. For an application inference profile of a provider other
+than Anthropic, langchain-aws first asks Bedrock which model the profile fronts
+(`bedrock:GetInferenceProfile`). Prompt caching (below) marks an ARN only
 when the ARN itself names a model that caches (`...:foundation-model/anthropic.claude-...`):
 the provider alone does not say which Claude a provisioned or custom model is, and a
 Claude 3 without caching would refuse the marker. See the
@@ -122,6 +133,12 @@ Cache reads and writes are metered separately from fresh input tokens.
 Provide an AWS access key ID and secret access key with permission to invoke the chosen
 Bedrock model in the configured region. Credentials are passed directly to the Bedrock
 client and are not persisted by the node.
+
+The IAM actions are the same whichever API a model is called through: `bedrock:InvokeModel`
+covers InvokeModel and Converse, and `bedrock:InvokeModelWithResponseStream` covers the
+streamed InvokeModel and ConverseStream. Grant both on the model (or its ARN): Bedrock has
+no separate Converse action. An application inference profile of a provider other than
+Anthropic also needs `bedrock:GetInferenceProfile` on the profile (see Custom model).
 
 Saving the node does not call AWS, so the keys, the region and the model are first
 tried when the pipeline runs and calls the model; a failure is reported then. One

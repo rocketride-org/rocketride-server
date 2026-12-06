@@ -31,8 +31,10 @@ from ai.common.chat import ChatBase
 from ai.common.config import check_credential_resolved
 from ai.common.llm_native_stream import PROMPT_CACHE_PREFIX_VAR, apply_prompt_cache_breakpoint
 from botocore.config import Config
-from langchain_aws import ChatBedrock
+from langchain_aws import ChatBedrock, ChatBedrockConverse
+from langchain_aws.utils import create_aws_client
 from packaging.version import InvalidVersion, Version
+from pydantic import SecretStr
 
 #: Why the node will not start without both AWS keys: a blank one would leave the
 #: credentials to boto3's default chain (the environment, ~/.aws, the instance role).
@@ -45,9 +47,15 @@ NO_PROVIDER_FOR_ARN = (
     'Model provider (Anthropic, Meta, Amazon, ...).'
 )
 
-#: The providers whose replies the Bedrock client reads (langchain-aws's provider_to_output_key_map): the
-#: choices of the custom model's Model provider.
+#: The choices of the custom model's Model provider. An Anthropic ARN is called through InvokeModel, as every
+#: Claude is; any other through the Converse API (``_build``), which words one request and reply for all of
+#: them, so the model's own prompt format (a Llama 2 or a Llama 3 template, a Command or a Command R body),
+#: which an opaque ARN does not reveal, is Bedrock's to apply.
 MODEL_PROVIDERS = ('anthropic', 'amazon', 'cohere', 'deepseek', 'meta', 'mistral', 'openai', 'qwen', 'writer')
+
+#: The one provider whose ARN stays on InvokeModel: its request carries the prompt-cache marker and is metered
+#: from Bedrock's own counts (``_ChatBedrock``).
+_INVOKE_MODEL_PROVIDER = 'anthropic'
 
 #: The boto3 client settings every model object is built with. Signing with the node's
 #: keys is chosen in code, so botocore never prefers an AWS_BEARER_TOKEN_BEDROCK from
@@ -383,8 +391,8 @@ class Chat(ChatBase):
         elif self.region[:2] == 'ap':
             self._model_prefix = 'apac.'
 
-    def _llm_for(self) -> ChatBedrock:
-        """Return the ``_ChatBedrock`` of this call's model and output window (keyed cache)."""
+    def _llm_for(self) -> Any:
+        """Return the model object of this call's model and output window (keyed cache): see ``_build``."""
         call = self.call
         model_id = _bedrock_model_id(call.model, self._model_prefix)
         # An ARN names no provider: the call's Model provider does, and a call without one is refused here,
@@ -395,42 +403,92 @@ class Chat(ChatBase):
             lambda: self._build(model_id, call.output_tokens, provider),
         )
 
-    def _build(self, model_id: str, output_tokens: int, provider: Optional[str] = None) -> ChatBedrock:
+    def _build(self, model_id: str, output_tokens: int, provider: Optional[str] = None) -> Any:
         """Build one model's object, sharing boto3 clients only with an object built with the same credentials.
+
+        A model id that names its provider, and an Anthropic ARN, get a ``_ChatBedrock`` (InvokeModel, or the
+        Converse API where langchain-aws chooses it, as for Nova). An ARN of any other provider gets a
+        ``ChatBedrockConverse``: an opaque ARN does not say which of a provider's models it is, and InvokeModel
+        words each one's prompt its own way (a Llama 2 template is not a Llama 3 one), while Converse words them
+        all alike. It is built here, not through ``ChatBedrock``'s own switch to Converse, which builds a new
+        object on every call without the node's arguments, so it would read ``AWS_BEARER_TOKEN_BEDROCK``.
 
         A boto3 client signs with the credentials and region it was made with, so one
         built for other credentials must never serve this object; until credentials can
-        differ within one driver, every object here shares the first object's clients.
-        Runs under the keyed cache's lock, like every build.
+        differ within one driver, every object here shares the clients built for the first.
+        The driver builds them (``_clients_for``) and hands them to every object, so no
+        object builds one of its own. Runs under the keyed cache's lock, like every build.
         """
-        # Step 1: the clients of an object already built with these credentials and region, if any
-        credentials = (self._access_key, self._secret_key, self.region)
-        shared = self._clients.get(credentials)
-        # Step 2: the model object; without shared clients it opens its own. The session
-        # token and the Bedrock API key are given as None: left out, langchain-aws reads
-        # AWS_SESSION_TOKEN and AWS_BEARER_TOKEN_BEDROCK, and that bearer token would be
-        # used instead of the node's keys
-        llm = _ChatBedrock(
-            model=model_id,
-            # For an ARN, whose model it is (_arn_provider); None lets the client read it from the id
-            provider=provider,
-            aws_access_key_id=self._access_key,
-            aws_secret_access_key=self._secret_key,
-            aws_session_token=None,
-            api_key=None,
-            config=_CLIENT_CONFIG,
-            endpoint_url=_ENDPOINT_URL,
-            region=self.region,
-            temperature=0,
-            max_tokens=output_tokens,
-            custom_get_token_ids=self._estimate_token_ids,
-            client=shared[0] if shared is not None else None,
-            bedrock_client=shared[1] if shared is not None else None,
-        )
-        # Step 3: the first object of these credentials lends its clients to the next ones
-        if shared is None:
-            self._clients[credentials] = (llm.client, llm.bedrock_client)
+        # Step 1: the clients of these credentials and region, built on first use
+        client, bedrock_client = self._clients_for()
+        # Step 2: what every object is built with. The session token is given as None: left out, langchain-aws
+        # reads AWS_SESSION_TOKEN. The clients are the driver's, so nothing an object reads from the environment
+        # signs or routes a request
+        common: Dict[str, Any] = {
+            'model': model_id,
+            'aws_access_key_id': self._access_key,
+            'aws_secret_access_key': self._secret_key,
+            'aws_session_token': None,
+            'config': _CLIENT_CONFIG,
+            'temperature': 0,
+            'max_tokens': output_tokens,
+            'custom_get_token_ids': self._estimate_token_ids,
+            'client': client,
+            'bedrock_client': bedrock_client,
+        }
+        if provider is not None and provider != _INVOKE_MODEL_PROVIDER:
+            # Step 3a: a non-Anthropic ARN, on the Converse API, the provider named (it cannot read one from an
+            # ARN). Its API key is given as empty, not None: ChatBedrockConverse takes None as "not given" and
+            # reads AWS_BEARER_TOKEN_BEDROCK (langchain-core's gateway settings), and an empty key is no key
+            llm = ChatBedrockConverse(
+                **common,
+                provider=provider,
+                api_key=SecretStr(''),
+                base_url=_ENDPOINT_URL,
+                region_name=self.region,
+            )
+        else:
+            # Step 3b: InvokeModel. The Bedrock API key is given as None: left out, langchain-aws reads
+            # AWS_BEARER_TOKEN_BEDROCK. For an ARN, whose model it is (_arn_provider), and InvokeModel said
+            # outright: left to choose, langchain-aws asks Bedrock which model an application inference profile
+            # fronts, a control-plane call the Model provider already answers. For any other id, None lets the
+            # client read the provider from it, and it chooses the API as before
+            arn: Dict[str, Any] = {'beta_use_converse_api': False} if provider is not None else {}
+            llm = _ChatBedrock(
+                **common,
+                **arn,
+                provider=provider,
+                api_key=None,
+                endpoint_url=_ENDPOINT_URL,
+                region=self.region,
+            )
         return llm
+
+    def _clients_for(self) -> tuple:
+        """Return the (bedrock-runtime, bedrock) clients of the node's credentials and region, built on first use.
+
+        Built as langchain-aws builds its own (``create_aws_client``), with the node's keys, no session token,
+        no API key (so no bearer token), the node's client settings (SigV4, no configured endpoint) and the
+        node's endpoint (AWS's own for the region). Runs under the keyed cache's lock, like every build.
+        """
+        credentials = (self._access_key, self._secret_key, self.region)
+        clients = self._clients.get(credentials)
+        if clients is None:
+            built = {
+                service: create_aws_client(
+                    service,
+                    region_name=self.region,
+                    aws_access_key_id=SecretStr(self._access_key),
+                    aws_secret_access_key=SecretStr(self._secret_key),
+                    aws_session_token=None,
+                    endpoint_url=_ENDPOINT_URL,
+                    config=_CLIENT_CONFIG,
+                    api_key=None,
+                )
+                for service in ('bedrock-runtime', 'bedrock')
+            }
+            clients = self._clients[credentials] = (built['bedrock-runtime'], built['bedrock'])
+        return clients
 
     def map_exception(self, error: Exception) -> Exception:
         """

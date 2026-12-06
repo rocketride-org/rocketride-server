@@ -71,13 +71,20 @@ def _object_for(chat, settings: dict):
 
 
 def test_an_arn_with_its_provider_builds_an_object_that_words_its_requests_for_that_provider():
+    """A non-Anthropic ARN is a Converse object (test_arn_converse.py); an Anthropic one stays on InvokeModel."""
+    from langchain_aws import ChatBedrockConverse
+
     module, chat = _driver(_PROVISIONED, 'meta')
 
     llm = _object_for(chat, {'customModel': _PROVISIONED, 'modelProvider': 'meta', 'modelOutputTokens': 1024})
 
+    assert isinstance(llm, ChatBedrockConverse)
     assert llm.model_id == _PROVISIONED, 'an ARN is called as given'
     assert llm.provider == 'meta'
-    assert llm._get_provider() == 'meta'
+
+    claude = _object_for(chat, {'customModel': _PROVISIONED, 'modelProvider': 'anthropic', 'modelOutputTokens': 1024})
+    assert isinstance(claude, module._ChatBedrock) and not claude.beta_use_converse_api
+    assert claude._get_provider() == 'anthropic'
 
 
 def test_an_arn_without_a_provider_is_refused_in_our_words_before_anything_is_built():
