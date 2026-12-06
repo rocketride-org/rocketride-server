@@ -4366,11 +4366,10 @@ def test_a_listener_named_through_a_variable_is_billed_as_the_literal_listener(m
 
     On the code before, the kind was read from the stored spec, which keeps
     the variable: it named no definition, so the listener was judged a scan
-    and its owner billed its idle CPU. Now start_task judges the pipeline it
-    launches, resolved.
+    and its owner billed its idle CPU. That start_task hands the metrics the
+    launched pipeline's kind is test_task_engine's
+    test_a_private_engines_metrics_get_its_launched_sources_kind.
     """
-    import inspect
-
     from ai.modules.task import task_engine
     from ai.modules.task.pipeline import resolve_pipeline_env
     from ai.modules.task.task_engine import TaskEngine
@@ -4390,8 +4389,8 @@ def test_a_listener_named_through_a_variable_is_billed_as_the_literal_listener(m
 
     assert engine._runs_own_source(literal) is False
     assert engine._runs_own_source(resolve_pipeline_env(named, {'ROCKETRIDE_SOURCE': 'discord'})) is False
-    # The launch judges the resolved pipeline, never the stored one
-    assert 'self._runs_own_source(resolved)' in inspect.getsource(TaskEngine.start_task)
+    # The stored spec, read as the code before did, names no definition: judged a scan
+    assert engine._runs_own_source(named) is True
 
 
 # ---------------------------------------------------------------------------

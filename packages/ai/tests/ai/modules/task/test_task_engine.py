@@ -4896,6 +4896,79 @@ async def test_start_task_retries_a_run_log_open_that_failed_in_the_previous_run
     assert t._run_log_failed == set()
 
 
+@pytest.mark.parametrize(
+    ('provider', 'kind', 'expected'),
+    [
+        ('${ROCKETRIDE_SOURCE}', 'listener', False),
+        ('${ROCKETRIDE_SOURCE}', 'scan', True),
+        ('discord', 'listener', False),
+    ],
+    ids=['variable_listener', 'variable_scan', 'literal_listener'],
+)
+async def test_a_private_engines_metrics_get_its_launched_sources_kind(monkeypatch, provider, kind, expected):
+    """CodeRabbit (#3750 AQ8D2, #3767): the metrics bill the source the run LAUNCHES, its variables resolved.
+
+    A private engine bills its whole run only when its entry source is a scan
+    (``own_source``). Its provider written ``${ROCKETRIDE_SOURCE}`` resolves to
+    Discord here: a listener is never billed its idle CPU, whether named
+    literally or through the variable, and a scan named through it is. On
+    the code before, the kind was read from the stored spec, whose
+    ``${ROCKETRIDE_SOURCE}`` names no definition: the variable listener got
+    ``own_source=True``, billed as a scan.
+    """
+    import ai.account
+    import rocketlib
+    from ai.modules.task import task_engine
+
+    t, _ = _startable_task(monkeypatch)
+    t._status.name = ''
+    t.shared, t.self_driven, t.app_id = False, True, ''
+    t._pipeline = {'source': 'src-id', 'components': [{'id': 'src-id', 'provider': provider}]}
+    # The owner's values for the run: what ${ROCKETRIDE_SOURCE} names
+    t._default_env = AsyncMock(return_value={'ROCKETRIDE_SOURCE': 'discord'})
+    control = SimpleNamespace(
+        owner='=user/user-1',
+        owner_id='user-1',
+        project_id='proj-test',
+        source='src-id',
+        run_kind='dev',
+        teamId='team-1',
+        orgId='org-1',
+        pinned_version=None,
+        trigger='manual',
+        userId='user-1',
+        pipeline={},
+        trace_level=None,
+    )
+    t._server.control_by_key = lambda _key: control
+    t._forward_task_event = AsyncMock()
+    t._status_update_loop = AsyncMock()
+    monkeypatch.setattr(
+        task_engine.asyncio, 'create_subprocess_exec', AsyncMock(return_value=SimpleNamespace(pid=4321))
+    )
+    monkeypatch.setattr(TaskEngine, 'TaskDbgStdio', MagicMock(return_value=SimpleNamespace(connect=AsyncMock())))
+    monkeypatch.setattr(ai.account.Store, 'file_store', MagicMock())
+    monkeypatch.setattr(
+        task_engine, 'RunLogWriter', MagicMock(return_value=SimpleNamespace(open=AsyncMock(), chapter_begin_seq=1))
+    )
+    # The catalog: Discord is a source of the given kind; nothing else is known
+    monkeypatch.setattr(rocketlib, 'getServiceDefinition', lambda name: None, raising=False)
+    monkeypatch.setattr(
+        task_engine.node_store, 'served', lambda name: {'sourceKind': kind} if name == 'discord' else None
+    )
+    monkeypatch.setattr(task_engine.node_store, 'place', lambda pipeline: None)
+    metrics = MagicMock()
+    monkeypatch.setattr(task_engine, 'TaskMetrics', metrics)
+
+    await TaskEngine.start_task(t)
+
+    metrics.assert_called_once()
+    assert metrics.call_args.kwargs['own_source'] is expected
+    # The stubbed run started a status loop and wrote a task file: end both
+    await t._status_update_task
+    await t._launch.cleanup()
+
+
 async def test_start_task_clears_the_previous_runs_crash_state(monkeypatch):
     """A crash and a kill by the server belong to the run they happened in: the next launch starts without them.
 
