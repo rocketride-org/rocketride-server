@@ -308,7 +308,16 @@ def test_a_wait_for_the_shared_lock_is_reported_as_queue_wait(monkeypatch):
         staticmethod(lambda model, raw, batch_size, fields, **kw: [{} for _ in range(batch_size)]),
     )
     reported = []
-    monkeypatch.setattr(mod.metrics, 'add_time', lambda times: reported.append(times))
+    # The wrapper's own reference to the engine's metrics (R389)
+    monkeypatch.setattr(
+        mod,
+        '_metrics',
+        type(
+            'Recorder',
+            (),
+            {'_add_engine_time': lambda self, times: reported.append(times), '_count_engine': lambda self, *a: None},
+        )(),
+    )
     local = mod.PipelineLocal('ner', 'stand-in/ner', [], None)
 
     # Another control holds the copy for 0.2 s while this call waits for it

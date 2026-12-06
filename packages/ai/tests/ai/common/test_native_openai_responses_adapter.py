@@ -145,7 +145,7 @@ def test_closes_stream_on_early_break():
 
 def test_reports_usage_on_failed_terminal_event():
     """A response.failed event that carries usage must still record tokens."""
-    metrics.reset()
+    metrics._reset()
 
     class _Cached:
         cached_tokens = 4
@@ -167,7 +167,7 @@ def test_reports_usage_on_failed_terminal_event():
 
     assert adapter.finish_reason == 'error'
     assert out[-1].type == 'done'
-    counters = metrics.report()['counters']
+    counters = metrics._take_snapshot()['counters']
     # input 30 includes 4 cached -> fresh 26 + cache_read 4
     assert counters.get('llm_input_tokens') == 26
     assert counters.get('llm_cache_read_tokens') == 4
@@ -176,7 +176,7 @@ def test_reports_usage_on_failed_terminal_event():
 
 def test_reports_usage_on_incomplete_terminal_event():
     """response.incomplete is a distinct terminal event: map its reason and record usage."""
-    metrics.reset()
+    metrics._reset()
 
     class _Cached:
         cached_tokens = 2
@@ -199,7 +199,7 @@ def test_reports_usage_on_incomplete_terminal_event():
 
     assert adapter.finish_reason == 'max_output_tokens'
     assert out[-1].type == 'done'
-    counters = metrics.report()['counters']
+    counters = metrics._take_snapshot()['counters']
     # input 20 includes 2 cached -> fresh 18 + cache_read 2
     assert counters.get('llm_input_tokens') == 18
     assert counters.get('llm_cache_read_tokens') == 2

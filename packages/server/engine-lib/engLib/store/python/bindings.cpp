@@ -777,15 +777,42 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
     //-------------------------------------------------------------
     /// @details
     ///		Set the callable that runs before every getPipe(); raising
-    ///		refuses the pipe. Call once, before any pipe is taken.
+    ///		refuses the pipe. None sets no gate. The engine's data
+    ///		server calls it once, as it starts, before any node code is
+    ///		loaded: the credit gate on a hosted engine, None otherwise.
+    ///		That first call is the only one (R389): the gate decides
+    ///		whether a caller out of credit gets a pipe, so node code that
+    ///		replaced it could hand every caller unpaid pipes or refuse
+    ///		every caller. A later call that would change it is refused
+    ///		(RuntimeError) and logged once; a later None after a None
+    ///		changes nothing and is let be. The gate is held by the engine,
+    ///		never looked up by name, so rebinding a module attribute
+    ///		changes nothing; leaked on purpose, so it is never released
+    ///		after the interpreter has ended
     ///------------------------------------------------------------
     engLib.PYBIND_FUNCTION(setPipeGate, [](py::object gate) {
-        // Held by the module, not the static hook, so Python owns its lifetime
-        py::module_::import("engLib").attr("_pipeGate") = gate;
+        // Set once: the first call, gate or None, is the engine's
+        static bool set = false;
+        static bool gated = false;
+        if (set && gate.is_none() && !gated) return;
+        if (set) {
+            static std::atomic<bool> warned{false};
+            const std::string message =
+                "setPipeGate: the pipe gate is the engine's and is set "
+                "once, at its start; a later call is refused";
+            if (!warned.exchange(true)) LOG(Always, message);
+            throw std::runtime_error(message);
+        }
+        set = true;
+        if (gate.is_none()) return;
+        gated = true;
+
+        // Held by the engine, not by any Python name
+        static py::object *held = new py::object(gate);
         IServiceEndpoint::pipeGate = []() -> Error {
             engine::python::LockPython lock;
             try {
-                py::module_::import("engLib").attr("_pipeGate")();
+                (*held)();
                 return {};
             } catch (py::error_already_set &e) {
                 // The exception's own text: what() also carries the traceback
@@ -837,7 +864,9 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
     ///		execute tasks, so here it is...
     ///------------------------------------------------------------
     engLib.PYBIND_FUNCTION(processArguments, [](py::object &argv) {
-        // Call the working function
+        // Call the working function. A pipeline task refuses to start
+        // without the engine's metrics bound (pipe.global.cpp); other
+        // engine commands need none (R389)
         engine::python::executePythonArguments(argv);
     });
 
@@ -875,7 +904,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
     ///		addresses and this launch's token, held in memory, never
     ///		on disk. None when the engine was started without a launch
     ///		line or its line carries no section. The Python data server
-    ///		builds its gateway from it (data_server.node_gateway); the
+    ///		builds its gateway from it (data_server._node_gateway); the
     ///		task file holds the addresses alone
     ///------------------------------------------------------------
     engLib.PYBIND_FUNCTION(launchEgress, []() -> py::object {
@@ -942,17 +971,122 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
 
     //-------------------------------------------------------------
     /// @details
-    ///		Declares a debug output function which can accept
-    ///		multiple arguments. All arguments MUST be convertable
-    ///		to python strings. This is for nodes to output
-    ///		under the DebugOut level
+    ///		Hands the engine its metrics entry points, once (R389):
+    ///		the snapshot's build and written calls and the four task
+    ///		hooks. ai.web.metrics calls it as it is first imported,
+    ///		which the node engine does first thing (ai.node), before
+    ///		any node code is loaded. The engine holds them from then on
+    ///		and never looks a name up again, so node code that rebinds
+    ///		a public Python name cannot redirect a snapshot or a hook.
+    ///		A second call binds nothing: it is logged once and returns
+    ///		False. lineLimit is the longest line the server's reader
+    ///		takes (ai.constants.CONST_SUBPROCESS_BUFFER_LIMIT): a
+    ///		snapshot line longer than it is never written, and never
+    ///		marked written
     ///------------------------------------------------------------
-    engLib.PYBIND_FUNCTION(monitorMetrics, [](py::dict metrics) {
-        // Call the MONITOR macro with the combined string
-        auto json = engine::python::pyjson::dictToJson(metrics);
+    engLib.PYBIND_FUNCTION(
+        _bindMetrics,
+        [](py::object build, py::object written, py::object taskBegin,
+           py::object objectBegin, py::object objectEnd, py::object taskEnd,
+           size_t lineLimit) -> bool {
+            using Pipe = ::engine::store::filter::pipe::IFilterGlobal;
 
-        // Call the MONITOR macro with the combined string
-        MONITOR(metrics, json);
+            // Bound already: the first binding stays
+            if (Pipe::metricsEntry) {
+                static std::atomic<bool> warned{false};
+                if (!warned.exchange(true))
+                    LOG(Always,
+                        "_bindMetrics: the engine's metrics are bound "
+                        "already; a second binding is refused");
+                return false;
+            }
+
+            // Every entry point must be callable, or the engine has none
+            for (const auto &fn :
+                 {build, written, taskBegin, objectBegin, objectEnd, taskEnd})
+                if (!PyCallable_Check(fn.ptr()))
+                    throw std::invalid_argument(
+                        "_bindMetrics: every entry point must be callable");
+
+            // Leaked on purpose: nothing is released after the interpreter
+            auto *entry = new Pipe::MetricsEntry();
+            entry->build = build;
+            entry->written = written;
+            entry->taskBegin = taskBegin;
+            entry->objectBegin = objectBegin;
+            entry->objectEnd = objectEnd;
+            entry->taskEnd = taskEnd;
+            entry->lineLimit = lineLimit;
+            Pipe::metricsEntry = entry;
+            return true;
+        });
+
+    //-------------------------------------------------------------
+    /// @details
+    ///		Sends the engine's metrics snapshot now (R389). The engine
+    ///		builds it through the entry point it holds (ai.web.metrics'
+    ///		_build_snapshot, bound once by _bindMetrics), writes the
+    ///		>MET line, and only then marks it written (_snapshot_written),
+    ///		which delivers its closed request trees: a snapshot that
+    ///		could not be written loses no tree, and the failure is
+    ///		logged at Always before it is raised to the caller. A line
+    ///		longer than the server's reader takes (lineLimit) would be
+    ///		dropped unread, so it is not written and not marked written:
+    ///		its trees ride the next snapshot, built smaller. The
+    ///		caller only says when. A snapshot names every request tree
+    ///		on the engine and the GPU booked to each, and a tree's GPU
+    ///		is billed to its caller, so one handed in by node code
+    ///		could bill any caller on a shared engine for any figure.
+    ///		A snapshot handed in is refused (ValueError), logged once,
+    ///		and never written
+    ///------------------------------------------------------------
+    engLib.PYBIND_FUNCTION(monitorMetrics, [](py::args args) {
+        using Pipe = ::engine::store::filter::pipe::IFilterGlobal;
+
+        // Only the engine says what a snapshot holds
+        if (args.size()) {
+            static std::atomic<bool> warned{false};
+            const std::string message =
+                "monitorMetrics takes no snapshot: the engine reads its own "
+                "metrics (ai.web.metrics) and writes them, so a snapshot "
+                "handed in is refused and never written";
+            if (!warned.exchange(true)) LOG(Always, message);
+            throw std::invalid_argument(message);
+        }
+
+        // No entry points bound: there is no snapshot the engine trusts
+        if (!Pipe::metricsEntry)
+            throw std::runtime_error(
+                "monitorMetrics: the engine's metrics are not bound "
+                "(importing ai.web.metrics binds them)");
+
+        // The engine's own snapshot, built by the entry point it holds
+        py::object snapshot = Pipe::metricsEntry->build();
+        if (!py::isinstance<py::dict>(snapshot) || !py::len(snapshot)) return;
+
+        // Write it as one >MET line; a failure is logged before it is raised,
+        // and the snapshot is not marked written, so its closed trees stay
+        try {
+            auto json = engine::python::pyjson::dictToJson(snapshot);
+
+            // The line the server reads: the frame's tag, the JSON, its end
+            const size_t length = json.stringify(false).size() + 8;
+            if (length > Pipe::metricsEntry->lineLimit)
+                throw std::runtime_error(
+                    "the snapshot's line (" + std::to_string(length) +
+                    " bytes) is longer than the server's reader takes (" +
+                    std::to_string(Pipe::metricsEntry->lineLimit) + ")");
+            MONITOR(metrics, json);
+        } catch (const std::exception &e) {
+            LOG(Always,
+                "The metrics snapshot could not be written; its closed "
+                "request trees stay for the next one:",
+                e.what());
+            throw;
+        }
+
+        // Written: its closed trees are delivered now
+        Pipe::metricsEntry->written(snapshot);
     });
 
     //-------------------------------------------------------------

@@ -1501,7 +1501,7 @@ class TaskMetrics:
             # lines start: all it used before was starting up (node globals
             # loading models, installing dependencies, warming pools). The
             # node engine sends them at its first object's begin, before any
-            # request has worked (taskMetricsObjectBegin)
+            # request has worked (_taskMetricsObjectBegin)
             if not self._billing_gated and not self._cpu_started:
                 self._cpu_started = True
                 self._seen_busy_ms = max(self._seen_busy_ms, self._engine_block.get('busy_cpu_ms', 0.0))
@@ -2615,11 +2615,13 @@ class TaskMetrics:
         (``_settle_trees``): its GPU is then converted at the rates and
         posted to the usage sink under its paying unit (plan 8.2), and it is
         dropped. The ``closed`` mark a copy carries closes nothing by itself
-        (R327): node code can set it on any tree, so it only says no later
-        copy of that tree will come. Nothing in a copy tells the engine's own
-        mark from a forged one; a later copy does (the engine never sends a
-        tree again after its real last copy), so a copy of a final tree that
-        carries more than was posted is booked then (``_top_up``).
+        (R327): the engine writes every snapshot from its own metrics module
+        (R389), but node code runs in that process and can still reach the
+        module's private state, so it only says no later copy of that tree
+        will come. Nothing in a copy tells the engine's own mark from a
+        forged one; a later copy does (the engine never sends a tree again
+        after its real last copy), so a copy of a final tree that carries
+        more than was posted is booked then (``_top_up``).
 
         Args:
             traces: ``{traceId: {'timers', 'counters', 'closed'}}`` from the engine.
@@ -2744,7 +2746,9 @@ class TaskMetrics:
 
         The engine sends a tree's real last copy once and never sends the
         tree again, and nothing in a copy tells that copy from a forged one
-        (node code can send any snapshot, ``rocketlib.monitorMetrics``). A
+        (``rocketlib.monitorMetrics`` takes no snapshot from node code since
+        R389, but node code can still reach the metrics module's private
+        state in the same process). A
         forged ``closed`` copy arriving before the server ends the binding
         makes the tree final at the end, before the engine's last copy is
         in; that copy arrives after, and what it adds (the GPU booked since
@@ -2966,8 +2970,10 @@ class TaskMetrics:
         (``CONST_TREE_PRICED``) are booked by ``ai.common.models`` on the
         calling request's own context (``metrics.add_time``), and nodes are
         approved, so they charge the request's caller, on a private engine
-        and a shared one alike; ``metrics.add_time_to`` books no GPU onto a
-        named tree, so no node can name a neighbour's tree for it. Every
+        and a shared one alike; ``metrics._add_time_to`` books no GPU onto a
+        named tree, only the engine binds a context to a tree, and the
+        engine writes each snapshot itself (R389), so no node can name a
+        neighbour's tree for it. Every
         other figure (its hold, its bytes, a custom timer or counter, a
         name the egress proxy also uses) is recorded in the accumulator and
         never priced. On a private engine what a request posts comes off

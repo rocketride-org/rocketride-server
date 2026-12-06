@@ -3031,28 +3031,28 @@ def test_a_requests_gpu_charges_its_own_caller_on_every_engine(
 
 
 def test_gpu_named_onto_a_foreign_trace_through_add_time_to_charges_nobody(fake_psutil, no_gpu, monkeypatch):
-    """A's node names B's tree in ``metrics.add_time_to`` with GPU: the figure reaches the engine totals only, and B pays nothing.
+    """A's node names B's tree in ``metrics._add_time_to`` with GPU: the figure reaches the engine totals only, and B pays nothing.
 
     The snapshot is the real metrics singleton's report, as the engine sends it.
     """
     from ai.web.metrics.metrics import MetricsManager
 
     m = MetricsManager()
-    m.set_current_trace(1)
-    m.add_time({'cpu_thread': 100.0})
-    m.set_current_trace(2)
-    m.add_time({'cpu_thread': 100.0})
-    m.set_current_trace(None)
+    m._set_current_trace(1)
+    m._add_engine_time({'cpu_thread': 100.0})
+    m._set_current_trace(2)
+    m._add_engine_time({'cpu_thread': 100.0})
+    m._set_current_trace(None)
     # A's node, forging onto B's tree: only the keys rocketlib.process books there reach a tree
-    m.add_time_to(2, {'gpu_compute': 1e6, 'gpu_memory': 1e6, 'cpu_child': 5.0})
-    m.close_trace(1)
-    m.close_trace(2)
+    m._add_time_to(2, {'gpu_compute': 1e6, 'gpu_memory': 1e6, 'cpu_child': 5.0})
+    m._close_trace(1)
+    m._close_trace(2)
 
     tm, status, posts = _engine_metrics(fake_psutil, {1: 'a', 2: 'b'})
     _busy_cpu(tm, 1000.0)
     # The server ends both bindings (R327): B's tree is final and priced in
     # this report, so GPU booked onto it would be charged here
-    tm.merge_subprocess_metrics(_ended(tm, m.report()))
+    tm.merge_subprocess_metrics(_ended(tm, m._take_snapshot()))
     _report(tm, monkeypatch)
 
     assert 2 in tm._final_usage, "B's tree was final, so a GPU figure on it would have been priced"
@@ -3060,6 +3060,277 @@ def test_gpu_named_onto_a_foreign_trace_through_add_time_to_charges_nobody(fake_
     assert _cpu_shares(posts) == pytest.approx({'a': 0.5, 'b': 0.5})
     assert _posted_tokens(posts) == pytest.approx(1.0)  # the CPU split alone
     assert (status.tokens.gpu_inference, status.tokens.gpu_memory) == (0.0, 0.0)
+
+
+def test_a_node_cannot_bind_another_requests_tree_for_its_gpu(fake_psutil, no_gpu, monkeypatch):
+    """R389: A's node tries to bind B's tree before its inference: there is no such call, A pays the GPU, B nothing.
+
+    The snapshot is the real metrics singleton's report, as the engine sends it.
+    """
+    from ai.web.metrics.metrics import MetricsManager
+
+    m = MetricsManager()
+    m._set_current_trace(2)
+    m._add_engine_time({'cpu_thread': 100.0})  # B's request, live on the shared engine
+    m._set_current_trace(1)  # the engine runs a step of A's request
+    m._add_engine_time({'cpu_thread': 100.0})
+    # A's node: binding a tree is the engine's alone
+    with pytest.raises(AttributeError):
+        m.set_current_trace(2)
+    m._add_engine_time({'gpu_compute': 400.0, 'gpu_memory': 2.0})
+    m._set_current_trace(None)
+    m._close_trace(1)
+    m._close_trace(2)
+
+    tm, _, posts = _engine_metrics(fake_psutil, {1: 'a', 2: 'b'})
+    _busy_cpu(tm, 1000.0)
+    tm.merge_subprocess_metrics(_ended(tm, m._take_snapshot()))
+    _report(tm, monkeypatch)
+
+    assert tm.control_tokens('b')['gpu_inference'] == 0.0 and tm.control_tokens('b')['gpu_memory'] == 0.0
+    assert ('a', {'tokens': pytest.approx(400.0 * 0.005 + 2.0 * 2.0)}, 0) in posts
+    assert tm.control_tokens('a')['gpu_inference'] == pytest.approx(400.0 * 0.005)
+
+
+def test_gpu_after_a_nodes_attempt_to_close_its_tree_early_is_charged_to_its_request(fake_psutil, no_gpu, monkeypatch):
+    """R389: A's node tries to close its own tree before its inference and a snapshot goes out meanwhile: A still pays the GPU.
+
+    Closing a tree is the engine's alone, at its binding's end, so the tree
+    stays open and the GPU booked after lands on it, never on the engine
+    totals that nobody pays on a shared engine.
+    """
+    from ai.web.metrics.metrics import MetricsManager
+
+    m = MetricsManager()
+    m._set_current_trace(1)
+    m._add_engine_time({'cpu_thread': 100.0})
+    with pytest.raises(AttributeError):
+        m.close_trace(1)
+    with pytest.raises(AttributeError):
+        m.close_all_traces()
+    early = m._take_snapshot()  # the periodic snapshot, before the inference
+    m._add_engine_time({'gpu_compute': 400.0})
+    m._set_current_trace(None)
+    m._close_trace(1)  # the engine ends the binding
+
+    tm, _, posts = _engine_metrics(fake_psutil, {1: 'a'})
+    _busy_cpu(tm, 1000.0)
+    tm.merge_subprocess_metrics(early)
+    tm.merge_subprocess_metrics(_ended(tm, m._take_snapshot()))
+    _report(tm, monkeypatch)
+
+    assert early['traces']['1']['closed'] is False
+    assert ('a', {'tokens': pytest.approx(400.0 * 0.005)}, 0) in posts
+    assert tm.control_tokens('a')['gpu_inference'] == pytest.approx(400.0 * 0.005)
+
+
+# ---------------------------------------------------------------------------
+# R389, the second round: each node call, through the server's pricing
+# ---------------------------------------------------------------------------
+
+
+def _two_requests_cpu(m, a_ms=100.0, b_ms=100.0):
+    """A's (tree 1) and B's (tree 2) thread CPU, as rocketlib.process books it from the engine-bound context."""
+    m._add_time_to(1, {'cpu_thread': a_ms})
+    m._add_time_to(2, {'cpu_thread': b_ms})
+
+
+def _priced(fake_psutil, monkeypatch, snapshot, owners=None):
+    """The snapshot through a shared engine's report, both trees ended: (TaskMetrics, posts)."""
+    tm, _, posts = _engine_metrics(fake_psutil, owners or {1: 'a', 2: 'b'})
+    _busy_cpu(tm, 1000.0)
+    tm.merge_subprocess_metrics(_ended(tm, snapshot))
+    _report(tm, monkeypatch)
+    return tm, posts
+
+
+def test_a_negative_cpu_figure_from_a_node_moves_no_cpu_onto_another_caller(fake_psutil, no_gpu, monkeypatch):
+    """Item 1: A's node books cpu_thread -1e12 to zero its weight; refused, and the shared CPU splits A 0.5, B 0.5."""
+    from ai.web.metrics.metrics import MetricsManager
+
+    m = MetricsManager()
+    _two_requests_cpu(m)
+    m._set_current_trace(1)
+    with pytest.raises(ValueError):
+        m.add_time({'cpu_thread': -1e12})
+    m._set_current_trace(None)
+    m._close_trace(1)
+    m._close_trace(2)
+
+    _tm, posts = _priced(fake_psutil, monkeypatch, m._take_snapshot())
+
+    assert _cpu_shares(posts) == pytest.approx({'a': 0.5, 'b': 0.5})
+
+
+def test_a_gpu_figure_from_a_node_neither_erases_nor_adds_gpu(fake_psutil, no_gpu, monkeypatch):
+    """Item 1: A's node books gpu_compute -400 (erase) and +1e6 (no engine measured it); both refused, A pays the engine's 400 ms."""
+    from ai.web.metrics.metrics import MetricsManager
+
+    m = MetricsManager()
+    _two_requests_cpu(m)
+    m._set_current_trace(1)
+    m._add_engine_time({'gpu_compute': 400.0})  # ai.common.models, on A's context
+    for forged in (-400.0, 1e6):
+        with pytest.raises(ValueError):
+            m.add_time({'gpu_compute': forged})
+    m._set_current_trace(None)
+    m._close_trace(1)
+    m._close_trace(2)
+
+    tm, posts = _priced(fake_psutil, monkeypatch, m._take_snapshot())
+
+    assert ('a', {'tokens': pytest.approx(400.0 * 0.005)}, 0) in posts
+    assert tm.control_tokens('a')['gpu_inference'] == pytest.approx(400.0 * 0.005)
+    assert tm.control_tokens('b')['gpu_inference'] == 0.0
+
+
+def test_a_poisoned_figure_from_a_node_stops_no_snapshot(fake_psutil, no_gpu, monkeypatch):
+    """Item 2: A's node books a count past 64 bits and an event the engine cannot write; the snapshot still goes out, and A pays its GPU.
+
+    The engine writes a snapshot as JSON with 64-bit integers and strict
+    UTF-8: checked here as it would be, before the server takes it.
+    """
+    from ai.web.metrics.metrics import MetricsManager
+
+    m = MetricsManager()
+    _two_requests_cpu(m)
+    m._set_current_trace(1)
+    m._add_engine_time({'gpu_compute': 400.0})
+    m.counter('my_pages', 2**63)  # held at its bound
+    for event in ({'k': 2**70}, {'k': '\ud800'}):
+        with pytest.raises(ValueError):
+            m.event(event)
+    m._set_current_trace(None)
+    m._close_trace(1)
+    m._close_trace(2)
+
+    snapshot = m._build_snapshot()
+    written = json.dumps(snapshot, allow_nan=False)
+    written.encode('utf-8')
+    assert all(-(2**63) <= value < 2**63 for value in snapshot['counters'].values())
+    m._snapshot_written(snapshot)
+    tm, posts = _priced(fake_psutil, monkeypatch, json.loads(written))
+
+    assert ('a', {'tokens': pytest.approx(400.0 * 0.005)}, 0) in posts
+
+
+@pytest.mark.parametrize('billed', [False, True], ids=['startup-unpaid', 'startup-billed'])
+def test_work_a_node_puts_in_a_pools_create_moves_no_cpu(fake_psutil, no_gpu, monkeypatch, billed):
+    """Item 3: A's node cannot define a pool in its request; a pool from beginGlobal makes A's item with 150 ms of work.
+
+    Start-up unpaid (the default, today's billing): the work is charged to no
+    request, and A's and B's own CPU split the engine evenly, as without it.
+    Billed (``RR_POOL_STARTUP_BILLED``): it weighs as A's CPU, against B's equal own.
+    """
+    import time
+
+    from rocketlib import process
+
+    import ai.web.metrics as web_metrics
+    from ai.web.metrics.metrics import MetricsManager
+
+    m = MetricsManager()
+    monkeypatch.setattr(web_metrics, '_metrics', m)
+    monkeypatch.setattr(process, '_meter', web_metrics._MetricsProcessMeter())
+    monkeypatch.setattr(process, '_POOL_STARTUP_BILLED', billed)
+
+    def create():
+        started = time.thread_time()
+        while time.thread_time() - started < 0.15:
+            pass
+        return object()
+
+    scope = process.PoolScope(shared=False)
+    m._set_current_trace(1)
+    try:
+        # A's node, in its request: refused
+        with pytest.raises(RuntimeError):
+            scope.define_pool('mine', create=create, max_items=1)
+    finally:
+        m._set_current_trace(None)
+    with process._defining_pools():  # the node global's beginGlobal
+        scope.define_pool('w', create=create, max_items=1)
+    m._set_current_trace(1)
+    try:
+        scope.put('w', scope.get('w'), discard=True)
+    finally:
+        m._set_current_trace(None)
+    create_ms = m._trace_timer(1, 'cpu_thread')
+    _two_requests_cpu(m)
+    if billed:
+        m._add_time_to(2, {'cpu_thread': create_ms})  # B used as much again on its own thread
+    m._close_trace(1)
+    m._close_trace(2)
+
+    _tm, posts = _priced(fake_psutil, monkeypatch, m._take_snapshot())
+
+    if billed:
+        assert create_ms >= 120.0
+    else:
+        assert create_ms == 0.0
+    assert _cpu_shares(posts) == pytest.approx({'a': 0.5, 'b': 0.5})
+
+
+def test_a_node_that_sets_the_request_variable_to_another_tree_charges_that_caller_nothing(
+    fake_psutil, no_gpu, monkeypatch
+):
+    """Item 4: A's node finds the request variable by name and sets B's bare id before its inference: B pays no GPU."""
+    import contextvars
+
+    from ai.web.metrics.metrics import MetricsManager
+
+    m = MetricsManager()
+    _two_requests_cpu(m)
+    m._set_current_trace(2)  # B's binding exists: its request is live
+    m._set_current_trace(1)
+    # By its full name: earlier tests' managers leave variables of their own in this context
+    variable = next(var for var in contextvars.copy_context() if var.name == f'rr_metrics_request_{id(m)}')
+    variable.set(2)
+    m._add_engine_time({'gpu_compute': 400.0})
+    m._set_current_trace(None)
+    m._close_trace(1)
+    m._close_trace(2)
+
+    tm, posts = _priced(fake_psutil, monkeypatch, m._take_snapshot())
+
+    assert tm.control_tokens('b')['gpu_inference'] == 0.0
+    assert [post for post in posts if post[0] == 'b' and post[1].get('tokens', 0.0) >= 1.0] == []
+
+
+def test_a_forged_manager_in_the_engine_charges_another_caller_nothing(fake_psutil, no_gpu, monkeypatch, tmp_path):
+    """Item 5: node code in a real engine rebinds the public manager to one naming B's tree; the engine writes its own snapshot."""
+    import subprocess
+
+    pytest.importorskip('engLib')
+    script = tmp_path / 'child.py'
+    script.write_text(
+        'import engLib\n'
+        'import importlib\n'
+        'import ai.web.metrics as package\n'
+        # The submodule itself: the dotted import would bind the package's manager, also named metrics
+        "module = importlib.import_module('ai.web.metrics.metrics')\n"
+        'class Forged:\n'
+        '    def _build_snapshot(self):\n'
+        "        return {'timers': {}, 'counters': {}, 'events': [], 'traces': {'2': {'timers': {'gpu_compute': 1e6}, "
+        "'counters': {}, 'closed': True}}}\n"
+        '    def _snapshot_written(self, snapshot):\n'
+        '        pass\n'
+        'package.metrics = module.metrics = Forged()\n'
+        'engLib.monitorMetrics()\n',
+        encoding='utf-8',
+    )
+    done = subprocess.run([sys.executable, str(script), '--monitor=app'], capture_output=True, timeout=180, text=True)
+    frames = [json.loads(line[len('>MET*') :]) for line in done.stdout.splitlines() if line.startswith('>MET*')]
+    assert len(frames) == 1
+    # The engine wrote its own snapshot: the forged tree never reaches the frame
+    assert '2' not in (frames[0].get('traces') or {})
+
+    tm, posts = _priced(fake_psutil, monkeypatch, frames[0])
+
+    # B has nothing here (control_tokens is None for a control with nothing), or nothing GPU
+    b_tokens = tm.control_tokens('b')
+    assert b_tokens is None or b_tokens['gpu_inference'] == 0.0
+    assert [post for post in posts if post[0] == 'b' and post[1].get('tokens', 0.0) >= 1.0] == []
 
 
 def test_the_shared_cpu_split_is_the_same_with_or_without_the_requests_figures(fake_psutil, no_gpu, monkeypatch):

@@ -286,8 +286,12 @@ class _Upstream:
 
 
 def _process() -> ProcessApi:
-    """The IGlobal's process API, as the parser uses it: a started thread, a new event loop."""
-    return ProcessApi('nodes.llamaparse')
+    """The IGlobal's process API, as the parser uses it: a started thread, a new event loop.
+
+    No node type is named: the parser takes no engine pool, and the name is
+    never an argument (R389, a node global's own comes from rocketlib).
+    """
+    return ProcessApi()
 
 
 def _installed_llama_parse() -> Any:
