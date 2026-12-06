@@ -834,7 +834,7 @@ class NodeServer:
         """The credential's proxy URL (``url``), label (``key``) and TLS context (``verify``); the node's own when none is given."""
         ...
     def db_url(self, account: Mapping[str, Any], database: str, scopes: Iterable[str] = (), **kwargs: Any) -> str:
-        """A SQLAlchemy URL to the proxy's database listener: the label as the user, no password."""
+        """A SQLAlchemy URL to the proxy's database listener: the label as the user, no password. Prefer db_engine or db_connect: an engine built from the bare URL is unhooked (it names no binding part; see ai.egress.task_identity.UNHOOKED_REFUSED)."""
         ...
     def db_engine(self, database: str, **kwargs: Any) -> Any:
         """A SQLAlchemy engine for the node's own database connection, through the proxy's login lane; no password in its URL."""

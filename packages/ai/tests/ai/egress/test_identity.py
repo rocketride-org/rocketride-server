@@ -61,6 +61,10 @@ class _Inner:
             raise IdentityError(403, 'not_granted', 'no such account')
         return GRANT
 
+    async def admits(self, engine, label):
+        # The cache asks it before every grant (R396); this stand-in admits all
+        return None
+
 
 class _Clock:
     def __init__(self) -> None:
@@ -229,6 +233,10 @@ class _RowInner:
             await self.gate.wait()
         row = {'a': 'row-A', 'b': 'row-B'}[label.account]
         return Grant(f'=control/{label.control_id}', label.account, provider, 'https://x', {'apikey': 'k'}, row_id=row)
+
+    async def admits(self, engine, label):
+        # The cache asks it before every grant (R396); this stand-in admits all
+        return None
 
 
 OTHER_CONTROL = 'fedcba9876543210fedcba9876543210'

@@ -338,6 +338,10 @@ def test_a_connection_naming_a_deployment_reaches_that_hosts_v1_api():
             fields = {'deployment': 'my-deploy'}
             return Grant(label.control_id, label.account, 'gmi', deployment, {'apikey': key}, (), fields)
 
+        async def admits(self, engine, label):
+            # The cache asks it before every grant (R396): the tests' engine holds its label's control
+            return None
+
     async def upstream_client():
         return httpx.AsyncClient(transport=httpx.MockTransport(answer))
 

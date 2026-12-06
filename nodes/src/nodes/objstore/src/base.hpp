@@ -235,6 +235,40 @@ private:
 
 //-------------------------------------------------------------------------
 ///  @details
+///    The client's executor (R396): each task the SDK hands its own
+///    threads (an async call) runs with the binding that was current where
+///    it was submitted, read at submit, so the proxy signer names that
+///    request's binding on those threads too. The SDK's executor (the one
+///    the client configuration made, or a default one) runs the task
+//-------------------------------------------------------------------------
+class BindingExecutor : public Aws::Utils::Threading::Executor {
+public:
+    explicit BindingExecutor(
+        std::shared_ptr<Aws::Utils::Threading::Executor> inner) noexcept
+        : m_inner(inner ? _mv(inner)
+                        : Aws::MakeShared<
+                              Aws::Utils::Threading::DefaultExecutor>(
+                              "ObjectStoreClient")) {}
+
+    /// The client waits here, as it shuts down, for the tasks it submitted:
+    /// they run on the inner executor, so it is the one waited for
+    void WaitUntilStopped() override { m_inner->WaitUntilStopped(); }
+
+protected:
+    bool SubmitToThread(std::function<void()> &&task) override {
+        return m_inner->Submit(
+            [binding = egress::currentBinding(), task = _mv(task)]() mutable {
+                egress::BindingScope scope{_mv(binding)};
+                task();
+            });
+    }
+
+private:
+    std::shared_ptr<Aws::Utils::Threading::Executor> m_inner;
+};
+
+//-------------------------------------------------------------------------
+///  @details
 ///    Gives the client the proxy signer whatever signer an operation
 ///    names, and credentials that are empty, so nothing ever reads the
 ///    environment, a profile or the instance metadata service for keys

@@ -46,8 +46,8 @@ from botocore.awsrequest import AWSRequest
 from botocore.credentials import Credentials
 
 from ai.egress.http_relay import create_http_app
-from ai.egress.identity import EngineRef, Grant, IdentityError
-from ai.egress.label import Label, parse_label
+from ai.egress.identity import SIGNING_CARRIER, EngineRef, Grant, IdentityError
+from ai.egress.label import ENGINE_HEADER, Label, parse_label
 from ai.egress.signers import SIGNERS, SigningError, register
 from ai.egress.signers.aws_sigv4 import SIGNER, AwsSigV4
 
@@ -553,7 +553,17 @@ def _s3_types():
 
 
 async def _relay(
-    method, path, *, headers, content=None, origin=AWS, session=None, targets=('my-bucket',), whole_list=False
+    method,
+    path,
+    *,
+    headers,
+    content=None,
+    origin=AWS,
+    session=None,
+    targets=('my-bucket',),
+    whole_list=False,
+    carriers=None,
+    engines=None,
 ):
     """
     One request from the engine through the relay, to a stand-in S3 that checks its signature.
@@ -603,6 +613,10 @@ async def _relay(
             return EngineRef('e9')
 
         async def grant(self, engine, label, name):
+            if carriers is not None:
+                carriers.append(engine.carrier)
+            if engines is not None:
+                engines.append(engine)
             secrets = {'secretAccessKey': SECRET, **({'sessionToken': session} if session else {})}
             fields = {'endpoint': origin, 'region': region, 'accessKeyId': ACCESS}
             return Grant(
@@ -714,6 +728,44 @@ def test_a_get_is_signed_as_botocore_signs_it_and_the_engines_token_stays_behind
     _assert_clean(sent)
     assert _named(sent['headers'], 'x-amz-security-token') == []  # no session token: none at all
     assert _named(sent['headers'], 'x-amz-date') == [STAMP]
+
+
+def test_the_session_token_lane_is_its_own_carrier_and_the_engine_header_lane_is_the_types(signer):
+    # R396: a signing SDK (a node's own boto3) carries the engine's token as its session token and cannot name a
+    # binding, so its carrier is the lane, served on its hold where it names none; the C++ signer sends x-rr-engine
+    # and is carried by its type, which names its binding and is held to it
+    carriers = []
+    response, _ = asyncio.run(_relay('GET', '/h/s3/my-bucket/k', headers=_engine_headers(), carriers=carriers))
+    assert response.status_code == 200
+    headers = {**_engine_headers(token=None), ENGINE_HEADER: ENGINE_TOKEN}
+    response, _ = asyncio.run(_relay('GET', '/h/s3/my-bucket/k', headers=headers, carriers=carriers))
+    assert response.status_code == 200
+    assert carriers == [SIGNING_CARRIER, 's3']
+
+
+@pytest.mark.parametrize(
+    ('sent', 'binding', 'hooked'),
+    [
+        pytest.param({'x-rr-binding': 'a' * 32}, 'a' * 32, True, id='bound'),
+        pytest.param({'x-rr-binding': '-'}, '', True, id='explicit-none'),
+        pytest.param({}, '', False, id='no-part'),
+    ],
+)
+def test_the_session_token_lane_reads_the_binding_part_botocore_names_and_never_signs_or_forwards_it(
+    signer, sent, binding, hooked
+):
+    # R401: botocore's before-send hook names the binding part after signing; the proxy reads it as any lane does,
+    # drops it with the engine's signature (CREDENTIAL_SHAPED), and signs only host, x-amz-*, content-md5/-type
+    engines = []
+    response, seen = asyncio.run(
+        _relay('GET', '/h/s3/my-bucket/k', headers={**_engine_headers(), **sent}, engines=engines)
+    )
+    assert response.status_code == 200
+    ((engine,), (upstream,)) = (engines, seen)
+    assert (engine.carrier, engine.binding, engine.hooked) == (SIGNING_CARRIER, binding, hooked)
+    assert upstream['matched'] and _named(upstream['headers'], 'x-rr-binding') == []
+    signed = _named(upstream['headers'], 'authorization')[0].split('SignedHeaders=')[1].split(',')[0]
+    assert 'x-rr-binding' not in signed.split(';')
 
 
 def test_a_put_streams_its_unhashed_body_with_its_length(signer):

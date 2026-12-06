@@ -705,19 +705,29 @@ Error IServiceEndpoint::putPipe(ServicePipe &pipe) noexcept {
         if (pipe->pipeId < m_instanceStacks.size())
             instances = m_instanceStacks[pipe->pipeId];
     }
-    for (auto &instance : instances) {
-        auto rc = instance->releaseBinding();
+    // The pass is the request's own work (R396): a node's endInstance may
+    // still reach its provider (a last upload, a flush), and the C++ egress
+    // clients name the binding current on this thread, so the pass runs
+    // inside the request's binding, as its calls did (Binder::callMethods),
+    // never as the explicit none. setBinding({}) below ends it for the slot
+    _block() {
+        const auto binding = pipe->binding();
+        egress::BindingScope teardown{binding};
+        for (auto &instance : instances) {
+            auto rc = instance->releaseBinding();
 
-        // Still being built on another thread (releaseBinding gave it its
-        // ReleaseWait): not ended under the build, and not left bound for
-        // the next request either. Recorded on the pipe, which is kept back
-        // until the pipe's last call has ended and ended it (third round,
-        // item 2)
-        if (rc && rc.code() == Ec::Timeout && instance->isBound()) {
-            pipe->deferEnd(instance, ending);
-            continue;
+            // Still being built on another thread (releaseBinding gave it
+            // its ReleaseWait): not ended under the build, and not left
+            // bound for the next request either. Recorded on the pipe, with
+            // the request's binding its end runs in (R396), and the pipe is
+            // kept back until the pipe's last call has ended and ended it
+            // (third round, item 2)
+            if (rc && rc.code() == Ec::Timeout && instance->isBound()) {
+                pipe->deferEnd(instance, ending, binding);
+                continue;
+            }
+            if (rc && !ccode) ccode = rc;
         }
-        if (rc && !ccode) ccode = rc;
     }
 
     // The caller context dies with the binding
@@ -726,6 +736,11 @@ Error IServiceEndpoint::putPipe(ServicePipe &pipe) noexcept {
 
         pipe->caller = {};
     }
+
+    // And its binding (R396): a call a node's handle still makes from
+    // another thread names no binding, so the proxy reads it as
+    // engine-level work, never as this request's
+    pipe->setBinding({});
 
     // A call a node's handle started on another thread during this binding
     // finishes before the pipe can serve another binding (R325): new calls
