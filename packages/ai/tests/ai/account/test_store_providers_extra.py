@@ -23,6 +23,7 @@ import asyncio
 import sys
 import threading
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock
 
 import pytest
@@ -485,6 +486,68 @@ async def test_azure_write_object_retries_the_sdks_transport_errors(azure_store,
     with pytest.raises(StorageError):
         await azure_store.write_object('seg/0.jsonl', b'ok')
     assert mock_blob.upload_blob.call_count == 1
+
+
+def _fail_once(sdk_method, error: Exception, value) -> None:
+    """Make a faked SDK call raise ``error`` on its first call and return ``value`` after."""
+    calls = []
+
+    def answer(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            raise error
+        return value
+
+    sdk_method.side_effect = answer
+
+
+#: Each retried AzureBlobStore method (R463), the SDK call it makes first (on the blob or the container client),
+#: what that call answers when it succeeds, and the method's arguments.
+_RETRIED = [
+    ('write_object', 'blob', 'upload_blob', None, ('a.bin', b'x')),
+    ('write_file', 'blob', 'upload_blob', None, ('a.txt', 'x')),
+    ('read_file', 'blob', 'download_blob', SimpleNamespace(readall=lambda: b'x'), ('a.txt',)),
+    ('read_file_with_metadata', 'blob', 'download_blob', SimpleNamespace(readall=lambda: b'x'), ('a.txt',)),
+    ('write_file_atomic', 'blob', 'upload_blob', None, ('a.txt', 'x', '1')),
+    ('write_bytes_if_absent', 'blob', 'upload_blob', None, ('a.bin', b'x')),
+    ('delete_file', 'blob', 'delete_blob', None, ('a.txt',)),
+    ('move_file', 'blob', 'start_copy_from_url', {'copy_status': 'success'}, ('a.txt', 'b.txt')),
+    ('list_files', 'container', 'list_blobs', [], ('',)),
+    ('list_entries', 'container', 'list_blobs', [], ('',)),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(('method', 'client', 'call', 'value', 'args'), _RETRIED, ids=[r[0] for r in _RETRIED])
+async def test_every_retried_azure_method_retries_the_sdks_transport_error(
+    azure_store, azure_mocks, monkeypatch, method, client, call, value, args
+):
+    """A ServiceRequestError (it derives from neither ConnectionError nor TimeoutError) is retried, never the store's error (R463)."""
+    import types
+
+    from tenacity import wait_none
+
+    class ServiceRequestError(Exception):
+        """The request never reached the service."""
+
+    class ServiceResponseError(Exception):
+        """No answer came back."""
+
+    exceptions = types.ModuleType('azure.core.exceptions')
+    exceptions.ServiceRequestError = ServiceRequestError
+    exceptions.ServiceResponseError = ServiceResponseError
+    monkeypatch.setitem(sys.modules, 'azure.core.exceptions', exceptions)
+    monkeypatch.setattr(getattr(AzureBlobStore, method).retry, 'wait', wait_none())
+    mock_service, mock_blob = azure_mocks
+    container = mock_service.get_container_client.return_value
+    container.list_blobs.return_value = []
+    container.walk_blobs.return_value = []
+    target = mock_blob if client == 'blob' else container
+    _fail_once(getattr(target, call), ServiceRequestError('no route'), value)
+
+    await getattr(azure_store, method)(*args)
+
+    assert getattr(target, call).call_count == 2, f'{method} did not retry {call} after the transport error'
 
 
 @pytest.mark.asyncio

@@ -4,26 +4,31 @@ import asyncio
 import json
 from fnmatch import fnmatch
 from typing import Optional
-from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception, retry_if_exception_type
+from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception
 from ...store import IStore, StorageError, StorageNotFoundError, VersionMismatchError, STORE_MAX_RETRY_ATTEMPTS
 
 
-def _is_transient(error: BaseException) -> bool:
+def _transient_errors() -> tuple:
     """
-    Whether an upload failure is a connection or timeout one, worth another attempt.
+    The failures of a request worth another attempt: a connection or timeout one.
 
     The built-in ConnectionError and TimeoutError, and the Azure SDK's own
     transport errors (ServiceRequestError: the request never reached the
     service; ServiceResponseError: no answer came back), which derive from
     neither. The SDK is imported here, not at module load: it is optional.
+    Every retried method lets these through to its retry (an except
+    clause takes this call) and turns any other failure into the store's error.
     """
-    if isinstance(error, (ConnectionError, TimeoutError)):
-        return True
     try:
         from azure.core.exceptions import ServiceRequestError, ServiceResponseError
     except ImportError:
-        return False
-    return isinstance(error, (ServiceRequestError, ServiceResponseError))
+        return (ConnectionError, TimeoutError)
+    return (ConnectionError, TimeoutError, ServiceRequestError, ServiceResponseError)
+
+
+def _is_transient(error: BaseException) -> bool:
+    """Whether a request's failure is a connection or timeout one, worth another attempt (_transient_errors)."""
+    return isinstance(error, _transient_errors())
 
 
 class AzureBlobStore(IStore):
@@ -111,7 +116,7 @@ class AzureBlobStore(IStore):
     @retry(
         stop=stop_after_attempt(STORE_MAX_RETRY_ATTEMPTS),
         wait=wait_exponential(multiplier=1, min=1),
-        retry=retry_if_exception_type((ConnectionError, TimeoutError)),
+        retry=retry_if_exception(_is_transient),
         reraise=True,
     )
     async def write_file(self, filename: str, data: str) -> None:
@@ -130,7 +135,7 @@ class AzureBlobStore(IStore):
             )
             await asyncio.to_thread(blob_client.upload_blob, data.encode('utf-8'), overwrite=True)
 
-        except (ConnectionError, TimeoutError):
+        except _transient_errors():
             # Let these bubble up for retry
             raise
         except Exception as e:
@@ -139,7 +144,7 @@ class AzureBlobStore(IStore):
     @retry(
         stop=stop_after_attempt(STORE_MAX_RETRY_ATTEMPTS),
         wait=wait_exponential(multiplier=1, min=1),
-        retry=retry_if_exception_type((ConnectionError, TimeoutError)),
+        retry=retry_if_exception(_is_transient),
         reraise=True,
     )
     async def read_file(self, filename: str) -> str:
@@ -159,7 +164,7 @@ class AzureBlobStore(IStore):
             data = await asyncio.to_thread(lambda: blob_client.download_blob().readall())
             return data.decode('utf-8')
 
-        except (ConnectionError, TimeoutError):
+        except _transient_errors():
             # Let these bubble up for retry
             raise
         except Exception as e:
@@ -170,7 +175,7 @@ class AzureBlobStore(IStore):
     @retry(
         stop=stop_after_attempt(STORE_MAX_RETRY_ATTEMPTS),
         wait=wait_exponential(multiplier=1, min=1),
-        retry=retry_if_exception_type((ConnectionError, TimeoutError)),
+        retry=retry_if_exception(_is_transient),
         reraise=True,
     )
     async def read_file_with_metadata(self, filename: str) -> tuple:
@@ -196,7 +201,7 @@ class AzureBlobStore(IStore):
 
             return (content, etag)
 
-        except (ConnectionError, TimeoutError):
+        except _transient_errors():
             raise
         except Exception as e:
             if 'BlobNotFound' in str(e) or 'ResourceNotFound' in str(e):
@@ -206,7 +211,7 @@ class AzureBlobStore(IStore):
     @retry(
         stop=stop_after_attempt(STORE_MAX_RETRY_ATTEMPTS),
         wait=wait_exponential(multiplier=1, min=1),
-        retry=retry_if_exception_type((ConnectionError, TimeoutError)),
+        retry=retry_if_exception(_is_transient),
         reraise=True,
     )
     async def write_file_atomic(self, filename: str, data: str, expected_version: Optional[str] = None) -> str:
@@ -250,7 +255,7 @@ class AzureBlobStore(IStore):
             new_etag = properties.etag.strip('"')
             return new_etag
 
-        except (ConnectionError, TimeoutError):
+        except _transient_errors():
             raise
         except Exception as e:
             if 'ConditionNotMet' in str(e) or 'PreconditionFailed' in str(e):
@@ -263,7 +268,7 @@ class AzureBlobStore(IStore):
     @retry(
         stop=stop_after_attempt(STORE_MAX_RETRY_ATTEMPTS),
         wait=wait_exponential(multiplier=1, min=1),
-        retry=retry_if_exception_type((ConnectionError, TimeoutError)),
+        retry=retry_if_exception(_is_transient),
         reraise=True,
     )
     async def write_bytes_if_absent(self, filename: str, data: bytes) -> bool:
@@ -295,7 +300,7 @@ class AzureBlobStore(IStore):
                 raise
             return True
 
-        except (ConnectionError, TimeoutError):
+        except _transient_errors():
             raise
         except StorageError:
             raise
@@ -305,7 +310,7 @@ class AzureBlobStore(IStore):
     @retry(
         stop=stop_after_attempt(STORE_MAX_RETRY_ATTEMPTS),
         wait=wait_exponential(multiplier=1, min=1),
-        retry=retry_if_exception_type((ConnectionError, TimeoutError)),
+        retry=retry_if_exception(_is_transient),
         reraise=True,
     )
     async def delete_file(self, filename: str, expected_version: Optional[str] = None) -> None:
@@ -353,7 +358,7 @@ class AzureBlobStore(IStore):
 
             await asyncio.to_thread(lambda: blob_client.delete_blob(**delete_kwargs))
 
-        except (ConnectionError, TimeoutError):
+        except _transient_errors():
             raise
         except StorageError:
             raise
@@ -368,7 +373,7 @@ class AzureBlobStore(IStore):
     @retry(
         stop=stop_after_attempt(STORE_MAX_RETRY_ATTEMPTS),
         wait=wait_exponential(multiplier=1, min=1),
-        retry=retry_if_exception_type((ConnectionError, TimeoutError)),
+        retry=retry_if_exception(_is_transient),
         reraise=True,
     )
     async def move_file(self, src: str, dst: str) -> None:
@@ -404,7 +409,7 @@ class AzureBlobStore(IStore):
 
             await asyncio.to_thread(src_client.delete_blob)
 
-        except (ConnectionError, TimeoutError):
+        except _transient_errors():
             raise
         except StorageError:
             raise
@@ -414,7 +419,7 @@ class AzureBlobStore(IStore):
     @retry(
         stop=stop_after_attempt(STORE_MAX_RETRY_ATTEMPTS),
         wait=wait_exponential(multiplier=1, min=1),
-        retry=retry_if_exception_type((ConnectionError, TimeoutError)),
+        retry=retry_if_exception(_is_transient),
         reraise=True,
     )
     async def list_files(self, prefix: str = '') -> list:
@@ -443,7 +448,7 @@ class AzureBlobStore(IStore):
 
             return sorted(files)
 
-        except (ConnectionError, TimeoutError):
+        except _transient_errors():
             raise
         except Exception as e:
             raise StorageError(f'Failed to list files with prefix {prefix} from Azure: {e}') from e
@@ -451,7 +456,7 @@ class AzureBlobStore(IStore):
     @retry(
         stop=stop_after_attempt(STORE_MAX_RETRY_ATTEMPTS),
         wait=wait_exponential(multiplier=1, min=1),
-        retry=retry_if_exception_type((ConnectionError, TimeoutError)),
+        retry=retry_if_exception(_is_transient),
         reraise=True,
     )
     async def list_entries(
@@ -521,7 +526,7 @@ class AzureBlobStore(IStore):
 
             return sorted(files)
 
-        except (ConnectionError, TimeoutError):
+        except _transient_errors():
             raise
         except Exception as e:
             raise StorageError(f'Failed to list files with prefix {prefix} from Azure: {e}') from e

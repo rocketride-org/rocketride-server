@@ -1497,7 +1497,10 @@ class AppBuildWorker:
             from ai.account.store import Store
 
             text = _scrub_paths('\n\n'.join(log_parts), scrub_roots or [])
-            await Store.instance()._store.write_bytes(f'{content_root}/build.log', text.encode('utf-8'))
+            # write_object stores the UTF-8 bytes as given: the build_log verb reads them back through the handle API
+            # (open_read / read_chunk), and write_bytes would store them re-encoded on Azure, so a ✓ or … in the
+            # build output read back garbled there (R447)
+            await Store.instance()._store.write_object(f'{content_root}/build.log', text.encode('utf-8'))
         except Exception as exc:
             debug(f'[app_build] build.log write failed: {exc}')
 
