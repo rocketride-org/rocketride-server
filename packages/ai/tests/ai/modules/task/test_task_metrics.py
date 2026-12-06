@@ -3166,6 +3166,31 @@ def test_an_engine_shows_a_metered_name_as_posted_under_its_own_resource(fake_ps
     assert (status.tokens.gpu_inference, status.tokens.custom, status.tokens.total) == (1.0, {_LLM_INPUT: 1.5}, 2.5)
 
 
+def test_a_private_owner_is_never_debited_the_rounding_of_its_callers_usage(fake_psutil, no_gpu, monkeypatch):
+    """CodeRabbit (#3750, APKhc): 0.05 tokens of GPU and 0.05 of egress posted to a caller leave the owner's lines at zero.
+
+    On the code before, the owner's lines were built from the status's
+    figures, rounded to 0.1: 0.1 less the caller's exact 0.05 rounded up
+    again, so the ledger took 0.1 from the owner on each line for usage the
+    caller's row already carried.
+    """
+    _with_llm_rate(monkeypatch)
+    tm, status, posts = _engine_metrics(fake_psutil, {1: 'a'}, shared=False)
+    snapshot = _snapshot(0.0, 0.0)
+    snapshot['timers'] = {'gpu_compute': 10.0}
+    snapshot['traces'] = {'1': {'timers': {'gpu_compute': 10.0}, 'counters': {}, 'closed': True}}
+    tm.merge_subprocess_metrics(_ended(tm, snapshot))
+    tm.add_control_usage('a', counters={_LLM_INPUT: 50})
+    debit = _report(tm, monkeypatch)
+
+    # 10 ms at 0.005 tokens/ms and 50 input tokens at 0.001, each on the caller's row
+    assert ('a', {'tokens': 0.05}, 0) in posts and ('a', {_LLM_INPUT: 0.05}, 0) in posts
+    lines = {call.kwargs['description']: call.kwargs['amount'] for call in debit.await_args_list}
+    assert lines.get('gpu_inference', 0.0) == 0.0 and lines.get(_LLM_INPUT, 0.0) == 0.0
+    # The status still shows its figures rounded
+    assert status.tokens.custom == {_LLM_INPUT: 0.1}
+
+
 def test_a_new_monitoring_session_starts_with_no_posted_totals(fake_psutil, no_gpu, monkeypatch):
     """R235: the posted totals a shared engine's status shows belong to their session: a new monitoring session
     starts at nothing, and a start on a monitor still running changes nothing.
