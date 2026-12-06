@@ -54,6 +54,8 @@ import { appdevFrames } from './surfaces/preview/session/appdevFrames';
 import HtmlPageProvider from './surfaces/pages/HtmlPageProvider';
 import DesktopProvider from './surfaces/pages/DesktopProvider';
 import { BuilderTour } from './surfaces/tour/BuilderTour';
+import { useDeveloperIdGate } from 'shared/tools/pipelines/components/DeveloperIdGate';
+import { rocketAppViewOf } from './rocketAppView';
 import DevToolReadmeProvider from './surfaces/pages/DevToolReadmeProvider';
 import DevToolMount from './surfaces/devtools/DevToolMount';
 import { ToolGlyph } from './surfaces/devtools/ToolGlyph';
@@ -136,6 +138,13 @@ const styles = {
 	} as CSSProperties,
 };
 
+/**
+ * The sidebar declaration while the developer-id gate stands: empty, and ONE
+ * element for the module's life. AppLayout publishes a sidebar by identity,
+ * so a fresh fragment each render would republish it every render.
+ */
+const GATE_SIDEBAR = <></>;
+
 // =============================================================================
 // MAIN COMPONENT
 // =============================================================================
@@ -155,6 +164,9 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 	const { loaded, appState, updateAppState, flushWorkspaceNow, activeAppId, settings, updateSetting } = useWorkspace();
 	// The agent's reporter: real here, inside the shell's TelemetryProvider, and stable for the page's life
 	const report = useReport();
+	// The developer-id gate (SaaS): while the organization has no developer
+	// id, its page is all this app shows (hooks before every early return)
+	const developerGate = useDeveloperIdGate();
 	const [ready, setReady] = useState(false);
 	// Bootstrap failure (createWorkspace / Documents init) — renders in place
 	// of the "Initialising..." placeholder instead of hanging it forever.
@@ -420,7 +432,14 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 	// SidebarProvider shares the singleton with the editor surface. Below the
 	// compact breakpoint the shell renders the classic drawer regardless of
 	// mode, where SidebarProvider falls back to its own tab strip.
-	if (!ready) {
+	// The account loading, or no developer id (SaaS): the gate's element and
+	// the status bar, nothing else (the guided tour stays closed: it lives in
+	// the workspace branch). The empty sidebar declaration keeps the shell's
+	// sidebar frame, whose footer is the account menu: a member who cannot
+	// register still signs out or switches organization from there
+	const appView = rocketAppViewOf(developerGate !== null, ready);
+	if (appView === 'gate') return <AppLayout sidebar={GATE_SIDEBAR} showStatus>{developerGate}</AppLayout>;
+	if (appView === 'initialising') {
 		return (
 			<AppLayout showStatus>
 				<div style={styles.welcome}>

@@ -161,10 +161,16 @@ registry name is `<developerId>.<pipeId>`. Two organizations can deploy the
 same source and each gets its own rail, its own versions and its own
 publications; nothing in the file decides whose it is.
 
-Your organization claims its developer id once (self-service, on the Deploy
-tab: letters and underscores only). Until it has one, Design and Package
-work as usual and Deploy refuses with a message naming the ways to claim
-it. A manifest written under the old rule may still carry
+Your organization claims its developer id once (an org admin, self-service:
+letters and underscores only). While connected to RocketRide Cloud with no
+developer id for the organization, Rocket Builder and the VS Code
+extension's tool views (the sidebar's tools, the pipeline editor, the App
+Builder, the dev tools) show a page that asks for it in place of their
+content; a member is told an org admin must set it, with the admins' names
+when the organization's member list can be read. Settings, sign-out and
+organization switching stay available, and offline use is not gated
+(nothing runs without the server). Deploy refuses with the same message if
+it is somehow reached without one. A manifest written under the old rule may still carry
 `<prefix>.<slug>`: everything up to and including the last dot is ignored
 as if it had never been written, and it is never stored or written back.
 
@@ -1958,8 +1964,13 @@ audiences at them.
 
 ### Register as a developer (once per organization)
 
-If your org has no developer id yet, the Deploy tab shows a registration
-banner. Claim a slug (letters and underscores, e.g. `acme_labs`); every app
+If your org has no developer id yet, Rocket Builder and the VS Code
+extension's tool views show the developer-id page in place of their content
+while connected to RocketRide Cloud (Settings, sign-out and organization
+switching stay available; offline use is not gated): an org admin claims a
+slug there (letters and underscores, e.g. `acme_labs`), and a member is
+told an org admin must, with the admins' names when the member list can be
+read. Every app
 you deploy is registered as `<developerId>.<slug>` — the namespace
 guarantee: the name comes from your organization at deploy time, so nobody
 outside your org can ever deploy into it, and nothing in a file can claim

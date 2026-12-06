@@ -127,8 +127,8 @@ SCHEMAS = {
         [],
         {},
     ),
-    'landing_ai_extract': (['strict'], [], {'api_key': 'k1'}),
-    'landing_ai_parse': (['model'], ['model'], {'api_key': 'k1'}),
+    'landing_ai_extract': (['strict'], [], {}),
+    'landing_ai_parse': (['model'], ['model'], {}),
     'tool_daytona': (['exec_timeout_secs', 'max_output_chars'], [], {'apikey': 'k1'}),
     'prompt': (['instructions'], [], {}),
     'video_composer': (['profile', 'fps', 'high.crf', 'standard.crf'], [], {}),
@@ -162,7 +162,7 @@ SCHEMAS = {
         ['chunk_kb', 'max_input_mb'],
         {},
     ),
-    'tool_deepl': (['targetLang', 'formality', 'modelType'], [], {'apikey': 'k1'}),
+    'tool_deepl': (['targetLang', 'formality', 'modelType'], [], {}),
     'tool_tavily': (['maxResults', 'searchDepth', 'topic'], [], {}),
     'tool_exa_search': (['numResults', 'useAutoprompt', 'searchType', 'includeText'], [], {}),
     'summarization': (
@@ -258,7 +258,7 @@ SCHEMAS = {
         + ['simple.parse_page_with_lvm.system_prompt_append'],
         ['configMode', 'advanced.advanced_config', 'simple.parse_mode']
         + [f'simple.{mode}.lvm_model' for mode in ('agentic', 'agentic_plus', 'parse_page_with_lvm')],
-        {'api_key': 'k1'},
+        {},
     ),
     'tool_bland_ai': (['voice', 'maxDuration', 'language', 'record'], ['maxDuration', 'record'], {}),
     'tool_cognee': (
@@ -277,7 +277,7 @@ SCHEMAS = {
     'tool_gohighlevel': (
         _CRM_GATES,
         _CRM_GATES,
-        {'privateIntegrationToken': 'pit-1', 'locationId': 'loc1'},
+        {'locationId': 'loc1'},
     ),
     'tool_pipedrive': (_CRM_GATES, _CRM_GATES, {'apiToken': 'k1'}),
     'tool_laserdata_memory': (
@@ -300,7 +300,7 @@ SCHEMAS = {
         ['user_id', 'group_ids', 'agent_id', 'app_id', 'wait', 'ingest_timeout']
         + ['extract_artifacts', 'search_mode', 'search_limit'],
         ['agent_id', 'app_id', 'wait', 'ingest_timeout'],
-        {'api_key': 'k1', 'org_id': 'o1'},
+        {},
     ),
     'reducto': (
         ['parse_mode', 'Contains_Handwritten_Text', 'Contains_Non_English_Text', 'Summarize_Text']

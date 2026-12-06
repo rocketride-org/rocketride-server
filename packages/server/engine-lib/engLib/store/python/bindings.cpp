@@ -522,7 +522,9 @@ void defineInstanceApi(PyClass &cls) {
                 return self.pipe->caller ? self.pipe->caller : py::none();
             }),
             f(+[](I &self, py::object value) -> void {
-                self.pipe->caller = value.is_none() ? py::object{} : value;
+                // The caller, and its binding's correlationId (R396), under
+                // the GIL (IPipe::setCaller)
+                self.pipe->setCaller(_mv(value));
             }))
 
         // The node's IInstance for the current binding, constructed on

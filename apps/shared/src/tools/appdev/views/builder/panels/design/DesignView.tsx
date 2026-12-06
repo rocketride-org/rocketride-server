@@ -667,24 +667,37 @@ export const DesignView: React.FC<IDesignViewProps> = ({ host, previewPane }) =>
 			return next.length > LOG_LIST_CAP ? next.slice(next.length - LOG_LIST_CAP) : next;
 		});
 	}, []);
-	useEffect(() => host.subscribeConsole?.((c: ConsoleRow) => appendRow({
-		time: c.time,
-		accent: c.level,
-		accentColor: c.level === 'error' ? 'var(--rr-color-error)' : c.level === 'warn' ? 'var(--rr-color-warning)' : 'var(--rr-color-info)',
-		detail: c.text,
-	})), [host.subscribeConsole, appendRow]);
-	useEffect(() => host.subscribeErrors?.((e: AppErrorRow) => appendRow({
-		time: e.time,
-		accent: e.source ?? 'error',
-		accentColor: 'var(--rr-color-error)',
-		detail: e.message,
-	})), [host.subscribeErrors, appendRow]);
-	useEffect(() => host.subscribeEvents?.((ev: AppEventRow) => appendRow({
-		time: ev.time,
-		accent: ev.name,
-		accentColor: 'var(--rr-color-info)',
-		detail: ev.payload,
-	})), [host.subscribeEvents, appendRow]);
+	// ONE subscription pass for the three feeds: a host that hands NEW
+	// subscribe functions (its backlog was swapped: another identity, a
+	// sign-out) gets the log rebuilt from scratch, the drawn rows dropped and
+	// the new backlogs replayed; a host whose functions are stable never
+	// resubscribes, so nothing is drawn twice.
+	useEffect(() => {
+		setLogRows([]);
+		const offs = [
+			host.subscribeConsole?.((c: ConsoleRow) => appendRow({
+				time: c.time,
+				accent: c.level,
+				accentColor: c.level === 'error' ? 'var(--rr-color-error)' : c.level === 'warn' ? 'var(--rr-color-warning)' : 'var(--rr-color-info)',
+				detail: c.text,
+			})),
+			host.subscribeErrors?.((e: AppErrorRow) => appendRow({
+				time: e.time,
+				accent: e.source ?? 'error',
+				accentColor: 'var(--rr-color-error)',
+				detail: e.message,
+			})),
+			host.subscribeEvents?.((ev: AppEventRow) => appendRow({
+				time: ev.time,
+				accent: ev.name,
+				accentColor: 'var(--rr-color-info)',
+				detail: ev.payload,
+			})),
+		];
+		return () => {
+			for (const off of offs) off?.();
+		};
+	}, [host.subscribeConsole, host.subscribeErrors, host.subscribeEvents, appendRow]);
 
 	/** Copies the whole log as plain text. */
 	const copyLog = (): void => {

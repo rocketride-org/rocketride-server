@@ -28,7 +28,6 @@
 import React, { useState, useCallback, useRef, useMemo, useEffect, CSSProperties, ReactNode } from 'react';
 import type { EndpointKeyMinter } from 'shared/tools/pipelines/components/pipeline-actions/endpointKey';
 import type { OpenToolHandler } from 'shared/tools/pipelines/components/pipeline-actions/PipelineActions';
-import { DeveloperIdBanner } from './components/DeveloperIdBanner';
 import { ConversionBanner } from './components/ConversionBanner';
 import type { IConversionBanner } from './convertOnOpen';
 import type { ICatalogGate } from './catalogGate';
@@ -106,12 +105,6 @@ export interface IProjectViewProps {
 	onCreateEndpointKey?: EndpointKeyMinter;
 	/** Opens a node's front end for its `open-tool` note: the host op `openTool(appId, address, nodeId)` (plan 3.6). */
 	onOpenTool?: OpenToolHandler;
-	/** The org's developer id as KNOWN: '' = none claimed yet (the onboarding banner shows), undefined = unknown (no banner). */
-	knownDeveloperId?: string;
-	/** Claims the org's developer id (org admins); absent = this host cannot claim. */
-	onRegisterDeveloper?: (developerId: string) => Promise<string>;
-	/** Whether the viewer may claim (org admin): false shows the member guidance, undefined = unknown (the form shows, the server decides). */
-	canRegisterDeveloper?: boolean;
 	/** The canvas found nodes with keys their schema does not declare (plan §5.6.8); the frame converts through the server. */
 	onUnknownConfigKeys?: (nodeIds: string[]) => void;
 	/** The red gear's hover text per node id: the converter's refusal, or "connect to convert". */
@@ -325,7 +318,7 @@ function migrateViewMode(mode: string | undefined): ProjectViewMode {
 /** The prefs key behind the Cloud prompt's "Don't show again". */
 const CLOUD_CANVAS_PROMPT_DISMISSED_KEY = 'cloudCanvasPromptDismissed';
 
-const ProjectView: React.FC<IProjectViewProps> = ({ project, documentTitle, servicesJson, canvasGate = null, isConnected, cloudConnectionConfigured, isSubscribed = true, statusMap, serverHost = '', onCreateEndpointKey, onOpenTool, knownDeveloperId, onRegisterDeveloper, canRegisterDeveloper, onUnknownConfigKeys, configMessages, conversion = null, assetsHost, isDirty = false, isNew = false, initialViewState, prefs, onContentChanged, onValidate, getNodeSchema, developerId, onPipelineAction, onViewStateChange, onOpenLink, onOpenCloudSetup, oauth2RootUrl = OAUTH_ROOT_URL, oauthReturnUrl, onOpenExternal, pendingOAuthTokens, clearPendingOAuthTokens, onSave, onRevert, onExport, isReadonly = false, envKeys, onMissingEnvVars, liveLogEvents = [], runningBySource, openEventStream, fetchTimeline, deploy, review }) => {
+const ProjectView: React.FC<IProjectViewProps> = ({ project, documentTitle, servicesJson, canvasGate = null, isConnected, cloudConnectionConfigured, isSubscribed = true, statusMap, serverHost = '', onCreateEndpointKey, onOpenTool, onUnknownConfigKeys, configMessages, conversion = null, assetsHost, isDirty = false, isNew = false, initialViewState, prefs, onContentChanged, onValidate, getNodeSchema, developerId, onPipelineAction, onViewStateChange, onOpenLink, onOpenCloudSetup, oauth2RootUrl = OAUTH_ROOT_URL, oauthReturnUrl, onOpenExternal, pendingOAuthTokens, clearPendingOAuthTokens, onSave, onRevert, onExport, isReadonly = false, envKeys, onMissingEnvVars, liveLogEvents = [], runningBySource, openEventStream, fetchTimeline, deploy, review }) => {
 	// --- Local view state (initialized from props, managed locally) -----------
 
 	const [viewState, setViewState] = useState<ViewState>(() => ({
@@ -807,9 +800,6 @@ const ProjectView: React.FC<IProjectViewProps> = ({ project, documentTitle, serv
 			{/* Page strip — the view renders its own tabs at the very top, above
 			    any ContentHeader (the title lives inside each page, below it). */}
 			<TabControl menu={viewMenu} activeId={activeMode} onSelect={handleModeChange} />
-			{/* Developer-id onboarding (plan §2.1): while the org has no id the
-			    server refuses every run, deploy and publish; claim it here. */}
-			{!isReadonly && <DeveloperIdBanner developerId={knownDeveloperId} onRegister={onRegisterDeveloper} canRegister={canRegisterDeveloper} />}
 			{/* Convert-on-open (plan §5.6.8): what the server's converter changed
 			    or refused in a pre-format-switch pipeline; the next save keeps it. */}
 			{!isReadonly && <ConversionBanner conversion={conversion} />}

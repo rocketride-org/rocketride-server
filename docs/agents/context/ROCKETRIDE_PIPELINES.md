@@ -921,25 +921,25 @@ webhook → llamaparse | landing_ai_parse | reducto → (text/table) → ...
 ```
 
 Three cloud parsers are drop-in alternatives to the built-in `parse` for the `tags →
-text/table` step. `llamaparse` and `landing_ai_parse` take an API key (field name `api_key`, not
-`apikey`): they have no `credentials` block, so it is a `${ROCKETRIDE_*}` reference whose value
-the user sets server-side. `reducto` holds none:
+text/table` step. None of them holds a key: each one's key (and region) is its connection's,
+chosen in Settings > Agent Connections, and a `.pipe` names no connection and has no `api_key`
+field (one saved with a key converts, the key dropped with a warning):
 
 | Provider | Strengths | Key config |
 | --- | --- | --- |
-| `llamaparse` | Complex layouts via LVM/agentic modes, markdown output | `api_key`, `parse_mode` (default `parse_page_with_lvm`), `lvm_model` |
-| `landing_ai_parse` | Landing.ai ADE (DPT-2): clean Markdown + tables | `api_key` (as `${ROCKETRIDE_LANDING_AI_APIKEY}`), `region` |
-| `reducto` | Handwriting (agentic OCR), multilingual, figure summaries | `Contains_Handwritten_Text`, `Contains_Non_English_Text`, `Summarize_Text`; no `api_key`: the key is a connection, chosen in Settings > Agent Connections |
+| `llamaparse` | Complex layouts via LVM/agentic modes, markdown output | `parse_mode` (default `parse_page_with_lvm`), `lvm_model`; the key is a `llamaparse` connection (region North America or EU, or a Custom endpoint for a self-hosted LlamaCloud) |
+| `landing_ai_parse` | Landing.ai ADE (DPT-2): clean Markdown + tables | `model` (default `dpt-2-latest`); the key is a `landing_ai` connection (region US (production) or EU (eu-west-1)) |
+| `reducto` | Handwriting (agentic OCR), multilingual, figure summaries | `Contains_Handwritten_Text`, `Contains_Non_English_Text`, `Summarize_Text`; the key is a connection |
 
 `landing_ai_extract` extends the pair into schema-driven extraction: it consumes the parser's
 `text` and emits `answers`/`documents` shaped by a JSON Schema you supply (`schema_file` — in a
 `.pipe` file a `data:application/json;base64,...` URI; `strict: true` fails instead of
-returning partial results):
+returning partial results). It reaches Landing.ai on its own `landing_ai` connection, chosen
+for it as for the parser, and holds no key:
 
 ```json
 { "id": "landing_ai_extract_1", "provider": "landing_ai_extract",
-  "config": { "api_key": "${ROCKETRIDE_LANDING_AI_APIKEY}",
-      "schema_file": "data:application/json;base64,...", "strict": false },
+  "config": { "schema_file": "data:application/json;base64,...", "strict": false },
   "input": [{ "lane": "text", "from": "landing_ai_parse_1" }] }
 ```
 
@@ -1082,17 +1082,23 @@ chat → agent_rocketride → response_answers
 ```
 
 `tool_cognee` connects to a running Cognee server (self-hosted, default
-`http://localhost:8000`, or Cognee Cloud) and gives the agent graph-backed semantic memory as
+`http://localhost:8000`, or Cognee Cloud). The egress proxy sends its requests, so
+`localhost` is the RocketRide server host's loopback, where the proxy runs. Today every engine
+is a subprocess of the server, so that is the same machine; once engines run in containers (a
+runtime not built yet), a Cognee sidecar in the engine's own container will not be reachable
+there. Use a Cognee the RocketRide server host can reach (over
+`https://` for a public address; a private address only where the server's
+`egress.allow_private` allows it) or Cognee Cloud. The node gives the agent graph-backed semantic memory as
 tools: `<nodeId>.remember` (store text — turned into a knowledge graph + embeddings),
 `<nodeId>.recall` (natural-language query, default strategy
-`GRAPH_COMPLETION_DECOMPOSITION`), and `<nodeId>.memory_status` (poll processing state). Config
-is flat (other fields: `search_type`, `top_k`, `request_timeout`, `allow_dataset_override`); the
-node has no `credentials` block, so `api_key` is a `${ROCKETRIDE_*}` reference the user sets server-side:
+`GRAPH_COMPLETION_DECOMPOSITION`), and `<nodeId>.memory_status` (poll processing state). The
+server's URL and its optional key are the node's Cognee connection's (Settings > Agent
+Connections), never its config. Config is flat (other fields: `search_type`, `top_k`,
+`request_timeout`, `allow_dataset_override`):
 
 ```json
 { "id": "tool_cognee_1", "provider": "tool_cognee",
-  "config": { "type": "tool_cognee", "base_url": "${ROCKETRIDE_COGNEE_URL}",
-    "api_key": "${ROCKETRIDE_COGNEE_APIKEY}", "dataset": "shared-research" },
+  "config": { "type": "tool_cognee", "dataset": "shared-research" },
   "control": [{ "classType": "tool", "from": "agent_rocketride_1" }] }
 ```
 

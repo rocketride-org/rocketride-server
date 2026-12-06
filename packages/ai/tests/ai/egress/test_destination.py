@@ -35,7 +35,15 @@ import socket
 
 import pytest
 
-from ai.egress.destination import DestinationRefused, check_address, check_proxy_name, host_name, resolve_destination
+from ai.egress.destination import (
+    REFUSAL_REASONS,
+    DestinationRefused,
+    NameUnresolved,
+    check_address,
+    check_proxy_name,
+    host_name,
+    resolve_destination,
+)
 
 
 def _answers(*addresses):
@@ -252,6 +260,50 @@ def test_a_metadata_or_link_local_literal_is_refused_with_or_without_a_zone_id(h
         resolve_destination(host, 80, resolver=_never)
     with pytest.raises(DestinationRefused):
         check_address(host.strip('[]'))
+
+
+@pytest.mark.parametrize(
+    'refuse, reason',
+    [
+        (lambda: check_address('not-an-ip'), 'not_an_address'),
+        (lambda: check_address('127.0.0.1'), 'loopback_address'),
+        (lambda: check_address('10.1.2.3'), 'not_public_address'),
+        (lambda: check_address('0.0.0.0'), 'unspecified_address'),
+        (lambda: check_address('224.0.0.1'), 'multicast_address'),
+        (lambda: check_address('fe80::1'), 'link_local_address'),
+        (lambda: check_address('10.9.0.1', extra_refused=['10.9.0.0/16']), 'cluster_address'),
+        (lambda: resolve_destination('10.1.2.3', 80, resolver=_never), 'not_public_address'),
+        (lambda: resolve_destination('internal.example', 80, resolver=_answers('10.1.2.3')), 'not_public_address'),
+        (lambda: resolve_destination('gone.example', 80, resolver=_fails), 'does_not_resolve'),
+        (lambda: resolve_destination('empty.example', 80, resolver=_answers()), 'resolves_to_no_address'),
+        (lambda: host_name('a..b.example'), 'not_a_host_name'),
+        (lambda: check_proxy_name('metadata.google.internal', 443, resolver=_fails), 'metadata_name'),
+        (lambda: check_proxy_name('db.local', 443, resolver=_fails), 'never_public_name'),
+    ],
+)
+def test_every_refusal_carries_a_stable_code_and_a_class_with_no_value_in_it(refuse, reason):
+    # R493: the node is told the class and branches on the code; the host and the address stay in the log
+    with pytest.raises(DestinationRefused) as refused:
+        refuse()
+    assert refused.value.reason == reason and reason in REFUSAL_REASONS
+    for value in (
+        'not-an-ip',
+        '127.0.0.1',
+        '10.1.2.3',
+        '0.0.0.0',
+        '224.0.0.1',
+        'fe80',
+        '10.9.0.1',
+        'example',
+        'db.local',
+    ):
+        assert value not in refused.value.kind
+
+
+def test_an_unresolved_name_is_its_own_class_of_refusal():
+    with pytest.raises(NameUnresolved) as refused:
+        resolve_destination('gone.example', 80, resolver=_fails)
+    assert refused.value.kind == 'its host name does not resolve'
 
 
 def test_a_scoped_metadata_literal_is_refused_as_a_metadata_address():

@@ -2465,10 +2465,31 @@ class TaskEngine(DAPBase):
         """
         Forget a binding that closed (or never opened): its nodes reach no state or files after this.
 
+        The file handles the binding's nodes opened through ``self.files``
+        close with it (DA-6): a handle lives no longer than its binding.
+
         Args:
             correlation_id: The binding's request id.
         """
         self._bindings.pop(correlation_id, None)
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            # No loop (a synchronous teardown): the engine's end closes every handle (release_engine)
+            return
+        loop.create_task(self._release_binding(correlation_id))
+
+    async def _release_binding(self, correlation_id: str) -> None:
+        """
+        Close one ended binding's file handles, never raising into the loop.
+
+        Args:
+            correlation_id: The binding's request id.
+        """
+        try:
+            await node_doors.release_binding(self, correlation_id)
+        except Exception as e:
+            self.debug_message(f'Error closing the binding file handles: {e}')
 
     def bindings_of(self, control_key: str) -> int:
         """
@@ -2526,6 +2547,46 @@ class TaskEngine(DAPBase):
             return self._server.control_by_key(next(iter(self._holds)))
         except TaskError:
             return None
+
+    def binding_control_key(self, correlation_id: Any) -> Optional[str]:
+        """
+        The key of the control a binding of THIS engine works for, safe to ask from another thread (R396).
+
+        ``binding_control``'s answer for the egress proxy, which asks on its
+        own thread for every request with a label (``TaskServer._egress_binding``):
+        the label's control must be the binding's, so node code serving one
+        holder of the engine never spends another holder's credential. It
+        only reads: one lookup in the bindings, or one copy of the holds'
+        keys (a single C-level step the server's loop cannot tear, where
+        iterating the holds could meet a change of their size). It takes no
+        lock and never waits.
+
+        Args:
+            correlation_id: The binding the egress request names (its
+                ``correlationId``); empty for engine-level work.
+
+        Returns:
+            The control's key (its ``=control/<hex>`` id): an open binding's
+            control. Engine-level work, and work naming a binding that is not
+            open here (one that has ended: a client or a connection kept past
+            its request; one never minted here), speaks for the one control
+            holding a private engine. None on a shared engine and on one more
+            than one control holds: there such work speaks for nobody.
+            Reading a binding that is not open as engine-level work is no
+            weaker than reading it as none, which any request may name.
+        """
+        # Step 1: a binding EaaS sent is its control's while it is open
+        if correlation_id and isinstance(correlation_id, str):
+            binding = self._bindings.get(correlation_id)
+            if binding is not None:
+                return binding.control_key
+
+        # Step 2: engine-level work (and work past its binding) speaks for the
+        # one control holding a private engine, and nobody else
+        holders = list(self._holds)
+        if self.shared or len(holders) != 1:
+            return None
+        return holders[0]
 
     def binding_caller(self, correlation_id: Any) -> Optional['AccountInfo']:
         """

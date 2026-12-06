@@ -55,6 +55,7 @@ from ai.egress.destination import DestinationRefused
 from ai.egress.http_relay import _PublicBackend, create_http_app, create_upstream_client
 from ai.egress.identity import CachedIdentity, EngineRef, Grant, IdentityError
 from ai.egress.label import Label
+from ai.egress.task_identity import NOT_BOUND_REFUSAL
 from ai.egress.usage import MAX_JSON
 
 from .types_fixture import BEARER, bearer, fixture_schemas, kind, login, types_of
@@ -67,6 +68,9 @@ RULED_PIPE_LABEL = str(Label(CONTROL, 'dealsruled'))
 BOT_LABEL = str(Label(CONTROL, 'bot'))
 STORE_LABEL = str(Label(CONTROL, 'store'))
 ENGINE_TOKEN = 'engine-token-1'
+
+#: The binding (a request's correlationId) the stand-in identity refuses: another holder's request (R396).
+FOREIGN_BINDING = 'b' * 32
 
 #: The connections' secrets: long enough for the relay to keep them out of response headers.
 OPENAI_KEY = 'sk-REAL-openai-key'
@@ -151,6 +155,9 @@ class _Identity:
     def __init__(self, origin: str) -> None:
         self.origin = origin
         self.peers = []
+        self.bindings = []
+        self.carriers = []
+        self.hooked = []
 
     async def engine_for(self, token, peer):
         self.peers.append(peer)
@@ -193,6 +200,15 @@ class _Identity:
         if label.account not in accounts:
             raise IdentityError(403, 'unknown_account', 'No such account')
         return accounts[label.account]
+
+    async def admits(self, engine, label):
+        # The cache asks it before every grant (R396): it records the binding
+        # each request named, and refuses the one the binding tests name
+        self.bindings.append(engine.binding)
+        self.carriers.append(engine.carrier)
+        self.hooked.append(engine.hooked)
+        if engine.binding == FOREIGN_BINDING:
+            raise IdentityError(403, 'not_bound', NOT_BOUND_REFUSAL)
 
 
 def _upstream(state):
@@ -370,6 +386,66 @@ def test_the_real_key_replaces_every_credential_the_engine_sent(stack):
         assert gone not in seen['headers']
     assert seen['headers']['x-custom'] == 'kept'
     assert seen['raw_path'] == '/echo/models'
+
+
+def test_the_binding_reaches_the_identity_and_never_the_upstream(stack):
+    # R396: the request's x-rr-binding is what the identity checks the label
+    # against; like the label and the token it is the proxy's, never the provider's
+    stack['identity'].bindings.clear()
+    headers = {**_hooks(), 'x-rr-binding': 'a' * 32}
+    seen = httpx.get(f'{stack["proxy"]}/h/openai/echo/models', headers=headers, timeout=10).json()
+    assert seen['headers']['authorization'] == f'Bearer {OPENAI_KEY}'
+    assert 'x-rr-binding' not in seen['headers']
+    assert stack['identity'].bindings == ['a' * 32]
+    # the request's carrier is the type its path names (R396)
+    assert stack['identity'].carriers[-1] == 'openai'
+
+    # with no binding part, the identity is asked about an unhooked request ('', not hooked)
+    stack['identity'].bindings.clear()
+    stack['identity'].hooked.clear()
+    httpx.get(f'{stack["proxy"]}/h/openai/echo/models', headers=_hooks(), timeout=10)
+    assert (stack['identity'].bindings, stack['identity'].hooked) == ([''], [False])
+
+
+@pytest.mark.parametrize(
+    ('sent', 'binding', 'hooked'),
+    [
+        pytest.param({'x-rr-binding': 'a' * 32}, 'a' * 32, True, id='bound'),
+        pytest.param({'x-rr-binding': '-'}, '', True, id='explicit-none'),
+        pytest.param({}, '', False, id='no-part'),
+    ],
+)
+def test_the_prefixed_route_maps_each_binding_part_to_its_state(stack, sent, binding, hooked):
+    # R396: a binding, the explicit none (a hook outside any request) and no part (unhooked) reach the identity apart
+    identity = stack['identity']
+    identity.bindings.clear()
+    identity.hooked.clear()
+    response = httpx.get(f'{stack["proxy"]}/h/openai/echo/models', headers={**_hooks(), **sent}, timeout=10)
+    assert response.status_code == 200
+    assert (identity.bindings, identity.hooked) == ([binding], [hooked])
+    # the marker is the proxy's, never the provider's
+    assert 'x-rr-binding' not in response.json()['headers']
+
+
+def test_a_label_inside_another_holders_binding_is_refused_even_from_the_cache(stack):
+    # R396: the grant for this label is cached by the request before; the
+    # binding is asked again, so another holder's request is refused all the same
+    hits = stack['state']['hits']
+    httpx.get(f'{stack["proxy"]}/h/openai/echo/models', headers=_hooks(), timeout=10)
+    response = httpx.get(
+        f'{stack["proxy"]}/h/openai/echo/models', headers={**_hooks(), 'x-rr-binding': FOREIGN_BINDING}, timeout=10
+    )
+    assert response.status_code == 403
+    assert response.json() == {'error': 'not_bound', 'message': NOT_BOUND_REFUSAL}
+    assert stack['state']['hits'] == hits + 1
+
+
+@pytest.mark.parametrize('binding', ['has/slash', 'has~tilde', 'x' * 65])
+def test_a_malformed_binding_is_a_401(stack, binding):
+    response = httpx.get(
+        f'{stack["proxy"]}/h/openai/echo/models', headers={**_hooks(), 'x-rr-binding': binding}, timeout=10
+    )
+    assert (response.status_code, response.json()['error']) == (401, 'bad_credential')
 
 
 def test_a_header_byte_outside_ascii_reaches_the_upstream_as_the_engine_sent_it(stack):
@@ -1549,13 +1625,13 @@ def test_a_provider_that_took_the_request_is_told_apart_from_one_never_reached(m
 
 
 @pytest.mark.parametrize(
-    'scheme, reason',
+    'scheme, reason, code',
     [
-        ('https', 'loopback'),  # TLS, but an address the cloud's proxy must not reach
-        ('http', 'TLS only'),  # the key would cross the network in the clear
+        ('https', 'loopback', 'loopback_address'),  # TLS, but an address the cloud's proxy must not reach
+        ('http', 'TLS only', 'plain_http'),  # the key would cross the network in the clear
     ],
 )
-def test_a_public_only_proxy_refuses_an_account_origin_aimed_inward(stack, scheme, reason):
+def test_a_public_only_proxy_refuses_an_account_origin_aimed_inward(stack, scheme, reason, code, caplog):
     # the stand-in provider listens on loopback, as a metadata or cluster
     # service would sit on an address an account must not name
     port = int(stack['identity'].origin.rsplit(':', 1)[1])
@@ -1578,6 +1654,13 @@ def test_a_public_only_proxy_refuses_an_account_origin_aimed_inward(stack, schem
         assert response.status_code == 403
         assert response.json()['error'] == 'destination_refused'
         assert reason in response.json()['message']
+        # The connection's name and the class; never the address it reaches (R493)
+        assert response.json()['message'].startswith('openai: the proxy does not reach its destination: ')
+        assert '127.0.0.1' not in response.json()['message']
+        # ... and its class as a stable code, in the body and the header (what a node branches on)
+        assert response.json()['reason'] == code == response.headers['x-rr-proxy-reason']
+        # The operator's log keeps the whole refusal, its address among it
+        assert any('127.0.0.1' in record.getMessage() for record in caplog.records)
         assert stack['state']['hits'] == before
         core.call(client.aclose(), 5)
     finally:
