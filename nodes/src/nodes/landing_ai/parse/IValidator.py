@@ -26,36 +26,36 @@ Landing.ai Parse save-time validation.
 
 The engine imports this module alone in CONFIG mode: the schema check is the
 resolver (``self.config``: the API key is required, model and region are
-enums), and the semantic check is a cheap read-only ADE call that proves the
-key works. The ADE client is imported inside the probe so this module stays
-import-light.
+enums), then the one check that needs no provider: the key is not only
+spaces (the schema refuses an empty one, not a blank one). Nothing here calls
+ADE or installs anything: a key ADE refuses is reported when the pipeline
+first parses.
 """
 
 from rocketlib import IValidatorBase, warning
 
-from ..landing_ai_base import ensure_dependencies, validate_credentials
+from ..landing_ai_base import no_api_key_sentence, resolve_api_key
 
 
 class IValidator(IValidatorBase):
-    """Schema check through the resolver, then the credential probe (warn-only)."""
+    """Schema check through the resolver, then the blank-key check (warn-only); no provider call."""
 
     def validateConfig(self, syntaxOnly: bool = False) -> None:
         """
-        Validate the stored config and, unless ``syntaxOnly``, probe the ADE key.
+        Validate the stored config and, unless ``syntaxOnly``, that the API key is not blank.
 
         Args:
-            syntaxOnly (bool): True checks the shape only; no network.
+            syntaxOnly (bool): True checks the shape only.
 
         Raises:
             ConfigError: The stored configuration does not fit the schema.
         """
+        # The schema check: a config that does not fit raises ConfigError here.
+        # syntaxOnly asks for that check alone
         config = self.config
         if syntaxOnly:
             return
-        try:
-            ensure_dependencies()
-            err = validate_credentials(config)
-            if err:
-                warning(f'Landing.ai Parse: {err}')
-        except Exception as e:  # noqa: BLE001 - warn-only; never block canvas editing
-            warning(f'Landing.ai Parse: {e}')
+
+        # A key of spaces passes the schema; the start refuses it with the same sentence
+        if not resolve_api_key(config):
+            warning(no_api_key_sentence('Landing.ai Parse'))

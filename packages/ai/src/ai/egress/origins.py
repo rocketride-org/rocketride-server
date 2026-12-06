@@ -48,8 +48,12 @@ same way (R269), when the row holds no value in the field it reads:
   ``(scheme, host, port)``, then by the longest region path that prefixes
   the saved path. Two equally good take the first of them, on the saved
   site, logged once per row and type. A saved origin on no region's site, or
-  on the site of several none of whose paths prefixes it, is a problem. A row
-  with no saved origin takes the default.
+  on the site of several none of whose paths prefixes it, is a problem, but
+  for a bare origin of a host its type split into regions by path after rows
+  were saved on it (zai's ``https://api.z.ai`` and
+  ``https://open.bigmodel.cn``), which takes the region it reached then (their
+  general APIs, ``global`` and ``china``). A row with no saved origin takes
+  the default.
 - A host template: a saved origin on the template's suffix
   (``https://acme.pipedrive.com``) gives its labels to the field, when they
   are 1 to ``hostLabels`` valid labels; one anywhere else is a problem. A row
@@ -78,6 +82,18 @@ _DEFAULT_PORTS = {'http': 80, 'https': 443}
 #: The ``(row, type)`` pairs whose saved origin two regions matched equally, each logged once.
 _AMBIGUOUS: Set[Tuple[str, str]] = set()
 _AMBIGUOUS_LOCK = threading.Lock()
+
+#: The region a row saved with a bare origin (no path) reaches, on a host its type
+#: later split into several regions by path, per type and site. zai's origin was the
+#: bare https://api.z.ai, with its API path in its clientBase, until that path moved
+#: into its regions and each host gained a GLM Coding Plan region (84c099fafe): a row
+#: saved then with no region and its host's bare origin (the keyring's ``origin``,
+#: which credentials create and update took until #3595) reached that host's general
+#: API. Only a region the type still declares is taken; any other bare origin on a
+#: host of several regions stays a problem, as R269 has it.
+_BARE_ORIGIN_REGIONS: Mapping[str, Mapping[Tuple[str, str, int], str]] = {
+    'zai': {('https', 'api.z.ai', 443): 'global', ('https', 'open.bigmodel.cn', 443): 'china'},
+}
 
 
 class SavedRow(Protocol):
@@ -154,7 +170,9 @@ def _saved_region(account: SavedRow, ctype: CredentialType) -> Optional[Region]:
         saved path; of several equally long, the first of those (in the
         type's order), logged once per row and type. None when none is on
         its site, or several are and none of their base paths prefixes the
-        saved path: never a region on another site.
+        saved path, but for a bare origin listed in ``_BARE_ORIGIN_REGIONS``
+        (zai's hosts, saved before their API path moved into the regions),
+        which takes the region listed: never a region on another site.
     """
     # Step 1: the regions on the saved origin's site
     saved = _saved_origin(account)
@@ -164,12 +182,14 @@ def _saved_region(account: SavedRow, ctype: CredentialType) -> Optional[Region]:
         return on_site[0] if on_site else None
 
     # Step 2: of those, the longest base path that prefixes the saved path;
-    # none that prefixes it maps to none of them
+    # none that prefixes it maps to none of them, but for a bare origin the
+    # type's host had before its regions split it (_BARE_ORIGIN_REGIONS)
     path = urlsplit(saved).path.rstrip('/')
     scored = [(_path_under(path, urlsplit(region.origin).path.rstrip('/')), region) for region in on_site]
     best = max(score for score, _ in scored)
     if best < 0:
-        return None
+        named = _BARE_ORIGIN_REGIONS.get(ctype.name, {}).get(site) if not path and site is not None else None
+        return next((region for region in on_site if region.id == named), None)
     tied = [region for score, region in scored if score == best]
     if len(tied) == 1:
         return tied[0]

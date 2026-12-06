@@ -1032,21 +1032,31 @@ TEST_CASE("store::Services::credentialTypes") {
             "name": "region", "path": "region", "type": "string", "title": "Region",
             "enum": [["china", "China (mainland)"], ["global", "International"]], "default": "china"
         })js"_json);
-        for (const auto &[name, first, second] :
-             std::vector<std::tuple<const char *, const char *, const char *>>{
-                 {"zai", "https://api.z.ai", "https://open.bigmodel.cn"},
-                 {"moonshot", "https://api.moonshot.ai", "https://api.moonshot.cn"},
-                 {"minimax", "https://api.minimax.io", "https://api.minimaxi.com"}}) {
+        // The former origin is each type's first region; zai's API path is inside each region's origin
+        // (its GLM Coding Plan has its own path), and Kimi Code is a third region of moonshot's
+        for (const auto &[name, count, first, second] :
+             std::vector<std::tuple<const char *, unsigned, const char *, const char *>>{
+                 {"zai", 4u, "https://api.z.ai/api/paas/v4", "https://open.bigmodel.cn/api/paas/v4"},
+                 {"moonshot", 3u, "https://api.moonshot.ai", "https://api.moonshot.cn"},
+                 {"minimax", 2u, "https://api.minimax.io", "https://api.minimaxi.com"}}) {
             INFO(name);
             const auto &type = (*types)[name];
-            REQUIRE(type["regions"].size() == 2u);
+            REQUIRE(type["regions"].size() == count);
             CHECK(type["regions"][0u]["id"] == "global");
             CHECK(type["regions"][0u]["origin"] == first);
             CHECK(type["regions"][1u]["id"] == "china");
             CHECK(type["regions"][1u]["origin"] == second);
             CHECK(type["properties"][1]["default"] == "global");
         }
-        CHECK((*types)["zai"]["clientBase"] == "/api/paas/v4");
+        const auto &zai = (*types)["zai"];
+        CHECK(zai["regions"][2u]["id"] == "global_coding");
+        CHECK(zai["regions"][2u]["origin"] == "https://api.z.ai/api/coding/paas/v4");
+        CHECK(zai["regions"][3u]["id"] == "china_coding");
+        CHECK(zai["regions"][3u]["origin"] == "https://open.bigmodel.cn/api/coding/paas/v4");
+        CHECK_FALSE(zai.isMember("clientBase"));
+        CHECK((*types)["moonshot"]["regions"][2u]["id"] == "kimi_code");
+        CHECK((*types)["moonshot"]["regions"][2u]["origin"] == "https://api.kimi.com/coding");
+        CHECK((*types)["moonshot"]["clientBase"] == "/v1");
 
         // A company's own subdomain, and a deployment's host of up to three labels
         const auto &pipedrive = (*types)["pipedrive"];
@@ -1183,9 +1193,10 @@ TEST_CASE("store::Services::credentialTypes") {
              R"js([{ "url": "^/(upload|parse)$", "method": "POST" }])js"_json},
             {"twelvelabs", "https://api.twelvelabs.io", "x-api-key", "$apikey",
              "/v1.3",
-             R"js([{ "url": "^/v1\\.3/(indexes|tasks|analyze)$", "method": "POST" },
-                   { "url": "^/v1\\.3/tasks/[^/]+$", "method": "GET" },
-                   { "url": "^/v1\\.3/indexes/[^/]+$", "method": "DELETE" }])js"_json},
+             // The asset calls of the node's port to the assets API (R305): no index or task call
+             R"js([{ "url": "^/v1\\.3/(assets|analyze)$", "method": "POST" },
+                   { "url": "^/v1\\.3/assets/[^/]+$", "method": "GET" },
+                   { "url": "^/v1\\.3/assets/[^/]+$", "method": "DELETE" }])js"_json},
             // The raw key, with no Bearer: what Bland's API takes
             {"bland", "https://api.bland.ai", "authorization", "$apikey", "/v1",
              R"js([{ "url": "^/v1/calls$", "method": "POST" },

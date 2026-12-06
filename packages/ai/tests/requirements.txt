@@ -18,8 +18,11 @@ time_machine
 #   pillow -> from PIL import Image (tests/ai/common/image, .../models/vision)
 #   cryptography -> from cryptography import x509 (the test certificates of
 #     tests/ai/egress/test_login_*.py, .../commands/test_cmd_credentials.py)
+#   openai -> the SDK's error classes (tests/ai/common/test_egress_chat_first_use.py,
+#     whose sanitizer tests would otherwise be skipped with the module)
 pillow
 cryptography
+openai
 
 # uvicorn's second HTTP parser. The egress proxy pins h11, the parser production
 # runs (ProxyCore.add_http_app, R310); the two hand the app different paths for
