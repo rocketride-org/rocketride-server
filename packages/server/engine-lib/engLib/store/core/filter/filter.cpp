@@ -243,24 +243,33 @@ Error IServiceFilterInstance::bindToGeneration() noexcept {
             ccode && m_boundGeneration.load() == older)
             return ccode;
 
-    // Step 3: one thread builds the node; the others wait for it whole
-    auto bindLock = lockBinding(m_bindLock, m_buildingGlobal);
-    if (!bindLock.owns_lock()) return cycle("to be built");
-    if (auto ccode = refused()) return ccode;
-    if (m_endingBinding.load())
-        return APERR(Ec::InvalidCommand, "The", pipeType.id,
-                     "node's binding is being ended by another thread");
-    if (m_boundGeneration.load() == generation) return {};
-    if (m_boundGeneration.load())
-        return APERR(Ec::InvalidCommand, "An older binding of the",
-                     pipeType.id,
-                     "node could not be ended; nothing is built over it");
+    // Step 3: one thread builds the node; the others wait for it whole. An
+    // end of an older binding another thread began after step 1 looked (a
+    // touch that claimed it in its own step 2) is waited for outside the
+    // lock as step 1 waits, and the node looked at again (review of #3750:
+    // it was refused). The refusals stand: refused() is asked first
+    for (;;) {
+        auto bindLock = lockBinding(m_bindLock, m_buildingGlobal);
+        if (!bindLock.owns_lock()) return cycle("to be built");
+        if (auto ccode = refused()) return ccode;
+        if (m_endingBinding.load()) {
+            bindLock.unlock();
+            if (!waitBinding(ended, m_buildingGlobal)) return cycle("to end");
+            if (auto ccode = refused()) return ccode;
+            continue;
+        }
+        if (m_boundGeneration.load() == generation) return {};
+        if (m_boundGeneration.load())
+            return APERR(Ec::InvalidCommand, "An older binding of the",
+                         pipeType.id,
+                         "node could not be ended; nothing is built over it");
 
-    m_boundGeneration.store(generation);
-    t_building++;
-    auto ccode = beginBinding();
-    t_building--;
-    return ccode;
+        m_boundGeneration.store(generation);
+        t_building++;
+        auto ccode = beginBinding();
+        t_building--;
+        return ccode;
+    }
 }
 
 //-------------------------------------------------------------------------
@@ -294,15 +303,31 @@ Error IServiceFilterInstance::releaseBinding() noexcept {
 Error IServiceFilterInstance::releaseBindingOf(uint64_t generation) noexcept {
     const auto me = std::this_thread::get_id();
 
-    // Another thread's end in progress finishes first
-    if (m_endingBinding.load() && m_endingBindingThread.load() != me)
-        waitBinding(
-            [this] {
-                if (!m_endingBinding.load()) return true;
-                std::this_thread::sleep_for(std::chrono::milliseconds(1));
-                return !m_endingBinding.load();
-            },
-            m_buildingGlobal);
+    // Another thread's end in progress finishes first: looked at before the
+    // lock, and again under it when there is nothing left to claim, since an
+    // end claimed between the two looks is still running its endInstance
+    // (review of #3750). A wait that runs out (this thread is itself
+    // building a binding: bindWait) is this release's Ec::Timeout, never a
+    // success with that end still running. The ending thread's own re-entry
+    // waits for nothing
+    const auto otherEnding = [this, me] {
+        return m_endingBinding.load() && m_endingBindingThread.load() != me;
+    };
+    const auto waitOtherEnd = [this]() -> Error {
+        if (waitBinding(
+                [this] {
+                    if (!m_endingBinding.load()) return true;
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    return !m_endingBinding.load();
+                },
+                m_buildingGlobal))
+            return {};
+        return APERR(Ec::Timeout, "The", pipeType.id,
+                     "node's binding is being ended on another thread, and "
+                     "that end did not finish while this thread waited");
+    };
+    if (otherEnding())
+        if (auto ccode = waitOtherEnd()) return ccode;
 
     _block() {
         auto bindLock = lockBinding(m_bindLock, m_buildingGlobal,
@@ -319,7 +344,11 @@ Error IServiceFilterInstance::releaseBindingOf(uint64_t generation) noexcept {
         // Taken, so the binding is ended once, whichever thread releases it,
         // and only the binding asked for
         uint64_t bound = m_boundGeneration.load();
-        if (!bound || (generation && bound != generation)) return {};
+        if (!bound || (generation && bound != generation)) {
+            if (!otherEnding()) return {};
+            bindLock.unlock();
+            return waitOtherEnd();
+        }
         if (!m_boundGeneration.compare_exchange_strong(bound, 0)) return {};
         m_endingBindingThread.store(me);
         m_endingBinding.store(true);

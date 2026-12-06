@@ -58,6 +58,11 @@ function(rocketride_engine_abi targetName)
         "${ROCKETRIDE_ENGINE_ABI_ROOT}/engine-core/apLib/*.hpp"
         "${ROCKETRIDE_ENGINE_ABI_ROOT}/engine-core/apLib/*.ipp"
         "${ROCKETRIDE_ENGINE_ABI_ROOT}/engine-core/include/*.h")
+    # Not the generated, gitignored version.h: build metadata (the build's
+    # stamp and commit), no layout, and present only where the engine was
+    # configured. Hashed, it made every engine build's stamp its own and a
+    # node built beside a downloaded engine hash a header set without it
+    list(REMOVE_ITEM headers "engine-core/apLib/application/version.h")
     list(SORT headers)
 
     # Step 2: each file's hash, under its path, then the hash of them all

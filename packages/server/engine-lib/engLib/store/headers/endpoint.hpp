@@ -364,6 +364,11 @@ public:
     // the last late call into a pipe putPipe() quarantined (R351)
     void releasePipe(const ServicePipe &pipe) noexcept;
 
+    // The last call out of a pipe (BoundCall's count-out): gives the pipe
+    // back if putPipe() quarantined it, counted on m_pipeOps throughout, so
+    // endPipeCalls() waits for it to finish (review of #3750)
+    void givePipeBack(const ServicePipe &pipe) noexcept;
+
     // Refuse new calls into every pipe's instances and wait, a bounded time,
     // for those in flight and the quarantines they give back; false if one
     // is still running (endEndpoint() then leaves the endpoint whole, R351)

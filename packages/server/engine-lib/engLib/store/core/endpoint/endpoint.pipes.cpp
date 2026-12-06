@@ -774,6 +774,29 @@ void IServiceEndpoint::releasePipe(const ServicePipe &pipe) noexcept {
 
 //-------------------------------------------------------------------------
 /// @details
+///		The last call out of a pipe (BoundCall's count-out) gives it back
+///		if putPipe() quarantined it (R351): the mark is taken (once,
+///		whoever takes it: takeQuarantine), what the pass could not end is
+///		ended (third round, item 2), and the pipe is marked free. Counted
+///		on m_pipeOps from before the mark is taken until the pipe is free:
+///		once the mark is gone, endPipeCalls() still sees this count and
+///		waits, so the endpoint's teardown never ends a stack while this
+///		still ends a binding on it (review of #3750: the mark was the only
+///		thing waited for, and it is taken first). Never refused, the
+///		ending mark notwithstanding: it finishes a put that began earlier
+///	@param[in]	pipe
+///		The pipe the last call counted out of
+//-------------------------------------------------------------------------
+void IServiceEndpoint::givePipeBack(const ServicePipe &pipe) noexcept {
+    m_pipeOps.fetch_add(1);
+    util::Guard pipeOp{[] {}, [&] { m_pipeOps.fetch_sub(1); }};
+    if (!pipe->takeQuarantine()) return;
+    pipe->endUnended();
+    releasePipe(pipe);
+}
+
+//-------------------------------------------------------------------------
+/// @details
 ///		Before the endpoint's teardown (R351 item 6): refuse every new
 ///		call a node's handle makes into a pipe's instances, and wait for
 ///		those in flight, and for the quarantine the last of them gives
@@ -781,8 +804,9 @@ void IServiceEndpoint::releasePipe(const ServicePipe &pipe) noexcept {
 ///		before the look at the count, as in putPipe(): a call counts
 ///		itself in, then checks the mark, so it is refused or seen here.
 ///		The quarantine is waited for too, since its last call gives the
-///		pipe back after its count is zero, and does not read the pipe's
-///		members once the mark is taken (BoundCall)
+///		pipe back after its count is zero; and that give-back itself
+///		(givePipeBack: it ends what the pass could not, then frees the
+///		pipe), counted on m_pipeOps across the taking of the mark
 ///
 ///		The getPipe() and putPipe() calls in progress are waited for first,
 ///		in the same budget (R351 item 2): a Python holder's runs with the
@@ -837,9 +861,14 @@ bool IServiceEndpoint::endPipeCalls() noexcept {
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
+    // A count-out giving a pipe back (givePipeBack) is counted on m_pipeOps
+    // before it takes the mark, and until the pipe is free: a mark seen
+    // taken here is seen with that count, so the end waits for what the
+    // count-out still ends (review of #3750)
     for (auto &pipe : pipes) {
         while (pipe->inflight.load() > 0 ||
-               pipe->quarantinedGeneration.load() != 0) {
+               pipe->quarantinedGeneration.load() != 0 ||
+               m_pipeOps.load() > 0) {
             if (std::chrono::steady_clock::now() >= until) {
                 // Named by what names them in the other logs: the
                 // endpoint's logical type, the pipe's slot and the binding
