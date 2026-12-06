@@ -233,6 +233,92 @@ TEST_CASE("PipelineConfig::secureParameters::validateRoundTrip") {
     }
 }
 
+//-----------------------------------------------------------------------------
+// An empty secret holds nothing secret: the encrypt leaves it in the tree,
+// unlisted. Listed, the server (which never decrypts) would read the setting
+// as holding a value while the node reads it empty: a Slack pipe saved with
+// "webhookUrl": "" read as webhook mode on the server and bot mode in the
+// node. A pipe saved that way before is unlisted by its next save (the
+// validate round trip), and a block the decrypt cannot open is kept
+//-----------------------------------------------------------------------------
+TEST_CASE("PipelineConfig::secureParameters::emptySecrets") {
+    auto scope = IServices::withCustomServices(BRANCH_SECRET_SERVICES);
+    REQUIRE_NO_ERROR(scope);
+    REQUIRE_NO_ERROR(IServices::getServiceDefinition("fixture_root_secret"));
+
+    const auto pipelineWith = [](const json::Value &config) {
+        auto root = R"({"pipeline":{"version":1,"source":"root_1","components":[
+            {"id":"root_1","provider":"fixture_root_secret","config":{}}]}})"_json;
+        root["pipeline"]["components"][0]["config"] = config;
+        return root;
+    };
+
+    SECTION("an empty, blank or null secret stays in the tree, unlisted") {
+        for (const auto &empty :
+             {json::Value(""), json::Value("  \t"), json::Value()}) {
+            json::Value config(json::objectValue);
+            config["apikey"] = empty;
+            config["targetLang"] = "DE";
+            PipelineConfig pipeline(pipelineWith(config));
+            REQUIRE_NO_ERROR(pipeline.encrypt());
+            const auto &stored = pipeline.components()[0]["config"];
+            REQUIRE_FALSE(stored.isMember("secureParameters"));
+            REQUIRE(stored.isMember("apikey"));
+            REQUIRE(stored["apikey"] == empty);
+        }
+    }
+
+    SECTION("a set secret is still lifted") {
+        PipelineConfig pipeline(
+            pipelineWith(R"({"apikey":"k-root","targetLang":"DE"})"_json));
+        REQUIRE_NO_ERROR(pipeline.encrypt());
+        const auto &stored = pipeline.components()[0]["config"];
+        REQUIRE_FALSE(stored.isMember("apikey"));
+        REQUIRE(stored["secureParameters"]["secure"][0] == "apikey");
+    }
+
+    SECTION("a pipe saved with an empty secret listed is unlisted by a save") {
+        auto sealed = crypto::paramTokenEncrypt(R"({"apikey":""})");
+        REQUIRE_NO_ERROR(sealed);
+        json::Value config(json::objectValue);
+        config["targetLang"] = "DE";
+        config["secureParameters"]["secure"] = json::Value(json::arrayValue);
+        config["secureParameters"]["secure"].append("apikey");
+        config["secureParameters"]["token"] =
+            crypto::base64Encode(InputData{*sealed});
+
+        auto response = validatePipelineOrComponent(pipelineWith(config));
+        REQUIRE_NO_ERROR(response);
+        REQUIRE_FALSE(response->isMember("errors"));
+        const auto &stored =
+            (*response)["pipeline"]["components"][0]["config"];
+        REQUIRE_FALSE(stored.isMember("secureParameters"));
+        REQUIRE(stored["apikey"] == "");
+    }
+
+    SECTION("a block the decrypt cannot open is kept, never dropped") {
+        // A token sealed with another deployment's secret: the decrypt
+        // fails, restores nothing, and the encrypt has nothing to lift
+        auto sealed = crypto::paramTokenEncrypt(R"({"apikey":"k-other"})",
+                                                "another-deployment-secret");
+        REQUIRE_NO_ERROR(sealed);
+        json::Value config(json::objectValue);
+        config["targetLang"] = "DE";
+        config["secureParameters"]["secure"] = json::Value(json::arrayValue);
+        config["secureParameters"]["secure"].append("apikey");
+        config["secureParameters"]["token"] =
+            crypto::base64Encode(InputData{*sealed});
+        const auto token = config["secureParameters"]["token"];
+
+        PipelineConfig pipeline(pipelineWith(config));
+        REQUIRE(pipeline.decrypt());
+        REQUIRE_NO_ERROR(pipeline.encrypt());
+        const auto &stored = pipeline.components()[0]["config"];
+        REQUIRE(stored["secureParameters"]["secure"][0] == "apikey");
+        REQUIRE(stored["secureParameters"]["token"] == token);
+    }
+}
+
 namespace {
 // Resolve a one-component pipeline whose secure token (base64) is `tokenB64`,
 // lifting the names already in `root`'s secure array; returns the resolved

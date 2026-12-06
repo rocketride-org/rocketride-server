@@ -62,6 +62,31 @@ inline const json::Value *findNested(const json::Value &root,
 
 //-------------------------------------------------------------------------
 /// @details
+///		Whether a stored value holds nothing: null, a text that is empty or
+///		whitespace only, an empty array or an empty object. The encrypt
+///		leaves such a secret in the tree as it is: there is nothing secret
+///		in it, and listing it in "secureParameters" would make a reader of
+///		the stored config (the server, which never decrypts) take the
+///		setting for one that holds a value
+///	@param[in] value
+///		The stored value
+///	@return
+///		True when it holds nothing
+//-------------------------------------------------------------------------
+inline bool isEmptyValue(const json::Value &value) noexcept {
+    if (value.isNull()) return true;
+    if (value.isArray() || value.isObject()) return value.empty();
+    if (!value.isString()) return false;
+    // Whitespace only reads as empty, as the server's reader takes it
+    for (const auto ch : value.asString())
+        if (ch != ' ' && ch != '\t' && ch != '\n' && ch != '\r' && ch != '\f' &&
+            ch != '\v')
+            return false;
+    return true;
+}
+
+//-------------------------------------------------------------------------
+/// @details
 ///		Sets the leaf at a dotted path, creating the intermediate objects
 ///	@param[in,out] root
 ///		The parameters object to write into
