@@ -1296,7 +1296,9 @@ import { StatusBadge, StatusDot } from 'shell';
 The page-tabs pattern: TabControl renders the strip at the very top of a
 view (above its ContentHeader); TabPanel renders the panel stack beneath it
 with every panel MOUNTED — inactive panels hide with `display: none` so
-state survives switches.
+state survives switches. `role="tablist"` holds only the tabs and their
+close buttons; a host stylesheet that restyles the strip's band selects it by
+`[data-rr-tab-strip]`.
 
 | Prop | Type | Dir | Note |
 | --- | --- | --- | --- |
@@ -1305,6 +1307,11 @@ state survives switches.
 | `trailing` | `ReactNode` | in | TabControl — right-aligned slot (e.g. an id note). |
 | `panels` | `Record<string, { content: ReactNode }>` | in (req) | TabPanel — panel id to content. Hidden panels measure 0x0: canvases must lazy-mount on first activation. |
 | `onSelect` | `(id: string) => void` | out (req) | TabControl — entry selected. |
+| `iconsOnly` | `boolean` | in | TabControl — each entry's icon replaces its label (the label becomes the tooltip and accessible name). |
+| `onReorder` | `(dragId, targetId, position: 'before' \| 'after') => void` | out | TabControl — drag-reordering of entries marked `draggable`. |
+| `onClose` | `(id: string) => void` | out | TabControl — a close button beside each tab, every one in the tab order (the tabs keep one roving tab stop); Delete on a focused tab closes it too. The host removes the entry and picks the next active one; focus returns to the strip. |
+| `onAdd` | `() => void` | out | TabControl — an add button after the tablist (not inside it), always in the tab order. When tabs overflow, the active one always stays in the strip. |
+| `addLabel` | `string` | in | TabControl — the add button's accessible name and tooltip (default `Add tab`). |
 
 ```tsx
 import { TabControl, TabPanel } from 'shell';
