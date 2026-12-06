@@ -99,16 +99,16 @@ def gateway(runtime: str = 'spawn') -> Iterator[None]:
     Args:
         runtime: ``spawn`` (the token is the password) or ``docker`` (no password).
     """
-    from rocketlib.gateway import setNodeGateway
+    from rocketlib.gateway import _test_gateway
 
     from ai.egress.client import NodeGateway, ProxyEndpoints
 
     section = {'runtime': runtime, 'host': '127.0.0.1', 'ports': {'http': 7480, **PORTS}, 'token': TOKEN}
-    setNodeGateway(NodeGateway(ProxyEndpoints.from_task_file(section)))
+    _test_gateway(NodeGateway(ProxyEndpoints.from_task_file(section)))
     try:
         yield
     finally:
-        setNodeGateway(None)
+        _test_gateway(None, unset=True)
 
 
 class _Stop(Exception):

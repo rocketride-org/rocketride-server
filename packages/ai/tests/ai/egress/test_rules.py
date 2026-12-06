@@ -1862,6 +1862,14 @@ def test_an_entry_matches_its_method_and_its_url_from_the_paths_start():
     assert listed.matches('PATCH', '/c') and not listed.matches('POST', '/c')
 
 
+def test_an_entry_lists_its_members_as_written_and_one_without_limits_none():
+    entry = parse_body_target(
+        {'url': '^/k$', 'method': ['POST', 'PUT'], 'paths': ['/c/name'], 'members': ['c', 'f', 'x.y', '~0']}, 'entry'
+    )
+    assert entry.members == frozenset({'c', 'f', 'x.y', '~0'})
+    assert parse_body_target({'url': '^/k$', 'paths': ['/c/name']}, 'entry').members is None
+
+
 def test_an_entry_finds_values_at_every_one_of_its_paths():
     entry = parse_body_target({'url': '^/q', 'paths': ['/a', '/b/*']}, 'entry')
     assert sorted(entry.values({'a': 1, 'b': [2, 3], 'c': 4})) == [1, 2, 3]
@@ -1885,6 +1893,20 @@ def test_an_entry_finds_values_at_every_one_of_its_paths():
         ({'url': '^/q', 'paths': ['a']}, 'JSON pointer'),
         ({'url': '^/q', 'paths': ['/a/**']}, 'uses "\\*\\*"'),
         ({'url': '^/q', 'paths': [f'/p{index}' for index in range(17)]}, 'more than 16'),
+        # members: 1 to 32 names as written, once each, on an entry for a JSON body
+        ({'url': '^/q', 'method': 'POST', 'paths': ['/a'], 'members': []}, '1 to 32 top-level member names'),
+        ({'url': '^/q', 'method': 'POST', 'paths': ['/a'], 'members': 'a'}, '1 to 32 top-level member names'),
+        (
+            {'url': '^/q', 'method': 'POST', 'paths': ['/a'], 'members': [f'm{i}' for i in range(33)]},
+            '1 to 32 top-level member names',
+        ),
+        ({'url': '^/q', 'method': 'POST', 'paths': ['/a'], 'members': ['a', '']}, 'not text, or an empty one'),
+        ({'url': '^/q', 'method': 'POST', 'paths': ['/a'], 'members': ['a', 1]}, 'not text, or an empty one'),
+        ({'url': '^/q', 'method': 'POST', 'paths': ['/a'], 'members': ['find*']}, 'never a pattern'),
+        ({'url': '^/q', 'method': 'POST', 'paths': ['/a'], 'members': ['a', 'b', 'a']}, 'name "a" twice'),
+        ({'url': '^/q', 'paths': ['/a'], 'members': ['a']}, 'JSON body only'),
+        ({'url': '^/q', 'method': 'GET', 'paths': ['/a'], 'members': ['a']}, 'JSON body only'),
+        ({'url': '^/q', 'method': ['POST', 'DELETE'], 'paths': ['/a'], 'members': ['a']}, 'JSON body only'),
     ],
 )
 def test_an_entry_the_proxy_cannot_apply_is_refused(raw, match):

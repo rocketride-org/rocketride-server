@@ -44,7 +44,7 @@ from rocketlib.gateway import GatewayError, setNodeGateway
 from ai.egress import aws_sdk
 from ai.egress.client import NodeGateway, current_binding, set_binding_source
 from ai.modules.data import data_conn, data_server
-from ai.modules.data.data_server import DataServer, node_gateway, task_file_path
+from ai.modules.data.data_server import DataServer, _node_gateway, task_file_path
 
 HEX = '0123456789abcdef0123456789abcdef'
 TOKEN = 'per-launch-token'
@@ -54,8 +54,8 @@ ACCOUNT = {'node': 'work', 'control': f'=control/{HEX}', 'url': 'http://127.0.0.
 
 @pytest.fixture(autouse=True)
 def _no_gateway_after(monkeypatch):
-    """Every test leaves the process without a gateway or a binding source, and botocore unhooked, as it found it."""
-    # node_gateway installs the engine-wide botocore hook (R401): monkeypatch puts Session.__init__ and the
+    """Every test leaves the process without a gateway (through the tests' way in, R389) or a binding source, and botocore unhooked, as it found it."""
+    # _node_gateway installs the engine-wide botocore hook (R401): monkeypatch puts Session.__init__ and the
     # hook's origins back as they were
     try:
         import botocore.session
@@ -65,7 +65,7 @@ def _no_gateway_after(monkeypatch):
         pass
     monkeypatch.setattr(aws_sdk, '_proxy_origins', aws_sdk._proxy_origins)
     yield
-    setNodeGateway(None)
+    rocketlib_gateway._test_gateway(None, unset=True)
     set_binding_source(None)
 
 
@@ -95,7 +95,7 @@ def test_the_task_file_is_the_first_argument_after_the_script_that_is_not_an_opt
 
 
 def test_a_task_file_with_an_egress_section_gives_a_gateway(task_file):
-    gateway = node_gateway(['node.py', task_file(egress=SECTION), '--data_port=5'])
+    gateway = _node_gateway(['node.py', task_file(egress=SECTION), '--data_port=5'])
     assert isinstance(gateway, NodeGateway)
     assert gateway.credential(ACCOUNT).url == 'http://127.0.0.1:7480/h/openai/v1'
 
@@ -103,17 +103,17 @@ def test_a_task_file_with_an_egress_section_gives_a_gateway(task_file):
 def test_no_section_no_file_or_no_json_gives_none(task_file, tmp_path):
     not_json = tmp_path / 'not.json'
     not_json.write_text('{ nope')
-    assert node_gateway(['node.py', task_file()]) is None
-    assert node_gateway(['node.py', task_file(egress=None)]) is None
-    assert node_gateway(['node.py', str(tmp_path / 'gone.json')]) is None
-    assert node_gateway(['node.py', str(not_json)]) is None
-    assert node_gateway(['node.py']) is None
+    assert _node_gateway(['node.py', task_file()]) is None
+    assert _node_gateway(['node.py', task_file(egress=None)]) is None
+    assert _node_gateway(['node.py', str(tmp_path / 'gone.json')]) is None
+    assert _node_gateway(['node.py', str(not_json)]) is None
+    assert _node_gateway(['node.py']) is None
 
 
 def test_a_section_that_cannot_be_used_is_warned_without_the_token_and_gives_none(task_file, monkeypatch):
     warned = []
     monkeypatch.setattr(data_server, 'warning', lambda *args: warned.append(' '.join(map(str, args))))
-    assert node_gateway(['node.py', task_file(egress={**SECTION, 'runtime': 'vm'})]) is None
+    assert _node_gateway(['node.py', task_file(egress={**SECTION, 'runtime': 'vm'})]) is None
     assert len(warned) == 1 and 'egress' in warned[0]
     assert TOKEN not in warned[0]
 
@@ -121,7 +121,7 @@ def test_a_section_that_cannot_be_used_is_warned_without_the_token_and_gives_non
 def test_start_up_installs_it_and_a_node_reaches_it_through_self_server(task_file, monkeypatch):
     monkeypatch.setattr(sys, 'argv', ['node.py', task_file(egress=SECTION), '--data_port=5'])
     DataServer(server=SimpleNamespace())
-    assert isinstance(rocketlib_gateway._gateway, NodeGateway)
+    assert isinstance(rocketlib_gateway._installed(), NodeGateway)
 
     class _Node(IInstanceBase):
         pass
@@ -144,10 +144,10 @@ def test_the_gateway_names_the_binding_of_the_request_current_where_a_request_is
 
     from ai.web.metrics import metrics
 
-    assert node_gateway(['node.py', task_file(egress=SECTION), '--data_port=5']) is not None
+    assert _node_gateway(['node.py', task_file(egress=SECTION), '--data_port=5']) is not None
     binding = 'c' * 32
     data_conn._bind_trace(9001, {'correlationId': binding, 'userId': 'u'})
-    previous = metrics.set_current_trace(9001)
+    previous = metrics._set_current_trace(9001)
     try:
         assert current_binding() == binding
         seen = []
@@ -157,7 +157,7 @@ def test_the_gateway_names_the_binding_of_the_request_current_where_a_request_is
         worker.join(5)
         assert seen == [binding]
     finally:
-        metrics.set_current_trace(previous)
+        metrics._set_current_trace(previous)
         data_conn._TRACE_BINDINGS.pop(9001, None)
     # engine work: no request current
     assert current_binding() == ''
@@ -172,7 +172,7 @@ def test_the_gateway_installs_the_botocore_binding_hook_with_its_proxy_origins(t
     # R401: installed where the gateway is, once per process, with the proxy's listeners as where it names the binding
     installed = []
     monkeypatch.setattr(aws_sdk, 'install_botocore_binding_hook', lambda origins: installed.append(set(origins)))
-    assert node_gateway(['node.py', task_file(egress=SECTION), '--data_port=5']) is not None
+    assert _node_gateway(['node.py', task_file(egress=SECTION), '--data_port=5']) is not None
     assert installed == [{('http', '127.0.0.1', 7480), ('http', '127.0.0.1', 7489)}]
 
 
@@ -180,7 +180,7 @@ def test_without_a_gateway_no_botocore_hook_is_installed(task_file, monkeypatch)
     # the pair: no proxy, no hook (and no request is changed)
     installed = []
     monkeypatch.setattr(aws_sdk, 'install_botocore_binding_hook', lambda origins: installed.append(set(origins)))
-    assert node_gateway(['node.py', task_file()]) is None
+    assert _node_gateway(['node.py', task_file()]) is None
     assert installed == []
 
 
@@ -189,14 +189,14 @@ def inside_a_request(task_file):
     """The gateway installed, and a request tree current on this thread whose binding is ``'e' * 32``."""
     from ai.web.metrics import metrics
 
-    assert node_gateway(['node.py', task_file(egress=SECTION), '--data_port=5']) is not None
+    assert _node_gateway(['node.py', task_file(egress=SECTION), '--data_port=5']) is not None
     binding = 'e' * 32
     data_conn._bind_trace(9101, {'correlationId': binding, 'userId': 'u'})
-    previous = metrics.set_current_trace(9101)
+    previous = metrics._set_current_trace(9101)
     try:
         yield binding
     finally:
-        metrics.set_current_trace(previous)
+        metrics._set_current_trace(previous)
         data_conn._TRACE_BINDINGS.pop(9101, None)
 
 
@@ -281,25 +281,42 @@ def test_a_late_request_after_the_trees_hold_names_the_explicit_none(inside_a_re
 
 def test_without_a_gateway_no_binding_source_is_installed(task_file):
     set_binding_source(None)
-    assert node_gateway(['node.py', task_file()]) is None
+    assert _node_gateway(['node.py', task_file()]) is None
     data_conn._bind_trace(9004, {'correlationId': 'd' * 32})
     from ai.web.metrics import metrics
 
-    previous = metrics.set_current_trace(9004)
+    previous = metrics._set_current_trace(9004)
     try:
         assert current_binding() == ''
     finally:
-        metrics.set_current_trace(previous)
+        metrics._set_current_trace(previous)
         data_conn._TRACE_BINDINGS.pop(9004, None)
 
 
 def test_start_up_without_a_section_leaves_self_server_failing_closed(task_file, monkeypatch):
-    setNodeGateway(object())  # a gateway left from before must not survive a start-up without one
+    """No section: the data server's start makes the engine's one call with none, so a node's own gateway after is refused (R389)."""
     monkeypatch.setattr(sys, 'argv', ['node.py', task_file(), '--data_port=5'])
     DataServer(server=SimpleNamespace())
+    with pytest.raises(RuntimeError, match='installed once'):
+        setNodeGateway(object())
 
     class _Node(IInstanceBase):
         pass
 
     with pytest.raises(GatewayError, match='no egress proxy'):
         _Node().server.http()
+
+
+def test_a_nodes_gateway_after_start_up_is_refused_and_nodes_reach_the_real_one(task_file, monkeypatch):
+    """R389: the data server installs the real gateway; a node's setNodeGateway(fake) and setNodeGateway(None) after are refused."""
+    monkeypatch.setattr(sys, 'argv', ['node.py', task_file(egress=SECTION), '--data_port=5'])
+    DataServer(server=SimpleNamespace())
+    for forged in (SimpleNamespace(credential=lambda account, scopes=(): 'forged'), None):
+        with pytest.raises(RuntimeError, match='installed once'):
+            setNodeGateway(forged)
+
+    class _Node(IInstanceBase):
+        pass
+
+    cred = _Node().server.credential(ACCOUNT, ['read'])
+    assert cred != 'forged' and cred.key == f'{HEX}~work~read'
