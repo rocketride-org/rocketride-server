@@ -118,31 +118,46 @@ def _without_comments(text: str) -> str:
     return re.sub(r',(\s*[}\]])', r'\1', ''.join(out))
 
 
+def _definitions_in(node: object, key: object = None) -> Iterator[Tuple[str, dict]]:
+    """
+    Every field definition in one services document: its name and its definition.
+
+    A definition is an object with a ``type`` that holds a value (``_VALUE_TYPES``), wherever it sits: a
+    map entry (``propertyDefinitions``, a credential type's fields), an inline property in a ``properties``
+    list, an array's ``item``. It is named by its own ``name`` when it has one, else by the map key it sits
+    under; one with neither is no field.
+
+    Args:
+        node: The document, or a part of it.
+        key: The map key ``node`` sits under, if any.
+
+    Yields:
+        ``(name, definition)``.
+    """
+    if isinstance(node, dict):
+        if node.get('type') in _VALUE_TYPES:
+            name = node.get('name') if isinstance(node.get('name'), str) else key
+            if isinstance(name, str):
+                yield name, node
+        for child_key, value in node.items():
+            yield from _definitions_in(value, child_key)
+    elif isinstance(node, list):
+        for item in node:
+            yield from _definitions_in(item)
+
+
 def _definitions() -> Iterator[Tuple[str, str, dict]]:
     """
     Every field definition in every services file: its file (under ``NODES``), its name and its definition.
 
-    A definition is a map entry whose value is an object with a ``type`` that holds a value as text
-    (``_VALUE_TYPES``), wherever it sits (``propertyDefinitions``, a nested group, a credential type's fields).
-
     Yields:
-        ``(file, name, definition)``.
+        ``(file, name, definition)``, each as ``_definitions_in`` finds it.
     """
     for path in sorted(NODES.rglob('services*.json')):
         relative = path.relative_to(NODES).as_posix()
         document = json.loads(_without_comments(path.read_text(encoding='utf-8')))
-
-        def walk(node):
-            if isinstance(node, dict):
-                for name, value in node.items():
-                    if isinstance(value, dict) and value.get('type') in _VALUE_TYPES:
-                        yield relative, name, value
-                    yield from walk(value)
-            elif isinstance(node, list):
-                for item in node:
-                    yield from walk(item)
-
-        yield from walk(document)
+        for name, definition in _definitions_in(document):
+            yield relative, name, definition
 
 
 def _credential_named() -> Dict[Tuple[str, str], bool]:
@@ -170,6 +185,26 @@ def test_the_files_are_read():
     found = _credential_named()
     assert ('core/services.credentials.json', 'credential.apikey') in found
     assert ('core/services.common.gcp.json', 'gcp.serviceAccountKey') in found
+
+
+def test_an_inline_property_is_read_by_its_own_name():
+    """A field defined inline in a ``properties`` list, or as an array's ``item``, is found and named by itself."""
+    document = {
+        'properties': [
+            'type',
+            {'name': 'parameters', 'properties': [{'name': 'vendor.apiKey', 'type': 'string'}]},
+            {
+                'name': 'tokens',
+                'type': 'array',
+                'item': {'name': 'vendor.refreshToken', 'type': 'string', 'secret': True},
+            },
+            {'name': 'vendor.signIn', 'type': 'oauth2'},
+        ]
+    }
+
+    found = {name: definition.get('secret') is True for name, definition in _definitions_in(document)}
+
+    assert found == {'vendor.apiKey': False, 'vendor.refreshToken': True, 'vendor.signIn': False}
 
 
 def test_every_credential_named_field_is_secret():

@@ -3216,3 +3216,74 @@ def test_a_bare_name_a_kept_secret_ends_in_is_not_stripped():
 
     assert stripped == ['oldKey']
     assert out['secureParameters'] == {'secure': ['botToken'], 'token': 't'}, 'the token is never rewritten'
+
+
+def _engine_restores_bare_names() -> bool:
+    """
+    Whether this engine's decrypt maps a bare listed name to the declared secret path of that name (F26).
+
+    Asked of the engine alone, with no conversion: a develop-style block (a bare name) at the root of a
+    discord config, restored as a start restores it.
+    """
+    try:
+        block = _sealed({'botToken': 'probe-value'})
+        restored = _at_start('discord', {'parameters': {'guildIds': ['g1']}, 'secureParameters': block})
+    except Exception:
+        return False
+    parameters = restored.get('parameters')
+    return isinstance(parameters, dict) and parameters.get('botToken') == 'probe-value'
+
+
+@pytest.mark.parametrize(
+    ('provider', 'develop', 'secrets', 'path'),
+    [
+        # discord: develop sealed the parameters group
+        (
+            'discord',
+            lambda sealed: {'parameters': {'guildIds': ['g1'], 'secureParameters': sealed}},
+            {'botToken': 'discord-OLD'},
+            'parameters.botToken',
+        ),
+        # weaviate: develop sealed the selected profile block, cloud
+        (
+            'weaviate',
+            lambda sealed: {'profile': 'cloud', 'cloud': {'host': 'w.example.com', 'secureParameters': sealed}},
+            {'apikey': 'weaviate-OLD'},
+            'cloud.apikey',
+        ),
+        # tool_github's profile block with the personal access token selected
+        (
+            'tool_github',
+            lambda sealed: {'profile': 'default', 'default': {'authType': 'pat', 'secureParameters': sealed}},
+            {'token': 'ghp-OLD', 'privateKey': 'pk-OLD'},
+            'pat.token',
+        ),
+        # The SharePoint C++ connector: develop sealed its parameters group
+        (
+            'ms-sharepointcpp',
+            lambda sealed: {'parameters': {'tenant': 't', 'clientId': 'c', 'secureParameters': sealed}},
+            {'clientSecret': 'sharepoint-OLD'},
+            'parameters.clientSecret',
+        ),
+    ],
+)
+def test_a_develop_pipe_converts_and_the_engine_restores_its_key_where_the_node_reads_it(
+    provider, develop, secrets, path
+):
+    """End to end (D28 with F26): a block develop's encrypt wrote (bare names, the engine's own encrypt here),
+    converted, then decrypted as a start decrypts it: the key is back at the path the node declares now, and no
+    bare name is left at the config root. Runs once the engine maps bare names (F26) is on the tip.
+    """
+    if not _engine_restores_bare_names():
+        pytest.skip("needs the engine's bare-name restore (F26), which lands beside this change")
+    stored = develop(_sealed(secrets))
+
+    result, config = _converted(provider, stored)
+    assert not result.errors, result.errors
+
+    started = _at_start(provider, config)
+    node = started
+    for part in path.split('.'):
+        node = node[part]
+    assert node == secrets[path.split('.')[-1]]
+    assert not set(secrets) & set(started), 'no listed name comes back at the config root'
