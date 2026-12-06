@@ -1809,6 +1809,31 @@ function createMirroredManager(): ConnectionManager {
 	return manager;
 }
 
+test('isStatusKnown: a bridged realm does not know the connection until the first shell:status delivery, and a realm that owns its socket always does (R486)', async () => {
+	const cm = createMirroredManager();
+	const fields = cm as unknown as { bridgedRealm: boolean; mirrorConnected: boolean | null; connectionStatus: { state: string; hasCredentials: boolean } };
+	// The instance skips the constructor's field initializers: set them as a fresh manager has them
+	fields.bridgedRealm = false;
+	fields.mirrorConnected = null;
+	fields.connectionStatus = { state: 'disconnected', hasCredentials: false };
+	assert.equal(cm.isStatusKnown(), true, 'a realm that owns its socket knows its own state');
+
+	// step: bridged (as busRealm does at a webview's boot), before the root's snapshot arrives
+	const registry = createRetainedRegistry();
+	cm.setRetainedPort(localRetainedPort(registry));
+	assert.equal(cm.isStatusKnown(), false, 'not heard yet');
+	assert.equal(cm.isConnected(), false, 'isConnected alone cannot tell this from offline');
+
+	// step: the first delivery, offline: known now, and a statusChange tells the gate to decide again
+	const changes: unknown[] = [];
+	cm.on('shell:statusChange', (status) => changes.push(status));
+	registry.publish('shell:status', { connected: false, status: { state: 'disconnected', hasCredentials: false } });
+	await new Promise((r) => setTimeout(r, 0));
+	assert.equal(cm.isStatusKnown(), true);
+	assert.equal(cm.isConnected(), false);
+	assert.equal(changes.length, 1);
+});
+
 test('a mirrored realm has NO client until the root tells it something', async () => {
 	const cm = createMirroredManager();
 	// Not "disconnected" — UNKNOWN. A client here would answer

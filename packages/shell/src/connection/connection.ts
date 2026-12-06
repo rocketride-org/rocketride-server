@@ -1637,6 +1637,21 @@ export class ConnectionManager implements IConnectionManager {
 			(this.client?.isConnected() ?? false);
 	}
 
+	/**
+	 * Whether this realm knows the connection's state yet. Always true in a
+	 * realm that owns its socket. A realm bridged to the root (a VS Code
+	 * webview, setRetainedPort) knows it only once the first `shell:status`
+	 * delivery has arrived: until then isConnected() answers false for a root
+	 * that may well be connected, and "not heard yet" must not read as
+	 * offline (R486). A `shell:statusChange` follows the delivery that makes
+	 * this true.
+	 *
+	 * @returns False only in a bridged realm before its first status delivery.
+	 */
+	public isStatusKnown(): boolean {
+		return !this.bridgedRealm || this.mirrorConnected !== null;
+	}
+
 	/** Root-mirrored liveness for socketless realms (null = unmirrored). */
 	private mirrorConnected: boolean | null = null;
 

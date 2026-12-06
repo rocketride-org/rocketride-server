@@ -38,6 +38,26 @@
 /** Trailing dots and spaces, which a Windows store drops when it opens a name (`.env ` and `.env.` open `.env`). */
 const WINDOWS_TRAILING = /[. ]+$/;
 
+/** An NTFS stream suffix, from the first colon on: `.env::$DATA` and `.env:x` open (a stream of) `.env`. */
+const NTFS_STREAM = /:.*$/;
+
+/**
+ * An 8.3 short name, by which a Windows store also opens a long name: a stem, `~` and a number, and an
+ * extension of at most three characters (`ENV~1` for `.env`, `ENV~1.LOC` for `.env.local`).
+ */
+const SHORT_NAME = /^([^.~]{1,7})~\d+(?:\.([^.]{1,3}))?$/;
+
+/**
+ * Short-name stems only an env file's long name gives: `ENV…` (`.env`, `.env.local`, `.env-prod`,
+ * `.env.local.bak` as `ENVLOC~1.BAK`) and `FLASKE…` (`.flaskenv`), and the hashed form a store falls back to
+ * after `~4`, which keeps the first two letters (`EN3F2A~1`).
+ */
+const ENV_SHORT_STEM = /^(?:env|flaske|(?:en|fl)[0-9a-f]{4}$)/;
+
+/** Short-name stems of the credential files: `NETRC~1` (`.netrc`), and `DEV~1.VAR` (`.dev.vars`) with its extension. */
+const NETRC_SHORT_STEM = /^(?:netrc|ne[0-9a-f]{4}$)/;
+const DEV_VARS_SHORT_STEM = /^(?:dev|de[0-9a-f]{4})$/;
+
 /** A name that starts like a dotenv variant: `.env.local`, `.env-production`, `.env_local`, `.env~`. */
 const ENV_PREFIX = /^\.env[.\-_~]/;
 
@@ -55,16 +75,24 @@ const ENV_TEMPLATES = new Set(['.env.example', '.env.sample', '.env.template']);
 
 /**
  * Whether a path is a `.env` file. The path is split on `/` or `\`, and each
- * segment is read without its trailing dots and spaces (a Windows store opens
- * `.env ` and `.env.` as `.env`), in any case. It is one when:
- * - any folder on the way is named `.env`; or
+ * segment is read as a Windows store opens it: without an NTFS stream suffix
+ * (`.env::$DATA`, `.env:x`), without its trailing dots and spaces (`.env ` and
+ * `.env.` open `.env`), in any case. It is one when:
+ * - any folder on the way is named `.env`, or has a short name only `.env`
+ *   can have (`ENV~1`); or
  * - its name is `.env`, `.envrc` or `.flaskenv`, starts with `.env.`, `.env-`,
  *   `.env_` or `.env~` (`.env.local`, `.env-prod`), or ends with `.env`
- *   (`prod.env`); or
+ *   (`prod.env`), or is a short name whose stem only such a name gives
+ *   (`ENV~1.LOC`, `FLASKE~1`); or
  * - its name is one of the credential files `.dev.vars` or `.netrc` (exact
- *   names, so `.netrc.bak` and `x.netrc` are not);
+ *   names, so `.netrc.bak` and `x.netrc` are not), or their short names
+ *   (`NETRC~1`, `DEV~1.VAR`);
  * except `.env.example`, `.env.sample` and `.env.template` (see ENV_TEMPLATES).
- * So `.environment` and `.envoy.yaml` are not env files.
+ * So `.environment` and `.envoy.yaml` are not env files. A short name is
+ * refused even when its long name may be harmless (`ENVIRO~1.TS` may be
+ * `environment.ts`, `ENV~1.EXA` may be `.env.example`): the long name always
+ * works. The cases are pinned in `testdata/contracts/env_file_cases.json`,
+ * which the client packers' and the server's copies are tested against too.
  *
  * @param path - A workspace path, with `/` or `\` separators; leading and trailing whitespace is ignored.
  * @returns True when the path is a `.env` file or credential file, or lies under a `.env` folder.
@@ -75,7 +103,7 @@ export function isEnvFile(path: string): boolean {
 
 /**
  * Which kind of refused file a path is (isEnvFile), so a refusal can name it rightly: `'credentials'` for
- * the credential files `.dev.vars` and `.netrc` by name, `'env'` for every other `.env` file (a credential
+ * the credential files `.dev.vars` and `.netrc` by name or short name, `'env'` for every other `.env` file (a credential
  * file inside a `.env` folder included), null for a path that is neither.
  *
  * @param path - A workspace path, read as isEnvFile reads it.
@@ -84,12 +112,33 @@ export function envFileKind(path: string): 'env' | 'credentials' | null {
 	const segments = path
 		.trim()
 		.split(/[\\/]/)
-		.map((segment) => segment.replace(WINDOWS_TRAILING, '').toLowerCase())
+		.map((segment) => segment.replace(NTFS_STREAM, '').replace(WINDOWS_TRAILING, '').toLowerCase())
 		.filter((segment) => segment.length > 0);
 	const name = segments.pop();
 	if (name === undefined) return null;
-	if (segments.includes('.env')) return 'env';
+	if (segments.some((folder) => folder === '.env' || isEnvShortName(folder))) return 'env';
 	if (ENV_TEMPLATES.has(name)) return null;
-	if (CREDENTIAL_NAMES.has(name)) return 'credentials';
-	return ENV_NAMES.has(name) || ENV_PREFIX.test(name) || name.endsWith('.env') ? 'env' : null;
+	if (CREDENTIAL_NAMES.has(name) || isCredentialShortName(name)) return 'credentials';
+	return ENV_NAMES.has(name) || ENV_PREFIX.test(name) || name.endsWith('.env') || isEnvShortName(name) ? 'env' : null;
+}
+
+/**
+ * Whether a segment (already lowercased) is an 8.3 short name only an env file's long name gives.
+ *
+ * @param segment - One path segment, read as envFileKind reads it.
+ */
+function isEnvShortName(segment: string): boolean {
+	const short = SHORT_NAME.exec(segment);
+	return short !== null && ENV_SHORT_STEM.test(short[1]);
+}
+
+/**
+ * Whether a name (already lowercased) is an 8.3 short name of `.netrc` or `.dev.vars`.
+ *
+ * @param name - The last path segment, read as envFileKind reads it.
+ */
+function isCredentialShortName(name: string): boolean {
+	const short = SHORT_NAME.exec(name);
+	if (short === null) return false;
+	return NETRC_SHORT_STEM.test(short[1]) ? short[2] === undefined : DEV_VARS_SHORT_STEM.test(short[1]) && short[2] === 'var';
 }

@@ -292,18 +292,55 @@ _CREDENTIALS_FILE_NAMES = frozenset({'.dev.vars', '.netrc'})
 # The conventionally secret-free templates a project commits beside its .env files
 _ENV_FILE_TEMPLATES = frozenset({'.env.example', '.env.sample', '.env.template'})
 
+# An 8.3 short name, by which a Windows store also opens a long name: a stem, `~` and a number, and an
+# extension of at most three characters (`ENV~1` for `.env`, `ENV~1.LOC` for `.env.local`) (R464)
+_SHORT_NAME = re.compile(r'([^.~]{1,7})~[0-9]+(?:\.([^.]{1,3}))?')
+
+# Short-name stems only an env file's long name gives: `ENV...` (`.env`, `.env.local`, `.env-prod`,
+# `.env.local.bak` as `ENVLOC~1.BAK`) and `FLASKE...` (`.flaskenv`), and the hashed form a store falls back
+# to after `~4`, which keeps the first two letters (`EN3F2A~1`)
+_ENV_SHORT_STEM = re.compile(r'env|flaske|(?:en|fl)[0-9a-f]{4}$')
+
+# Short-name stems of the credentials files: `NETRC~1` (`.netrc`), and `DEV~1.VAR` (`.dev.vars`) with its extension
+_NETRC_SHORT_STEM = re.compile(r'netrc|ne[0-9a-f]{4}$')
+_DEV_VARS_SHORT_STEM = re.compile(r'dev|de[0-9a-f]{4}')
+
 
 def _path_segments(path: str) -> list:
-    """Split a path on ``/`` or ``\\``, each segment without trailing dots and spaces, lowercased, empties dropped."""
-    segments = [segment.rstrip('. ').lower() for segment in re.split(r'[\\/]', str(path or ''))]
+    """
+    Split a path on ``/`` or ``\\`` into segments read as a Windows store opens them, empties dropped.
+
+    Each segment loses an NTFS stream suffix (from its first colon: ``.env::$DATA`` and ``.env:x`` open
+    ``.env``), then its trailing dots and spaces, and is lowercased.
+    """
+    segments = [segment.split(':', 1)[0].rstrip('. ').lower() for segment in re.split(r'[\\/]', str(path or ''))]
     return [segment for segment in segments if segment]
+
+
+def _is_env_short_name(segment: str) -> bool:
+    """Whether a segment (read by :func:`_path_segments`) is an 8.3 short name only an env file's long name gives."""
+    short = _SHORT_NAME.fullmatch(segment)
+    return short is not None and _ENV_SHORT_STEM.match(short.group(1)) is not None
+
+
+def _is_credentials_name(name: str) -> bool:
+    """Whether a file name (read by :func:`_path_segments`) is ``.dev.vars`` or ``.netrc``, or one of their 8.3 short names."""
+    if name in _CREDENTIALS_FILE_NAMES:
+        return True
+    short = _SHORT_NAME.fullmatch(name)
+    if short is None:
+        return False
+    stem, extension = short.group(1), short.group(2)
+    if _NETRC_SHORT_STEM.match(stem):
+        return extension is None
+    return _DEV_VARS_SHORT_STEM.fullmatch(stem) is not None and extension == 'var'
 
 
 def is_credentials_file(path: str) -> bool:
     """
     Whether a path's file name is ``.dev.vars`` or ``.netrc``, a credentials file no upload carries (R469).
 
-    Exact names, read as :func:`is_env_file` reads them (any case, trailing
+    Exact names or their 8.3 short names (``NETRC~1``, ``DEV~1.VAR``; R464), read as :func:`is_env_file` reads them (any case, trailing
     dots and spaces dropped). :func:`is_env_file` refuses these too; this
     test only picks the wording, since neither is a ``.env`` file. A
     token-free ``.npmrc`` is legitimate registry config and is not refused
@@ -316,7 +353,7 @@ def is_credentials_file(path: str) -> bool:
         True when the file name is a credentials file name.
     """
     segments = _path_segments(path)
-    return bool(segments) and segments[-1] in _CREDENTIALS_FILE_NAMES
+    return bool(segments) and _is_credentials_name(segments[-1])
 
 
 def is_env_file(path: str) -> bool:
@@ -339,6 +376,14 @@ def is_env_file(path: str) -> bool:
     (outside a ``.env`` folder). ``.environment``, ``.envoy.yaml`` and
     ``environment.ts`` are not env files either.
 
+    Each segment is also read as a Windows store opens it (R464): an NTFS
+    stream suffix is dropped first (``.env::$DATA`` and ``.env:x`` open
+    ``.env``), and an 8.3 short name whose stem only an env file gives is
+    one (``ENV~1``, ``ENV~1.LOC``, ``FLASKE~1``, a folder ``ENV~1``), even
+    when its long name may be harmless (``ENVIRO~1.TS``): the long name always
+    works. The cases are pinned in ``testdata/contracts/env_file_cases.json``,
+    which the SDK packers and the agent's predicate are tested against too.
+
     The credentials files ``.dev.vars`` and ``.netrc`` are refused too (exact
     names, R469; :func:`is_credentials_file` words their refusal). A token-free
     ``.npmrc`` is legitimate registry config and is not refused by name; a
@@ -354,11 +399,16 @@ def is_env_file(path: str) -> bool:
     if not segments:
         return False
     name = segments.pop()
-    if '.env' in segments or name in _CREDENTIALS_FILE_NAMES:
+    if any(folder == '.env' or _is_env_short_name(folder) for folder in segments) or _is_credentials_name(name):
         return True
     if name in _ENV_FILE_TEMPLATES:
         return False
-    return name in _ENV_FILE_NAMES or name.startswith(_ENV_FILE_PREFIXES) or name.endswith('.env')
+    return (
+        name in _ENV_FILE_NAMES
+        or name.startswith(_ENV_FILE_PREFIXES)
+        or name.endswith('.env')
+        or _is_env_short_name(name)
+    )
 
 
 def parse_scope(normalized: str) -> Root:

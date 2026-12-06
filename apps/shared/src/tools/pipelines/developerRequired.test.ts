@@ -95,6 +95,13 @@ test('developerGateOf: not connected passes, whatever the account says (offline 
 	assert.deepEqual(developerGateOf({ connected: false, account: undefined }), { state: 'pass', canRegister: undefined });
 });
 
+test('developerGateOf: a connection not heard from yet is loading, not offline (a VS Code webview before its first status delivery); known or unsaid, offline still passes (R486)', () => {
+	assert.deepEqual(developerGateOf({ connected: false, statusKnown: false, account: undefined }), { state: 'loading', canRegister: undefined });
+	assert.deepEqual(developerGateOf({ connected: false, statusKnown: false, account: saas({ id: 'org-unheard', developerId: 'acme', permissions: [] }) }), { state: 'loading', canRegister: undefined });
+	assert.deepEqual(developerGateOf({ connected: false, statusKnown: true, account: undefined }), { state: 'pass', canRegister: undefined });
+	assert.deepEqual(developerGateOf({ connected: false, account: undefined }), { state: 'pass', canRegister: undefined }, 'absent counts as known');
+});
+
 test('developerGateOf: connected with no account delivered yet is loading (no product UI before the account is known)', () => {
 	assert.deepEqual(developerGateOf({ connected: true, account: undefined }), { state: 'loading', canRegister: undefined });
 	assert.deepEqual(developerGateOf({ connected: true, account: null }), { state: 'loading', canRegister: undefined });

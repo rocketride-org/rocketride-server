@@ -68,9 +68,13 @@ export const AGENT_ORIGIN = 'agent';
  */
 const agentMarks = new WeakMap<IWorkspaceFileSystem, Set<string>>();
 
-/** A workspace path spelled one way for the marks: `/` separators, no slash at either end. */
+/**
+ * A workspace path spelled one way for the marks: `/` separators, no slash at either end, in lower case. A
+ * case-insensitive store (a local Windows or macOS folder) opens `Apps/X` as `apps/x`, so a mark must match
+ * either spelling; on a case-sensitive store the fold only makes a look-alike path ask too, never run free (R448).
+ */
 function markPath(path: string): string {
-	return path.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+	return path.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').toLowerCase();
 }
 
 /**
