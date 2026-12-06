@@ -49,7 +49,13 @@ from neo4j.exceptions import Neo4jError, ServiceUnavailable
 
 from rocketlib import error, warning
 
-from ai.common.graph import GraphGlobalBase, is_cypher_safe, max_execute_rows, strip_cypher_literals
+from ai.common.graph import (
+    GraphGlobalBase,
+    check_read_cypher,
+    extra_read_procedures,
+    max_execute_rows,
+    strip_cypher_literals,
+)
 
 DEFAULT_URI = 'neo4j://localhost:7687'
 DEFAULT_DATABASE = 'neo4j'
@@ -134,17 +140,19 @@ class IGlobal(GraphGlobalBase):
         """Execute a read-only Cypher query and return rows as plain dicts.
 
         Unlike FalkorDB's GRAPH.RO_QUERY, Bolt has no server-side read-only
-        execution mode for a standalone instance: READ access only guarantees
-        routing to a replica in a cluster. The is_cypher_safe gate is therefore
-        the primary defence here, not just defence-in-depth.
+        execution mode for a standalone instance: READ access guarantees routing
+        to a replica in a cluster, and it is not proven that it refuses an APOC
+        write. The check_read_cypher check is therefore the defence here, not
+        just defence-in-depth.
 
         With ``limit`` set the caller wants truncation detection, so return one
         row past it (still bounded by ``read_row_cap``); with no limit (the lane
         path) fall back to the ``read_row_cap`` ceiling. The ceiling is the
         call's: ``settings`` is the calling instance's ``self.settings``.
         """
-        if not is_cypher_safe(query):
-            raise ValueError('Refusing to execute unsafe (write/admin) Cypher statement')
+        refused = check_read_cypher(query, 'neo4j', extra_read_procedures(settings))
+        if refused:
+            raise ValueError(f'Refusing to execute unsafe (write/admin) Cypher statement: {refused}')
 
         row_cap = self.read_row_cap(settings)
         cap = row_cap if limit is None else min(int(limit), row_cap) + 1

@@ -37,7 +37,7 @@ Session discipline: the cloud endpoint is a transaction-mode pooler, so every
 query runs inside one transaction whose settings are ``SET LOCAL`` only (the
 translated plan carries them). The safe path additionally makes its
 transaction ``READ ONLY`` — server-side write protection, with the base's
-``is_cypher_safe`` regex and the layer's semantic firewall as defence-in-depth.
+``check_read_cypher`` and the layer's semantic firewall as defence-in-depth.
 One transaction per call: every path commits or rolls back before it returns.
 Every binding of the control shares the one connection, and a commit ends
 whatever transaction is open on it, so each transaction holds the

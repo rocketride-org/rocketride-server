@@ -414,6 +414,41 @@ def test_query_rejects_bad_params_without_touching_client():
     assert graph.calls == []
 
 
+def test_query_refuses_a_write_while_writes_are_off():
+    """With allow_writes off the read check refuses the write before the server sees it."""
+    graph = _FakeGraph()
+    inst = _instance(_FakeGlobal(graph, allow_writes=False))
+    out = inst.query({'cypher': "CALL apoc.cypher.runWrite('MATCH (n) DETACH DELETE n', {})"})
+    assert 'write or admin' in out['error']
+    assert out['rows'] == []
+    assert graph.calls == []
+
+
+def test_a_caller_cannot_add_read_procedures():
+    """extra_read_procedures is config only: the same key in the tool arguments is ignored."""
+    graph = _FakeGraph()
+    inst = _instance(_FakeGlobal(graph))
+    out = inst.query({'cypher': 'CALL algo.pageRank()', 'extra_read_procedures': ['algo.pageRank']})
+    assert 'algo.pageRank' in out['error']
+    assert graph.calls == []
+
+
+def test_query_runs_a_procedure_the_operator_listed():
+    graph = _FakeGraph()
+    glb = _FakeGlobal(graph)
+    glb.call['extra_read_procedures'] = ['algo.pageRank']
+    _instance(glb).query({'cypher': 'CALL algo.pageRank()'})
+    assert [c[0] for c in graph.calls] == ['ro_query']
+
+
+def test_get_query_refuses_an_unlisted_procedure():
+    inst = _instance(_FakeGlobal(_FakeGraph()))
+    inst._buildQueryOnce = lambda *a, **k: {'isValid': True, 'query': 'CALL apoc.meta.schema()'}
+    out = inst.get_query({'question': 'what is the schema?'})
+    assert out['valid'] is False
+    assert 'apoc.meta.schema' in out['error']
+
+
 def test_query_returns_error_dict_on_redis_error():
     graph = _FakeGraph(raise_error=mod.RedisError('bad cypher'))
     inst = _instance(_FakeGlobal(graph))
@@ -700,7 +735,8 @@ def test_get_query_surfaces_explain_failure_as_error_not_prose():
     out = inst.get_query({'question': 'broken'})
 
     assert out['valid'] is False
-    assert out.get('error')  # not swallowed into an 'answer' field
+    assert 'syntax error' in out['error']  # EXPLAIN's error, fed back on each attempt
+    assert [c[0] for c in graph.calls] == ['explain', 'explain']
     assert 'answer' not in out
 
 

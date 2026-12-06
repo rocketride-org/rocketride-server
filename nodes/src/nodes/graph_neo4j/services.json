@@ -155,6 +155,13 @@
 			"param": true,
 			"tool": false,
 			"description": "Upper cap on rows returned by raw Cypher execution (the execute tool and QuestionType.EXECUTE). A result over the cap fails and its statement is rolled back, so nothing of it is saved; Neo4J commits a batched statement (CALL { ... } IN TRANSACTIONS) batch by batch, so the cap cannot undo it. Generated read queries are cut at this cap too."
+		},
+		"graph_neo4j.extra_read_procedures": {
+			"type": "array",
+			"title": "Extra read procedures",
+			"description": "Exact procedure names, such as gds.pageRank.stream, that generated read queries may CALL besides the built-in read list (db.labels, db.schema.*, fulltext and vector index queries). No wildcards. Only list procedures that do not write.",
+			"default": [],
+			"item": { "name": "procedure", "type": "string" }
 		}
 	},
 	//
@@ -183,7 +190,8 @@
 		"graph_neo4j.database",
 		"graph_neo4j.max_attempts",
 		"graph_neo4j.allow_execute",
-		"graph_neo4j.max_execute_rows"
+		"graph_neo4j.max_execute_rows",
+		"graph_neo4j.extra_read_procedures"
 	],
 	"legacy": {
 		"selector": "profile",
