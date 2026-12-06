@@ -5385,4 +5385,119 @@ Text registeredType() {
     return (*schemas)["services"].getMemberNames().front();
 }
 
+//-----------------------------------------------------------------------------
+// THE GATE for removing the secureParameters sealing: every live secret field
+// a shipped node still declares.
+//
+// This walks the REGISTERED map (def->secureParameters, SECURE entries), which
+// is the very thing encryptSection iterates when it lifts a value out of a
+// config. That matters: a walk of the service FILES misses a secret declared
+// in a differently-named file (services.sharepoint.json) and one inherited
+// through a base definition (llm_bedrock's aws.*, pinecone's and weaviate's
+// vector.apikey), and both are registered here all the same.
+//
+// Once the sealing is gone, nothing moves a declared secret out of a config:
+// every path below would be saved, echoed by validate and written to the task
+// file in plain text. So emptying `allowed` is the gate on that removal, and
+// with it empty this case asserts that no shipped node declares one. A path
+// that is NOT on the list fails now: either a node declared a new secret
+// field, or the list is stale.
+//-----------------------------------------------------------------------------
+TEST_CASE("store::Services::secretFieldsRemaining") {
+    auto schemas = IServices::getServiceSchemas(true);
+    REQUIRE_NO_ERROR(schemas);
+
+    // getServiceSchemas answers an ENVELOPE: the service types are the members
+    // of ["services"], never of the answer itself
+    const auto &byType = (*schemas)["services"];
+    REQUIRE(byType.isObject());
+
+    std::vector<Text> found;
+    for (const auto &type : byType.getMemberNames()) {
+        auto def = IServices::getServiceDefinition(Text{type});
+        if (!def) continue;
+        for (const auto &[path, kind] : (*def)->secureParameters)
+            if (kind == PARAM_TYPE::SECURE)
+                found.push_back(_ts(Text{type}, " ", path));
+    }
+    std::sort(found.begin(), found.end());
+
+    // The remaining list, readable off a run
+    for (const auto &row : found) WARN(row);
+
+    // Every live secret field a shipped node still declares. The conversion to
+    // credentials empties it; the removal opens when it is empty
+    // 56 paths, as the engine registers them today. The conversion to
+    // credentials empties this list; the removal opens when it is empty.
+    // ms-sharepointcpp is a C++ endpoint whose secret sits under
+    // parameters., which a walk of resolved properties does not reach
+    const std::vector<Text> allowed = {
+        "aparavi_aql password",
+        "db_arango token.token",
+        "db_arango userpass.password",
+        "db_clickhouse password",
+        "discord parameters.botToken",
+        "elasticsearch cloud-hosted.apikey",
+        "elasticsearch cloud-serverless.apikey",
+        "graph_falkordb password",
+        "graph_falkordb url.url",
+        "graph_neo4j token.token",
+        "graph_neo4j userpass.password",
+        "llm_bedrock accessKey",
+        "llm_bedrock secretKey",
+        "mcp_client sse.bearer",
+        "mcp_client streamable-http.bearer",
+        "memory_persistent redis.redis_password",
+        "mongodb+srv host",
+        "ms-sharepointcpp parameters.clientSecret",
+        "opensearch basic.password",
+        "pinecone apikey",
+        "telegram parameters.botToken",
+        "text-output parameters.password",
+        "tool_butterbase bearer",
+        "tool_daytona apikey",
+        "tool_excel service.clientSecret",
+        "tool_git ssh.sshKey",
+        "tool_git ssh.sshPassphrase",
+        "tool_git token.token",
+        "tool_github app.privateKey",
+        "tool_github credentialMap",
+        "tool_github pat.token",
+        "tool_guild apiKeyId",
+        "tool_guild apiKeySecret",
+        "tool_http_request api_key.authHeaderValue",
+        "tool_http_request basic.authPassword",
+        "tool_http_request bearer.authToken",
+        "tool_laserdata_memory cloud.connection_string",
+        "tool_laserdata_memory local.connection_string",
+        "tool_masky apikey",
+        "tool_mem0 api_key",
+        "tool_n8n apiKey",
+        "tool_n8n basic.webhookPassword",
+        "tool_n8n bearer.webhookToken",
+        "tool_n8n header.webhookHeaderValue",
+        "tool_n8n jwt.webhookToken",
+        "tool_onedrive service.clientSecret",
+        "tool_oura token",
+        "tool_outlook_calendar service.clientSecret",
+        "tool_outlook_mail service.clientSecret",
+        "tool_pipedrive apiToken",
+        "tool_redis password",
+        "tool_slack token",
+        "tool_slack webhookUrl",
+        "tool_tenki apikey",
+        "tool_word service.clientSecret",
+        "weaviate cloud.apikey",
+    };
+
+    std::vector<Text> unlisted;
+    for (const auto &row : found)
+        if (std::find(allowed.begin(), allowed.end(), row) == allowed.end())
+            unlisted.push_back(row);
+
+    INFO("secret fields declared: " << found.size() << ", not on the allow list: "
+                                    << unlisted.size());
+    CHECK(unlisted.empty());
+}
+
 }  // namespace
