@@ -146,6 +146,65 @@ CONST_TREE_PRICED = ('gpu_compute', 'gpu_memory')
 CONST_ADVISORY_PREFIXES = ('llm.',)
 
 
+def _finite(value: Any) -> Optional[float]:
+    """
+    A figure of an engine snapshot as a finite number, or None (R530).
+
+    A snapshot is JSON, so a figure can be anything JSON carries; only a
+    finite number is a figure. NaN, infinity, a number too large for a
+    float, text, null, a boolean or a container is None, never raised.
+
+    Args:
+        value: The figure as the snapshot carries it.
+
+    Returns:
+        The figure, or None.
+    """
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _finite_figures(figures: Any) -> Dict[str, float]:
+    """
+    A snapshot's figures by name, the ones that are not a finite number left out (R530).
+
+    Left out, never raised: a raise while one figure is read would leave the
+    rest of the snapshot untaken, every later tree's copy with it.
+
+    Args:
+        figures: A ``{name: figure}`` map from a snapshot (anything else is no figures).
+
+    Returns:
+        Finite figures by name.
+    """
+    if not isinstance(figures, dict):
+        return {}
+    taken: Dict[str, float] = {}
+    for name, value in figures.items():
+        number = _finite(value)
+        if number is not None:
+            taken[str(name)] = number
+    return taken
+
+
+def _whole_counts(counters: Any) -> Dict[str, int]:
+    """
+    A tree copy's counters as whole counts, the ones that are not a finite number left out (R530).
+
+    Args:
+        counters: The copy's counters.
+
+    Returns:
+        Counts by name.
+    """
+    return {name: int(number) for name, number in _finite_figures(counters).items()}
+
+
 def is_billable(name: str) -> bool:
     """
     Whether a metric name is on the allow-list (``CONST_BILLABLE_METRICS``).
@@ -1504,16 +1563,16 @@ class TaskMetrics:
         Args:
             metrics_dict: ``{"timers": {name: ms, ...}, "counters": {name: value, ...}, ...}``
         """
-        self._subprocess_timers = {str(k): float(v) for k, v in metrics_dict.get('timers', {}).items()}
-        self._subprocess_counters = {str(k): float(v) for k, v in metrics_dict.get('counters', {}).items()}
-        engine = metrics_dict.get('engine')
+        # Only finite figures are taken (R530): one that is not a number is left out, never raised
+        self._subprocess_timers = _finite_figures(metrics_dict.get('timers'))
+        self._subprocess_counters = _finite_figures(metrics_dict.get('counters'))
+        engine = _finite_figures(metrics_dict.get('engine'))
         if engine:
             # Snapshots can arrive out of order: an older one never takes the
             # engine's CPU back down, or a report in between would judge the
             # requests' figures (kept at their highest) against CPU the block
             # no longer shows
             for name, value in engine.items():
-                name, value = str(name), float(value)
                 self._engine_block[name] = max(value, self._engine_block.get(name, value))
             # The first figures once the pipeline is up are where the health
             # lines start: all it used before was starting up (node globals
@@ -1525,7 +1584,8 @@ class TaskMetrics:
                 self._seen_busy_ms = max(self._seen_busy_ms, self._engine_block.get('busy_cpu_ms', 0.0))
                 self._seen_children_ms = max(self._seen_children_ms, self._engine_block.get('children_cpu_ms', 0.0))
                 self._seen_unheld_ms = max(self._seen_unheld_ms, self._engine_block.get('unheld_busy_ms', 0.0))
-        self._merge_traces(metrics_dict.get('traces') or {})
+        traces = metrics_dict.get('traces')
+        self._merge_traces(traces if isinstance(traces, dict) else {})
         # After the trees: what they posted is what a shared engine's tokens show
         self._update_tokens()
 
@@ -2726,6 +2786,9 @@ class TaskMetrics:
                 trace_id = int(raw_id)
             except (TypeError, ValueError):
                 continue
+            # A copy that is not a map carries no figures (R530)
+            if not isinstance(bucket, dict):
+                continue
             if self._take_bucket(trace_id, bucket):
                 self._unclaimed.pop(trace_id, None)
             elif bucket.get('closed'):
@@ -2740,10 +2803,10 @@ class TaskMetrics:
             elif trace_id not in self._orphans:
                 # An open one comes again with the next snapshot; until then
                 # its figures so far are kept, at their highest
-                timers = bucket.get('timers') or {}
+                timers = _finite_figures(bucket.get('timers'))
                 held = self._unclaimed.setdefault(trace_id, {})
                 for name in CONST_SPLIT_TIMERS:
-                    held[name] = max(float(timers.get(name, 0.0)), held.get(name, 0.0))
+                    held[name] = max(timers.get(name, 0.0), held.get(name, 0.0))
         # The trees the server ended whose final copy is in now
         self._settle_trees()
 
@@ -2930,7 +2993,7 @@ class TaskMetrics:
         if final is None:
             # Given up, or past the window: nothing of it is booked again
             return
-        timers = {str(k): float(v) for k, v in (bucket.get('timers') or {}).items()}
+        timers = _finite_figures(bucket.get('timers'))
         risen = {name: ms for name, ms in timers.items() if ms > float(final.timers.get(name, 0.0))}
         if not risen:
             return
@@ -2966,8 +3029,8 @@ class TaskMetrics:
         """
         trees = {trace_id: dict(held) for trace_id, held in self._unclaimed.items()}
         for trace_id, (bucket, _arrived) in self._orphans.items():
-            timers = bucket.get('timers') or {}
-            trees[trace_id] = {name: float(timers.get(name, 0.0)) for name in CONST_SPLIT_TIMERS}
+            timers = _finite_figures(bucket.get('timers'))
+            trees[trace_id] = {name: timers.get(name, 0.0) for name in CONST_SPLIT_TIMERS}
         return trees
 
     def _settle_claim(self, trace_id: int, control: ControlUsage, key: str) -> None:
@@ -3063,8 +3126,8 @@ class TaskMetrics:
         # Running totals: snapshots can arrive out of order (several writers
         # send them), so an older one never takes a figure back down, which
         # the next report's CPU split would count again
-        timers = {str(k): float(v) for k, v in (bucket.get('timers') or {}).items()}
-        counters = {str(k): int(v) for k, v in (bucket.get('counters') or {}).items()}
+        timers = _finite_figures(bucket.get('timers'))
+        counters = _whole_counts(bucket.get('counters'))
         usage.timers = {k: max(timers.get(k, 0.0), float(usage.timers.get(k, 0.0))) for k in {*timers, *usage.timers}}
         usage.counters = {
             k: max(counters.get(k, 0), int(usage.counters.get(k, 0))) for k in {*counters, *usage.counters}
