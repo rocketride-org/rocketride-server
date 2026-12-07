@@ -1571,7 +1571,12 @@ export class StagedFileSystem implements IWorkspaceFileSystem, WorkspaceFs {
 							if (err instanceof Error && err.name === 'StagingConflictError') this.restoreDropped(dropped);
 							throw err;
 						} finally {
-							this.discarding = [];
+							// step: the guards stop counting these layers now; a subscriber hears it once (the
+							// last notify was sent while they were still counted)
+							if (this.discarding.length > 0) {
+								this.discarding = [];
+								this.notify();
+							}
 						}
 					},
 				};

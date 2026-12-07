@@ -456,6 +456,24 @@ test('during a discard on an unverified store the mode guard still sees the pend
 	assert.equal(ws.view.hasPendingChanges(), true, 'refused: the changes are pending again');
 });
 
+test('after a successful discard that leaves committed history, a subscriber hears that nothing is pending (R450)', async (t) => {
+	const store = flakyStore();
+	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => store.client);
+	const ws = await createWorkspace({ hostAppId: 'test.app', autoCommit: false, scope: { kind: 'team', teamId: 'r450-notify' } });
+	// step: committed history that a discard keeps (retained for Undo), then a pending change
+	await ws.view.write('apps/demo/kept.ts', 'kept');
+	await ws.view.commit({ retain: true });
+	await ws.view.write('apps/demo/pending.ts', 'pending');
+	let heard: boolean | undefined;
+	const off = ws.view.subscribe(() => {
+		heard = ws.view.hasPendingChanges();
+	});
+	await ws.view.discard();
+	off();
+	assert.equal(ws.view.hasPendingChanges(), false);
+	assert.equal(heard, false, 'the last notification a subscriber heard says nothing is pending');
+});
+
 test("first boot with the server unreachable fails the workspace (the host's error state), never opens an empty one that then writes over the pending changes (R450)", async (t) => {
 	const store = flakyStore();
 	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => store.client);
