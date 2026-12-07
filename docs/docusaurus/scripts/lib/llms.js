@@ -40,10 +40,10 @@ const SITE_IDENTITY = [
 	'Official identifiers (RocketRide is sometimes written "Rocket Ride"):',
 	'',
 	'- GitHub: https://github.com/rocketride-org/rocketride-server (organization rocketride-org, default branch develop).',
-	'- Packages: `pip install rocketride` on PyPI and `npm install rocketride` on npm.',
+	'- Packages: `pip install rocketride` on PyPI (Python 3.10 or newer) and `npm install rocketride` on npm.',
 	'- Domains: rocketride.ai (site), docs.rocketride.ai (docs), cloud.rocketride.ai (RocketRide Cloud), ' +
 		'api.rocketride.ai/mcp (hosted MCP server).',
-	'- Not ours: the domain rocketride.io and the GitHub organization rocketride-ai.',
+	'- The open source code lives only in rocketride-org. The domain rocketride.io is not ours.',
 ];
 // How agents read this site. Every page has a Markdown twin; there is no
 // content negotiation (the host is static), so the twin is addressed by URL.
