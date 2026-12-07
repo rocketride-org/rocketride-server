@@ -53,7 +53,7 @@ curl http://localhost:5565/version
 
 The engine's data volume is `/opt/data`, and it must be writable by uid 1000. Back up that volume and your `.pipe` files.
 
-Keep every `.pipe` file in git. In a test on this image, a deploy version added with `rocketride deploy add` and published with `--deploy-to @me` was gone after `docker compose down` and `docker compose up -d`, even though the `rocketride-data` volume was kept: `rocketride deploy list` answered `No deployments found`. The volume itself was empty. Until you have confirmed otherwise on your engine version, treat the deploy registry as something you re-create from the files in git, and check after a restart. The [IDE-to-production guide](/guides/ide-to-production#6-deploy-it) shows the deploy commands.
+Keep every `.pipe` file in git. In a test on this image, a deploy version added with `rocketride deploy add` and published with `--deploy-to @me` was gone after `docker compose down` and `docker compose up -d`, even though the `rocketride-data` volume was kept: `rocketride deploy list` answered `No deployments found`. The volume itself was empty. Until you have confirmed otherwise on your engine version, treat the deploy registry as something you re-create from the files in git, and check after a restart. The [Take an agent to production](/guides/ide-to-production#6-deploy-it) guide shows the deploy commands.
 
 ## 4. Models
 
