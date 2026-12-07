@@ -148,11 +148,13 @@ CONST_ADVISORY_PREFIXES = ('llm.',)
 
 def _finite(value: Any) -> Optional[float]:
     """
-    A figure of an engine snapshot as a finite number, or None (R530).
+    A figure of an engine snapshot as a finite, non-negative number, or None (R530).
 
     A snapshot is JSON, so a figure can be anything JSON carries; only a
-    finite number is a figure. NaN, infinity, a number too large for a
-    float, text, null, a boolean or a container is None, never raised.
+    finite number that is not negative is a figure (the engine writes no
+    other: ``ai.web.metrics`` books milliseconds and counts that are
+    non-negative). NaN, infinity, a negative number, a number too large for
+    a float, text, null, a boolean or a container is None, never raised.
 
     Args:
         value: The figure as the snapshot carries it.
@@ -166,7 +168,7 @@ def _finite(value: Any) -> Optional[float]:
         number = float(value)
     except (TypeError, ValueError, OverflowError):
         return None
-    return number if math.isfinite(number) else None
+    return number if math.isfinite(number) and number >= 0 else None
 
 
 def _finite_figures(figures: Any) -> Dict[str, float]:

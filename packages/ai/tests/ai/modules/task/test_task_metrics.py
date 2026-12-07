@@ -3797,6 +3797,27 @@ def test_a_snapshot_with_one_bad_tree_bills_the_other_trees_exactly_as_without_i
     assert bad == []
 
 
+def test_a_negative_figure_is_left_out_like_any_other_that_is_not_a_figure(fake_psutil, no_gpu, monkeypatch):
+    """R530: the engine writes no negative timer or count, so a negative one is left out, in a tree copy and the engine block."""
+    tm, _, posts = _engine_metrics(fake_psutil, {1: 'a'})
+    snapshot = _snapshot(0.0, 0.0)
+    snapshot['engine'] = {'busy_cpu_ms': -50.0, 'children_cpu_ms': 0.0}
+    snapshot['traces'] = {
+        '1': {
+            'timers': {'gpu_compute': 200.0, 'cpu_child': -7.0},
+            'counters': {_LLM_INPUT: -5, 'calls': 2},
+            'closed': True,
+        }
+    }
+
+    tm.merge_subprocess_metrics(_ended(tm, snapshot))
+
+    assert tm._engine_block['busy_cpu_ms'] == 0.0  # the start snapshot's value stands
+    assert 'cpu_child' not in tm._final_usage[1].timers
+    assert tm._final_usage[1].counters == {'calls': 2}
+    assert _taken(posts) == [('a', {'tokens': 1.0}, 0)]
+
+
 def test_a_tree_whose_pricing_fails_still_shows_its_llm_counts(fake_psutil, no_gpu, monkeypatch):
     """CodeRabbit (#3781, AaL6E): the rates cannot be read when the tree is final; its LLM counts are shown all the same."""
     errors = []
