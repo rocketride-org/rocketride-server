@@ -28,7 +28,7 @@ import { StagingConflictError, StagingStore } from 'shared/modules/vfs/staging';
 import { createDocs, destroyDocs } from '../../../docs';
 import { fileDocument } from '../fileDocument';
 import { openWorkspaceFile } from './openWorkspaceFile';
-import { createWorkspace, dismissScopeSwitchLoss, documentsBinding, isWritable, lossAfterDismiss, mergeScopeSwitchLoss, peekScopeSwitchLoss, scopeSwitchLossMessage, STAGING_CHECK_TIMEOUT_MS, stagingScopeKey, takeScopeSwitchLoss, toScopedStorePath } from './workspace';
+import { createWorkspace, dismissScopeSwitchLoss, documentsBinding, isWritable, lossAfterDismiss, mergeScopeSwitchLoss, peekScopeSwitchLoss, scopeSwitchLossMessage, STAGING_CHECK_TIMEOUT_MS, stagingScopeKey, toScopedStorePath } from './workspace';
 import type { Workspace, WorkspaceScope } from './workspace';
 import type { Layer } from 'shared/modules/vfs/stagedFileSystem';
 
