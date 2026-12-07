@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV15 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-07T00:26:40.217Z
-// Source commit: c8a0dea0a3905b312d67bd87a8ed96268254a748
+// Generated:     2026-12-07T03:25:58.602Z
+// Source commit: b6a3dba7f5d190831626aef9542ce1e395c41920
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -2545,6 +2545,66 @@ export interface SchedulePreview {
  * SOFTWARE.
  */
 /**
+ * Types of the doors' on-demand Test (`rrext_doors_probe`, R7 B17).
+ */
+/** The door a probe tests: the database, vector or graph door of the RocketRide cloud database nodes. */
+export type DoorKind = "database" | "vector" | "graph";
+/** What a probe asks: the door, the scope word as the node's settings hold it, and (the graph door) the graph. */
+export interface DoorProbeParams {
+    /** The door to test. */
+    door: DoorKind;
+    /** The scope word (`@org`, `@team`, `@me`, `@<team name>`, or empty for the caller's own); omitted, the server's default, `@org`. */
+    scope?: string;
+    /** The graph whose existence the graph door checks; absent, none is checked. */
+    graph?: string;
+}
+/** One check of a probe, in order: the reach, then pgvector or Apache AGE, then the graph. */
+export interface DoorProbeRow {
+    /** The scope word the check ran for. */
+    scope?: string;
+    /** Whether it passed. */
+    ok: boolean;
+    /** What it found, in words a person reads; never a DSN, host, address, port, role or database name. */
+    message: string;
+}
+/**
+ * The result of a probe: the shape of a credential's test (`CredentialTestResult`),
+ * so the same view shows either.
+ */
+export interface DoorProbeResult {
+    /** Whether every check passed (no verdict when `available` is false). */
+    ok: boolean;
+    /** False only when the server runs no doors listener; absent counts as available. */
+    available?: boolean;
+    /** A one-line summary in words a person reads. */
+    message?: string;
+    /** One per check, in order. */
+    results?: DoorProbeRow[];
+}
+/**
+ * MIT License
+ *
+ * Copyright (c) 2026 Aparavi Software AG
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all
+ * copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ */
+/**
  * Run-log type definitions for the RocketRide TypeScript SDK.
  *
  * A task's run log is ONE continuous JSONL event stream per identity;
@@ -3572,7 +3632,7 @@ export interface DashboardTask {
     source: string;
     /** Provider name. */
     provider: string;
-    /** 'launch' or 'execute'. */
+    /** 'execute': every task starts by execute. */
     launchType: string;
     /** Unix timestamp when task was created. */
     startTime: number;
@@ -5711,6 +5771,21 @@ declare class CredentialsApi {
      * @param credentialId - The credential's id, from {@link list}.
      */
     delete(credentialId: string): Promise<void>;
+}
+declare class DoorsApi {
+    /** @param client - The parent RocketRideClient that owns this namespace. */
+    constructor(client: RocketRideClient);
+    /**
+     * Tests one door for the signed-in person: the scope word is resolved as
+     * their own request (their personal database, home team, org or a team they
+     * are a member of), the target authorized, and the checks run once.
+     *
+     * @param params - The door, the scope word and, for the graph door, the graph.
+     * @returns One row per check in order (reach, then pgvector or Apache AGE, then
+     *          the graph), and `ok` when all passed; a refused scope is one failing row.
+     *          `available: false` when the server runs no doors listener.
+     */
+    probe(params: DoorProbeParams): Promise<DoorProbeResult>;
 }
 /**
  * Constructor shape of the `Sequelize` class, injected by the caller so the
@@ -8618,6 +8693,17 @@ export declare class RocketRideClient extends DAPClient {
      * ```
      */
     get credentials(): CredentialsApi;
+    /**
+     * Lazily-initialised doors API namespace: the on-demand Test of the
+     * RocketRide cloud database nodes' doors, for the signed-in person.
+     *
+     * @example
+     * ```typescript
+     * const result = await client.doors.probe({ door: 'graph', scope: '@org', graph: 'rocketride' });
+     * if (!result.ok) console.log(result.results?.find((row) => !row.ok)?.message);
+     * ```
+     */
+    get doors(): DoorsApi;
     /**
      * Lazily-initialised database API namespace.
      *
@@ -15798,6 +15884,44 @@ export interface IBannerProps {
  * @returns The banner element.
  */
 export declare function Banner({ variant, children }: IBannerProps): React$1.ReactElement;
+/** One target's (a database's, a bucket's) outcome within a test. */
+export interface IConnectionTestRow {
+    /** The target it was run for; absent for a type with no targets. */
+    scope?: string;
+    /** Which user a database login was tested as: the connection's (`write`) or its read-only user (`read`). */
+    tier?: "write" | "read";
+    /** Whether it passed. */
+    ok: boolean;
+    /** What it found, in words a person reads: never a server's own message or a secret. */
+    message: string;
+    /** Whether pgvector is installed in the database (a Postgres connection's test reports it). */
+    pgvector?: boolean;
+}
+/** A test's result: one cheap request to the provider. */
+export interface IConnectionTestResult {
+    /** Whether the provider accepted it (no verdict when `available` is false). */
+    ok: boolean;
+    /** Whether a test exists for it at all; absent counts as available. */
+    available?: boolean;
+    /** What the test found, in words a person reads. */
+    message?: string;
+    /** One per target and tier, in order; absent when the server sent none. */
+    results?: IConnectionTestRow[];
+}
+/** Props for {@link ConnectionTestView}. */
+export interface IConnectionTestViewProps {
+    /** The connection type's display word. */
+    typeLabel: string;
+    /** What the test returned. */
+    result: IConnectionTestResult;
+}
+/**
+ * Draws a test's outcome.
+ *
+ * @param props - {@link IConnectionTestViewProps}.
+ * @returns The outcome.
+ */
+export declare function ConnectionTestView({ typeLabel, result }: IConnectionTestViewProps): React$1.ReactElement;
 /** Props for the {@link InputField} component — all standard `<input>` props. */
 export type IInputFieldProps = React$1.InputHTMLAttributes<HTMLInputElement>;
 /**
@@ -17990,6 +18114,22 @@ export interface IService {
     content?: string;
     /** Whether this service should receive focus in the catalog. */
     focus?: boolean;
+    /** The node's on-demand door Test, when it declares one (see {@link IServiceProbe}). */
+    probe?: IServiceProbe;
+}
+/**
+ * A node's on-demand door Test (`"probe"` in its services.json, R7 B17): the
+ * door it reaches and the config keys that hold its scope word and, on the
+ * graph door, its graph name. The configuration panel offers a Test for a
+ * node that declares one; it never runs at save or validate.
+ */
+export interface IServiceProbe {
+    /** The door the node reaches. */
+    door: "database" | "vector" | "graph";
+    /** The config key (the leaf's path) holding the scope word. */
+    scope: string;
+    /** The config key holding the graph name: the graph door only. */
+    graph?: string;
 }
 /** Dictionary of service definitions keyed by provider name. */
 export interface IServiceCatalog {
@@ -19630,6 +19770,7 @@ export declare const shellApi: {
     readonly PUBLIC_NAME_PATTERN: RegExp;
     readonly publicNameProblem: typeof publicNameProblem;
     readonly readmeImageAllowed: typeof readmeImageAllowed;
+    readonly ConnectionTestView: typeof ConnectionTestView;
     readonly BxPlusSquare: IconComponent;
     readonly BxPlusSquareSolid: IconComponent;
     readonly BxLock: IconComponent;

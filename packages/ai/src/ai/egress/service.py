@@ -47,6 +47,9 @@ open egress. Both ask one :class:`~ai.egress.identity.CachedIdentity` over a
 :class:`~ai.egress.task_identity.TaskIdentity`. Starting it holds the relays'
 libraries' loggers (httpx, httpcore, hpack, grpc and the rest) at WARNING and
 redacts what they log (:mod:`ai.egress.http_logs`, R287 follow-up), and starts the WebSocket relay only on an httpcore it was tested with (R287).
+Given the server's engines (``engine_of``), it also opens the doors listener
+(:mod:`ai.egress.doors.service`, R7 §7.2), whose handles close when the engine's
+token is revoked.
 
 Only the spawn runtime is wired: docker and k8s add the address map and, under
 k8s, TLS with our CA (plan §2, §3) when they are, and the authority their
@@ -69,6 +72,9 @@ from ai.connections.upstream import create_upstream_client
 from .connect import TypeConnectPolicy, connect_handler, default_checker
 from .credential_types import CredentialTypes, credential_types
 from .core import DEFAULT_WORKERS, ProxyCore, ProxyCoreError
+from .doors import pg_gate
+from .doors import service as doors_service
+from .doors.service import DoorsService
 from .grpc_relay import GrpcRelay, upstream_context
 from .http_logs import UntestedHttpcore, check_httpcore, quiet_http_logs
 from .http_relay import Meter, TlsClients, create_http_app
@@ -82,9 +88,10 @@ from .task_identity import AccountStore, BindingOf, Holds, TaskIdentity
 from .ws_relay import SocketCuts, install_websocket_relay
 
 #: The listeners this service opens; a configured port is used as is, else the system picks one.
-#: The gRPC listener (E4) opens only when a served type's transport is grpc, and
-#: a login-lane listener (postgres, mysql, mariadb) only when a served type speaks its protocol.
-LISTENERS = ('http', 'connect', 'grpc', *SERVED_PROTOCOLS)
+#: The gRPC listener opens only when a served type's transport is grpc, a
+#: login-lane listener (postgres, mysql, mariadb) only when a served type speaks
+#: its protocol, and the doors listener (R7) only when the server names its engines.
+LISTENERS = ('http', 'connect', 'grpc', 'doors', *SERVED_PROTOCOLS)
 
 #: Seconds a grant or an engine's recognition is kept (plan §2: a decrypted key
 #: sits in memory for at most 60 s).
@@ -194,6 +201,9 @@ def _terminator(protocol: str, lane: LoginLane) -> Any:
 
 _log = logging.getLogger(__name__)
 
+#: Why the doors do not open when the service is started from no running loop: they decide on the server's loop.
+DOORS_NEED_THE_SERVER_LOOP = "the doors decide on the server's loop: start the egress service from it"
+
 
 def _refused_ranges(ranges: Iterable[str]) -> Tuple[str, ...]:
     """
@@ -261,6 +271,7 @@ class EgressService:
         allow_private: bool = False,
         hosted: bool = False,
         extra_refused: Iterable[str] = (),
+        engine_of: Optional[Callable[[str], Any]] = None,
     ) -> None:
         """
         Args:
@@ -293,12 +304,19 @@ class EgressService:
                 either way.
             hosted: True on the hosted server: the login lane reaches a public
                 database over ``verify-full`` TLS only, whatever the connection's
-                ``sslmode`` says (R75).
+                ``sslmode`` says (R75), and so does a door's PostgreSQL gate
+                (:func:`~ai.egress.doors.pg_gate.set_hosted`).
             extra_refused: The cluster's own ranges (its pods and services),
                 as CIDR blocks: refused as an upstream address on every lane
                 (the HTTP and WebSocket relays, the CONNECT listener and the
                 login lane) even where private addresses are allowed (R98
                 item 32). The hosted server passes them.
+            engine_of: The ``TaskEngine`` of an engine launch's id (the id
+                ``register_engine`` was given), or None once it ended; called
+                on the server's loop. With it the doors listener (R7 §7.2)
+                opens, its handles decided on the loop ``start`` is called
+                from; without it there is none, and an engine's task file
+                names no ``doors`` port.
 
         Raises:
             ValueError: ``ports`` names a listener this service does not open,
@@ -342,6 +360,10 @@ class EgressService:
         self._tls_clients: Optional[TlsClients] = None
         # The WebSocket relay's sockets whose key went in the handshake, so a cut closes them (R328)
         self._sockets: Optional[SocketCuts] = None
+        # The doors listener (R7): its service and its idle sweep, when the server names its engines
+        self._engine_of = engine_of
+        self._doors: Optional[DoorsService] = None
+        self._doors_sweeper: Optional[asyncio.Task] = None
 
     # ==== Lifecycle ===================================================================
 
@@ -364,6 +386,11 @@ class EgressService:
             # The operator's outbound proxy (R368), read once: every upstream connection goes through it,
             # on a hosted server too (Rod's decision a, upstream_proxy.HONOURED_WHEN_HOSTED)
             proxy = proxy_settings()
+            # The loop the server starts the proxy from: where the doors decide on bindings and the account
+            try:
+                server_loop: Optional[asyncio.AbstractEventLoop] = asyncio.get_running_loop()
+            except RuntimeError:
+                server_loop = None
             core = self._core = ProxyCore(workers=self._workers, name='egress')
             _raise_open_files()
 
@@ -516,6 +543,34 @@ class EgressService:
                     logins[protocol] = core.add_tcp_listener(
                         protocol, terminator.handle, login_host, self._configured[protocol]
                     )
+
+                # Step 7: the doors listener (R7 §7.2), when the server names its
+                # engines: the token proven by the same identity, the handles
+                # decided on the server's loop, their backends on the worker
+                # pool; its idle sweep on the proxy's loop, and the server's
+                # end calls (doors.service.end_binding / end_engine) reach it
+                doors_port: Dict[str, int] = {}
+                if self._engine_of is not None:
+                    # The doors decide on bindings and ask the account on the server's loop: started from no loop,
+                    # they would decide on the proxy's thread instead, so they do not open
+                    if server_loop is None:
+                        raise ProxyCoreError(DOORS_NEED_THE_SERVER_LOOP)
+                    doors = self._doors = DoorsService(
+                        identity=self._identity, engine_of=self._engine_of, server_loop=server_loop
+                    )
+                    # A door's PostgreSQL gate reaches a public database as the login lane does: verify-full on
+                    # the hosted server, whatever its DSN's sslmode (R75). Said once the doors exist, so a
+                    # failure building them leaves nothing said (the gate keeps the hosted rule)
+                    pg_gate.set_hosted(self._hosted)
+                    doors_port['doors'] = core.add_tcp_listener(
+                        'doors', doors.serve, login_host, self._configured['doors']
+                    ).port
+
+                    async def start_doors_sweeper() -> asyncio.Task:
+                        return asyncio.get_running_loop().create_task(doors.sweep_forever())
+
+                    self._doors_sweeper = core.call(start_doors_sweeper(), _CALL_WAIT)
+                    doors_service.install(doors, core.loop)
             except BaseException:
                 self._shutdown()
                 raise
@@ -523,6 +578,7 @@ class EgressService:
                 'http': http.port,
                 'connect': connect.port,
                 **grpc_port,
+                **doors_port,
                 **{protocol: listener.port for protocol, listener in logins.items()},
             }
 
@@ -540,14 +596,30 @@ class EgressService:
         """Close the clients, then stop the core; the caller holds the lifecycle lock."""
         # Step 1: nothing running
         core, clients, sweeper, tls_clients = self._core, self._clients, self._sweeper, self._tls_clients
+        doors, doors_sweeper = self._doors, self._doors_sweeper
         self._core, self._clients, self._ports, self._sweeper = None, (), {}, None
         self._lane, self._grpc, self._sockets, self._tls_clients = None, None, None, None
+        self._doors, self._doors_sweeper = None, None
+        if doors is not None:
+            doors_service.install(None)
+            # Not said again: a gate opened after the stop takes the hosted rule (fails closed)
+            pg_gate.set_hosted(None)
         if core is None:
             return
 
-        # Step 2: the sweeper, cancelled on its own loop before the loop stops
+        # Step 2: the sweepers, cancelled on their own loop before the loop stops
         if sweeper is not None:
             core.call_soon(sweeper.cancel)
+        if doors_sweeper is not None:
+            core.call_soon(doors_sweeper.cancel)
+
+        # Step 2b: every door handle closed, rolling back, before the pool goes; a close that fails or runs past
+        # its wait is logged (the stop goes on: the handles' connections end with the pool)
+        if doors is not None:
+            try:
+                core.call(doors.aclose(), _CALL_WAIT)
+            except Exception as error:  # noqa: BLE001 - its type is logged; the stop goes on
+                _log.warning('The doors did not close every handle at the stop: %s', type(error).__name__)
 
         # Step 3: the clients, so a long stream still open ends now
         # rather than holding the listener's close for its full wait: the
@@ -703,6 +775,11 @@ class EgressService:
                 sockets.close_engine(key)
             else:
                 sockets.close_control(key)
+
+        # Step 5: a revoked engine's door handles close, rolling back, and its doors connections drop (R7)
+        doors = self._doors
+        if doors is not None and kind == 'engine':
+            doors.end_engine_now(key)
 
     def forget_row(self, row_id: str) -> None:
         """

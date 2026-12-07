@@ -48,8 +48,9 @@ inherit the engine's full environment, only an allowlist:
 - every `ROCKETRIDE_` variable (on a hosted engine, every one whose name does
   not look like a secret; below) except three the engine removes:
   `ROCKETRIDE_DB_DSNS`, `ROCKETRIDE_DB_DSN`, and `ROCKETRIDE_DB_RESOLVE_ERROR`.
-  A task that uses a RocketRide database node then gets `ROCKETRIDE_DB_DSNS`,
-  holding the DSN of each database the run was approved for.
+  No database credential or DSN reaches a task: the three RocketRide database
+  nodes reach their database through the server's doors, and the server runs
+  every statement.
   Any other `ROCKETRIDE_DB_*` name passes through like the rest, except the
   data-core broker's retired `ROCKETRIDE_DB_BROKER_URL` and
   `ROCKETRIDE_DB_BROKER_TOKEN` spellings (below).

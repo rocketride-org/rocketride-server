@@ -103,9 +103,13 @@ request, never across an organization.
   the organization); `@team` and `@org` where the rung has them, `@me` only on
   a person's, never a team name.
 
-A node chooses another scope with `self.state.at('@team')` or
-`self.files.at('@org')`; a files path may also begin with the word
-(`@team/reports/q3.txt`).
+A node chooses another scope with `self.state.team`, `self.files.org` or
+`.scope(word)`, such as `self.state.scope('@Development')` (`at(word)` is the
+same call on these two doors); a files path
+may also begin with the word (`@team/reports/q3.txt`). The managed database
+nodes reach their database through three more doors resolved the same way
+(`self.database`, `self.vector`, `self.graph`); their `scope` setting is the
+word they pass.
 
 - **State** is one pool per scope: up to 64 keys shared by every node of
   every pipeline that reaches the scope, with no pipeline address and no node
@@ -856,9 +860,11 @@ All three share the shape: `questions` in; `table`, `text`, `answers` out; an `l
 connection is REQUIRED (it crafts Cypher from the question). Config is profile-based —
 `graph_falkordb` profile `default` takes `host`, `port`, `graph`, and a `db_description`
 (describe the schema so the LLM writes good Cypher); `graph_neo4j` defaults
-`database: "neo4j"`; `rocketride_graph` requires a configured RocketRide database broker,
-available on RocketRide Cloud or a self-hosted engine configured with that broker. It takes
-no database connection settings in the pipeline. Their classType also includes `tool`, so
+`database: "neo4j"`; `rocketride_graph` takes no database connection settings, only a `scope`
+naming whose managed database it queries (ROCKETRIDE_COMPONENT_REFERENCE.md, "RocketRide Cloud
+Database Nodes"). It needs PostgreSQL with Apache AGE: RocketRide Cloud, or a self-hosted
+server with `RR_DB_BROKER_URL` and `RR_DB_BROKER_TOKEN` set; without them every call is
+refused. Their classType also includes `tool`, so
 an agent can control a graph store as a tool instead.
 
 **Writing to a graph store** goes through its `execute` tool (node config
@@ -1265,10 +1271,13 @@ inventories, transactions → relational (give the LLM a good `db_description`).
 relationships → graph — noting the graph nodes only QUERY a graph; to build one from text,
 use `tool_cognee` (Pattern 22). The families compose: an agent can control any of these as
 tools, so RAG plus a `db_postgres` tool on one agent is a common shape. The built-in
-`rocketride_sql`, `rocketride_vector` and `rocketride_graph` variants require a configured
-RocketRide database broker, on RocketRide Cloud or a self-hosted engine configured with
-that broker. They take no database connection settings in the pipeline; being built in
-does not make a database available on an unconfigured local engine. For your own database,
+`rocketride_sql`, `rocketride_vector` and `rocketride_graph` variants take no database
+connection settings in the pipeline, only a `scope` (default `@org`) naming whose managed
+database they use; the server picks the database and runs every statement, and no
+connection string reaches the task (ROCKETRIDE_COMPONENT_REFERENCE.md, "RocketRide Cloud
+Database Nodes"). On RocketRide Cloud they use PostgreSQL. A self-hosted server without a
+database broker serves `rocketride_sql` and `rocketride_vector` from a SQLite file per scope
+and refuses `rocketride_graph`. For your own database,
 use `db_postgres` for SQL, PostgreSQL (pgvector), provider `postgres`, for vectors, or
 `graph_neo4j` / `graph_falkordb` for graphs.
 
@@ -1385,8 +1394,8 @@ For a no-RAG chat, drop `embedding_transformer_1`, `qdrant_1`, and `prompt_1` an
 - One ENGINE serves every control of one shape: your spec runs share your own engine per
   shape (a `threads`/`args` value off the server's policy gets an engine of its own), and a
   published pipe's callers share one engine per shape, each with their own configuration
-  (ROCKETRIDE_CONCEPTS.md, "Engines are shared by shape"). A listener or poller source, or a
-  RocketRide cloud database node, keeps an engine per owner on every rung.
+  (ROCKETRIDE_CONCEPTS.md, "Engines are shared by shape"). A listener or poller source keeps
+  an engine per owner on every rung; a RocketRide cloud database node does not.
 - **Never block the async event loop** (`input()`, `readFileSync()`, `time.sleep()`): a
   blocked loop starves the websocket keepalive and the connection dies after ~60s idle with
   `Connection closed` / `Connection timeout`. Use the async I/O patterns in

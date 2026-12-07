@@ -107,6 +107,35 @@ filled from the first segment of each of its paths when the pipe sets none,
 with a warning naming what was derived; a path outside a scope the pipe does
 set is refused, and so is every path when that scope cannot be read as names.
 
+Between the two, ``legacy.doorScope`` (R7 §7.6): a RocketRide database node
+(rocketride_sql, rocketride_vector, rocketride_graph) that named its database
+by ``scope`` (``org``, ``team``, ``user``) and a ``target`` id now names a
+scope word its door takes. The rule ``{"scope": "<key>", "target": "<key>"}``
+names the key the scope is stored at and the old target key. It applies to a
+current config and an old one alike, since the resolver does not hold a
+string to its schema ``pattern`` and an old value would resolve as current:
+``org`` becomes ``@org``, ``team`` ``@team`` and ``user`` ``@me``, an empty
+(or blank) scope becomes ``@org`` (the old nodes read an empty scope as the
+org's), an empty target is removed, all with one warning that says what the
+new word names, and every later step reads the
+rewritten config. A team's id as the target becomes the id form
+``=team/<tid>``; any other target that names a database (a
+person's id, or one beside ``org``), or a team id no scope can carry, is
+refused with a sentence naming the fix.
+A malformed rule refuses the component, as a malformed ``scopeFromPaths``
+rule does.
+
+Then ``legacy.clamped``: a list of root numeric keys whose stored value an
+older node took past today's bounds (``max_execute_rows`` past 25,000 on the
+database and graph nodes). Before anything resolves the config, each listed
+key's root value outside its schema's ``minimum``/``maximum`` is set to the
+nearest bound, with the conversion's own clamp warning naming the old value
+and the bound (``_Component.clamp``). Nothing else changes: the config then
+goes the usual way, and every other value, any other out-of-range number
+included, is still the resolver's to judge. A value in an old profile block
+is clamped by the conversion as before. An entry that is no bounded numeric
+root leaf is skipped; CI checks every shipped rule (``clamped_rule_problems``).
+
 Pipeline level: a string component id must be one dot-free segment (B5);
 deleted providers (``autopipe``, ``remote``, ``vectorizer``) are errors; an
 unknown provider is the engine's structural error and is left alone; missing
@@ -123,6 +152,7 @@ saas hermetic test harness can load it by file with no engine present.
 from __future__ import annotations
 
 import copy
+import math
 import re
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Set, Tuple
@@ -568,10 +598,20 @@ def _is_default(value: Any, descriptor: Mapping[str, Any]) -> bool:
 
 
 def _coerce(value: Any, descriptor: Mapping[str, Any]) -> Tuple[Any, Optional[str]]:
-    """Coerce ``value`` where the old format was looser; (value, note)."""
+    """
+    Coerce ``value`` where the old format was looser; (value, note).
+
+    On an ``integer`` leaf a whole float (``30000.0``, or ``1e5`` as JSON
+    reads it) is an int, and is then held to the bounds like one (it once
+    returned before the bounds, so ``30000.0`` was not
+    clamped and the pipe was refused where ``30000`` was clamped). Any other
+    number is treated as before: past a bound it goes to that bound. The
+    ``legacy.clamped`` pre-step (:meth:`_Component.clamp`) alone leaves a
+    float that is not whole on an integer leaf to the resolver.
+    """
     kind = descriptor.get('type')
     if kind == 'integer' and isinstance(value, float) and value.is_integer():
-        return int(value), None
+        value = int(value)
     if kind in ('integer', 'number') and isinstance(value, (int, float)) and not isinstance(value, bool):
         maximum = descriptor.get('maximum')
         minimum = descriptor.get('minimum')
@@ -979,6 +1019,47 @@ def _state_template(template: Any, config: Mapping[str, Any], keep_references: b
 #: The members a ``legacy.scopeFromPaths`` rule has.
 SCOPE_RULE_MEMBERS = frozenset({'field', 'from', 'message'})
 
+#: The members a ``legacy.doorScope`` rule has: the key the scope is stored at, and the old key that named
+#: another team's or user's database by its id.
+DOOR_SCOPE_RULE_MEMBERS = frozenset({'scope', 'target'})
+
+#: The old scope values of the three RocketRide database nodes, each with the scope word that replaces it through
+#: its door (R7 §7.6). Matched trimmed and in any case. An empty scope is the org's: the old nodes read
+#: ``config.get('scope') or 'org'``, so ``''`` (or blank) meant the organization database.
+DOOR_SCOPE_WORDS = {'org': '@org', 'team': '@team', 'user': '@me', '': '@org'}
+
+#: What each new word names, for the warning that rewrites an old value: the words follow the caller (R49), so
+#: the warning says what the new word is, never that it is the database the old value reached.
+DOOR_SCOPE_MEANINGS = {
+    '@org': "the organization's database",
+    '@team': "the caller's default team",
+    '@me': "the caller's own database",
+}
+
+#: What a component gives when its node's ``legacy.doorScope`` rule is malformed.
+_MALFORMED_DOOR_SCOPE_RULE = (
+    'the legacy.doorScope rule of {provider} is malformed, so its old database scope cannot be read: the node must '
+    'be fixed before this pipe converts'
+)
+
+#: The refusals of the ``legacy.doorScope`` rule, one per old shape that has no scope word.
+_DOOR_SCOPE_TEAM_TARGET = (
+    "scope 'team' with target {target} named a team's database by an id no scope can carry: set scope to "
+    "=team/<that team's id> or @<that team's name>, and remove target"
+)
+_DOOR_SCOPE_USER_TARGET = (
+    "scope 'user' with target {target} named another person's database, which no pipeline may reach: remove "
+    'target, and set scope to @me for your own database, or to @org or a team for a shared one'
+)
+_DOOR_SCOPE_ORG_TARGET = (
+    'the organization database takes no target, so this pipe could not run as saved: remove target {target}, or set '
+    "scope to @<team name> for a team's database"
+)
+_DOOR_SCOPE_NEW_TARGET = (
+    'target {target} is no longer a setting: the database door names a database by its scope alone ({scope}); '
+    'remove target'
+)
+
 
 def _readable_name(name: Any) -> bool:
     """Whether a scope field's entry is a name a path can be checked against: non-blank text, no ``${...}``."""
@@ -1153,6 +1234,76 @@ def scope_rule_problems(rule: Any, plan: _Plan, dropped: Iterable[Any] = ()) -> 
         if isinstance(rule.get(member), str) and rule[member] in dropped_names:
             problems.append(f'{member} {rule[member]!r} is dropped by legacy.dropped')
     return problems
+
+
+def door_scope_rule_problems(rule: Any, plan: _Plan) -> List[str]:
+    """
+    What is wrong with a ``legacy.doorScope`` rule, read against the node's schema.
+
+    A well-formed rule is ``{"scope": <key>, "target": <key>}``: ``scope`` names
+    a string leaf the schema stores at the root (the scope word the door is
+    asked for), and ``target`` names a different key the schema no longer
+    declares (the old id of another team's or user's database). An explicit
+    ``null`` rule is malformed, not absent. The converter refuses a component
+    whose node's rule has a problem (its old scope cannot be read, so it fails
+    closed); CI runs this same check over every shipped services file.
+
+    Args:
+        rule: The rule as the services file holds it.
+        plan: The node's schema, indexed (``_index_schema``).
+
+    Returns:
+        The problems, one line each; empty when the rule is well formed.
+    """
+    if not isinstance(rule, dict):
+        return ['not an object']
+    problems: List[str] = []
+    if set(rule) != DOOR_SCOPE_RULE_MEMBERS:
+        problems.append(f'needs exactly the members {sorted(DOOR_SCOPE_RULE_MEMBERS)}, has {sorted(rule)}')
+    scope, target = rule.get('scope'), rule.get('target')
+    leaf = plan.root_leaves.get(scope) if isinstance(scope, str) else None
+    if leaf is None or leaf.path != scope or leaf.descriptor.get('type') != 'string':
+        problems.append(f'scope {scope!r} is no string the schema stores at the root')
+    if not isinstance(target, str) or not target or '.' in target:
+        problems.append(f'target {target!r} is no key name')
+    elif target in plan.all_leaf_names() or target == scope:
+        problems.append(f'target {target!r} is still a setting of the schema, so it is no old key')
+    return problems
+
+
+def _clamped_leaf(name: Any, plan: _Plan) -> Optional[_Leaf]:
+    """The root numeric leaf with a bound that a ``legacy.clamped`` entry names, or None."""
+    leaf = plan.root_leaves.get(name) if isinstance(name, str) else None
+    if leaf is None or leaf.path != name or leaf.descriptor.get('type') not in ('integer', 'number'):
+        return None
+    if not any(isinstance(leaf.descriptor.get(bound), (int, float)) for bound in ('minimum', 'maximum')):
+        return None
+    return leaf
+
+
+def clamped_rule_problems(rule: Any, plan: _Plan) -> List[str]:
+    """
+    What is wrong with a ``legacy.clamped`` rule, read against the node's schema.
+
+    A well-formed rule is a non-empty list of key names, each a numeric leaf the
+    schema stores at the root with a ``minimum`` or a ``maximum``. The converter
+    skips an entry that is none of those (the resolver then judges the value as
+    it judges any other); CI runs this check over every shipped services file.
+
+    Args:
+        rule: The rule as the services file holds it.
+        plan: The node's schema, indexed (``_index_schema``).
+
+    Returns:
+        The problems, one line each; empty when the rule is well formed.
+    """
+    if not isinstance(rule, list) or not rule:
+        return ['not a non-empty list of key names']
+    return [
+        f'{name!r} is no numeric setting with a minimum or a maximum that the schema stores at the root'
+        for name in rule
+        if _clamped_leaf(name, plan) is None
+    ]
 
 
 # ============================================================================
@@ -1495,6 +1646,45 @@ class _Component:
                     found.append(notice)
         return found
 
+    def clamp(self, config: Mapping[str, Any]) -> Tuple[Optional[Dict[str, Any]], List[str]]:
+        """
+        Clamp to its nearest bound each root number ``legacy.clamped`` names that its schema's bounds refuse.
+
+        Only the listed keys, only at the root (where a current config, and an old flat one, store a root
+        leaf), and only a number: everything else in the config is left for the resolver to judge, any other
+        out-of-range number included. The warning is the conversion's own clamp warning (``_coerce``). A value
+        inside an old profile block is left to the conversion, which clamps it the same way. An entry that is
+        no bounded numeric root leaf is skipped (``clamped_rule_problems``, which CI runs).
+
+        Args:
+            config: The stored config.
+
+        Returns:
+            ``(the config with those values clamped, or None when none was, the warnings)``.
+        """
+        names = self.legacy.get('clamped')
+        kept: Dict[str, Any] = dict(config)
+        notes: List[str] = []
+        for name in names if isinstance(names, list) else []:
+            leaf = _clamped_leaf(name, self.plan)
+            value = kept.get(name) if leaf is not None else None
+            if value is None or isinstance(value, bool) or not isinstance(value, (int, float)):
+                continue
+            # A finite float that is not whole on an integer setting is no value the clamp may guess at: the
+            # resolver refuses it, in range or not. A whole float is clamped as an int
+            if (
+                leaf.descriptor.get('type') == 'integer'
+                and isinstance(value, float)
+                and math.isfinite(value)
+                and not value.is_integer()
+            ):
+                continue
+            clamped, note = _coerce(value, leaf.descriptor)
+            if note:
+                kept[name] = clamped
+                notes.append(f'{leaf.name}: {note}')
+        return (kept if notes else None), notes
+
     def state_key(self, config: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
         """
         The old endpoint key a converted store node keeps (``legacy.stateKey``, O14/A9), or None.
@@ -1628,6 +1818,132 @@ class _Component:
                         'cannot read, so the node scans its store in full once and its objects get new URLs'
                     )
         return None
+
+    # ---- door scope ---------------------------------------------------------
+
+    def _door_values(self, config: Mapping[str, Any], key: str) -> Tuple[bool, Any]:
+        """
+        Whether the stored config holds ``key``, and its value as the old node read it.
+
+        The root first, then the blocks that take effect (``active_blocks``):
+        the old merge put a top-level key over a profile block's.
+
+        Args:
+            config: The stored config.
+            key: The key's name.
+
+        Returns:
+            ``(present, value)``.
+        """
+        if key in config:
+            return True, config[key]
+        active = self.active_blocks(config)
+        for name, block in config.items():
+            if name in active and isinstance(block, dict) and key in block:
+                return True, block[key]
+        return False, None
+
+    def door_scope(self, config: Mapping[str, Any]) -> Tuple[Optional[Dict[str, Any]], List[str], List[str]]:
+        """
+        Rewrite an old database scope as the scope word its door takes, per ``legacy.doorScope`` (R7 §7.6).
+
+        The three RocketRide database nodes named their database by ``scope``
+        (``org``, ``team``, ``user``) and a hidden ``target`` (another team's or
+        user's id). Their doors name a scope word instead. The rule
+        ``{"scope": <key>, "target": <key>}`` reads both keys, at the root or
+        in a block that takes effect, and applies to every config, current or
+        old: the resolver does not hold a scope to its schema pattern, so an
+        old value would otherwise resolve as current and reach the door. An
+        old value or the presence of ``target`` marks the component; the pipe
+        is REWRITTEN, never aliased at run time:
+
+        - ``org`` (any case) becomes ``@org``, ``team`` becomes ``@team`` and
+          ``user`` becomes ``@me`` (written, never omitted: an absent scope is
+          the default ``@org``);
+        - an empty (or blank) scope becomes ``@org``: the old nodes read it as
+          ``config.get('scope') or 'org'``, the organization database, where
+          the door would read it as the unscoped door (the caller's own);
+        - an empty ``target`` is removed with it;
+        - ``team`` with a team id: ``=team/<tid>``, whose
+          reach the doors decide at the call; an id no scope can carry
+          (``account.roots.check_id``) is refused, naming the fix;
+        - ``user`` with a user id: refused, another person's database is not
+          reachable (R49, C16);
+        - ``org``, an empty or absent scope, or a scope word, with a target:
+          refused, since the target names nothing the door can reach.
+
+        An absent scope with no target (the schema's default, ``@org``), and a
+        scope already a word, are left as they are. One warning names what was
+        rewritten and what the new word names (``DOOR_SCOPE_MEANINGS``); it
+        never claims the database the old value reached, since the new words
+        follow the caller (R49).
+
+        Args:
+            config: The stored config.
+
+        Returns:
+            ``(the rewritten config, or None when nothing changed; the warnings;
+            the errors)``. With errors the config is None.
+        """
+        # Step 1: no rule is no change; a malformed one cannot be read, so the component fails closed
+        if 'doorScope' not in self.legacy:
+            return None, [], []
+        rule = self.legacy['doorScope']
+        if door_scope_rule_problems(rule, self.plan):
+            return None, [], [_MALFORMED_DOOR_SCOPE_RULE.format(provider=self.provider)]
+        scope_key, target_key = rule['scope'], rule['target']
+
+        # Step 2: the stored values; an old scope word is matched trimmed and in any case, and an empty or blank
+        # scope is the old org default
+        has_scope, scope = self._door_values(config, scope_key)
+        has_target, target = self._door_values(config, target_key)
+        old = scope.strip().lower() if isinstance(scope, str) and scope.strip().lower() in DOOR_SCOPE_WORDS else None
+        target_text = '' if target is None else str(target).strip()
+        if old is None and not has_target:
+            return None, [], []
+
+        # Step 3: a target names a database by id: only a team's has a scope, its id form =team/<tid>, when the id
+        # is one a scope can carry (account.roots.check_id, as the resolver reads it; imported here, as the module
+        # loads with the standard library alone)
+        word: Optional[str] = DOOR_SCOPE_WORDS[old] if old is not None else None
+        if target_text:
+            named = repr(target_text)
+            if old == 'team':
+                from ai.account.roots import RootError, check_id
+
+                try:
+                    word = f'=team/{check_id(target_text, "team id")}'
+                except RootError:
+                    return None, [], [_DOOR_SCOPE_TEAM_TARGET.format(target=named)]
+            elif old == 'user':
+                return None, [], [_DOOR_SCOPE_USER_TARGET.format(target=named)]
+            elif old in ('org', '') or not has_scope or scope is None:
+                return None, [], [_DOOR_SCOPE_ORG_TARGET.format(target=named)]
+            else:
+                return None, [], [_DOOR_SCOPE_NEW_TARGET.format(target=named, scope=repr(scope))]
+
+        # Step 4: the rewrite: both keys leave wherever they were read, and the word goes to the root
+        active = self.active_blocks(config)
+        out: Dict[str, Any] = {}
+        for name, value in config.items():
+            if name in (scope_key, target_key) and (word is not None or name == target_key):
+                continue
+            if name in active and isinstance(value, dict):
+                value = {k: v for k, v in value.items() if k != target_key and (word is None or k != scope_key)}
+            out[name] = copy.deepcopy(value)
+        changes = []
+        if word is not None:
+            out[scope_key] = word
+            # What the new word names, never "the same database": the id form names the team the target named
+            meaning = DOOR_SCOPE_MEANINGS.get(word, 'the team the target named')
+            changes.append(f'rewrote {scope_key} {scope.strip()!r} as {word!r} ({meaning})')
+        if has_target:
+            changes.append(
+                f'removed {target_key}, which the scope word now names'
+                if target_text
+                else f'removed the empty {target_key}, which is no longer a setting'
+            )
+        return out, [f'{"; ".join(changes)}: the database door names a database by scope word alone'], []
 
     # ---- scope from paths ---------------------------------------------------
 
@@ -2347,6 +2663,12 @@ class _Component:
         named = (rule.get('field'), rule.get('from')) if isinstance(rule, dict) else ()
         scope_arrays = {name for name in named if isinstance(name, str)}
         scope_written: Dict[str, Any] = {}
+        # The scope word legacy.doorScope wrote (an old empty scope is '@org') is written out even when it equals
+        # the default: the pipe names the database it reached, never leaving it to a default that may change
+        door_rule = self.legacy.get('doorScope')
+        door_words = (
+            {door_rule['scope']} if isinstance(door_rule, dict) and isinstance(door_rule.get('scope'), str) else set()
+        )
 
         # Every selector whose chosen branch is not its default
         for selector in self.plan.selectors:
@@ -2450,7 +2772,7 @@ class _Component:
             value, note = _coerce(value, leaf.descriptor)
             if note:
                 self.warnings.append(f'{leaf.name}: {note}')
-            if _is_default(value, leaf.descriptor) and leaf.path not in scope_arrays:
+            if _is_default(value, leaf.descriptor) and leaf.path not in scope_arrays and leaf.path not in door_words:
                 continue
             if leaf.path in scope_arrays and leaf.path in scope_written and scope_written[leaf.path] != value:
                 # Two keys (a root key, a group member, a renamed key) land on an array the
@@ -2893,6 +3215,8 @@ def convert_pipeline(
                 legacy['scopeFromPaths'], worker.plan, worker.dropped | set(worker.conditional)
             ):
                 _note(result.errors, component_id, _MALFORMED_SCOPE_RULE.format(provider=provider))
+            if 'doorScope' in legacy and door_scope_rule_problems(legacy['doorScope'], worker.plan):
+                _note(result.errors, component_id, _MALFORMED_DOOR_SCOPE_RULE.format(provider=provider))
             continue
         # Which conditional legacy.dropped keys this config drops, decided once, before
         # anything reads the dropped keys: the refusal's "absent" evidence (a current config
@@ -2905,8 +3229,22 @@ def convert_pipeline(
         if refusal is not None:
             _note(result.errors, component_id, refusal)
             continue
+        # An old database scope is rewritten as its door's word before anything else reads the
+        # config, or refused when it has none (R7): every later step sees the rewritten config
+        rewritten, door_notes, door_errors = worker.door_scope(config)
+        if door_errors:
+            for message in door_errors:
+                _note(result.errors, component_id, message)
+            continue
+        if rewritten is not None:
+            config = rewritten
+        # The numbers legacy.clamped names are brought within their bounds, named, before anything resolves the
+        # config; nothing else of it changes, so every other value is still the resolver's to judge
+        clamped, clamp_notes = worker.clamp(config)
+        if clamped is not None:
+            config = clamped
         # A dropped key that said where requests went is named, in either shape, never dropped silently
-        notices = worker.notices(config)
+        notices = [*door_notes, *clamp_notes, *worker.notices(config)]
         # A dropped key the pipe holds encrypted goes from its secureParameters too, in every
         # shape: the engine restores each listed path into the node's config at a run. A
         # conditional one (still a setting of the schema) goes where its when drops it only

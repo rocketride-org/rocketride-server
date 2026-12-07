@@ -30,13 +30,17 @@ bound to (``scope``, absent for the unscoped door) and the node's own key or
 path. Identity is decided HERE: the engine the request came from is the
 connection's, never the request's; ``TaskEngine.binding_control`` and
 ``TaskEngine.binding_caller`` name the control and the caller of the binding
-from the server's own records, and ``door_scope.resolve_door_scope`` turns
+from the server's own records, and ``door_scope.resolve_door_scope_live`` turns
 them and the word into the scope (a user, a team or an org, always in the
 caller's own org). A node that lies about its caller can mislabel its own
 logs and nothing else. A request with no ``correlationId`` is engine-level
 work, served only on an engine that drives itself (a listener, a scan;
 ``TaskEngine.self_driven``) and refused on every other, as the doors
-listener refuses it (R7 review A2).
+listener refuses it (R7). Every word but the unscoped door and
+``@me`` (``@team``, ``@org``, ``@<team name>``, ``=team/<tid>``) is then
+decided by the account, live, as the database, vector and graph doors decide
+it (``ai.egress.doors.authorize``), and audited there; the unscoped door and
+``@me``, the caller's own, ask the account nothing.
 
 - ``state.get`` / ``state.put`` / ``state.delete`` / ``state.incr``: JSON values
   in the server's ``StateStore``, under ``state_key(org, scope, key)``: the
@@ -59,6 +63,9 @@ listener refuses it (R7 review A2).
   unscoped door; every other root, ``..`` and every escape is refused here
   and again by the file store. Handles belong to (engine, control, binding):
   no other call can use one, and each closes when its binding ends (DA-6).
+  A handle's reads and writes ride its open's decision, so its binding's
+  life bounds how long a revoked membership can still be read or written
+  through it.
 - ``fs_create_json``: a JSON document created only when no file is at the
   path, by the backend's atomic create-if-absent (``{created}``), so racing
   first uses of one file settle on one value.
@@ -78,7 +85,18 @@ from ai.constants import (
     CONST_STATE_MAX_TTL_SECONDS,
 )
 
-from .door_scope import DoorScope, ScopeRefused, resolve_door_scope, split_scope_word
+from .door_scope import (
+    WORD_ME,
+    WORD_NAMED,
+    WORD_NONE,
+    WORD_ORG,
+    WORD_TEAM_ID,
+    DoorScope,
+    ScopeRefused,
+    resolve_door_scope_live,
+    scope_word,
+    split_scope_word,
+)
 from .task_channel import ChannelRefused, ChannelReply, register_channel_command
 
 if TYPE_CHECKING:
@@ -104,9 +122,20 @@ NO_BINDING_REFUSAL = (
     'through its own binding'
 )
 
+#: FileStore's refusal of a handle another connection opened (account/file_store.py _get_handle)
+_FOREIGN_HANDLE = 'Handle belongs to another connection'
+
 # The handle owners (conn ids) each engine launch opened through self.files,
-# so its handles close with it (release_engine)
+# so its handles close with it (release_engine). A binding's owner leaves it
+# once that binding's handles are closed and no fs_open of it is in flight
+# (_forget_conn), so the set holds live bindings, not every binding the
+# engine ever served
 _engine_conns: Dict[int, Set[str]] = {}
+
+# fs_open calls in flight, by handle owner (conn id): an owner with one running
+# stays in _engine_conns, because its handle may be registered after its
+# binding's end closed the others (the open then closes it itself, Step 3)
+_opening: Dict[str, int] = {}
 
 # The handle owner of each binding, by engine and correlationId: a file handle belongs to the BINDING that opened
 # it, and closes when that binding ends (release_binding, from TaskEngine.end_binding) (Doors Audit DA-6)
@@ -138,10 +167,6 @@ def _binding_conn(task: 'TaskEngine', control: 'TaskControl', correlation_id: st
     return conn_id
 
 
-#: FileStore's refusal of a handle another connection opened (account/file_store.py _get_handle)
-_FOREIGN_HANDLE = 'Handle belongs to another connection'
-
-
 def _handle_refusal(error: Exception) -> str:
     """
     The words a handle command refuses with: another binding's handle is named as such, other errors as they are.
@@ -167,7 +192,7 @@ def _binding(
     The control that owns the request's binding, and the binding's caller.
 
     Both are read from the server's record with no await between them, so
-    they describe one binding.
+    they describe one binding; a caller awaits only after this returns.
 
     Args:
         task: The engine the request came from (the connection's).
@@ -201,9 +226,13 @@ def _binding(
     return control, task.binding_caller(correlation_id)
 
 
-def _resolve(control: 'TaskControl', caller: Optional['AccountInfo'], word: Any, command: str) -> DoorScope:
+async def _resolve(control: 'TaskControl', caller: Optional['AccountInfo'], word: Any, command: str) -> DoorScope:
     """
-    The scope a request reaches (``door_scope.resolve_door_scope``), its refusal worded for the node.
+    The scope a request reaches (``door_scope.resolve_door_scope_live``), its refusal worded for the node.
+
+    A person's own run with no caller that names ``=team/<tid>`` reads the
+    person's teams from the account here, live, as the database, vector and
+    graph doors do, so every door gives one answer.
 
     Args:
         control: The control that owns the binding.
@@ -218,9 +247,78 @@ def _resolve(control: 'TaskControl', caller: Optional['AccountInfo'], word: Any,
         ChannelRefused: The word, or a scope this binding does not have.
     """
     try:
-        return resolve_door_scope(control, caller, word)
+        return await resolve_door_scope_live(control, caller, word)
     except ScopeRefused as e:
         raise ChannelRefused(f'{command}: {e}') from None
+
+
+async def _authorize(
+    task: 'TaskEngine',
+    arguments: Dict[str, Any],
+    control: 'TaskControl',
+    caller: Optional['AccountInfo'],
+    scope: DoorScope,
+    word: Any,
+    command: str,
+) -> None:
+    """
+    The account's live decision on every word but the caller's own, as the database, vector and graph doors take it.
+
+    The resolver judged the word against the teams and org the caller's
+    session lists, which is not the live truth for every credential (a
+    delegated OAuth token lists every team of its org, and a session outlives
+    a membership), so ``@team``, ``@org``, ``@<team name>`` and
+    ``=team/<tid>`` are decided again by the account
+    (``ai.egress.doors.authorize.authorize_door``), as the database door
+    decides every word. Every denial is audited there, and a named team's
+    allow once per binding and target a minute. The unscoped door and
+    ``@me`` (the caller's own) ask the account nothing. Every state request
+    is its own open (there is no handle open step), so each is decided.
+
+    Args:
+        task: The engine the request came from.
+        arguments: The request; ``correlationId`` is read.
+        control: The control that owns the binding.
+        caller: The binding's caller, or None.
+        scope: The scope the word resolved to.
+        word: The scope word.
+        command: The command; ``state.*`` is the ``state`` door, ``fs_*`` the ``files`` door.
+
+    Raises:
+        ChannelRefused: The account refused the scope, or the caller's
+            credential limits could not be read.
+    """
+    from ai.egress.doors.authorize import LIMITS_UNREADABLE, DoorTargetRefused, authorize_door
+
+    # Step 1: every word but the caller's own; the word was already accepted by the resolver
+    kind, _ = scope_word(word)
+    if kind in (WORD_NONE, WORD_ME):
+        return
+
+    # Step 2: the account's decision on the target (the server's account, read at the call, as door_scope reads it)
+    from ai.account import account as layer
+
+    door, surface = ('state', 'self.state') if command.startswith('state.') else ('files', 'self.files')
+    try:
+        await authorize_door(layer, task, arguments.get('correlationId'), control, caller, scope, word, door)
+    except DoorTargetRefused as refused:
+        # Step 3: the refusal in words, the account's code alone; an account that does not know this door yet
+        # (a SaaS half older than the state and files doors) answers invalid_door
+        if refused.code == 'invalid_door':
+            if kind in (WORD_NAMED, WORD_TEAM_ID):
+                raise ChannelRefused(
+                    f'{command}: {word}: naming another team on {surface} is not available on this server yet; '
+                    'use your own scope'
+                ) from None
+            raise ChannelRefused(
+                f'{command}: {word}: {word} on {surface} is not available on this server yet; use your own scope'
+            ) from None
+        if refused.code == LIMITS_UNREADABLE:
+            raise ChannelRefused(f"{command}: {word}: the caller's credential limits could not be read") from None
+        noun = 'org' if kind == WORD_ORG else 'team'
+        raise ChannelRefused(
+            f'{command}: {word}: this binding may not reach that {noun} on {surface} ({refused.code})'
+        ) from None
 
 
 def _ttl(control: 'TaskControl', arguments: Dict[str, Any], command: str) -> float:
@@ -252,7 +350,7 @@ def _ttl(control: 'TaskControl', arguments: Dict[str, Any], command: str) -> flo
     return float(ttl)
 
 
-def _key(task: 'TaskEngine', arguments: Dict[str, Any], command: str) -> Tuple['TaskControl', str, str]:
+async def _key(task: 'TaskEngine', arguments: Dict[str, Any], command: str) -> Tuple['TaskControl', str, str]:
     """
     The control, the scope and the physical key of the node's key.
 
@@ -273,9 +371,12 @@ def _key(task: 'TaskEngine', arguments: Dict[str, Any], command: str) -> Tuple['
         ChannelRefused: No owner, a scope the binding does not have, or a key
             that is missing, not a string, empty or too long.
     """
-    # Step 1: the binding and the scope its door names
+    # Step 1: the binding (control and caller read together, before any await), the scope its door names, and
+    # the account's live decision on it unless it is the caller's own (unscoped, @me)
     control, caller = _binding(task, arguments, command)
-    scope = _resolve(control, caller, arguments.get('scope'), command)
+    word = arguments.get('scope')
+    scope = await _resolve(control, caller, word, command)
+    await _authorize(task, arguments, control, caller, scope, word, command)
 
     # Step 2: the scope's pool and the node's key in it
     try:
@@ -294,7 +395,7 @@ def _key(task: 'TaskEngine', arguments: Dict[str, Any], command: str) -> Tuple['
 async def _state_get(task: 'TaskEngine', arguments: Dict[str, Any], data: Optional[bytes]) -> ChannelReply:
     """Return the value under the node's key: ``{found, value}``."""
     # Step 1: the physical key of the scope the binding resolves to
-    _, _, key = _key(task, arguments, 'state.get')
+    _, _, key = await _key(task, arguments, 'state.get')
 
     # Step 2: the stored text, decoded; absence is an answer, not an error
     text = await state_store().get(key)
@@ -314,7 +415,7 @@ def _token(arguments: Dict[str, Any], command: str) -> Optional[str]:
 async def _state_put(task: 'TaskEngine', arguments: Dict[str, Any], data: Optional[bytes]) -> ChannelReply:
     """Store a JSON value under the node's key, within its scope's limit."""
     # Step 1: the scope, the key and the write's expiry
-    control, scope, key = _key(task, arguments, 'state.put')
+    control, scope, key = await _key(task, arguments, 'state.put')
     ttl = _ttl(control, arguments, 'state.put')
 
     # Step 2: the write, counted against the scope's one pool
@@ -335,7 +436,7 @@ async def _state_put(task: 'TaskEngine', arguments: Dict[str, Any], data: Option
 async def _state_delete(task: 'TaskEngine', arguments: Dict[str, Any], data: Optional[bytes]) -> ChannelReply:
     """Remove the node's key: ``{deleted}``."""
     # Step 1: the scope and the key
-    _, scope, key = _key(task, arguments, 'state.delete')
+    _, scope, key = await _key(task, arguments, 'state.delete')
 
     # Step 2: the delete, fenced by the token a lock block names
     try:
@@ -348,7 +449,7 @@ async def _state_delete(task: 'TaskEngine', arguments: Dict[str, Any], data: Opt
 async def _state_incr(task: 'TaskEngine', arguments: Dict[str, Any], data: Optional[bytes]) -> ChannelReply:
     """Add to the integer under the node's key: ``{value}``."""
     # Step 1: the scope, the key, the expiry and the amount
-    control, scope, key = _key(task, arguments, 'state.incr')
+    control, scope, key = await _key(task, arguments, 'state.incr')
     ttl = _ttl(control, arguments, 'state.incr')
     amount = arguments.get('amount', 1)
     if isinstance(amount, bool) or not isinstance(amount, int):
@@ -369,7 +470,7 @@ async def _state_incr(task: 'TaskEngine', arguments: Dict[str, Any], data: Optio
 async def _state_lock(task: 'TaskEngine', arguments: Dict[str, Any], data: Optional[bytes]) -> ChannelReply:
     """Try to take the lease on the node's key, never waiting: ``{acquired, token}``."""
     # Step 1: the physical key (a lease is per key of one scope) and the lease asked for
-    _, _, key = _key(task, arguments, 'state.lock')
+    _, _, key = await _key(task, arguments, 'state.lock')
     lease = arguments.get('lease', CONST_DEFAULT_LEASE_SECONDS)
     if isinstance(lease, bool) or not isinstance(lease, (int, float)) or lease <= 0:
         raise ChannelRefused('state.lock: lease is a positive number of seconds')
@@ -386,7 +487,7 @@ async def _state_lock(task: 'TaskEngine', arguments: Dict[str, Any], data: Optio
 async def _state_unlock(task: 'TaskEngine', arguments: Dict[str, Any], data: Optional[bytes]) -> ChannelReply:
     """Release the lease the token holds: ``{released}``."""
     # Step 1: the physical key, resolved as the lock's was
-    _, _, key = _key(task, arguments, 'state.unlock')
+    _, _, key = await _key(task, arguments, 'state.unlock')
 
     # Step 2: released only by the token that holds it
     released = await state_store().unlock(key, str(arguments.get('token') or ''))
@@ -436,7 +537,7 @@ def _path(arguments: Dict[str, Any], name: str, command: str, required: bool) ->
     return word, rest
 
 
-def _files(
+async def _files(
     task: 'TaskEngine', arguments: Dict[str, Any], command: str, *paths: Tuple[str, bool]
 ) -> Tuple['FileStore', List[str]]:
     """
@@ -463,13 +564,13 @@ def _files(
     """
     # Step 1: the binding, and the scope word the door is bound to: None and '' are the unscoped door, and any
     # other value that is not a word is refused here in the words the state commands answer it with, before a
-    # path's own word could stand in for it
+    # path's own word could stand in for it. Control and caller are read together, before any await
     control, caller = _binding(task, arguments, command)
     bound = arguments.get('scope')
     if bound is None:
         bound = ''
     elif not isinstance(bound, str):
-        _resolve(control, caller, bound, command)
+        await _resolve(control, caller, bound, command)
 
     # Step 2: each path's own word; a word on a path of a bound door is a second scope
     words, rests = [], []
@@ -482,17 +583,34 @@ def _files(
         words.append(word or bound)
         rests.append(rest)
 
-    # Step 3: one scope for the request (a handle-only command has the door's word alone)
-    scopes = {_resolve(control, caller, word, command) for word in (words or [bound])}
+    # Step 3: one scope for the request (a handle-only command has the door's word alone); each word once, and
+    # the account's live decision on each word but the caller's own (unscoped, @me)
+    resolved = {word: await _resolve(control, caller, word, command) for word in dict.fromkeys(words or [bound])}
+    scopes = set(resolved.values())
     if len(scopes) != 1:
         raise ChannelRefused(f'{command}: both paths stay inside one scope')
     scope = scopes.pop()
+    # The account's decision on every open (a command naming a path); a handle-only command (fs_read, fs_write,
+    # fs_close) works on a handle its fs_open was decided for, which belongs to its binding and closes when that
+    # binding ends: asked again, each chunk of a stream would cost two account calls
+    if paths:
+        for word in resolved:
+            await _authorize(task, arguments, control, caller, scope, word, command)
 
-    # Step 4: the store over that scope's folder. Handles belong to (engine,
+    # Step 4: a binding that ended while the scope or the account was awaited: release_binding ran before this
+    # request registered its connection, so nothing would close what it opens until the engine ends. Its owner is
+    # read again with no await before the registration below, and the request is refused, nothing opened
+    # (_fs_open's Step 3 is the same check for an end during the backend's own open)
+    correlation_id = str(arguments.get('correlationId') or '')
+    now_owner = task.binding_control(correlation_id)
+    if now_owner is None or now_owner.key != control.key:
+        raise ChannelRefused(_ended_refusal(command))
+
+    # Step 5: the store over that scope's folder. Handles belong to (engine,
     # control, binding): FileStore authorizes a handle by its connection id, so
     # a handle opened in one binding is never usable from another, of the same
     # control or not (DA-6), and closes with its binding (release_binding)
-    conn_id = _binding_conn(task, control, str(arguments.get('correlationId') or ''))
+    conn_id = _binding_conn(task, control, correlation_id)
     try:
         store = Store.node_file_store(scope.owner, conn_id)
     except ValueError as e:
@@ -503,33 +621,66 @@ def _files(
 async def _fs_open(task: 'TaskEngine', arguments: Dict[str, Any], data: Optional[bytes]) -> ChannelReply:
     """Open a file for reading (``{handle, size}``) or writing (``{handle}``)."""
     # Step 1: the scope's store and the path inside its folder, and the handle owner of this binding
-    store, (path,) = _files(task, arguments, 'fs_open', ('path', True))
+    store, (path,) = await _files(task, arguments, 'fs_open', ('path', True))
     binding = str(arguments.get('correlationId') or '')
     conn_id = _binding_conns.get(task.engine_id, {}).get(binding)
 
-    # Step 2: a write handle, or a read handle with the file's size
+    # Counted in flight with no await since _files registered the owner, so release_binding never forgets an owner
+    # whose handle this open may still register
+    if conn_id is not None:
+        _opening[conn_id] = _opening.get(conn_id, 0) + 1
+    closed = False
     try:
-        if arguments.get('mode', 'r') == 'w':
-            body: Dict[str, Any] = {'handle': await store.open_write(path)}
-        else:
-            body = await store.open_read(path)
-    except _NODE_ERRORS as e:
-        raise ChannelRefused(f'fs_open: {e}') from None
+        # Step 2: a write handle, or a read handle with the file's size
+        try:
+            if arguments.get('mode', 'r') == 'w':
+                body: Dict[str, Any] = {'handle': await store.open_write(path)}
+            else:
+                body = await store.open_read(path)
+        except _NODE_ERRORS as e:
+            raise ChannelRefused(f'fs_open: {e}') from None
 
-    # Step 3: a binding that ended while the backend opened the file (release_binding ran before the handle
-    # existed, so it could not close it): the handle closes now, as at the binding's end (a write handle is
-    # discarded, so the file keeps its old content), and the node is told
-    if conn_id is None or _binding_conns.get(task.engine_id, {}).get(binding) != conn_id:
+        # Step 3: a binding that ended while the backend opened the file (release_binding ran before the handle
+        # existed, so it could not close it): the handle closes now, as at the binding's end (a write handle is
+        # discarded, so the file keeps its old content), and the node is told
+        if conn_id is None or _binding_conns.get(task.engine_id, {}).get(binding) != conn_id:
+            if conn_id is not None:
+                await Store.instance().close_all_handles(conn_id, discard=True)
+                closed = True
+            raise ChannelRefused(_ended_refusal('fs_open'))
+        return ChannelReply(body=body)
+    finally:
         if conn_id is not None:
-            await Store.instance().close_all_handles(conn_id, discard=True)
-        raise ChannelRefused('fs_open: the call this open belongs to has ended, and its file is not kept open')
-    return ChannelReply(body=body)
+            left = _opening.get(conn_id, 1) - 1
+            if left > 0:
+                _opening[conn_id] = left
+            else:
+                _opening.pop(conn_id, None)
+                # The last open of an ended binding, whether it closed what it opened or the backend refused the
+                # open: its owner is nothing to the engine now (release_binding left it for this open to forget)
+                if closed or _binding_conns.get(task.engine_id, {}).get(binding) != conn_id:
+                    _forget_conn(task.engine_id, conn_id)
+
+
+def _ended_refusal(command: str) -> str:
+    """
+    The words a file request is refused with when its binding ended while it was decided or opened.
+
+    Args:
+        command: The command.
+
+    Returns:
+        The refusal, naming the command.
+    """
+    if command == 'fs_open':
+        return 'fs_open: the call this open belongs to has ended, and its file is not kept open'
+    return f'{command}: the call this request belongs to has ended'
 
 
 async def _fs_read(task: 'TaskEngine', arguments: Dict[str, Any], data: Optional[bytes]) -> ChannelReply:
     """Read at most one channel chunk from a read handle; the bytes ride the reply's data."""
     # Step 1: the store the handle is looked up in (its path was fixed at open)
-    store, _ = _files(task, arguments, 'fs_read')
+    store, _ = await _files(task, arguments, 'fs_read')
 
     # Step 2: the window asked for, bounded by one channel chunk
     offset, length = arguments.get('offset', 0), arguments.get('length', CONST_CHANNEL_CHUNK)
@@ -549,7 +700,7 @@ async def _fs_read(task: 'TaskEngine', arguments: Dict[str, Any], data: Optional
 async def _fs_write(task: 'TaskEngine', arguments: Dict[str, Any], data: Optional[bytes]) -> ChannelReply:
     """Append the request's data to a write handle: ``{bytesWritten}``."""
     # Step 1: the store the handle is looked up in
-    store, _ = _files(task, arguments, 'fs_write')
+    store, _ = await _files(task, arguments, 'fs_write')
 
     # Step 2: the append
     try:
@@ -562,7 +713,7 @@ async def _fs_write(task: 'TaskEngine', arguments: Dict[str, Any], data: Optiona
 async def _fs_close(task: 'TaskEngine', arguments: Dict[str, Any], data: Optional[bytes]) -> ChannelReply:
     """Close a handle; a write handle commits."""
     # Step 1: the store the handle is looked up in
-    store, _ = _files(task, arguments, 'fs_close')
+    store, _ = await _files(task, arguments, 'fs_close')
     handle = str(arguments.get('handle') or '')
 
     # Step 2: commit a write handle, release a read handle
@@ -586,7 +737,7 @@ async def _fs_discard(task: 'TaskEngine', arguments: Dict[str, Any], data: Optio
     handle is refused (``Wrong handle mode``) and stays open.
     """
     # Step 1: the store the handle is looked up in
-    store, _ = _files(task, arguments, 'fs_discard')
+    store, _ = await _files(task, arguments, 'fs_discard')
 
     # Step 2: drop the write, release the handle and its write lock
     try:
@@ -599,7 +750,7 @@ async def _fs_discard(task: 'TaskEngine', arguments: Dict[str, Any], data: Optio
 async def _fs_delete(task: 'TaskEngine', arguments: Dict[str, Any], data: Optional[bytes]) -> ChannelReply:
     """Delete a file."""
     # Step 1: the scope's store and the path
-    store, (path,) = _files(task, arguments, 'fs_delete', ('path', True))
+    store, (path,) = await _files(task, arguments, 'fs_delete', ('path', True))
 
     # Step 2: the delete
     try:
@@ -612,7 +763,7 @@ async def _fs_delete(task: 'TaskEngine', arguments: Dict[str, Any], data: Option
 async def _fs_list_dir(task: 'TaskEngine', arguments: Dict[str, Any], data: Optional[bytes]) -> ChannelReply:
     """List a folder (the scope's ``.node-storage`` itself for an empty path): ``{entries, count}``."""
     # Step 1: the scope's store and the folder ('' is .node-storage itself)
-    store, (path,) = _files(task, arguments, 'fs_list_dir', ('path', False))
+    store, (path,) = await _files(task, arguments, 'fs_list_dir', ('path', False))
 
     # Step 2: the listing; a folder nothing was written to yet lists empty
     try:
@@ -624,7 +775,7 @@ async def _fs_list_dir(task: 'TaskEngine', arguments: Dict[str, Any], data: Opti
 async def _fs_mkdir(task: 'TaskEngine', arguments: Dict[str, Any], data: Optional[bytes]) -> ChannelReply:
     """Create a folder."""
     # Step 1: the scope's store and the path
-    store, (path,) = _files(task, arguments, 'fs_mkdir', ('path', True))
+    store, (path,) = await _files(task, arguments, 'fs_mkdir', ('path', True))
 
     # Step 2: the folder
     try:
@@ -637,7 +788,7 @@ async def _fs_mkdir(task: 'TaskEngine', arguments: Dict[str, Any], data: Optiona
 async def _fs_stat(task: 'TaskEngine', arguments: Dict[str, Any], data: Optional[bytes]) -> ChannelReply:
     """Describe a path: ``{exists, type, size, ...}``."""
     # Step 1: the scope's store and the path ('' is .node-storage itself)
-    store, (path,) = _files(task, arguments, 'fs_stat', ('path', False))
+    store, (path,) = await _files(task, arguments, 'fs_stat', ('path', False))
 
     # Step 2: what is there
     try:
@@ -649,7 +800,7 @@ async def _fs_stat(task: 'TaskEngine', arguments: Dict[str, Any], data: Optional
 async def _fs_rename(task: 'TaskEngine', arguments: Dict[str, Any], data: Optional[bytes]) -> ChannelReply:
     """Move a file or folder inside one scope's folder; ``overwrite`` replaces an existing target."""
     # Step 1: the scope's store and both paths, which resolve to one scope
-    store, (old_path, new_path) = _files(task, arguments, 'fs_rename', ('old_path', True), ('new_path', True))
+    store, (old_path, new_path) = await _files(task, arguments, 'fs_rename', ('old_path', True), ('new_path', True))
 
     # Step 2: the move
     try:
@@ -662,7 +813,7 @@ async def _fs_rename(task: 'TaskEngine', arguments: Dict[str, Any], data: Option
 async def _fs_geturl(task: 'TaskEngine', arguments: Dict[str, Any], data: Optional[bytes]) -> ChannelReply:
     """A link that fetches the file without a session: ``{url}``."""
     # Step 1: the scope's store, the path and the link's life
-    store, (path,) = _files(task, arguments, 'fs_geturl', ('path', True))
+    store, (path,) = await _files(task, arguments, 'fs_geturl', ('path', True))
     expires_in = arguments.get('expires_in')
     if isinstance(expires_in, bool) or not isinstance(expires_in, int):
         raise ChannelRefused('fs_geturl: expires_in is a whole number of seconds')
@@ -679,7 +830,7 @@ async def _fs_geturl(task: 'TaskEngine', arguments: Dict[str, Any], data: Option
 async def _fs_put_json(task: 'TaskEngine', arguments: Dict[str, Any], data: Optional[bytes]) -> ChannelReply:
     """Write a JSON document in one operation: ``{bytesWritten}``."""
     # Step 1: the scope's store, the path and the document
-    store, (path,) = _files(task, arguments, 'fs_put_json', ('path', True))
+    store, (path,) = await _files(task, arguments, 'fs_put_json', ('path', True))
     if 'value' not in arguments:
         raise ChannelRefused('fs_put_json: requires a "value"')
 
@@ -694,7 +845,7 @@ async def _fs_put_json(task: 'TaskEngine', arguments: Dict[str, Any], data: Opti
 async def _fs_create_json(task: 'TaskEngine', arguments: Dict[str, Any], data: Optional[bytes]) -> ChannelReply:
     """Create a JSON document only when no file is at the path, atomically: ``{created}``."""
     # Step 1: the scope's store and the document, refused as fs_put_json refuses them
-    store, (path,) = _files(task, arguments, 'fs_create_json', ('path', True))
+    store, (path,) = await _files(task, arguments, 'fs_create_json', ('path', True))
     if 'value' not in arguments:
         raise ChannelRefused('fs_create_json: requires a "value"')
 
@@ -709,7 +860,7 @@ async def _fs_create_json(task: 'TaskEngine', arguments: Dict[str, Any], data: O
 async def _fs_get_json(task: 'TaskEngine', arguments: Dict[str, Any], data: Optional[bytes]) -> ChannelReply:
     """Read a JSON document in one operation: ``{value}``."""
     # Step 1: the scope's store and the path
-    store, (path,) = _files(task, arguments, 'fs_get_json', ('path', True))
+    store, (path,) = await _files(task, arguments, 'fs_get_json', ('path', True))
 
     # Step 2: the document
     try:
@@ -757,9 +908,29 @@ async def release_binding(task: 'TaskEngine', correlation_id: str) -> None:
     conn_id = _binding_conns.get(task.engine_id, {}).pop(str(correlation_id or ''), None)
     if conn_id is None:
         return
-    # The owner stays among the engine's (release_engine is the backstop for whatever this misses); an open
-    # still waiting on the backend closes its own handle when it finds its binding gone (_fs_open, Step 3)
+    # An open still waiting on the backend closes its own handle when it finds its binding gone (_fs_open, Step
+    # 3), and the last such open forgets the owner; until then the owner stays among the engine's, so
+    # release_engine is the backstop for whatever this misses (#3754). With none in flight, the owner's handles
+    # are all closed here and it leaves the engine's set
     await Store.instance().close_all_handles(conn_id, discard=True)
+    if not _opening.get(conn_id):
+        _forget_conn(task.engine_id, conn_id)
+
+
+def _forget_conn(engine_id: int, conn_id: str) -> None:
+    """
+    Drop an ended binding's handle owner from its engine's set, once its handles are closed and no open is in flight.
+
+    Args:
+        engine_id: The engine.
+        conn_id: The binding's handle owner.
+    """
+    conns = _engine_conns.get(engine_id)
+    if conns is None:
+        return
+    conns.discard(conn_id)
+    if not conns:
+        del _engine_conns[engine_id]
 
 
 # ==== Registration ===============================================================

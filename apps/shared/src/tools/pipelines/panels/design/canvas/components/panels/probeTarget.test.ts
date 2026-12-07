@@ -1,0 +1,43 @@
+// =============================================================================
+// MIT License
+// Copyright (c) 2026 Aparavi Software AG
+// =============================================================================
+
+/**
+ * node:test suite for the door Test's "tested as you" words: the scope words
+ * read as the database they reach, and anything else reads as the scope it
+ * is, never as a team. Run via `./builder shared:test`.
+ */
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { probeTarget } from './probeTarget';
+
+test('the root scope words read as the database they reach, in any case', () => {
+	assert.equal(probeTarget('@me'), 'your own database');
+	assert.equal(probeTarget('@ME'), 'your own database');
+	assert.equal(probeTarget(''), 'your own database');
+	assert.equal(probeTarget('@team'), "your home team's database");
+	assert.equal(probeTarget('@Team'), "your home team's database");
+	assert.equal(probeTarget('@org'), "your organization's database");
+	assert.equal(probeTarget(' @org '), "your organization's database");
+});
+
+test('@<team name> reads as that team', () => {
+	assert.equal(probeTarget('@Development'), "the Development team's database");
+	assert.equal(probeTarget('@sales team'), "the sales team's database");
+});
+
+test('a word that is no scope word reads as the scope it is, not as a team', () => {
+	// The defect: "foo" read as "the oo team's database"
+	assert.equal(probeTarget('foo'), 'the scope "foo"');
+	assert.equal(probeTarget('org'), 'the scope "org"');
+	assert.equal(probeTarget('@'), 'the scope "@"');
+	assert.equal(probeTarget('=team/t1'), 'the scope "=team/t1"');
+	assert.equal(probeTarget('@=team/t1'), 'the scope "@=team/t1"');
+	assert.equal(probeTarget('@@dev'), 'the scope "@@dev"');
+	assert.equal(probeTarget('@dev/x'), 'the scope "@dev/x"');
+	assert.equal(probeTarget('@spec'), 'the scope "@spec"');
+	assert.equal(probeTarget('@Public'), 'the scope "@Public"');
+	assert.equal(probeTarget('@user'), 'the scope "@user"');
+});

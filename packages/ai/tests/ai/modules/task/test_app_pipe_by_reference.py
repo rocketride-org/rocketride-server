@@ -538,7 +538,7 @@ async def test_concurrent_by_reference_starts_of_two_versions_never_share_a_twin
 
     release = asyncio.Event()
 
-    async def held_start(self, *, credential=None):
+    async def held_start(self):
         await release.wait()
         self.state = EngineState.STARTING
         self._confirm_running()

@@ -1,14 +1,17 @@
 # rocketride_graph
 
 A RocketRide graph database node for natural-language Cypher queries against
-the Apache AGE graph in the signed-in tenant's managed database. Pick it over
+an Apache AGE graph in a RocketRide cloud database. Pick it over
 rocketride_sql when relationships and traversals are the data model.
 
 ## What it does
 
 The node accepts questions, asks its required LLM to generate read-only Cypher,
-translates it to Apache AGE SQL, and returns rows as a table, text, or answer.
-It also exposes graph discovery and query functions to an agent. Use it for
+and returns rows as a table, text, or answer. Every query goes through the
+node's graph door (`self.graph`): the node names only the scope it is
+configured with and the graph, and the server picks the database, translates
+the Cypher to Apache AGE SQL and runs it, so no connection string reaches the
+task. It also exposes graph discovery and query functions to an agent. Use it for
 graph labels, relationships, and multi-hop traversal; use rocketride_sql for
 relational SQL or rocketride_vector for embedding-backed document retrieval.
 
@@ -50,6 +53,13 @@ execute bypasses the read-only gate but still passes Cypher through the AGE
 translation and resource limits; it raises if direct execution is disabled or
 the input is invalid, and otherwise returns {rows, affected_rows}.
 
+When the server refuses the database (the chosen Database is not one the run
+may reach, or the server has no RocketRide cloud database; see Limitations),
+get_data and get_query return {valid: false, error} and get_schema returns
+{error} with the server's sentence; execute raises with that sentence; and the
+questions lane writes it to the wired lanes. No LLM call is made before the
+refusal.
+
 The translator also guards AGE gaps that would otherwise return wrong data
 without an error, with rules for the AGE version the database reports (1.5.0 or
 1.6.0; any other version gets the 1.5.0 rules). An empty-list test such as
@@ -74,28 +84,29 @@ creates a second node or edge.
 
 ## Configuration
 
-The single built-in profile supplies the default graph name. RocketRide
-provisions a per-tenant database for its managed database nodes, and this node
-resolves it from the signed-in RocketRide identity instead of a host, user,
-password, or database name you enter. Start with the defaults, then tune the
-graph context and read limits around the size and shape of the graph your LLM
-must query.
+The single built-in profile supplies the default graph name. The node names
+only whose RocketRide cloud database it uses (Database, below); the server
+reaches that database for the run, so there is no host, user, password, or
+database name to enter, and none reaches the pipeline. Start with the defaults,
+then tune the graph context and read limits around the size and shape of the
+graph your LLM must query.
 
 ### Graph name and graph description
 
 Graph name defaults to rocketride and must name an existing AGE graph; it is a
-per-call parameter, so a call may name another graph of the tenant database.
-The first call that names a graph checks it exists (a missing one fails that
-call; the node never creates a graph) and reflects its schema into a bounded
-cache by name. Graph description is empty by
+per-call parameter, so a call may name another graph of the database. Every
+call that reads the schema checks the graph exists (a missing one fails that
+call; the node never creates a graph), and the server keeps the reflected
+schema for a minute. Graph description is empty by
 default and becomes LLM context, so describe labels, relationship meaning, and
 domain vocabulary when those are not obvious from reflected schema. Change the
-graph name when the tenant database contains multiple AGE graphs; update the
+graph name when the database contains multiple AGE graphs; update the
 description with it so generated Cypher targets the right model.
 
 ### Validation attempts and read rows
 
-The node retries failed Cypher validation up to five times by default. Raise
+The node retries failed Cypher validation up to five times by default, and up
+to 20 at most. Raise
 Max validation attempts for a complex schema where the returned validation error
 is likely to let the LLM repair its query, or lower it to fail faster. Max read
 rows defaults to 1,000 and is an owner-controlled cap for both the questions
@@ -107,13 +118,23 @@ since results beyond the cap are intentionally truncated.
 Query timeout (ms) defaults to 30,000 and is applied inside each query's
 transaction. Reduce it to protect an interactive pipeline from expensive
 traversals; increase it only for known queries that legitimately need more
-time. It works with the row cap: one limits execution time and the other limits
-returned data.
+time. The server allows a graph query 600 seconds at most (the setting takes up
+to 600,000 ms), and a result 64 MiB at most, refused past it, never cut. It
+works with the row cap: one limits execution time and the other limits returned
+data.
+
+The 64 MiB counts each value as the text the database writes it in, the JSON
+form of the value (a node or relationship with its id, label and properties),
+where every `"` and `\` inside a string is written with a backslash before it.
+A result of plain text reaches the cap at about 64 MiB of text; text in which
+every character is a quote or a backslash counts double, so its cap is 32 MiB.
+Text heavy in quotes or backslashes (JSON, code) reaches the cap sooner than
+its own size suggests.
 
 ### Allow direct query execution
 
 This setting is off by default. Turning it on permits raw Cypher through the
-execute tool and QuestionType.EXECUTE; those calls skip LLM translation and the
+execute tool; those calls skip LLM translation and the
 safe read-only gate. They still use the AGE translator and its resource
 controls. Enable it only for trusted callers that require writes or raw Cypher.
 
@@ -122,63 +143,237 @@ and at most 25,000. A result with more rows fails, and a write is rolled back
 first, so nothing of it is saved and a retry cannot store it twice. Lower it to
 keep a trusted caller's raw queries small.
 
-### Database
+### Database scope
 
-Database picks which RocketRide cloud database the node uses. It defaults to
-Organization, so existing pipelines keep using the database they already had.
+Database names whose RocketRide cloud database the node uses, as a scope word.
+It is configuration, not a per-call parameter, so a caller cannot switch it.
+It defaults to `@org`. The word is resolved for whoever makes the request, not
+for the pipeline: a pipeline another person runs reaches that person's scope
+(their `@me`, their `@team`), and a run with no caller resolves it on the rung
+it runs on. `@org` reaches the organization's database, as the default always
+did.
 
-- **Organization**: the database shared by everyone in the organization the
-  pipeline runs in. Data from before this choice existed lives here.
-- **Team**: the database of the run's team. A run from the builder uses your
-  current dev team and needs run rights (task.control) on it; a deployed
-  pipeline uses the team it is billed to.
-- **Personal**: your own database in this organization. It works only when you
-  are the person running the pipeline: builder runs, store apps you run, and
-  pipelines you deploy for yourself (@me). A pipeline deployed for a team has
-  no person behind it, so it fails at start with an error that says so.
-  Organization admins can reach members' personal databases, and that access
-  is logged.
+- **`@org`** (default): the database shared by everyone in the organization.
+  Data from before this choice existed lives here.
+- **`@team`**: the database of the caller's default team (the first team in
+  their team order). On a run with no caller, the run's team: your current dev
+  team on a builder run, the team a deployment is billed to.
+- **`@me`**: the caller's own database. On a team or organization deployment
+  run with no caller (a schedule, a listener) there is no person, so it is
+  refused.
+- **`@<team name>`**, for example `@Development`: that team's database, in the
+  caller's organization, for a member of the team only. Any case.
+- **`=team/<team id>`**: a team of the caller's organization by its id: the
+  caller's own team, or another as that team's admin or an organization admin.
+  A person's own run with no caller (a schedule, a listener, a scan) may name a
+  team that person is a member of (any team of the organization for an
+  organization admin), checked live each time the database is opened. A team
+  deployment may name only its own team, and an organization deployment names
+  no team (use `@org`).
+
+An empty scope is read as `@org`, the organization's database, as older
+pipelines meant it.
 
 Each choice is a separate database. Switching does not move or copy data, and
-a database you have not used yet is created empty on the first run that needs
-it. Every database, new ones included, comes with a graph named rocketride, so the
+a database you have not used yet is created empty on its first use. Every
+database, new ones included, comes with a graph named rocketride, so the
 default Graph name works in each.
 
-A pipeline exposed through a public link (a chat, dropper, webhook, Discord or
-Telegram source) runs as you, so visitors' requests use your team or personal
-database, not their own.
+The server decides what each word reaches from the run and its caller, at the
+node's first call of each run, and refuses a database the caller may not use
+with a sentence that says which and why. A pipeline exposed through a public
+link resolves each visitor's words in the visitor's own organization; with an
+endpoint key, the caller is the key's owner.
 
-Access is checked when the run starts. If the run may not use the chosen
-database, it does not start, and the error says which database and why. A
-self-hosted engine supports only Organization; Team and Personal fail at start
-because they need RocketRide cloud. Access is approved for the whole run, not
-each node: every node in a run can reach every database the run was approved
-for.
+A pipeline saved with the older Organization, Team or Personal values is
+converted when it is opened: Organization becomes `@org`, Team `@team`,
+Personal `@me`, and an empty scope `@org`. A pipeline that named a team's
+database by id becomes `=team/<its id>`; one that named a user's database by id
+cannot be converted and is refused, naming the node.
+
+Saving or validating the pipeline does not check the scope. To check it before
+a run, press **Test** in the node's settings. The server opens the graph door
+for the scope and graph name in the form, as you, and says whether it answers.
+It saves nothing, and an empty scope is tested as `@org`.
 
 ## Limitations
 
 This node runs on the RocketRide engine host and does not support remote
-execution. The engine host must have access to the signed-in RocketRide
-identity used to resolve the tenant DSN; on a server without a RocketRide cloud
-database (for example, a local or self-hosted engine with no database broker) the
-task fails at start with a message that says so; use a connection-configured
-node such as graph_neo4j or graph_falkordb there. On RocketRide Cloud, missing
-broker configuration is a server configuration error: contact the server
-operator to restore it and retry. The tenant database must
-already have Apache AGE installed and contain the configured graph. Read paths are
-intentionally read-only; raw execution remains disabled until explicitly
-enabled.
+execution. It holds no database connection and no credential: every query
+runs in the RocketRide server, which reaches the database for the run. A
+server without a RocketRide cloud database (a local or self-hosted server
+with no database broker) refuses every call of this node with a sentence
+naming the settings it needs (RR_DB_BROKER_URL and RR_DB_BROKER_TOKEN); use a
+connection-configured node such as graph_neo4j or graph_falkordb there. On
+RocketRide Cloud, that refusal is a server configuration error: contact the
+server operator to restore it and retry. The database must contain the
+configured graph. Read paths are intentionally read-only; raw execution
+remains disabled until explicitly enabled. Each query is one transaction of
+its own: the node has no transaction that spans calls.
+
+Each call starts by returning the database session's settings to the role's
+defaults (`RESET SESSION AUTHORIZATION`, `RESET ROLE`, `RESET ALL`) and
+clearing what an earlier caller left on it (`CLOSE ALL`, `DEALLOCATE ALL`,
+`UNLISTEN *`, `pg_advisory_unlock_all()`, `DISCARD TEMP`,
+`DISCARD SEQUENCES`), in the same message as its first statement, and runs
+the clear again before its commit. The cloud database is reached through a
+pooler, so a temporary table, a held cursor, a prepared statement, a
+`LISTEN` or a session-level setting lives for one call, never longer, on a
+direct connection and behind a pooler alike, and a prepared statement
+another call left can never collide with the one a query prepares. The node
+makes none of these itself; on develop its own connection kept them for the
+node's life.
 
 ## Notes
 
 ### Translation and schema discovery
 
-Apache AGE cannot execute bare Cypher. Every query path is translated, and the
-safe path runs in a server-side read-only transaction with a semantic firewall,
-the base Cypher safety check, and a transaction-local statement timeout.
-Schema reflection is best effort: it lists AGE labels, samples node properties,
-and samples relationship endpoints; an individual reflection failure warns and
-returns partial rather than blocking all schema output.
+Apache AGE cannot execute bare Cypher. Every query path is translated in the
+RocketRide server, for the AGE version the database reports, and the safe path
+runs in a read-only transaction with a semantic firewall, the base Cypher
+safety check, and a transaction-local statement timeout. Schema reflection is
+best effort: it lists AGE labels, samples node properties, and samples
+relationship endpoints; a reflection the database refuses warns and leaves
+the schema empty rather than failing the call.
+
+### Functions the read-only path allows
+
+The read-only path (the questions lane, get_data and get_query) refuses, before
+translation, a write clause (CREATE, MERGE, SET, REMOVE, DELETE), a CALL, and
+every function call that is not on the list below. A function named with a
+schema (`pg_catalog.set_config(...)`, back-quoted or not) is refused by name,
+whatever follows the dot. This is a change from the node before the doors,
+which refused only writes and CALL.
+
+The reason is security: AGE runs a schema-qualified function in Cypher as the
+PostgreSQL function it names, and a read-only transaction does not stop most of
+them. `pg_catalog.set_config` would lift the query's statement timeout,
+`pg_catalog.query_to_xml` runs SQL text of its own, and
+`pg_catalog.pg_advisory_lock` takes a lock that outlives the query. So the
+read-only path calls Cypher's own functions and nothing else.
+
+The functions allowed, matched in any case:
+
+- Predicate: `exists`.
+- Aggregates: `avg`, `collect`, `count`, `max`, `min`, `percentileCont`,
+  `percentileDisc`, `stDev`, `stDevP`, `sum`.
+- Scalars: `coalesce`, `end_id`, `endNode`, `head`, `id`, `label`, `last`,
+  `length`, `properties`, `size`, `start_id`, `startNode`, `timestamp`,
+  `toBoolean`, `toFloat`, `toInteger`, `type`.
+- Lists: `keys`, `labels`, `nodes`, `range`, `relationships`, `reverse`,
+  `tail`, `toBooleanList`, `toFloatList`, `toIntegerList`, `toStringList`.
+- Strings: `left`, `lTrim`, `replace`, `right`, `rTrim`, `split`,
+  `substring`, `toLower`, `toString`, `toUpper`, `trim`.
+- Numbers: `abs`, `ceil`, `floor`, `rand`, `round`, `sign`, `e`, `exp`,
+  `log`, `log10`, `sqrt`, `pi`, `acos`, `asin`, `atan`, `atan2`, `cos`,
+  `cot`, `degrees`, `haversin`, `radians`, `sin`, `tan`.
+
+`datetime` and `shortestPath` are on the list only so the translator refuses
+them with its own guidance: AGE has neither. Any other function, an AGE or
+PostgreSQL one included, is refused with words naming it.
+
+The execute tool (raw Cypher, when direct execution is enabled) is held to the
+same list and the same CALL and schema-name refusals; only its write clauses
+(CREATE, MERGE, SET, DELETE, REMOVE) differ from the read-only path. This is a
+change from the node before the doors, where a write with direct execution
+enabled ran with no function or CALL check: a function of your own in the
+graph's database (one taking agtype, which AGE can call from Cypher, with or
+without its schema) can no longer be called from a write. Compute the value in
+the pipeline, or in a query of the database node, and write it as a literal.
+
+### Large values
+
+A value that holds graph entities (vertices, edges or paths) is decoded on the
+server by a parser that costs about 125-180 MiB of memory for each MiB of the
+value's text, so one such value is refused, in words, when its text passes
+1 MiB (`MAX_AGTYPE_VALUE_BYTES`): about 10,000 small vertices, 7,500 edges or
+3,000 one-hop paths in one value. The node before the doors decoded such values
+in its own process and returned them. Return rows instead of one collected
+value (`MATCH (n) RETURN n`, not `RETURN collect(n)`): each row is its own
+value, and the result as a whole is bounded only by the 64 MiB cap. A value
+with no entities (lists and maps of numbers, strings and booleans, however
+large) is never refused by this bound.
+
+An operation whose result held a row of more than 1 MiB closes its database
+connection when it ends, and the next operation opens a new one: the
+connection's driver keeps a buffer as large as the largest row it received
+until it closes, which the server's memory pool would not otherwise count.
+
+### Memory on the server
+
+The rows a database operation reads take memory on the RocketRide server from
+one shared pool, `RR_DOORS_MEMORY_BYTES` (2 GiB by default). At most 32
+operations read rows at once, and one operation's largest reservation is
+2 x 3.0 x 64 MiB = 384 MiB; the pool caps the sum. The pool has a floor of
+1536 MiB (about 1.6 GB, `MIN_MEMORY_BYTES`): four of the largest single
+operation's reservation. A smaller `RR_DOORS_MEMORY_BYTES` is raised to the
+floor, and the server logs a warning saying so. A value the server cannot use
+stops it at start, with a sentence naming the variable: an
+`RR_DOORS_MEMORY_BYTES` that is not a whole number of bytes written in digits
+(16 GiB is 17179869184) or is above 1 TiB, an `RR_DOORS_ORG_SHARE` that is not
+a decimal above 0 and at most 1 (1/32 is 0.03125), or an `RR_DOORS_POOL_WAIT`
+outside 0.5 to 60 seconds. Rows reserve three times their
+bytes on the wire, plus 16 bytes for each of their columns (libpq's own cost
+of a column), as they arrive. After each batch the operation settles its
+reservation to what it actually holds: the reply bytes it keeps (64 MiB at
+most) and the rows it is still reading. Rows passed over or NULLed are given
+back at the statement's end, and the rest when the operation's reply is built
+or refused.
+
+Three parties have a cap each: the organization whose database it is; the
+person acting (the caller, where a scoped key or a delegated token is its own
+user, or in a run with no caller the person whose run it is; a team or
+organization deployment counts as itself); and the pipeline's owner (the
+person, team or organization that deployed or runs the pipeline, so one
+pipeline called from many organizations is bounded as one). One person acting
+in many organizations is one person. Each cap is the pool times
+`RR_DOORS_ORG_SHARE` (a quarter, 512 MiB by default), at all times: memory is
+granted only when the pool has room for it and each of the three stays within
+its cap, however much of the pool is free, and no number of others holding or
+waiting changes a cap. On the single-tenant edition (a self-hosted, open-source
+server) each cap is the whole pool unless `RR_DOORS_ORG_SHARE` is set, so
+nothing changes there. A cap below one operation's largest reservation would
+refuse every large row by itself, so at start-up the server raises the share
+to fit 384 MiB and logs a warning naming `RR_DOORS_ORG_SHARE`,
+`RR_DOORS_MEMORY_BYTES` and the 1536 MiB floor.
+
+An operation waits for memory at most `RR_DOORS_POOL_WAIT` seconds (10 by
+default), or until its own deadline when that comes first, whatever the query
+timeout; an operation that already holds memory and waits for its next rows is
+held to the same bound. The query is then refused: busy when no row of it had
+moved yet, and a timeout once its rows had begun to arrive. Each query is one
+transaction of its own, so either way nothing of it is saved.
+
+A paged result's unread pages take memory from the same pool, under the same
+three caps, for up to 90 seconds (their 60-second life plus the 30-second
+sweep). They get it at once or not at all: when the pool or one of the caps
+cannot hold them, the result is refused, not answered busy: the query itself
+ran and what it wrote stands; ask for fewer rows at once, or try again.
+
+No operation is ever cancelled for memory: it keeps what it holds until its
+own reply is built or refused. That leaves one stated limit: 1 /
+`RR_DOORS_ORG_SHARE` identities, four by default (organizations, persons or
+owners), each at its cap, fill the pool for as long as their statements run,
+and a write's statement has no ceiling of its own; the operations of others
+then wait `RR_DOORS_POOL_WAIT` and are refused as above. Many accounts acting
+together are the account layer's to stop, not the pool's. When a wait ends
+because the pool was full, not because a party of the waiting operation was at
+its cap, the server logs one warning beginning `[doors][ops]` that names the
+waiting organization, the three organizations holding most memory (by id) and
+the pool's size: at most one a minute for each organization, and at most ten a
+minute in all.
+
+On a hosted server the operator sizes the pool for the identities that must be
+able to work at once: `RR_DOORS_MEMORY_BYTES` is the cap times that number, so
+16 identities at 512 MiB need 8 GiB. The recommended hosted values, where the
+server's memory limit is 48 GiB, are `RR_DOORS_MEMORY_BYTES=17179869184`
+(16 GiB) and `RR_DOORS_ORG_SHARE=0.03125` (1/32): each cap stays 512 MiB, and
+32 identities can work at their caps at once.
+
+AGE's agtype values (vertices, edges, paths and their properties) come back as
+JSON: a whole number of more than 4,300 digits in one fails the node's own
+reading of the reply (Python's limit on the digits of an integer), as it
+failed before the doors.
 
 <!-- ROCKETRIDE:GENERATED:PARAMS START -->
 <!-- Generated by nodes:docs-generate. Do not edit by hand. -->
@@ -187,7 +382,7 @@ returns partial rather than blocking all schema output.
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `rocketridegraph.allow_execute` | `boolean` | **Allow direct query execution**<br/>Permit QuestionType.EXECUTE callers to run raw Cypher without LLM translation or read-only safety checks. Resource limits still apply. Leave OFF unless a trusted application explicitly needs to issue Cypher directly. | `false` |
+| `rocketridegraph.allow_execute` | `boolean` | **Allow direct query execution**<br/>Permit callers of the execute tool to run raw Cypher without LLM translation or read-only safety checks. Resource limits still apply. Leave OFF unless a trusted application explicitly needs to issue Cypher directly. | `false` |
 | `rocketridegraph.db_description` | `string` | **Graph description**<br/>What is this graph used for? Describe its content and purpose, this helps the LLM generate more accurate queries. | `""` |
 | `rocketridegraph.graph` | `string` | **Graph name**<br/>Name of the AGE graph to query in your RocketRide cloud database | `"rocketride"` |
 | `rocketridegraph.max_attempts` | `integer` | **Max validation attempts**<br/>Maximum number of times to re-ask the LLM if validation rejects the generated Cypher | `5` |

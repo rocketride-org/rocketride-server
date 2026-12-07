@@ -32,8 +32,10 @@ stand-in provider on a separate core reports what reached it.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
+import re
 import socket
 import struct
 import threading
@@ -336,6 +338,58 @@ def test_the_connect_listener_refuses_a_label_for_a_control_the_engine_does_not_
             reply += chunk
     assert reply.startswith(b'HTTP/1.1 403')
     assert b'not_held' in reply
+
+
+@pytest.mark.parametrize('hosted', [False, True])
+def test_the_doors_gates_are_told_whether_the_server_is_hosted_and_fail_closed_once_stopped(upstream, hosted):
+    # The gate's TLS rule: a process setting must fail closed. The service with doors says it at its
+    # start, False on a server of one's own (explicitly, the only lenient value) and True on the hosted one; its
+    # stop unsays it, so a gate opened after takes the hosted rule, as one opened before anything said it does
+    from ai.egress.doors import pg_gate
+
+    pg_gate.set_hosted(None)
+    assert pg_gate.hosted_rule() is True, 'never said: the hosted rule'
+    service = EgressService(
+        holds=lambda engine, control: True,
+        types=TYPES,
+        allow_private=True,
+        workers=1,
+        hosted=hosted,
+        engine_of=lambda engine: None,
+    )
+
+    async def run():
+        # Started from the server's loop, as the server starts it: the doors decide there
+        service.start()
+        try:
+            assert pg_gate._HOSTED is hosted
+            assert pg_gate.hosted_rule() is hosted
+        finally:
+            service.stop()
+
+    asyncio.run(run())
+    assert pg_gate._HOSTED is None and pg_gate.hosted_rule() is True
+
+
+def test_the_doors_do_not_open_when_the_service_is_started_from_no_loop(upstream):
+    # The doors decide on bindings and ask the account on the server's loop; started from none, they would decide on
+    # the proxy's thread, so the start is refused, nothing is said about hosting, and nothing is left running
+    from ai.egress.doors import pg_gate
+    from ai.egress.service import DOORS_NEED_THE_SERVER_LOOP
+
+    pg_gate.set_hosted(None)
+    service = EgressService(
+        holds=lambda engine, control: True,
+        types=TYPES,
+        allow_private=True,
+        workers=1,
+        hosted=False,
+        engine_of=lambda engine: None,
+    )
+    with pytest.raises(ProxyCoreError, match=re.escape(DOORS_NEED_THE_SERVER_LOOP)):
+        service.start()
+    assert pg_gate._HOSTED is None and pg_gate.hosted_rule() is True
+    service.stop()
 
 
 def test_stopping_drops_every_cached_grant(upstream):

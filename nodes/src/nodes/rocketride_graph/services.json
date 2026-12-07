@@ -47,13 +47,21 @@
 	// Optional:
 	//		Description of this driver
 	//
-	"description": ["A RocketRide-managed graph database backed by PostgreSQL + Apache AGE. ", "Answers natural-language questions over your own provisioned RocketRide cloud ", "graph with zero setup — no host, user, or password to enter; the connection is ", "resolved automatically from your signed-in RocketRide identity. Cypher queries ", "are translated to AGE with a resource firewall, and safe reads run in read-only ", "transactions server-side."],
+	"description": ["A RocketRide-managed graph database backed by PostgreSQL + Apache AGE. ", "Answers natural-language questions over a graph in a RocketRide cloud database ", "with zero setup — no host, user, or password to enter; the node names only whose ", "database it uses (Database), and the server reaches it for the run. Cypher queries ", "are translated to AGE with a resource firewall, and safe reads run in read-only ", "transactions server-side."],
 	//
 	// Optional:
 	//	  The icon is the icon to display in the UI for this node
 	//
 	"icon": "rocketride_graph.svg",
 	"documentation": "https://docs.rocketride.ai/nodes/rocketride_graph",
+	//
+	// Optional:
+	//		The on-demand door Test (R7 B17): the configuration panel offers a
+	//		Test that asks the server whether this scope's database can be
+	//		reached, has Apache AGE and holds the configured graph, as the
+	//		signed-in person. Never run at save or validate
+	//
+	"probe": { "door": "graph", "scope": "scope", "graph": "graph" },
 	//
 	// Optional:
 	//		Defines the invoke connections that may/must be connected
@@ -75,9 +83,9 @@
 	},
 	//
 	// Optional:
-	//		Local property definitions. The RocketRide cloud database has one
-	//		connection, delivered by the task engine, so every property is
-	//		stored flat: no host, user or password.
+	//		Local property definitions. The node reaches its database through
+	//		the graph door, which names only a scope, so every property is
+	//		stored flat: no host, user, password or connection string.
 	//
 	"propertyDefinitions": {
 		"rocketridegraph.db_description": {
@@ -102,7 +110,7 @@
 			"title": "Max validation attempts",
 			"default": 5,
 			"minimum": 1,
-			"maximum": 10,
+			"maximum": 20,
 			"param": true,
 			"tool": false,
 			"description": "Maximum number of times to re-ask the LLM if validation rejects the generated Cypher"
@@ -133,7 +141,7 @@
 			"default": false,
 			"param": true,
 			"tool": false,
-			"description": "Permit QuestionType.EXECUTE callers to run raw Cypher without LLM translation or read-only safety checks. Resource limits still apply. Leave OFF unless a trusted application explicitly needs to issue Cypher directly."
+			"description": "Permit callers of the execute tool to run raw Cypher without LLM translation or read-only safety checks. Resource limits still apply. Leave OFF unless a trusted application explicitly needs to issue Cypher directly."
 		},
 		"rocketridegraph.max_execute_rows": {
 			"type": "integer",
@@ -148,16 +156,9 @@
 		"rocketridegraph.scope": {
 			"type": "string",
 			"title": "Database",
-			"default": "org",
-			"enum": [["org", "Organization"], ["team", "Team"], ["user", "Personal"]],
-			"description": "Organization (default): shared by everyone in the organization. Team: the run's team (your current dev team, or the team a deploy is billed to). Personal: your own, for runs you start yourself. Each is a separate database: switching doesn't move data, and a new one starts empty."
-		},
-		"rocketridegraph.target": {
-			"hidden": true,
-			"type": "string",
-			"title": "Team or user",
-			"default": "",
-			"description": "Another team's or user's database (admins only). Leave empty to use your own team's or your own"
+			"default": "@org",
+			"pattern": "^(|@(?!(?:[Ss][Pp][Ee][Cc]|[Pp][Uu][Bb][Ll][Ii][Cc]|[Uu][Ss][Ee][Rr])$)[^@=/\\\\][^/\\\\]*|=[Tt][Ee][Aa][Mm]/[^@=./\\\\\\x00-\\x1f][^/\\\\\\x00-\\x1f]*)$",
+			"description": "Whose RocketRide cloud database the node uses. @org (default): the organization's, shared by everyone in it. @team: your default team's (on a team deployment run with no caller, that team's). @me: your own (refused on a team or organization deployment run with no caller). @<team name>: a team you are a member of, by name. =team/<team id>: a team by its id: your own team, or another as that team's admin or an organization admin. An empty scope is read as @org, the organization's database, as older pipelines meant it. Each is a separate database: switching doesn't move data, and a new one starts empty."
 		}
 	},
 	//
@@ -172,8 +173,7 @@
 		"rocketridegraph.query_timeout_ms",
 		"rocketridegraph.allow_execute",
 		"rocketridegraph.max_execute_rows",
-		"rocketridegraph.scope",
-		"rocketridegraph.target"
+		"rocketridegraph.scope"
 	],
 	"legacy": {
 		"selector": "profile",
@@ -183,6 +183,22 @@
 				"graph": "rocketride"
 			}
 		},
-		"dropped": []
+		"dropped": [],
+		//
+		// develop ran a max_execute_rows past 25,000 as 25,000; the schema refuses
+		// it now, so a stored value past it is clamped to 25,000 with a warning
+		// naming the old value, in either format, and the pipe still loads.
+		//
+		"clamped": ["max_execute_rows"],
+		//
+		// A pipe saved before the graph door named its database by scope
+		// (org, team, user) and target (another team's or user's id). The
+		// task_convert rule rewrites the scope to its word (@org, @team, @me)
+		// and refuses what has no word (a target, a value it cannot map).
+		//
+		"doorScope": {
+			"scope": "scope",
+			"target": "target"
+		}
 	}
 }

@@ -22,448 +22,604 @@
 # =============================================================================
 
 # ------------------------------------------------------------------------------
-# RocketRide cloud vector store.
+# RocketRide cloud vector store, on the vector door (R7 §7.1, §7.6).
 #
-# Mirrors the generic ``vectordb_postgres`` driver in every respect except two:
-#   1. Connection — instead of reading host/user/password from config, it
-#      resolves a ready per-tenant DSN via ``ai.common.rocketride_db``
-#      (injected by the task engine, or via the account broker).
-#   2. Default index — it creates an HNSW index at first write so semantic
-#      search uses the index instead of a sequential scan (the generic node
-#      creates no index at all). The operator class is derived from the
-#      configured ``similarity`` metric, else Postgres ignores the index.
-# Search also handles HNSW filtering and uses transaction-local scan settings.
+# A DocumentStoreBase backend whose primitives are calls on the instance's
+# vector door (rocketlib's NodeVector, ``self.vector``), one Store per
+# instance. The pgvector SQL, the HNSW index, the filtered-scan settings and
+# the store's control row all live in the server's vector backend now
+# (ai.egress.doors.vector), with the table layout and names it had before the doors (C10): no
+# driver, no DSN and no connection is in the engine.
+#
+# What stays here is what the base asks of a backend, mapped one to one:
+#
+#   count_documents                           -> info (count)
+#   _checkCollectionExists (model, size)      -> info
+#   createCollection / _createCollection      -> info, then ensure
+#   addChunks                                 -> upsert (in slices)
+#
+# No read, delete or trash mark asks ``info`` first: each of those
+# operations answers an absent collection on the server with the empty result
+# the node's existence check returned, and ``info`` reads the setup record,
+# which costs a scan of the table. Only a write, the stats tool's model read
+# and the row count need what ``info`` says.
+#   searchSemantic                            -> search
+#   searchKeyword                             -> keyword
+#   get                                       -> get
+#   remove                                    -> delete
+#   markDeleted / markActive                  -> set_deleted
+#   listDocuments / countDocuments            -> list
+#   getPaths                                  -> paths
+#   render                                    -> render
+#
+# The collection, score threshold, similarity metric and HNSW settings are
+# this call's settings (per-call parameters with config defaults).
 # ------------------------------------------------------------------------------
-import os
-from depends import depends
-
-requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt'
-depends(requirements)
-
-from typing import List, Callable, Dict, Any, Mapping, cast
-
-import psycopg2
-from pgvector.psycopg2 import register_vector
+import json
+from typing import Any, Callable, Dict, List, Mapping, Optional
 
 from rocketlib import warning
-from ai.common.schema import Doc, DocFilter, DocMetadata, QuestionText
-from ai.common.store import CONTROL_OBJECT_ID
-from ai.common.store.pgvector_store import MIN_SIMILARITY_SCORE, PgVectorStoreBase
-from ai.common.rocketride_db import parse_dsn_fields
-from .IValidator import VALID_TABLE
+from ai.common.schema import Doc, DocFilter, QuestionText
+from ai.common.store import DocumentStoreBase
+from ai.common.store.pgvector_store import MIN_SIMILARITY_SCORE
 
-# Default PostgreSQL port
-DEFAULT_POSTGRES_PORT = 5432
+from .IValidator import table_problem
 
-# pgvector HNSW cannot index vectors wider than this many dimensions.
+# pgvector HNSW cannot index vectors wider than this many dimensions; the
+# server's backend then leaves the collection unindexed, and the node says so.
 HNSW_MAX_DIMS = 2000
 
-# SQL Queries
-SQL_QUERIES = {
-    'check_collection_exists': "SELECT EXISTS (SELECT FROM pg_tables WHERE schemaname = 'public' AND tablename = %s)",
-    # fmt: off
-    'create_collection': (
-        'CREATE TABLE IF NOT EXISTS {collection} (id bigserial PRIMARY KEY, content text, objectId text, nodeId text, parent text, permissionId int, isDeleted boolean, chunkId int, isTable boolean, tableId int, vectorSize int, modelName text, embedding vector({vector_size}));'
-    ),
-    # fmt: on
-    'count_documents': 'SELECT COUNT(*) FROM {collection}',
-    'search_keyword': 'SELECT * FROM {collection} WHERE content LIKE %s {where_clause} LIMIT %s',
-    'get_documents': 'SELECT * FROM {collection} {where_clause} ORDER BY objectId, chunkId, id LIMIT %s OFFSET %s',
-    # One row per distinct parent (the first document under it), so offset and
-    # limit count paths, which is what the objdir tool pages over.
-    'get_paths': 'SELECT DISTINCT ON (parent) parent, objectId FROM {collection} WHERE {where_clause} ORDER BY parent, objectId, id OFFSET %s LIMIT %s',
-    'list_documents': 'SELECT objectId, MIN(parent), COUNT(*) FROM {collection} WHERE {where_clause} GROUP BY objectId ORDER BY objectId OFFSET %s LIMIT %s',
-    'count_listed_documents': 'SELECT COUNT(DISTINCT objectId) FROM {collection} WHERE {where_clause}',
-    'insert_chunk': 'INSERT INTO {collection} ({columns}) VALUES ({placeholders})',
-    'delete_by_object_ids': 'DELETE FROM {collection} WHERE objectId = ANY(%s)',
-    'mark_deleted': 'UPDATE {collection} SET isDeleted = TRUE WHERE objectId = ANY(%s)',
-    'mark_active': 'UPDATE {collection} SET isDeleted = FALSE WHERE objectId = ANY(%s)',
-    'render_document': 'SELECT content, chunkId FROM {collection} WHERE objectId = %s AND chunkId >= %s AND chunkId < %s ORDER BY chunkId',
-    # fmt: off
-    'create_hnsw_index': (
-        'CREATE INDEX IF NOT EXISTS {index_name} ON {collection} USING hnsw (embedding {opclass}) WITH (m = {m}, ef_construction = {ef_construction});'
-    ),
-    # fmt: on
+# The similarity metrics the schema offers, sent to the door as is.
+METRICS = ('cosine', 'l2', 'inner_product')
+
+# The chunk fields the door writes (NodeVector.upsert's chunk shape). isDeleted
+# is the backend's optional field: the psycopg2 driver stored the document's own
+# isDeleted, so a document handed in trashed stayed out of every read.
+CHUNK_FIELDS = (
+    'objectId',
+    'chunkId',
+    'content',
+    'embedding',
+    'parent',
+    'nodeId',
+    'permissionId',
+    'isTable',
+    'tableId',
+    'isDeleted',
+)
+
+# The most chunks the server's backend takes in one upsert (ai.egress.doors.vector
+# MAX_UPSERT_CHUNKS); a larger batch is written in slices of at most this many.
+UPSERT_MAX_CHUNKS = 25_000
+
+# The estimated wire bytes one upsert slice may hold. A door frame holds at most
+# 65 MiB (ai.egress.doors MAX_FRAME); the estimate below is close but not exact
+# (the request's envelope and any re-encoding on the way are not counted), so a
+# slice is kept to 48 MiB to stay clear of the frame limit.
+UPSERT_TARGET_BYTES = 48 * 1024 * 1024
+
+# The bytes a chunk's JSON spends on the embedding's key, quotes and separators,
+# which the estimate adds to the packed vector and the other fields.
+_CHUNK_WIRE_OVERHEAD = 32
+
+# A row's column names as Postgres folds them, to the metadata names. The door
+# returns the table's rows; a backend that hands back the folded spelling reads
+# the same as one that does not.
+_KEY_MAP = {
+    'objectid': 'objectId',
+    'nodeid': 'nodeId',
+    'permissionid': 'permissionId',
+    'isdeleted': 'isDeleted',
+    'chunkid': 'chunkId',
+    'istable': 'isTable',
+    'tableid': 'tableId',
+    'modelname': 'modelName',
+    'vectorsize': 'vectorSize',
+}
+
+# The metadata a returned chunk carries into its Doc: the row's own fields,
+# as the psycopg2 driver kept them, so the get tool's metadata reads the same
+# when the backend returns the whole row.
+_METADATA_KEYS = frozenset(
+    {
+        'objectId',
+        'nodeId',
+        'parent',
+        'permissionId',
+        'isDeleted',
+        'chunkId',
+        'isTable',
+        'tableId',
+        'modelName',
+        'vectorSize',
+        'id',
+    }
+)
+
+# The value of a metadata field the row does not have or holds as None, as the psycopg2 driver filled it. isDeleted
+# NULL (a document stored with no isDeleted) is no trashed document: DocMetadata holds it as a bool, so it reads False
+# (the driver handed the row's dict on unchecked, None included; a Doc is now built, which checks it)
+_METADATA_DEFAULTS: Dict[str, Any] = {
+    'modelName': '',
+    'vectorSize': 0,
+    'nodeId': '',
+    'parent': '',
+    'permissionId': 0,
+    'isDeleted': False,
+    'isTable': False,
+    'tableId': 0,
 }
 
 
-# The writable columns defined by create_collection. DocMetadata carries
-# fields the table has no column for (signature, and anything its
-# extra='allow' config lets through), so an insert must take these only.
-CHUNK_COLUMNS = (
-    'content',
-    'objectId',
-    'nodeId',
-    'parent',
-    'permissionId',
-    'isDeleted',
-    'chunkId',
-    'isTable',
-    'tableId',
-    'vectorSize',
-    'modelName',
-    'embedding',
-)
+def _filter_json(docFilter: DocFilter) -> Dict[str, Any]:
+    """
+    Return a DocFilter as the JSON the door takes (its pydantic dump, every field).
+
+    None values are kept: ``limit=None`` is an unbounded read and
+    ``isDeleted=None`` the active rows, which a dropped key would not say.
+
+    Args:
+        docFilter: The base's filter.
+
+    Returns:
+        The filter as a JSON-safe dict.
+    """
+    return docFilter.model_dump(mode='json')
 
 
-class Store(PgVectorStoreBase):
+def _wire_bytes(chunk: Dict[str, Any]) -> int:
+    """
+    Estimate one door chunk's bytes on the wire.
+
+    The door packs the embedding as base64 of little-endian float32 (4 bytes a
+    dimension, 4 characters per 3 bytes); the other fields travel as JSON. The
+    JSON is measured with ``ensure_ascii``, which escapes every non-ASCII
+    character and so never undercounts its UTF-8.
+
+    Args:
+        chunk: The door's chunk dict (``Store._chunk``).
+
+    Returns:
+        The estimated bytes.
+    """
+    embedding = chunk.get('embedding')
+    dims = 0 if embedding is None else len(embedding)
+    packed = 4 * ((dims * 4 + 2) // 3)
+    rest = {key: value for key, value in chunk.items() if key != 'embedding'}
+    return packed + len(json.dumps(rest, default=str)) + _CHUNK_WIRE_OVERHEAD
+
+
+def _replace_units(chunks: List[Dict[str, Any]]) -> List[List[Dict[str, Any]]]:
+    """
+    Group a batch into the units no slice may split: each replaced object's chunk 0s, together, at its first chunk.
+
+    The server replaces each object whose chunk 0 is in an upsert: one DELETE of
+    those objects, then every row inserted (``_upsert``). Unsliced, a batch
+    therefore replaces an object once, however many chunk 0s of it the batch
+    holds, and keeps them all. Sliced, every slice holding a chunk 0 of the
+    object would replace it again and delete what the earlier slices of this
+    batch wrote. So the batch's replacement of an object is placed
+    once: all of the object's chunk 0s, in batch order, as one unit at the
+    object's first chunk, which no later chunk 0 of it follows. The slice that
+    holds the unit replaces the object, before any slice adds to it, and no
+    later slice holds a chunk 0 of it, so none replaces it again.
+
+    Every other chunk is a unit of its own, in batch order. A batch whose
+    objects each start at their one chunk 0 (every producer's order) keeps its order.
+
+    Args:
+        chunks: The door's chunk dicts, in batch order.
+
+    Returns:
+        The units, in order; together they hold every chunk once.
+    """
+    # Step 1: every chunk 0 of each object, in batch order
+    zeros: Dict[str, List[Dict[str, Any]]] = {}
+    for chunk in chunks:
+        if chunk['chunkId'] == 0:
+            zeros.setdefault(chunk['objectId'], []).append(chunk)
+
+    # Step 2: an object's chunk 0s as one unit at its first chunk; the objects already placed are not replaced again
+    units: List[List[Dict[str, Any]]] = []
+    replaced = set()
+    for chunk in chunks:
+        objectId = chunk['objectId']
+        group = zeros.get(objectId)
+        if group is not None and objectId not in replaced:
+            replaced.add(objectId)
+            units.append(group)
+        if group is None or chunk['chunkId'] != 0:
+            units.append([chunk])
+    return units
+
+
+def _upsert_slices(units: List[List[Dict[str, Any]]]) -> List[List[Dict[str, Any]]]:
+    """
+    Pack a batch's units into the upserts that carry it, each within the server's bounds.
+
+    A slice holds at most :data:`UPSERT_MAX_CHUNKS` chunks and at most
+    :data:`UPSERT_TARGET_BYTES` estimated bytes, in order; a unit is never split.
+    A unit over either bound by itself goes alone, and the door refuses it.
+
+    Args:
+        units: The chunks, grouped as no slice may split them (one chunk a unit
+            when nothing groups them).
+
+    Returns:
+        The slices, in order; one slice when the batch fits in one upsert.
+    """
+    slices: List[List[Dict[str, Any]]] = []
+    current: List[Dict[str, Any]] = []
+    size = 0
+    for unit in units:
+        bytes_ = sum(_wire_bytes(chunk) for chunk in unit)
+        if current and (len(current) + len(unit) > UPSERT_MAX_CHUNKS or size + bytes_ > UPSERT_TARGET_BYTES):
+            slices.append(current)
+            current, size = [], 0
+        current.extend(unit)
+        size += bytes_
+    if current:
+        slices.append(current)
+    return slices
+
+
+class Store(DocumentStoreBase):
+    """The base's primitives over one vector door: the store of one instance, for one call's settings."""
+
     # listDocuments and countDocuments below implement the optional listing
     # of DocumentStoreBase, so the list_documents tool is offered on this store.
     supports_document_listing = True
 
-    apikey: str | None = None
-    node: str = 'rocketride'
-    collection: str = ''
-    host: str = ''
-    port: int = 0
-    vectorSize: int = 0
-    renderChunkSize: int = 32 * 1024 * 1024
-    similarity: str = 'Cosine'
-    hnsw_m: int = 16
-    hnsw_ef_construction: int = 64
-    client: Any | None = None
-    similarityDict: dict = {'cosine': '<=>', 'l2': '<->', 'inner_product': '<#>'}
-    # Map the query operator (set from ``similarity``) to the HNSW operator
-    # class. The index opclass MUST match the search operator or Postgres will
-    # not use the index.
-    opclassDict: dict = {'<=>': 'vector_cosine_ops', '<->': 'vector_l2_ops', '<#>': 'vector_ip_ops'}
-
-    def __init__(self, provider: str, config: Mapping, bag: Dict[str, Any], dsn: str):
+    def __init__(self, door: Any, config: Mapping):
         """
-        Initialize the RocketRide cloud vector store.
+        Hold the door and this call's settings; nothing is opened until a primitive runs.
 
-        @param provider: The name of the provider.
-        @param config: The resolved node config (defaults applied, keys by short name).
-        @param bag: A dictionary of additional parameters.
-        @param dsn: The DSN the IGlobal resolved once for this node's scope / target,
-            which opens this store's own session.
+        Args:
+            door: The instance's vector door for the configured scope
+                (``self.vector.scope(word)``, a rocketlib ``NodeVector``).
+            config: The call's settings (``IInstance.settings``): collection,
+                score, similarity, hnsw_m and hnsw_ef_construction.
+
+        Raises:
+            ValueError: The collection is not a valid table name, or the
+                similarity metric is not one the schema offers.
         """
-        # Init the base
-        super().__init__(provider, config, bag)
+        super().__init__('rocketride_vector', config, {})
+        self.door = door
 
-        # Save our parameters - validate to prevent SQL injection via .format()
+        # The collection is interpolated into the server's DDL; it is refused
+        # here too so a bad per-call value fails before a door call is made.
         self.collection = (config['collection'] or '').strip()
-        if not self.collection or not VALID_TABLE.fullmatch(self.collection):
+        if table_problem(self.collection) is not None:
             raise ValueError(
-                f'Invalid collection name: {self.collection!r}. Must be a valid PostgreSQL identifier (letters, digits, underscores; max 63 chars).'
+                f'Invalid collection name: {self.collection!r}. Must be a valid PostgreSQL identifier '
+                '(letters, digits, underscores; max 63 chars).'
             )
 
+        # The lane's score threshold (DocumentStoreBase._queryDocuments reads it)
         self.threshold_search = config['score']
 
-        # The similarity metric is an enum of the schema: the operator class follows it
-        self.similarity = self.similarityDict[config['similarity']]
+        # The metric picks the index operator class when the collection is created
+        self.metric = config['similarity']
+        if self.metric not in METRICS:
+            raise ValueError(f'Unsupported similarity metric; use one of {list(METRICS)}')
 
-        # HNSW index build parameters. The schema bounds them (m in [2, 100],
-        # ef_construction in [4, 1000]); pgvector also needs ef_construction
-        # >= 2 * m, or CREATE INDEX errors.
+        # HNSW build settings, used when the collection is first created. The
+        # schema bounds them (m in [2, 100], ef_construction in [4, 1000]);
+        # pgvector also needs ef_construction >= 2 * m, or CREATE INDEX errors.
         self.hnsw_m = int(config['hnsw_m'])
         self.hnsw_ef_construction = max(int(config['hnsw_ef_construction']), 2 * self.hnsw_m)
 
-        # RocketRide cloud: no host/user/password fields. The IGlobal read the
-        # DSN the task engine delivered for this node's scope / target once;
-        # connect with it directly. host/port/database are parsed only for
-        # bookkeeping (the connection subKey keys on database); the DSN is the
-        # source of truth.
-        fields = parse_dsn_fields(dsn)
-        self.host = fields['host']
-        self.port = fields['port'] or DEFAULT_POSTGRES_PORT
-        self.database = fields['database']
+        # A collection with more than one setup record is named once per Store,
+        # not on every read that finds it
+        self._warnedSetupRows = False
 
-        # Bounded connect so an unreachable pooler fails fast (matches the
-        # 3s timeout the save-time probe in IValidator uses) instead of the OS TCP timeout.
-        self.client = psycopg2.connect(dsn, connect_timeout=3)
+    # ------------------------------------------------------------------
+    # The collection
+    # ------------------------------------------------------------------
 
-        # Autocommit, so reads (and register_vector's type lookup) never open a
-        # transaction. The cloud DSN points at a transaction-mode pooler, which
-        # pins a server connection to a client for as long as it is inside a
-        # transaction: a node left "idle in transaction" between calls holds
-        # one of the database's few pooler slots for its whole lifetime.
-        # Atomic writes and searches with local settings use _transaction().
-        self.client.autocommit = True
-
-        register_vector(self.client)
-
-        return
-
-    def close(self) -> None:
+    def _info(self, count: bool = False) -> Dict[str, Any]:
         """
-        Close this store's session; the IGlobal closes every store it holds when the control ends.
+        Return the door's ``info`` for this collection: ``{exists, dims, model, setupRows}``, and ``count`` when asked.
+
+        ``info`` is not a cheap catalog lookup: besides the ``pg_tables`` check,
+        the server reads the setup record (``WHERE objectId = 'schema'``, a
+        column without an index), a scan of the whole table, and ``count``
+        adds a ``COUNT(*)``. So no read, delete or trash mark calls it;
+        only a write (``_checkCollectionExists``), the stats tool's model
+        read (the same), ``count_documents`` and a semantic search without an
+        embedding (``_doesCollectionExist``) do.
+
+        A collection with several setup records (two pipelines that created it
+        at once, or a mixed-case name the driver kept re-creating) still reads,
+        as it did; it is named once in a warning, since its writes are refused.
+        The warning comes only from those callers of ``info``: a Store that
+        only reads, deletes or marks never says it.
+
+        Args:
+            count: Whether to count the collection's rows.
+
+        Returns:
+            The door's ``info``.
         """
-        connection, self.client = self.client, None
-        if connection is not None:
-            connection.close()
+        info = self.door.info(self.collection, count=count)
+        # Once per Store, and only where info still runs (writes, the stats tool, the row count)
+        setupRows = info.get('setupRows')
+        if info.get('exists') and isinstance(setupRows, int) and setupRows > 1 and not self._warnedSetupRows:
+            self._warnedSetupRows = True
+            warning(
+                f'The collection {self.collection!r} has {setupRows} setup records instead of one: it can be read, '
+                'but writes to it are refused. Choose a new collection or table name.'
+            )
+        return info
 
     def _doesCollectionExist(self) -> bool:
         """
-        Check if the collection exists.
+        Return whether the collection exists, whatever its setup records.
 
-        @returns: True if the collection exists, False otherwise.
+        No read, delete or trash mark asks it first: the server
+        answers each of them on an absent collection with the empty result
+        this check gave, and goes on a collection with zero or several setup
+        records, as the driver's ``pg_tables`` check let them. Its one caller
+        is a semantic search without an embedding, which answers ``[]`` on an
+        absent collection and refuses on one that exists, as it did.
+
+        Returns:
+            True when the door reports it.
         """
-        with self._cursor() as cur:
-            cur.execute(SQL_QUERIES['check_collection_exists'], (self.collection,))
-            return cur.fetchone()[0]
+        return bool(self._info().get('exists'))
 
-    def _createCollection(self, vectorSize: int = 0) -> None:
+    def _checkCollectionExists(self) -> bool:
         """
-        Create a collection and its default HNSW index.
+        Read the collection's model name and vector size from the door, the way the base reads its control row.
 
-        Unlike the generic ``vectordb_postgres`` driver (which creates no index,
-        leaving every semantic search as a sequential scan), this creates an
-        HNSW index over the embedding column at first write. The operator class
-        is derived from the configured similarity metric so Postgres actually
-        uses the index. HNSW cannot index vectors wider than ``HNSW_MAX_DIMS``
-        dimensions, so for very wide vectors we skip the index and warn.
+        The control row is the server's now (``ensure`` writes it, ``info``
+        reads it), so the base's read of it through ``get`` is replaced here,
+        with the base's rule: exactly one setup record, or a refusal. Only a
+        write (``createCollection``) and the stats tool's model read come here.
 
-        @param vectorSize: The size of the vector.
+        Returns:
+            True when the collection exists; ``vectorSize`` and ``modelName`` are then set.
+
+        Raises:
+            Exception: The door failed, or the collection has no setup record or several.
         """
-        # One transaction: the table never exists without its index.
-        with self._transaction() as cur:
-            cur.execute(SQL_QUERIES['create_collection'].format(collection=self.collection, vector_size=vectorSize))
+        try:
+            info = self._info()
+            if not info.get('exists'):
+                return False
 
-            if vectorSize > HNSW_MAX_DIMS:
-                warning(
-                    f'pgvector HNSW supports at most {HNSW_MAX_DIMS} dimensions; got {vectorSize} for table '
-                    f'{self.collection!r}. Skipping index creation — semantic search will use a sequential scan.'
+            # A server without setupRows reports a missing record as no dims
+            setupRows = info.get('setupRows')
+            if not isinstance(setupRows, int):
+                setupRows = 1 if info.get('dims') else 0
+            if setupRows != 1 or not info.get('dims'):
+                raise Exception(
+                    f'Collection setup record is missing or invalid (found {setupRows}, expected 1). '
+                    'Choose a new collection or table name.'
                 )
-            else:
-                # opclass comes from a fixed map; m / ef_construction are
-                # int-coerced in __init__; collection is validated against
-                # VALID_TABLE — all safe to interpolate into the DDL.
-                opclass = self.opclassDict.get(self.similarity, 'vector_cosine_ops')
-                cur.execute(
-                    SQL_QUERIES['create_hnsw_index'].format(
-                        index_name=f'{self.collection}_embedding_hnsw',
-                        collection=self.collection,
-                        opclass=opclass,
-                        m=self.hnsw_m,
-                        ef_construction=self.hnsw_ef_construction,
-                    )
-                )
+            self.vectorSize = int(info['dims'])
+            self.modelName = info.get('model') or ''
+            return True
+        except Exception as e:
+            raise Exception(f'Error checking collection: {str(e)}')
 
-    def _convertFilter(self, docFilter: DocFilter) -> tuple[str, list]:
+    def _createCollection(self, vectorSize: int = 0, modelName: str = '') -> None:
         """
-        Build the generic filter based on required permissions, node, parent, etc.
+        Create the collection and its HNSW index through the door.
 
-        @param docFilter: The document filter.
-        @returns: A tuple containing the WHERE clause string and a list of parameters.
+        The server creates the table, the index (with this call's metric and
+        HNSW settings) and the control row in one step, and refuses a
+        collection that exists with other dims or another model.
+
+        Args:
+            vectorSize: The embedding width.
+            modelName: The embedding model of the first batch.
         """
-        where_clauses = []
-        params = []
+        result = self.door.ensure(
+            self.collection,
+            dims=vectorSize,
+            metric=self.metric,
+            model=modelName,
+            index={'m': self.hnsw_m, 'ef_construction': self.hnsw_ef_construction},
+        )
+        if result.get('created') and vectorSize > HNSW_MAX_DIMS:
+            warning(
+                f'pgvector HNSW supports at most {HNSW_MAX_DIMS} dimensions; got {vectorSize} for table '
+                f'{self.collection!r}. No index was created; semantic search will use a sequential scan.'
+            )
 
-        if docFilter.nodeId is not None:
-            where_clauses.append('nodeId = %s')
-            params.append(docFilter.nodeId)
-
-        if docFilter.isTable is not None:
-            where_clauses.append('isTable = %s')
-            params.append(docFilter.isTable)
-
-        if docFilter.tableIds is not None:
-            where_clauses.append('tableId = ANY(%s)')
-            params.append(list(docFilter.tableIds))
-
-        if docFilter.parent is not None:
-            where_clauses.append('parent = %s')
-            params.append(docFilter.parent)
-
-        if docFilter.permissions is not None:
-            where_clauses.append('permissionId = ANY(%s)')
-            params.append(list(docFilter.permissions))
-
-        if docFilter.objectIds is not None:
-            where_clauses.append('objectId = ANY(%s)')
-            params.append(list(docFilter.objectIds))
-
-        if docFilter.isDeleted is None or not docFilter.isDeleted:
-            where_clauses.append('isDeleted = %s')
-            params.append(False)
-
-        if docFilter.chunkIds is not None:
-            where_clauses.append('chunkId = ANY(%s)')
-            params.append(list(docFilter.chunkIds))
-
-        if docFilter.minChunkId is not None:
-            where_clauses.append('chunkId >= %s')
-            params.append(docFilter.minChunkId)
-
-        if docFilter.maxChunkId is not None:
-            where_clauses.append('chunkId <= %s')
-            params.append(docFilter.maxChunkId)
-
-        if not where_clauses:
-            return '', []
-
-        where_sql = ' AND '.join(where_clauses)
-        return 'WHERE ' + where_sql, params
-
-    def _convertToDocs(self, points: List[Any]) -> List[Doc]:
+    def createCollection(self, documents: List[Doc]) -> bool:
         """
-        Convert a list of points or records to a docGroup.
+        Create the collection on first write, or check a batch against the existing one.
 
-        @param points: A list of points or records.
-        @returns: A list of documents.
+        The base's rules and messages, with the control row left to the door:
+        ``ensure`` records the model and width, so nothing is written here.
+
+        Args:
+            documents: The batch about to be written.
+
+        Returns:
+            True when the batch may be written.
+
+        Raises:
+            Exception: A document lacks its embedding or model, or does not match the collection or the batch.
         """
-        docs: List[Doc] = []
+        with self.collectionLock:
+            # Step 1: an existing collection fixes the model and the width
+            if self._checkCollectionExists():
+                for doc in documents:
+                    self._checkDocumentEmbedding(doc)
+                    if doc.embedding_model != self.modelName:
+                        raise Exception(
+                            f'The collection uses {self.modelName} but the document was encoded with {doc.embedding_model}'
+                        )
+                    if len(doc.embedding) != self.vectorSize:
+                        raise Exception(
+                            f'The collection uses a vector size of {self.vectorSize} but the document has {len(doc.embedding)} vector size'
+                        )
+                return True
 
-        # Now, add the documents to the results
-        for point in points:
-            # Get the payload content and metadata
-            metadata_dict = {k: v for k, v in point.items() if k not in {'content', 'embedding', 'distance'}}
+            if not len(documents):
+                return True
 
-            key_map = {
-                'objectid': 'objectId',
-                'nodeid': 'nodeId',
-                'permissionid': 'permissionId',
-                'isdeleted': 'isDeleted',
-                'chunkid': 'chunkId',
-                'istable': 'isTable',
-                'tableid': 'tableId',
-                'modelname': 'modelName',
-                'vectorsize': 'vectorSize',
-            }
+            # Step 2: a new collection takes the first document's model and width;
+            # the whole batch is checked before the collection is created
+            for doc in documents:
+                self._checkDocumentEmbedding(doc)
+            modelName = documents[0].embedding_model
+            vectorSize = len(documents[0].embedding)
+            for doc in documents:
+                if doc.embedding_model != modelName:
+                    raise Exception('All documents must have the same embedding model')
+                if len(doc.embedding) != vectorSize:
+                    raise Exception('All documents must have the same vector size')
 
-            renamed_metadata = {key_map.get(k, k): v for k, v in metadata_dict.items()}
-
-            # Create a new dictionary with only the expected keys
-            expected_keys = [
-                'objectId',
-                'nodeId',
-                'parent',
-                'permissionId',
-                'isDeleted',
-                'chunkId',
-                'isTable',
-                'tableId',
-                'modelName',
-                'vectorSize',
-                'id',
-            ]
-            filtered_metadata = {k: v for k, v in renamed_metadata.items() if k in expected_keys}
-
-            # Ensure modelName and vectorSize have default values if not present or None
-            if 'modelName' not in filtered_metadata or filtered_metadata['modelName'] is None:
-                filtered_metadata['modelName'] = ''
-            if 'vectorSize' not in filtered_metadata or filtered_metadata['vectorSize'] is None:
-                filtered_metadata['vectorSize'] = 0
-
-            # Ensure other fields have default values if not present or None
-            if 'nodeId' not in filtered_metadata or filtered_metadata['nodeId'] is None:
-                filtered_metadata['nodeId'] = ''
-            if 'parent' not in filtered_metadata or filtered_metadata['parent'] is None:
-                filtered_metadata['parent'] = ''
-            if 'permissionId' not in filtered_metadata or filtered_metadata['permissionId'] is None:
-                filtered_metadata['permissionId'] = 0
-            if 'isTable' not in filtered_metadata or filtered_metadata['isTable'] is None:
-                filtered_metadata['isTable'] = False
-            if 'tableId' not in filtered_metadata or filtered_metadata['tableId'] is None:
-                filtered_metadata['tableId'] = 0
-
-            metadata = cast(DocMetadata, filtered_metadata)
-            content = point.get('content')
-
-            score = 0.0
-            if 'distance' in point and point['distance'] is not None:
-                distance = point['distance']
-                if self.similarity == '<=>':  # cosine
-                    score = 1 - distance
-                elif self.similarity == '<->':  # l2
-                    score = 1 / (1 + distance)
-                elif self.similarity == '<#>':  # inner product
-                    score = -distance
-                else:
-                    score = 1 - distance
-
-                # Ignore it if it doesn't have a high enough score
-                if score < MIN_SIMILARITY_SCORE:
-                    continue
-            else:
-                score = 0.0
-
-            # Create a new document
-            doc = Doc(score=score, page_content=content, metadata=metadata)
-
-            # Append it to this documents chunks
-            docs.append(doc)
-
-        # Return it
-        return docs
+            # Step 3: create it, and remember what it holds
+            self._createCollection(vectorSize, modelName)
+            self.vectorSize = vectorSize
+            self.modelName = modelName
+        return True
 
     def count_documents(self) -> int:
         """
-        Return the number of vectors in the document store, not the number of documents themselves.
+        Return the number of rows (chunks) in the collection, as the door counts them.
 
-        @returns: The number of documents in the document store.
+        The one caller that asks the door to count (``COUNT(*)``); every other
+        ``info`` is the existence check and the setup record alone.
+
+        Returns:
+            The row count; 0 when the collection does not exist.
         """
-        if not self._doesCollectionExist():
-            return 0
+        info = self._info(count=True)
+        return int(info.get('count') or 0) if info.get('exists') else 0
 
-        with self._cursor() as cur:
-            cur.execute(SQL_QUERIES['count_documents'].format(collection=self.collection))
-            return cur.fetchone()[0]
+    # ------------------------------------------------------------------
+    # Reads
+    # ------------------------------------------------------------------
+
+    def _to_docs(self, chunks: List[Dict[str, Any]], scored: bool) -> List[Doc]:
+        """
+        Turn the door's chunks into Docs, with the metadata the psycopg2 driver gave.
+
+        A returned Doc carries no embedding, as the driver's never did, so no
+        read asks the door for embeddings (``with_embeddings`` stays False):
+        the vectors would only fill the reply's size cap.
+
+        Args:
+            chunks: The rows the door returned.
+            scored: True for a semantic search: its rows carry ``score``, and
+                one below the fixed floor is dropped, as before.
+
+        Returns:
+            The documents, in the door's order.
+        """
+        docs: List[Doc] = []
+        for chunk in chunks:
+            # Step 1: the metadata, under the metadata names, defaults filled
+            renamed = {_KEY_MAP.get(key, key): value for key, value in chunk.items()}
+            metadata = {key: value for key, value in renamed.items() if key in _METADATA_KEYS}
+            for key, default in _METADATA_DEFAULTS.items():
+                if metadata.get(key) is None:
+                    metadata[key] = default
+
+            # Step 2: the score; a search below the floor is not a match
+            score = 0.0
+            if scored and chunk.get('score') is not None:
+                score = float(chunk['score'])
+                if score < MIN_SIMILARITY_SCORE:
+                    continue
+
+            docs.append(Doc(score=score, page_content=chunk.get('content'), metadata=metadata))
+        return docs
+
+    def searchSemantic(self, query: QuestionText, docFilter: DocFilter) -> List[Doc]:
+        """
+        Search the collection by embedding.
+
+        The call's similarity metric ranks this search (a per-call metric
+        works on an existing collection, as the operator did). The results
+        are cut at the fixed 0.20 floor, as the psycopg2 driver cut them; the
+        call's score threshold only decides the exact retry: when nothing
+        scores at or above max(0.20, threshold), the backend retries without
+        the index, as the driver's searchSemantic did.
+
+        Args:
+            query: The question; its ``embedding`` (a list or a numpy array) is sent as is.
+            docFilter: The filter; its ``limit`` is the search limit (None: unbounded, exact).
+
+        Returns:
+            The matches with their scores, at or above the 0.20 floor.
+
+        Raises:
+            Exception: The question has no embedding.
+        """
+        # No info first: the server answers an absent collection with no rows. Without an
+        # embedding there is nothing to send, and the answer is still [] on an absent collection
+        if query.embedding is None:
+            if not self._doesCollectionExist():
+                return []
+            raise Exception('To use semantic search, you must bind to an embedding module')
+
+        chunks = self.door.search(
+            self.collection,
+            query.embedding,
+            limit=docFilter.limit,
+            filter=_filter_json(docFilter),
+            min_score=MIN_SIMILARITY_SCORE,
+            ef_search=None,
+            metric=self.metric,
+            exact_retry_below=self._retry_threshold(),
+        )
+        return self._to_docs(chunks, scored=True)
+
+    def _retry_threshold(self) -> float:
+        """
+        Return the score below which a search with no match retries exactly: max(0.20, the call's threshold).
+
+        A threshold that is not a number counts as the floor, as the driver's searchSemantic read it.
+
+        Returns:
+            The retry threshold.
+        """
+        try:
+            return max(MIN_SIMILARITY_SCORE, float(self.threshold_search))
+        except (TypeError, ValueError):
+            return MIN_SIMILARITY_SCORE
 
     def searchKeyword(self, query: QuestionText, docFilter: DocFilter) -> List[Doc]:
         """
-        Perform a keyword search.
+        Search the collection's content for the question's text.
 
-        @param query: The query to search for.
-        @param docFilter: The document filter.
-        @returns: A list of documents that match the query.
+        Args:
+            query: The question; its ``text`` is what the content must contain.
+            docFilter: The filter; its ``limit`` is the search limit.
+
+        Returns:
+            The matching chunks, unscored.
         """
-        if not self._doesCollectionExist():
-            return []
-
-        where_sql, params = self._convertFilter(docFilter)
-        query_params = [f'%{query}%'] + params
-
-        with self._cursor() as cur:
-            where_clause = ('AND ' + where_sql.split('WHERE ')[1]) if where_sql else ''
-            cur.execute(
-                SQL_QUERIES['search_keyword'].format(collection=self.collection, where_clause=where_clause),
-                query_params + [docFilter.limit],
-            )
-            results = cur.fetchall()
-
-        # Convert results to dictionary
-        points = [dict(zip([desc[0] for desc in cur.description], row)) for row in results]
-        return self._convertToDocs(points)
+        # No info first: the server answers an absent collection with no rows.
+        # The question's text, not the object: the psycopg2 driver formatted the
+        # QuestionText itself into its LIKE pattern, which no content contained
+        chunks = self.door.keyword(self.collection, query.text, limit=docFilter.limit, filter=_filter_json(docFilter))
+        return self._to_docs(chunks, scored=False)
 
     def get(self, docFilter: DocFilter, checkCollection: bool = True) -> List[Doc]:
         """
-        Retrieve document groups matching a given filter.
+        Return the chunks a filter selects, ordered by object and chunk.
 
-        @param docFilter: The document filter.
-        @param checkCollection: Whether to check if the collection exists.
-        @returns: A list of documents that match the filter.
+        Args:
+            docFilter: The filter, with its ``limit`` and ``offset``.
+            checkCollection: The base's argument, taken and not needed: no check is
+                made first, as the server answers an absent collection with no rows.
+
+        Returns:
+            The chunks.
         """
-        if checkCollection and not self._doesCollectionExist():
-            return []
-
-        where_sql, params = self._convertFilter(docFilter)
-
-        with self._cursor() as cur:
-            cur.execute(
-                SQL_QUERIES['get_documents'].format(collection=self.collection, where_clause=where_sql),
-                params + [docFilter.limit, docFilter.offset],
-            )
-            results = cur.fetchall()
-
-        points = [dict(zip([desc[0] for desc in cur.description], row)) for row in results]
-        return self._convertToDocs(points)
-
-    def _listingFilter(self, parent: str | None, deleted: bool) -> tuple[str, list]:
-        """
-        Build the WHERE clause shared by listDocuments and countDocuments.
-
-        Selects the chunks in one state (active or soft-deleted) and never the
-        store's own control row, which carries isDeleted like a trashed document.
-        All values are bound parameters; the collection name is validated in __init__.
-        """
-        where_clauses = ['isDeleted = %s', 'objectId <> %s']
-        params: list = [bool(deleted), CONTROL_OBJECT_ID]
-        if parent is not None:
-            where_clauses.append('parent = %s')
-            params.append(parent)
-        return ' AND '.join(where_clauses), params
+        chunks = self.door.get(
+            self.collection, filter=_filter_json(docFilter), limit=docFilter.limit, offset=docFilter.offset
+        )
+        return self._to_docs(chunks, scored=False)
 
     def listDocuments(
         self, parent: str | None = None, offset: int = 0, limit: int = 100, deleted: bool = False
@@ -471,203 +627,200 @@ class Store(PgVectorStoreBase):
         """
         List documents one by one, ordered by object ID.
 
-        @param parent: An exact parent path to filter on, or None for every path.
-        @param offset: The number of documents to skip.
-        @param limit: The maximum number of documents to return.
-        @param deleted: False lists active documents, True the soft-deleted ones.
-        @returns: One dict per document: object_id, parent (the lowest of its chunks' parents) and chunk_count.
+        Args:
+            parent: An exact parent path to filter on, or None for every path.
+            offset: The number of documents to skip.
+            limit: The maximum number of documents to return.
+            deleted: False lists active documents, True the soft-deleted ones.
+
+        Returns:
+            One dict per document: object_id, parent (the lowest of its chunks' parents) and chunk_count.
         """
-        if not self._doesCollectionExist():
-            return []
-
-        where_sql, params = self._listingFilter(parent, deleted)
-        with self._cursor() as cur:
-            cur.execute(
-                SQL_QUERIES['list_documents'].format(collection=self.collection, where_clause=where_sql),
-                params + [offset, limit],
-            )
-            rows = cur.fetchall()
-
+        # No info first: the server lists an absent collection as no items
+        listing = self.door.list(self.collection, parent=parent, deleted=deleted, offset=offset, limit=limit)
         return [
-            {'object_id': object_id, 'parent': parent_path, 'chunk_count': count}
-            for object_id, parent_path, count in rows
+            {'object_id': item['objectId'], 'parent': item.get('parent'), 'chunk_count': item.get('chunks', 0)}
+            for item in listing.get('items', [])
         ]
 
     def countDocuments(self, parent: str | None = None, deleted: bool = False) -> int:
         """
         Count the documents listDocuments pages through for the same filter.
 
-        @param parent: An exact parent path to filter on, or None for every path.
-        @param deleted: False counts active documents, True the soft-deleted ones.
-        @returns: The number of distinct object IDs.
-        """
-        if not self._doesCollectionExist():
-            return 0
+        Args:
+            parent: An exact parent path to filter on, or None for every path.
+            deleted: False counts active documents, True the soft-deleted ones.
 
-        where_sql, params = self._listingFilter(parent, deleted)
-        with self._cursor() as cur:
-            cur.execute(
-                SQL_QUERIES['count_listed_documents'].format(collection=self.collection, where_clause=where_sql),
-                params,
-            )
-            return cur.fetchone()[0]
+        Returns:
+            The number of distinct object IDs: the listing's ``total``.
+        """
+        # No info first: the server lists an absent collection with a total of 0.
+        # The listing carries the total of its filter; one row is the least a page asks for
+        listing = self.door.list(self.collection, parent=parent, deleted=deleted, offset=0, limit=1)
+        return int(listing.get('total') or 0)
 
     def getPaths(self, parent: str | None = None, offset: int = 0, limit: int = 1000) -> Dict[str, str]:
         """
-        Retrieve unique parent paths.
+        Return one object ID per distinct parent path (active documents, never the control row).
 
-        @param parent: The parent path.
-        @param offset: The offset to start from.
-        @param limit: The maximum number of paths to return.
-        @returns: A dictionary of parent paths and their object IDs.
+        Args:
+            parent: An exact parent path, or None for every path.
+            offset: The number of paths to skip.
+            limit: The maximum number of paths to return.
+
+        Returns:
+            Parent path to object ID.
         """
-        if not self._doesCollectionExist():
-            return {}
-
-        # Never the store's own control row or a soft-deleted document (both
-        # carry isDeleted). DISTINCT ON keeps one row per parent, so a document
-        # is listed whatever chunk IDs it has.
-        where_clauses = ['isDeleted = FALSE']
-        params = []
-
-        if parent is not None:
-            where_clauses.append('parent = %s')
-            params.append(parent)
-
-        where_sql = ' AND '.join(where_clauses)
-
-        with self._cursor() as cur:
-            cur.execute(
-                SQL_QUERIES['get_paths'].format(collection=self.collection, where_clause=where_sql),
-                params + [offset, limit],
-            )
-            results = cur.fetchall()
-
-        paths = {row[0]: row[1] for row in results}
-        return paths
-
-    def addChunks(self, chunks: List[Doc], checkCollection: bool = True) -> None:
-        """
-        Add document chunks to the document store.
-
-        @param chunks: A list of documents to add.
-        @param checkCollection: Whether to check if the collection exists.
-        """
-        if not chunks:
-            return
-
-        if checkCollection and not self.createCollection(chunks):
-            return
-
-        objectIds = self.objectIdsToReplace(chunks)
-        # Replace in one transaction: an invalid new chunk must leave the
-        # previously stored document intact.
-        with self._transaction() as cur:
-            if objectIds:
-                cur.execute(SQL_QUERIES['delete_by_object_ids'].format(collection=self.collection), (objectIds,))
-            for chunk in chunks:
-                data = {'content': chunk.page_content, **chunk.metadata.model_dump(), 'embedding': chunk.embedding}
-                if 'vectorSize' not in data or data['vectorSize'] is None:
-                    data['vectorSize'] = len(chunk.embedding) if chunk.embedding else 0
-                if 'modelName' not in data or data['modelName'] is None:
-                    data['modelName'] = ''
-                # Only the table's columns: DocMetadata.model_dump() also
-                # yields signature and any extra keys, which have none.
-                data = {key: value for key, value in data.items() if key in CHUNK_COLUMNS}
-                columns = ', '.join(data.keys())
-                placeholders = ', '.join(['%s'] * len(data))
-                cur.execute(
-                    SQL_QUERIES['insert_chunk'].format(
-                        collection=self.collection, columns=columns, placeholders=placeholders
-                    ),
-                    list(data.values()),
-                )
-
-    def remove(self, objectIds: List[str]) -> None:
-        """
-        Delete all documents with matching objectIds from the document store.
-
-        @param objectIds: A list of object IDs to delete.
-        """
-        if not self._doesCollectionExist():
-            return
-
-        with self._cursor() as cur:
-            cur.execute(SQL_QUERIES['delete_by_object_ids'].format(collection=self.collection), (objectIds,))
-
-    def markDeleted(self, objectIds: List[str]) -> int | None:
-        """
-        Mark the set of documents with the given objectId as deleted.
-
-        @param objectIds: A list of object IDs to mark as deleted.
-        @returns: The number of chunk rows matched (0 when none of the IDs exists or the collection does not),
-            or None when psycopg2 does not know the statement's row count.
-        """
-        if not self._doesCollectionExist():
-            return 0
-
-        with self._cursor() as cur:
-            cur.execute(SQL_QUERIES['mark_deleted'].format(collection=self.collection), (objectIds,))
-            matched = cur.rowcount
-        # psycopg2 reports -1 when a statement's row count is not known; say so
-        # rather than claim no rows matched.
-        return matched if matched >= 0 else None
-
-    def markActive(self, objectIds: List[str]) -> int | None:
-        """
-        Mark the set of documents with the given objectId as active.
-
-        @param objectIds: A list of object IDs to mark as active.
-        @returns: The number of chunk rows matched (0 when none of the IDs exists or the collection does not),
-            or None when psycopg2 does not know the statement's row count.
-        """
-        if not self._doesCollectionExist():
-            return 0
-
-        with self._cursor() as cur:
-            cur.execute(SQL_QUERIES['mark_active'].format(collection=self.collection), (objectIds,))
-            matched = cur.rowcount
-        # psycopg2 reports -1 when a statement's row count is not known; say so
-        # rather than claim no rows matched.
-        return matched if matched >= 0 else None
+        # No info first: the server answers an absent collection with no paths
+        return dict(self.door.paths(self.collection, parent=parent, offset=offset, limit=limit))
 
     def render(self, objectId: str, callback: Callable[[str], None]) -> None:
         """
-        Given an object id, renders the complete document.
+        Send an object's text, its chunks joined in chunk order, to ``callback``.
 
-        @param objectId: The object ID to render.
-        @param callback: The callback function to call with the rendered text.
+        Args:
+            objectId: The object to render.
+            callback: Called once with the text; not called when the object has none.
         """
-        if not self._doesCollectionExist():
+        # No info first: the server renders an absent collection's object as '', and '' calls nothing
+        text = self.door.render(self.collection, objectId)
+        if text:
+            callback(text)
+
+    # ------------------------------------------------------------------
+    # Writes
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _chunk(doc: Doc) -> Dict[str, Any]:
+        """
+        Return one Doc as the door's chunk: the table's writable fields, nothing else.
+
+        DocMetadata carries fields the table has no column for (signature,
+        and anything its extra='allow' config lets through), so only the
+        chunk fields are sent. The embedding goes as the Doc holds it (a list
+        or a numpy array); the door packs it as float32.
+
+        ``isDeleted`` is always sent, as the metadata holds it: True stores a
+        trashed document, and None (also a metadata without it) is the NULL
+        the driver stored, which no read returns as active.
+
+        Args:
+            doc: The document chunk.
+
+        Returns:
+            The chunk dict.
+        """
+        meta = doc.metadata
+        return {
+            'objectId': meta.objectId,
+            'chunkId': meta.chunkId,
+            'content': doc.page_content,
+            'embedding': doc.embedding,
+            'parent': meta.parent,
+            'nodeId': meta.nodeId,
+            'permissionId': meta.permissionId,
+            'isTable': meta.isTable,
+            'tableId': meta.tableId,
+            'isDeleted': meta.isDeleted,
+        }
+
+    def addChunks(self, chunks: List[Doc], checkCollection: bool = True) -> None:
+        """
+        Write a batch through ``upsert``, in which the server replaces each object whose chunk 0 the batch holds.
+
+        A batch within the server's bounds (:data:`UPSERT_MAX_CHUNKS` chunks,
+        :data:`UPSERT_TARGET_BYTES` on the wire) is one upsert, and the
+        replacement and the insert are one unit there: an invalid new chunk
+        leaves the stored document as it was. A larger batch, which the
+        driver wrote in one transaction, is written in slices, in batch order,
+        with every chunk 0 of each replaced object together, ahead of its other
+        chunks (:func:`_replace_units`), so the one slice that replaces an
+        object comes before the slices that add to it and no later slice
+        replaces it again: the rows kept are the unsliced upsert's, which
+        replaces an object once a batch however many chunk 0s of it the batch
+        holds. Every slice goes inside ONE transaction on the door: a slice that
+        fails rolls back every slice, so the
+        batch is whole or not written, as the driver's was. The transaction
+        takes one of the target's open transaction slots only for a sliced
+        batch; a batch that fits is its own unit, as before.
+
+        Args:
+            chunks: The batch to write.
+            checkCollection: Whether to create or check the collection first.
+        """
+        if not chunks:
+            return
+        if checkCollection and not self.createCollection(chunks):
+            return
+        rows = [self._chunk(chunk) for chunk in chunks]
+        slices = _upsert_slices([[row] for row in rows])
+        if len(slices) == 1:
+            self.door.upsert(self.collection, slices[0])
             return
 
-        offset = 0
-        while True:
-            with self._cursor() as cur:
-                cur.execute(
-                    SQL_QUERIES['render_document'].format(collection=self.collection),
-                    (objectId, offset, offset + self.renderChunkSize),
-                )
-                results = cur.fetchall()
+        # Each replaced object's chunk 0s as one unit at its first chunk; moving them can
+        # change where the slices fall, so slice again
+        slices = _upsert_slices(_replace_units(rows))
 
-            if not results:
-                break
+        # Every slice in one transaction: the whole batch or none of it
+        self.door.begin()
+        try:
+            for part in slices:
+                self.door.upsert(self.collection, part)
+            self.door.commit()
+        except BaseException:
+            # A failed commit leaves no transaction to roll back; anything else is rolled back here
+            if self.door.in_transaction:
+                self.door.rollback()
+            raise
 
-            # Assemble by chunk index, bounded by the rows actually fetched —
-            # a single row with a high chunkId must not size a buffer.
-            content_by_index = {chunkId - offset: content for content, chunkId in results if chunkId >= offset}
-            if not content_by_index:
-                break
+    def remove(self, objectIds: List[str]) -> None:
+        """
+        Delete every chunk of the given objects for good.
 
-            fullText = ''.join(content_by_index[index] for index in sorted(content_by_index))
-            callback(fullText)
+        Args:
+            objectIds: The object IDs.
+        """
+        # No info first: the server deletes nothing from an absent collection, without an error
+        self.door.delete(self.collection, list(objectIds))
 
-            # NB: len(results) is a row count while renderChunkSize is a
-            # chunkId window width — different units (inherited from
-            # store_postgres). With the default window everything fits in one
-            # pass, so this exit is effectively always taken; the real fix
-            # belongs in the shared store base (dedup follow-up PR).
-            if len(results) < self.renderChunkSize:
-                break
+    def _set_deleted(self, objectIds: List[str], deleted: bool) -> Optional[int]:
+        """
+        Set or clear the deleted mark of the given objects.
 
-            offset += self.renderChunkSize
+        Args:
+            objectIds: The object IDs.
+            deleted: True moves them to the trash, False takes them out.
+
+        Returns:
+            The chunk rows the door matched (0 when the collection does not
+            exist), or None when the door did not report a count.
+        """
+        # No info first: the server answers an absent collection with {'updated': 0}
+        updated = self.door.set_deleted(self.collection, list(objectIds), deleted).get('updated')
+        return updated if isinstance(updated, int) and not isinstance(updated, bool) and updated >= 0 else None
+
+    def markDeleted(self, objectIds: List[str]) -> Optional[int]:
+        """
+        Move the given objects to the trash.
+
+        Args:
+            objectIds: The object IDs.
+
+        Returns:
+            The chunk rows matched, or None when not reported.
+        """
+        return self._set_deleted(objectIds, True)
+
+    def markActive(self, objectIds: List[str]) -> Optional[int]:
+        """
+        Take the given objects out of the trash.
+
+        Args:
+            objectIds: The object IDs.
+
+        Returns:
+            The chunk rows matched, or None when not reported.
+        """
+        return self._set_deleted(objectIds, False)

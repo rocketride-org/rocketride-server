@@ -399,6 +399,8 @@ function makeRunPytestAction(options = {}) {
 				const bracket = ctx.brackets?.['node-test-server'];
 				if (!bracket?.serverUri) throw new Error('node-test-server bracket missing — server did not start');
 				testEnv.ROCKETRIDE_URI = bracket.serverUri;
+				// The live suites that deploy and write on a server run only when told it is a test server (this one)
+				testEnv.RR_TEST_LIVE_SERVER = '1';
 				// A test that checks what a run left on disk looks in the store this server uses
 				if (bracket.storeUrl) testEnv.RR_STORE_URL = bracket.storeUrl;
 			} else if (options.taskserver) {

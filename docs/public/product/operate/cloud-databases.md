@@ -13,20 +13,49 @@ what an app or pipeline owner gets: which database holds the data, the limits,
 what happens to the data when people, teams, organizations or apps go away, and
 what the backups cover. How each node reads and writes is on its own page.
 
-## One database per organization
+The nodes never connect to a database themselves. Each node names a scope, and
+the server picks the database, holds the connection and runs every statement,
+so no database credential or connection string reaches a pipeline.
+
+## One database per organization, team and person
 
 Every organization has one database, shared by all of its members. Each team
 also has its own database, and each member has a personal database in every
-organization they belong to. A node's **Database** setting picks one of the
-three and defaults to the organization's.
+organization they belong to. One database backs all three nodes: the SQL node
+sees every table in it, including the vector node's collections, and graphs
+are Apache AGE graphs in the same database.
 
-- A database is created empty on the first run that needs it. Every database
-  comes with pgvector and Apache AGE installed and a graph named `rocketride`.
-- A run uses the databases of the organization it runs in. An app from the
-  store starts its pipelines as the person using it, in that person's
-  organization, so each organization that uses an app keeps that app's data in
-  its own databases, not in the publisher's. A deployed pipeline runs in the
-  organization it was deployed from, whoever calls it.
+A node's **Database scope** setting (`scope`) picks the database, and the
+server resolves it for every request:
+
+| Scope                      | A request with a caller (a webhook, chat, dropper or tool call, on any rung)                                                       | A run with no caller (a listener or scan, on demand or scheduled)                                                                                 |
+| -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@org` (default)           | The caller's organization                                                                                                          | The run's organization                                                                                                                            |
+| `@team`                    | The caller's default team, the first in their team order; refused when the caller has no team                                    | A person's run: the run's team. A team deployment: that team. An org deployment: refused                                                         |
+| empty                      | Read as `@org`: the caller's organization                                                                                          | Read as `@org`: the run's organization                                                                                                            |
+| `@me`                      | The caller's own personal database                                                                                                 | A person's run: that person. A team or org deployment: refused                                                                                    |
+| `@<team name>`             | That team of the caller's organization, for a member of the team only                                                             | Refused: there is no caller whose membership could be checked                                                                                     |
+
+- `@org` is the database these nodes used before the setting took scope
+  words, so existing pipelines keep their data. A pipeline saved with the old
+  values is converted, with a warning, when it is next validated, started or
+  published: `org` becomes `@org`, `team` becomes `@team`, `user` becomes
+  `@me` and an empty scope becomes `@org`. A pipeline that named another
+  team's or person's database by id (the old hidden `target`) is refused
+  instead, with a message naming the fix.
+- A database is created empty on its first use. Every database comes with
+  pgvector and Apache AGE installed and a graph named `rocketride`.
+- Nothing crosses an organization. An app from the store runs its pipelines
+  for the person using it, in that person's organization, so each organization
+  that uses an app keeps that app's data in its own databases, not in the
+  publisher's. The same holds for every caller of a published pipeline.
+- A named team needs membership only; an organization admin reaches only the
+  teams they are a member of. Access is checked when a node first uses its
+  database in a request, against current membership, so a removed member or a
+  deleted team is refused from the next request on.
+- `@me` gives every caller a database of their own. Use it only when
+  callers' data must stay apart. An empty scope is `@org`, shared by every
+  caller.
 - There is no database or schema per app. Every app and pipeline that uses the
   same database can read, change and drop the same tables in the `public`
   schema, so give your tables names that will not collide with another app's,
@@ -38,7 +67,7 @@ These limits apply to each database on RocketRide Cloud today:
 
 | Limit                 | Value                                                                                                                                                               |
 | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Transactions at once  | Up to 6. A transaction that cannot get one waits up to 60 seconds, then fails.                                                                                      |
+| Transactions at once  | Up to 6 server connections. A transaction that cannot get one waits up to 60 seconds, then fails. Each server process also allows 3 open transactions per database at once; a `begin` past that is refused, naming the limit. |
 | Idle open transaction | Closed after 10 minutes.                                                                                                                                            |
 | Session state         | Connections are pooled per transaction, so `SET`, temporary tables, `LISTEN` and session advisory locks do not carry over to the next transaction. Use `SET LOCAL`. |
 
@@ -63,7 +92,7 @@ organization retains its databases first and deletes them later.
 | An organization is deleted                                 | The organization's database, every team database and every member's personal database in it            |
 
 A retained database is closed: its login is disabled, its open connections are
-cut, and a run that needs it fails at start. Its data is kept for 30 days.
+cut, and a request that needs it is refused. Its data is kept for 30 days.
 
 - A member who rejoins the organization within those 30 days gets their
   personal database back as it was. Once the cleanup has deleted it, they start
@@ -116,6 +145,27 @@ To take data out, read it through a pipeline and write it where you need it:
   and a document in the trash is refused until it is restored.
 - **Graph**: with direct execution on, run a `MATCH ... RETURN` query through
   `execute`, in pages that stay under the node's execute row limit.
+
+## Self-hosted servers
+
+A self-hosted server without a database broker keeps each scope's database as
+a SQLite file on its own disk, under `<store root>/.node-db/<org>/`
+(`user-<uid>.sqlite`, `team-<tid>.sqlite` or `org.sqlite`), outside every file
+space, so no node's files and no client path reach it. Such a server has one
+person, one team and one organization, and their databases stay three separate
+files.
+
+- `rocketride_sql` writes SQLite SQL there.
+- `rocketride_vector` ranks without an index and holds at most 200,000 chunks
+  per collection.
+- `rocketride_graph` is refused: "the graph door needs Postgres with Apache
+  AGE; set RR_DB_BROKER_URL and RR_DB_BROKER_TOKEN".
+- A server whose store is a bucket (`s3://` or `azure://`) refuses the
+  database without a broker, because the files need a local disk.
+
+With `RR_DB_BROKER_URL` and `RR_DB_BROKER_TOKEN` set, a self-hosted server
+provisions PostgreSQL databases with pgvector and Apache AGE as RocketRide
+Cloud does.
 
 ## Related
 

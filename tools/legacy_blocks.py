@@ -37,7 +37,8 @@ the OLD definition (read from git at ``--ref``) and the NEW one on disk::
         "dropped":    [ old keys with no leaf in the new schema ],
         "renamed":    { old key: new leaf | {to, values} },   # six nodes
         "credential": { old key: new leaf },                 # oauth grants
-        "profileMap": { old profile: new branch }            # two nodes
+        "profileMap": { old profile: new branch },           # two nodes
+        "doorScope":  { "scope": key, "target": old key }    # the three door nodes
     }
 
 Steps per file:
@@ -108,6 +109,12 @@ HAND: Dict[str, Dict[str, Any]] = {
     'audio_transcribe/services.json': {'profileMap': {'default': 'base'}},
     'context_optimizer/services.json': {'profileMap': {'ci_tiny': 'manual'}},
 }
+
+# The RocketRide database nodes on the doors (R7 §7.6): their old scope (org, team, user) is rewritten as a scope
+# word and an old target refused by task_convert's doorScope rule, which therefore owns the target key (never
+# dropped silently).
+for _node in ('rocketride_sql', 'rocketride_vector', 'rocketride_graph'):
+    HAND[f'{_node}/services.json'] = {'doorScope': {'scope': 'scope', 'target': 'target'}}
 
 # The OAuth grant moved from a token field to an oauth2 property (same value).
 for _svc in ('calendar', 'docs', 'drive', 'gmail', 'sheets'):
@@ -315,8 +322,13 @@ def build_block(rel: str, old: Dict[str, Any], new: Dict[str, Any], shared: Dict
     if isinstance(custom, dict) and 'model' in custom and 'customModel' in leaves:
         renamed.setdefault('custom.model', 'customModel')
 
+    door_scope: Dict[str, str] = dict(hand.get('doorScope', {}))
     mapped = (
-        set(renamed) | set(credential) | {k.split('.')[-1] for k in renamed} | {k.split('.')[-1] for k in credential}
+        set(renamed)
+        | set(credential)
+        | {k.split('.')[-1] for k in renamed}
+        | {k.split('.')[-1] for k in credential}
+        | set(door_scope.values())
     )
     dropped = sorted(
         key
@@ -340,6 +352,8 @@ def build_block(rel: str, old: Dict[str, Any], new: Dict[str, Any], shared: Dict
         block['credential'] = credential
     if profile_map:
         block['profileMap'] = profile_map
+    if door_scope:
+        block['doorScope'] = door_scope
     return block
 
 

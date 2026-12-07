@@ -1,18 +1,23 @@
 # rocketride_vector
 
 A RocketRide vector store node that stores embedded document chunks and retrieves
-them by keyword or semantic similarity from the managed tenant database. Pick it
+them by keyword or semantic similarity from a RocketRide cloud database. Pick it
 over the SQL and graph nodes for retrieval-augmented document search.
 
 ## What it does
 
 The node writes documents from the documents lane into a pgvector-backed table,
+reached through the server's vector door,
 replacing an object's existing chunks when a batch starts it over with chunk 0. Questions can produce
 matching documents, answers, or enriched questions through the three configured
-question outputs. Use it when retrieval should flow through a pipeline. The
+question outputs. Every operation goes through the node's vector door
+(`self.vector`): the node names only the scope it is configured with and the
+collection, and the server picks the database and runs the operation, so no
+connection string reaches the task. Use it when retrieval should flow through a
+pipeline. The
 same store can be offered to an agent or app as tools once Expose as tools is
 on; the write tools also need Allow writes through tools. Both are off by
-default because the table lives in the team's managed database. There is no
+default because the table lives in a managed database. There is no
 raw-SQL execution surface.
 
 ## Lanes
@@ -32,7 +37,7 @@ An agent node in the same pipeline sees each function as
 function name and this node's id (`tool='search', node_id='rrvector_1'`); with
 no node id the call goes to the first node in the pipeline that owns a tool of
 that name. The functions are offered only while Expose as tools is on, which
-is off by default because the table lives in the team's managed database and
+is off by default because the table lives in a managed database and
 `list_documents` and `get` together return all of it. `upsert`, `delete`,
 `soft_delete`, and `restore` are offered only while Allow writes through tools
 is also on, because they change that table. While a switch is off the affected
@@ -73,18 +78,23 @@ row and is refused by every function that takes object IDs.
 
 ## Configuration
 
-The single cloud profile provides a table, cosine similarity, a score threshold,
-and HNSW index defaults. RocketRide provisions a per-tenant database for its
-managed database nodes, and this node resolves it from the signed-in RocketRide
-identity instead of a host, user, password, or database name you enter. On a
-server without a RocketRide cloud database (for example, a local or self-hosted
-engine with no database broker) the task fails at start with a message that
-says so; use PostgreSQL (pgvector), provider `postgres`, with your own connection
-settings there. On RocketRide Cloud, missing broker configuration is a server
-configuration error: contact the server operator to restore it and retry.
-Bind an
-embedding module for semantic search; the embedding dimension is taken from the
-first stored document rather than from a configuration field.
+The node provides a table, cosine similarity, a score threshold, and HNSW
+index defaults. Table, Score threshold, Similarity Metric, HNSW m and HNSW
+ef_construction are per-call parameters: the configured value is the default,
+and a call that sets one uses its own (for example, its own table). Database
+is configuration only, so a call or an agent cannot switch databases.
+
+The node never connects to a database itself and holds no connection string,
+user, or password. It names only whose database it uses (Database, below), and
+each operation goes through the server's vector door: the server decides which
+database that scope means for the run, checks that the run may reach it, and
+runs the operation there. RocketRide provisions a database for each owner the
+first time one is used. A self-hosted server without a database broker keeps
+each owner's vectors in a local SQLite file and ranks them in the server; set
+`RR_DB_BROKER_URL` and `RR_DB_BROKER_TOKEN` to use PostgreSQL with pgvector as
+RocketRide Cloud does. Bind an embedding module for semantic search; the
+embedding dimension is taken from the first stored document rather than from a
+configuration field.
 
 ### Table
 
@@ -97,7 +107,8 @@ are rejected during configuration validation and at startup.
 
 ### Score threshold and similarity metric
 
-Score threshold defaults to 0.5; it is the minimum returned similarity score.
+Score threshold defaults to 0.5; it is the minimum similarity score a match
+must reach on the questions lane.
 Raise it when loose matches are polluting downstream context, and lower it when
 relevant documents are being excluded. Scores are calculated from the
 configured metric: cosine uses 1 - distance, L2 uses 1 / (1 + distance), and
@@ -107,7 +118,10 @@ store drops results below its fixed 0.20 minimum similarity floor.
 Similarity Metric defaults to cosine; l2 and inner_product are also accepted.
 Select the metric that matches the embeddings and expected notion of closeness
 before the table is first written, because it chooses the HNSW operator class
-used for the index. An unsupported value prevents startup.
+used for the index when the table is created. Each search ranks by the call's
+metric; a metric other than the one the table was created with still works,
+but its searches cannot use the index. An unsupported value is refused before
+anything is sent.
 
 ### HNSW m and ef_construction
 
@@ -146,49 +160,82 @@ for tool" error. `search`, `objdir`, `list_documents`, `get`, and `stats` keep
 working, and the documents lane still writes. Turn it on only for a pipeline
 whose agent or app is meant to manage the documents in this table.
 
-### Database
+### Database scope
 
-Database picks which RocketRide cloud database the node uses. It defaults to
-Organization, so existing pipelines keep using the database they already had.
+Database picks whose RocketRide cloud database the node uses. It defaults to
+`@org`. The word is resolved for whoever makes the request, not for the
+pipeline: a pipeline another person runs reaches that person's scope (their
+`@me`, their `@team`), and a run with no caller resolves it on the rung it runs
+on. `@org` reaches the organization's database, as the default always did.
 
-- **Organization**: the database shared by everyone in the organization the
-  pipeline runs in. Data from before this choice existed lives here.
-- **Team**: the database of the run's team. A run from the builder uses your
-  current dev team and needs run rights (task.control) on it; a deployed
-  pipeline uses the team it is billed to.
-- **Personal**: your own database in this organization. It works only when you
-  are the person running the pipeline: builder runs, store apps you run, and
-  pipelines you deploy for yourself (@me). A pipeline deployed for a team has
-  no person behind it, so it fails at start with an error that says so.
-  Organization admins can reach members' personal databases, and that access
-  is logged.
+- **`@org`**: the database shared by everyone in the organization. Data from
+  before this choice existed lives here.
+- **`@team`**: the database of your default team (the first team in your team
+  order). On a team deployment run with no caller (a schedule, a listener), the
+  deployment's team; an organization deployment has no team, so it is refused.
+- **`@me`**: your own database in this organization. On a team or organization
+  deployment run with no caller there is no person, so it is refused.
+- **`@<team name>`**: the database of a team of your organization by name, in
+  any case (`@Development`). You must be a member of it.
+- **`=team/<team id>`**: a team of your organization by its id: your own team,
+  or another as that team's admin or an organization admin. A person's own run
+  with no caller (a schedule, a listener, a scan) may name a team that person is
+  a member of (any team of the organization for an organization admin), checked
+  live each time the database is opened. A team deployment may name only its
+  own team, and an organization deployment names no team (use `@org`).
+
+An empty scope is read as `@org`, the organization's database, as older
+pipelines meant it. Other identities (`=user/<id>`, `=org/<id>`), paths,
+`@spec`, `@public` and `@user` are not database scopes. A pipeline saved with
+the old values (`org`, `team`, `user`, empty, or a target id) is converted when
+it is loaded: `org` becomes `@org`, `team` becomes `@team`, `user` becomes
+`@me`, empty becomes `@org`, a team's target becomes `=team/<its id>`, and a
+person's target, which no pipeline may reach, is refused with a message that
+says so.
+
+Through the server's vector door a read returns at most 25,000 rows (a larger
+one is refused, never cut), an operation runs 600 seconds at most whatever
+the node's own setting, and a result is 64 MiB at most. These are new with the
+door; the node had no such bounds before it.
+
+An operation whose result held a row of more than 1 MiB closes its database
+connection when it ends, and the next operation opens a new one: the
+connection's driver keeps a buffer as large as the largest row it received
+until it closes, which the server's memory pool would not otherwise count.
+Inside a transaction the connection stays open until the transaction ends,
+and that buffer is counted in the pool until then.
 
 Each choice is a separate database. Switching does not move or copy data, and
-a database you have not used yet is created empty on the first run that needs
+a database you have not used yet is created empty on the first call that needs
 it. Documents indexed into one database are not searchable from another; after
 switching, send your documents through again to index them into the new one.
 
-A pipeline exposed through a public link (a chat, dropper, webhook, Discord or
-Telegram source) runs as you, so visitors' requests use your team or personal
-database, not their own.
+A request with a caller reaches the caller's scope: a public app's visitors
+each reach their own database (`@me`), their own default team (`@team`) or
+their own organization (`@org`), never the publisher's.
 
-Access is checked when the run starts. If the run may not use the chosen
-database, it does not start, and the error says which database and why. A
-self-hosted engine supports only Organization; Team and Personal fail at start
-because they need RocketRide cloud. Access is approved for the whole run, not
-each node: every node in a run can reach every database the run was approved
-for.
+Access is checked on the first operation of each run, against the run's caller
+and live account facts (membership, a team that still exists). A scope the run
+may not reach fails that operation with a message that says which and why.
+
+Saving or validating the pipeline does not check the scope. To check it before
+a run, press **Test** in the node's settings. The server opens the vector door
+for the scope in the form, as you, and says whether it answers. It saves
+nothing, and an empty scope is tested as `@org`.
 
 ## Notes
 
 ### Storage and retrieval behavior
 
-The node creates the table on the first write and creates a metric-compatible
-HNSW index then. pgvector cannot create that index for embeddings wider than
-2,000 dimensions, so the node warns and searches without the index in that
-case. Keyword search uses a content LIKE match; semantic search needs an
+The server creates the table on the first write and creates a metric-compatible
+HNSW index then, with the call's HNSW settings. pgvector cannot create that
+index for embeddings wider than 2,000 dimensions, so the node warns and searches
+run without the index in that case. Keyword search uses a content LIKE match; semantic search needs an
 embedding bound to the question and raises if none is available. Missing tables
 produce empty search results rather than an error.
+
+The search behavior below is the server's pgvector backend, which runs the
+same statements this node ran before the vector door.
 
 On pgvector 0.8 or newer, semantic search uses an iterative HNSW scan in strict
 distance order. It can continue past deleted or metadata-excluded neighbours
@@ -197,7 +244,7 @@ transaction-local, so it works through a transaction pooler and does not persist
 after the search. The server's HNSW scan and memory budgets still apply.
 
 If that scan returns no matches meeting the score threshold (and the 0.20
-minimum floor), the node retries exactly with the same filters and limit.
+minimum floor), the server retries exactly with the same filters and limit.
 Iterative scans can still miss a relevant neighbour, particularly among many
 duplicate vectors. The retry avoids an empty answer when an eligible match
 exists, but scans the eligible vectors even when the answer is genuinely empty.
@@ -219,6 +266,127 @@ to change a chunk, write the object again from chunk 0. The deleted mark is the 
 tool sets and `restore` clears: a document in the trash keeps its rows and its
 chunk IDs, and the `delete` tool removes rows for good.
 
+### Where the work runs
+
+The node holds no connection. The server runs every vector operation against
+the scope's database, with the table layout and collection names the node has
+always used, so collections written before the vector door existed stay
+readable. No connection string, database name or password reaches the task;
+the engine holds only a token for the server's doors, issued when it starts and
+good only for its own pipes while they are open. Embeddings travel to the
+server as 32-bit floats.
+
+Each vector operation, and each transaction begun with begin, starts by
+returning the database session's settings to the role's defaults
+(`RESET SESSION AUTHORIZATION`, `RESET ROLE`, `RESET ALL`) and clearing what
+an earlier caller left on it (`CLOSE ALL`, `DEALLOCATE ALL`, `UNLISTEN *`,
+`pg_advisory_unlock_all()`, `DISCARD TEMP`, `DISCARD SEQUENCES`), in the same
+message as its first statement. The cloud database is reached through a
+pooler, and a `search_path` another call set, or a temporary table it made
+named like a collection, would otherwise send a search to the wrong table.
+The clear runs again before every commit, so a temporary table, a held
+cursor, a prepared statement, a `LISTEN` or a session-level setting lives
+for one operation or transaction, never longer, on a direct connection and
+behind a pooler alike. The node makes none of these itself; on develop its
+own connection kept them for the node's life.
+
+### Self-hosted servers
+
+On a self-hosted server without a database broker, each scope's database is a
+SQLite file on the server's disk, under `<store root>/.node-db/<org>/`
+(`user-<uid>.sqlite`, `team-<tid>.sqlite` or `org.sqlite`), outside every file
+space, so neither a node's files nor a client path reaches it. Such a server
+has one person, one team and one organization, all named `local`, and their
+databases stay three separate files. A collection is a table with the same
+columns, its embeddings stored as 32-bit float blobs. Semantic search ranks
+every row that passes the filter on the server, with no HNSW index, so a
+collection there holds at most 200,000 chunks, and the server refuses one
+above that, naming the cap; the HNSW settings have no effect. Keyword search uses
+a content LIKE match, as on PostgreSQL. A server whose store is a bucket
+(`s3://` or `azure://`) refuses the database without a broker, because the
+files need a local disk. With `RR_DB_BROKER_URL` and `RR_DB_BROKER_TOKEN` set,
+a self-hosted server provisions PostgreSQL databases with pgvector as
+RocketRide Cloud does.
+
+### Memory on the server
+
+The rows a database operation reads take memory on the RocketRide server from
+one shared pool, `RR_DOORS_MEMORY_BYTES` (2 GiB by default). At most 32
+operations read rows at once, and one operation's largest reservation is
+2 x 3.0 x 64 MiB = 384 MiB; the pool caps the sum. The pool has a floor of
+1536 MiB (about 1.6 GB, `MIN_MEMORY_BYTES`): four of the largest single
+operation's reservation. A smaller `RR_DOORS_MEMORY_BYTES` is raised to the
+floor, and the server logs a warning saying so. A value the server cannot use
+stops it at start, with a sentence naming the variable: an
+`RR_DOORS_MEMORY_BYTES` that is not a whole number of bytes written in digits
+(16 GiB is 17179869184) or is above 1 TiB, an `RR_DOORS_ORG_SHARE` that is not
+a decimal above 0 and at most 1 (1/32 is 0.03125), or an `RR_DOORS_POOL_WAIT`
+outside 0.5 to 60 seconds. Rows reserve three times their
+bytes on the wire, plus 16 bytes for each of their columns (libpq's own cost
+of a column), as they arrive. After each batch the operation settles its
+reservation to what it actually holds: the reply bytes it keeps (64 MiB at
+most) and the rows it is still reading. Rows passed over or NULLed are given
+back at the statement's end, and the rest when the operation's reply is built
+or refused.
+
+Three parties have a cap each: the organization whose database it is; the
+person acting (the caller, where a scoped key or a delegated token is its own
+user, or in a run with no caller the person whose run it is; a team or
+organization deployment counts as itself); and the pipeline's owner (the
+person, team or organization that deployed or runs the pipeline, so one
+pipeline called from many organizations is bounded as one). One person acting
+in many organizations is one person. Each cap is the pool times
+`RR_DOORS_ORG_SHARE` (a quarter, 512 MiB by default), at all times: memory is
+granted only when the pool has room for it and each of the three stays within
+its cap, however much of the pool is free, and no number of others holding or
+waiting changes a cap. On the single-tenant edition (a self-hosted, open-source
+server) each cap is the whole pool unless `RR_DOORS_ORG_SHARE` is set, so
+nothing changes there. A cap below one operation's largest reservation would
+refuse every large row by itself, so at start-up the server raises the share
+to fit 384 MiB and logs a warning naming `RR_DOORS_ORG_SHARE`,
+`RR_DOORS_MEMORY_BYTES` and the 1536 MiB floor.
+
+An operation waits for memory at most `RR_DOORS_POOL_WAIT` seconds (10 by
+default), or until its own deadline when that comes first, whatever the
+statement's own timeout; an operation that already holds memory and waits for
+its next rows is held to the same bound. The operation is then refused: busy
+when no row of it had moved yet, and a timeout once its rows had begun to
+arrive; either way nothing of it is saved. Inside a transaction open on the
+vector handle, a busy undoes only that operation and the transaction goes on;
+a timeout after rows had moved aborts the transaction (aborted): roll it back,
+then begin again.
+
+A paged result's unread pages take memory from the same pool, under the same
+three caps, for up to 90 seconds (their 60-second life plus the 30-second
+sweep). They get it at once or not at all: when the pool or one of the caps
+cannot hold them, the result is refused, not answered busy: the operation
+itself ran and what it wrote stands (inside an open transaction, as part of
+it); ask for fewer rows at once, or try again.
+
+No operation is ever cancelled for memory: it keeps what it holds until its
+own reply is built or refused. That leaves one stated limit: 1 /
+`RR_DOORS_ORG_SHARE` identities, four by default (organizations, persons or
+owners), each at its cap, fill the pool for as long as their statements run,
+and a write's statement has no ceiling of its own; the operations of others
+then wait `RR_DOORS_POOL_WAIT` and are refused as above. Many accounts acting
+together are the account layer's to stop, not the pool's. When a wait ends
+because the pool was full, not because a party of the waiting operation was at
+its cap, the server logs one warning beginning `[doors][ops]` that names the
+waiting organization, the three organizations holding most memory (by id) and
+the pool's size: at most one a minute for each organization, and at most ten a
+minute in all.
+
+On a hosted server the operator sizes the pool for the identities that must be
+able to work at once: `RR_DOORS_MEMORY_BYTES` is the cap times that number, so
+16 identities at 512 MiB need 8 GiB. The recommended hosted values, where the
+server's memory limit is 48 GiB, are `RR_DOORS_MEMORY_BYTES=17179869184`
+(16 GiB) and `RR_DOORS_ORG_SHARE=0.03125` (1/32): each cap stays 512 MiB, and
+32 identities can work at their caps at once.
+
+A chunk's metadata comes back from the database as JSON: a whole number of
+more than 4,300 digits in it fails the node's own reading of the reply
+(Python's limit on the digits of an integer), as it failed before the doors.
+
 <!-- ROCKETRIDE:GENERATED:PARAMS START -->
 <!-- Generated by nodes:docs-generate. Do not edit by hand. -->
 
@@ -233,16 +401,10 @@ chunk IDs, and the `delete` tool removes rows for good.
 | `rrvector.hnsw_m` | `integer` | **HNSW m**<br/>HNSW graph degree (max connections per layer) used when the index is first created. | `16` |
 | `rrvector.profile` | `string` | **RocketRide cloud database**<br/>Connect to... | `"cloud"` |
 | `rrvector.provider` | `string` |  | const: `"rocketride_vector"` |
-| `rrvector.scope` | `string` | **Database**<br/>Organization (default): shared by everyone in the organization. Team: the run's team (your current dev team, or the team a deploy is billed to). Personal: your own, for runs you start yourself. Each is a separate database: switching doesn't move data, and a new one starts empty. | `"org"` |
+| `rrvector.scope` | `string` | **Database**<br/>Whose RocketRide cloud database the node uses. @org (default): the organization's, shared by everyone in it. @team: your default team's (on a team deployment run with no caller, that team's). @me: your own (refused on a team or organization deployment run with no caller). @<team name>: a team you are a member of, by name. =team/<team id>: a team by its id: your own team, or another as that team's admin or an organization admin. An empty scope is read as @org, the organization's database, as older pipelines meant it. Each is a separate database: switching doesn't move data, and a new one starts empty. | `"@org"` |
 | `rrvector.score` | `number` | **Score threshold**<br/>Minimum similarity score for a document to be returned by search. | `0.5` |
 | `rrvector.serverName` | `string` | **Tool Server Name**<br/>Label for this store in tool-response messages (for example, a refused write names rrvector.delete). Pipeline agents address the available functions as node-id.function; apps use the function name and node ID. Changing this label does not change those addresses. See the node README for the available functions and their tool-exposure and write-permission settings. | `"rrvector"` |
 | `rrvector.similarity` | `string` | **Similarity Metric**<br/>The similarity metric to use for vector search. Also selects the HNSW index operator class. | `"cosine"` |
-| `rrvector.target` | `string` | **Team or user**<br/>Another team's or user's database (admins only). Leave empty to use your own team's or your own | `""` |
-
-## Dependencies
-
-- `psycopg2-binary`
-- `pgvector`
 
 ## Source
 

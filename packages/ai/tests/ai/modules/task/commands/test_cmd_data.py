@@ -939,7 +939,7 @@ async def _dormant_watched(ts, clock, monkeypatch):
     assert control.dormant
     conn = _data_conn(ts, control)
     conn._session_epoch = 0
-    spies = SimpleNamespace(gated=[], checked=[], started=[], approved=dict(control.db_approved))
+    spies = SimpleNamespace(gated=[], checked=[], started=[])
 
     real_gate = store_gate.require_access
 
@@ -949,9 +949,9 @@ async def _dormant_watched(ts, clock, monkeypatch):
 
     real_ensure = ts.ensure_engine
 
-    async def ensure(c, credential=None):
-        spies.started.append(credential)
-        return await real_ensure(c, credential=credential)
+    async def ensure(c):
+        spies.started.append(c)
+        return await real_ensure(c)
 
     monkeypatch.setattr(store_gate, 'require_access', gate)
     ts.ensure_engine = ensure
@@ -964,7 +964,7 @@ async def test_an_open_whose_session_is_replaced_while_it_resolves_runs_nothing_
     catalog, engines, clock, engine_log, monkeypatch
 ):
     """The control was resolved for the first session: the store gate, the team re-check and the dormant engine's
-    start (its databases authorized with a credential) never run under the next one, and nothing is admitted or sent.
+    start never run under the next one, and nothing is admitted or sent.
     """
     from ai.modules.task.types import SessionChanged
 
@@ -980,7 +980,7 @@ async def test_an_open_whose_session_is_replaced_while_it_resolves_runs_nothing_
     with pytest.raises(SessionChanged, match='session changed.*send it again'):
         await _frame(conn, subcommand='open', object={'name': 'x'}, mimeType='text/plain', token=control.address)
     assert (spies.gated, spies.checked, spies.started) == ([], [], [])
-    assert control.dormant and control.db_approved == spies.approved
+    assert control.dormant
     assert engine_log == [] and not control.open_pipes
 
 
@@ -989,7 +989,7 @@ async def test_an_open_whose_session_is_replaced_during_the_store_gate_starts_no
     catalog, engines, clock, engine_log, monkeypatch
 ):
     """The gate checked the first session's key scope; a second auth during its await stops the open before the
-    team re-check and the dormant engine's start read the next session's permission and credential.
+    team re-check and the dormant engine's start read the next session's permission.
     """
     from ai.modules.task import store_gate
     from ai.modules.task.types import SessionChanged
@@ -1008,7 +1008,7 @@ async def test_an_open_whose_session_is_replaced_during_the_store_gate_starts_no
         await _frame(conn, subcommand='open', object={'name': 'x'}, mimeType='text/plain', token=control.address)
     assert spies.gated == [first]
     assert (spies.checked, spies.started) == ([], [])
-    assert control.dormant and control.db_approved == spies.approved
+    assert control.dormant
     assert engine_log == []
 
 
