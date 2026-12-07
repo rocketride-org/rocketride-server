@@ -36,6 +36,9 @@ class IGlobal(StoreGlobalBase):
 
     CREDENTIAL_TYPE = 'astra'
 
+    # Its connection lists the collections it may reach, and a call names one
+    CREDENTIAL_TARGET = 'collection'
+
     def _build_client(self, creds: Any) -> Any:
         """Open the database handle from the connection's endpoint and application token; astrapy sends nothing for it."""
         from astrapy import DataAPIClient

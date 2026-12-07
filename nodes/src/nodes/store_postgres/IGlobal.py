@@ -66,6 +66,9 @@ class IGlobal(StoreGlobalBase):
 
     CREDENTIAL_TYPE = 'postgres'
 
+    # Its connection lists the databases it may open, and the node names one
+    CREDENTIAL_CONFIG_TARGETS = ('database',)
+
     def _build_client(self, creds: Any) -> Any:
         """Take the login from the connection: its server, its user and its TLS settings, on the node's database."""
         fields = creds.fields

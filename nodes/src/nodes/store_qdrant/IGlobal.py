@@ -39,6 +39,9 @@ class IGlobal(StoreGlobalBase):
 
     CREDENTIAL_TYPE = 'qdrant'
 
+    # Its connection lists the collections it may reach, and a call names one
+    CREDENTIAL_TARGET = 'collection'
+
     def _build_client(self, creds: Any) -> Any:
         """Build the Qdrant client from the connection's URL, its key if it has one, and its CA if it names one."""
         from .qdrant import QdrantClient

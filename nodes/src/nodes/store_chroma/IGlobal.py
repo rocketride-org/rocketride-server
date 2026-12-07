@@ -36,6 +36,9 @@ class IGlobal(StoreGlobalBase):
 
     CREDENTIAL_TYPE = 'chroma'
 
+    # Its connection lists the tenants and databases it may reach, both of which the node names
+    CREDENTIAL_CONFIG_TARGETS = ('tenant', 'database')
+
     def _build_client(self, creds: Any) -> Any:
         """Open the Chroma client on the connection's URL and token, for the node's tenant and database.
 
