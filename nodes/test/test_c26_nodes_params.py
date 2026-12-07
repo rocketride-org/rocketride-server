@@ -672,7 +672,7 @@ def test_search_exa_sends_each_call_its_own_search_knobs(monkeypatch):
         return SimpleNamespace(status_code=200, json=lambda: {'results': []})
 
     config = control_config('search_exa', {})
-    search = module.ExaSearch('search_exa', config, {}, egress_credential('http://127.0.0.1:7480/h/exa'))
+    search = module.ExaSearch('search_exa', config, {}, 'exa-test')
     search._client.close()
     search._client = SimpleNamespace(post=post)
     glb = SimpleNamespace(config=config, search=search)
