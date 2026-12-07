@@ -82,15 +82,11 @@ class _ChatOpenAI:
 
 
 class _OpenAI:
-    """Stand-in for the raw openai client (the Responses path of reasoning models): records its close."""
+    """Stand-in for the raw openai client (the Responses path of reasoning models): records what it was built with."""
 
     def __init__(self, **kwargs):
         self.kwargs = kwargs
-        self.closed = False
         BUILT_RAW.append(self)
-
-    def close(self):
-        self.closed = True
 
 
 @pytest.fixture(autouse=True)
@@ -212,8 +208,25 @@ def test_the_key_is_fetched_once_for_the_iglobal_and_the_clients_closed_at_its_e
             replica.end()
 
     assert fetches == [('openai', ())], 'one fetch, in beginGlobal; none per request'
-    assert [raw.kwargs for raw in BUILT_RAW] == [{'api_key': KEY}]
-    assert BUILT_RAW[0].closed, 'endGlobal closed the raw client'
+    assert [raw.kwargs['api_key'] for raw in BUILT_RAW] == [KEY]
+    http_client = BUILT_RAW[0].kwargs['http_client']
+    assert BUILT[0].kwargs['http_client'] is http_client, "both clients send through the chat's own HTTP client"
+    assert http_client.is_closed, "endGlobal closed the chat's own HTTP client"
+
+
+def test_each_chat_has_its_own_http_client_so_closing_one_leaves_the_other_working():
+    with ReplicaServer() as server:
+        first, second = _replica(server), _replica(server)
+        try:
+            run(CALLS, [first, second])
+            clients = [llm.kwargs['http_client'] for llm in BUILT]
+            assert len(clients) == 2 and clients[0] is not clients[1], 'one HTTP client per chat'
+            first.end()
+            assert sorted(client.is_closed for client in clients) == [False, True], 'only the ended chat closed'
+        finally:
+            first.end()
+            second.end()
+    assert all(client.is_closed for client in clients)
 
 
 def test_a_refused_fetch_fails_the_start_with_its_code():
