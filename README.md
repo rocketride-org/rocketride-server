@@ -132,8 +132,6 @@ _Whether you build web apps, integrate APIs, or run backend services, you alread
    pip install rocketride
    ```
 
-   The Python package needs Python 3.10 or newer (check with `python3 --version`); on older Pythons pip quietly installs an outdated 1.0 release.
-
    ```python
    import asyncio
    from rocketride import RocketRideClient
