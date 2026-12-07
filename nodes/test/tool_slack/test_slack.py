@@ -15,9 +15,9 @@ installed — the canonical mock package under nodes/test/mocks/slack_sdk is
 put on sys.path for the import, which also validates that the mock exposes
 exactly what the node imports (webhook mode's WebhookClient).
 
-Bot mode runs the node's real httpx client on its connection at the egress
-proxy (``ai.egress.client.http_client``) against a stand-in for Slack's Web
-API on an ``httpx.MockTransport`` (``_FakeSlack``): one Mock per Web API
+Bot mode runs an httpx client built as the node builds it from its
+connection's bot token against a stand-in for Slack's Web API on an
+``httpx.MockTransport`` (``_FakeSlack``): one Mock per Web API
 method, called with what the node sent (the query of a GET, the JSON body of
 a POST), whose return value is the answer's JSON.
 """
@@ -35,11 +35,8 @@ from unittest.mock import MagicMock, Mock, patch
 import httpx
 import pytest
 
-# The egress client is real (bot mode's transport): imported before the stubs below, so they never shadow it
-from ai.egress.client import http_client
-from ai.egress.label import CREDENTIAL_HEADER, ENGINE_HEADER
-
-from test._egress import ENGINE_TOKEN, LABEL, egress_credential
+# The credential stand-in is real: imported before the stubs below, so they never shadow it
+from rocketlib.testing.credentials import CredentialRefused, StandInServer
 
 _NODES_SRC = Path(__file__).resolve().parents[2] / 'src'
 if str(_NODES_SRC) not in sys.path:
@@ -129,8 +126,11 @@ SlackServerError = slack_client.SlackServerError
 # ---------------------------------------------------------------------------
 
 
-#: The connection's path at the proxy: the type's name and its clientBase.
-_BASE = '/h/slack/api'
+#: Slack's Web API, where the node's client goes
+_API = 'https://slack.com/api'
+
+#: The Web API's path, under which each method is named
+_BASE = '/api'
 
 #: The Web API methods the node calls, by the Mock that stands in for each.
 _METHODS = {
@@ -188,8 +188,10 @@ def _api_error(payload=None, status=200, headers=None):
 
 
 def _connection_client(handler):
-    """The control's client on its connection at the proxy, on a stand-in upstream."""
-    return http_client(egress_credential(f'http://127.0.0.1:7480{_BASE}'), transport=httpx.MockTransport(handler))
+    """The control's client on its connection's bot token, on a stand-in upstream."""
+    return httpx.Client(
+        base_url=_API, headers={'Authorization': f'Bearer {TEST_TOKEN}'}, transport=httpx.MockTransport(handler)
+    )
 
 
 def _make_bot_client():
@@ -308,8 +310,8 @@ class TestCheckConnection:
             'bot_id': 'B-BOT',
         }
 
-    def test_auth_test_is_a_post_through_the_connection_with_no_token(self):
-        """slack_sdk's verb (POST), under the connection's URL, with the label and the engine's token only."""
+    def test_auth_test_is_a_post_with_the_connections_token(self):
+        """slack_sdk's verb (POST), under Slack's Web API, with the connection's bot token."""
         client, web = _make_bot_client()
         result = client.check_connection()
         assert result['ok'] is True
@@ -317,10 +319,7 @@ class TestCheckConnection:
         assert result['user_id'] == 'U-MOCK'
         (request,) = web.requests
         assert (request.method, request.url.path) == ('POST', f'{_BASE}/auth.test')
-        assert request.headers[CREDENTIAL_HEADER] == LABEL
-        assert request.headers[ENGINE_HEADER] == ENGINE_TOKEN
-        # No token of the node's in any slot: the proxy writes the connection's into authorization
-        assert 'authorization' not in request.headers
+        assert request.headers['authorization'] == f'Bearer {TEST_TOKEN}'
         assert not request.content
 
     def test_webhook_mode_rejected(self):
@@ -934,30 +933,16 @@ def _no_install() -> ModuleType:
     return stub
 
 
-#: The connection's URL at the proxy, as ``self.server.credential()`` hands it to a bot-mode node.
-_CONNECTION_URL = f'http://127.0.0.1:7480{_BASE}'
-
-
-class _NoConnection(Exception):
-    """What the stand-in server raises when a node asks for a connection it must not ask for."""
-
-
-def _server(credential=None):
-    """A stand-in for ``self.server``: hands out ``credential``, or raises when there is none."""
-
-    def credential_():
-        if credential is None:
-            raise _NoConnection('this node asked for a connection')
-        return credential
-
-    return SimpleNamespace(credential=credential_)
+def _server(token=None):
+    """A stand-in for ``self.server``: serves a slack connection with ``token``, or refuses with none."""
+    return StandInServer({'slack': {'token': token}} if token else {})
 
 
 class TestIGlobal:
-    def _begin(self, config, env=None, credential=None):
+    def _begin(self, config, env=None, token=None, server=None):
         iglobal = _make_iglobal(config)
         # ``server`` is a property of the engine's base class: the node's own class shadows it
-        server = patch.object(iglobal_mod.IGlobal, 'server', _server(credential), create=True)
+        server = patch.object(iglobal_mod.IGlobal, 'server', server or _server(token), create=True)
         with (
             patch.dict(os.environ, {**_MOCK_ENV, **(env or {})}, clear=False),
             patch.dict(sys.modules, {'depends': _no_install()}),
@@ -966,15 +951,16 @@ class TestIGlobal:
             iglobal.beginGlobal()
         return iglobal
 
-    def test_begin_global_bot_mode_runs_on_the_connection(self):
-        iglobal = self._begin({}, credential=egress_credential(_CONNECTION_URL))
+    def test_begin_global_bot_mode_fetches_the_token_once_and_builds_the_client_from_it(self):
+        server = _server(TEST_TOKEN)
+        iglobal = self._begin({}, server=server)
         try:
+            assert server.fetches == [('slack', ())], 'one fetch, in beginGlobal'
             assert iglobal._slack is not None
             assert iglobal._slack._webhook is None
             assert iglobal._slack._web is iglobal._web
-            assert str(iglobal._web.base_url) == f'{_CONNECTION_URL}/'
-            # The client sends no token of the node's: the proxy writes the connection's
-            assert 'authorization' not in {name.lower() for name in iglobal._web.headers}
+            assert str(iglobal._web.base_url) == f'{_API}/'
+            assert iglobal._web.headers['authorization'] == f'Bearer {TEST_TOKEN}'
         finally:
             iglobal.endGlobal()
 
@@ -994,7 +980,9 @@ class TestIGlobal:
             raise no_connection('this node has no connection: its service declares none')
 
         iglobal = _make_iglobal({'webhookUrl': ''})
-        server = patch.object(iglobal_mod.IGlobal, 'server', SimpleNamespace(credential=refused), create=True)
+        server = patch.object(
+            iglobal_mod.IGlobal, 'server', SimpleNamespace(credentials=lambda type, scopes=(): refused()), create=True
+        )
         with (
             patch.dict(os.environ, _MOCK_ENV, clear=False),
             patch.dict(sys.modules, {'depends': _no_install()}),
@@ -1011,7 +999,9 @@ class TestIGlobal:
 
     def test_begin_global_webhook_mode_never_asks_for_a_connection(self):
         """The declaration's ``when`` leaves a webhook node out: it has no connection to ask for."""
-        iglobal = self._begin({'webhookUrl': TEST_WEBHOOK}, credential=None)
+        server = _server(TEST_TOKEN)
+        iglobal = self._begin({'webhookUrl': TEST_WEBHOOK}, server=server)
+        assert server.fetches == []
         assert iglobal._web is None
         assert iglobal._slack._web is None
 
@@ -1020,16 +1010,20 @@ class TestIGlobal:
             self._begin({'webhookUrl': 'http://hooks.slack.example/services/x'})
 
     def test_begin_global_neither_asks_for_the_connection(self):
-        """No webhook URL is bot mode: with no connection chosen, the server's refusal stands."""
-        with pytest.raises(_NoConnection):
+        """No webhook URL is bot mode: with no connection chosen, the server's refusal fails the start."""
+        with pytest.raises(CredentialRefused):
             self._begin({'webhookUrl': ''})
+
+    def test_the_node_imports_nothing_of_the_egress_proxy(self):
+        for path in (_NODES_SRC / 'nodes' / 'tool_slack').glob('*.py'):
+            assert 'ai.egress' not in path.read_text(encoding='utf-8'), path.name
 
     def test_begin_global_has_no_process_env_fallback(self):
         """The webhook URL arrives through the node config only; a token in the environment is not read."""
         iglobal = self._begin(
             {},
             env={'ROCKETRIDE_SLACK_TOKEN': TEST_TOKEN, 'ROCKETRIDE_SLACK_WEBHOOK_URL': TEST_WEBHOOK},
-            credential=egress_credential(_CONNECTION_URL),
+            token=TEST_TOKEN,
         )
         try:
             assert iglobal._slack._webhook is None
@@ -1038,7 +1032,7 @@ class TestIGlobal:
             iglobal.endGlobal()
 
     def test_end_global_closes_the_connections_client(self):
-        iglobal = self._begin({}, credential=egress_credential(_CONNECTION_URL))
+        iglobal = self._begin({}, token=TEST_TOKEN)
         web = iglobal._web
         iglobal.endGlobal()
         assert web.is_closed
