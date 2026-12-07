@@ -63,7 +63,7 @@ import { ConnectionManager } from 'shell';
 import type { IWorkspaceFileSystem } from 'shared/modules/vfs/vfsTypes';
 import { scopedFileSystem } from 'shared/modules/vfs/scopedFileSystem';
 import { StaleVersionError } from 'shared/modules/vfs/stagedFileSystem';
-import { AGENT_ORIGIN, markBuildWrite } from 'shared/modules/agent/toolkits/filesystem';
+import { AGENT_ORIGIN, markBuildWrite, onBootCard } from 'shared/modules/agent/toolkits/filesystem';
 import { getWorkspace, storePathToVirtual, type Workspace } from '../../workspace/vfs/workspace';
 import type { RocketRideClient, ShellNotification } from 'shell';
 import type { ConsoleRow, AppErrorRow, WatchStatus } from 'shared/tools/appdev';
@@ -253,7 +253,7 @@ interface ApprovedBuild {
 	readonly scopeKey: string;
 }
 
-/** The dependencies a build resolved before its approval (resolveDeps), and what they were resolved from. */
+/** The dependencies a build resolved (resolveDeps), right before its boot card or after its approval, and what they were resolved from. */
 interface PendingDeps {
 	/** The package.json read. */
 	readonly pkg: PackageJsonLike;
@@ -1090,7 +1090,7 @@ export class WebDevSession {
 	}
 
 	/**
-	 * Resolves the dependencies a build is to settle, before its approval: reads package.json and the lock map
+	 * Resolves the dependencies a build is to settle, right before its boot card or after its approval: reads package.json and the lock map
 	 * and asks the registry for the versions the lock map lacks. Nothing is written and no app code runs.
 	 *
 	 * @returns What was resolved, with package.json and the lock file's versions taken before either was read.
@@ -1156,8 +1156,10 @@ export class WebDevSession {
 	 *   null when the approval was refused or there is none to ask (the watch says why), and nothing is built.
 	 *   With none to ask (a held builder restored with no record, or whose agent hold ended) it says
 	 *   HELD_MESSAGE, and the preview area offers the user's own Reload preview (approveByUser).
+	 * @param beforeCard - Runs right before the approval shows a card for the folder (onBootCard); not at all
+	 *   when no card shows.
 	 */
-	private async confirmFiles(): Promise<Map<string, number> | null> {
+	private async confirmFiles(beforeCard?: () => Promise<void>): Promise<Map<string, number> | null> {
 		for (;;) {
 			while (this.adoptions.size > 0) await Promise.allSettled([...this.adoptions]);
 			const seen = this.folderVersions();
@@ -1168,6 +1170,7 @@ export class WebDevSession {
 				this.setWatch({ state: 'error', reason: HELD_MESSAGE });
 				return null;
 			}
+			const off = beforeCard ? onBootCard(this.workspace.view, `apps/${this.folder}`, beforeCard) : () => undefined;
 			try {
 				await confirm();
 			} catch (err) {
@@ -1178,6 +1181,8 @@ export class WebDevSession {
 				this.awaiting = !this.showsAnyLink();
 				this.setWatch({ state: 'error', reason });
 				return null;
+			} finally {
+				off();
 			}
 			if (this.disposed) return null;
 			if (this.adoptions.size === 0 && this.unchangedSince(seen)) return seen;
@@ -1393,15 +1398,16 @@ export class WebDevSession {
 			this.showHeldForUser();
 			return;
 		}
-		// step: the dependencies to settle are resolved before the approval: registry metadata only, nothing written to
-		// the folder and no app code run. The one approval then covers the build and the versions it settles, which are
-		// written once it is given (settleDeps)
-		const resolved = !relink && !this.deps ? await this.resolveDeps() : null;
-		if (this.disposed) return;
 		// step: an agent-opened builder reads the files only once the folder's boot approval let them run, the first
 		// build included; so does a build a catch-up with an approval started (a hidden preview's check)
 		const gated = !relink && (this.agentOpened || this.nextConfirm !== null);
-		const confirmed = gated ? await this.confirmFiles() : null;
+		// step: the dependencies to settle are resolved right before the approval shows its card, when it shows one:
+		// registry metadata only, nothing written to the folder and no app code run, so the one card covers the build
+		// and the versions it settles, written once it is given (settleDeps). With no card (the folder already
+		// approved, Auto or a grant), nobody to ask, or a held builder, nothing is resolved before the approval
+		const early: { deps?: Promise<PendingDeps> } = {};
+		const beforeCard = !relink && !this.deps ? (): Promise<void> => (early.deps ??= this.resolveDeps()).then(() => undefined, () => undefined) : undefined;
+		const confirmed = gated ? await this.confirmFiles(beforeCard) : null;
 		if (gated && !confirmed) return;
 		if (this.disposed) return;
 		this.awaiting = false;
@@ -1423,9 +1429,9 @@ export class WebDevSession {
 				// step: settle dependencies once per package.json state — and
 				// refresh the registration meta from the SAME fresh read: in dev
 				// the workspace manifest is the truth for name/icon/settings too
-				// step: a package.json change adopted since the resolve clears this.deps, and what was resolved from the old
-				// package.json must not be kept over it: the next pass resolves again
-				if (!this.deps && !(resolved && (await this.settleDeps(resolved, confirmed, scope)))) {
+				// step: resolved before the card, or now. A package.json change adopted since the resolve clears this.deps,
+				// and what was resolved from the old package.json must not be kept over it: the next pass resolves again
+				if (!this.deps && !(await this.settleDeps(await (early.deps ?? this.resolveDeps()), confirmed, scope))) {
 					this.unbuilt = true;
 					this.buildQueued = true;
 					return;

@@ -158,6 +158,43 @@ export function isBuildWrite(vfs: IWorkspaceFileSystem, path: string, stamped: n
 	return stamped === undefined ? write.created : stamped === write.from;
 }
 
+/**
+ * What runs right before a boot card of an app folder shows, by folder spelled as the view spells it
+ * (onBootCard): a build waiting on that card resolves what it will read, so the card covers it. Nothing
+ * here runs when no card shows (the folder already approved, Auto or a grant, no chat to ask in).
+ */
+const bootCardHooks = new WeakMap<IWorkspaceFileSystem, Map<string, Set<() => Promise<void>>>>();
+
+/**
+ * Has `hook` run right before a boot card of `folder` shows (approval.ts runs beforeBootCard), until the
+ * returned function is called.
+ *
+ * @param folder - The app folder's workspace path (apps/<folder>).
+ * @returns Removes the hook.
+ */
+export function onBootCard(vfs: IWorkspaceFileSystem, folder: string, hook: () => Promise<void>): () => void {
+	const key = buildWritePath(folder);
+	const byFolder = bootCardHooks.get(vfs) ?? new Map<string, Set<() => Promise<void>>>();
+	bootCardHooks.set(vfs, byFolder);
+	const hooks = byFolder.get(key) ?? new Set<() => Promise<void>>();
+	byFolder.set(key, hooks.add(hook));
+	return () => {
+		hooks.delete(hook);
+		if (hooks.size === 0 && byFolder.get(key) === hooks) byFolder.delete(key);
+	};
+}
+
+/**
+ * Runs every hook onBootCard holds for `folder`, right before its boot card shows; waits for all of them,
+ * whether they succeed or fail.
+ *
+ * @param folder - The app folder's workspace path (apps/<folder>).
+ */
+export async function beforeBootCard(vfs: IWorkspaceFileSystem, folder: string): Promise<void> {
+	const hooks = [...(bootCardHooks.get(vfs)?.get(buildWritePath(folder)) ?? [])];
+	await Promise.allSettled(hooks.map((hook) => hook()));
+}
+
 /** Lists one folder as the store holds it, skipping nothing (AgentHost.listStored). */
 export type StoredLister = (dir: string) => Promise<Array<{ name: string; type: 'file' | 'dir' }>>;
 

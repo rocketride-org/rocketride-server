@@ -25,8 +25,9 @@
 
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
-import { ConnectionManager, Documents, type LayoutNode, type RocketRideClient } from 'shell';
+import { ConnectionManager, Documents, type ChatAskCard, type ChatAsking, type LayoutNode, type RocketRideClient } from 'shell';
 import type { WatchStatus } from 'shared/tools/appdev';
+import { grantsFrom, type ApprovalPrefs } from 'shared/modules/agent/host';
 import { Approvals } from 'shared/modules/agent/toolkits/approval';
 import { AGENT_ORIGIN } from 'shared/modules/agent/toolkits/filesystem';
 import { createDocs, destroyDocs } from '../docs';
@@ -777,9 +778,15 @@ test('a package.json change that lands while a build links the resolved dependen
 /**
  * A hidden preview of daybook-ui whose package.json declares left-pad and whose lock file holds nothing, its
  * builds gated by a real boot approval (Approvals.confirmBoot) whose cards `answer` answers; the registry
- * resolves every range to 1.3.0.
+ * resolves every range to 1.3.0. `events` records each registry read ('registry') and card ('card') in
+ * order. `opts.noChat` leaves the approvals no chat to ask in; `opts.mode` sets the approval mode.
  */
-async function lockSettling(t: TestContext, teamId: string, answer: (card: number, ws: Awaited<ReturnType<typeof createWorkspace>>) => Promise<'approve'>): Promise<{ cards: string[]; hidden: WebDevSession; inner: ChangeInner; confirm: () => Promise<void>; ws: Awaited<ReturnType<typeof createWorkspace>>; approvals: Approvals }> {
+async function lockSettling(
+	t: TestContext,
+	teamId: string,
+	answer: (card: number, ws: Awaited<ReturnType<typeof createWorkspace>>) => Promise<'approve'>,
+	opts: { noChat?: boolean; mode?: ApprovalPrefs['mode'] } = {}
+): Promise<{ cards: string[]; events: string[]; hidden: WebDevSession; inner: ChangeInner; confirm: () => Promise<void>; ws: Awaited<ReturnType<typeof createWorkspace>>; approvals: Approvals }> {
 	const client = storeClient();
 	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => client);
 	const ws = await createWorkspace({ hostAppId: 'test.app', autoCommit: true, scope: { kind: 'team', teamId } });
@@ -787,15 +794,27 @@ async function lockSettling(t: TestContext, teamId: string, answer: (card: numbe
 	await ws.view.stat('apps');
 	await ws.view.write('apps/daybook-ui/package.json', JSON.stringify({ appManifest: { id: 'daybook', name: 'Daybook' }, dependencies: { 'left-pad': '^1' } }), 'editor');
 	await ws.view.write('apps/daybook-ui/src/App.tsx', 'export default 1;\n', 'editor');
-	t.mock.method(globalThis, 'fetch', async (url: string | URL) => (String(url).endsWith('/package.json') ? registryAnswer('1.3.0') : new Response('export default 1;\n')));
+	const events: string[] = [];
+	t.mock.method(globalThis, 'fetch', async (url: string | URL) => {
+		if (!String(url).endsWith('/package.json')) return new Response('export default 1;\n');
+		events.push('registry');
+		return registryAnswer('1.3.0');
+	});
 	const cards: string[] = [];
+	const mode = opts.mode ?? 'ask';
 	const approvals = new Approvals({
 		client: () => null,
 		vfs: ws.view,
-		ask: (card) => {
-			cards.push(card.title);
-			return { answer: answer(cards.length, ws), approve: () => undefined };
-		},
+		...(opts.noChat
+			? {}
+			: {
+					ask: (card: ChatAskCard): ChatAsking => {
+						cards.push(card.title);
+						events.push('card');
+						return { answer: answer(cards.length, ws), approve: () => undefined };
+					},
+				}),
+		settings: { read: () => ({ mode, grants: grantsFrom(() => false) }), subscribe: () => () => undefined, grant: () => undefined },
 		signal: new AbortController().signal,
 	});
 	const confirm = (): Promise<void> => approvals.confirmBoot('check_app', 'daybook', 'apps/daybook-ui');
@@ -804,8 +823,48 @@ async function lockSettling(t: TestContext, teamId: string, answer: (card: numbe
 	const inner = hidden as unknown as ChangeInner;
 	inner.monaco = {};
 	inner.previewWindow = fakePreview().win;
-	return { cards, hidden, inner, confirm, ws, approvals };
+	return { cards, events, hidden, inner, confirm, ws, approvals };
 }
+
+test('a build reads the registry right before its boot card shows, so the card covers the versions it settles', async (t) => {
+	const { events, hidden, inner } = await lockSettling(t, 'registry-before-card', async () => 'approve');
+	await inner.queueBuild();
+	assert.deepEqual(events, ['registry', 'card']);
+	assert.deepEqual(settledDeps(hidden), ['left-pad']);
+	hidden.dispose();
+});
+
+test('with nobody to ask, or a held builder with no approval to ask, a build reads nothing from the registry; with no card to show (Auto) it reads it after the approval and still saves the lock file as approved', async (t) => {
+	// step: no chat to ask in: the boot approval refuses, and nothing was resolved for it
+	const unasked = await lockSettling(t, 'no-chat', async () => 'approve', { noChat: true });
+	await unasked.inner.queueBuild();
+	assert.deepEqual(unasked.events, [], 'no registry read with nobody to ask');
+	assert.deepEqual(settledDeps(unasked.hidden), []);
+	unasked.hidden.dispose();
+
+	// step: a held builder restored with no hold in memory: it builds nothing and says so, and reads nothing
+	const held = await lockSettling(t, 'held-no-record', async () => 'approve');
+	const restored = builderSession(storeClient(), 'daybook', 'daybook-ui', 'Daybook', { byFolder: true });
+	const statuses: WatchStatus[] = [];
+	restored.subscribeWatch((status) => void statuses.push(status));
+	const restoredInner = restored as unknown as SessionInner;
+	restoredInner.monaco = {};
+	restoredInner.previewWindow = fakePreview().win;
+	await restoredInner.queueBuild();
+	assert.deepEqual(statuses[statuses.length - 1], { state: 'error', reason: HELD_MESSAGE });
+	assert.deepEqual(held.events, [], 'no registry read for a held builder');
+	restored.dispose();
+	held.hidden.dispose();
+
+	// step: Auto shows no card: the build resolves after the approval, writes the lock file as approved, and a later approval asks nothing
+	const auto = await lockSettling(t, 'auto-no-card', async () => 'approve', { mode: 'auto' });
+	await auto.inner.queueBuild();
+	await auto.confirm();
+	assert.deepEqual(auto.events, ['registry'], 'no card, one registry read');
+	assert.match(String(await auto.ws.view.read('apps/daybook-ui/rr-lock.json')), /"left-pad": "1\.3\.0"/);
+	assert.deepEqual(settledDeps(auto.hidden), ['left-pad']);
+	auto.hidden.dispose();
+});
 
 test("a first build that settles a dependency asks the folder's boot approval once: the lock file it writes after the approval is part of what was approved, so neither its next pass nor a later check asks again", async (t) => {
 	const { cards, hidden, inner, confirm, ws } = await lockSettling(t, 'one-card', async () => 'approve');

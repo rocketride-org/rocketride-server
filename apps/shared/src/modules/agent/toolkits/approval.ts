@@ -51,7 +51,7 @@ import { grantsFrom, type ApprovalPrefs, type ApprovalSettings, type Grant } fro
 import { RefusedError, type ToolAct, type UserTime } from '../tools';
 import type { RunRecord } from '../turn';
 import { brief, isJsonObject, messageOf, requireClient, type ClientGetter } from './common';
-import { AGENT_ORIGIN, agentMarkedUnder, isBuildWrite, markAgentPath } from './filesystem';
+import { AGENT_ORIGIN, agentMarkedUnder, beforeBootCard, isBuildWrite, markAgentPath } from './filesystem';
 import { readApps } from './inventory';
 import { byToken, restartTarget, type RunOwnership, type RunTarget } from './rocketrideClient';
 
@@ -199,6 +199,9 @@ const deployedBy = new WeakMap<IWorkspaceFileSystem, Set<string>>();
 
 /** The longest a card waits for one name lookup, in milliseconds. */
 const LOOKUP_LIMIT_MS = 2_000;
+
+/** The longest a boot card waits for the builds waiting on it to resolve what they will read (beforeBootCard), in milliseconds. */
+const BOOT_CARD_PREPARE_MS = 10_000;
 
 /** How many upcoming runs a schedule card shows. */
 const NEXT_RUNS = 3;
@@ -786,9 +789,9 @@ function quoted(message: unknown): string {
 
 /**
  * Resolves with a lookup's answer, or with the fallback when the lookup fails,
- * answers nothing, takes longer than LOOKUP_LIMIT_MS, or the run is stopped.
+ * answers nothing, takes longer than `limitMs` (LOOKUP_LIMIT_MS by default), or the run is stopped.
  */
-function capped<T>(lookup: () => Promise<T>, fallback: T, signal: AbortSignal): Promise<T> {
+function capped<T>(lookup: () => Promise<T>, fallback: T, signal: AbortSignal, limitMs = LOOKUP_LIMIT_MS): Promise<T> {
 	if (signal.aborted) return Promise.resolve(fallback);
 	return new Promise((resolve) => {
 		const settle = (answer: T): void => {
@@ -797,7 +800,7 @@ function capped<T>(lookup: () => Promise<T>, fallback: T, signal: AbortSignal): 
 			resolve(answer || fallback);
 		};
 		const stop = (): void => settle(fallback);
-		const timer = setTimeout(stop, LOOKUP_LIMIT_MS);
+		const timer = setTimeout(stop, limitMs);
 		signal.addEventListener('abort', stop, { once: true });
 		Promise.resolve().then(lookup).then(settle, stop);
 	});
@@ -986,6 +989,13 @@ export class Approvals {
 		if (later) return later;
 		if (target && this.prefs().mode === 'auto') return refuseForeign();
 		if (!this.o.ask) throw new Error(noChat(card.title));
+		// step: a build waiting on this boot card resolves what it will read first (onBootCard), so the card covers it; the
+		// wait is bounded, and past it the card shows and the build resolves after the approval instead
+		const bootFolder = act.name === BOOT_ACT ? act.params[1] : undefined;
+		if (typeof bootFolder === 'string') {
+			await capped(async () => (await beforeBootCard(this.o.vfs, bootFolder), true), true, this.o.signal, BOOT_CARD_PREPARE_MS);
+			if (this.o.signal.aborted) throw new Error(notAnswered(card.title));
+		}
 
 		// without settings an Always click would save nothing; on a run this conversation did not start the grant would not cover the next one
 		const asking = this.o.ask(rule.grant && this.o.settings && (!target || own()) ? { ...card, alwaysLabel: ALWAYS_LABELS[rule.grant] } : card);
