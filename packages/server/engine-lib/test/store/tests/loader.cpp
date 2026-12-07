@@ -140,6 +140,23 @@ TEST_CASE("store::ILoader::a handle kept past endLoad refuses instead of crashin
     const auto configText = py::cast<std::string>(py::str(keptConfig));
     REQUIRE_FALSE(configText.empty());
 
+    // A config read through the handle is a SNAPSHOT, and this is what proves
+    // it without waiting for the endpoint to die: change the endpoint's own
+    // config underneath while it is still ALIVE. A view would show the
+    // change; a snapshot cannot. No freed memory is involved, so the old
+    // code fails this deterministically rather than by luck
+    loader.endpoint()->config.jobConfig["snapshotProbe"] = "changed";
+
+    // The positive control first, so the case cannot pass because the
+    // mutation silently did nothing: a FRESH read through the live handle
+    // does see it
+    REQUIRE(py::cast<py::dict>(handle.attr("jobConfig").attr("toDict")())
+                .contains("snapshotProbe"));
+
+    // And the one taken before the change does not
+    REQUIRE_FALSE(py::cast<py::dict>(keptConfig.attr("toDict")())
+                      .contains("snapshotProbe"));
+
     // The endpoint is alive for as long as the handle is: the handle's own
     // reference is what guarantees it, not the loader's
     const auto before = loader.endpoint().use_count();
