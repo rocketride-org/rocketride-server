@@ -186,7 +186,8 @@
 	//
 	"credentials": {
 		"type": "astra",
-		"properties": ["astra.url", "astra.applicationToken", "astra.scopes"]
+		"properties": ["astra.url", "astra.applicationToken", "astra.scopes"],
+		"scopes": [{ "field": "collection", "perCall": true }]
 	},
 	"legacy": {
 		"selector": "profile",
