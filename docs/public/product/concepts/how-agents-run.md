@@ -50,7 +50,7 @@ a second call in wave 2, and then answers.
 | Setting | What it does |
 | --- | --- |
 | `max_waves` | Caps the number of waves (default 10, from 1 to 50). When the cap is reached, the agent writes a best-effort answer from what it has, and the run stops with the reason `max_waves`. |
-| `verify_tool` | Names a connected tool that checks the work, such as a test runner. The agent must call it after its last change, and it cannot finish with the reason `done` until that check has run without failing. If `max_waves` is reached first, it still answers, with the reason `max_waves`, so check the stop reason. |
+| `verify_tool` | Names a connected tool that checks the work, such as a test runner. The agent must call it after its last change, and it cannot finish with the reason `done` until that check has run without failing. A check fails when the call errors or its result reports a failure the agent recognizes, such as `ok: false`, a non-zero `exit_code` or, for `tool_python`, a failed `assert`; a field such as `valid: false` is only data for the agent to read. If the check tool can also change things, such as a command runner, set `verify_args` to the check's exact arguments; otherwise every call to that tool counts as a check. A run that calls only the check may finish with `done` after a failing check. If `max_waves` is reached first, it still answers, with the reason `max_waves`, so check the stop reason. |
 | `require_tool_call` | Refuses an answer unless the agent called at least one real tool, so an answer cannot come from the model alone. |
 | `instructions` | Rules added to every planning step. |
 
@@ -148,18 +148,21 @@ live:
   "control": [{ "classType": "tool", "from": "agent_1" }] }
 ```
 
-The `pathWhitelist` keeps the agent to the `memory/` folder.
+The `pathWhitelist` limits the paths the agent can read and write to `memory/`.
+Listing with no path still shows the top level of the file store; add
+`"allowList": false` to `fs_1` if the agent must not see it.
 
 The agent reads the file at the start of a chat and writes to it when asked to
 remember something, so the notes carry over to later chats and engine
 restarts. Keep in mind:
 
 - It works because the agent follows its instructions; nothing forces it.
-- Chats from the same caller share one file store. Naming a file per user (for
+- Every chat with the same pipeline shares one file store. Naming a file per user (for
   example `memory/<user_id>.md`) only separates the notes; it does not stop one
   user from asking the agent to read another user's file. If users must not see
-  each other's notes, give each user their own key or keep the notes in your
-  application.
+  each other's notes, keep the notes in your application or run a separate
+  pipeline for each user: the store belongs to whoever started the pipeline (for
+  a team deploy, to that deployment), not to the key that sends the question.
 - Two chats writing at the same moment can overwrite each other.
 - In Docker, the file store is inside the container (under
   `/home/rocketride/.rocketlib/store`), not on the `/opt/data` volume: it
@@ -191,7 +194,10 @@ response = await client.chat(token=token, question=question, on_sse=on_step)
 The stop reason is `done` when the agent finished, `max_waves` when it hit its
 wave cap, `empty_plan` when the planner returned no steps, and `error` when the
 run failed or an answer was refused. A refused answer can report `done` first
-and `error` after it, so act on the last stop reason you receive. The callback
+and `error` after it, so act on the last stop reason you receive for the agent
+that got the question. An agent called as a tool reports on the same stream, and
+every event carries a `run_id`, so keep the `run_id` of the first event and
+ignore stop reasons with another one. The callback
 must be an `async` function: the SDK awaits it.
 
 ## Build it in code
