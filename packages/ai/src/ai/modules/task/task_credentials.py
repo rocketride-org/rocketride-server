@@ -113,7 +113,6 @@ from ai.egress.credential_types import (
     load_credential_types,
 )
 from ai.egress.keyring import AccountRef, keyring_backend
-from ai.egress.label import CONTROL_ID_PREFIX, Label, LabelError
 from ai.egress.origins import origin_problem
 from ai.egress.rules import (
     RuleError,
@@ -134,18 +133,6 @@ if TYPE_CHECKING:
 
 #: The ``services.json`` top-level block a node declares its credential in.
 CREDENTIALS_BLOCK = 'credentials'
-
-#: Why a node that needs a credential cannot run, as a code: the server's
-#: egress proxy is turned off by its operator (``egress.enabled`` false), the
-#: only way a server runs without one (R344 L11: a proxy that is enabled and
-#: cannot start stops the boot, ``task_server.EgressStartError``). Validate's
-#: per-node credentials answer carries it as the reason.
-EGRESS_OFF = 'egress_off'
-
-#: The same, in words: what the refusal of such a node says after its id and type.
-EGRESS_OFF_MESSAGE = (
-    "this server's egress proxy is turned off (egress.enabled is false); nodes that need a credential cannot run here"
-)
 
 #: A credential type, a fixed scope name and a map's scope name: short names,
 #: the label's scope rule (``ai.egress.label``), since they travel in it.
@@ -224,11 +211,6 @@ def _unchecked(entry: Dict[str, Any], code: str) -> None:
     for key in ('level', 'connection', 'missing', 'reason', 'message'):
         entry.pop(key, None)
     entry.update(status='unchecked', reason=code, message=UNCHECKED_REASONS[code])
-
-
-#: ``(control_id, node_id, credential type, label scopes) -> the node's
-#: resolved value``: the server's egress service computes it (``credential_value``).
-CredentialValue = Callable[[str, str, str, Tuple[str, ...]], Dict[str, Any]]
 
 
 # ==== The declaration ===========================================================
@@ -1846,17 +1828,6 @@ def declared_wrongly(provider: str, error: Exception) -> str:
     return f'The services.json of {provider} declares its credential wrongly: {error}'
 
 
-def cannot_use(node_id: str, error: Exception) -> str:
-    """The one text for a node the proxy cannot serve (its id or scopes no label can carry), a run's and a validation's."""
-    return f'Node "{node_id}" cannot use a credential: {error}'
-
-
-#: A control id any label check can name: a validation has no control, and the
-#: check it makes is of the node's id and scope names, the parts a run's own
-#: label (``Label.for_control``, in the egress service) refuses
-_ANY_CONTROL = f'{CONTROL_ID_PREFIX}{"0" * 32}'
-
-
 def read_scopes(decl: CredentialDecl, provider: str, stored: Mapping[str, Any], node_id: str) -> NodeScopes:
     """
     A node's scopes from its config as the ``.pipe`` stores it, resolved as the node resolves it, no environment filled in.
@@ -2172,13 +2143,6 @@ async def check_credentials(
             # A config that does not fit its schema: the config check's error
             continue
 
-        # Step 3: a node id and scope names a label can carry, as a run's
-        # label refuses them (the egress service's ``Label.for_control``)
-        try:
-            Label.for_control(_ANY_CONTROL, node_id, scopes.names)
-        except LabelError as exc:
-            errors.append({'id': node_id, 'message': cannot_use(node_id, exc)})
-            continue
         readable.append((node_id, decl, scopes, stored or {}, entry))
 
     # Step 4: the person's connection for each node, and what it allows (V4):
@@ -2484,13 +2448,12 @@ async def connection_id_of(row_id: str) -> Optional[str]:
     return await asyncio.get_running_loop().run_in_executor(None, method, row_id)
 
 
-async def resolve_credentials(control: 'TaskControl', value_of: Optional[CredentialValue]) -> None:
+async def resolve_credentials(control: 'TaskControl') -> None:
     """
     Resolve every node with a credential: its keyring row, its scopes and the value its config carries (spec §5).
 
     Sets ``control.credentials`` (``{node id: NodeCredential}``) to a new
-    dict in one assignment, so a reader on another thread (the egress proxy)
-    never sees it half built nor one node's row beside another spec's
+    dict in one assignment, so a reader never sees it half built nor one node's row beside another spec's
     scopes. Every node no level chose a row for, and every node whose needs
     its connection does not allow, is named in one refusal. What each node
     needs is recorded as the pipeline's requirements first
@@ -2498,8 +2461,6 @@ async def resolve_credentials(control: 'TaskControl', value_of: Optional[Credent
 
     Args:
         control: The control, its env, config and caller set.
-        value_of: Computes a node's resolved value (the egress service's
-            ``credential_value``), or None when no egress proxy runs.
 
     Raises:
         TaskError: TASK_INVALID_ARGUMENT for a pipeline that writes the
@@ -2510,8 +2471,7 @@ async def resolve_credentials(control: 'TaskControl', value_of: Optional[Credent
             or a scope its node's config cannot give; TASK_AUTH_REQUIRED (``missing``: ``{node,
             type, reason, scopes}`` per node, and ``credentialId`` for one
             that needs additional access) for the nodes that cannot run.
-        ValueError: A ``credentials`` block that breaks a loader rule, no
-            egress proxy to reach, or a node id or type the proxy cannot serve.
+        ValueError: A ``credentials`` block that breaks a loader rule, or a type the server does not know.
     """
     credentials: Dict[str, NodeCredential] = {}
     missing: List[Dict[str, Any]] = []
@@ -2557,14 +2517,10 @@ async def resolve_credentials(control: 'TaskControl', value_of: Optional[Credent
         # so no requirement row or refusal below holds a caller's value
         scopes = read_scopes(decl, provider, stored, node_id)
 
-        # Step 4: the value it will carry, computed before any row is read,
-        # so a node the proxy cannot serve is refused first
-        if value_of is None:
-            raise ValueError(f'Node "{node_id}" needs a {decl.type} credential: {EGRESS_OFF_MESSAGE}')
-        try:
-            value = value_of(control.control_id, node_id, decl.type, scopes.names)
-        except ValueError as exc:
-            raise ValueError(cannot_use(node_id, exc)) from None
+        # Step 4: the value its config carries: it names the control, so a
+        # node with a credential gets an IGlobal of its own control (the
+        # global key hashes it), never one another control's caller built
+        value = {'node': node_id, 'control': control.control_id, 'type': decl.type, 'scopes': list(scopes.names)}
 
         needs.append(requirement(node_id, decl, scopes, component.get('name'), (control.pipeline or {}).get('name')))
         resolved_nodes.append((node_id, decl, scopes, value, stored))
@@ -2605,12 +2561,12 @@ async def resolve_credentials(control: 'TaskControl', value_of: Optional[Credent
             raise TaskError(TaskError.INVALID_ARGUMENT, problem, field=node_id)
 
         # Every name and target it needs within what that connection allows
-        # (the proxy grants no more at a request); a node that needs more
+        # (the credential call grants no more); a node that needs more
         # joins the refusal with what is missing, so a client can offer to
         # allow it (``rrext_credentials`` ``allow``)
         ctype = types.get(decl.type)
         if ctype is None:
-            raise ValueError(f'Node "{node_id}" needs a {decl.type} credential, which the egress proxy does not serve')
+            raise ValueError(f'Node "{node_id}" needs a {decl.type} credential, which the server does not know')
         if lists_no_target(ctype, account.scopes, scopes):
             missing.append(
                 CredentialMissing(

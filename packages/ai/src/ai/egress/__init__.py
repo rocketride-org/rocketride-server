@@ -22,28 +22,16 @@
 # =============================================================================
 
 """
-The egress proxy: the only way a node reaches anything outside its engine.
+Credentials and the server-side services that use them.
 
-It runs inside the EaaS server process on a thread, an event loop and a worker
-pool of its own, and keeps every credential out of the engines: a node holds a
-label (:mod:`ai.egress.label`) naming its control, an account and the scopes it
-asks for, and the proxy puts the real key into the request on its way out. The
-design is the egress proxy plan (``egress-proxy-plan.md``, DRAFT 4).
-
-This package is built standalone first: nothing in it imports the task or
-database modules, so it can be tested on its own and wired to ``TaskControl``
-and the engine's task file once the shared-IGlobal work it depends on has
-merged.
+- The keyring (:mod:`.keyring`, :mod:`.credentials_file`, :mod:`.origins`):
+  the stored connections and their secrets.
+- The credential types (:mod:`.credential_types`, :mod:`.rules`): the fields
+  each type's connection holds and the scopes it may grant.
+- A node's credential is read by the plain credential call
+  (``self.server.credentials(type)``), which the server answers from the
+  caller's keyring row (:mod:`.task_identity`'s ``grant_for_row``).
+- The engine tokens and the service a database door listens on
+  (:mod:`.service`, :mod:`.core`, :mod:`.identity`), with the login
+  client's pieces they use (:mod:`.login`, :mod:`.trust`).
 """
-
-from .destination import DestinationRefused, check_address, resolve_destination
-from .label import Label, LabelError, parse_label
-
-__all__ = [
-    'DestinationRefused',
-    'Label',
-    'LabelError',
-    'check_address',
-    'parse_label',
-    'resolve_destination',
-]

@@ -22,111 +22,19 @@
 # =============================================================================
 
 """
-The server's answers to the proxy's two questions (egress proxy plan §3).
+A keyring row as a node is handed it, and the engines this server launched.
 
-:class:`TaskIdentity` is the real :class:`~ai.egress.identity.Identity` the
-server's egress service runs, behind a ``CachedIdentity``:
-
-- **Which engine is calling?** The engine's per-launch token, minted by the
-  server at launch and written into the engine's task file. Only the token's
-  SHA-256 digest is kept here, mapped to the engine's id, so nothing in the
-  server's memory can be replayed as a token. Under spawn (the only runtime
-  wired so far) every engine is a subprocess on the server's own machine, so a
-  connection from any other address is refused whatever it presents.
-- **What may its label reach?** The engine must hold the label's control right
-  now (the server answers that through ``holds``), the request's binding must
-  be an open request of that control on that engine (``binding``, R396: one
-  engine may hold several controls, and node code serving one of them must not
-  spend another's credential), and the account store must
-  open the label's account of that type to that control. The store is
-  :class:`KeyringAccountStore`: the label's account part is a node id, and the
-  credential is the keyring row the control resolved for that node when it
-  started (plan §4). With no keyring registered every label is refused. The
-  grant holds only the scopes the node asked for that its connection allows
-  (:func:`granted_scopes`).
-
-The binding (R396). A request names the binding it is made for; the server
-names the control that binding works for on the calling engine, and it must
-be the label's. A node global's beginGlobal, and what it starts, names the
-request that triggered it (the engine's data connection, ``trace_binding``);
-the C++ engine makes a binding current on the thread where it dispatches the
-binding's call (``Binder::callMethods``), and its S3 and Azure blob signers
-and CONNECT tunnel name it.
-
-A request's binding part is in one of three states
-(``EngineRef.binding`` and ``EngineRef.hooked``, read by
-``label.parse_binding`` on every lane):
-
-- **A binding.** Checked, always: it must be a live request of the label's
-  control on the calling engine. One that is not (another holder's, or one
-  that ended on a shared engine) is refused 403 ``not_bound``. This is the
-  one refusal the binding makes by default.
-- **The explicit none** (``label.NO_BINDING``, ``-``, state
-  :data:`STATE_NONE`). Every hook of the gateway (``self.server.http`` /
-  ``async_http``, ``db_engine``, ``db_connect``, the gRPC hooks, the C++
-  signers and tunnel, botocore once the gateway is installed) always names a
-  binding part, this one when no request is current: hooked engine-level work,
-  or a library's own thread the request's context does not reach.
-- **No binding part at all** (state :data:`STATE_UNHOOKED`). The request was
-  made without the hooks: node code (a customer's custom node) that built its
-  own client from ``db_url()`` or handed ``Credential.headers()`` to an SDK
-  as static headers.
-
-The default policy (Status's widened ruling, 2026-12-04). The explicit none
-and no part are both served on the hold alone, on any engine, shared
-included: a library's background thread is a legitimate carrier that cannot
-name a binding, and nobody can enumerate them all. On a private engine one
-control holds, either is that control's engine-level work and is served as
-such, uncounted. Anywhere else each is counted by ``(state, carrier,
-engine)`` (:func:`unbound_accepted`) with one debug line naming only those
-three, so the residual can be watched per type and per engine.
-
-Two switches, both off by default (Rod's decisions, item 59: security
-weighed against breaking a customer's custom node), turn the refusals on, on
-an engine where engine-level work speaks for no one control (shared, or held
-by more than one control): :data:`NONE_REFUSED` refuses the explicit none
-(the strict rule R396 first shipped, 403 ``no_binding``) and
-:data:`UNHOOKED_REFUSED` refuses no part (403 ``no_binding``, with words
-naming the fix). A carrier in :data:`UNBOUND_CARRIERS` is served even with
-them on. The marker is what keeps the two states apart, for the counters and
-the switches.
-
-Every ``no_binding`` and ``not_bound`` refusal is counted by ``(code,
-carrier, engine)`` (:func:`binding_refusals`) with a debug line naming no
-account, control or binding, so the gate and production can assert zero.
-
-The trade-off. With the exemptions (the explicit none, the unhooked lane,
-the signing lane ``identity.SIGNING_CARRIER``) R396 stops accidental and
-cooperative misuse; node code that omits the binding part reaches the
-hold-only path, so hostile code in the engine process is R304's to stop
-(process isolation), not R396's.
-
-What the binding does not close:
-
-- A hostile node can read another live binding's ``correlationId`` inside its
-  own engine process (every open pipe's caller is in that process's memory)
-  and name it while that request is open on the engine. The binding narrows a
-  stolen use to "while the other holder's request is open on this engine", the
-  bar the R7 doors set; closing it is process isolation per holder, R304
-  (Rod's).
-- Some long-lived sessions are checked when they open, not at every use: a
-  login lane session at its login, a handshake type's WebSocket at its
-  handshake, a gRPC stream at its first headers. A frame type's WebSocket is
-  stricter: every frame that carries a label asks for its grant afresh, so
-  each is checked against the handshake's binding part (a binding that has
-  ended by then is refused ``not_bound`` on a shared engine), and against the
-  hold as it is then. What bounds them today: the login lane has no idle
-  timeout for a session once it is proven; it ends when the driver closes it,
-  or is cut by the control's release or an account change
-  (``LoginLane.close_control``), the engine's exit (``close_engine``, as its
-  token is revoked) or a keyring row change (``close_row``). A WebSocket ends
-  with either side or the same cuts (``SocketCuts``). A gRPC stream ends with
-  its call; its connection closes after ``grpc_relay.IDLE_TIMEOUT`` (300 s)
-  with nothing read, and the same cuts reset its streams. Every one of them
-  ends with the engine's exit.
-
-Nothing here imports the task or database modules: the server hands in
-``holds``, ``binding`` and the control's credentials, so the package stays standalone.
+- :func:`grant_for_row`: one keyring row as it is now: its fields and
+  secrets, and the scopes and targets it allows of what a node asks for
+  (:func:`granted_scopes`). The credential call (a node's
+  ``self.server.credentials(type)``) answers with it.
+- :func:`routed_origin`: where a row's requests go, as its type and fields
+  name it (a converted store node's endpoint key is matched against it).
+- :class:`TaskIdentity`: each engine launch's per-launch token, of which only
+  the SHA-256 digest is kept, so nothing in the server's memory can be
+  replayed as a token. Under spawn every engine is a subprocess on the
+  server's own machine, so a connection from any other address is refused
+  whatever it presents.
 """
 
 from __future__ import annotations
@@ -137,18 +45,14 @@ import ipaddress
 import logging
 import re
 import threading
-from typing import Any, Callable, Dict, Iterable, Mapping, Optional, Protocol, Sequence, Tuple
-from urllib.parse import urlsplit, urlunsplit
+from typing import Any, Dict, Iterable, Mapping, Optional, Sequence, Tuple
 
 from .credential_types import (
     REGION_FIELD,
     CredentialType,
-    CredentialTypes,
     FieldMissing,
     allowed_scopes,
-    basic_auth_problem,
     check_connection_origin,
-    credential_types,
     held_fields,
     host_labels,
     login_port,
@@ -156,9 +60,8 @@ from .credential_types import (
     trimmed_placed_fields,
     trimmed_secrets,
 )
-from .identity import SIGNING_CARRIER, EngineRef, Grant, Identity, IdentityError, ticket
+from .identity import EngineRef, Grant, Identity, IdentityError
 from .keyring import AccountRef, KeyringBackend, keyring_backend, secret_fields
-from .label import Label
 from .origins import effective_fields, origin_problem
 from .rules import scopes_admit
 
@@ -168,244 +71,6 @@ _log = logging.getLogger(__name__)
 #: row that keeps changing under it. One update during a read costs one more
 #: read; one during every read is an edit in a loop, answered "try again".
 _READS = 3
-
-#: ``(engine_id, control_id) -> whether that engine holds that control now``.
-Holds = Callable[[str, str], bool]
-
-#: ``(engine_id, binding) -> the id of the control that binding works for on
-#: that engine now`` (``=control/<hex>``), or None when the server can name
-#: none (R396). ``binding`` is the request's ``correlationId``; ``''`` is
-#: engine-level work, which the server names a control for only where one
-#: control holds a private engine (``TaskEngine.binding_control_key``).
-BindingOf = Callable[[str, str], Optional[str]]
-
-#: The refusal of a hooked request that names the explicit none (``label.NO_BINDING``)
-#: on an engine whose engine-level work speaks for no one control, while :data:`NONE_REFUSED` is on (R396).
-NO_BINDING_REFUSAL = (
-    'The request names no binding (no request was current where it was made), and on an engine that more than '
-    'one control holds (or a shared engine) work outside a request speaks for none of them: a label is used only '
-    'inside a request of its own control'
-)
-
-#: The refusal of a request whose binding is not one of the label's control on the calling engine (R396).
-NOT_BOUND_REFUSAL = (
-    "The request's binding is not an open request of the control its label names on the calling engine: "
-    "a label is used only inside a request of its own control, never another holder's"
-)
-
-#: The refusal of an unhooked request while :data:`UNHOOKED_REFUSED` is on (R396).
-UNHOOKED_REFUSAL = (
-    'The request names no binding part (no x-rr-binding header, or no /<binding> in the login user), so it was '
-    "not made through the gateway's hooked clients, and on an engine that more than one control holds (or a shared "
-    'engine) such a request speaks for none of them. Build the client with the hooked clients, which name the '
-    'binding of each request: self.server.http or self.server.async_http for HTTP, self.server.db_engine or '
-    'self.server.db_connect for a database, not db_url() or credential().headers()'
-)
-
-#: The state of a request that names the explicit none (``label.NO_BINDING``): hooked, no request current.
-STATE_NONE = 'none'
-
-#: The state of a request that names no binding part at all: made without the hooks.
-STATE_UNHOOKED = 'unhooked'
-
-#: Whether a hooked request naming the explicit none is refused (403
-#: ``no_binding``) on an engine where engine-level work speaks for no one
-#: control: a shared engine, or one more than one control holds. The strict
-#: rule R396 first shipped. Off: Rod's decisions, item 59, weighs security
-#: against breaking a customer's node, and a library's background thread is a
-#: legitimate carrier that cannot name a binding (nobody can enumerate them
-#: all); such a request is served on its hold alone and counted
-#: (:func:`unbound_accepted`). Hosted may turn it on once the counters show
-#: nobody needs it. A carrier in :data:`UNBOUND_CARRIERS` is served either way.
-NONE_REFUSED = False
-
-#: Whether an unhooked request (one that names no binding part at all) is
-#: refused (403 ``no_binding``, :data:`UNHOOKED_REFUSAL`) on an engine where
-#: engine-level work speaks for no one control: a shared engine, or one more
-#: than one control holds. Off: Rod's decisions, item 59, weighs security
-#: against breaking a customer's custom node, which may build its own client
-#: from ``db_url()`` or ``Credential.headers()`` and worked before R396; such
-#: a request is served on its hold alone and counted. Hosted may turn it on
-#: once the counters (:func:`unbound_accepted`) show nobody uses the unhooked
-#: lanes. A carrier in :data:`UNBOUND_CARRIERS` is served either way, and on a
-#: private engine one control holds an unhooked request is served as
-#: engine-level work is.
-UNHOOKED_REFUSED = False
-
-#: The carriers that cannot name a binding (R396), by credential type, or by
-#: lane for one that names none (``identity.CONNECT_CARRIER``), with why. With
-#: both switches off (:data:`NONE_REFUSED`, :data:`UNHOOKED_REFUSED`) this
-#: table changes nothing: every request that names no binding is served on
-#: its hold alone. It is the list of carriers that stay served, and counted,
-#: even when a switch is on. A request that names a binding is checked
-#: whatever its carrier. Since R396 step 2, pymilvus names its binding per
-#: call (piece i), a node global's beginGlobal names the request that
-#: triggered it (piece ii), and the C++ S3 and Azure blob signers and CONNECT
-#: tunnel read the binding the engine makes current where it dispatches a
-#: binding's call (piece iii), so none of them is here.
-UNBOUND_CARRIERS: Dict[str, str] = {
-    SIGNING_CARRIER: (
-        "A signing SDK carries the engine's token as its session token. botocore names its binding part through "
-        'the engine-wide hook the node gateway installs (R401, aws_sdk.install_botocore_binding_hook), so its '
-        'requests are hooked; the entry stays for a botocore session built before the gateway is installed and '
-        "for other signing SDKs, which name none, and for botocore's work on a thread no request reaches "
-        "(s3transfer's pool names the explicit none), and leaves when its counts show nobody uses it"
-    ),
-}
-
-# How many requests that named no binding were served on their hold alone,
-# and how many binding refusals were made (R396), since the process started;
-# read with unbound_accepted() and binding_refusals()
-_counts_lock = threading.Lock()
-_unbound_accepted: Dict[Tuple[str, str, str], int] = {}
-_binding_refusals: Dict[Tuple[str, str, str], int] = {}
-
-
-def unbound_accepted() -> Dict[Tuple[str, str, str], int]:
-    """
-    How many requests that named no binding were served on their hold alone, by state, carrier and engine (R396).
-
-    Each is a request on an engine where engine-level work speaks for no one
-    control (shared, or held by more than one control) that names the
-    explicit none (:data:`STATE_NONE`) or no binding part
-    (:data:`STATE_UNHOOKED`). The residual, per type and per engine, that
-    tells whether a switch (:data:`NONE_REFUSED`, :data:`UNHOOKED_REFUSED`)
-    can be turned on.
-
-    Returns:
-        A copy of the counts, keyed ``(state, carrier, engine_id)``.
-    """
-    with _counts_lock:
-        return dict(_unbound_accepted)
-
-
-def binding_refusals() -> Dict[Tuple[str, str, str], int]:
-    """
-    How many requests the binding refused, by code, carrier and engine (R396).
-
-    Each is a 403 ``not_bound`` (a binding that is not a live request of the
-    label's control) or ``no_binding`` (a switch on). The gate and production
-    can assert it stays empty.
-
-    Returns:
-        A copy of the counts, keyed ``(code, carrier, engine_id)``.
-    """
-    with _counts_lock:
-        return dict(_binding_refusals)
-
-
-#: The engine key an ended launch's counts are rolled up under (:func:`_roll_up`).
-ENDED_ENGINES = 'ended'
-
-
-def _roll_up(engine_id: str) -> None:
-    """
-    Fold an ended launch's counts into :data:`ENDED_ENGINES`, so the tables hold live engines only (R396).
-
-    Called when the engine's token is revoked (:meth:`TaskIdentity.revoke`,
-    the launch's end). The totals by state, carrier and code are kept, so a
-    gate reading them after its engines ended still sees every one; only the
-    per-engine split of an ended launch is given up. A request already past
-    the token check when it was revoked may still count under the engine;
-    the next revoke of it (none) leaves that one entry.
-
-    Args:
-        engine_id: The ended launch.
-    """
-    if engine_id == ENDED_ENGINES:
-        return
-    with _counts_lock:
-        for table in (_unbound_accepted, _binding_refusals):
-            for key in [key for key in table if key[2] == engine_id]:
-                rolled = (key[0], key[1], ENDED_ENGINES)
-                table[rolled] = table.get(rolled, 0) + table.pop(key)
-
-
-def _count_unbound(state: str, carrier: str, engine_id: str) -> None:
-    """
-    Count one request served on its hold alone, with one debug line naming its state, carrier and engine.
-
-    Args:
-        state: :data:`STATE_NONE` or :data:`STATE_UNHOOKED`.
-        carrier: The request's credential type, or its lane.
-        engine_id: The calling engine launch.
-    """
-    key = (state, carrier, engine_id)
-    with _counts_lock:
-        count = _unbound_accepted.get(key, 0) + 1
-        _unbound_accepted[key] = count
-    # The state, the carrier and the engine only: never the label's account or control, a binding or a key
-    _log.debug(
-        'R396: a request (%s) of %s from engine %s served on its hold alone (%d so far)',
-        state,
-        carrier,
-        engine_id,
-        count,
-    )
-
-
-def _refuse(code: str, message: str, engine: EngineRef, count: bool) -> IdentityError:
-    """
-    The binding's refusal of one request, counted (when ``count``) with one debug line naming its code, carrier and engine.
-
-    Args:
-        code: ``not_bound`` or ``no_binding``.
-        message: The refusal's sentence.
-        engine: The calling engine, with its request's carrier.
-        count: Count it: false on the grant's second check, after admits counted it.
-
-    Returns:
-        The error to raise.
-    """
-    if count:
-        key = (code, engine.carrier, engine.engine_id)
-        with _counts_lock:
-            total = _binding_refusals.get(key, 0) + 1
-            _binding_refusals[key] = total
-        # The code, the carrier and the engine only: never the label's account or control, a binding or a key
-        _log.debug(
-            'R396: a request (%s) of %s from engine %s refused %s (%d so far)',
-            'bound' if engine.binding else (STATE_NONE if engine.hooked else STATE_UNHOOKED),
-            engine.carrier,
-            engine.engine_id,
-            code,
-            total,
-        )
-    return IdentityError(403, code, message)
-
-
-#: ``(control_id, node_id) -> (the row, the node's scope names, the node's
-#: targets)`` the live control resolved for that node, or None when the
-#: control is gone or the node has none. The names travel in the label; the
-#: targets (collections read from its config) never do.
-CredentialOf = Callable[[str, str], Optional[Tuple[AccountRef, Tuple[str, ...], Optional[Tuple[str, ...]]]]]
-
-
-class AccountStore(Protocol):
-    """Where the proxy finds the account a label names: the keyring (plan §4; :class:`KeyringAccountStore`)."""
-
-    async def lookup(self, control_id: str, account: str, provider: str, scopes: Sequence[str] = ()) -> Optional[Grant]:
-        """
-        The grant for one account of one type, as one control resolves it.
-
-        Args:
-            control_id: The control the label names (``=control/<hex>``).
-            account: The label's account part: the id of the node whose
-                credential it names.
-            provider: The credential type named in the request's path.
-            scopes: The scope names the label asks for; none asks for the node's own.
-
-        Returns:
-            The grant, with the connection's fields, ``control_id`` the
-            one asked for (the cache drops a control's grants by it) and
-            ``row_id`` the keyring row it was read from (the cache drops a
-            row's grants by it), or None when the control has no such account.
-
-        Raises:
-            IdentityError: 403 ``scope_not_granted`` when the label asks for
-                more than the node declares or the connection allows.
-        """
-        ...
 
 
 class _RowChanging(Exception):
@@ -498,7 +163,7 @@ def granted_scopes(
         targets: The targets the node's config names; None for a per-call
             node, which is granted every target its connection lists (less
             the names it asks for): the owner's list, never a request's value.
-        asked: The scope names the label asks for; none asks for the node's own.
+        asked: The scope names the node asks for; none asks for its own.
 
     Returns:
         ``(names granted, targets granted)``: the names asked for, and the
@@ -679,112 +344,7 @@ def _origin(ctype: CredentialType, fields: Mapping[str, str]) -> str:
         raise IdentityError(
             403, 'bad_origin', f"The {ctype.name} connection's {ctype.origin_field} is not an http or https URL"
         )
-    # A URL that names no port goes to the type's own for its scheme
-    # (defaultPort: Qdrant's 6333, Milvus's 19530 for http), else its scheme's.
-    # A connection's customOrigin above wins over all of this; no type that
-    # takes a defaultPort ("$url") takes one today
-    if ctype.default_port:
-        origin = with_default_port(origin, ctype)
     return origin
-
-
-def with_default_port(origin: str, ctype: CredentialType) -> str:
-    """
-    An origin with the type's port for its scheme written in when it names none; one that names a port is kept.
-
-    Args:
-        origin: A checked connection origin (``check_connection_origin``): ``http(s)://host[:port][/base path]``.
-        ctype: The connection's type (``defaultPort``).
-
-    Returns:
-        The origin, its scheme, host (an IPv6 address in brackets) and base
-        path unchanged; as it is when it names a port, or the type sets none
-        for its scheme.
-    """
-    parts = urlsplit(origin)
-    port = ctype.default_port_for(parts.scheme)
-    if parts.port is not None or port is None:
-        return origin
-    # The netloc as written: an IPv6 address keeps its brackets ([::1]), and a
-    # checked origin holds no user information, so the port follows it directly.
-    # An empty port (host:, which urlsplit reads as no port) loses its colon
-    # first, so the default never makes host::6333
-    netloc = parts.netloc[:-1] if parts.netloc.endswith(':') else parts.netloc
-    return urlunsplit((parts.scheme, f'{netloc}:{port}', parts.path, parts.query, parts.fragment))
-
-
-class KeyringAccountStore:
-    """
-    The real account store: a label's node, through the live control, to its keyring row and secret.
-
-    A label names ``<control>~<node id>~<scopes>``. The control resolved one
-    keyring row per node that has a credential when it started
-    (``TaskControl.credentials``), with the node's scope names and targets;
-    this store reads that entry through ``credential_of`` and decrypts the
-    row's secret on the proxy's worker pool, never on its loop. It reads the
-    registered keyring at every lookup, so a backend registered after the
-    server started is the one used, and with none registered every label is
-    refused.
-    """
-
-    def __init__(self, credential_of: CredentialOf, *, types: Optional[CredentialTypes] = None) -> None:
-        """
-        Args:
-            credential_of: The live control's entry for a node. It runs on the
-                proxy's loop, so it must not block and must be safe to call
-                from the proxy's thread.
-            types: The credential types; the engine's when None.
-        """
-        self._credential_of = credential_of
-        self._types = types if types is not None else credential_types()
-
-    async def lookup(self, control_id: str, account: str, provider: str, scopes: Sequence[str] = ()) -> Optional[Grant]:
-        """
-        The grant for one node's credential, as its control resolved it.
-
-        Args:
-            control_id: The control the label names (``=control/<hex>``).
-            account: The label's account part: the node's id.
-            provider: The credential type the request's path names.
-            scopes: The scope names the label asks for; none asks for the node's own.
-
-        Returns:
-            The grant, or None when the control is gone, the node has no
-            credential, the row is of another type, gone or inactive, the
-            type is not one the proxy serves, or no keyring is registered.
-
-        Raises:
-            IdentityError: 503 ``keyring_unavailable`` when the keyring failed
-                to answer, or the row changed during every read of it: not a
-                refusal, so the engine may try again; 403
-                ``scope_not_granted`` beyond what the node declares or the
-                connection allows (:func:`granted_scopes`); 403
-                ``unsupported_credential`` for a secret not in the keyring's
-                form; 403 ``no_origin`` or ``bad_origin`` for a connection
-                whose own origin (or host template's field) cannot be used;
-                403 ``bad_region`` for a region its type does not offer;
-                403 ``saved_origin`` for a
-                row saved with an origin of its own that its type's fixed
-                origin is not (:func:`~ai.egress.origins.origin_problem`).
-        """
-        # Step 1: the control's entry for that node, read where the server keeps it
-        entry = self._credential_of(control_id, account)
-        if entry is None:
-            return None
-        ref, names, targets = entry
-
-        # Step 2: a key goes only to the type it is, and only to a type the
-        # proxy serves; the label asks only for what the node declares. All
-        # refused before anything is decrypted
-        ctype = self._types.get(provider)
-        if ref.provider != provider or ctype is None:
-            return None
-        _declared(scopes, names)
-
-        # Steps 3 to 6: the row now, its secret, what it grants and its fields
-        return await grant_for_row(
-            ctype, ref.row_id, control_id=control_id, account=account, names=names, targets=targets, asked=scopes
-        )
 
 
 async def grant_for_row(
@@ -800,19 +360,17 @@ async def grant_for_row(
     """
     The grant one keyring row gives: the row as it is now, its secret, what it allows of what is asked, its fields.
 
-    The one way a row becomes a grant: a control's request (:meth:`TaskIdentity.lookup`)
-    and a connection's Test (R344 group 4b, ``connection_test``) both build it
-    here, so a Test's request is placed and signed exactly as a run's is.
+    The one way a row becomes a grant: the credential call builds it here.
 
     Args:
-        ctype: The row's credential type, as the proxy serves it.
+        ctype: The row's credential type.
         row_id: The row.
-        control_id: The control the grant is for (the label's; a Test's own marker).
-        account: The label's account part (the node's id; a Test's own marker).
-        names: The scope names the node declares; none for a Test.
-        targets: The targets asked for: the node's, or the ones a Test is run for; None
+        control_id: The control the grant is for.
+        account: The node's id.
+        names: The scope names the node declares.
+        targets: The targets asked for: the node's; None
             for a per-call node, granted every target its connection lists (:func:`granted_scopes`).
-        asked: The scope names the label asks for; none asks for the node's own.
+        asked: The scope names the node asks for; none asks for its own.
 
     Returns:
         The grant; None when no keyring is set, or the row is gone, inactive
@@ -821,20 +379,13 @@ async def grant_for_row(
     Raises:
         IdentityError: 503 ``keyring_unavailable`` when the keyring cannot be
             read; 403 ``scope_not_granted``, ``saved_origin`` or
-            ``unsupported_credential`` (as :meth:`TaskIdentity.lookup` names
-            them; also a row holding none or two of its type's ``oneOf``
-            groups, or a Basic user holding ``:``, each named, never quoted).
+            ``unsupported_credential`` (also a row holding none or two of its
+            type's ``oneOf`` groups, named, never quoted).
     """
     provider = ctype.name
     backend = keyring_backend()
     if backend is None:
         return None
-
-    # The read's ticket, before the row is read: a row withdrawn while the
-    # read is under way is then seen as forgotten after this grant, as for a
-    # CachedIdentity lookup, so no token minted from its old secret is kept
-    # (a Test's grant comes here directly; CodeRabbit on #3705)
-    read = ticket()
 
     # Step 3: the row as it is now and its secret, on the worker pool (the
     # proxy loop's default executor): a keyring read may block on a
@@ -877,18 +428,12 @@ async def grant_for_row(
     fields = _row_fields(row, ctype)
 
     # Step 7: what was checked as the row was saved, again on the row as it is: exactly one of
-    # its type's oneOf groups, and a Basic user and password that can be written (a row saved
-    # before the rule, or written past the server, is refused here, never sent half)
+    # its type's oneOf groups (a row saved before the rule, or written past the server, is refused here)
     values = {**fields, **secrets}
-    unwritable = basic_auth_problem(ctype, values)
-    if unwritable is not None:
-        raise IdentityError(403, 'unsupported_credential', unwritable[1])
     groups = one_of_problem(ctype, held_fields(values))
     if groups is not None:
         raise IdentityError(403, 'unsupported_credential', groups)
 
-    # The row's id rides with the grant, so the row's deletion or change
-    # finds what the proxy kept from it (CachedIdentity.forget_row)
     return Grant(
         control_id,
         account,
@@ -899,7 +444,6 @@ async def grant_for_row(
         fields,
         granted_targets,
         row_id=row_id,
-        read=read,
         whole_list=targets is None,
     )
 
@@ -1083,28 +627,11 @@ def _is_loopback(peer: Optional[str]) -> bool:
 
 
 class TaskIdentity(Identity):
-    """The real answers: engines by their per-launch token, labels by ``holds``, ``binding`` and the account store."""
+    """The engines this server launched, each by its per-launch token: what the database doors' listener asks."""
 
-    def __init__(
-        self, *, holds: Holds, binding: Optional[BindingOf] = None, accounts: Optional[AccountStore] = None
-    ) -> None:
-        """
-        Args:
-            holds: Whether an engine holds a control now. It runs on the
-                proxy's loop for every request with a label, so it must not
-                block and must be safe to call from the proxy's thread.
-            binding: The control a binding of an engine works for (R396), on
-                the proxy's loop for every request with a label, under the
-                same rules as ``holds``. The server always passes it; None
-                checks no binding (a proxy whose engines each serve one
-                control: the package's own tests).
-            accounts: The account store, or None until the keyring exists.
-        """
-        self._holds = holds
-        self._binding = binding
-        self._accounts = accounts
-
-        # Written from the server's thread, read on the proxy's loop. The two
+    def __init__(self) -> None:
+        """Hold no engine yet."""
+        # Written from the server's thread, read on the listener's loop. The two
         # maps keep one live token per engine: digest -> engine, engine -> digest
         self._lock = threading.Lock()
         self._engine_of: Dict[bytes, str] = {}
@@ -1121,8 +648,7 @@ class TaskIdentity(Identity):
             token: The token just minted for it.
 
         Returns:
-            True when an earlier token was replaced (the caller must then drop
-            the cache's recognition of it).
+            True when an earlier token was replaced.
         """
         digest = _digest(token)
         with self._lock:
@@ -1135,7 +661,7 @@ class TaskIdentity(Identity):
 
     def revoke(self, engine_id: str) -> None:
         """
-        Drop an engine's token; an engine with none is left as it is. Its binding counts roll up (:func:`_roll_up`).
+        Drop an engine's token; an engine with none is left as it is.
 
         Args:
             engine_id: The engine's id.
@@ -1144,7 +670,6 @@ class TaskIdentity(Identity):
             digest = self._digest_of.pop(engine_id, None)
             if digest is not None:
                 self._engine_of.pop(digest, None)
-        _roll_up(engine_id)
 
     # ==== Identity ====================================================================
 
@@ -1178,175 +703,3 @@ class TaskIdentity(Identity):
         if engine_id is None:
             raise IdentityError(401, 'unknown_engine', 'The request does not come from an engine of this server')
         return EngineRef(engine_id)
-
-    async def engine_matching(self, peer: Optional[str], check: Callable[[bytes], bool]) -> EngineRef:
-        """
-        Recognise the calling engine by a check of its stored digest, from this machine only.
-
-        The login lane's MySQL proof: a ``caching_sha2_password`` scramble is
-        made from SHA-256 of the password, which is exactly the digest kept
-        here, so each engine's digest can be tested without the token. The
-        digests are copied under the lock and tested outside it, so a login
-        never stalls an engine's registration.
-
-        Args:
-            peer: The connection's address.
-            check: Takes an engine's digest; True when the login was made from
-                it. It must compare in constant time.
-
-        Returns:
-            The one engine whose digest passes.
-
-        Raises:
-            IdentityError: 401 when the connection is not from this machine, or
-                no engine's digest passes, or more than one does.
-        """
-        # Step 1: under spawn every engine runs on this machine
-        if not _is_loopback(peer):
-            raise IdentityError(401, 'unknown_engine', 'The request does not come from this machine')
-
-        # Step 2: a snapshot of the live digests, tested outside the lock
-        with self._lock:
-            live = list(self._digest_of.items())
-        matched = [engine_id for engine_id, digest in live if check(digest)]
-
-        # Step 3: exactly one: two digests passing one check would be a broken check
-        if len(matched) != 1:
-            raise IdentityError(401, 'unknown_engine', 'The login does not come from an engine of this server')
-        return EngineRef(matched[0])
-
-    async def admits(self, engine: EngineRef, label: Label) -> None:
-        """
-        Check that the engine holds the label's control now, inside a request of that control, with no account asked for.
-
-        The CONNECT lane asks this for every labelled request, ``grant`` asks
-        it first, and ``CachedIdentity`` asks it before every grant, a cached
-        one included.
-
-        The binding (R396): one engine may hold several controls (a shared
-        engine on a published rung, a private one an owner's several controls
-        share), and node code runs for one of them at a time, so holding the
-        label's control is not enough. The request names the binding it is
-        made for (``engine.binding``, the server-minted ``correlationId``),
-        and the server names the control that binding works for on that
-        engine: it must be the label's. No binding (``''``, engine-level
-        work: a listener's own loop, a scan, a node global being built), and
-        a binding not open there (ended, or never minted there), name the
-        engine's one holder where one control holds a private engine, and no
-        control anywhere else. A named binding that names no control there, or
-        another's, is refused ``not_bound``. A request that names no binding
-        there (the explicit none, or no binding part: ``engine.hooked``) is
-        served on the hold alone and counted (:func:`unbound_accepted`),
-        unless its state's switch (:data:`NONE_REFUSED`,
-        :data:`UNHOOKED_REFUSED`) is on and its carrier is not in
-        :data:`UNBOUND_CARRIERS`.
-
-        Args:
-            engine: The calling engine, with the binding its request names.
-            label: The label the request carries.
-
-        Raises:
-            IdentityError: 403 ``not_held`` when the engine does not hold the
-                label's control; 403 ``not_bound`` when the binding is not an
-                open request of the label's control on that engine; 403
-                ``no_binding`` only while a switch is on, for a request of
-                that switch's state whose carrier is not exempt, on an engine
-                whose work outside a request speaks for no one control.
-        """
-        # Counted unless the request is counted elsewhere: a request served on its hold
-        # (EngineRef.counted) and a refusal (EngineRef.refusals_counted) apart
-        self._admit(engine, label, count=engine.counted, count_refusal=engine.refusals_counted)
-
-    def _admit(self, engine: EngineRef, label: Label, *, count: bool, count_refusal: Optional[bool] = None) -> None:
-        """
-        :meth:`admits`' checks; ``count`` and ``count_refusal`` say whether what it serves on the hold alone, or refuses, is counted.
-
-        ``CachedIdentity`` asks :meth:`admits` before every grant, so a
-        request is counted there once (served or refused); :meth:`grant`
-        checks again on a cache miss without counting it twice. A waiter
-        asking afresh (``EngineRef.recheck``) is not counted again when
-        served on its hold, but a refusal then is a new one and counted.
-
-        Args:
-            engine: The calling engine, with the binding its request names and its carrier.
-            label: The label the request carries.
-            count: Count a request served on its hold alone.
-            count_refusal: Count a binding refusal; ``count``'s value when None.
-
-        Raises:
-            IdentityError: As :meth:`admits` raises it.
-        """
-        refusal_counted = count if count_refusal is None else count_refusal
-
-        # Step 1: the engine holds the label's control now
-        if not self._holds(engine.engine_id, label.control_id):
-            raise IdentityError(403, 'not_held', 'The calling engine does not hold the control its label names')
-
-        # Step 2: the request is the label's control's own (R396), from the
-        # server's record of the engine's bindings, never from the engine
-        if self._binding is None:
-            return
-        if self._binding(engine.engine_id, engine.binding) == label.control_id:
-            return
-        if engine.binding:
-            raise _refuse('not_bound', NOT_BOUND_REFUSAL, engine, refusal_counted)
-
-        # Step 3: no binding, where engine-level work speaks for no one
-        # control: the explicit none (a hook outside any request, a library's
-        # own thread) or no binding part (node code that built its client
-        # without the hooks). Served on the hold alone (step 1) and counted by
-        # state, carrier and engine, unless the state's switch refuses it and
-        # the carrier is not exempt. The switches are read here, as each
-        # request is checked, so each is the module's value now
-        if engine.hooked:
-            state, refused, refusal = STATE_NONE, NONE_REFUSED, NO_BINDING_REFUSAL
-        else:
-            state, refused, refusal = STATE_UNHOOKED, UNHOOKED_REFUSED, UNHOOKED_REFUSAL
-        if refused and engine.carrier not in UNBOUND_CARRIERS:
-            raise _refuse('no_binding', refusal, engine, refusal_counted)
-        if count:
-            _count_unbound(state, engine.carrier, engine.engine_id)
-
-    async def grant(self, engine: EngineRef, label: Label, provider: str) -> Grant:
-        """
-        Resolve a label for a calling engine.
-
-        Args:
-            engine: The calling engine.
-            label: The label the request carries.
-            provider: The provider named in the request's path.
-
-        Returns:
-            The grant.
-
-        Raises:
-            IdentityError: 403 ``not_held`` when the engine does not hold the
-                label's control; 403 ``no_binding`` or ``not_bound`` when the
-                request is not one of that control's (:meth:`admits`); 403
-                ``no_account`` when there is no account
-                store or it has no such account for the control; 403
-                ``wrong_provider`` when the store's grant is for another
-                provider; any refusal of the store's (``scope_not_granted``
-                beyond what the node or its connection allows).
-        """
-        # Step 1: the engine must hold the label's control now, inside a request
-        # of that control; the store is never asked about a control the engine
-        # does not hold, nor for a request that is not that control's
-        # (CachedIdentity counted an unbound carrier's request as it asked admits)
-        self._admit(engine, label, count=False)
-
-        # Step 2: the account, as the control resolves it, for the scopes the label asks for
-        if self._accounts is None:
-            raise IdentityError(403, 'no_account', 'This server has no account store, so no account can be used')
-        granted = await self._accounts.lookup(label.control_id, label.account, provider, label.scopes)
-        if granted is None:
-            raise IdentityError(
-                403, 'no_account', f'Node {label.account!r} has no {provider} credential open to this control'
-            )
-
-        # Step 3: a key goes only to the provider it belongs to
-        if granted.provider != provider:
-            raise IdentityError(
-                403, 'wrong_provider', f'The credential of node {label.account!r} is not a {provider} one'
-            )
-        return granted

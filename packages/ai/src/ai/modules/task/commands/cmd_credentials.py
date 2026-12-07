@@ -153,7 +153,6 @@ from ai.connections.catalogue import catalogue_types, field_paths, listing_entry
 from ai.egress.credential_types import (
     ConnectionFieldError,
     CredentialType,
-    basic_auth_problem,
     credential_types,
     custom_origin_problem,
     held_fields,
@@ -185,19 +184,12 @@ from ai.egress.origins import (
     origin_problem,
 )
 from ai.egress.rules import target_refusal, usable_target
-from ai.egress.signers import SigningError
-from rocketlib import warning
 
-from .. import services_catalog
 from ..address import validate_segment
 from ..task_credentials import (
-    KNOWN_NEEDS,
     MAX_PIPELINE_KEY,
     SHORT_NAME,
-    declared_names,
-    declared_wrongly,
     is_dev_key,
-    service_credential,
 )
 from ..types import SessionChanged, TaskError, session_standing
 
@@ -214,13 +206,6 @@ STATUSES = ('active', 'disabled', 'auth_required')
 #: The statuses ``update`` sets.
 SETTABLE_STATUSES = ('active', 'disabled')
 
-#: The connections a Test is running for: one at a time each, since a Test spends a real request
-#: with the real key (R344 group 4b).
-_TESTING: Set[str] = set()
-
-#: A target no single name stands for (a pattern, or every target): its Test is the type's listing.
-_PATTERN = re.compile(r'[*?[]')
-
 #: A destination's host template field stated as a URL (a paste), not as the labels sendingTo reports.
 _URL_FORM = re.compile(r'^https?://', re.IGNORECASE)
 
@@ -236,9 +221,6 @@ NOT_YOURS_TO_CHANGE = 'No credential with that id is yours to change'
 #: The refusal of a credential to add when the connection signed in again, or
 #: out, while the role check ran: the check no longer speaks for the caller.
 SESSION_CHANGED = 'The session changed while the request ran, so nothing was added'
-
-#: A connection's Test refused because the session changed while its connection was looked up.
-TEST_SESSION_CHANGED = 'The session changed while the request ran, so the connection was not tested'
 
 #: The one refusal of a choice for a level the caller may not choose for: a
 #: team they do not administer, a team of another org and no team at all are
@@ -277,10 +259,6 @@ _MAX_SCOPES = 256
 
 #: What ``update`` may change, as the request names it.
 _UPDATABLE = ('name', 'fields', 'secretFields', 'status')
-
-#: The keyring changes an ``update`` makes that the egress proxy must hear of
-#: (``TaskServer.egress_forget_row``): everything but a new name.
-_EGRESS_CHANGES = frozenset({'secret', 'fields', 'scopes', 'scope_edit', 'status'})
 
 #: The refusal of a ``scopesLoaded`` with no scopes saved beside it.
 _LOADED_ALONE = 'scopesLoaded goes with the scopes among the fields: what the form loaded beside what it saves'
@@ -846,51 +824,7 @@ def _check_declared(
         )
     except ConnectionFieldError as error:
         raise _refuse(f'fields.{error.field}', str(error)) from None
-    result = {name: fields[name] if name in unchanged else normalized[name] for name in fields}
-
-    # A signing type's endpoint its requests could not be judged under (a path of its own, an AWS
-    # bucket's virtual host) is refused here, as the form saves it, by the same check the proxy runs
-    # at every request: never left to the first run's 400 (R344 O5)
-    problem = _signed_origin_problem(ctype, {**held, **result})
-    if problem is not None:
-        raise _refuse(f'fields.{ctype.origin_field}', problem)
-    return result
-
-
-def _signed_origin_problem(ctype: Any, fields: Mapping[str, Any]) -> Optional[str]:
-    """
-    Why a signing type's endpoint is one its signer refuses, or None.
-
-    The signer's ``check_origin`` reads the endpoint and the ``sign``
-    placement's values; only the values written from non-secret fields are
-    rendered here (an account name, never a key), which is all an origin
-    check reads.
-
-    Args:
-        ctype: The credential type, as served.
-        fields: The connection's non-secret fields as they will be held.
-
-    Returns:
-        The signer's sentence, or None when the type does not sign, names no
-        endpoint field, or the endpoint is one its signer takes.
-    """
-    signing = getattr(ctype, 'signing', None)
-    origin_field = getattr(ctype, 'origin_field', None)
-    if signing is None or not origin_field:
-        return None
-    origin = fields.get(origin_field)
-    if not isinstance(origin, str) or not origin.strip():
-        return None
-    values: Dict[str, str] = {}
-    for name, template in signing.values:
-        given = [fields.get(field) for field in template.names]
-        if all(isinstance(value, str) for value in given):
-            values[name] = ''.join(part for pair in zip(template.literals, [*given, '']) for part in pair)
-    try:
-        signing.signer.check_origin(origin.strip(), values)
-    except SigningError as error:
-        return str(error)
-    return None
+    return {name: fields[name] if name in unchanged else normalized[name] for name in fields}
 
 
 #: How the login lane reads a login's TLS fields when the connection holds none (``login.lane``:
@@ -1093,9 +1027,9 @@ def _held_plain(ctype: Optional[CredentialType], fields: Mapping[str, Any]) -> F
 
 def _check_auth_fields(kind: str, fields: Mapping[str, Any], secrets: Mapping[str, Any], held: Iterable[str]) -> None:
     """
-    Refuse a connection its type's placements could never write: a Basic user it cannot, or not exactly one ``oneOf`` group.
+    Refuse a connection that holds not exactly one of its type's ``oneOf`` groups.
 
-    The proxy makes the same checks as it builds the grant
+    The credential call makes the same check as it builds the grant
     (``task_identity.grant_for_row``); here the form says so as it saves.
 
     Args:
@@ -1106,47 +1040,15 @@ def _check_auth_fields(kind: str, fields: Mapping[str, Any], secrets: Mapping[st
             included: a secret kept is held (the keyring keeps no empty one).
 
     Raises:
-        TaskError: ``TASK_INVALID_ARGUMENT``, as ``fields.<path>`` or
-            ``secretFields`` for a Basic user holding ``:`` (or a user or
-            password outside Latin-1), as ``fields`` for a connection holding
+        TaskError: ``TASK_INVALID_ARGUMENT``, as ``fields`` for a connection holding
             none or two of the type's ``oneOf`` groups; naming the fields, never a value.
     """
     ctype = credential_types().get(kind)
     if ctype is None:
         return
-    found = basic_auth_problem(ctype, {**fields, **secrets})
-    if found is not None:
-        raise _refuse('secretFields' if found[0] in secrets else f'fields.{found[0]}', found[1])
     problem = one_of_problem(ctype, held)
     if problem is not None:
         raise _refuse('fields', problem)
-
-
-async def _check_flow_secret(kind: str, secrets: Optional[Mapping[str, Any]]) -> None:
-    """
-    Refuse secret fields the type's token flow could never mint with (a service account's key file).
-
-    A type whose token flow reads its secret's structure refuses one it could
-    never mint with here, not at every request. Asked once the caller is
-    known to be allowed the change (a key is never parsed for a caller who
-    may not save it), and on a worker thread: reading a key takes some CPU,
-    and the server's loop is not the place for it.
-
-    Args:
-        kind: The credential type.
-        secrets: The secret fields given, by path, or None when not given.
-
-    Raises:
-        TaskError: ``TASK_INVALID_ARGUMENT`` naming ``secretFields`` and the
-            rule, never a value.
-    """
-    served = credential_types().get(kind)
-    flow = served.token_flow if served is not None else None
-    if secrets is None or flow is None:
-        return
-    problem = await asyncio.to_thread(flow.check, secrets)
-    if problem:
-        raise _refuse('secretFields', f"A {kind} connection's {problem}")
 
 
 async def _check_client_cert(
@@ -1642,30 +1544,6 @@ class CredentialsCommands(DAPConn):
                 break
         raise PermissionError(NOT_YOURS_TO_CHANGE)
 
-    async def _egress_forget_row(self, row_id: str) -> None:
-        """
-        Tell the egress proxy a keyring row was deleted or changed, so it drops what it kept from it.
-
-        Its cached grants, token flows' tokens and open database sessions on
-        the row go (``TaskServer.egress_forget_row``), and that is done when
-        this returns. The call waits on the proxy's loop, so it runs on a
-        worker thread rather than stalling the server's loop. A server with
-        no egress proxy (OSS without one) has nothing to drop. It never
-        fails the command: the keyring's write is already done, and the
-        proxy's cache still lets the row go within its TTL.
-
-        Args:
-            row_id: The row's id.
-        """
-        server = getattr(self, '_server', None)
-        forget = getattr(server, 'egress_forget_row', None)
-        if forget is None:
-            return
-        try:
-            await asyncio.to_thread(forget, row_id)
-        except Exception as error:  # noqa: BLE001 - logged by its type; the write stands
-            warning(f'The egress proxy was not told keyring row {row_id} changed: {type(error).__name__}')
-
     # =========================================================================
     # THE SCREENS: context, types, agents
     # =========================================================================
@@ -1981,18 +1859,14 @@ class CredentialsCommands(DAPConn):
 
     async def _credentials_test(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
         """
-        ``test``: run a credential's test, one cheap request to its provider.
+        ``test``: a connection's Test, which no type has: a node reaches its provider itself with its fields.
 
         Args:
             request: The DAP request.
             args: ``credentialId``, an active one of the caller's levels.
 
         Returns:
-            ``{ok, available, message}``. ``available`` says whether the type
-            has a test at all: ``False`` while no credential type declares
-            one, when ``ok`` is ``False`` and says nothing about the
-            credential; ``True`` on a real result, when ``ok`` is the
-            provider's verdict.
+            ``{ok: False, available: False, message}``: not a verdict on the connection.
 
         Raises:
             PermissionError: :data:`NOT_YOURS`.
@@ -2000,101 +1874,10 @@ class CredentialsCommands(DAPConn):
         caller = self._credentials_caller()
         row_id = _credential_id(args.get('credentialId'))
         row = await _owned(_backend(), await self._credentials_reach(caller), row_id)
-        named = args.get('scopes')
-        if named is not None and (not isinstance(named, list) or not all(isinstance(s, str) and s for s in named)):
-            raise _refuse('scopes', 'scopes is a list of the target names to test, each non-empty text')
-        node = args.get('node')
-        if node is not None and (not isinstance(node, str) or not SHORT_NAME.fullmatch(node)):
-            raise _refuse('node', 'node is the component a Test runs for, as its services file names it')
-
-        # A type that declares no test has none: not a failure, which a person
-        # would read as a bad credential
-        ctype = credential_types().get(row.provider)
-        # a login type's Test is the protocol's own (a login and SELECT 1 per database)
-        login = bool(getattr(ctype, 'protocol', None))
-        if ctype is None or (ctype.test is None and ctype.test_list is None and not login):
-            return self.build_response(
-                request,
-                body={'ok': False, 'available': False, 'message': f'Testing is not available for {row.provider} yet'},
-            )
-        service = getattr(self._server, '_egress', None)
-        if service is None:
-            return self.build_response(
-                request,
-                body={
-                    'ok': False,
-                    'available': False,
-                    'message': 'This server runs no egress proxy, so a connection cannot be tested here',
-                },
-            )
-
-        # The targets: the ones named (a node's own), else the connection's own less the
-        # scope names its nodes declare (read, points_read: no target a request may name),
-        # as a per-call node's grant leaves them out. A pattern or every target is no name
-        # a request can carry: the type's listing test then. A login type runs no listing
-        # test: each target is a database to log in to, whatever its name holds
-        if named is not None:
-            targets = list(named)
-        else:
-            catalog = (await services_catalog.get_definitions()).get('services') or {}
-            names = declared_names(row.provider, catalog)
-            targets = [scope for scope in row.scopes if isinstance(scope, str) and scope not in names]
-        listing = not login and any(_PATTERN.search(target) for target in targets)
-
-        # Run for a node: what it needs of its database (its "needs"), which fails a
-        # database lacking it; the node must take this connection's type, and the
-        # type must be able to meet each need, as a run's loader holds it (_read_needs).
-        # The needs are read from the node's service as authored, as a run's loader reads
-        # them (service_credential): the catalog's resolved schema carries a block's
-        # scopes alone, never its needs. A service, not a pipeline's node, so no config
-        # is read and its "when" plays no part: a Test asks what the service needs
-        # of the connection in the mode that uses one
-        needs: List[str] = []
-        if node is not None:
-            catalog = (await services_catalog.get_definitions()).get('services') or {}
-            block = (catalog.get(node) or {}).get('credentials') if isinstance(catalog.get(node), dict) else None
-            not_this = f'node names no component that takes a {row.provider} connection'
-            if not isinstance(block, dict) or block.get('type') != row.provider:
-                raise _refuse('node', not_this)
-            try:
-                decl = service_credential(node)
-            except ValueError as error:
-                raise _refuse('node', declared_wrongly(node, error)) from None
-            if decl is None or decl.type != row.provider:
-                raise _refuse('node', not_this)
-            needs = [need for need in decl.needs if need in KNOWN_NEEDS]
-            for need in needs:
-                if getattr(ctype, 'protocol', None) != KNOWN_NEEDS[need]:
-                    raise _refuse(
-                        'node',
-                        f'node needs {need}, which only a {KNOWN_NEEDS[need]} connection has, not a {row.provider} one',
-                    )
-
-        # The lookups awaited: the Test sends the stored key only while the session is still the caller's
-        if not self._credentials_acts_for(caller):
-            raise SessionChanged(TEST_SESSION_CHANGED)
-
-        # A Test spends a real request with the real key: one at a time per connection. One
-        # already running is no verdict on the connection, so it is "not available" now
-        if row_id in _TESTING:
-            return self.build_response(
-                request,
-                body={'ok': False, 'available': False, 'message': 'A test of this connection is already running'},
-            )
-        # Held until the service releases it: as the Test ends, or once a gRPC call's
-        # worker thread that outlived the Test (its time ran out, or it was cancelled)
-        # has ended, so a second Test never runs beside it (R357)
-        _TESTING.add(row_id)
-        answer = await service.test_connection(
-            row.provider,
-            row_id,
-            [] if listing else targets,
-            listing=listing,
-            audit=lambda line: self.debug_message(f'[egress] {line}'),
-            **({'needs': needs} if needs else {}),
-            release=lambda: _TESTING.discard(row_id),
+        return self.build_response(
+            request,
+            body={'ok': False, 'available': False, 'message': f'Testing is not available for {row.provider}'},
         )
-        return self.build_response(request, body=answer)
 
     # =========================================================================
     # MANAGING: create, list, update, delete
@@ -2189,7 +1972,6 @@ class CredentialsCommands(DAPConn):
 
         # A secret the type's token flow reads (a key file), checked once the
         # caller may add it: never parsed for a caller who may not
-        await _check_flow_secret(kind, secrets)
         # A database login's client certificate and key, loaded together as a login would, on a worker
         await _check_client_cert(fields.get('sslcert'), secrets)
         # The key checks awaited on a worker thread: the write goes ahead only
@@ -2410,7 +2192,6 @@ class CredentialsCommands(DAPConn):
             field='credentialId',
             kept=effective_fields(row, ctype) if ctype is not None else row.fields or {},
         )
-        await _check_flow_secret(row.provider, secrets)
         if 'fields' in changes:
             changes['fields'], scopes = _split_scopes(row.provider, normalized)
             if scopes is not None and loaded is not None:
@@ -2553,11 +2334,6 @@ class CredentialsCommands(DAPConn):
             receipt['scopes'] = list(changes['scopes'])
         await _audit(caller, 'update', receipt)
 
-        # Step 7: a change to what the row opens (its secret, fields, scopes
-        # or status) reaches the egress proxy before the answer: what it kept
-        # from the row goes. A new name alone changes nothing it uses
-        if _EGRESS_CHANGES & changes.keys():
-            await self._egress_forget_row(row.id)
         body = _listed(updated, reach)
         # A new key goes where the connection's sending fields say: the answer
         # says where, so the person entering it sees where it goes (a place
@@ -2599,8 +2375,6 @@ class CredentialsCommands(DAPConn):
         except KeyError:
             raise PermissionError(NOT_YOURS_TO_CHANGE) from None
 
-        # Step 4: the receipt as soon as the row is gone, then the egress proxy
-        # drops what it kept from the row before the answer
+        # Step 4: the receipt as soon as the row is gone
         await _audit(caller, 'delete', {'credentialId': row.id, 'type': row.provider, 'scope': row.scope_kind})
-        await self._egress_forget_row(row.id)
         return self.build_response(request, body={'id': row.id})

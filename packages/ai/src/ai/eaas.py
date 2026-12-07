@@ -253,8 +253,8 @@ async def run(config: Dict[str, Any] = None) -> None:
     # Add our modules
     server.use('services')
     server.use('clients')
-    # The egress proxy starts with the task module: enabled and not startable,
-    # the boot stops here, naming why (R344 L11), as the checks above do
+    # The egress service starts with the task module: enabled and not startable,
+    # the boot stops here, naming why, as the checks above do
     from ai.modules.task.task_server import EgressStartError
 
     try:
@@ -271,12 +271,6 @@ async def run(config: Dict[str, Any] = None) -> None:
     from ai.account import account
 
     await account.init_account(server)
-
-    # The egress proxy hears keyring row forgets from every server process
-    # (R320) on the bus init_account just installed (SaaS's Redis one; OSS
-    # keeps the in-process one). Here and not when the proxy starts, which is
-    # before init_account, and before any command is served
-    server.app.state.task.subscribe_egress_bus()
 
     # The nodes the server does not carry: their definitions now, their code on demand
     from ai.modules.task import node_store
