@@ -382,10 +382,11 @@ def report_llm_tokens(
     """Surface per-run LLM token usage to the metrics singleton.
 
     Reported in the subprocess via ``metrics.counter``; ``task_metrics`` accumulates
-    it per ``client_id`` (>MET*), so each caller is shown its own usage. LLM token
-    counters are advisory: shown to the caller, never priced or charged, whatever
-    the ``metrics_conversions`` table holds (``task_metrics.CONST_ADVISORY_PREFIXES``,
-    R520).
+    it per ``client_id`` (>MET*). Each count is written twice: the plain total
+    (``llm_input_tokens`` ...), recorded and never billed, and the named
+    ``llm.<kind>`` counter for the provider and model, which the caller is shown as
+    ``advisoryUsage`` (``task_metrics.CONST_ADVISORY_PREFIXES``). Neither is priced or
+    charged, whatever the ``metrics_conversions`` table holds (R520).
 
     ``input_tokens`` is fresh (non-cached) input. Cache-read and cache-creation tokens
     ride their own counters because providers bill them at rates distinct from fresh
