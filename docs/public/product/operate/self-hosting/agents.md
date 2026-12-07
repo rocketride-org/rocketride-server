@@ -25,6 +25,7 @@ services:
       - rocketride-data:/opt/data
     env_file: .env
     environment:
+      RR_APIKEY: ${ROCKETRIDE_APIKEY}
       ROCKETRIDE_APIKEY: ${ROCKETRIDE_APIKEY}
       ROCKETRIDE_URI: ws://127.0.0.1:5565
     restart: unless-stopped
@@ -43,7 +44,7 @@ curl http://localhost:5565/version
 
 ## 2. Keys and exposure
 
-- **Engine key.** `ROCKETRIDE_APIKEY` is the key your clients must send. It must start with `rr_` for the built-in MCP server. Generate a long random value instead of `rr_local` for anything beyond your laptop. An engine started without a key accepts any non-empty one.
+- **Engine key.** `ROCKETRIDE_APIKEY` is the key your clients must send. It must start with `rr_` for the built-in MCP server. Generate a long random value instead of `rr_local` for anything beyond your laptop. An engine started without a key accepts any non-empty one. The compose file passes the same value as `RR_APIKEY` too, which newer engine images read.
 - **Model and database keys** go in the engine's environment (`.env` above) and are referenced from node config as `${ROCKETRIDE_...}`. See [provider credentials](/operate/self-hosting#provider-credentials). A client can also forward `ROCKETRIDE_*` variables for one run; the SDK does this from its own environment.
 - **Pipeline parameter tokens.** Set `RR_PARAM_TOKEN_SECRET` to a random value of at least 32 bytes and keep the same value on every engine you run. See [Production](/operate/self-hosting/production#parameter-token-key).
 - **Exposure.** The `127.0.0.1:` prefix keeps the port on the host. To reach the engine from other machines, put TLS and authentication in front of it first. [Security](/operate/security) covers ports, TLS and MCP authentication.

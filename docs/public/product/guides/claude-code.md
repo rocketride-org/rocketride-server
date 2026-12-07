@@ -18,6 +18,7 @@ Run the engine in Docker. The full explanation of each flag is in [Use RocketRid
 docker run -d --name rocketride-engine --platform linux/amd64 \
   -p 127.0.0.1:5565:5565 \
   -v rocketride-data:/opt/data \
+  -e RR_APIKEY=rr_local \
   -e ROCKETRIDE_APIKEY=rr_local \
   -e ROCKETRIDE_URI=ws://127.0.0.1:5565 \
   ghcr.io/rocketride-org/rocketride-engine:latest
