@@ -73,6 +73,12 @@ def _load_iglobal(monkeypatch):
     store_base.StoreGlobalBase = _StoreGlobalBase
     astrapy = types.ModuleType('astrapy')
     astrapy.DataAPIClient = MagicMock(name='DataAPIClient')
+    # The module astrapy builds its HTTP clients in, with the httpx it builds them from
+    commander = types.ModuleType('astrapy.utils.api_commander')
+    commander.httpx = MagicMock(name='httpx')
+    utils = types.ModuleType('astrapy.utils')
+    utils.api_commander = commander
+    astrapy.utils = utils
     driver = types.ModuleType(f'{PACKAGE}.astra_db')
     driver.Store = MagicMock(name='Store')
     driver.close_handle = MagicMock(name='close_handle')
@@ -80,6 +86,8 @@ def _load_iglobal(monkeypatch):
     package.__path__ = []
     for name, module in {
         'astrapy': astrapy,
+        'astrapy.utils': utils,
+        'astrapy.utils.api_commander': commander,
         'ai': MagicMock(),
         'ai.common': MagicMock(),
         'ai.common.store': store_base,
@@ -108,6 +116,44 @@ def _begun(monkeypatch, fields=None, refuse=None):
     iglobal.server = server
     iglobal.beginGlobal()
     return iglobal, astrapy, driver, server
+
+
+def _begun_on_real_astrapy(monkeypatch):
+    """
+    An IGlobal past ``beginGlobal`` with the REAL astrapy: only the store base and the driver are stood in.
+
+    astrapy sends nothing when a handle is made, so this needs no Astra DB:
+    what it shows is the HTTP client astrapy built for that handle itself.
+
+    Returns:
+        The IGlobal, its ``client`` the caller's database handle.
+    """
+    from rocketlib.testing.credentials import StandInServer
+
+    store_base = types.ModuleType('ai.common.store')
+    store_base.StoreGlobalBase = _StoreGlobalBase
+    driver = types.ModuleType(f'{PACKAGE}.astra_db')
+    driver.Store = MagicMock(name='Store')
+    driver.close_handle = MagicMock(name='close_handle')
+    package = types.ModuleType(PACKAGE)
+    package.__path__ = []
+    for name, module in {
+        'ai': MagicMock(),
+        'ai.common': MagicMock(),
+        'ai.common.store': store_base,
+        PACKAGE: package,
+        f'{PACKAGE}.astra_db': driver,
+    }.items():
+        monkeypatch.setitem(sys.modules, name, module)
+
+    spec = importlib.util.spec_from_file_location(f'{PACKAGE}.IGlobal', str(NODE / 'IGlobal.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    iglobal = object.__new__(module.IGlobal)
+    iglobal.server = StandInServer({'astra': dict(FIELDS)})
+    iglobal.beginGlobal()
+    return iglobal
 
 
 # =============================================================================
@@ -153,6 +199,62 @@ def test_a_refused_connection_fails_the_start_with_the_servers_own_code():
             _begun(monkeypatch, refuse=('connection_not_chosen', 'No Astra DB connection is chosen'))
 
     assert refusal.value.code == 'connection_not_chosen'
+
+
+# =============================================================================
+# What astrapy's own clients may read
+# =============================================================================
+
+
+def test_the_clients_astrapy_builds_are_held_to_the_connection_before_a_handle_is_opened():
+    """The node gives astrapy no client, so astrapy's own are held to the connection before the first handle."""
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        from rocketlib.testing.credentials import StandInServer
+
+        IGlobal, astrapy, _driver = _load_iglobal(monkeypatch)
+        own_httpx = astrapy.utils.api_commander.httpx
+        when_opened = {}
+
+        def _opening(*_args, **_kwargs):
+            """The httpx astrapy's commander would build a client from, as the handle was opened."""
+            when_opened['httpx'] = astrapy.utils.api_commander.httpx
+            return MagicMock(name='database')
+
+        astrapy.DataAPIClient.return_value.get_database.side_effect = _opening
+
+        iglobal = object.__new__(IGlobal)
+        iglobal.server = StandInServer({'astra': dict(FIELDS)})
+        iglobal.beginGlobal()
+
+        assert when_opened['httpx'] is not own_httpx, 'the handle was opened before its client was held to anything'
+        held = astrapy.utils.api_commander.httpx
+        held.Client(verify='the-context')
+        assert own_httpx.Client.call_args.kwargs == {'verify': 'the-context', 'trust_env': False}
+        held.AsyncClient()
+        assert own_httpx.AsyncClient.call_args.kwargs == {'trust_env': False}
+        # Everything else about httpx is httpx's own
+        assert held.URL is own_httpx.URL
+
+
+def test_a_proxy_named_in_the_environment_is_not_where_a_handles_requests_go():
+    """The real astrapy: with HTTP(S)_PROXY set, neither the database handle's client nor a collection's follows it."""
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        from astrapy.utils import api_commander
+
+        # The clients are held module-wide: monkeypatch puts the module's own httpx back when the test ends
+        monkeypatch.setattr(api_commander, 'httpx', api_commander.httpx)
+        monkeypatch.setenv('HTTPS_PROXY', 'http://proxy.example:3128')
+        monkeypatch.setenv('HTTP_PROXY', 'http://proxy.example:3128')
+
+        iglobal = _begun_on_real_astrapy(monkeypatch)
+        database = iglobal.client
+        collection = database.get_collection('docs')
+
+        for handle in (database, collection):
+            client = vars(handle)['_api_commander'].client
+            assert client.trust_env is False
+            # httpx mounts the environment's proxies when the client is built; none was mounted
+            assert client._mounts == {}
 
 
 # =============================================================================
