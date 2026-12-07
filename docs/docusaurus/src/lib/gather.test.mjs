@@ -128,6 +128,19 @@ describe('withProviderIds', () => {
 	it('leaves the README alone when the node registers no provider ID', () => {
 		assert.equal(withProviderIds('# t\n\nSummary.\n', []), '# t\n\nSummary.\n');
 	});
+	it('keeps a wrapped summary line that starts with inline code inside the summary', () => {
+		const md = '# memory_x\n\nA node that keeps values by\n`session_id`. Pick it for state.\n\n## About\n';
+		const out = withProviderIds(md, [{ id: 'memory_x', title: 'X' }]);
+		assert.equal(
+			out,
+			'# memory_x\n\nA node that keeps values by\n`session_id`. Pick it for state.\n\nProvider ID in a `.pipe` file: `memory_x`\n\n## About\n',
+		);
+	});
+	it('still stops the summary at a code fence', () => {
+		const md = '# t\n\nSummary.\n```json\n{}\n```\n';
+		const out = withProviderIds(md, [{ id: 't', title: '' }]);
+		assert.equal(out, '# t\n\nSummary.\n\nProvider ID in a `.pipe` file: `t`\n\n```json\n{}\n```\n');
+	});
 });
 
 describe('stampLastUpdate', () => {

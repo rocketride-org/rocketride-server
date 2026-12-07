@@ -198,7 +198,8 @@ function withProviderIds(content, ids) {
 	const h1 = /^(?:\s*\r?\n)*#(?!#)\s+[^\n]*\r?\n+/.exec(rest);
 	let at = h1 ? h1[0].length : 0;
 	// The summary: a prose paragraph, not a heading, HTML, table or fence.
-	const summary = /^(?![#<|`])[^\n]+(?:\r?\n(?![#<|`])[^\n]+)*(?:\r?\n)*/.exec(rest.slice(at));
+	// A line that starts with inline code (one backtick) is still prose.
+	const summary = /^(?![#<|]|```|~~~)[^\n]+(?:\r?\n(?![#<|]|```|~~~)[^\n]+)*(?:\r?\n)*/.exec(rest.slice(at));
 	if (summary) at += summary[0].length;
 	const before = at ? rest.slice(0, at).replace(/\s*$/, '\n\n') : '';
 	return `${head}${before}${block}\n\n${rest.slice(at)}`;
