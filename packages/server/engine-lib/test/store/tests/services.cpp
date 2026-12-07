@@ -855,6 +855,21 @@ Text formNode(const char *protocol, const char *title, const char *block) {
                block, " }");
 }
 
+// Loads a fixture directory as init() loads the nodes tree: what it
+// registers has its schema built, so a definition is never left raw for
+// another case (store::Services checks every loaded service's params)
+void loadFixture(const file::Path &root) {
+    REQUIRE_NO_ERROR(IServices::loadServices(root, (Text) "*"));
+    auto schemas = IServices::getServiceSchemas(true);
+    REQUIRE_NO_ERROR(schemas);
+    for (const auto &name : (*schemas)["services"].getMemberNames()) {
+        auto def = IServices::getServiceDefinition((Text) name);
+        REQUIRE(def);
+        if (!(*def)->serviceSchema.isMember("params"))
+            REQUIRE_NO_ERROR(IServices::buildSchema(**def));
+    }
+}
+
 // The registered types, as the server reads them
 json::Value credentialTypes() {
     auto types = IServices::getCredentialTypes();
@@ -888,7 +903,7 @@ TEST_CASE("store::Services::credentialTypes") {
               formNode("fxownnode", "Fx Own",
                        R"js({ "type": "fxown", "properties": ["fxf.url",
                            { "base": "fxf.key", "secret": true, "trim": false }] })js")}});
-        REQUIRE_NO_ERROR(IServices::loadServices(root, (Text) "*"));
+        loadFixture(root);
         const auto types = credentialTypes();
         REQUIRE(types.isMember("fxown"));
         const auto &own = types["fxown"];
@@ -915,7 +930,7 @@ TEST_CASE("store::Services::credentialTypes") {
               formNode("fxmergb", "Fx B",
                        R"js({ "type": "fxmerge", "label": "Fx B's",
                            "properties": ["fxf.url", "fxf.region"] })js")}});
-        REQUIRE_NO_ERROR(IServices::loadServices(root, (Text) "*"));
+        loadFixture(root);
         const auto types = credentialTypes();
         const auto &merged = types["fxmerge"];
         CHECK(merged["label"] == "Fx A");
@@ -925,12 +940,10 @@ TEST_CASE("store::Services::credentialTypes") {
         CHECK(merged["properties"][1]["path"] == "key");
         CHECK(merged["properties"][2]["path"] == "region");
 
-        // Each node's schema carries the merged form, once it is built
+        // Each node's built schema carries the merged form
         auto def = IServices::getServiceDefinition((Text) "fxmergb");
         REQUIRE(def);
-        auto built = **def;
-        REQUIRE_NO_ERROR(IServices::buildSchema(built));
-        CHECK(built.serviceSchema["credentials"]["properties"].size() == 3u);
+        CHECK((*def)->serviceSchema["credentials"]["properties"].size() == 3u);
     }
 
     SECTION(
@@ -1026,7 +1039,7 @@ TEST_CASE("store::Services::credentialTypes") {
               R"js({ "protocol": "fxoverlay://", "title": "Fx Overlay", "properties": [],
                    "propertyDefinitions": { "fxg.host": { "title": "Server" } },
                    "credentials": { "type": "fxoverlay", "properties": ["fxg.host"] } })js"}});
-        REQUIRE_NO_ERROR(IServices::loadServices(root, (Text) "*"));
+        loadFixture(root);
         const auto types = credentialTypes();
         const auto &host = types["fxoverlay"]["properties"][0];
         CHECK(host["title"] == "Server");
@@ -1098,7 +1111,7 @@ TEST_CASE("store::Services::credentialTypes") {
              {"fx_r/services.json",
               R"js({ "protocol": "fxtransr://", "properties": [],
                    "credentials": { "type": "fxshared" } })js"}});
-        REQUIRE_NO_ERROR(IServices::loadServices(root, (Text) "*"));
+        loadFixture(root);
         const auto types = credentialTypes();
         CHECK(types["fxshared"]["label"] == "Shared");
         CHECK(types["fxshared"]["properties"][0]["path"] == "apikey");
