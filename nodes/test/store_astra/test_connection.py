@@ -27,8 +27,6 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from rocketlib.testing.credentials import CredentialRefused
-
 from ..framework.discovery import _parse_service_json
 
 NODE = Path(__file__).parent.parent.parent / 'src' / 'nodes' / 'store_astra'
@@ -148,6 +146,8 @@ def test_begin_global_fetches_the_connection_once_and_opens_one_handle_from_its_
 
 def test_a_refused_connection_fails_the_start_with_the_servers_own_code():
     """A refusal is the start's failure, and its code is kept."""
+    from rocketlib.testing.credentials import CredentialRefused
+
     with pytest.MonkeyPatch.context() as monkeypatch:
         with pytest.raises(CredentialRefused) as refusal:
             _begun(monkeypatch, refuse=('connection_not_chosen', 'No Astra DB connection is chosen'))

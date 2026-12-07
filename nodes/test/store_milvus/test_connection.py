@@ -20,12 +20,12 @@ import importlib.util
 import sys
 import types
 
+from types import SimpleNamespace
+
 from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
-
-from rocketlib.testing.credentials import CredentialRefused
 
 from ..framework.discovery import _parse_service_json
 
@@ -63,8 +63,27 @@ class _StoreGlobalBase:
 
 
 def _failure(error, token):
-    """The driver's connect-failure text, as the node's own writes it: the token never in it."""
+    """Stands in for the driver's formatter while the IGlobal is loaded; the real one is tested below."""
     return f'Failed to connect to Milvus ({type(error).__name__}): {str(error).replace(token, "<scrubbed>")}'
+
+
+def _production_formatter(monkeypatch):
+    """The driver's own ``connect_failure``, loaded from its file with the heavy imports stood in.
+
+    The redaction contract is the node's, so it is checked against the
+    function the node ships rather than a stand-in: a token must not reach a
+    message a person reads, in any of the forms pymilvus puts it in.
+    """
+    for name in ('depends', 'numpy', 'pymilvus', 'engLib', 'ai', 'ai.common', 'ai.common.schema'):
+        monkeypatch.setitem(sys.modules, name, MagicMock())
+    store = types.ModuleType('ai.common.store')
+    store.DocumentStoreBase = object
+    store.CONTROL_OBJECT_ID = 'control'
+    monkeypatch.setitem(sys.modules, 'ai.common.store', store)
+    spec = importlib.util.spec_from_file_location('_milvus_driver_under_test', str(NODE / 'milvus.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.connect_failure
 
 
 def _load_iglobal(monkeypatch):
@@ -170,6 +189,8 @@ def test_a_client_that_will_not_open_fails_without_quoting_the_token():
 
 def test_a_refused_connection_fails_the_start_with_the_servers_own_code():
     """A refusal is the start's failure, and its code is kept."""
+    from rocketlib.testing.credentials import CredentialRefused
+
     with pytest.MonkeyPatch.context() as monkeypatch:
         with pytest.raises(CredentialRefused) as refusal:
             _begun(monkeypatch, refuse=('connection_not_chosen', 'No Milvus connection is chosen'))
@@ -203,3 +224,53 @@ def test_end_global_closes_the_callers_client():
 
         assert client.close.called
         assert iglobal.client is None
+
+
+# =============================================================================
+# The formatter the node ships: a token never reaches a message a person reads
+# =============================================================================
+
+
+def test_the_production_formatter_keeps_the_token_out_of_a_plain_failure():
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        connect_failure = _production_formatter(monkeypatch)
+
+        said = connect_failure(RuntimeError(f'Fail connecting to server, token={FIELDS["apikey"]}'), FIELDS['apikey'])
+
+    assert FIELDS['apikey'] not in said
+    assert '<scrubbed>' in said and 'Failed to connect to Milvus' in said
+
+
+def test_the_production_formatter_keeps_the_token_out_in_the_form_pymilvus_sends_it():
+    """The SDK sends base64(token) as its authorization header, and quotes what it sent."""
+    import base64
+
+    token = FIELDS['apikey']
+    sent = base64.b64encode(token.encode('utf-8')).decode('ascii')
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        connect_failure = _production_formatter(monkeypatch)
+
+        said = connect_failure(RuntimeError(f'UNAUTHENTICATED: authorization={sent}'), token)
+
+    assert sent not in said and token not in said
+    assert '<scrubbed>' in said
+
+
+def test_the_production_formatter_reads_the_grpc_error_in_the_chain():
+    """The SDK wraps the error that says why: its status and details are what a person needs."""
+
+    class _Rpc(Exception):
+        def code(self):
+            return SimpleNamespace(name='UNAVAILABLE')
+
+        def details(self):
+            return 'failed to connect to all addresses'
+
+    wrapped = RuntimeError('Fail connecting to server')
+    wrapped.__cause__ = _Rpc()
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        connect_failure = _production_formatter(monkeypatch)
+
+        said = connect_failure(wrapped, FIELDS['apikey'])
+
+    assert 'UNAVAILABLE' in said and 'failed to connect to all addresses' in said
