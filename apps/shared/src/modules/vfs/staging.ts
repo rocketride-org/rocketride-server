@@ -387,7 +387,9 @@ export class StagingStore implements IStagingStore {
 
 	/**
 	 * Reads the stored manifest with the version of exactly what was read
-	 * (undefined from a server or a client that reports no versions).
+	 * (undefined when there is none to condition a write on). An answer that
+	 * carries the `version` key at all, even null, says this server has
+	 * versions (`versioned`); a server or client from before them never does.
 	 *
 	 * @param client - The connected client.
 	 * @returns The manifest and its version.
@@ -398,15 +400,21 @@ export class StagingStore implements IStagingStore {
 		if (typeof client.fsReadJsonVersioned !== 'function') {
 			return { manifest: await client.fsReadJson<ManifestFile>(this.manifestPath()), version: undefined };
 		}
-		const { value, version } = await client.fsReadJsonVersioned<ManifestFile>(this.manifestPath());
-		if (version !== undefined) this.versioned = true;
-		return { manifest: value, version };
+		const read = await client.fsReadJsonVersioned<ManifestFile>(this.manifestPath());
+		if ('version' in read) this.versioned = true;
+		return { manifest: read.value, version: typeof read.version === 'string' ? read.version : undefined };
 	}
 
 	/**
 	 * Writes the manifest, as `ifVersion` the version this store saw (null:
 	 * only while there is none), or unconditionally when it holds none (after
 	 * a check, or a verified store against a server without versions).
+	 *
+	 * The answer's version becomes the next condition. A server with versions
+	 * that has none to tell for this write (null: a create whose bytes could
+	 * not be read back) leaves the store without one but marks the server
+	 * `versioned`, so the next write re-reads first (needsCheck); it never
+	 * reads as a server without versions, whose writes stay unconditional.
 	 *
 	 * @param client - The connected client.
 	 * @param manifest - The manifest to store.
@@ -422,8 +430,9 @@ export class StagingStore implements IStagingStore {
 				return undefined;
 			}
 			const version = await client.fsWriteJsonVersioned(this.manifestPath(), manifest, ifVersion === undefined ? undefined : { ifVersion });
+			// step: null and a string both come from a server with versions; only undefined is one without
 			if (version !== undefined) this.versioned = true;
-			return version;
+			return typeof version === 'string' ? version : undefined;
 		} catch (err) {
 			if (versionMismatch(err)) throw new StagingConflictError(CHANGED_ELSEWHERE);
 			throw err;
@@ -569,10 +578,16 @@ export class StagingStore implements IStagingStore {
 	 * app's staging directory (.staging/<appId>/team-<id>/...), so the
 	 * user-scope store's root CONTAINS them — sweeping it whole would
 	 * destroy other scopes' pending state.
+	 *
+	 * A store that saw no manifest and wrote none since (seenRev null) has
+	 * nothing of its own stored, so it deletes nothing: a manifest there now
+	 * is another tab's, and so are the blobs it names.
 	 */
 	async sweep(): Promise<void> {
 		// step: same settle-recovered tail as persist()
 		const run = this.chain.then(async () => {
+			// step: nothing of this store's is stored; whatever is there belongs to another tab
+			if (this.seenRev === null) return;
 			const client = this.client();
 			// step: an unverified store deletes only the manifest it last saw (R450): a delete
 			// would otherwise take another tab's newer changes with it. Holding that manifest's

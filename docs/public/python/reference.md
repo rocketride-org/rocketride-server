@@ -86,13 +86,15 @@ Paths are **relative** to the store root; absolute-like paths are rejected. See
 | `fs_read_string` | `async def fs_read_string(self, path: str, encoding: str = 'utf-8') -> str` | `str` | Read an entire file as a decoded string. |
 | `fs_write_string` | `async def fs_write_string(self, path: str, text: str, encoding: str = 'utf-8') -> None` | - | Write a string to a file (overwrites). |
 | `fs_read_json` | `async def fs_read_json(self, path: str) -> Any` | `Any` | Read and parse a JSON file. |
-| `fs_write_json` | `async def fs_write_json(self, path: str, obj: Any) -> None` | - | Serialize an object to JSON and write it. |
+| `fs_read_json_versioned` | `async def fs_read_json_versioned(self, path: str) -> VersionedJson` | `VersionedJson` | Read and parse a JSON file with the version of exactly what was read: `VersionedJson(value, version, versioned)`. The version is an opaque string: compare it for equality only. `versioned` is `False` when the server predates versions. |
+| `fs_write_json` | `async def fs_write_json(self, path: str, obj: Any, if_version: Any = ANY_VERSION) -> None` | - | Serialize an object to JSON and write it. With `if_version` the write is conditional, as for `fs_write_json_versioned`. |
+| `fs_write_json_versioned` | `async def fs_write_json_versioned(self, path: str, obj: Any, if_version: Any = ANY_VERSION) -> JsonWrite` | `JsonWrite` | Write JSON and return `JsonWrite(version, versioned)`. `if_version`: a version string writes only while the file is still at it; `None` writes only while no file is there; left out, unconditional. A condition that does not hold raises `CommandException` with `code` `STORE_VERSION_MISMATCH` and writes nothing. `version` is `None` when there is none to tell; `versioned` is `False` when the server predates versions (and then ignored `if_version`). |
 | `fs_list_dir` | `async def fs_list_dir(self, path: str = '') -> dict` | `dict` | List immediate children: `{entries: [{name, type, size?, modified?}], count}`. |
 | `fs_stat` | `async def fs_stat(self, path: str) -> dict` | `dict` | Metadata: `{exists, type, size, modified}` (`size`/`modified` for files only). |
 | `fs_mkdir` | `async def fs_mkdir(self, path: str) -> None` | - | Create a directory. |
 | `fs_rmdir` | `async def fs_rmdir(self, path: str, *, recursive: bool = False) -> None` | - | Remove a directory. `recursive=True` deletes contents. |
 | `fs_rename` | `async def fs_rename(self, old_path: str, new_path: str) -> None` | - | Rename or move a file/directory (copy+delete on object stores; recursive for directories). |
-| `fs_delete` | `async def fs_delete(self, path: str) -> None` | - | Delete a file. |
+| `fs_delete` | `async def fs_delete(self, path: str, *, if_version: Any = ANY_VERSION) -> None` | - | Delete a file. With `if_version` (a version string), only while the file is at that version (else `STORE_VERSION_MISMATCH`, nothing deleted). `None` is refused (`ValueError`): it means "must be absent" for a write only. |
 | `fs_get_url` | `async def fs_get_url(self, path: str, expires_in: int = 3600, download_name: str = None) -> str` | `str` | Time-limited HTTP(S) URL for direct browser access; inline by default, `download_name` forces `Content-Disposition: attachment`. |
 | `fs_read_many` | `async def fs_read_many(self, paths: List[str]) -> List[Dict[str, Any]]` | `List[Dict]` | Batch-read many small files in one round trip (max 256 paths / 32 MiB total). Per-entry failures (`ok: False` + `error`), request order, `data` as `bytes`. |
 

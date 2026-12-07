@@ -23,6 +23,41 @@ await client.fs_write_json('config/app.json', {'debug': True})
 cfg = await client.fs_read_json('config/app.json')
 ```
 
+## Write only if unchanged (versions)
+
+Two writers that each read a JSON file, change it and write it back can overwrite
+each other. Read the file with its version, and send that version back: the server's
+storage refuses the write, atomically, when another writer changed the file in
+between.
+
+```python
+from rocketride.core.exceptions import CommandException
+
+read = await client.fs_read_json_versioned('config/app.json')  # VersionedJson(value, version, versioned)
+try:
+    written = await client.fs_write_json_versioned('config/app.json', {**read.value, 'debug': False}, if_version=read.version)
+    # written.version: the file's new version, for the following write
+except CommandException as e:
+    if e.code != 'STORE_VERSION_MISMATCH':
+        raise
+    # someone else changed it: read again and decide; nothing was written
+```
+
+- `if_version='version string'`: write only while the file is still at that version
+  (a file that is gone is a mismatch too).
+- `if_version=None`: write only while no file is there (create once).
+- Left out (`ANY_VERSION`): the write is unconditional, as `fs_write_json` always was.
+- `fs_delete(path, if_version=version)` deletes only while the file is at that version.
+  `fs_delete` refuses `if_version=None` (`ValueError`): "must be absent" means nothing
+  for a delete.
+
+A version is an **opaque string** (an object store's ETag, a file's modification
+time): compare it for equality only, never parse it. A server that predates
+versions answers none: `versioned` is then `False` on both results, and
+`if_version` is ignored (the write is unconditional). A write whose `version` is
+`None` while `versioned` is `True` came from a server with versions that had none to
+tell for that write; read the version again before the next conditional write.
+
 ## Browse and inspect
 
 ```python

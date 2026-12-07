@@ -22,6 +22,40 @@ await client.fsWriteJson('config/app.json', { debug: true });
 const cfg = await client.fsReadJson<{ debug: boolean }>('config/app.json');
 ```
 
+## Write only if unchanged (versions)
+
+Two writers that each read a JSON file, change it and write it back can overwrite
+each other. Read the file with its version, and send that version back: the server's
+storage refuses the write, atomically, when another writer changed the file in
+between.
+
+```typescript
+import { CommandException } from 'rocketride';
+
+const { value, version } = await client.fsReadJsonVersioned<{ debug: boolean }>('config/app.json');
+try {
+	const next = await client.fsWriteJsonVersioned('config/app.json', { ...value, debug: false }, { ifVersion: version });
+	// next: the file's new version, for the following write
+} catch (err) {
+	if (err instanceof CommandException && err.code === 'STORE_VERSION_MISMATCH') {
+		// someone else changed it: read again and decide; nothing was written
+	} else throw err;
+}
+```
+
+- `ifVersion: 'version string'`: write only while the file is still at that version
+  (a file that is gone is a mismatch too).
+- `ifVersion: null`: write only while no file is there (create once).
+- Left out: the write is unconditional, as `fsWriteJson` always was.
+- `fsDelete(path, { ifVersion })` deletes only while the file is at that version.
+
+A version is an **opaque string** (an object store's ETag, a file's modification
+time): compare it for equality only, never parse it. A server that predates
+versions answers none: `version` is then absent from the read, the write returns
+`undefined`, and `ifVersion` is ignored (the write is unconditional). A write that
+returns `null` came from a server with versions that had none to tell for that
+write; read the version again before the next conditional write.
+
 ## Browse and inspect
 
 ```typescript

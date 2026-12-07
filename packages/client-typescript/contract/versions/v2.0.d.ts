@@ -24,7 +24,7 @@
 // FROZEN rocketride SDK contract — floor v2.0 — never edit by hand
 // =============================================================================
 // Floor key:     2.0 (MAJOR.MINOR of packages/client-typescript/package.json)
-// Source commit: 2ec46caa41b0830f3ae544fa95eb35c1ed5f5a95
+// Source commit: 4cb0014309069bddedb4941986b885f53df678f9
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder client-typescript:freeze
 //
@@ -8343,12 +8343,16 @@ export declare class RocketRideClient extends DAPClient {
      * it for equality only and never parse it.
      *
      * @param path - Relative path within the account store
-     * @returns The parsed value, and its version; `version` is undefined when
-     *   the server does not report versions (one that predates them)
+     * @returns The parsed value, and its version. The `version` KEY says
+     *   whether the server has versions: a server that does always answers
+     *   it (a string, or `null` when it has none to tell for this file), and
+     *   a server that predates versions never does, so `version` is then
+     *   absent (`'version' in result` is false). Absent means writes to that
+     *   server are never conditional.
      */
     fsReadJsonVersioned<T = any>(path: string): Promise<{
         value: T;
-        version?: string;
+        version?: string | null;
     }>;
     /**
      * Write an object as JSON.
@@ -8389,19 +8393,22 @@ export declare class RocketRideClient extends DAPClient {
      *   is still at that version. `null`: only while no file is there. The
      *   server decides atomically. The version is an OPAQUE string: compare it
      *   for equality only, never parse it.
-     * @returns The file's new version, or undefined when there is none to
-     *   tell: an unconditional write, a create whose bytes another writer
-     *   replaced already, or a server that predates versions (which also
-     *   ignores `ifVersion` and writes unconditionally; a caller that must not
-     *   overwrite reads the version first, and a server that answers none
-     *   there has no conditional writes)
+     * @returns Three different answers:
+     *   - a string: the file's new version;
+     *   - `null`: the server has versions but none to tell for this write (an
+     *     unconditional write, or a create whose bytes another writer replaced
+     *     already or that could not be read back). A caller that conditions
+     *     its next write reads the version first;
+     *   - `undefined`: the server predates versions. It also ignored
+     *     `ifVersion` and wrote unconditionally, so nothing written to it is
+     *     conditional; a caller that must not overwrite reads before writing.
      * @throws CommandException when the write fails; `code` is
      *   `STORE_VERSION_MISMATCH` when the `ifVersion` condition did not hold
      *   (nothing was written)
      */
     fsWriteJsonVersioned(path: string, obj: any, options?: {
         ifVersion?: string | null;
-    }): Promise<string | undefined>;
+    }): Promise<string | null | undefined>;
     /**
      * Retrieve a server dashboard snapshot.
      *

@@ -67,12 +67,21 @@ describe('versioned JSON reads and conditional writes', () => {
 		expect(await c.fsWriteJsonVersioned('a.json', {}, { ifVersion: 'v1' })).toBeUndefined();
 	});
 
+	it('a null version from a server with versions stays null: the key, not its value, says the server has versions', async () => {
+		const { client: c } = client(ok({ bytesWritten: 2, version: null }), ok({ value: {}, version: null }));
+
+		expect(await c.fsWriteJsonVersioned('a.json', {}, { ifVersion: null })).toBeNull();
+		const read = await c.fsReadJsonVersioned('a.json');
+		expect(read).toEqual({ value: {}, version: null });
+		expect('version' in read).toBe(true);
+	});
+
 	it('a write sends ifVersion only when one is given, and answers the new version', async () => {
 		const { client: c, sent } = client(ok({ bytesWritten: 2, version: null }), ok({ bytesWritten: 2, version: null }), ok({ bytesWritten: 2, version: null }), ok({ bytesWritten: 2, version: 'v2' }), ok({ bytesWritten: 2, version: 'v3' }));
 
 		await c.fsWriteJson('a.json', {});
-		expect(await c.fsWriteJsonVersioned('a.json', {})).toBeUndefined();
-		expect(await c.fsWriteJsonVersioned('a.json', {}, { ifVersion: undefined })).toBeUndefined();
+		expect(await c.fsWriteJsonVersioned('a.json', {})).toBeNull();
+		expect(await c.fsWriteJsonVersioned('a.json', {}, { ifVersion: undefined })).toBeNull();
 		expect(await c.fsWriteJsonVersioned('a.json', {}, { ifVersion: 'v1' })).toBe('v2');
 		expect(await c.fsWriteJson('a.json', {}, { ifVersion: null })).toBeUndefined();
 

@@ -168,11 +168,12 @@ async def test_s3_write_file_atomic_rejects_update_without_version(s3_store, s3_
 # ---------------------------------------------------------------------------
 
 
-def _s3_client_error(status, code):
+def _s3_client_error(status, code, message=None):
     """The botocore ClientError S3 answers a refused request with."""
     exceptions = pytest.importorskip('botocore.exceptions')
     return exceptions.ClientError(
-        {'Error': {'Code': code, 'Message': code}, 'ResponseMetadata': {'HTTPStatusCode': status}}, 'PutObject'
+        {'Error': {'Code': code, 'Message': message or code}, 'ResponseMetadata': {'HTTPStatusCode': status}},
+        'PutObject',
     )
 
 
@@ -198,6 +199,16 @@ async def test_s3_conditional_write_over_another_etag_or_no_object_is_a_mismatch
     with pytest.raises(VersionMismatchError):
         await s3_store.write_object_if_version('f.json', b'{}', 'old')
     assert s3_mock.put_object.call_count == 1, 'no second, unconditional put'
+
+
+@pytest.mark.asyncio
+async def test_s3_conditional_write_refused_for_another_reason_is_no_mismatch_whatever_its_text_says(s3_store, s3_mock):
+    """Decided from S3's parsed status and code: a message that merely holds '404' or 'NotFound' is no missing key."""
+    s3_mock.put_object.side_effect = _s3_client_error(403, 'AccessDenied', 'denied for key reports/404/NotFound.json')
+
+    with pytest.raises(StorageError) as refused:
+        await s3_store.write_object_if_version('f.json', b'{}', 'old')
+    assert type(refused.value) is StorageError
 
 
 # ---------------------------------------------------------------------------

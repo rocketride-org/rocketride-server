@@ -764,7 +764,7 @@ Every authenticated account has a private server-side file store. All paths are 
 
 ### Whole-File & Directory Operations
 
-- `fsDelete(path: string): Promise<void>` — delete a file
+- `fsDelete(path: string, options?: { ifVersion?: string }): Promise<void>` — delete a file; with `ifVersion`, only while the file is at that version (else `STORE_VERSION_MISMATCH`, nothing deleted)
 - `fsListDir(path?: string): Promise<{ entries: Array<{ name: string; type: 'file' | 'dir'; size?: number; modified?: number }>; count: number }>` — list immediate children (default: account root)
 - `fsMkdir(path: string): Promise<void>` — create a directory
 - `fsRmdir(path: string, recursive?: boolean): Promise<void>` — remove a directory; `recursive: true` deletes contents (default false — non-empty directories fail)
@@ -780,13 +780,27 @@ These handle open/read-loop/close internally:
 - `fsReadString(path: string): Promise<string>` — read a file as UTF-8 text
 - `fsWriteString(path: string, text: string): Promise<void>` — write UTF-8 text
 - `fsReadJson<T>(path: string): Promise<T>` — read and `JSON.parse`
-- `fsWriteJson(path: string, obj: unknown): Promise<void>` — `JSON.stringify` (pretty-printed) and write
+- `fsWriteJson(path: string, obj: unknown, options?: { ifVersion?: string | null }): Promise<void>` — `JSON.stringify` (pretty-printed) and write; `ifVersion` as below
+- `fsReadJsonVersioned<T>(path: string): Promise<{ value: T; version?: string | null }>` — read with the version of exactly what was read
+- `fsWriteJsonVersioned(path: string, obj: unknown, options?: { ifVersion?: string | null }): Promise<string | null | undefined>` — write and return the new version
 
 ```typescript
 await client.fsMkdir('reports');
 await client.fsWriteJson('reports/summary.json', { total: 42 });
 const summary = await client.fsReadJson<{ total: number }>('reports/summary.json');
 const url = await client.fsGetUrl('reports/summary.json', 600);
+```
+
+**Write only if unchanged.** Read with `fsReadJsonVersioned`, then pass `ifVersion: version` to `fsWriteJson` / `fsWriteJsonVersioned` (or `fsDelete`): the server's storage refuses the write atomically when another writer changed the file in between, throwing `CommandException` with `code === 'STORE_VERSION_MISMATCH'` (nothing written; read again and decide). `ifVersion: null` writes only while no file is there; leaving it out is the unconditional write. The version is an **opaque string** (ETag, modification time): compare it for equality only, never parse it. A server that predates versions answers none (`version` absent from the read, `undefined` from the write) and ignores `ifVersion`; a write returning `null` came from a server with versions that had none to tell, so read the version again before the next conditional write.
+
+```typescript
+const { value, version } = await client.fsReadJsonVersioned<{ total: number }>('reports/summary.json');
+try {
+	await client.fsWriteJsonVersioned('reports/summary.json', { total: value.total + 1 }, { ifVersion: version });
+} catch (err) {
+	if (!(err instanceof CommandException) || err.code !== 'STORE_VERSION_MISMATCH') throw err;
+	// changed by someone else since the read: nothing was written
+}
 ```
 
 ---
@@ -1503,7 +1517,7 @@ LoginAttemptCancelledError        // extends Error directly — control flow, no
 
 Every `DAPException` also exposes the packet's structured fields, so a caller classifies a failure without matching the message (written for people, and reworded at will):
 
-- `code?: string` — the server's machine-readable code (`TASK_NOT_REGISTERED`, `TASK_COMPLETED`, `TASK_ENV_CHANGED`, `NODE_NOT_ENTITLED`, ...).
+- `code?: string` — the server's machine-readable code (`TASK_NOT_REGISTERED`, `TASK_COMPLETED`, `TASK_ENV_CHANGED`, `NODE_NOT_ENTITLED`, `STORE_VERSION_MISMATCH` for a conditional store write or delete whose file moved on, ...).
 - `hint?: string` — troubleshooting text the SDK attached for a developer.
 - `names?: readonly string[]` — the names the error carries; the constructor always sets it, to an empty array when the packet has none (optional in the type only so the frozen contract floors stay assignable). `TASK_ENV_CHANGED` carries the `ROCKETRIDE_*` variables whose values differ (never a value), so a UI can list them.
 

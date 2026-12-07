@@ -82,6 +82,11 @@ context (mirroring Python's `dap_result`), plus three fields:
   `TASK_ENV_CHANGED` (a `use()` of a pipeline already running with other
   `ROCKETRIDE_*` values: the message names the variables and `names` lists
   them; restart the task or pass `useExisting: true`);
+  a conditional store write or delete (`fsWriteJson`, `fsWriteJsonVersioned`
+  or `fsDelete` with `ifVersion`) whose file moved on throws `CommandException`
+  with `STORE_VERSION_MISMATCH` (nothing was written; the message names the
+  path, never a version: read the file again, see
+  [File Storage](/clients/typescript/storage));
   a refused pipe throws
   `PipeException` with `OUT_OF_CREDITS` (the org is out of credit; clears when
   it tops up), and a published pipe your org has not subscribed to throws

@@ -36,8 +36,9 @@ Bytes cross as ``{"$b64": "<base64>"}`` both ways (a write's ``data``, the
 Usage:  engine.exe rrext_store_bridge.py memory
         engine.exe rrext_store_bridge.py filesystem <root>
 Each stdin line: ``{"id": n, "arguments": {"subcommand": ..., ...}}``.
-Each stdout line: ``{"id": n, "packet": {...}}``. The first line written is
-``{"ready": true}``.
+Each answer is one stdout line, :data:`PREFIX` then ``{"id": n, "packet": {...}}``;
+the first is :data:`PREFIX` then ``{"ready": true}``. The engine's own log lines
+share stdout, so a reader takes only the lines that start with the prefix.
 """
 
 import asyncio
@@ -57,6 +58,9 @@ from ai.account.store_providers.filesystem import FilesystemStore  # noqa: E402
 from ai.account.store_providers.memory import MemoryStore  # noqa: E402
 from ai.modules.task.commands.cmd_store import StoreCommands  # noqa: E402
 from rocketride.core import DAPBase  # noqa: E402
+
+#: What every protocol line starts with: the engine logs to the same stdout
+PREFIX = '@rrext-store-bridge '
 
 
 def _decode(value):
@@ -112,7 +116,7 @@ def _connection(store: Store) -> StoreCommands:
 async def _serve(conn: StoreCommands) -> None:
     """Answer each stdin line in turn until stdin closes."""
     packer = SimpleNamespace(_next_seq=lambda: 0)
-    print(json.dumps({'ready': True}), flush=True)
+    print(PREFIX + json.dumps({'ready': True}), flush=True)
     for line in sys.stdin:
         if not line.strip():
             continue
@@ -122,7 +126,7 @@ async def _serve(conn: StoreCommands) -> None:
             packet = await conn.on_rrext_store(request)
         except Exception as e:
             packet = DAPBase.build_exception(packer, request, e)
-        print(json.dumps({'id': message['id'], 'packet': _encode(packet)}), flush=True)
+        print(PREFIX + json.dumps({'id': message['id'], 'packet': _encode(packet)}), flush=True)
 
 
 def main() -> None:

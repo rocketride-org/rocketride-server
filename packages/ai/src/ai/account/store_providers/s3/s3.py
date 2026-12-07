@@ -397,9 +397,10 @@ class S3Store(IStore):
         recreate. A 409 ConditionalRequestConflict is retried, as the S3 API
         says to. A transient failure is retried like this store's other
         writes: when the first attempt had landed, the retry finds the new ETag
-        and answers a mismatch, so a lost answer reads as a conflict, never as
-        an overwrite. An S3-compatible endpoint holds the guarantee only when
-        it implements conditional writes.
+        and answers a mismatch, never an overwrite (``FileStore`` then reads
+        the object back and takes exactly its own bytes as the write done). An
+        S3-compatible endpoint holds the guarantee only when it implements
+        conditional writes.
 
         Returns:
             The new ETag, without its quotes (as ``read_file_with_metadata`` answers it).
@@ -418,8 +419,10 @@ class S3Store(IStore):
                 )
             except Exception as e:
                 # 2. Another ETag, or no object at all: refused, nothing written; 409: try again
+                # From S3's parsed answer only (status and code), never from the message text, which can hold a
+                # key that merely contains '404' (the text match _is_no_such_key_error falls back to)
                 status, code = self._error_status(e)
-                if status == 412 or code == 'PreconditionFailed' or self._is_no_such_key_error(e):
+                if status in (404, 412) or code in ('PreconditionFailed', 'NoSuchKey', 'NotFound'):
                     raise VersionMismatchError(filename=filename, expected_version=expected_version) from e
                 if status == 409 or code == 'ConditionalRequestConflict':
                     raise self._ConditionalConflictError(f'Conditional write of {filename} conflicted') from e
@@ -454,7 +457,12 @@ class S3Store(IStore):
         """
         Delete file from S3 with optional ETag check.
 
-        Uses S3's conditional delete with If-Match header for atomicity.
+        NOT atomic: the check is a ``HeadObject`` whose ETag is compared with
+        ``expected_version``, followed by an unconditional ``DeleteObject``.
+        A writer that replaces the object between the two requests has its
+        object deleted although the check passed; that window is the round
+        trip between them. A version that no longer matches at the check is
+        refused (``VersionMismatchError``) and nothing is deleted.
         """
         try:
             client = self._get_client()

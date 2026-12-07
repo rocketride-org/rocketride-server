@@ -70,7 +70,7 @@ from .roots import (
     parse_root,
     team_name_key,
 )
-from .store import IStore, StorageError, VersionMismatchError, run_to_end
+from .store import IStore, StorageError, StorageNotFoundError, VersionMismatchError, run_to_end
 
 # Sentinel file used to represent empty directories on object stores
 DIR_MARKER = '.dirmarker'
@@ -1288,15 +1288,19 @@ class FileStore:
             The number of bytes written, and the file's new version: the
             backend's answer for a conditional write; for a create (None), the
             version a read-back finds when it holds exactly these bytes (None
-            when another writer replaced them already); None for an
-            unconditional write, whose backend write answers no version and
-            a read-back could pair these bytes with another writer's version.
+            when another writer replaced them already, or the read-back
+            failed: the caller then holds no version and reads before its next
+            conditional write); None for an unconditional write, whose backend
+            write answers no version and a read-back could pair these bytes
+            with another writer's version.
 
         Raises:
             VersionMismatchError: The condition did not hold (the file is at
                 another version, absent when a version was given, or present
-                when None was); nothing was written. It names ``path`` and no
-                version.
+                when None was) and the file does not hold exactly these bytes;
+                nothing was written. It names ``path`` and no version. A
+                refusal over exactly these bytes (a retried request whose
+                first attempt landed) is the write done.
             StorageError: If the value is not serialisable, exceeds
                 MAX_CHUNK_SIZE, the path is open for writing here, or the
                 write fails.
@@ -1325,34 +1329,52 @@ class FileStore:
                 return len(payload), None
             if if_version is None:
                 if not await self._store.write_bytes_if_absent(full_path, payload):
-                    raise VersionMismatchError(path)
-                return len(payload), await self._version_of(full_path, payload)
+                    # A backend that retried a create whose first attempt landed finds its own bytes there
+                    # (S3 after a lost answer): exactly these bytes are this write done, not another writer's file
+                    landed = await self._holding(full_path, payload)
+                    if landed is None:
+                        raise VersionMismatchError(path)
+                    return len(payload), landed or None
+                landed = await self._holding(full_path, payload)
+                return len(payload), landed or None
             if not isinstance(if_version, str) or not if_version:
                 raise StorageError(f'A JSON write condition is a version string or None, not {if_version!r}: {path}')
             try:
                 version = await self._store.write_object_if_version(full_path, payload, if_version)
             except VersionMismatchError:
-                # The backend's error names the physical path and the stored version: the caller gets neither
-                raise VersionMismatchError(path) from None
+                # As for the create: a retried write whose first attempt landed is refused over its own bytes
+                landed = await self._holding(full_path, payload)
+                if landed is None:
+                    # The backend's error names the physical path and the stored version: the caller gets neither
+                    raise VersionMismatchError(path) from None
+                return len(payload), landed or None
             return len(payload), version or None
         finally:
             self._write_locks.discard(full_path)
 
-    async def _version_of(self, full_path: str, payload: bytes) -> Optional[str]:
+    async def _holding(self, full_path: str, payload: bytes) -> Optional[str]:
         """
-        The version of the file this call just created, when a read-back shows it still holds exactly ``payload``.
+        Whether the file holds exactly ``payload`` now, read back once: its version when it does, None when it does not.
 
-        ``write_bytes_if_absent`` answers no version. A read-back holding these
-        very bytes names a version under which the file holds them: a later
-        write conditioned on it can only replace these bytes. Anything else
-        (another writer replaced them already, or the read failed) is None.
+        Used twice. After a create, whose backend write answers no version:
+        the version under which the file holds these very bytes (a later write
+        conditioned on it can only replace these bytes). After a refused
+        create or conditional write: a backend that retried a request whose
+        first attempt landed (S3 after a lost answer) is refused over the
+        caller's own bytes, and those bytes in place are the write done. A
+        refusal over another writer's byte-identical document reads as done
+        too, which loses nothing: the file holds exactly what the caller
+        wrote. A failed read, or other bytes, is None.
+
+        Returns:
+            The version ('' when the backend gave none) when the file holds ``payload``; None otherwise.
         """
         try:
             content, version = await self._store.read_file_with_metadata(full_path)
         except StorageError:
             return None
         # The payload is ASCII (_json_payload), so every backend's text decoding of it is the payload itself
-        return version if version and content == payload.decode('ascii') else None
+        return (version or '') if content == payload.decode('ascii') else None
 
     async def create_json(self, path: str, value: Any) -> bool:
         """
@@ -1455,15 +1477,23 @@ class FileStore:
             PermissionError: The caller may not read ``path`` (raised before
                 the backend is asked anything, so it says nothing about what
                 is stored there).
-            StorageNotFoundError: No file is at ``path`` (``File not found: …``,
-                as :meth:`get_json` reports it).
-            StorageError: If the file is unreadable or not valid JSON.
+            StorageNotFoundError: No file is at ``path`` (``File not found: <path>``,
+                naming the path as the caller sent it).
+            StorageError: If the file exceeds MAX_READ_SIZE (the cap
+                :meth:`read` applies), is unreadable, or is not valid JSON.
         """
         # 1. Authorized and resolved before the backend is read: a refusal is the same whatever is stored there
         full_path = self._full_path(path)
 
-        # 2. The content and its version, from one read
-        content, version = await self._store.read_file_with_metadata(full_path)
+        # 2. Bounded as read() is, before anything is read whole; then the content and its version, from one read
+        try:
+            size = (await self._store.get_file_info(full_path))['size']
+            if size > MAX_READ_SIZE:
+                raise StorageError(f'File exceeds {MAX_READ_SIZE} bytes; use the streaming handle API: {path}')
+            content, version = await self._store.read_file_with_metadata(full_path)
+        except StorageNotFoundError:
+            # The backend's message names the physical path: the caller's own spelling instead
+            raise StorageNotFoundError(f'File not found: {path}') from None
         try:
             return json.loads(content), version
         except json.JSONDecodeError as exc:

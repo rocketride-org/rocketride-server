@@ -60,11 +60,13 @@ function versionedStore(): {
 	manifestWrites: () => number;
 	exists: (path: string) => boolean;
 	failReads: (on: boolean) => void;
+	unreadableCreates: (on: boolean) => void;
 } {
 	const files = new Map<string, string>();
 	const versions = new Map<string, number>();
 	let pending: (() => void) | undefined;
 	let failing = false;
+	let createsUnreadable = false;
 	let reads = 0;
 	let writes = 0;
 	const put = (path: string, text: string): string => {
@@ -80,7 +82,7 @@ function versionedStore(): {
 		return text;
 	};
 	const current = (path: string): string | null => (files.has(path) ? `v${versions.get(path)}` : null);
-	const writeJson = async (path: string, value: unknown, options?: { ifVersion?: string | null }): Promise<string | undefined> => {
+	const writeJson = async (path: string, value: unknown, options?: { ifVersion?: string | null }): Promise<string | null> => {
 		if (path.endsWith('manifest.json')) {
 			writes += 1;
 			const land = pending;
@@ -90,7 +92,9 @@ function versionedStore(): {
 		const ifVersion = options?.ifVersion;
 		if (ifVersion !== undefined && current(path) !== ifVersion) throw mismatch(path);
 		const version = put(path, JSON.stringify(value));
-		return ifVersion === undefined ? undefined : version;
+		// step: as the server answers: null for an unconditional write, and for a create it could not read back
+		if (ifVersion === undefined || (ifVersion === null && createsUnreadable)) return null;
+		return version;
 	};
 	const client = {
 		fsReadJson: async (path: string) => {
@@ -125,6 +129,7 @@ function versionedStore(): {
 		manifestWrites: () => writes,
 		exists: (path) => files.has(path),
 		failReads: (on) => void (failing = on),
+		unreadableCreates: (on) => void (createsUnreadable = on),
 	};
 }
 
@@ -144,7 +149,7 @@ const refusedWithReload = (err: unknown): boolean => err instanceof StagingConfl
 test("a writer that lands between an unverified store's re-read and its write is refused, never overwritten (the window R450's check left open)", async (t) => {
 	const store = versionedStore();
 	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => store.client);
-	const mine = new StagingStore('test.app', 'f83-reread');
+	const mine = new StagingStore('test.app', 'versions-reread');
 	// step: its load fails, so it holds no version: its persist re-reads first, and proves the manifest absent
 	store.failReads(true);
 	await assert.rejects(mine.load());
@@ -152,58 +157,58 @@ test("a writer that lands between an unverified store's re-read and its write is
 	const reads = store.manifestReads();
 
 	// step: another tab creates the manifest after that re-read, before the write lands
-	store.between(() => store.put('.staging/test.app/f83-reread/manifest.json', { version: 1, rev: 'other-rev', layers: [] }));
+	store.between(() => store.put('.staging/test.app/versions-reread/manifest.json', { version: 1, rev: 'other-rev', layers: [] }));
 	await assert.rejects(mine.persist([layer('mine', 'a.ts', 'one')]), refusedWithReload);
 	assert.equal(store.manifestReads(), reads + 1, 'it did re-read before writing');
-	assert.equal((await store.client.fsReadJson<{ rev: string }>('.staging/test.app/f83-reread/manifest.json')).rev, 'other-rev', "the other tab's manifest stands");
+	assert.equal((await store.client.fsReadJson<{ rev: string }>('.staging/test.app/versions-reread/manifest.json')).rev, 'other-rev', "the other tab's manifest stands");
 });
 
 test("a writer that lands between a store's last write and its next is refused by the store, never overwritten", async (t) => {
 	const store = versionedStore();
 	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => store.client);
-	const mine = new StagingStore('test.app', 'f83-window');
+	const mine = new StagingStore('test.app', 'versions-window');
 	await mine.load();
 	await mine.persist([layer('mine', 'a.ts', 'one')]);
 	mine.markUnverified();
 
 	// step: the store's write is conditioned on the manifest it last saw; another tab writes inside the window
-	store.between(() => store.put('.staging/test.app/f83-window/manifest.json', { version: 1, rev: 'other-rev', layers: [] }));
+	store.between(() => store.put('.staging/test.app/versions-window/manifest.json', { version: 1, rev: 'other-rev', layers: [] }));
 	await assert.rejects(mine.persist([layer('mine', 'a.ts', 'two')]), refusedWithReload);
-	assert.deepEqual(await storedIds('f83-window'), undefined, "the other tab's manifest stands (it holds no layers)");
+	assert.deepEqual(await storedIds('versions-window'), undefined, "the other tab's manifest stands (it holds no layers)");
 });
 
 test('two verified tabs: the second write over the first tab\'s newer manifest is refused, and the first tab keeps writing', async (t) => {
 	const store = versionedStore();
 	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => store.client);
-	const a = new StagingStore('test.app', 'f83-tabs');
-	const b = new StagingStore('test.app', 'f83-tabs');
+	const a = new StagingStore('test.app', 'versions-tabs');
+	const b = new StagingStore('test.app', 'versions-tabs');
 	await a.load();
 	await b.load();
 	await a.persist([layer('a', 'a.ts', 'one')]);
 
 	await assert.rejects(b.persist([layer('b', 'b.ts', 'two')]), refusedWithReload);
-	assert.deepEqual(await storedIds('f83-tabs'), ['a']);
+	assert.deepEqual(await storedIds('versions-tabs'), ['a']);
 	await a.persist([layer('a', 'a.ts', 'three')]);
-	assert.deepEqual(await storedIds('f83-tabs'), ['a'], 'the first tab still holds the version it wrote');
+	assert.deepEqual(await storedIds('versions-tabs'), ['a'], 'the first tab still holds the version it wrote');
 });
 
 test('a store that saw no manifest is refused when another tab creates one before its first write', async (t) => {
 	const store = versionedStore();
 	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => store.client);
-	const mine = new StagingStore('test.app', 'f83-create');
+	const mine = new StagingStore('test.app', 'versions-create');
 	assert.equal(await mine.load(), null);
-	const other = new StagingStore('test.app', 'f83-create');
+	const other = new StagingStore('test.app', 'versions-create');
 	await other.load();
 	await other.persist([layer('other', 'b.ts', 'theirs')]);
 
 	await assert.rejects(mine.persist([layer('mine', 'a.ts', 'mine')]), refusedWithReload);
-	assert.deepEqual(await storedIds('f83-create'), ['other']);
+	assert.deepEqual(await storedIds('versions-create'), ['other']);
 });
 
 test('an unverified store holding a version writes without re-reading, and still refuses a manifest that moved on', async (t) => {
 	const store = versionedStore();
 	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => store.client);
-	const mine = new StagingStore('test.app', 'f83-noread');
+	const mine = new StagingStore('test.app', 'versions-noread');
 	await mine.load();
 	await mine.persist([layer('mine', 'a.ts', 'one')]);
 	mine.markUnverified();
@@ -212,30 +217,30 @@ test('an unverified store holding a version writes without re-reading, and still
 	assert.equal(store.manifestReads(), reads, 'the backend checks the version: no re-read');
 	assert.equal(mine.isVerified(), true);
 
-	const other = new StagingStore('test.app', 'f83-noread');
+	const other = new StagingStore('test.app', 'versions-noread');
 	await other.load();
 	await other.persist([layer('other', 'b.ts', 'theirs')]);
 	mine.markUnverified();
 	await assert.rejects(mine.persist([layer('mine', 'a.ts', 'three')]), refusedWithReload);
-	assert.deepEqual(await storedIds('f83-noread'), ['other']);
+	assert.deepEqual(await storedIds('versions-noread'), ['other']);
 });
 
 test("a verified store's sweep over a manifest another tab wrote since is refused and deletes nothing, blobs included", async (t) => {
 	const store = versionedStore();
 	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => store.client);
-	const mine = new StagingStore('test.app', 'f83-sweep');
+	const mine = new StagingStore('test.app', 'versions-sweep');
 	await mine.load();
 	await mine.persist([layer('mine', 'a.ts', 'one')]);
-	const other = new StagingStore('test.app', 'f83-sweep');
+	const other = new StagingStore('test.app', 'versions-sweep');
 	await other.load();
 	await other.persist([layer('other', 'b.ts', 'theirs')]);
 
 	await assert.rejects(mine.sweep(), refusedWithReload);
-	assert.deepEqual(await storedIds('f83-sweep'), ['other'], "the other tab's layers load whole: their blobs are still there");
+	assert.deepEqual(await storedIds('versions-sweep'), ['other'], "the other tab's layers load whole: their blobs are still there");
 
 	// step: the tab that wrote last sweeps at its own version
 	await other.sweep();
-	assert.equal(store.exists('.staging/test.app/f83-sweep/manifest.json'), false);
+	assert.equal(store.exists('.staging/test.app/versions-sweep/manifest.json'), false);
 });
 
 // =============================================================================
@@ -262,7 +267,7 @@ function oldServer(): ReturnType<typeof versionedStore> {
 test('new client, old server: an unverified store re-reads before every write and never writes over a changed manifest', async (t) => {
 	const store = oldServer();
 	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => store.client);
-	const mine = new StagingStore('test.app', 'f83-old-server');
+	const mine = new StagingStore('test.app', 'versions-old-server');
 	await mine.load();
 	await mine.persist([layer('mine', 'a.ts', 'one')]);
 
@@ -273,30 +278,74 @@ test('new client, old server: an unverified store re-reads before every write an
 
 	// step: unverified: it re-reads first, and a changed manifest is refused with nothing written
 	mine.markUnverified();
-	const other = new StagingStore('test.app', 'f83-old-server');
+	const other = new StagingStore('test.app', 'versions-old-server');
 	await other.load();
 	await other.persist([layer('other', 'b.ts', 'theirs')]);
 	const written = store.manifestWrites();
 	await assert.rejects(mine.persist([layer('mine', 'a.ts', 'three')]), refusedWithReload);
 	assert.equal(store.manifestWrites(), written, 'never an unconditional write on an unverified store');
 	assert.ok(store.manifestReads() > reads, 're-read before the write');
-	assert.deepEqual(await storedIds('f83-old-server'), ['other']);
+	assert.deepEqual(await storedIds('versions-old-server'), ['other']);
 });
 
 test('a client without the versioned calls (a host older than this app) reads and writes as before, re-reading on an unverified store', async (t) => {
 	const store = versionedStore();
 	const { fsReadJsonVersioned: _read, fsWriteJsonVersioned: _write, ...older } = store.client as unknown as Record<string, unknown>;
 	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => older as unknown as RocketRideClient);
-	const mine = new StagingStore('test.app', 'f83-old-client');
+	const mine = new StagingStore('test.app', 'versions-old-client');
 	await mine.load();
 	await mine.persist([layer('mine', 'a.ts', 'one')]);
 	mine.markUnverified();
-	const other = new StagingStore('test.app', 'f83-old-client');
+	const other = new StagingStore('test.app', 'versions-old-client');
 	await other.load();
 	await other.persist([layer('other', 'b.ts', 'theirs')]);
 
 	const written = store.manifestWrites();
 	await assert.rejects(mine.persist([layer('mine', 'a.ts', 'two')]), refusedWithReload);
 	assert.equal(store.manifestWrites(), written);
-	assert.deepEqual(await storedIds('f83-old-client'), ['other']);
+	assert.deepEqual(await storedIds('versions-old-client'), ['other']);
 });
+
+test('a create the server could not read back answers a null version: the store re-reads before its next write, and is never degraded to unconditional writes', async (t) => {
+	const store = versionedStore();
+	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => store.client);
+	const mine = new StagingStore('test.app', 'versions-null-create');
+	assert.equal(await mine.load(), null, 'no manifest: nothing yet says the server has versions');
+	store.unreadableCreates(true);
+	await mine.persist([layer('mine', 'a.ts', 'one')]);
+	store.unreadableCreates(false);
+
+	// step: its own manifest stands: the next write re-reads (rev unchanged), takes the version, and writes
+	const reads = store.manifestReads();
+	await mine.persist([layer('mine', 'a.ts', 'two')]);
+	assert.equal(store.manifestReads(), reads + 1, 're-read once, since the create answered no version');
+
+	// step: from then on its writes are conditional: another tab's write is never overwritten
+	const other = new StagingStore('test.app', 'versions-null-create');
+	await other.load();
+	await other.persist([layer('other', 'b.ts', 'theirs')]);
+	await assert.rejects(mine.persist([layer('mine', 'a.ts', 'three')]), refusedWithReload);
+	assert.deepEqual(await storedIds('versions-null-create'), ['other']);
+});
+
+for (const [name, make] of [
+	['server with versions', versionedStore],
+	['server without versions', oldServer],
+] as const) {
+	test(`${name}: a store that saw no manifest deletes nothing on a sweep, so another tab's manifest and blobs stay`, async (t) => {
+		const store = make();
+		t.mock.method(ConnectionManager.getInstance(), 'getClient', () => store.client);
+		const scope = `versions-sweep-none-${name.replace(/ /g, '-')}`;
+		const mine = new StagingStore('test.app', scope);
+		assert.equal(await mine.load(), null);
+		const other = new StagingStore('test.app', scope);
+		await other.load();
+		await other.persist([layer('other', 'b.ts', 'theirs')]);
+
+		await mine.sweep();
+
+		const stored = await new StagingStore('test.app', scope).load();
+		assert.deepEqual(stored?.map((l) => l.id), ['other'], "the other tab's manifest stands");
+		assert.equal(stored?.[0]?.entries.get('b.ts')?.kind, 'write', 'and its blobs: the staged write loads whole');
+	});
+}

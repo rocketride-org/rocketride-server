@@ -180,6 +180,20 @@ async def test_a_put_that_must_find_no_file_creates_one_and_is_refused_over_one(
 
 
 @pytest.mark.asyncio
+async def test_a_create_whose_read_back_fails_still_answers_the_version_key_as_null(store, monkeypatch):
+    """The KEY says the server has versions: a client must never read a null version as a server without them."""
+    from ai.account.store import StorageError
+
+    async def unreadable(filename):
+        raise StorageError('read failed')
+
+    monkeypatch.setattr(store._store, 'read_file_with_metadata', unreadable)
+    put = await _store(_conn(store), 'fs_put_json', path=MANIFEST, value={'rev': 'r1'}, ifVersion=None)
+
+    assert 'version' in put['body'] and put['body']['version'] is None
+
+
+@pytest.mark.asyncio
 async def test_an_older_clients_put_without_if_version_is_unconditional_as_before(store):
     """Old client, new server: no ifVersion key, so the write replaces whatever is there and answers as before."""
     tab, other = _conn(store), _conn(store)

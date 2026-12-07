@@ -250,3 +250,184 @@ async def test_a_memory_file_created_again_never_shows_the_version_of_the_one_de
     assert created != deleted
     with pytest.raises(VersionMismatchError):
         await istore.write_object_if_version('a.json', b'{"n": 3}', deleted)
+
+
+# ============================================================================
+# The filesystem version always moves, the locks stay out of the user's tree, a retried write
+# over its own bytes is done, and the versioned read is bounded and names the caller's path
+# ============================================================================
+
+
+def _coarse_clock(monkeypatch, root: str, granularity_ns: int) -> None:
+    """Make the filesystem keep modification times truncated to ``granularity_ns`` under ``root`` (a coarse volume)."""
+    import os
+
+    from ai.account.store_providers.filesystem import filesystem
+
+    real_stat, real_fstat, real_utime = os.stat, os.fstat, os.utime
+    under = os.path.normcase(os.path.realpath(root))
+
+    def inside(path) -> bool:
+        """Whether a path is on the 'coarse volume'."""
+        text = str(path)
+        text = text[4:] if text.startswith('\\\\?\\') else text
+        return os.path.normcase(os.path.realpath(text)).startswith(under)
+
+    class Coarse:
+        """A stat result whose modification time the coarse volume truncated."""
+
+        def __init__(self, result):
+            self._result = result
+            self.st_mtime_ns = result.st_mtime_ns - result.st_mtime_ns % granularity_ns
+            self.st_mtime = self.st_mtime_ns / 1e9
+
+        def __getattr__(self, name):
+            return getattr(self._result, name)
+
+    def stat(path, *args, **kwargs):
+        result = real_stat(path, *args, **kwargs)
+        return Coarse(result) if inside(path) else result
+
+    def fstat(fd):
+        return Coarse(real_fstat(fd))
+
+    def utime(path, *args, ns=None, **kwargs):
+        if ns is None:
+            return real_utime(path, *args, **kwargs)
+        if inside(path):
+            ns = (ns[0], ns[1] - ns[1] % granularity_ns)
+        return real_utime(path, *args, ns=ns, **kwargs)
+
+    monkeypatch.setattr(os, 'stat', stat)
+    monkeypatch.setattr(filesystem.os, 'fstat', fstat)
+    monkeypatch.setattr(os, 'utime', utime)
+
+
+@pytest.mark.asyncio
+async def test_on_a_volume_with_two_second_times_the_second_writer_holding_a_version_is_refused(monkeypatch):
+    """A coarse volume truncated the +1 us step back onto the old version, so two holders of V both passed."""
+    root = tempfile.mkdtemp()
+    try:
+        istore = FilesystemStore(f'filesystem://{root}')
+        _coarse_clock(monkeypatch, root, 2_000_000_000)
+        await istore.write_object('m.json', b'{"n": 0}')
+        _, held = await istore.read_file_with_metadata('m.json')
+
+        first = await istore.write_object_if_version('m.json', b'{"n": 1}', held)
+        assert first != held, 'the version moved, on a volume that keeps 2-second times'
+        with pytest.raises(VersionMismatchError):
+            await istore.write_object_if_version('m.json', b'{"n": 2}', held)
+        assert (await istore.read_file_with_metadata('m.json')) == ('{"n": 1}', first)
+    finally:
+        monkeypatch.undo()
+        shutil.rmtree(root, ignore_errors=True)
+
+
+@pytest.mark.asyncio
+async def test_a_conditional_write_whose_version_cannot_move_fails_and_leaves_the_file_as_it_was(monkeypatch):
+    """When no step moves the time (the volume keeps none, or setting it fails), nothing is written."""
+    import os
+
+    root = tempfile.mkdtemp()
+    try:
+        istore = FilesystemStore(f'filesystem://{root}')
+        await istore.write_object('m.json', b'{"n": 0}')
+        _, held = await istore.read_file_with_metadata('m.json')
+
+        def no_time(*args, **kwargs):
+            raise OSError('this volume does not keep modification times')
+
+        monkeypatch.setattr(os, 'utime', no_time)
+        with pytest.raises(StorageError):
+            await istore.write_object_if_version('m.json', b'{"n": 1}', held)
+        monkeypatch.undo()
+        assert (await istore.read_file_with_metadata('m.json')) == ('{"n": 0}', held), 'unchanged, same version'
+        assert sorted(os.listdir(root)) == ['.rr-locks', 'm.json'], 'no temporary left behind'
+    finally:
+        monkeypatch.undo()
+        shutil.rmtree(root, ignore_errors=True)
+
+
+@pytest.mark.asyncio
+async def test_lock_files_live_outside_the_users_tree_and_survive_a_delete():
+    """A lock file beside the document was listed, blocked a directory delete, moved with a rename, and was readable
+    and deletable by the client; and one removed after a delete let a waiter and a newcomer lock different files.
+    """
+    root = tempfile.mkdtemp()
+    try:
+        store = Store(FilesystemStore(f'filesystem://{root}'))
+        fs = FileStore(store, 'user-1', RequestContext.internal('test'))
+        await fs.put_json('.staging/app/manifest.json', {'n': 1})
+        _, version = await fs.get_json_with_version('.staging/app/manifest.json')
+        _, version = await fs.put_json_with_version('.staging/app/manifest.json', {'n': 2}, if_version=version)
+
+        # The listing shows the document only; a directory rename carries the document only
+        listed = [entry['name'] for entry in (await fs.list_dir('.staging/app'))['entries']]
+        assert listed == ['manifest.json']
+        await fs.rename('.staging/app', '.staging/moved')
+        assert [e['name'] for e in (await fs.list_dir('.staging/moved'))['entries']] == ['manifest.json']
+
+        # A refused and then a done delete keep the lock file (in the store's lock folder, never the user's tree)
+        backend = store._store
+        lock = backend._lock_path(backend._get_full_path(fs._full_path('.staging/moved/manifest.json')))
+        _, version = await fs.get_json_with_version('.staging/moved/manifest.json')
+        with pytest.raises(VersionMismatchError):
+            await fs.delete('.staging/moved/manifest.json', if_version='not-the-version')
+        await fs.delete('.staging/moved/manifest.json', if_version=version)
+        assert lock.exists(), 'never removed: a waiter may hold it'
+        assert '.rr-locks' in lock.parts and 'users' not in lock.parts
+
+        # The emptied folder goes with a non-recursive delete: no lock file keeps it alive
+        await fs.rmdir('.staging/moved')
+        assert [e['name'] for e in (await fs.list_dir('.staging'))['entries']] == []
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+class _LandsThenRefuses(MemoryStore):
+    """A backend that retried a request whose first attempt landed: it stores the bytes, then answers a refusal."""
+
+    async def write_object_if_version(self, filename, data, expected_version):
+        """Store the bytes at the version, then refuse as the retry would."""
+        await super().write_object_if_version(filename, data, expected_version)
+        raise VersionMismatchError(filename=filename, expected_version=expected_version)
+
+    async def write_bytes_if_absent(self, filename, data):
+        """Create the file, then answer that one was there, as the retry would."""
+        await super().write_bytes_if_absent(filename, data)
+        return False
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_over_the_callers_own_bytes_is_the_write_done_and_other_bytes_still_refuse():
+    """S3 retries a conditional put after a lost answer: the retry is refused over the first attempt's own bytes."""
+    fs = FileStore(Store(_LandsThenRefuses()), 'user-1', RequestContext.internal('test'))
+
+    _, created = await fs.put_json_with_version(PATH, {'n': 1}, if_version=None)
+    assert created == (await fs.get_json_with_version(PATH))[1]
+    _, written = await fs.put_json_with_version(PATH, {'n': 2}, if_version=created)
+    assert (await fs.get_json_with_version(PATH)) == ({'n': 2}, written)
+
+    # Another writer's bytes in place are a real conflict
+    plain = FileStore(Store(MemoryStore()), 'user-1', RequestContext.internal('test'))
+    await plain.put_json(PATH, {'who': 'other'})
+    _, theirs = await plain.get_json_with_version(PATH)
+    await plain.put_json(PATH, {'who': 'other again'})
+    with pytest.raises(VersionMismatchError):
+        await plain.put_json(PATH, {'who': 'mine'}, if_version=theirs)
+    with pytest.raises(VersionMismatchError):
+        await plain.put_json(PATH, {'who': 'mine'}, if_version=None)
+
+
+@pytest.mark.asyncio
+async def test_a_versioned_read_names_the_callers_path_when_absent_and_is_bounded_like_read(fs, monkeypatch):
+    from ai.account import file_store
+
+    with pytest.raises(StorageNotFoundError) as missing:
+        await fs.get_json_with_version(PATH)
+    assert str(missing.value) == f'File not found: {PATH}', 'the path as the caller sent it, not the physical one'
+
+    await fs.put_json(PATH, {'big': 'x' * 64})
+    monkeypatch.setattr(file_store, 'MAX_READ_SIZE', 32)
+    with pytest.raises(StorageError, match='exceeds 32 bytes'):
+        await fs.get_json_with_version(PATH)

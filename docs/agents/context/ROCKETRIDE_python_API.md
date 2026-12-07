@@ -724,7 +724,7 @@ Every account has a private server-side file store. The `fs_*` methods give hand
 
 ### File & Directory Operations
 
-- `async fs_delete(path: str) -> None` — delete a file.
+- `async fs_delete(path: str, *, if_version: Any = ANY_VERSION) -> None` — delete a file; with `if_version` (a version string), only while the file is at that version (else `STORE_VERSION_MISMATCH`, nothing deleted). `if_version=None` is refused with `ValueError` ("must be absent" is a write's condition only).
 - `async fs_list_dir(path: str = '') -> Dict[str, Any]` — list immediate children of a directory (default: account root). Returns `{'entries': [{'name', 'type', 'size'?, 'modified'?}], 'count'}`; file entries include `size` (bytes) and `modified` (epoch timestamp).
 - `async fs_mkdir(path: str) -> None` — create a directory.
 - `async fs_rmdir(path: str, *, recursive: bool = False) -> None` — remove a directory. `recursive=True` deletes contents; otherwise a non-empty directory raises `RuntimeError`.
@@ -740,11 +740,25 @@ These handle open/read-loop/close internally:
 - `async fs_read_string(path: str, encoding: str = 'utf-8') -> str` — read a whole file as a decoded string.
 - `async fs_write_string(path: str, text: str, encoding: str = 'utf-8') -> None` — write a string to a file.
 - `async fs_read_json(path: str) -> Any` — read and parse a JSON file.
-- `async fs_write_json(path: str, obj: Any) -> None` — write an object as pretty-printed JSON.
+- `async fs_write_json(path: str, obj: Any, if_version: Any = ANY_VERSION) -> None` — write an object as pretty-printed JSON; `if_version` as below.
+- `async fs_read_json_versioned(path: str) -> VersionedJson` — read with the version of exactly what was read: `VersionedJson(value, version, versioned)`.
+- `async fs_write_json_versioned(path: str, obj: Any, if_version: Any = ANY_VERSION) -> JsonWrite` — write and return `JsonWrite(version, versioned)`.
 
 ```python
 await client.fs_write_json('configs/settings.json', {'threshold': 0.8})
 url = await client.fs_get_url('configs/settings.json', expires_in=600)
+```
+
+**Write only if unchanged.** Read with `fs_read_json_versioned`, then pass `if_version=read.version` to `fs_write_json` / `fs_write_json_versioned` (or `fs_delete`): the server's storage refuses the write atomically when another writer changed the file in between, raising `CommandException` with `e.code == 'STORE_VERSION_MISMATCH'` (nothing written; read again and decide). `if_version=None` writes only while no file is there; leaving it out (`ANY_VERSION`) is the unconditional write. The version is an **opaque string** (ETag, modification time): compare it for equality only, never parse it. `versioned` is `False` when the server predates versions (it also ignores `if_version`); a write whose `version` is `None` while `versioned` is `True` had none to tell, so read the version again before the next conditional write. `VersionedJson`, `JsonWrite` and `ANY_VERSION` import from `rocketride`.
+
+```python
+read = await client.fs_read_json_versioned('configs/settings.json')
+try:
+    await client.fs_write_json_versioned('configs/settings.json', {**read.value, 'threshold': 0.9}, if_version=read.version)
+except CommandException as e:
+    if e.code != 'STORE_VERSION_MISMATCH':
+        raise
+    # changed by someone else since the read: nothing was written
 ```
 
 ## 7. Templates & Run Logs
@@ -1422,7 +1436,7 @@ DAPException                      (base; wraps DAP error responses)
 
 Every `DAPException` also exposes the packet's structured fields, so a caller classifies a failure without matching the message (written for people, and reworded at will):
 
-- `code`: the server's machine-readable code (`TASK_NOT_REGISTERED`, `TASK_COMPLETED`, `TASK_ENV_CHANGED`, `NODE_NOT_ENTITLED`, ...), or `None`.
+- `code`: the server's machine-readable code (`TASK_NOT_REGISTERED`, `TASK_COMPLETED`, `TASK_ENV_CHANGED`, `NODE_NOT_ENTITLED`, `STORE_VERSION_MISMATCH` for a conditional store write or delete whose file moved on, ...), or `None`.
 - `hint`: troubleshooting text the SDK attached for a developer, or `None`.
 - `names`: a tuple of strings the error names, empty when the packet carries none. `TASK_ENV_CHANGED` carries the `ROCKETRIDE_*` variables whose values differ (never a value), so a UI can list them.
 

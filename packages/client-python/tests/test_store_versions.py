@@ -35,9 +35,8 @@ import asyncio
 
 import pytest
 
-from rocketride import RocketRideClient
+from rocketride import ANY_VERSION, JsonWrite, RocketRideClient, VersionedJson
 from rocketride.core.exceptions import CommandException
-from rocketride.mixins.store import VersionedJson
 
 
 def _client(*answers):
@@ -64,25 +63,33 @@ def test_a_versioned_read_asks_for_the_version_and_passes_it_through():
 
     read = asyncio.run(client.fs_read_json_versioned('.staging/app/manifest.json'))
 
-    assert read == VersionedJson({'rev': 'r1'}, '"0x8D"')
-    value, version = read
-    assert (value, version) == ({'rev': 'r1'}, '"0x8D"'), 'unpacks as a pair'
+    assert read == VersionedJson({'rev': 'r1'}, '"0x8D"', True)
+    value, version, versioned = read
+    assert (value, version, versioned) == ({'rev': 'r1'}, '"0x8D"', True), 'unpacks as a tuple'
     assert client.sent == [{'subcommand': 'fs_get_json', 'path': '.staging/app/manifest.json', 'withVersion': True}]
 
 
 def test_a_server_that_predates_versions_reads_as_no_version():
     client = _client(_ok({'value': {'rev': 'r1'}}), _ok({'bytesWritten': 12}))
 
-    assert asyncio.run(client.fs_read_json_versioned('a.json')) == VersionedJson({'rev': 'r1'}, None)
-    assert asyncio.run(client.fs_write_json_versioned('a.json', {}, if_version='v1')) is None
+    assert asyncio.run(client.fs_read_json_versioned('a.json')) == VersionedJson({'rev': 'r1'}, None, False)
+    assert asyncio.run(client.fs_write_json_versioned('a.json', {}, if_version='v1')) == JsonWrite(None, False)
+
+
+def test_a_null_version_from_a_server_with_versions_is_not_a_server_without_them():
+    """The KEY carries the capability: a create whose bytes could not be read back answers null, never 'no versions'."""
+    client = _client(_ok({'bytesWritten': 2, 'version': None}), _ok({'value': {}, 'version': None}))
+
+    assert asyncio.run(client.fs_write_json_versioned('a.json', {}, if_version=None)) == JsonWrite(None, True)
+    assert asyncio.run(client.fs_read_json_versioned('a.json')) == VersionedJson({}, None, True)
 
 
 def test_a_write_sends_if_version_only_when_given():
     client = _client(*[_ok({'bytesWritten': 2, 'version': None})] * 2, *[_ok({'bytesWritten': 2, 'version': 'v2'})] * 2)
 
     asyncio.run(client.fs_write_json('a.json', {}))
-    assert asyncio.run(client.fs_write_json_versioned('a.json', {})) is None
-    assert asyncio.run(client.fs_write_json_versioned('a.json', {}, if_version='v1')) == 'v2'
+    assert asyncio.run(client.fs_write_json_versioned('a.json', {})) == JsonWrite(None, True)
+    assert asyncio.run(client.fs_write_json_versioned('a.json', {}, if_version='v1')) == JsonWrite('v2', True)
     assert asyncio.run(client.fs_write_json('a.json', {}, if_version=None)) is None
 
     assert client.sent == [
@@ -103,6 +110,16 @@ def test_a_delete_sends_if_version_only_when_given():
         {'subcommand': 'fs_delete', 'path': 'a.json'},
         {'subcommand': 'fs_delete', 'path': 'a.json', 'ifVersion': 'v1'},
     ]
+
+
+def test_a_delete_refuses_none_which_for_a_write_means_must_be_absent():
+    """One meaning per value: left out is unconditional for both calls; None means 'must be absent' for a write only."""
+    client = _client()
+
+    with pytest.raises(ValueError, match='leave it out for an unconditional delete'):
+        asyncio.run(client.fs_delete('a.json', if_version=None))
+    assert client.sent == [], 'nothing sent'
+    assert repr(ANY_VERSION) == 'ANY_VERSION'
 
 
 @pytest.mark.parametrize(
