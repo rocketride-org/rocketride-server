@@ -132,13 +132,21 @@ The rules (all of them):
 9. **A small request always gets in.** The listener charges each request
    frame to the pool while it holds it (``service``). A frame the pool, or
    its org's cap, cannot take is charged instead to a fixed reserve beside
-   the pool, :data:`REQUEST_RESERVE_BYTES`, when its charge is at most
-   :data:`REQUEST_RESERVE_FRAME_BYTES` (a cursor's fetch or close charges a
-   few KiB), each org holding at most :data:`REQUEST_RESERVE_SHARE` of it
-   (:meth:`DoorMemory.reserve_request`). So a node can still close a
-   cursor, read its parked pages, or be told in words why its next rows
+   the pool, :data:`REQUEST_RESERVE_BYTES`, when the frame's whole charge
+   there is at most :data:`REQUEST_RESERVE_FRAME_BYTES` (a cursor's fetch
+   or close charges a few KiB), each org holding at most
+   :data:`REQUEST_RESERVE_SHARE` of it (:meth:`DoorMemory.reserve_request`).
+   Once decoded, such a frame is run only when it frees memory or reads
+   what is held (``service.RESERVE_COMMANDS``: a cursor's fetch or close, a
+   commit or rollback, a handle's close, a parked page); any other request
+   is answered as memory under its own seq and never run, so nothing
+   waits on the pool while holding the reserve. So a node can still close
+   a cursor, read its parked pages, or be told in words why its next rows
    cannot come while the pool is full. A frame neither takes closes its
-   connection.
+   connection. Shutting every org out of the reserve takes 1 /
+   :data:`REQUEST_RESERVE_SHARE` orgs (four) each at its part, each with
+   that many such requests in flight: the pool's sybil limit (below),
+   stated for the reserve.
 
 The bound: one identity (org, person or owner) holds at most its cap, so
 the rest of the pool (three quarters by default) stays for everyone else,
@@ -147,7 +155,8 @@ takes 1 / share identities each at its cap (four by default), for as long
 as their statements run; a write's statement has no ceiling of its own.
 That is the sybil limit, the account layer's to stop, stated; the
 operator sizes the pool for the identities that must work at once
-(``RR_DOORS_MEMORY_BYTES`` = cap x that number).
+(``RR_DOORS_MEMORY_BYTES`` = cap x that number). What the doors hold in
+all is the pool and the 16 MiB request reserve beside it (rule 9).
 
 The numbers: one operation reserves at most
 :data:`OPERATION_CEILING`, 384 MiB (a cursor's full 64 MiB page and the

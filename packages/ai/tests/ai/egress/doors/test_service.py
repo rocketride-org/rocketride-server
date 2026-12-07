@@ -1013,7 +1013,7 @@ def test_a_request_frame_is_charged_to_the_pool_until_answered_and_one_it_cannot
     # payload is read (twice its length: the frame and what it decodes to) and given back once it is answered; a small
     # one the pool refuses takes the request reserve; one neither holds is answered as memory and the connection
     # closes, its bytes never read
-    from ai.egress.doors.service import FRAME_CHARGE, FRAME_TOO_LARGE, decoded_charge
+    from ai.egress.doors.service import FRAME_CHARGE, FRAME_TOO_LARGE, RESERVE_REFUSED, decoded_charge
 
     async def run():
         rig = Rig(tmp_path)
@@ -1052,27 +1052,121 @@ def test_a_request_frame_is_charged_to_the_pool_until_answered_and_one_it_cannot
             assert calls == [('reserve', party, size), ('reserve', party, decoded), ('release', party, size + decoded)]
             assert calls[0][1].startswith('engine:')
 
-            # The pool refuses the next frame: a small one takes the request reserve beside it (memory rule 9), is
-            # answered, and gives the reserve back
+            # The pool refuses the next frames: each small one is charged to the request reserve beside it (memory
+            # rule 9). A request that would wait on the pool (an open) is answered as memory under its own seq, never
+            # run, the connection kept; a request that frees memory (a handle's close) is run; the reserve is given
+            # back after each
+            reserved = []
+            take, give = memory.reserve_request, memory.release_request
             monkeypatch.setattr(memory, 'reserve_parked', lambda party, size, **kw: False)
-            replies = await _exchange(
-                port, [{'seq': 0, 'command': 'gw.hello', 'arguments': {'token': 'token-1'}}, opening]
+            monkeypatch.setattr(
+                memory, 'reserve_request', lambda party, size: reserved.append(('reserve', size)) or take(party, size)
             )
-            assert replies[1]['success'] is True
+            monkeypatch.setattr(
+                memory, 'release_request', lambda party, size: reserved.append(('release', size)) or give(party, size)
+            )
+            closing = {'seq': 2, 'command': 'gw.close', 'arguments': {'correlationId': 'c1', 'handle': 'no-such'}}
+            replies = await _exchange(
+                port, [{'seq': 0, 'command': 'gw.hello', 'arguments': {'token': 'token-1'}}, opening, closing]
+            )
+            assert replies[1]['seq'] == 1 and replies[1]['success'] is False
+            assert replies[1]['body']['error'] == {'class': 'memory', 'message': RESERVE_REFUSED}
+            # The close, sent on the same connection after the refusal, was read and run: the connection stayed open
+            assert replies[2]['seq'] == 2, 'the connection stayed open after the refusal'
+            assert replies[2]['body'].get('error', {}).get('class') != 'memory', 'the close was run'
             for _ in range(50):
                 if memory.request_reserve_used == 0:
                     break
                 await asyncio.sleep(0.01)
             assert memory.request_reserve_used == 0
+            message = encode_message(opening)[4:]
+            assert reserved[:3] == [
+                ('reserve', FRAME_CHARGE * len(message)),
+                ('reserve', decoded_charge(message)),
+                ('release', FRAME_CHARGE * len(message) + decoded_charge(message)),
+            ]
 
             # The mutation pair: the reserve refuses it too: answered as memory, the connection closed
             monkeypatch.setattr(memory, 'reserve_request', lambda party, size: False)
             replies = await _exchange(
-                port, [{'seq': 0, 'command': 'gw.hello', 'arguments': {'token': 'token-1'}}, opening]
+                port, [{'seq': 0, 'command': 'gw.hello', 'arguments': {'token': 'token-1'}}, closing]
             )
             assert replies[1]['success'] is False
             assert replies[1]['body']['error'] == {'class': 'memory', 'message': FRAME_TOO_LARGE}
             assert replies[-1] is None
+        finally:
+            server.close()
+
+    asyncio.run(run())
+
+
+def test_a_frame_split_between_the_pool_and_the_request_reserve_gives_each_back_its_own_part(tmp_path, monkeypatch):
+    # The pool takes the frame's length charge and refuses its decoded charge, which the reserve takes; once the close
+    # is answered, the pool gets back the first part and the reserve the second
+    from ai.egress.doors.service import FRAME_CHARGE, decoded_charge
+
+    async def run():
+        rig = Rig(tmp_path)
+        memory = rig.service._memory
+        given: List[Any] = []
+        take, give_pool, give_reserve = memory.reserve_parked, memory.release_parked, memory.release_request
+        answers = iter([True, False])
+        monkeypatch.setattr(
+            memory, 'reserve_parked', lambda party, size, **kw: next(answers, True) and take(party, size, **kw)
+        )
+        monkeypatch.setattr(
+            memory,
+            'release_parked',
+            lambda party, size, **kw: given.append(('pool', size)) or give_pool(party, size, **kw),
+        )
+        monkeypatch.setattr(
+            memory, 'release_request', lambda party, size: given.append(('reserve', size)) or give_reserve(party, size)
+        )
+        server = await asyncio.start_server(rig.service.serve, '127.0.0.1', 0)
+        port = server.sockets[0].getsockname()[1]
+        hello = {'seq': 0, 'command': 'gw.hello', 'arguments': {'token': 'token-1'}}
+        # The hello is read before the frame loop, so its own frame takes nothing from the pool
+        closing = {'seq': 1, 'command': 'gw.close', 'arguments': {'correlationId': 'c1', 'handle': 'no-such'}}
+        try:
+            level = memory.used
+            replies = await _exchange(port, [hello, closing])
+            assert replies[1]['seq'] == 1
+            for _ in range(50):
+                if len(given) == 2:
+                    break
+                await asyncio.sleep(0.01)
+            message = encode_message(closing)[4:]
+            assert sorted(given) == [('pool', FRAME_CHARGE * len(message)), ('reserve', decoded_charge(message))]
+            assert memory.used == level and memory.request_reserve_used == 0
+        finally:
+            server.close()
+
+    asyncio.run(run())
+
+
+def test_one_frames_charge_to_the_request_reserve_is_bounded_as_a_whole_not_per_part(tmp_path, monkeypatch):
+    # A close carrying ~20 KB: its length charge (~40 KB) fits the reserve's per-frame bound, its decoded charge on top
+    # does not, so the frame is refused, though each part alone is under the bound
+    from ai.egress.doors.memory import REQUEST_RESERVE_FRAME_BYTES
+    from ai.egress.doors.service import FRAME_CHARGE, FRAME_TOO_LARGE, decoded_charge
+
+    async def run():
+        rig = Rig(tmp_path)
+        memory = rig.service._memory
+        monkeypatch.setattr(memory, 'reserve_parked', lambda party, size, **kw: False)
+        server = await asyncio.start_server(rig.service.serve, '127.0.0.1', 0)
+        port = server.sockets[0].getsockname()[1]
+        hello = {'seq': 0, 'command': 'gw.hello', 'arguments': {'token': 'token-1'}}
+        closing = {'seq': 1, 'command': 'gw.close', 'arguments': {'correlationId': 'c1', 'handle': 'x' * 20_000}}
+        message = encode_message(closing)[4:]
+        first, second = FRAME_CHARGE * len(message), decoded_charge(message)
+        assert first <= REQUEST_RESERVE_FRAME_BYTES and second <= REQUEST_RESERVE_FRAME_BYTES
+        assert first + second > REQUEST_RESERVE_FRAME_BYTES
+        try:
+            replies = await _exchange(port, [hello, closing])
+            assert replies[1]['body']['error'] == {'class': 'memory', 'message': FRAME_TOO_LARGE}
+            assert replies[-1] is None
+            assert memory.request_reserve_used == 0
         finally:
             server.close()
 

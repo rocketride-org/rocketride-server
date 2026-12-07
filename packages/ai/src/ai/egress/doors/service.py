@@ -208,7 +208,7 @@ from .backend import (
     Target,
 )
 from .charge import Charge, Reply, release_reply
-from .memory import MEMORY, DoorMemory, short_of
+from .memory import MEMORY, REQUEST_RESERVE_FRAME_BYTES, DoorMemory, short_of
 from .targets import TargetResolver
 from ..identity import EngineRef, IdentityError
 
@@ -408,6 +408,20 @@ _CANCEL_THREADS = 'rr-doors-cancel'
 
 #: The command prefix of each door's operations.
 _PREFIXES = (('gw.db.', 'database'), ('gw.vec.', 'vector'), ('gw.graph.', 'graph'))
+
+#: The requests a frame charged to the request reserve may carry (memory rule 9): what frees memory or reads what is
+#: held (a cursor's next rows or its close, a transaction's end, a handle's close, a parked page), never a request
+#: that would then wait on the pool for memory of its own.
+RESERVE_COMMANDS = frozenset(
+    {'gw.close', 'gw.page'}
+    | {f'{prefix}{op}' for prefix, _ in _PREFIXES for op in ('cursor_fetch', 'cursor_close', 'commit', 'rollback')}
+)
+
+#: The refusal of any other request the reserve carried: answered under its own seq, never run, the connection kept.
+RESERVE_REFUSED = (
+    'The server is short of memory for database door requests, so this request was not run. This is temporary: '
+    'send it again'
+)
 
 #: The kind of a refusal of a handle the listener no longer holds for this request (rocketlib reopens on it).
 KIND_HANDLE_GONE = 'handle_gone'
@@ -1163,6 +1177,12 @@ class DoorsService:
                     except FrameError:
                         return
                     del raw
+                    # The request reserve keeps only what frees memory or reads what is held (memory rule 9): any
+                    # other request it carried is answered as memory under its own seq, never run, and the
+                    # connection stays open; the finally gives the charge back
+                    if charged[1] and header.get('command') not in RESERVE_COMMANDS:
+                        await self._write(writer, written, _error(header.get('seq'), 'memory', RESERVE_REFUSED))
+                        continue
                     task = asyncio.ensure_future(self._serve_one(engine, header, data, writer, written))
                     handed = True
                     del header, data
@@ -1206,7 +1226,8 @@ class DoorsService:
         if self._memory.reserve_parked(party, size, owner=owner):
             charged[0] += size
             return True
-        if self._memory.reserve_request(party, size):
+        # The reserve's per-frame bound is the frame's whole charge there, both its parts
+        if charged[1] + size <= REQUEST_RESERVE_FRAME_BYTES and self._memory.reserve_request(party, size):
             charged[1] += size
             return True
         return False
