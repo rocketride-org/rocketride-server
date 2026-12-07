@@ -703,48 +703,35 @@ async def test_azure_atomic_write_takes_its_new_version_from_the_uploads_answer(
 
 
 @pytest.mark.asyncio
-async def test_azure_atomic_write_whose_answer_was_lost_is_committed_once(
+async def test_azure_atomic_write_retries_a_request_that_never_reached_the_service_into_a_plain_conflict(
     azure_store, azure_mocks, service_request_error, no_wait
 ):
-    """The upload commits, its answer is lost, and the retry's condition fails: the blob holds this write, so it is not a conflict."""
-    _, mock_blob = azure_mocks
-    data = '{"nextVersion": 3}'
-    mock_blob.upload_blob.side_effect = [service_request_error('reset after commit'), Exception('ConditionNotMet')]
-    mock_blob.download_blob.return_value = SimpleNamespace(
-        readall=lambda: data.encode('utf-8'), properties=SimpleNamespace(etag='"v2"')
-    )
+    from ai.account.store import VersionMismatchError
 
-    assert await azure_store.write_file_atomic('meta.json', data, expected_version='v1') == 'v2'
+    _, mock_blob = azure_mocks
+    mock_blob.upload_blob.side_effect = [service_request_error('no route'), Exception('ConditionNotMet')]
+
+    with pytest.raises(VersionMismatchError):
+        await azure_store.write_file_atomic('meta.json', '{"nextVersion": 3}', expected_version='v1')
     assert mock_blob.upload_blob.call_count == 2
 
 
 @pytest.mark.asyncio
-async def test_azure_atomic_write_against_a_different_concurrent_write_is_still_a_conflict(
-    azure_store, azure_mocks, service_request_error, no_wait
+async def test_azure_atomic_write_refused_over_another_writers_equal_bytes_is_still_a_conflict(
+    azure_store, azure_mocks
 ):
-    """Another writer's different bytes after a lost answer: VersionMismatchError, as before."""
-    from ai.account.store import VersionMismatchError
-
-    _, mock_blob = azure_mocks
-    mock_blob.upload_blob.side_effect = [service_request_error('reset'), Exception('ConditionNotMet')]
-    mock_blob.download_blob.return_value = SimpleNamespace(
-        readall=lambda: b'{"nextVersion": 4}', properties=SimpleNamespace(etag='"v3"')
-    )
-
-    with pytest.raises(VersionMismatchError):
-        await azure_store.write_file_atomic('meta.json', '{"nextVersion": 3}', expected_version='v1')
-
-
-@pytest.mark.asyncio
-async def test_azure_atomic_write_conflict_with_an_unreadable_blob_is_a_conflict(azure_store, azure_mocks):
+    """Nothing is replayed after a possible commit, so a refused condition is another writer's version, whatever it holds."""
     from ai.account.store import VersionMismatchError
 
     _, mock_blob = azure_mocks
     mock_blob.upload_blob.side_effect = Exception('ConditionNotMet')
-    mock_blob.download_blob.side_effect = Exception('BlobNotFound')
+    mock_blob.download_blob.return_value = SimpleNamespace(
+        readall=lambda: b'{}', properties=SimpleNamespace(etag='"v2"')
+    )
 
     with pytest.raises(VersionMismatchError):
         await azure_store.write_file_atomic('meta.json', '{}', expected_version='v1')
+    mock_blob.download_blob.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -761,13 +748,15 @@ async def test_azure_atomic_write_whose_version_lookup_fails_is_not_retried(
     assert mock_blob.upload_blob.call_count == 1
 
 
-#: Each retried method with each transport error it retries; the conditional create retries only the SDK's
-#: never-sent error (test_azure_create_if_absent_*)
+#: The retried methods that are not idempotent: retried only on the SDK's never-sent error (test_azure_*_lost_*)
+_NOT_IDEMPOTENT = frozenset({'write_file_atomic', 'write_bytes_if_absent', 'delete_file', 'move_file'})
+
+#: Each retried method with each transport error it retries
 _EXHAUSTED = [
     pytest.param(*retried, kind, id=f'{retried[0]}-{kind}')
     for retried in _RETRIED
     for kind in ('sdk', 'connection', 'timeout')
-    if retried[0] != 'write_bytes_if_absent' or kind == 'sdk'
+    if retried[0] not in _NOT_IDEMPOTENT or kind == 'sdk'
 ]
 
 
@@ -830,3 +819,58 @@ async def test_azure_create_if_absent_of_a_blob_already_there_is_false(azure_sto
     mock_blob.upload_blob.side_effect = Exception('BlobAlreadyExists')
 
     assert await azure_store.write_bytes_if_absent('claim.json', b'{}') is False
+
+
+#: Each non-idempotent method, the request after which the service may have acted, and the method's arguments
+_LOST = [
+    ('write_file_atomic', 'upload_blob', ('meta.json', '{}', 'v1')),
+    ('write_bytes_if_absent', 'upload_blob', ('claim.json', b'{}')),
+    ('delete_file', 'delete_blob', ('a.txt',)),
+    ('move_file', 'start_copy_from_url', ('a.txt', 'b.txt')),
+    ('move_file', 'delete_blob', ('a.txt', 'b.txt')),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('kind', ['response', 'connection', 'timeout'])
+@pytest.mark.parametrize(('method', 'call', 'args'), _LOST, ids=[f'{m}-{c}' for m, c, _ in _LOST])
+async def test_a_lost_answer_to_a_non_idempotent_azure_request_is_never_replayed(
+    azure_store, azure_mocks, service_response_error, no_wait, method, call, args, kind
+):
+    """CodeRabbit round 3 on #3785: a replay could delete, overwrite or copy what another writer put there meanwhile."""
+    error = {'response': service_response_error, 'connection': ConnectionError, 'timeout': TimeoutError}[kind]
+    _, mock_blob = azure_mocks
+    mock_blob.start_copy_from_url.return_value = {'copy_status': 'success'}
+    mock_blob.exists.return_value = True  # a blob is at the path: a delete cannot be settled by looking
+    getattr(mock_blob, call).side_effect = error('reset after the request')
+
+    with pytest.raises(StorageError, match='the outcome is unknown'):
+        await getattr(azure_store, method)(*args)
+    assert getattr(mock_blob, call).call_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('kind', ['response', 'connection', 'timeout'])
+async def test_a_delete_whose_answer_was_lost_is_done_when_the_path_is_absent(
+    azure_store, azure_mocks, service_response_error, no_wait, kind
+):
+    """An unknown outcome on a path that is now absent is the delete done: delete_file returns None, as any delete."""
+    error = {'response': service_response_error, 'connection': ConnectionError, 'timeout': TimeoutError}[kind]
+    _, mock_blob = azure_mocks
+    mock_blob.delete_blob.side_effect = error('reset after the delete')
+    mock_blob.exists.return_value = False
+
+    assert await azure_store.delete_file('a.txt') is None
+    assert mock_blob.delete_blob.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_a_delete_whose_path_cannot_be_looked_at_after_a_lost_answer_is_an_unknown_outcome(
+    azure_store, azure_mocks, service_response_error, no_wait
+):
+    _, mock_blob = azure_mocks
+    mock_blob.delete_blob.side_effect = service_response_error('reset')
+    mock_blob.exists.side_effect = service_response_error('reset again')
+
+    with pytest.raises(StorageError, match='the outcome is unknown'):
+        await azure_store.delete_file('a.txt')

@@ -46,20 +46,38 @@ def _never_sent(error: BaseException) -> bool:
     return isinstance(error, ServiceRequestError)
 
 
-def _retried(method):
+#: What a failure that may have followed the service carrying out the request reads as
+OUTCOME_UNKNOWN = 'the outcome is unknown'
+
+
+def _retried(method=None, *, idempotent: bool = True):
     """
     A store method retried on a transient failure, whose last transient failure is the store's error.
 
-    An attempt that fails with a connection or timeout error (``_transient_errors``) is retried with exponential
-    backoff, up to ``STORE_MAX_RETRY_ATTEMPTS`` attempts. When the last attempt fails that way too, the failure is
-    raised as ``StorageError``, outside the retry. A caller that carries on past one file's store error
-    (``FileStore.rmdir``, a directory's ``rename``) then gets one, as for any other failure, instead of an SDK
-    or built-in transport error that stops it. The retry stays reachable as the method's ``retry``.
+    An IDEMPOTENT method (a read, a list, an unconditional overwrite with the same bytes) is retried on any
+    connection or timeout error (``_transient_errors``): doing it twice is doing it once. Any other method (a
+    conditional create, a versioned write, a delete, a move) is retried only on the error that means its request
+    never reached the service (``_never_sent``). After any other transport failure the service may have carried
+    the request out, and a replay could act on what another writer put there meanwhile (delete it, overwrite it,
+    answer that this call created nothing): that failure is raised at once as ``StorageError`` naming
+    :data:`OUTCOME_UNKNOWN`.
+
+    Retries back off exponentially, up to ``STORE_MAX_RETRY_ATTEMPTS`` attempts. When the last attempt fails that
+    way too, the failure is raised as ``StorageError``, outside the retry. A caller that carries on past one
+    file's store error (``FileStore.rmdir``, a directory's ``rename``) then gets one, as for any other failure,
+    instead of an SDK or built-in transport error that stops it. The retry stays reachable as the method's
+    ``retry``.
+
+    Args:
+        method: The method (when used without arguments).
+        idempotent: Whether doing the method twice is the same as doing it once.
     """
+    if method is None:
+        return functools.partial(_retried, idempotent=idempotent)
     attempts = retry(
         stop=stop_after_attempt(STORE_MAX_RETRY_ATTEMPTS),
         wait=wait_exponential(multiplier=1, min=1),
-        retry=retry_if_exception(_is_transient),
+        retry=retry_if_exception(_is_transient if idempotent else _never_sent),
         reraise=True,
     )(method)
 
@@ -68,7 +86,15 @@ def _retried(method):
         try:
             return await attempts(*args, **kwargs)
         except _transient_errors() as e:
-            raise StorageError(f'Azure {method.__name__} failed after {STORE_MAX_RETRY_ATTEMPTS} attempts: {e}') from e
+            if idempotent or _never_sent(e):
+                raise StorageError(
+                    f'Azure {method.__name__} failed after {STORE_MAX_RETRY_ATTEMPTS} attempts: {e}'
+                ) from e
+            target = args[1] if len(args) > 1 else ''
+            raise StorageError(
+                f'Azure {method.__name__} of {target} failed in transit, after the service may have carried it out: '
+                f'{OUTCOME_UNKNOWN} ({e})'
+            ) from e
 
     return run
 
@@ -230,7 +256,7 @@ class AzureBlobStore(IStore):
                 raise StorageNotFoundError(f'File not found: {filename}')
             raise StorageError(f'Failed to read file {filename} from Azure: {e}') from e
 
-    @_retried
+    @_retried(idempotent=False)
     async def write_file_atomic(self, filename: str, data: str, expected_version: Optional[str] = None) -> str:
         """
         Write data to Azure Blob atomically with ETag check.
@@ -281,40 +307,16 @@ class AzureBlobStore(IStore):
         except _transient_errors():
             raise
         except Exception as e:
+            # A versioned write is never replayed after a possible commit (_retried), so a refused condition is
+            # always another writer's version, even one holding the same bytes
             if 'ConditionNotMet' in str(e) or 'PreconditionFailed' in str(e):
-                committed = await self._committed_etag(blob_client, data)
-                if committed is not None:
-                    return committed
                 raise VersionMismatchError(
                     filename=filename,
                     expected_version=expected_version,
                 ) from e
             raise StorageError(f'Failed to write file {filename} to Azure: {e}') from e
 
-    @staticmethod
-    async def _committed_etag(blob_client, data: str) -> Optional[str]:
-        """
-        The blob's ETag when it already holds exactly ``data``; None otherwise.
-
-        A conditional upload refused with ConditionNotMet may be this call's own retry: an earlier attempt's upload
-        committed and its answer was lost (a transport error after the commit), so the blob moved past the expected
-        version by this very write. When the blob's bytes equal ``data``, the write is taken as committed and the
-        blob's current ETag returned. The bytes can also be equal because another writer stored the same bytes;
-        the caller is then told the blob's current version, which is true either way, and the content is the one
-        it meant to store. Different bytes are a real conflict, as is a blob that cannot be read here (None: the
-        caller raises VersionMismatchError).
-        """
-        try:
-            downloader = await asyncio.to_thread(blob_client.download_blob)
-            content = await asyncio.to_thread(downloader.readall)
-        except Exception:
-            return None
-        if content != data.encode('utf-8'):
-            return None
-        etag = getattr(getattr(downloader, 'properties', None), 'etag', None)
-        return str(etag).strip('"') if etag else None
-
-    @_retried
+    @_retried(idempotent=False)
     async def write_bytes_if_absent(self, filename: str, data: bytes) -> bool:
         """
         Create a blob holding ``data`` only when none has the name, atomically.
@@ -342,11 +344,8 @@ class AzureBlobStore(IStore):
                 # 2. A blob with the name is left as it is
                 if getattr(e, 'error_code', None) == 'BlobAlreadyExists' or 'BlobAlreadyExists' in str(e):
                     return False
-                # 3. A transport failure after which the upload may have been stored is not retried: the retry
-                # would find this call's own blob and answer that it created nothing. Only a request that never
-                # reached the service is sent again
-                if _is_transient(e) and not _never_sent(e):
-                    raise StorageError(f'Creating {filename} in Azure failed in transit: the outcome is unknown') from e
+                # 3. Any other failure is the store's; a transport failure after which the upload may have been
+                # stored is never replayed (_retried): a replay would find this call's own blob and answer False
                 raise
             return True
 
@@ -357,12 +356,17 @@ class AzureBlobStore(IStore):
         except Exception as e:
             raise StorageError(f'Failed to create file {filename} in Azure: {e}') from e
 
-    @_retried
+    @_retried(idempotent=False)
     async def delete_file(self, filename: str, expected_version: Optional[str] = None) -> None:
         """
         Delete file from Azure Blob with optional ETag check.
 
-        Uses Azure's conditional delete with if-match for atomicity.
+        Uses Azure's conditional delete with if-match for atomicity. A delete is never replayed after a failure
+        that may have followed the service deleting the blob (``_retried``): during the backoff another writer may
+        create a new blob at the path, which the replay would delete. Such a failure is settled by looking: a path
+        that is now absent is the delete done, and this returns None as any delete does; a path that holds a blob
+        is :data:`OUTCOME_UNKNOWN` (this call's delete may not have happened, or may have been followed by another
+        writer's blob), raised as ``StorageError``.
         """
         try:
             client = self._get_client()
@@ -401,7 +405,17 @@ class AzureBlobStore(IStore):
                 delete_kwargs['etag'] = expected_version
                 delete_kwargs['match_condition'] = 'IfMatch'
 
-            await asyncio.to_thread(lambda: blob_client.delete_blob(**delete_kwargs))
+            try:
+                await asyncio.to_thread(lambda: blob_client.delete_blob(**delete_kwargs))
+            except Exception as e:
+                if not _is_transient(e) or _never_sent(e):
+                    raise
+                # The service may have deleted it: an absent path is the delete done, anything else is unknown
+                if await self._absent(blob_client):
+                    return
+                raise StorageError(
+                    f'Azure delete_file of {filename} failed in transit and a blob is at the path: {OUTCOME_UNKNOWN}'
+                ) from e
 
         except _transient_errors():
             raise
@@ -415,12 +429,23 @@ class AzureBlobStore(IStore):
                 ) from e
             raise StorageError(f'Failed to delete file {filename} from Azure: {e}') from e
 
-    @_retried
+    @staticmethod
+    async def _absent(blob_client) -> bool:
+        """Whether no blob is at the client's path now; False when that cannot be told (a failed look)."""
+        try:
+            return not await asyncio.to_thread(blob_client.exists)
+        except Exception:
+            return False
+
+    @_retried(idempotent=False)
     async def move_file(self, src: str, dst: str) -> None:
         """Move a blob onto ``dst``, replacing it if it exists.
 
         The copy is server-side and the destination is replaced only once it completes, so a
-        failure leaves the old blob as it was. The status is checked rather than assumed.
+        failure leaves the old blob as it was. The status is checked rather than assumed. A move is
+        never replayed after a failure that may have followed the copy or the delete (``_retried``):
+        another writer may have recreated the source meanwhile, which a replay would copy over the
+        destination and delete. Such a failure is ``StorageError`` naming :data:`OUTCOME_UNKNOWN`.
 
         Args:
             src: Source path, relative to the container prefix.
