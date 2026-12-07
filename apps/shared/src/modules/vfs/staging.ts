@@ -628,41 +628,46 @@ export class StagingStore implements IStagingStore {
 	 * stored is deleted, none stored means nothing to delete, another tab's is
 	 * refused (StagingConflictError) and the caller keeps its layers.
 	 *
-	 * The blobs go only once the manifest is deleted or proven absent: any
-	 * other failure of the delete is refused (StagingConflictError, retryable)
-	 * before they are touched, and the store checks again next time.
+	 * The blobs go only once THIS sweep deleted the manifest. A manifest proven
+	 * absent (before the delete, or by its refusal or not-found) means nothing
+	 * of this store's is left to delete: the sweep deletes nothing more, not the
+	 * manifest path and not the blobs, since another tab may have created a
+	 * manifest and its blobs since that read. Blobs it leaves behind are orphans,
+	 * harmless until the next load's sweep. Any other failure of the delete is
+	 * refused (StagingConflictError, retryable) before anything else is touched,
+	 * and the store checks again next time.
 	 */
 	async sweep(): Promise<void> {
 		// step: same settle-recovered tail as persist()
 		const run = this.chain.then(async () => {
 			// step: nothing of this store's is stored; whatever is there belongs to another tab
 			if (this.seenRev === null && this.attemptedRev === undefined) return;
-			const unknownCreate = this.seenRev === null;
 			const client = this.client();
 			// step: an unverified store deletes only the manifest it last saw (R450): a delete
 			// would otherwise take another tab's newer changes with it. Holding that manifest's
 			// version, the delete itself is conditioned on it; holding none, it re-reads first
 			if (this.needsCheck()) {
 				const stored = await this.verifyBeforeWrite(client, true);
-				// step: a create whose outcome was unknown, and nothing stored: it never landed, nothing to delete
-				if (unknownCreate && stored === null) {
-					this.seenVersion = null;
-					return;
-				}
+				// step: proven absent (an unknown create that never landed, or a delete retried after its answer
+				// was lost): nothing of this store's is stored. Nothing more is deleted, the blobs neither: another
+				// tab may have created a manifest and its blobs since the read
+				if (stored === null) return this.sweptNothingLeft();
 			}
 			const ifVersion = typeof this.seenVersion === 'string' ? this.seenVersion : undefined;
 			try {
 				await client.fsDelete(this.manifestPath(), ifVersion === undefined ? undefined : { ifVersion });
 			} catch (err) {
 				// step: refused (the manifest moved on, or is gone: a conditional delete of a file gone is refused
-				// too): only a manifest proven gone lets the sweep go on; anything else deletes nothing
-				if (versionMismatch(err)) await this.settleRefusedDelete(client);
-				else if (!provenAbsent(err)) {
-					// step: the delete may not have happened: keep what this store saw, check again next time
-					this.seenVersion = undefined;
-					this.verified = false;
-					throw new StagingConflictError(UNCHECKED);
+				// too): a manifest proven gone ends the sweep with nothing more deleted; anything else is refused
+				if (versionMismatch(err)) {
+					await this.settleRefusedDelete(client);
+					return this.sweptNothingLeft();
 				}
+				if (provenAbsent(err)) return this.sweptNothingLeft();
+				// step: the delete may not have happened: keep what this store saw, check again next time
+				this.seenVersion = undefined;
+				this.verified = false;
+				throw new StagingConflictError(UNCHECKED);
 			}
 			this.seenRev = null;
 			this.seenVersion = null;
@@ -676,6 +681,17 @@ export class StagingStore implements IStagingStore {
 		});
 		this.chain = run.catch(() => undefined);
 		return run;
+	}
+
+	/**
+	 * Ends a sweep that proved the manifest absent: nothing of this store's is
+	 * stored, so it holds none, and nothing more is deleted (blobs left behind
+	 * are orphans, removed by the next load's sweep).
+	 */
+	private sweptNothingLeft(): void {
+		this.seenRev = null;
+		this.seenVersion = null;
+		this.attemptedRev = undefined;
 	}
 
 	/**

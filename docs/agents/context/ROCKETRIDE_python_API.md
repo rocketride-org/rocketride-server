@@ -749,16 +749,19 @@ await client.fs_write_json('configs/settings.json', {'threshold': 0.8})
 url = await client.fs_get_url('configs/settings.json', expires_in=600)
 ```
 
-**Write only if unchanged.** Read with `fs_read_json_versioned`, then pass `if_version=read.version` to `fs_write_json` / `fs_write_json_versioned` (or `fs_delete`): the server's storage refuses the write atomically when another writer changed the file in between, raising `CommandException` with `e.code == 'STORE_VERSION_MISMATCH'` (this request wrote nothing; an earlier request whose answer was lost may already have written the file: read again and decide). On a filesystem store the check holds among the writers that take the store's lock, which the versioned calls do; an unconditional write from an older client is not ordered against it. `if_version=None` writes only while no file is there; leaving it out (`ANY_VERSION`) is the unconditional write. The version is an **opaque string** (ETag, modification time): compare it for equality only, never parse it. `versioned` is `False` when the server predates versions (it also ignores `if_version`); a write whose `version` is `None` while `versioned` is `True` had none to tell, so read the version again before the next conditional write. `VersionedJson`, `JsonWrite` and `ANY_VERSION` import from `rocketride`.
+**Write only if unchanged.** Read with `fs_read_json_versioned`, then pass `if_version=read.version` to `fs_write_json` / `fs_write_json_versioned` (or `fs_delete`): the server's storage refuses the write atomically when another writer changed the file in between, raising `CommandException` with `e.code == 'STORE_VERSION_MISMATCH'` (the refused attempt wrote nothing; an earlier request whose answer was lost, or on S3 an earlier attempt of the same call, may already have stored the bytes and another writer may since have replaced them: read again and decide). On a filesystem store the check holds among the writers that take the store's lock, which the versioned calls do; an unconditional write from an older client is not ordered against it. `if_version=None` is only for creating a file that must not exist yet (it writes only while no file is there), and a write conditions on a version string only; leaving it out (`ANY_VERSION`) is the unconditional write. The version is an **opaque string** (ETag, modification time): compare it for equality only, never parse it. `versioned` is `False` when the server predates versions (it also ignores `if_version`); a write whose `version` is `None` while `versioned` is `True` had none to tell, so read the version again before the next conditional write. `VersionedJson`, `JsonWrite` and `ANY_VERSION` import from `rocketride`.
 
 ```python
 read = await client.fs_read_json_versioned('configs/settings.json')
+# Only a version string conditions the write: None would ask for a create, and a server without versions ignores it
+if not isinstance(read.version, str):
+    raise RuntimeError('no version to write against: read again, or stop')
 try:
     await client.fs_write_json_versioned('configs/settings.json', {**read.value, 'threshold': 0.9}, if_version=read.version)
 except CommandException as e:
     if e.code != 'STORE_VERSION_MISMATCH':
         raise
-    # changed by someone else since the read: this request wrote nothing
+    # changed by someone else since the read: the refused attempt wrote nothing
 ```
 
 ## 7. Templates & Run Logs

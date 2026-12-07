@@ -791,15 +791,17 @@ const summary = await client.fsReadJson<{ total: number }>('reports/summary.json
 const url = await client.fsGetUrl('reports/summary.json', 600);
 ```
 
-**Write only if unchanged.** Read with `fsReadJsonVersioned`, then pass `ifVersion: version` to `fsWriteJson` / `fsWriteJsonVersioned` (or `fsDelete`): the server's storage refuses the write atomically when another writer changed the file in between, throwing `CommandException` with `code === 'STORE_VERSION_MISMATCH'` (this request wrote nothing; an earlier request whose answer was lost may already have written the file: read again and decide). On a filesystem store the check holds among the writers that take the store's lock, which the versioned calls do; an unconditional write from an older client is not ordered against it. `ifVersion: null` writes only while no file is there; leaving it out is the unconditional write. The version is an **opaque string** (ETag, modification time): compare it for equality only, never parse it. A server that predates versions answers none (`version` absent from the read, `undefined` from the write) and ignores `ifVersion`; a write returning `null` came from a server with versions that had none to tell, so read the version again before the next conditional write.
+**Write only if unchanged.** Read with `fsReadJsonVersioned`, then pass `ifVersion: version` to `fsWriteJson` / `fsWriteJsonVersioned` (or `fsDelete`): the server's storage refuses the write atomically when another writer changed the file in between, throwing `CommandException` with `code === 'STORE_VERSION_MISMATCH'` (the refused attempt wrote nothing; an earlier request whose answer was lost, or on S3 an earlier attempt of the same call, may already have stored the bytes and another writer may since have replaced them: read again and decide). On a filesystem store the check holds among the writers that take the store's lock, which the versioned calls do; an unconditional write from an older client is not ordered against it. `ifVersion: null` is only for creating a file that must not exist yet (it writes only while no file is there), and a write conditions on a version string only; leaving it out is the unconditional write. The version is an **opaque string** (ETag, modification time): compare it for equality only, never parse it. A server that predates versions answers none (`version` absent from the read, `undefined` from the write) and ignores `ifVersion`; a write returning `null` came from a server with versions that had none to tell, so read the version again before the next conditional write.
 
 ```typescript
 const { value, version } = await client.fsReadJsonVersioned<{ total: number }>('reports/summary.json');
+// Only a version string conditions the write: absent makes it unconditional, null asks for a create
+if (typeof version !== 'string') throw new Error('no version to write against: read again, or stop');
 try {
 	await client.fsWriteJsonVersioned('reports/summary.json', { total: value.total + 1 }, { ifVersion: version });
 } catch (err) {
 	if (!(err instanceof CommandException) || err.code !== 'STORE_VERSION_MISMATCH') throw err;
-	// changed by someone else since the read: this request wrote nothing
+	// changed by someone else since the read: the refused attempt wrote nothing
 }
 ```
 

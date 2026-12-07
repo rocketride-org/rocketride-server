@@ -36,31 +36,40 @@ be overwritten.
 import { CommandException } from 'rocketride';
 
 const { value, version } = await client.fsReadJsonVersioned<{ debug: boolean }>('config/app.json');
+// Write conditionally only with a version string: absent (a server without versions) would make the write
+// unconditional, and null would ask for a create of a file that is there. Stop, or read again, otherwise
+if (typeof version !== 'string') throw new Error('config/app.json has no version to write against');
 try {
 	const next = await client.fsWriteJsonVersioned('config/app.json', { ...value, debug: false }, { ifVersion: version });
 	// next: the file's new version, for the following write
 } catch (err) {
 	if (err instanceof CommandException && err.code === 'STORE_VERSION_MISMATCH') {
-		// someone else changed it: read again and decide; this request wrote nothing
+		// someone else changed it: read again and decide. The refused attempt wrote nothing
 	} else throw err;
 }
 ```
 
 - `ifVersion: 'version string'`: write only while the file is still at that version
   (a file that is gone is a mismatch too).
-- `ifVersion: null`: write only while no file is there (create once).
+- `ifVersion: null`: only to create a file that must not exist yet (create once).
 - Left out: the write is unconditional, as `fsWriteJson` always was.
 - `fsDelete(path, { ifVersion })` deletes only while the file is at that version (a
   file that is gone is a mismatch too). On S3 this is a version check followed by the
   delete, not one atomic step: a writer that replaces the file between the two can have
   its file deleted.
 
-`STORE_VERSION_MISMATCH` speaks for the refused request only: this request wrote (or
-deleted) nothing. An earlier request whose answer was lost may already have written
-the file, so read it again before deciding.
+`STORE_VERSION_MISMATCH` speaks for the refused attempt only: that attempt wrote (or
+deleted) nothing. It does not prove the caller's bytes were never written: an earlier
+request whose answer was lost, or on S3 an earlier attempt of the same call (a retry
+after a transport failure), may already have stored them, and another writer may
+since have replaced them. Read the file again before deciding.
 
 A version is an **opaque string** (an object store's ETag, a file's modification
-time): compare it for equality only, never parse it. A server that predates
+time): compare it for equality only, never parse it. On the filesystem backend the
+version is the file's modification time: on a volume that keeps coarse times (FAT,
+exFAT, some network shares), a file deleted and created again within one tick can
+carry the deleted file's version, and a write holding that version is then accepted.
+A server that predates
 versions answers none: `version` is then absent from the read, the write returns
 `undefined`, and `ifVersion` is ignored (the write is unconditional). A write that
 returns `null` came from a server with versions that had none to tell for that

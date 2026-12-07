@@ -52,7 +52,9 @@ function mismatch(path: string): Error {
  * Every write moves the path's version on (a counter that survives deletes). `between` runs once, inside the next
  * manifest write, before it is checked: the other tab's write that lands in the window. `loseNextAnswer` stores the next
  * manifest write and then fails it in transit (a lost answer); `failNextDelete` fails the next manifest delete in transit,
- * deleting nothing. A conditional delete of a file gone is a mismatch, as the server answers it.
+ * deleting nothing; `loseNextDeleteAnswer` deletes and then fails in transit. `afterNextManifestRead` runs work (another
+ * tab's) after the next manifest read has taken its answer, before the caller acts on it. A conditional delete of a file
+ * gone is a mismatch, as the server answers it.
  */
 function versionedStore(): {
 	client: RocketRideClient;
@@ -65,6 +67,8 @@ function versionedStore(): {
 	unreadableCreates: (on: boolean) => void;
 	loseNextAnswer: () => void;
 	failNextDelete: () => void;
+	loseNextDeleteAnswer: () => void;
+	afterNextManifestRead: (work: () => Promise<void>) => void;
 } {
 	const files = new Map<string, string>();
 	const versions = new Map<string, number>();
@@ -73,6 +77,8 @@ function versionedStore(): {
 	let createsUnreadable = false;
 	let answerLost = false;
 	let deleteFails = false;
+	let deleteAnswerLost = false;
+	let afterRead: (() => Promise<void>) | undefined;
 	let reads = 0;
 	let writes = 0;
 	const put = (path: string, text: string): string => {
@@ -112,8 +118,21 @@ function versionedStore(): {
 			return JSON.parse(read(path));
 		},
 		fsReadJsonVersioned: async (path: string) => {
-			if (path.endsWith('manifest.json')) reads += 1;
-			return { value: JSON.parse(read(path)), version: current(path)! };
+			if (!path.endsWith('manifest.json')) return { value: JSON.parse(read(path)), version: current(path)! };
+			reads += 1;
+			// step: the answer is taken now; the other tab's work lands after it, before the caller acts on it
+			const work = afterRead;
+			afterRead = undefined;
+			let answer: { value: unknown; version: string } | undefined;
+			let failure: unknown;
+			try {
+				answer = { value: JSON.parse(read(path)), version: current(path)! };
+			} catch (err) {
+				failure = err;
+			}
+			if (work) await work();
+			if (answer === undefined) throw failure;
+			return answer;
 		},
 		fsWriteJsonVersioned: writeJson,
 		fsWriteJson: async (path: string, value: unknown, options?: { ifVersion?: string | null }) => void (await writeJson(path, value, options)),
@@ -127,6 +146,10 @@ function versionedStore(): {
 				if (current(path) !== options.ifVersion) throw mismatch(path);
 			} else read(path);
 			files.delete(path);
+			if (deleteAnswerLost && path.endsWith('manifest.json')) {
+				deleteAnswerLost = false;
+				throw new Error('connection lost');
+			}
 		},
 		fsReadMany: async (paths: string[]) => paths.map((path) => (files.has(path) ? { ok: true, data: new TextEncoder().encode(files.get(path)) } : { ok: false })),
 		fsWriteString: async (path: string, text: string) => void put(path, text),
@@ -148,6 +171,8 @@ function versionedStore(): {
 		unreadableCreates: (on) => void (createsUnreadable = on),
 		loseNextAnswer: () => void (answerLost = true),
 		failNextDelete: () => void (deleteFails = true),
+		loseNextDeleteAnswer: () => void (deleteAnswerLost = true),
+		afterNextManifestRead: (work) => void (afterRead = work),
 	};
 }
 
@@ -450,4 +475,31 @@ test('a discard after a create whose answer was lost deletes that manifest; one 
 	await other.persist([layer('other', 'b.ts', 'theirs')]);
 	await assert.rejects(lost.sweep(), refusedWithReload);
 	assert.deepEqual(await storedIds('versions-lost-create-other'), ['other']);
+});
+
+test('a sweep retried after its delete landed but lost the answer deletes nothing: a manifest and blob another tab created since its read stay', async (t) => {
+	const store = versionedStore();
+	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => store.client);
+	const scope = 'versions-retried-sweep';
+	const mine = new StagingStore('test.app', scope);
+	await mine.load();
+	await mine.persist([layer('mine', 'a.ts', 'mine')]);
+
+	// step: the conditional delete lands, its answer is lost: the sweep is refused and must be retried
+	store.loseNextDeleteAnswer();
+	await assert.rejects(mine.sweep(), refusedUnchecked);
+	assert.equal(store.exists(`.staging/test.app/${scope}/manifest.json`), false, 'the delete landed');
+
+	// step: the retry reads the manifest absent; another tab creates its manifest and blob right after that read
+	store.afterNextManifestRead(async () => {
+		const other = new StagingStore('test.app', scope);
+		await other.load();
+		await other.persist([layer('other', 'b.ts', 'theirs')]);
+	});
+	await mine.sweep();
+
+	const stored = await new StagingStore('test.app', scope).load();
+	assert.deepEqual(stored?.map((l) => l.id), ['other'], "the other tab's manifest stands");
+	const theirs = stored?.[0]?.entries.get('b.ts');
+	assert.equal(theirs?.kind === 'write' ? theirs.content : undefined, 'theirs', 'and its blob: the staged file loads');
 });

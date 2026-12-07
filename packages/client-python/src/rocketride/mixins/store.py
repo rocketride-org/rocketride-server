@@ -197,7 +197,7 @@ class StoreMixin(DAPClient):
             ValueError: ``if_version`` is None or not a version string.
             CommandException: The delete failed; ``code`` is
                 ``STORE_VERSION_MISMATCH`` when the file is at another version
-                or gone (this request deleted nothing).
+                or gone (the refused attempt deleted nothing).
         """
         self._validate_store_path(path)
         if if_version is not ANY_VERSION and (not isinstance(if_version, str) or not if_version):
@@ -463,8 +463,10 @@ class StoreMixin(DAPClient):
         Raises:
             CommandException: The write failed; ``code`` is
                 ``STORE_VERSION_MISMATCH`` when the ``if_version`` condition
-                did not hold (this request wrote nothing; an earlier request
-                whose answer was lost may already have written the file).
+                did not hold. The refused attempt wrote nothing; an earlier
+                request whose answer was lost, or on S3 an earlier attempt of
+                the same call, may already have stored the bytes, and another
+                writer may since have replaced them.
         """
         await self.fs_write_json_versioned(path, obj, if_version)
 
@@ -478,9 +480,11 @@ class StoreMixin(DAPClient):
             if_version: Left out, the write replaces whatever is there (as
                 ``fs_write_json`` always has). A version string (as
                 ``fs_read_json_versioned`` returned it): only while the file
-                is still at that version. None: only while no file is there.
-                The server decides atomically. The version is an OPAQUE
-                string: compare it for equality only, never parse it.
+                is still at that version. None: only while no file is there,
+                for creating a file that must not exist yet (a version read as
+                None is no version to condition on: read again, or stop). The
+                server decides atomically. The version is an OPAQUE string:
+                compare it for equality only, never parse it.
 
         Returns:
             ``JsonWrite(version, versioned)``. ``version`` is the new version,
@@ -494,8 +498,10 @@ class StoreMixin(DAPClient):
         Raises:
             CommandException: The write failed; ``code`` is
                 ``STORE_VERSION_MISMATCH`` when the ``if_version`` condition
-                did not hold (this request wrote nothing; an earlier request
-                whose answer was lost may already have written the file).
+                did not hold. The refused attempt wrote nothing; an earlier
+                request whose answer was lost, or on S3 an earlier attempt of
+                the same call, may already have stored the bytes, and another
+                writer may since have replaced them.
         """
         self._validate_store_path(path)
         if if_version is ANY_VERSION:

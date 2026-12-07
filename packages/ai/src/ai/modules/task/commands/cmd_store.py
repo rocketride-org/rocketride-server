@@ -77,8 +77,10 @@ def _version_mismatch(path: str, verb: str) -> TaskError:
 
     The stored version is never in it (nor the physical path the backend's
     error names): the caller reads the file again to see what stands. It
-    speaks for this request only: an earlier request whose answer was lost
-    may already have written the file.
+    speaks for the refused attempt only: an earlier request whose answer was
+    lost, or on S3 an earlier attempt of the same call (a retry after a
+    transport failure), may already have stored the caller's bytes, and
+    another writer may since have replaced them.
 
     Args:
         path: The path as the caller sent it.
@@ -86,8 +88,10 @@ def _version_mismatch(path: str, verb: str) -> TaskError:
     """
     return TaskError(
         TaskError.STORE_VERSION_MISMATCH,
-        f'{path} was not {verb} by this request: it changed since it was read (another writer replaced, created or '
-        f'deleted it; an earlier request whose answer was lost may have written it). Read it again to see what stands.',
+        f'{path} was not {verb} by the refused attempt: it changed since it was read (another writer replaced, '
+        f'created or deleted it). An earlier request whose answer was lost, or an earlier attempt of this call, may '
+        f'already have stored these bytes, and another writer may since have replaced them. Read it again to see '
+        f'what stands.',
     )
 
 
