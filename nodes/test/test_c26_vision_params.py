@@ -518,11 +518,10 @@ THREADED_DRIVERS = {'llm_vision_openai', 'llm_vision_gemini', 'llm_vision_ollama
 #: each with the proxy's URL for its connection type
 EGRESS_DRIVERS = {
     'llm_vision_openai': 'http://127.0.0.1:7480/h/openai/v1',
-    'llm_vision_mistral': 'http://127.0.0.1:7480/h/mistral',
 }
 
 #: The drivers whose IGlobal passes the key of the node's connection
-KEY_DRIVERS = {'llm_vision_gemini'}
+KEY_DRIVERS = {'llm_vision_gemini', 'llm_vision_mistral'}
 
 
 def _driver_chat(driver: types.ModuleType, node: str, config):
