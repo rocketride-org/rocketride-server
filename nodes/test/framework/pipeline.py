@@ -151,6 +151,53 @@ def _global_definitions() -> Dict[str, Any]:
     return definitions
 
 
+def _is_secret_field(node: Any, field: str) -> bool:
+    """
+    Whether ``field`` (a short config name) is a secret setting of ``node``: a local or shared definition of that name.
+
+    Each candidate definition resolves as the engine's lookup resolves it: a local definition is merged over a
+    shared one of the same name, and a ``base`` chain is followed to its end, each layer over the one it names.
+    So a local ``{"base": "demo.apikey"}`` is secret when ``demo.apikey`` is, though it carries no flag itself.
+    """
+    local = (node.property_definitions or {}) if node else {}
+    shared = _global_definitions()
+    names = [name for name in (*local, *shared) if name.split('.')[-1] == field]
+    for name in dict.fromkeys(names):
+        definition = _resolved_definition(name, local, shared)
+        if isinstance(definition, dict) and 'secret' in definition:
+            return definition.get('secret') is True
+    return False
+
+
+def _resolved_definition(name: str, local: Dict[str, Any], shared: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """
+    One definition as the engine resolves it: the local one over a shared one of that name, its ``base`` chain followed.
+
+    Members merge shallowly, each layer over the one it names (enough for the flags read here). A chain that
+    names a definition twice, or an unknown one, stops where it is.
+    """
+
+    def lookup(key: str) -> Optional[Dict[str, Any]]:
+        layers = [d for d in (shared.get(key), local.get(key)) if isinstance(d, dict)]
+        return {k: v for layer in layers for k, v in layer.items()} if layers else None
+
+    definition = lookup(name)
+    followed = {name}
+    while isinstance(definition, dict) and isinstance(definition.get('base'), str):
+        base_name = definition['base']
+        base = lookup(base_name) if base_name not in followed else None
+        if base is None:
+            break
+        followed.add(base_name)
+        definition = {**base, **{k: v for k, v in definition.items() if k != 'base'}}
+    return definition
+
+
+def _declares(node: Any, field: str) -> bool:
+    """Whether ``node``'s own ``propertyDefinitions`` define a setting whose short name is ``field``."""
+    return any(name.split('.')[-1] == field for name in ((node.property_definitions or {}) if node else {}))
+
+
 def _set_path(config: Dict[str, Any], path: str, value: Any) -> None:
     """Store ``value`` at dotted ``path`` inside ``config``, creating the groups on the way."""
     target = config
@@ -330,16 +377,29 @@ class PipelineBuilder:
         #   avoidMocks=true + requires=[…]     → env vars only (real API)
         #   MOCK unset + requires=[…]          → env vars only (real SDK)
         #
-        # A node whose service declares a credential takes none of these: its
-        # key is the connection the runner adds (``test.connection``).
+        # A node whose service declares a credential takes no mock placeholder
+        # and no SECRET field from these: its key is the connection the runner
+        # adds (``test.connection``). Its plain settings (an owner, a
+        # workspace) still come from ``requires``, which the node
+        # needs in either mode.
         creds: Dict[str, Any] = {}
-        if profile and not (node and node.credentials):
-            if os.environ.get('RR_MOCK') and not self.config.avoid_mocks and provider in _LLM_MOCK_CREDENTIALS:
+        declares_credential = bool(node and node.credentials)
+        if profile:
+            if (
+                not declares_credential
+                and os.environ.get('RR_MOCK')
+                and not self.config.avoid_mocks
+                and provider in _LLM_MOCK_CREDENTIALS
+            ):
                 creds.update(_LLM_MOCK_CREDENTIALS[provider])
             if self.config.requires:
                 for env_var in self.config.requires:
                     val = os.environ.get(env_var)
                     field = _parse_credential_env_var(env_var, provider)
+                    # A secret field is the connection's; a field the node no longer declares
+                    # (moved into its connection) would be refused as unknown
+                    if declares_credential and field and (_is_secret_field(node, field) or not _declares(node, field)):
+                        continue
                     if val and field:
                         creds[field] = val
         # Path-addressed shape (plan section 5.6.2): the selector value only when
