@@ -509,7 +509,7 @@ def test_a_global_that_never_ran_begin_global_names_the_missing_lock(instance):
     process. ``with None:`` on its own raises "'NoneType' object does not
     support the context manager protocol", which names neither the attribute
     nor the call that creates it — and on the answers lane ``writeAnswers``
-    reduces any exception to one log line, so that is all an operator would
+    then reduced any exception to one log line, so that is all an operator would
     ever see.
     """
     iglobal = instance.IGlobal
@@ -1145,8 +1145,8 @@ def test_a_supplied_id_is_dropped_before_a_refresh_and_bound_after(instance):
     counter simply moves it. PostgreSQL renders the same column as ``id
     SERIAL``, whose sequence is advanced only by rows that take the DEFAULT: a
     bound ``id`` of 501 leaves the sequence at 3, and the next row that omits
-    ``id`` collides on the primary key. ``writeAnswers`` logs that failure and
-    drops the batch. Curating ``id`` into the auto-create map, so both maps
+    ``id`` collides on the primary key, and the batch fails. Curating ``id``
+    into the auto-create map, so both maps
     agree, is the fix for that and is a product decision, not this PR's; the
     test exists so the deferral is visible rather than only commented.
     """
@@ -1315,7 +1315,7 @@ def test_insert_leaves_an_explicit_null_generated_key_to_the_database(instance):
     mapper or a row round-tripped out of another table emits every schema key,
     so it writes ``{'id': None}`` for a key it has no value for. Binding that
     NULL is a not-null violation against Postgres' ``id SERIAL NOT NULL``, and
-    a silent one -- ``writeAnswers`` only logs. MySQL and SQLite generate a
+    one that fails the batch. MySQL and SQLite generate a
     value instead, which is why the column list, not the stored row, is what
     this asserts.
     """
@@ -1346,8 +1346,8 @@ def test_insert_reads_an_explicit_null_on_a_not_null_default_as_omitted(instance
     Same sender, same reason as the generated-key rule above -- an upstream
     LLM or JSON-mapper node emits every schema key and writes null for the
     ones it has no value for. Binding that NULL is a not-null violation, and
-    on the answers lane ``writeAnswers`` only logs, so the batch disappears
-    with one line. SQLite accepts the DEFAULT for an omitted column, which is
+    on the answers lane it fails the whole batch. SQLite accepts the DEFAULT
+    for an omitted column, which is
     why the compiled column list, not just the stored row, is asserted.
     """
     iglobal = instance.IGlobal
@@ -1432,8 +1432,8 @@ def test_insert_leaves_a_new_not_null_default_column_to_the_database(instance):
     COLUMN created_at ... NOT NULL DEFAULT ...; the tool description tells it
     to call refresh_schema, so the next batch rebuilds the map by reflection
     and now holds created_at as well. Binding an explicit NULL there overrides
-    the server default and violates NOT NULL -- and writeAnswers only logs, so
-    the batch that worked before the DDL now vanishes with one log line.
+    the server default and violates NOT NULL, so
+    the batch that worked before the DDL now fails.
     """
     iglobal = instance.IGlobal
     iglobal.table = 'answers'
@@ -1510,8 +1510,7 @@ def test_insert_omits_a_text_primary_key_a_trigger_might_fill(instance):
     A ``CHAR(36)``/``uuid`` primary key populated by a ``BEFORE INSERT`` trigger
     reflects exactly like a text key nobody fills in, because reflection reads
     columns and not triggers. The node used to refuse such a row before the
-    transaction opened, so the trigger never ran and -- on the answers lane,
-    where ``writeAnswers`` only logs -- the whole batch vanished with one line.
+    transaction opened, so the trigger never ran and the whole batch failed.
     Now the column is simply left out of the statement, which is what lets the
     trigger (or a default the reflection missed) supply it. SQLite cannot set a
     column from a trigger, so what it demonstrates here is the omission itself:

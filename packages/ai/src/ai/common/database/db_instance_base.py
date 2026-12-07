@@ -1455,10 +1455,21 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
         # _insertData expects.
         rows = [dict(zip(headers, row)) for row in items]
 
+        # A failed batch fails the lane: the caller is told, and inside a
+        # transaction only the batch rolled back (its savepoint), so the caller
+        # decides whether to commit what it wrote before it.
         try:
             self._insertData(rows)
         except Exception as e:
             error(f'Error inserting table data: {e}')
+            if _isDbFailure(e):
+                # A raw driver error no formatter has read (the connect, a reflection): its text can name the host
+                raise RuntimeError(
+                    f'Insert into "{self.IGlobal.table}" failed (details are in the engine log)'
+                ) from None
+            # This module's own errors (the insert's sentence, a table that could not be created, the
+            # pipe connection's transaction errors and their code) reach the caller as they are
+            raise
 
     def writeAnswers(self, answer: Answer) -> None:
         """Handle incoming structured answer data — extract JSON rows and insert."""
@@ -1468,10 +1479,19 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
             debug('No items to insert.')
             return
 
+        # Fails the lane on a failed batch, as writeTable does
         try:
             self._insertData(items)
         except Exception as e:
             error(f'Error in writeAnswers: {e}')
+            if _isDbFailure(e):
+                # A raw driver error no formatter has read (the connect, a reflection): its text can name the host
+                raise RuntimeError(
+                    f'Insert into "{self.IGlobal.table}" failed (details are in the engine log)'
+                ) from None
+            # This module's own errors (the insert's sentence, a table that could not be created, the
+            # pipe connection's transaction errors and their code) reach the caller as they are
+            raise
 
     # ------------------------------------------------------------------
     # Data insertion
@@ -1790,8 +1810,8 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
                         # is an upstream node, not a person: an LLM node or a
                         # JSON mapper emits every schema key, writing null for
                         # the ones it has no value for. Binding that NULL is a
-                        # not-null violation on Postgres and a silent one, since
-                        # `writeAnswers` only logs. (The `execute` tool is a
+                        # not-null violation on Postgres, and it would fail the
+                        # whole batch on the lane. (The `execute` tool is a
                         # different contract and is not affected: a person wrote
                         # that statement and their NULL is theirs.)
                         #

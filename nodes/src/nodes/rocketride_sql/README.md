@@ -160,11 +160,10 @@ violation -- omitting the column is the one shape that works for a default, a
 trigger and a generated key alike. Where nothing fills the key in, PostgreSQL
 refuses the row and every row of the batch is rolled back; the failure is
 raised as Insert into "<table>" failed: followed by the database's own primary
-message, with the statement echo stripped. On the answers lane that error is
-logged rather than returned to the caller, so check the server log when a batch
-does not land. SQLAlchemy emits a Python SAWarning (once per column per process
-under the default filter) for a statement that leaves a primary key unbound;
-that is expected here.
+message, with the statement echo stripped. The answers and table lanes raise
+that error too, so a batch that does not land fails the step. SQLAlchemy emits
+a Python SAWarning (once per column per process under the default filter) for a
+statement that leaves a primary key unbound; that is expected here.
 
 Database description is empty by default and is included as context when the
 node asks the LLM to write SQL. Change it when the database or table

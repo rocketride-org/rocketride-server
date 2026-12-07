@@ -109,7 +109,7 @@ If one URL of a source fails, a warning is logged and the rows from the other UR
 
 Every row from every source carries the same columns: the standard set (`source`, `platform`, `url`, `url_hash`, `title`, `author`, `published_at`, `score`, `comments`, `body`, `fetched_at`), followed by every `extra` key, every custom `fields` key, and `categories` when any feed source has no `fields`, in alphabetical order. Missing values are `null`. This matters because SQL `answers` ingestion creates the table from the first row it sees, and later drops any key the table does not have.
 
-When loading into `rocketride_sql` or `db_postgres`, it is best to create the target table yourself with `TEXT` columns. An auto-created table sizes text columns from the first batch only, so it can pick `VARCHAR(255)`, and a longer `title`, `url` or `body` later makes that batch's insert fail. The SQL node only logs that failure. It does not upsert, so deduplicate on `url_hash` when you copy rows out of the table.
+When loading into `rocketride_sql` or `db_postgres`, it is best to create the target table yourself with `TEXT` columns. An auto-created table sizes text columns from the first batch only, so it can pick `VARCHAR(255)`, and a longer `title`, `url` or `body` later makes that batch's insert fail, and the step with it. The SQL node does not upsert, so deduplicate on `url_hash` when you copy rows out of the table.
 
 #### Network limits
 
