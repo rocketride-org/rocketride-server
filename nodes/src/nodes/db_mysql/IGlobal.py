@@ -153,6 +153,21 @@ class IGlobal(DatabaseGlobalBase):
             )
         return context
 
+    def beginGlobal(self) -> None:
+        """Start as the base does; a start that fails disposes of its engine and removes its certificate files.
+
+        The engine calls no endGlobal for a start that fails, so the files a
+        failed start wrote (a client key among them) are removed here.
+        """
+        try:
+            super().beginGlobal()
+        except BaseException:
+            try:
+                self.endGlobal()
+            except Exception:
+                pass
+            raise
+
     def _build_connection_url(self, params: Dict[str, str]) -> str:
         """Never asked: the engine is opened on the node's fetched connection (:meth:`_open_engine`)."""
         raise RuntimeError(NO_CONNECTION)

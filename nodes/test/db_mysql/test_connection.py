@@ -40,23 +40,35 @@ def module(monkeypatch):
 
 
 class _Engine:
-    """Stand-in for the SQLAlchemy engine: its URL and its dispose."""
+    """Stand-in for the SQLAlchemy engine: its URL, its dispose, and a connect that fails when told to."""
 
-    def __init__(self, url):
+    def __init__(self, url, failure=None):
         self.url = url
+        self.failure = failure
         self.disposed = False
+
+    def connect(self):
+        raise self.failure
 
     def dispose(self):
         self.disposed = True
 
 
-def _node(module, server, logical_type='db_mysql'):
+class _Config(dict):
+    """The resolved node config: its keys, and the node's provider as ``config.node.provider``."""
+
+    def __init__(self, provider, **values):
+        super().__init__(values)
+        self.node = types.SimpleNamespace(provider=provider)
+
+
+def _node(module, server, logical_type='db_mysql', failure=None):
     """The node's IGlobal for one entry, with the stand-in as its server and a stand-in engine."""
 
     class _Global(module.IGlobal):
         def _create_engine(self, url, **kwargs):
             self.recorded = kwargs
-            return _Engine(url)
+            return _Engine(url, failure)
 
         @property
         def server(self):
@@ -64,7 +76,9 @@ def _node(module, server, logical_type='db_mysql'):
 
         @property
         def config(self):
-            return types.SimpleNamespace(node=types.SimpleNamespace(provider=logical_type))
+            return _Config(
+                logical_type, database='sales', table='orders', max_attempts=3, db_description='', allow_execute=False
+            )
 
     return _Global.__new__(_Global)
 
@@ -225,6 +239,29 @@ def test_a_client_certificate_is_loaded_and_end_global_removes_its_files(module,
 
     node.endGlobal()
     assert not any(os.path.exists(path) for path in files)
+
+
+def test_a_failed_start_disposes_of_its_engine_and_removes_its_files(module, root_ca):
+    from rocketlib.testing.credentials import StandInServer
+
+    cert, key = _certificate('writer', ca=False)
+    unreachable = ConnectionRefusedError('the database cannot be reached')
+    node = _node(module, StandInServer({'mysql': _fields(root_ca, sslcert=cert, sslkey=key)}), failure=unreachable)
+
+    written = []
+    pem_file = node._pem_file
+
+    def recorded(pem):
+        written.append(pem_file(pem))
+        return written[-1]
+
+    node._pem_file = recorded
+
+    with pytest.raises(ConnectionRefusedError):
+        node.beginGlobal()
+
+    assert len(written) == 2 and not any(os.path.exists(path) for path in written), 'the key is not left on disk'
+    assert node.engine is None and '_pem_files' not in node.__dict__
 
 
 def test_a_connection_with_no_tls_mode_connects_without_tls(module, root_ca):
