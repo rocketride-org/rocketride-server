@@ -24,25 +24,22 @@
 """
 Global (connection-level) state for the HydraDB database node.
 
-Reads the resolved config and builds the HydraDB REST client on the node's
-connection at the egress proxy. Building the client performs no network I/O.
-
-The node holds no key: its service declares a ``hydradb`` credential, so the
-server resolves the connection the caller's levels chose, and the client
-reaches HydraDB through the egress proxy, which writes the connection's key
-into each request. The endpoint is the connection's too: HydraDB's public API,
-or a private deployment at the connection's Custom endpoint.
+Reads the resolved config, fetches the node's ``hydradb`` connection when the
+pipeline starts and builds the HydraDB REST client from its key: HydraDB's
+public API, or a private deployment at the connection's Custom endpoint (with
+its CA, when it names one). Building the client performs no network I/O.
 """
 
 from __future__ import annotations
 
+import ssl
 from typing import Any, Optional
+
+import httpx
 
 from rocketlib import IGlobalBase
 
-from ai.egress.client import http_client
-
-from .hydradb_client import HydraDBClient
+from .hydradb_client import DEFAULT_BASE_URL, HydraDBClient
 
 
 class IGlobal(IGlobalBase):
@@ -57,7 +54,7 @@ class IGlobal(IGlobalBase):
     # ------------------------------------------------------------------
 
     def beginGlobal(self) -> None:
-        """Build the HydraDB client on the node's connection at the egress proxy (no network I/O here).
+        """Fetch the node's HydraDB connection and build the client from its key (no network I/O here).
 
         The schema marks the database required, so the resolver has refused a
         config without one. The collection and the result count are per-call
@@ -68,20 +65,27 @@ class IGlobal(IGlobalBase):
         environment still names a private deployment in HYDRA_DB_BASE_URL, which
         chose this node's endpoint before, is refused before launch by the
         server (task_engine ``CONST_ENGINE_ENV_REFUSALS``), never here.
-
-        Raises:
-            GatewayError: This engine has no egress proxy, or the node has no connection.
         """
         config = self.config
 
         self.database = config.database.strip()
 
-        # Step 1: the connection's URL and label at the proxy; no key is in either
-        credential = self.server.credential()
+        # The connection's key, and its private deployment and that deployment's CA when it names them
+        creds = self.server.credentials('hydradb')
+        fields = creds.fields
+        verify: Any = True
+        if fields.get('caCertificate'):
+            # The deployment's CA is trusted beside the usual roots, never instead of them
+            verify = ssl.create_default_context()
+            verify.load_verify_locations(cadata=fields['caCertificate'])
 
-        # Step 2: one httpx client carrying the proxy's hooks, its base URL the
-        # connection's at the proxy, shared by every call of this control
-        self._http_client = http_client(credential)
+        # One httpx client, its base URL the connection's endpoint and the key on every request, shared by every
+        # call of this control
+        self._http_client = httpx.Client(
+            base_url=(fields.get('customEndpoint') or DEFAULT_BASE_URL).rstrip('/'),
+            headers={'Authorization': f'Bearer {fields["apikey"]}'},
+            verify=verify,
+        )
         self.client = HydraDBClient(self.database, self._http_client)
 
     def endGlobal(self) -> None:
