@@ -45,15 +45,8 @@ dependencies.
 pip install rocketride
 ```
 
-> **Before the CLI release:** `rocketride diff` is not in a PyPI release yet —
-> 1.4.0 and earlier do not include it; the first release with it will be 1.5.0
-> or later. Until then install the client package from this
-> repository at a pinned commit — pip executes the source's build code, so pin a
-> full commit SHA rather than a branch:
->
-> ```bash
-> pip install "rocketride @ git+https://github.com/rocketride-org/rocketride-server@<full-commit-sha>#subdirectory=packages/client-python"
-> ```
+> `rocketride diff` is in `rocketride` 1.5.0 and later. Earlier releases answer
+> `invalid choice: 'diff'`; see [Upgrade](/operate/upgrading).
 
 ## Quickstart
 
@@ -353,7 +346,7 @@ nothing, so they compose into your own tooling.
 
 | Symptom | Cause / fix |
 | --- | --- |
-| `invalid choice: 'diff'` | The installed `rocketride` predates the subcommand — install from the repository at a pinned commit (see [Install](#install)). |
+| `invalid choice: 'diff'` | The installed `rocketride` predates the subcommand — run `pip install --upgrade rocketride` (needs 1.5.0 or later; see [Upgrade](/operate/upgrading)). |
 | Exits `2` with "Unknown git ref" | `--git` was given a ref this repository does not have. Fetch it first — in CI, check out with enough history (`fetch-depth: 0`) or fetch the base branch explicitly. |
 | Exits `2` with "duplicate component id" | Two components in one file share an `id`. That would silently hide every change to the shadowed node, so it is rejected rather than diffed. |
 | A canvas-only edit exits `0` and prints `Layout: changed` | Working as designed. Pass `--include-layout` to enumerate and count it. |

@@ -108,6 +108,7 @@ const SPINE = [
 			{ id: 'operate', label: 'Choose How to Run' },
 			{ id: 'operate/cloud', label: 'Cloud' },
 			{ id: 'operate/cloud-databases', label: 'Cloud Databases' },
+			{ id: 'operate/upgrading', label: 'Upgrade' },
 			{
 				label: 'Self-hosting',
 				items: [
