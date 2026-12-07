@@ -43,7 +43,7 @@ The collection is also a per-call parameter: a pipeline may expose it in its `pa
 
 ### Project ID
 
-The Google Cloud project whose Firestore database the node reads and writes. Left blank, the node takes the project the connection's service account key names (its `project_id`) when the pipeline starts. A start with neither fails with "Firestore: no Google Cloud project: set the node's Project ID". Saving the node never reads the connection, so a blank Project ID still warns in those words at save. The connection's service account must have access to this project.
+The Google Cloud project whose Firestore database the node reads and writes. Left blank, the node takes the project the connection's service account key names (its `project_id`) when the pipeline starts. A start with neither fails with "Firestore: no Google Cloud project: set the node's Project ID". Saving the node says nothing about a blank Project ID: saving never reads the connection, and a blank one is valid. The connection's service account must have access to this project.
 
 ### Database ID
 
@@ -115,8 +115,8 @@ accepted by Rod (2026-12-05); reaching the emulator through a connection is
 plan row R483.
 
 Saving the node never contacts Google, opens a connection or reads a key; it
-checks the configuration's shape, warns when the Project ID or the collection
-is blank, and leaves the rest to the start.
+checks the configuration's shape, warns when the collection is blank, and
+leaves the rest to the start (a blank Project ID included).
 
 ## Limitations
 
