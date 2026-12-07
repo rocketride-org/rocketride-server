@@ -45,8 +45,10 @@ time, never for the process. Each company's entry is therefore bounded by age
 
 import threading
 import time
+from http.cookiejar import DefaultCookiePolicy
 from collections import OrderedDict
 
+import requests
 from rocketlib import IGlobalBase
 
 # ==== Constants ==================================================================
@@ -60,10 +62,17 @@ MAX_AGE_SECONDS = 300
 
 
 class IGlobal(IGlobalBase):
-    """IGlobal for the Authoritative Overlay node: the per-CIK cache of public SEC submission metadata."""
+    """IGlobal for the Authoritative Overlay node: the SEC HTTP session and the per-CIK cache of public SEC submission metadata."""
+
+    session: requests.Session | None = None
 
     def beginGlobal(self):
-        """Create the empty submission cache and its lock."""
+        """Open the HTTP session every SEC request goes through, and create the empty submission cache and its lock."""
+        # The node, not the engine's environment, decides where its requests go
+        self.session = requests.Session()
+        self.session.trust_env = False
+        # The session may serve several callers: it keeps no cookie, so nothing of one call reaches the next
+        self.session.cookies.set_policy(DefaultCookiePolicy(allowed_domains=[]))
         self._lock = threading.Lock()
         self._submissions = OrderedDict()
 
@@ -99,6 +108,9 @@ class IGlobal(IGlobalBase):
             return cache
 
     def endGlobal(self):
-        """Drop every cached submission and the lock."""
+        """Close the HTTP session and drop every cached submission and the lock."""
+        if self.session is not None:
+            self.session.close()
+        self.session = None
         self._submissions = None
         self._lock = None

@@ -95,6 +95,7 @@ def _report_dates(payload: dict) -> dict[str, str]:
 
 
 def _load_submission_index(
+    session: requests.Session,
     cik: str,
     cache: dict[tuple[str, str], object] | None = None,
 ) -> tuple[dict[str, str], tuple[dict[str, str], ...]]:
@@ -103,7 +104,7 @@ def _load_submission_index(
     if cache is not None and cache_key in cache:
         return cast(tuple[dict[str, str], tuple[dict[str, str], ...]], cache[cache_key])
 
-    response = requests.get(
+    response = session.get(
         f'{_SUBMISSIONS_URL}/CIK{cik}.json',
         headers={'User-Agent': _SEC_USER_AGENT},
         timeout=10,
@@ -122,7 +123,9 @@ def _load_submission_index(
     return result
 
 
-def _load_submission_file(name: str, cache: dict[tuple[str, str], object] | None = None) -> dict[str, str]:
+def _load_submission_file(
+    session: requests.Session, name: str, cache: dict[tuple[str, str], object] | None = None
+) -> dict[str, str]:
     """Load current report dates from one SEC historical-submissions shard.
 
     The SEC can update a same-named shard as filings roll out of the recent
@@ -134,7 +137,7 @@ def _load_submission_file(name: str, cache: dict[tuple[str, str], object] | None
     if cache is not None and cache_key in cache:
         return cast(dict[str, str], cache[cache_key])
 
-    response = requests.get(
+    response = session.get(
         f'{_SUBMISSIONS_URL}/{name}',
         headers={'User-Agent': _SEC_USER_AGENT},
         timeout=10,
@@ -175,18 +178,19 @@ def _candidate_submission_files(files: tuple[dict[str, str], ...], accessions: s
 
 
 def _resolve_report_dates(
+    session: requests.Session,
     cik: str,
     accessions: set[str],
     cache: dict[tuple[str, str], object] | None = None,
 ) -> dict[str, str]:
     """Resolve only the filing accessions needed to scope the selected facts."""
-    recent, files = _load_submission_index(cik, cache)
+    recent, files = _load_submission_index(session, cik, cache)
     resolved = {accession: recent[accession] for accession in accessions if accession in recent}
     missing = accessions - resolved.keys()
     for name in _candidate_submission_files(files, set(missing)):
         if not missing:
             break
-        older = _load_submission_file(name, cache)
+        older = _load_submission_file(session, name, cache)
         for accession in tuple(missing):
             if accession in older:
                 resolved[accession] = older[accession]
@@ -265,8 +269,13 @@ def query_sec(
     cik: str,
     filters: dict | None = None,
     submission_cache: dict[tuple[str, str], object] | None = None,
+    *,
+    session: requests.Session,
 ):
     """Query the US SEC EDGAR company-concept API for a us-gaap concept.
+
+    Every request goes through ``session``, the HTTP session the node's IGlobal
+    opened at start.
 
     Returns the list of values that match `filters`, or None if the query fails.
     An empty list means the query succeeded but nothing matched the period scope.
@@ -283,7 +292,7 @@ def query_sec(
     headers = {'User-Agent': _SEC_USER_AGENT}
 
     try:
-        response = requests.get(url, headers=headers, timeout=10)
+        response = session.get(url, headers=headers, timeout=10)
 
         if response.status_code == 404:
             debug(f'US SEC concept {concept} not found for CIK {cik}')
@@ -299,7 +308,7 @@ def query_sec(
         return select_official_values(
             units,
             active,
-            report_date_resolver=lambda accessions: _resolve_report_dates(cik, accessions, submission_cache),
+            report_date_resolver=lambda accessions: _resolve_report_dates(session, cik, accessions, submission_cache),
         )
     except requests.exceptions.RequestException as e:
         warning(f'US SEC API query failed: {str(e)}')
