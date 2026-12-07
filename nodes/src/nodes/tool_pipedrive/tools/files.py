@@ -183,10 +183,13 @@ class FilesMixin(PipedriveToolsBase):
     def file_download(self, args):
         args = args_of(args)
         file_id = require_id(args, 'file_id', 'file_download')
+        as_text = str(args.get('as_text', ''))
+        if as_text not in ('', '0', '1'):
+            raise ValueError(f'file_download: "as_text" must be "1" (text) or "0" (base64), not {args["as_text"]!r}')
         content = self._call('GET', f'/files/{file_id}/download', raw=True)
         if not isinstance(content, (bytes, bytearray)):
             return {'file_id': file_id, 'content': content}
-        if str(args.get('as_text', '')) == '1':
+        if as_text == '1':
             return {'file_id': file_id, 'text': content.decode('utf-8', errors='replace')}
         return {
             'file_id': file_id,
