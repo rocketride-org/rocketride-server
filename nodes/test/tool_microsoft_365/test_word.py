@@ -346,6 +346,18 @@ class TestReplaceText:
         assert [h.text for h in uploaded.paragraphs[0].hyperlinks] == ['bar page']
         assert uploaded.paragraphs[1].text == 'bar'
 
+    def test_replace_leaves_a_match_across_a_link_edge_alone(self):
+        def _build(doc):
+            self._add_hyperlink(doc.add_paragraph('See fo'), 'o page')
+
+        inst = _instance(tier='write')
+        resps = [_json_resp({'eTag': '"abc"'}), _binary_resp(_docx_bytes_from(_build))]
+        with mock.patch.object(gc, '_urlopen', side_effect=resps) as u:
+            assert inst.word_replace_text({'file': 'Docs/doc.docx', 'find': 'foo', 'replace': 'bar'}) == {
+                'replacements': 0
+            }
+            assert u.call_count == 2  # nothing uploaded
+
     def test_replace_visits_a_merged_cell_once(self):
         # Regression #3874: row.cells yields a merged cell once per grid column.
         def _build(doc):
@@ -367,6 +379,17 @@ class TestReadText:
         with mock.patch.object(gc, '_urlopen', side_effect=[meta_resp, content_resp]):
             out = inst.word_read_text({'file': 'Docs/doc.docx'})
             assert out == {'text': 'line one\ncell text'}
+
+    def test_read_text_reads_a_merged_cell_once(self):
+        def _build(doc):
+            row = doc.add_table(rows=1, cols=2).rows[0]
+            row.cells[0].merge(row.cells[1]).text = 'merged'
+
+        inst = _instance(tier='readonly')
+        with mock.patch.object(
+            gc, '_urlopen', side_effect=[_json_resp({'eTag': '"abc"'}), _binary_resp(_docx_bytes_from(_build))]
+        ):
+            assert inst.word_read_text({'file': 'Docs/doc.docx'}) == {'text': 'merged'}
 
 
 @requires_docx

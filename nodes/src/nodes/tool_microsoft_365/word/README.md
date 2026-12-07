@@ -58,9 +58,12 @@ There are no destructive gate flags.
 Replacement runs in a single pass per paragraph (body and table cells
 alike), scanning each paragraph's *original* text exactly once:
 
-- `original = paragraph.text` (the concatenation of all its runs) is
-  scanned for `find` and the count and replacement are both computed from
-  that one, never-mutated string. Scanning already-replaced text instead
+- A paragraph is split into run groups: contiguous plain runs, and each
+  hyperlink's runs on their own. Each group's text (the concatenation of
+  its runs) is scanned for `find` and the count and replacement are both
+  computed from that one, never-mutated string. Link text is replaced
+  inside its link; a match that crosses a link's edge is not replaced.
+  A merged table cell is visited once. Scanning already-replaced text instead
   (a run-then-paragraph two-pass approach) is how a `replace` value that
   itself contains `find` would double-count and corrupt the result — e.g.
   `find='foo'`, `replace='foobar'` on `'foo is here'` would match once,
@@ -70,8 +73,8 @@ alike), scanning each paragraph's *original* text exactly once:
   original text avoids this entirely.
 - Paragraphs with **zero** matches are left completely untouched — no run
   is touched, no formatting is disturbed.
-- Paragraphs with **at least one** match get their new text written into
-  the first run, with every other run in that paragraph blanked. The
+- Groups with **at least one** match get their new text written into
+  their first run, with every other run in that group blanked. The
   first run's formatting wins for the whole merged text — a multi-run
   paragraph that matches loses its intra-paragraph formatting boundaries
   (bold/italic spans, etc.) on replacement. This is a known trade-off of a
