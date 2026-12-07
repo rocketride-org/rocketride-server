@@ -20,8 +20,12 @@ describe('buildIndex', () => {
 		await mkdir(contentDir, { recursive: true });
 		await mkdir(staticDir, { recursive: true });
 
+		await writeFile(path.join(root, 'qs.md'), 'QS BODY');
+		await writeFile(path.join(root, 'ca.md'), 'CA BODY');
+
 		const manifest = [
-			{ id: 'quickstart', route: '/quickstart', title: 'Quickstart', mdSibling: '/quickstart.md' },
+			{ id: 'quickstart', route: '/quickstart', title: 'Quickstart', mdSibling: '/quickstart.md', source: path.join(root, 'qs.md') },
+			{ id: 'quickstart/coding-agents', route: '/quickstart/coding-agents', title: 'Coding agents', mdSibling: '/quickstart/coding-agents.md', source: path.join(root, 'ca.md') },
 			{ id: 'concepts/pipelines', route: '/concepts/pipelines', title: 'Pipelines', mdSibling: '/concepts/pipelines.md', description: 'A pipeline is a directed graph of nodes.' },
 			{ id: 'nodes/webhook', route: '/nodes/webhook', title: 'webhook', mdSibling: '/nodes/webhook.md', node: 'webhook' },
 		];
@@ -77,6 +81,10 @@ describe('buildIndex', () => {
 	it('writes llms-start.txt with only the curated pages', async () => {
 		const start = await readFile(path.join(staticDir, 'llms-start.txt'), 'utf8');
 		assert.match(start, /^# RocketRide Documentation/m);
+		// A lost or emptied curated list must fail here: both pages appear, in list order.
+		assert.match(start, /CA BODY/);
+		assert.match(start, /QS BODY/);
+		assert.ok(start.indexOf('Route: /quickstart/coding-agents') < start.indexOf('Route: /quickstart\n'));
 		// Pages outside the curated list (the node catalog, concepts/pipelines) stay out.
 		assert.ok(!/Route: \/nodes/.test(start));
 		assert.ok(!/Route: \/concepts\/pipelines/.test(start));

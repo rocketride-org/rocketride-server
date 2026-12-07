@@ -13,6 +13,29 @@ import { SiMarkdown } from 'react-icons/si';
 import { markdownUrl, withTrailingSlash } from '../../../lib/format.mjs';
 
 /**
+ * The TechArticle JSON-LD node for one doc page. Optional fields are added only
+ * when the page has them.
+ *
+ * @param metadata - The doc's metadata from `useDoc()`.
+ * @param siteUrl - The site's base URL from the Docusaurus config.
+ * @return The JSON-LD object.
+ */
+function techArticleFor(metadata: ReturnType<typeof useDoc>['metadata'], siteUrl: string): Record<string, unknown> {
+	const article: Record<string, unknown> = {
+		'@context': 'https://schema.org',
+		'@type': 'TechArticle',
+		headline: metadata.title,
+	};
+	if (metadata.description) article.description = metadata.description;
+	article.url = withTrailingSlash(new URL(metadata.permalink, siteUrl).href);
+	article.inLanguage = 'en';
+	if (metadata.lastUpdatedAt) article.dateModified = new Date(metadata.lastUpdatedAt).toISOString();
+	article.isPartOf = { '@id': `${siteUrl.replace(/\/$/, '')}/#website` };
+	article.publisher = { '@id': 'https://rocketride.ai/#organization' };
+	return article;
+}
+
+/**
  * Renders the doc title ourselves so the View/Copy-as-Markdown controls can sit
  * directly beneath it (Docusaurus' default puts the title inside the MDX body,
  * leaving no DOM seam between it and the content). The body's leading `# Title`
@@ -29,19 +52,7 @@ export default function DocItemContent({ children }: Props): ReactNode {
 	// TechArticle for every doc page except the home page (which is the WebSite
 	// node in the site-wide graph). The publisher points at the Organization @id
 	// declared in docusaurus.config.ts headTags, so it resolves on the same page.
-	const techArticle = showActions
-		? {
-				'@context': 'https://schema.org',
-				'@type': 'TechArticle',
-				headline: metadata.title,
-				...(metadata.description ? { description: metadata.description } : {}),
-				url: withTrailingSlash(new URL(metadata.permalink, siteConfig.url).href),
-				inLanguage: 'en',
-				...(metadata.lastUpdatedAt ? { dateModified: new Date(metadata.lastUpdatedAt).toISOString() } : {}),
-				isPartOf: { '@id': `${siteConfig.url.replace(/\/$/, '')}/#website` },
-				publisher: { '@id': 'https://rocketride.ai/#organization' },
-			}
-		: null;
+	const techArticle = showActions ? techArticleFor(metadata, siteConfig.url) : null;
 	const mdUrl = markdownUrl(pathname);
 	const [copied, setCopied] = useState(false);
 	const copyTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);

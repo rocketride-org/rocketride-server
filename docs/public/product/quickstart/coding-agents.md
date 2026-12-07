@@ -19,7 +19,7 @@ Open source, MIT licensed. Nodes cover LLM providers, vector stores, OCR, NER, P
 RocketRide is sometimes written "Rocket Ride". These are the real ones; look-alikes exist.
 
 - GitHub: [rocketride-org/rocketride-server](https://github.com/rocketride-org/rocketride-server). The organization is `rocketride-org` and the default branch is `develop`.
-- Packages: `pip install rocketride` on PyPI (needs Python 3.10 or newer; on older Pythons pip installs an outdated 1.0 release) and `npm install rocketride` on npm.
+- Packages: `pip install rocketride` on PyPI (needs Python 3.10 or newer; on Python 3.8 and 3.9 pip installs an outdated 1.0 release, and older Pythons find no release) and `npm install rocketride` on npm.
 - Domains: `rocketride.ai` (site), `docs.rocketride.ai` (docs), `cloud.rocketride.ai` (RocketRide Cloud) and `api.rocketride.ai/mcp` (hosted MCP server).
 - The open source code lives only in `rocketride-org`. The domain `rocketride.io` is not ours.
 

@@ -63,8 +63,8 @@ const config: Config = {
 			},
 		},
 		// Send the origin only on cross-origin requests. Security headers (HSTS,
-		// nosniff, framing) cannot be set from HTML; GitHub Pages does not let us
-		// set response headers (see the RR-211 note in the SEO report).
+		// nosniff, framing) cannot be set from HTML, and GitHub Pages cannot set
+		// response headers, so they cannot be set here.
 		{ tagName: 'meta', attributes: { name: 'referrer', content: 'strict-origin-when-cross-origin' } },
 		// Point agents that read the head at the LLM index.
 		{ tagName: 'link', attributes: { rel: 'alternate', type: 'text/plain', href: 'https://docs.rocketride.ai/llms.txt', title: 'llms.txt' } },

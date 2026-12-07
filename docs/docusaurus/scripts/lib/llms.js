@@ -287,7 +287,10 @@ function llmsIndex(manifest) {
 async function llmsFull(manifest, generated, onlyIds) {
 	const parts = [`# ${SITE_TITLE}`, '', `> ${SITE_DESC}`, '', SITE_ABOUT, '', ...SITE_WHEN, ''];
 	// A curated variant keeps the order of onlyIds, so the start page comes first.
-	const list = onlyIds ? onlyIds.map((id) => manifest.find((e) => e.id === id)).filter(Boolean) : ordered(manifest);
+	let list = ordered(manifest);
+	if (onlyIds) {
+		list = onlyIds.map((id) => manifest.find((e) => e.id === id)).filter(Boolean);
+	}
 	for (const e of list) {
 		let content = generated.get(e.id);
 		if (content == null && e.source && (await exists(e.source))) content = await readFile(e.source);
