@@ -2952,6 +2952,39 @@ test('an app folder large only by its node_modules (6,000 entries) is checked in
 	assert.equal(reads, 0, 'nothing was read');
 });
 
+test('a folder move or delete whose listing does not end within 60 s is refused, saying what to do, and nothing moves or goes', async (t) => {
+	t.mock.timers.enable({ apis: ['setTimeout'] });
+	const ws = new MemoryWorkspace({ 'apps/x-ui/src/App.tsx': 'export default function App() { return null; }\n', 'apps/x-ui/node_modules/pkg/index.js': 'module.exports = 1;\n' });
+	// step: the store never answers the listing of node_modules
+	const files = new FilesystemTools(ws, undefined, undefined, () => new Promise(() => undefined));
+	/** Moves the mocked clock on, a minute at a time, until the call settles; false when it never does. */
+	const settles = async (call: Promise<string>): Promise<boolean> => {
+		let ended = false;
+		call.then(
+			() => (ended = true),
+			() => (ended = true)
+		);
+		for (let i = 0; i < 50 && !ended; i++) {
+			await new Promise((resolve) => setImmediate(resolve));
+			t.mock.timers.tick(60_000);
+		}
+		return ended;
+	};
+	const move = toolOf(files, 'rename').execute({ oldPath: 'apps/x-ui', newPath: 'apps/y-ui' });
+	assert.ok(await settles(move), 'the move ended');
+	await assert.rejects(move, {
+		name: 'RefusedError',
+		message: 'rename refused: apps/x-ui took longer than 60 s to list in full, so the check for .env files and keys did not finish. Move its subfolders individually, or ask the user to move it.',
+	});
+	const removal = toolOf(files, 'delete_file').execute({ path: 'apps/x-ui', recursive: true });
+	assert.ok(await settles(removal), 'the delete ended');
+	await assert.rejects(removal, {
+		name: 'RefusedError',
+		message: 'delete_file refused: apps/x-ui took longer than 60 s to list in full, so the check for .env files did not finish. Delete its subfolders individually, or ask the user to delete it.',
+	});
+	assert.deepEqual(ws.log, [], 'nothing moved or went');
+});
+
 test('a folder move or delete looks inside node_modules through the store listing, since the real workspace view (CachedVfs) lists nothing there; a store that cannot list refuses it', async () => {
 	const { store, vfs } = realView({ 'apps/x-ui/src/App.tsx': 'export default function App() { return null; }\n', 'apps/x-ui/node_modules/pkg/.env.local': 'TOKEN=1\n' });
 	assert.deepEqual(await vfs.list('apps/x-ui/node_modules'), [], 'the view lists nothing inside a build tree, so a walk of it alone is blind there');

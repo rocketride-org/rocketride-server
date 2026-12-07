@@ -178,6 +178,11 @@ export function envRefusal(path: string): string {
 const FOLDER_CHECK_MAX_ENTRIES = 100_000;
 /** Folder checks before a move or delete: the deepest folder level one walk enters below the folder named. */
 const FOLDER_CHECK_MAX_DEPTH = 32;
+/**
+ * Folder checks before a move or delete: the longest one walk lists, in milliseconds, so no listing holds a
+ * move or delete without end. Well inside the tool's own limit, which the key check's reads share.
+ */
+const FOLDER_CHECK_MAX_MS = 60_000;
 /** Folder checks before a move or delete: how many folders one walk lists at once, so the store's round trips overlap. */
 const FOLDER_CHECK_LISTS_AT_ONCE = 8;
 /** The key check before a move: the most text files it reads (those outside the build trees, see uncheckedOrSecret). */
@@ -652,19 +657,20 @@ export class FilesystemTools extends AgentToolkit {
 	 * `.env` file there is not seen and moves or goes with its folder.
 	 *
 	 * @returns Every file at or under the folder.
-	 * @throws RefusedError when a file is a `.env` file, the folder is too large or too deep to check, or a
-	 *   folder in it could not be listed.
+	 * @throws RefusedError when a file is a `.env` file, the folder is too large or too deep to check, its
+	 *   listing took longer than FOLDER_CHECK_MAX_MS, or a folder in it could not be listed.
 	 */
 	private async folderToCheck(op: 'rename' | 'delete_file', dir: string): Promise<string[]> {
 		const checks = op === 'rename' ? '.env files and keys' : '.env files';
 		const instead = op === 'rename' ? 'Move' : 'Delete';
-		let files: string[] | null;
+		let files: string[] | 'large' | 'slow';
 		try {
 			files = await this.folderFiles(dir);
 		} catch (err) {
 			throw new RefusedError(`${op} refused: ${dir} could not be listed in full to check for ${checks} (${err instanceof Error ? err.message : String(err)}). ${instead} its files individually instead.`);
 		}
-		if (files === null) throw new RefusedError(`${op} refused: ${dir} is too large to check for ${checks} (more than ${FOLDER_CHECK_MAX_ENTRIES} entries, or folders nested more than ${FOLDER_CHECK_MAX_DEPTH} deep). ${instead} its files individually instead.`);
+		if (files === 'large') throw new RefusedError(`${op} refused: ${dir} is too large to check for ${checks} (more than ${FOLDER_CHECK_MAX_ENTRIES} entries, or folders nested more than ${FOLDER_CHECK_MAX_DEPTH} deep). ${instead} its files individually instead.`);
+		if (files === 'slow') throw new RefusedError(`${op} refused: ${dir} took longer than ${FOLDER_CHECK_MAX_MS / 1000} s to list in full, so the check for ${checks} did not finish. ${instead} its subfolders individually, or ask the user to ${op === 'rename' ? 'move' : 'delete'} it.`);
 		this.refuseEnvHeld(op, dir, files);
 		return files;
 	}
@@ -698,36 +704,46 @@ export class FilesystemTools extends AgentToolkit {
 	 * FOLDER_CHECK_MAX_DEPTH levels. From a build tree (SKIP_DIRS) down, which the view lists as empty, it
 	 * lists the store (listStored) when the host gives that listing; without it those trees read as empty.
 	 * It lists a level at a time, FOLDER_CHECK_LISTS_AT_ONCE folders at once, and gives the files in
-	 * depth-first order, each folder's entries as listed.
+	 * depth-first order, each folder's entries as listed. The whole walk has FOLDER_CHECK_MAX_MS: a listing
+	 * still out then is left to end on its own, unread.
 	 *
-	 * @returns The files' paths, or null when the folder is over either cap.
+	 * @returns The files' paths; 'large' when the folder is over either cap, 'slow' when the walk ran out of time.
 	 * @throws When the store could not list a folder inside a build tree.
 	 */
-	private async folderFiles(dir: string): Promise<string[] | null> {
+	private async folderFiles(dir: string): Promise<string[] | 'large' | 'slow'> {
 		type Listed = Array<{ name: string; type: 'file' | 'dir' }>;
 		const stored = this.listStored;
 		const list = (folder: string, inBuildTree: boolean): Promise<Listed> => (inBuildTree && stored ? stored(folder) : this.vfs.list(folder));
 		const listed = new Map<string, Listed>();
 		let entries = 0;
-		// step: a folder named inside a build tree is not listed by the view either
-		let level = [{ folder: dir, depth: 0, inBuildTree: dir.split('/').some((segment) => SKIP_DIRS.has(segment)) }];
-		while (level.length > 0) {
-			const next: typeof level = [];
-			for (let i = 0; i < level.length; i += FOLDER_CHECK_LISTS_AT_ONCE) {
-				const batch = level.slice(i, i + FOLDER_CHECK_LISTS_AT_ONCE);
-				const lists = await Promise.all(batch.map(({ folder, inBuildTree }) => list(folder, inBuildTree)));
-				for (const [k, { folder, depth, inBuildTree }] of batch.entries()) {
-					entries += lists[k].length;
-					if (entries > FOLDER_CHECK_MAX_ENTRIES) return null;
-					listed.set(folder, lists[k]);
-					for (const entry of lists[k]) {
-						if (entry.type !== 'dir') continue;
-						if (depth + 1 > FOLDER_CHECK_MAX_DEPTH) return null;
-						next.push({ folder: `${folder}/${entry.name}`, depth: depth + 1, inBuildTree: inBuildTree || SKIP_DIRS.has(entry.name) });
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const expired = new Promise<'slow'>((resolve) => {
+			timer = setTimeout(() => resolve('slow'), FOLDER_CHECK_MAX_MS);
+		});
+		try {
+			// step: a folder named inside a build tree is not listed by the view either
+			let level = [{ folder: dir, depth: 0, inBuildTree: dir.split('/').some((segment) => SKIP_DIRS.has(segment)) }];
+			while (level.length > 0) {
+				const next: typeof level = [];
+				for (let i = 0; i < level.length; i += FOLDER_CHECK_LISTS_AT_ONCE) {
+					const batch = level.slice(i, i + FOLDER_CHECK_LISTS_AT_ONCE);
+					const lists = await Promise.race([Promise.all(batch.map(({ folder, inBuildTree }) => list(folder, inBuildTree))), expired]);
+					if (lists === 'slow') return 'slow';
+					for (const [k, { folder, depth, inBuildTree }] of batch.entries()) {
+						entries += lists[k].length;
+						if (entries > FOLDER_CHECK_MAX_ENTRIES) return 'large';
+						listed.set(folder, lists[k]);
+						for (const entry of lists[k]) {
+							if (entry.type !== 'dir') continue;
+							if (depth + 1 > FOLDER_CHECK_MAX_DEPTH) return 'large';
+							next.push({ folder: `${folder}/${entry.name}`, depth: depth + 1, inBuildTree: inBuildTree || SKIP_DIRS.has(entry.name) });
+						}
 					}
 				}
+				level = next;
 			}
-			level = next;
+		} finally {
+			clearTimeout(timer);
 		}
 		const files: string[] = [];
 		const collect = (folder: string): void => {
