@@ -49,6 +49,7 @@ import {
 	scanAppMarkers,
 	verifyAppSource,
 } from '../src/app-pack/index';
+import { isCredentialsFile } from '../src/app-pack/env-files';
 import { RocketRideClient } from '../src/client/client';
 
 let ws: string;
@@ -314,6 +315,19 @@ describe('isEnvFile', () => {
 	// A token-free .npmrc is legitimate registry config, not refused by name (R469).
 	it.each(['.npmrc', '.env.example', '.env.sample', '.ENV.TEMPLATE', 'apps/clock/.env.example', '.environment', '.envoy.yaml', 'environment.ts', 'src/env.ts', ''])('allows %j', (name) => {
 		expect(isEnvFile(name)).toBe(false);
+	});
+
+	// The one table the agent's predicate, the Python SDK and the server are tested against too, so the copies
+	// cannot drift: NTFS stream suffixes and 8.3 short names included (R464).
+	const table = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../../../testdata/contracts/env_file_cases.json'), 'utf8')) as { cases: Array<{ path: string; refused: boolean; credentials: boolean }> };
+
+	it('reads the shared table', () => {
+		expect(table.cases.length).toBeGreaterThan(50);
+	});
+
+	it.each(table.cases)('answers the shared table for $path', ({ path: name, refused, credentials }) => {
+		expect(isEnvFile(name)).toBe(refused);
+		expect(isCredentialsFile(name)).toBe(credentials);
 	});
 });
 

@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV15 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-06T23:09:29.610Z
-// Source commit: b8c65266960e8bb9af27ad0645da23598340a244
+// Generated:     2026-12-07T00:26:40.217Z
+// Source commit: c8a0dea0a3905b312d67bd87a8ed96268254a748
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -12204,6 +12204,20 @@ export declare class ConnectionManager implements IConnectionManager {
     getClient(): RocketRideClient | null;
     /** Returns true if the WebSocket is authenticated and connected. */
     isConnected(): boolean;
+    /**
+     * Whether this realm knows the connection's state yet. Always true in a
+     * realm that owns its socket. A realm bridged to the root (a VS Code
+     * webview, setRetainedPort) knows it only once a `shell:status` delivery
+     * has carried a settled root state: not before the first delivery, and
+     * not while the root is still starting its engine or connecting, when
+     * isConnected() answers false for a root that is about to be connected
+     * (R486). Once known it stays known: a later reconnect does not hide the
+     * product again. A `shell:statusChange` follows the delivery that makes
+     * this true.
+     *
+     * @returns False only in a bridged realm before its first settled status delivery.
+     */
+    isStatusKnown(): boolean;
     /** Returns true if a connection attempt is in progress. */
     isConnecting(): boolean;
     /** Returns true if disconnected (not connecting or connected). */

@@ -29,7 +29,9 @@
 // =============================================================================
 
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { resolve } from 'node:path';
 import { test } from 'node:test';
 
 import { agentConnectionsSection, CONNECTIONS_LANDING_SECTION } from 'rocketride';
@@ -58,7 +60,7 @@ import { AppToolkit } from './appTools';
 import { AppUseToolkit, USE_APP_TOOL } from './appUse';
 import { AskUserToolkit } from './askUser';
 import { isJsonObject, redactText, requireClient, type ChoiceFn, type JsonObject } from './common';
-import { AGENT_ORIGIN, FilesystemTools } from './filesystem';
+import { AGENT_ORIGIN, agentMarkedUnder, FilesystemTools, markAgentPath } from './filesystem';
 import { InventoryToolkit } from './inventory';
 import { validateNote, validateSaved } from './pipelineValidate';
 import { RocketRideClientToolkit, RunLedger } from './rocketrideClient';
@@ -1952,6 +1954,32 @@ test('use asks before it runs a pipeline file the agent wrote or edited, still a
 	assert.deepEqual([asked.cards.length, calls.length], [3, 4], "a pipe the agent wrote still asks after the user saves over it, and the declined use never reached the client");
 });
 
+test('the agent marks match a path in any case, as a case-insensitive store opens it: a mark on Apps/Clock covers apps/clock and APPS\\CLOCK\\src, and a mark under it covers its folder; another folder stays unmarked (R448)', () => {
+	const ws = new MemoryWorkspace({});
+	markAgentPath(ws, 'Apps/Clock/src/App.tsx');
+	assert.equal(agentMarkedUnder(ws, 'apps/clock'), true, 'the folder of a marked file, in another case');
+	assert.equal(agentMarkedUnder(ws, 'APPS\\CLOCK\\SRC'), true, 'backslashes and upper case');
+	assert.equal(agentMarkedUnder(ws, '/apps/clock/src/app.tsx/'), true, 'the file itself, slashes at both ends');
+	assert.equal(agentMarkedUnder(ws, 'apps/clocks'), false, 'a sibling whose name starts the same is not under it');
+	assert.equal(agentMarkedUnder(ws, 'apps/other'), false, 'another folder stays unmarked');
+	// step: a mark above the folder (a delete of its parent) covers it in any case too
+	markAgentPath(ws, 'PIPELINES');
+	assert.equal(agentMarkedUnder(ws, 'pipelines/chat'), true);
+});
+
+test('use asks before it runs a pipeline file the agent wrote under another case of its path, as a case-insensitive store opens both (R448)', async () => {
+	const ws = new MemoryWorkspace(CHAT_PIPE);
+	const { client, calls } = scriptedClient({ use: { token: controlId('a5ed0002'), reused: true } });
+	const asked = fakeAsk(['deny']);
+	const approvals = new Approvals({ client: () => client, vfs: ws, ask: asked.ask, settings: fakeSettings('ask'), signal: new AbortController().signal });
+	markAgentPath(ws, 'Pipelines/Chat.pipe');
+	await assert.rejects(
+		toolOf(new RocketRideClientToolkit(approvals.client, ws), 'rocketride_client', approvals).execute({ method: 'use', params: [{ filepath: 'pipelines/chat.pipe' }] }),
+		/The user declined: Run the pipeline pipelines\/chat\.pipe\./
+	);
+	assert.deepEqual([asked.cards.length, calls.length], [1, 0], 'the case-variant pipe asked, and the declined use never reached the client');
+});
+
 test('list_workspace lists the pipelines at the top of pipelines/ and one folder down, where the New Pipeline form writes pipelines/<name>/<name>.pipe', async () => {
 	const ws = new MemoryWorkspace({ 'pipelines/top.pipe': '{}', 'pipelines/support/support.pipe': '{}', 'pipelines/support/notes.md': 'notes', 'pipelines/deep/one/deeper.pipe': '{}' });
 	const listed = JSON.parse(await toolOf(new InventoryToolkit(ws, () => false), 'list_workspace').execute({})) as { pipelines: unknown };
@@ -2487,11 +2515,13 @@ test("a ':' is refused in every path the agent passes, so '.env::$DATA' never re
 	for (const [tool, args, raw] of calls) await assert.rejects(run(ws, tool, args), refused(raw), `${tool} ${JSON.stringify(args)}`);
 	assert.deepEqual(ws.log, [], 'nothing was written, moved or deleted');
 
-	// step: rocketride_client's filepath goes through the same check, before any read or call
+	// step: rocketride_client's filepath goes through the same check, before any read or call; '.env::$DATA'
+	// is a .env file by name there (R464: a stream suffix is read off), so it is refused as one first
 	const { client, calls: sent } = scriptedClient({ use: { token: controlId('e0e00003'), reused: false }, validate: { errors: [], warnings: [] } });
 	const tool = toolOf(new RocketRideClientToolkit(() => client, ws), 'rocketride_client');
 	for (const method of ['use', 'validate']) {
-		await assert.rejects(tool.execute({ method, params: [{ filepath: '.env::$DATA' }] }), /Path contains characters the store refuses: '\.env::\$DATA'/, method);
+		await assert.rejects(tool.execute({ method, params: [{ filepath: '.env::$DATA' }] }), { name: 'RefusedError', message: `${method} refused: Credentials live in Agent Connections; the agent does not read or write .env files.` }, method);
+		await assert.rejects(tool.execute({ method, params: [{ filepath: 'pipelines/chat.pipe:hidden' }] }), /Path contains characters the store refuses: 'pipelines\/chat\.pipe:hidden'/, method);
 	}
 	assert.deepEqual(sent, [], 'nothing reached the client');
 	// step: a plain .env file is still refused as one
@@ -2847,6 +2877,16 @@ test('isEnvFile: a .env file by name, a dotenv variant, NAME.env, direnv or Flas
 	for (const [path, env] of table) assert.equal(isEnvFile(path), env, JSON.stringify(path));
 	// step: the kind a refusal names: the credential files by name, a file in a .env folder as a .env file
 	assert.deepEqual(['.netrc', 'w/.DEV.VARS ', '.env', 'cfg/.env/.netrc', '.env.example', 'x.ts'].map(envFileKind), ['credentials', 'credentials', 'env', 'env', null, null]);
+});
+
+test('isEnvFile and envFileKind answer every case of the shared table (testdata/contracts/env_file_cases.json), the one the client packers and the server are tested against: NTFS streams and 8.3 short names included (R464)', () => {
+	const fixture = resolve(__dirname, '../../../../../../testdata/contracts/env_file_cases.json');
+	const { cases } = JSON.parse(readFileSync(fixture, 'utf8')) as { cases: Array<{ path: string; refused: boolean; credentials: boolean }> };
+	assert.ok(cases.length > 50, 'the shared table is read');
+	for (const { path, refused, credentials } of cases) {
+		assert.equal(isEnvFile(path), refused, `isEnvFile ${JSON.stringify(path)}`);
+		assert.equal(envFileKind(path), refused ? (credentials ? 'credentials' : 'env') : null, `envFileKind ${JSON.stringify(path)}`);
+	}
 });
 
 test('rocketride_client checks a filepath for a .env file as it reads it, trimmed: " .env.local" is refused and never reaches the client', async () => {
