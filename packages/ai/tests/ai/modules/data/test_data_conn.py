@@ -2536,25 +2536,25 @@ async def test_release_ends_the_keys_iglobals_off_the_event_loop(monkeypatch):
     conn.build_response = MagicMock(side_effect=lambda request, body=None: body)
 
     body = await conn.on_rrext_process(
-        {'command': 'rrext_process', 'arguments': {'subcommand': 'release', 'globalKey': 'k' * 64}}
+        {'command': 'rrext_process', 'arguments': {'subcommand': 'release', 'controlId': '=control/' + 'c' * 32}}
     )
 
-    assert body == {'globalKey': 'k' * 64, 'released': True}
-    assert [key for key, _ in calls] == ['k' * 64]
+    assert body == {'controlId': '=control/' + 'c' * 32, 'released': True}
+    assert [key for key, _ in calls] == ['=control/' + 'c' * 32]
     assert calls[0][1] != threading.get_ident(), 'the engine call runs off the event loop'
     assert conn._pipe_map == {}
     conn._server._target.getPipe.assert_not_called()
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('arguments', [{}, {'globalKey': ''}, {'globalKey': None}, {'globalKey': ['k']}])
-async def test_release_without_a_key_is_refused_and_ends_nothing(monkeypatch, arguments):
-    """No key, an empty one or one that is not a string: refused before the engine is called."""
+@pytest.mark.parametrize('arguments', [{}, {'controlId': ''}, {'controlId': None}, {'controlId': ['c']}])
+async def test_release_without_a_control_is_refused_and_ends_nothing(monkeypatch, arguments):
+    """No control, an empty one or one that is not a string: refused before the engine is called."""
     calls = []
     monkeypatch.setattr(data_conn, 'releaseGlobals', lambda key: calls.append(key))
     conn = _make_conn()
 
-    with pytest.raises(ValueError, match='No globalKey'):
+    with pytest.raises(ValueError, match='No controlId'):
         await conn._release({}, arguments)
     assert calls == []
 

@@ -129,8 +129,8 @@
 	//		of the shared "llamaparse" type (core/services.credentials.json), which
 	//		holds the API key and names the region (North America or the EU). The
 	//		node's config names none and holds no key: each level (a person, a
-	//		team, the workspace) chooses a connection for the node, and the egress
-	//		proxy writes its key into each request to the connection's region.
+	//		team, the workspace) chooses a connection for the node, and the node
+	//		fetches its key when the pipeline starts.
 	//
 	"credentials": { "type": "llamaparse" },
 	//

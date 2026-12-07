@@ -37,8 +37,8 @@
 	//		(null: absent, or empty once resolved; a ${...} reference counts as
 	//		set until the run resolves it): webhook mode needs no connection. The
 	//		node's config names none and holds no token: each level (a person, a
-	//		team, the workspace) chooses a connection for the node, and the egress
-	//		proxy writes its token into each request.
+	//		team, the workspace) chooses a connection for the node, and the node
+	//		fetches its token when the pipeline starts.
 	//
 	"credentials": { "type": "slack", "when": { "webhookUrl": [null] } },
 	//

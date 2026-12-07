@@ -51,7 +51,8 @@
 	//		of the shared "google_storage" type (core/services.credentials.json), a
 	//		service account's key and the buckets it may read. The bucket is chosen
 	//		per call, so the grant is every bucket the connection lists, and the
-	//		proxy refuses a call naming one it does not list.
+	//		node refuses a call naming one it does not list. The node fetches its
+	//		key when the pipeline starts.
 	//
 	"credentials": {
 		"type": "google_storage",

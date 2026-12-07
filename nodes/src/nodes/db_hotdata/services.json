@@ -12,7 +12,7 @@
 	"description": [
 		"Gives each caller a scratch Hotdata database of their own, kept across their requests until shortly before its lifetime ends, or attaches to an existing one every caller shares.",
 		"Lets agents inspect its live schema and execute read-only SQL; Hotdata deletes a scratch database when its lifetime ends, and an attached one is left in place.",
-		"The API key and workspace are the node's Hotdata connection's (Agent Connections), which the egress proxy writes into each request."
+		"The API key and workspace are the node's Hotdata connection's (Agent Connections), which the node fetches when the pipeline starts."
 	],
 	"tile": [],
 	"lanes": {
@@ -170,7 +170,7 @@
 	//		alternate environments, its address (Custom endpoint) and a private
 	//		CA. The node's config names none and holds no key: each level (a
 	//		person, a team, the workspace) chooses a connection for the node,
-	//		and the egress proxy writes its key and workspace into each request.
+	//		and the node fetches its key when the pipeline starts.
 	//		The type has no scopes: every SQL statement can name any table of
 	//		the workspace, so a scope on the table would bound nothing.
 	//

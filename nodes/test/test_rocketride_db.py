@@ -273,11 +273,19 @@ class TestAccountStub:
         account_pkg = types.ModuleType('ai.account')
         account_pkg.__path__ = [str(_ACCOUNT_BASE.parent)]
         monkeypatch.setitem(sys.modules, 'ai.account', account_pkg)
+        # Record every name before loading it, so monkeypatch restores the real module (or its absence) at
+        # teardown; loading first would make it record the stub as the original and leave it in place.
+        # Whatever else loading adds to sys.modules (ai.account.oss's own submodules) is removed after the test
+        before = set(sys.modules)
+        monkeypatch.setitem(sys.modules, 'ai.account.base', None)
         base_mod = _load_from_path('ai.account.base', _ACCOUNT_BASE)
-        monkeypatch.setitem(sys.modules, 'ai.account.base', base_mod)
+        monkeypatch.setitem(sys.modules, 'ai.account.oss', None)
         oss_mod = _load_from_path('ai.account.oss', _ACCOUNT_OSS, is_package=True)
-        monkeypatch.setitem(sys.modules, 'ai.account.oss', oss_mod)
-        return base_mod.AccountBase, oss_mod.Account
+        added = set(sys.modules) - before - {'ai.account.base', 'ai.account.oss'}
+        yield base_mod.AccountBase, oss_mod.Account
+        # A name that was absent before the load is absent again (the two recorded above monkeypatch restores)
+        for name in added:
+            sys.modules.pop(name, None)
 
     def test_oss_stub_raises_no_cloud_db_message(self, account_cls):
         _, account = account_cls
@@ -669,11 +677,10 @@ def _trash_store(monkeypatch, node):
         return _make_store(cls, {'collection': 'rr_vec'})
     import nodes.store_postgres.postgres as driver
 
-    monkeypatch.setattr(driver.psycopg2, 'connect', lambda *a, **kw: _FakeClient())
-    monkeypatch.setattr(driver, 'register_vector', lambda client: None)
-    # The node reaches its database through its connection's login (E6): the server opens it with the driver's connect
-    server = SimpleNamespace(db_connect=lambda connect, database, **kwargs: connect())
-    return driver.Store('postgres', _resolved('postgres', {'collection': 'pg_vec'}), {}, server)
+    # The store opens its own session with the caller's login, which the IGlobal took from the
+    # node's connection; psycopg2 and the vector-type registration are the login's, not the driver's
+    login = SimpleNamespace(connect=_FakeClient)
+    return driver.Store('postgres', _resolved('postgres', {'collection': 'pg_vec'}), {}, login)
 
 
 @pytest.mark.parametrize('node', ['rocketride_vector', 'store_postgres'])

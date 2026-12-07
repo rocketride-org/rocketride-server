@@ -8016,12 +8016,24 @@ export declare class RocketRideClient extends DAPClient {
      */
     fsClose(handle: string, mode: "r" | "w"): Promise<void>;
     /**
-     * Delete a file.
+     * Delete a file; with `options.ifVersion`, only while it is at that version.
      *
      * @param path - Relative path within the account store
-     * @throws Error if file does not exist or delete fails
+     * @param options - `ifVersion`: a version {@link fsReadJsonVersioned}
+     *   returned. The server then deletes the file only while it is still at
+     *   that version (a file that is gone is a mismatch too). On S3 the version
+     *   is checked and then the file deleted, not in one atomic step: a writer
+     *   that replaces the file between the two can have its file deleted. The
+     *   version is an OPAQUE string: compare it for equality only, never parse
+     *   it. A server that predates versions ignores it and deletes
+     *   unconditionally.
+     * @throws CommandException if the file does not exist or the delete fails;
+     *   `code` is `STORE_VERSION_MISMATCH` when the file is at another version
+     *   or gone (this request deleted nothing)
      */
-    fsDelete(path: string): Promise<void>;
+    fsDelete(path: string, options?: {
+        ifVersion?: string;
+    }): Promise<void>;
     /**
      * List immediate children of a directory.
      *
@@ -8322,6 +8334,30 @@ export declare class RocketRideClient extends DAPClient {
      */
     fsReadJson<T = any>(path: string): Promise<T>;
     /**
+     * Read a JSON file with the version of exactly what was read.
+     *
+     * ONE round trip, like {@link fsReadJson}. Pass the version back as
+     * `ifVersion` to {@link fsWriteJson} / {@link fsWriteJsonVersioned} (or
+     * {@link fsDelete}) to have the server refuse the write when another
+     * writer changed the file in between.
+     *
+     * The version is an OPAQUE string: whatever the server's storage backend
+     * uses (an object store's ETag, a filesystem modification time). Compare
+     * it for equality only and never parse it.
+     *
+     * @param path - Relative path within the account store
+     * @returns The parsed value, and its version. The `version` KEY says
+     *   whether the server has versions: a server that does always answers
+     *   it (a string, or `null` when it has none to tell for this file), and
+     *   a server that predates versions never does, so `version` is then
+     *   absent (`'version' in result` is false). Absent means writes to that
+     *   server are never conditional.
+     */
+    fsReadJsonVersioned<T = any>(path: string): Promise<{
+        value: T;
+        version?: string | null;
+    }>;
+    /**
      * Write an object as JSON.
      *
      * ONE round trip (`fs_put_json`). The handle sequence this used to run —
@@ -8336,10 +8372,49 @@ export declare class RocketRideClient extends DAPClient {
      * documents (it always was — the object is serialised in full either
      * way). Large payloads still belong on the streaming handle API.
      *
+     * `options.ifVersion` makes the write conditional, as for
+     * {@link fsWriteJsonVersioned}, which also returns the file's new version.
+     *
      * @param path - Relative path within the account store
      * @param obj - Any JSON-serialisable value
+     * @param options - `ifVersion`: see {@link fsWriteJsonVersioned}
+     * @throws CommandException when the write fails; `code` is
+     *   `STORE_VERSION_MISMATCH` when the `ifVersion` condition did not hold
+     *   (this request wrote nothing; an earlier request whose answer was lost
+     *   may already have written the file)
      */
-    fsWriteJson(path: string, obj: any): Promise<void>;
+    fsWriteJson(path: string, obj: any, options?: {
+        ifVersion?: string | null;
+    }): Promise<void>;
+    /**
+     * Write an object as JSON in ONE round trip and return the file's new version.
+     *
+     * @param path - Relative path within the account store
+     * @param obj - Any JSON-serialisable value
+     * @param options - `ifVersion`: left out (or undefined), the write
+     *   replaces whatever is there, as {@link fsWriteJson} always has. A version
+     *   string (as {@link fsReadJsonVersioned} returned it): only while the file
+     *   is still at that version. `null`: only while no file is there. The
+     *   server decides atomically (on a filesystem store, among the writers
+     *   that take the store's lock, which the versioned calls do). The version
+     *   is an OPAQUE string: compare it for equality only, never parse it.
+     * @returns Three different answers:
+     *   - a string: the file's new version;
+     *   - `null`: the server has versions but none to tell for this write (an
+     *     unconditional write, or a create whose bytes another writer replaced
+     *     already or that could not be read back). A caller that conditions
+     *     its next write reads the version first;
+     *   - `undefined`: the server predates versions. It also ignored
+     *     `ifVersion` and wrote unconditionally, so nothing written to it is
+     *     conditional; a caller that must not overwrite reads before writing.
+     * @throws CommandException when the write fails; `code` is
+     *   `STORE_VERSION_MISMATCH` when the `ifVersion` condition did not hold
+     *   (this request wrote nothing; an earlier request whose answer was lost
+     *   may already have written the file)
+     */
+    fsWriteJsonVersioned(path: string, obj: any, options?: {
+        ifVersion?: string | null;
+    }): Promise<string | null | undefined>;
     /**
      * Retrieve a server dashboard snapshot.
      *

@@ -24,31 +24,27 @@
 """
 Google Cloud Storage tool node - global (shared) state.
 
-The node holds no key. It reads Cloud Storage through a Google Cloud
-Storage connection (the ``google_storage`` type): a service account's key
-and the buckets the connection may read, kept in the keyring. The egress
-proxy trades the key for a short-lived read-only token on every request.
-The storage client every instance call goes through is google-cloud-storage
-on its JSON API, as before, aimed at the proxy (``credential().url``) on a
-session that sends nowhere else (:func:`ai.egress.sdk.sdk_requests_session`).
+The node reads Cloud Storage through a Google Cloud Storage connection
+(the ``google_storage`` type): a service account's key and the buckets the
+connection may read. The node fetches its key when the pipeline starts and
+builds google-cloud-storage from it, read only.
 
-The bucket is a per-call parameter, as before: the connection's whole
-bucket list is granted (a per-call scope), and the proxy refuses a call
-naming a bucket it does not list. The prefix and the download cap are
-per-call parameters too. ``gcp.projectId`` is kept and passed to the client
-as before; none of the calls the node makes sends it.
+The bucket is a per-call parameter: a call naming a bucket the connection
+does not list is refused before anything is sent (:meth:`IGlobal.may_read`).
+The prefix and the download cap are per-call parameters too.
+``gcp.projectId`` is kept and passed to the client; none of the calls the
+node makes sends it.
 
-``STORAGE_EMULATOR_HOST`` and ``API_ENDPOINT_OVERRIDE`` no longer reroute the
-node: the client is built with the connection's URL, which wins over both,
-so nothing goes around the proxy. An emulator or a private endpoint is the
-connection's Custom endpoint now (``credential.customEndpoint``, which may
-carry a base path). The node reads no environment variable (R427); the
-README names the two and says where the address goes.
+The client is always built with an endpoint (Cloud Storage's, or the
+connection's Custom endpoint for an emulator or a private deployment), which
+wins over ``STORAGE_EMULATOR_HOST`` and ``API_ENDPOINT_OVERRIDE``.
 """
 
 from __future__ import annotations
 
+import json
 import os
+from fnmatch import fnmatchcase
 from typing import Any, Optional
 
 from rocketlib import IGlobalBase, debug
@@ -65,6 +61,15 @@ try:
     from google.cloud import storage
 except ImportError:
     storage = None
+
+#: Cloud Storage's JSON API, unless the connection names a custom endpoint
+GCS_API = 'https://storage.googleapis.com'
+
+#: The node only reads
+_GCS_SCOPES = ['https://www.googleapis.com/auth/devstorage.read_only']
+
+#: Google's token endpoint, for a key that names none (Google's own key files name it; a hand-edited one may not)
+GOOGLE_TOKEN_URI = 'https://oauth2.googleapis.com/token'
 
 
 def project_of(config: Any) -> Optional[str]:
@@ -87,36 +92,37 @@ class IGlobal(IGlobalBase):
     """Global state for Google Cloud Storage node."""
 
     client: storage.Client | None = None
-    session: Any = None
+
+    #: The buckets the connection may read (a name may be a pattern: *, ?, [abc], [!x])
+    buckets: tuple = ()
 
     def beginGlobal(self) -> None:
+        """Fetch the node's google_storage connection and build the storage client from its service account key."""
         if storage is None:
             raise ImportError('google-cloud-storage is not installed.')
 
         # deferred: engine-path imports
         from google.api_core.client_options import ClientOptions
-        from google.auth.credentials import AnonymousCredentials
+        from google.oauth2 import service_account
 
-        from ai.egress.sdk import sdk_requests_session
-
-        # Step 1: the connection at the proxy, and a session that sends only there
-        credential = self.server.credential()
-        self.session = sdk_requests_session(credential)
-
-        # Step 2: the SDK on its JSON API, aimed at the proxy. The connection's URL
-        # wins over both variables; no key and no token reach the node
+        creds = self.server.credentials('google_storage')
+        self.buckets = tuple(creds.fields.get('scopes') or ())
+        info = json.loads(creds.fields['serviceAccountKey'])
+        # The SDK requires token_uri, which the connection's save check does not: Google's endpoint when it is absent
+        if isinstance(info, dict) and not info.get('token_uri'):
+            info['token_uri'] = GOOGLE_TOKEN_URI
+        credentials = service_account.Credentials.from_service_account_info(info, scopes=_GCS_SCOPES)
         self.client = storage.Client(
             project=project_of(self.config),
-            credentials=AnonymousCredentials(),
-            client_options=ClientOptions(api_endpoint=credential.url),
-            _http=self.session,
+            credentials=credentials,
+            client_options=ClientOptions(api_endpoint=creds.fields.get('customEndpoint') or GCS_API),
         )
-        # The SDK fetches a bucket's own metadata in the background, only to label
-        # its trace spans (GET /storage/v1/b/<bucket>): the connection allows a
-        # bucket's objects only, and the node never needed it
-        self.client._bucket_metadata_cache = None
 
         debug(f'tool_gcs: connected to project {self.client.project}')
+
+    def may_read(self, bucket: str) -> bool:
+        """Whether the connection lists ``bucket`` (by name or by pattern)."""
+        return any(fnmatchcase(bucket, allowed) for allowed in self.buckets)
 
     def gcs_client(self) -> Any:
         """The shared storage client (an accessor: instances read IGlobal through methods)."""
@@ -127,6 +133,3 @@ class IGlobal(IGlobalBase):
         if self.client is not None:
             self.client.close()
             self.client = None
-        if self.session is not None:
-            self.session.close()
-            self.session = None

@@ -3012,9 +3012,9 @@ class TaskServer(DAPBase):
         caller that releases them through ``release_holds`` (the rule that
         stops an engine when its last hold drops): its own engine's and the
         hold on each engine it still finishes requests on. A hold dropped
-        here also drops the control's use of the global key it ran on there
-        (``_drop_global_key``): a running engine is told to end those
-        IGlobals when no other holder uses the key. Nothing here stops an
+        here also releases the control's IGlobals there
+        (``_release_control_globals``): a running engine is told to end every
+        caller's slot of the control. Nothing here stops an
         engine: one left with no hold stops on its own inactivity timer.
 
         Args:
@@ -3034,104 +3034,77 @@ class TaskServer(DAPBase):
         # opened under the old key)
         if not keep_hold:
             for engine in control.held_engines():
-                global_key = control.global_key_on(engine)
                 engine.release(control.key)
-                self._drop_global_key(engine, control, global_key)
+                self._release_control_globals(engine, control)
             control.draining.clear()
 
-    def _global_key_in_use(self, engine: TaskEngine, global_key: str, besides: TaskControl) -> bool:
+    def _release_control_globals(self, engine: Optional[TaskEngine], control: TaskControl) -> None:
         """
-        Whether a holder of ``engine`` other than ``besides`` still runs on ``global_key``.
+        Release ``control``'s IGlobals on ``engine``: every caller's slot of it.
 
-        The reference count of a key on an engine is DERIVED, never stored:
-        the controls that use it are the registered holders of the engine
-        that run on it there (``TaskControl.global_key_on``: a control's own
-        key on the engine of its spec, the old key on an engine it still
-        finishes requests on). The holds are already kept exact at every
-        acquire, move and release, so there is no second count to drift; the
-        check runs on the event loop with no await between the hold change
-        and the decision, so nothing can interleave. Its cost is one look
-        per holder of that engine.
-
-        Args:
-            engine: The engine.
-            global_key: The key.
-            besides: The control dropping the key (never counted).
-
-        Returns:
-            True when another registered holder of ``engine`` uses the key.
-        """
-        # Step 1: every registered holder of the engine, the dropping one
-        # excepted, that runs on the same key there
-        for holder_key in engine.holds:
-            holder = self._task_control.get(holder_key)
-            if holder is None or holder is besides:
-                continue
-            if holder.global_key_on(engine) == global_key:
-                return True
-
-        # Step 2: nobody else runs on it
-        return False
-
-    def _drop_global_key(self, engine: Optional[TaskEngine], control: TaskControl, global_key: str) -> None:
-        """
-        ``control`` no longer uses ``global_key`` on ``engine``: release its IGlobals there if nobody else does.
+        An IGlobal belongs to ONE CALLER of one control, so this control's
+        slots are nobody else's and there is no reference to count: the
+        release goes whenever the control stops using the engine, or stops
+        being the control its slots were built for.
 
         The one rule every path follows: a control that ended (stop, ttl
         expiry, unpublish, a failed start, a disconnect), that a restart
-        moved off the engine, or whose key changed drops its reference, and the engine
-        is told ``release`` only when no other control holding it still uses
-        the key. Nothing is sent to an engine that is not running (stopping,
-        stopped, failed, or the stopped engine of a dormant control): an
-        engine that stops ends every IGlobal itself. The frame goes in the
-        background, so no stop waits on a node's ``endGlobal``; a failure is
-        logged by ``TaskEngine.release_globals`` and the engine's idle sweep
-        ends the IGlobal instead.
+        moved off the engine, or whose resolved configuration or env changed
+        releases its slots there. The last one matters as much as the first:
+        keyed by control, a slot survives a configuration change unless it is
+        released, and a caller would go on using a client - or a credential -
+        built from a configuration that is gone.
+
+        Nothing is sent to an engine that is not running (stopping, stopped,
+        failed, or the stopped engine of a dormant control): an engine that
+        stops ends every IGlobal itself. The frame goes in the background, so
+        no stop waits on a node's ``endGlobal``; a failure is logged by
+        ``TaskEngine.release_globals`` and the engine's idle sweep ends the
+        IGlobals instead.
 
         Args:
-            engine: The engine the control used the key on, or None.
-            control: The control dropping the key.
-            global_key: The key it drops.
+            engine: The engine the control used, or None.
+            control: The control whose IGlobals are released.
         """
-        # Step 1: nothing to release without a key, or on an engine that is
-        # not running (it ends every IGlobal as it stops)
-        if engine is None or not global_key or engine.state is not EngineState.RUNNING:
+        # Step 1: nothing to release on an engine that is not running (it
+        # ends every IGlobal as it stops)
+        if engine is None or engine.state is not EngineState.RUNNING:
             return
 
-        # Step 2: another holder of the engine still runs on the key: its
-        # IGlobals stay
-        if self._global_key_in_use(engine, global_key, control):
-            return
-
-        # Step 3: the last reference went: tell the engine, in the background,
-        # keeping the task until it is done so it is never collected mid-send
-        task = asyncio.ensure_future(engine.release_globals(global_key))
+        # Step 2: tell the engine, in the background, keeping the task until
+        # it is done so it is never collected mid-send
+        task = asyncio.ensure_future(engine.release_globals(control.key))
         self._release_tasks.add(task)
         task.add_done_callback(self._release_tasks.discard)
 
     def global_key_changed(self, control: TaskControl, old_key: str) -> None:
         """
-        The control's global key changed from ``old_key`` to ``control.global_key`` on the engine it holds.
+        The control's resolved configuration changed: release every caller's IGlobal of it.
+
+        The global key is no longer what the engine keys IGlobals BY - it
+        keys them by control and caller - but it is still the cheapest way to
+        know that a control's resolved configuration or env CHANGED, which is
+        what this releases for. A caller's IGlobal survives a configuration
+        change unless it is released, so without this a node would go on
+        serving that caller through a client, or a credential, built from a
+        configuration that no longer exists.
 
         For a caller that changes a registered control's configuration (its
         environment) and has already recomputed the key
-        (``TaskControl.refresh_global_key``): the old key is dropped, and its
-        IGlobals on the engine are released when no other holder uses it;
-        the new key needs no record (the reference count is derived from the
-        holders' keys), and its IGlobals are built by the next open, which
-        carries it.
+        (``TaskControl.refresh_global_key``). The new slots are built by the
+        next frame of that control, from the configuration it carries.
 
         Args:
             control: The registered control, its ``global_key`` already the new one.
-            old_key: The key it ran on before.
+            old_key: The key it ran on before, for the comparison only.
         """
-        # Step 1: an unchanged key keeps its IGlobals, and a control whose
-        # spec moved runs on no engine of it yet: there is nothing to drop
+        # Step 1: an unchanged configuration keeps its IGlobals, and a control
+        # whose spec moved runs on no engine of it yet: nothing to release
         if old_key == control.global_key or control.moved:
             return
 
-        # Step 2: the old key loses this control's reference on its engine
-        self._drop_global_key(control.task, control, old_key)
+        # Step 2: every caller's slot of this control on its engine goes
+        self._release_control_globals(control.task, control)
 
     async def _require_start_credit(self, control: TaskControl) -> None:
         """
@@ -3160,7 +3133,7 @@ class TaskServer(DAPBase):
         and it is live, it stops now. An engine already stopping, stopped or
         failed is left as it is. An engine that keeps running for its other
         holders is told to end the control's IGlobals when none of them uses
-        the global key the control ran on there (``_drop_global_key``). Every
+        its IGlobals there (``_release_control_globals``). Every
         path that lets go of a hold (terminate, ttl expiry, unpublish, the
         engine a restart moved a control off, a failed start) comes through
         here. Releasing an engine the control drains ends that drain.
@@ -3174,10 +3147,9 @@ class TaskServer(DAPBase):
         if engine is None:
             return
 
-        # Step 2: the key the control ran on there, read before a drain of
-        # that engine (whose requests opened under the old key) is forgotten;
-        # a control that holds nothing there any more has nothing to release
-        global_key = control.global_key_on(engine)
+        # Step 2: a control that holds nothing there any more has nothing to
+        # release. Its slots there are keyed by the control itself, so unlike
+        # the global key this needs no reading before the drain is forgotten
         control.draining = [drain for drain in control.draining if drain.engine is not engine]
         if control.key not in engine.holds:
             return
@@ -3187,9 +3159,8 @@ class TaskServer(DAPBase):
             await self._stop_engine_now(engine, reason)
             return
 
-        # Step 4: an engine that keeps running loses this control's use of
-        # that key
-        self._drop_global_key(engine, control, global_key)
+        # Step 4: an engine that keeps running loses this control's IGlobals
+        self._release_control_globals(engine, control)
 
     async def release_holds(self, control: TaskControl, reason: str) -> None:
         """
@@ -6353,9 +6324,12 @@ class TaskServer(DAPBase):
             engine.acquire(control.key, control.ttl, control.ages_engine)
             control.task = engine
             control.moved_to = None
-            for drain in rejoined:
-                if drain.global_key != control.global_key:
-                    self._drop_global_key(engine, control, drain.global_key)
+            # A drain's requests opened under the configuration the control
+            # had THEN: slots built for them are this control's own under the
+            # new keying, so one release covers every caller of them, and the
+            # old global key is read only to notice that it changed
+            if any(drain.global_key != control.global_key for drain in rejoined):
+                self._release_control_globals(engine, control)
             # This request's hold is what moved the control onto the engine
             took_hold = True
             # A join (an engine another holder already runs) is told begun by

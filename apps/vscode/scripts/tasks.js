@@ -53,6 +53,7 @@ const {
 	formatSyncStats,
 	stat,
 	absolutizeImageLinks,
+	NODE_TEST_CONCURRENCY_ARGS,
 } = require('../../../scripts/lib');
 
 // Paths
@@ -431,10 +432,21 @@ function makeTestAction() {
 				// eslint-disable-next-line n/no-missing-require
 				require.resolve('tsx', { paths: [path.join(PROJECT_ROOT, 'apps', 'shared')] })
 			).href;
-			await execCommand('node', ['--import', tsxLoader, '--test', '--test-reporter=spec', ...testFiles], {
-				task,
-				cwd: APP_ROOT,
-			});
+			await execCommand(
+				'node',
+				[
+					'--import',
+					tsxLoader,
+					'--test',
+					...NODE_TEST_CONCURRENCY_ARGS,
+					'--test-reporter=spec',
+					...testFiles,
+				],
+				{
+					task,
+					cwd: APP_ROOT,
+				}
+			);
 		},
 	};
 }

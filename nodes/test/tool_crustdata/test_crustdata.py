@@ -11,8 +11,8 @@ Unit tests for tool_crustdata (no network, no engine runtime).
 Bootstrap mirrors test_pipedrive.py: inject lightweight stubs for the engine
 runtime modules ONLY if absent, import the module under test, then drop the
 stubs so they never leak into a shared pytest session. The node sends
-through its control's client (``IGlobal.client``, an httpx client on its
-connection at the egress proxy): a stand-in whose ``request`` is mocked per
+through its control's client (``IGlobal.client``, an httpx client built
+from its connection's key): a stand-in whose ``request`` is mocked per
 test answers with real ``httpx.Response`` objects or raises real httpx
 errors, so the retry/error-mapping logic runs against real exception types. `post_with_retry` is loaded directly from
 its source file (bypassing the stubbed `ai`/`ai.common` packages) so the node
@@ -40,7 +40,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[3]
 _HTTP_RETRY_PATH = _REPO_ROOT / 'packages' / 'ai' / 'src' / 'ai' / 'common' / 'utils' / 'http_retry.py'
 _TOOL_ARGS_PATH = _REPO_ROOT / 'packages' / 'ai' / 'src' / 'ai' / 'common' / 'utils' / 'tool_args.py'
 
-_STUB_MODULE_NAMES = ('rocketlib', 'ai', 'ai.common', 'ai.common.utils', 'ai.egress', 'ai.egress.client')
+_STUB_MODULE_NAMES = ('rocketlib', 'ai', 'ai.common', 'ai.common.utils')
 
 
 def _load_real_post_with_retry():
@@ -102,14 +102,6 @@ def _install_stubs() -> None:
     mod_utils.optional_str_list = _load_real_optional_str_list()
     mod_utils.post_with_retry = _load_real_post_with_retry()
     sys.modules['ai.common.utils'] = mod_utils
-
-    # IGlobal builds its client with http_client; these tests hand the instance a stand-in instead
-    sys.modules['ai.egress'] = types.ModuleType('ai.egress')
-    mod_client = types.ModuleType('ai.egress.client')
-    mod_client.http_client = Mock()
-    # No answer here is the proxy's refusal: test_crustdata_egress reads one with the real helper
-    mod_client.proxy_refusal = lambda response: None
-    sys.modules['ai.egress.client'] = mod_client
 
 
 @contextmanager
@@ -259,7 +251,7 @@ class TestCoerceLimit:
 
 def test_headers_carry_the_pinned_api_version_and_no_key():
     headers = _crustdata_headers()
-    # The proxy writes the connection's key: the node sends none
+    # The client carries the connection's key: the call sends none of its own
     assert 'authorization' not in headers
     assert headers['x-api-version'] == CRUSTDATA_API_VERSION
     assert headers['content-type'] == 'application/json'

@@ -60,7 +60,7 @@ A pipe saved before the node took a connection converts when it is opened, valid
 
 ### Collection
 
-The collection is a parameter: a call may name another one, and each call's collection must be one the connection lists. It must start with a letter or number, and the remaining characters may only be letters, numbers, or underscores; startup rejects any other name. This matters before the first write because that write creates the collection—correct the name rather than expecting a later query to create it.
+The collection is a parameter: a call may name another one. The node sends it to the Data API with the connection's token, so the token's own permissions decide which collections it reaches: list the node's collections on the connection, and give the token only those. It must start with a letter or number, and the remaining characters may only be letters, numbers, or underscores; startup rejects any other name. This matters before the first write because that write creates the collection—correct the name rather than expecting a later query to create it.
 
 ### Similarity and embedding dimension
 
@@ -86,9 +86,9 @@ The name defaults to `astra` and labels this store in tool-response messages. Pi
 
 ## Authentication
 
-The application token is the connection's (see Connection), kept encrypted in the server's keyring: the node reads none from its config, the environment or a file. The node's Data API client sends its requests to the egress proxy with a label naming the run and the node, and the proxy writes the token into the `Token` header on the way out.
+The application token is the connection's (see Connection), kept encrypted in the server's keyring: the node reads none from its config, the environment or a file. When a caller's control starts, the node is served that caller's connection and builds one Data API client from it, which sends the token in the `Token` header of every request, straight to the connection's endpoint.
 
-The proxy forwards only the requests this node makes: commands on a collection the connection lists (`/api/json/v1/default_keyspace/<collection>`) and commands on the keyspace (`/api/json/v1/default_keyspace`), where it refuses a body that creates or drops a collection or a table the connection does not list. Anything else is refused before it leaves the server, and the node reports the proxy's reason. The keyspace's collection listing, which the node uses to see whether its collection exists, names every collection in the keyspace.
+The client is the caller's, and its handles' HTTP clients are closed when the control ends. The node does not check a call's collection against the connection's list: Astra checks the token. A connection edited while a control is running is served to that caller's next control.
 
 ## Notes
 

@@ -29,8 +29,6 @@ import pytest
 import rocketlib
 from rocketlib.config import ConfigError, resolveConfig
 
-from test._egress import egress_credential
-
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _MOD_PATH = os.path.join(_HERE, '..', '..', 'src', 'nodes', 'llm_anthropic', 'anthropic.py')
 
@@ -64,9 +62,8 @@ def _view(config):
 
 
 def _new_chat(view):
-    """The chat as the IGlobal builds it: the control's view and the node's connection at the proxy."""
-    credential = egress_credential('http://127.0.0.1:7480/h/anthropic')
-    return _load_node_module().Chat('llm_anthropic', view.restricted(refuse_params=True), {}, credential)
+    """The chat as the IGlobal builds it: the control's view and the connection's key."""
+    return _load_node_module().Chat('llm_anthropic', view.restricted(refuse_params=True), {}, 'sk-ant-test')
 
 
 def _thinking(*, reasoning: bool, toggle=None):

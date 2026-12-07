@@ -9,7 +9,7 @@
 	"prefix": "bland",
 	"icon": "bland-ai.svg",
 	"documentation": "https://docs.rocketride.ai/nodes/tool_bland_ai",
-	"description": ["Make and manage AI-powered phone calls via Bland AI.", "The agent can initiate outbound calls, retrieve call transcripts, and analyze completed calls.", "The API key is the node's Bland AI connection's (Agent Connections), which the egress proxy writes into each request."],
+	"description": ["Make and manage AI-powered phone calls via Bland AI.", "The agent can initiate outbound calls, retrieve call transcripts, and analyze completed calls.", "The API key is the node's Bland AI connection's (Agent Connections): the node fetches its key when the pipeline starts."],
 	"tile": ["Tool: ${parameters.bland_ai.serverName}"],
 	"lanes": {},
 	//
@@ -81,7 +81,7 @@
 	//		of the shared "bland" type (core/services.credentials.json), which
 	//		holds the API key. The node's config names none and holds no key:
 	//		each level (a person, a team, the workspace) chooses a connection
-	//		for the node, and the egress proxy writes its key into each request.
+	//		for the node, and the node fetches its key when the pipeline starts.
 	//
 	"credentials": { "type": "bland" },
 	"legacy": {

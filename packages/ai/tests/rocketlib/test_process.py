@@ -661,6 +661,53 @@ class TestLoops:
             loop.close()
         assert 70.0 <= meter.total(36, 'cpu_thread') < 200.0
 
+    def test_a_meter_registered_inside_the_block_does_not_take_the_previous_ones_place(self):
+        """R579: the block must detach and restore on ONE meter, whichever is current at its start.
+
+        ai.web.metrics registers the real meter when it first loads, and what
+        runs inside this block is beginGlobal - where a node does its first
+        imports and asks for its credential. So a node importing an SDK that
+        pulls metrics in transitively rebinds the global mid-block. Reading it
+        twice gave the NEW meter the OLD one's detach value: starting under
+        the no-op meter, whose detach returns None, and finishing under a real
+        one raised TypeError out of the finally, which also masked whatever
+        the block was doing.
+        """
+        restored = []
+
+        class _TupleMeter(process._NoMeter):
+            """A meter whose detach value is a TUPLE, as the real one's is.
+
+            This is the part that makes the bug bite rather than pass
+            quietly: ai.web.metrics hands its own state back through
+            restore and unpacks it, so being given another meter's None
+            raises instead of being ignored.
+            """
+
+            def detach(self):
+                return (41, 0.0)
+
+            def restore(self, previous, excluded_ms):
+                request, charged = previous  # raises on another meter's None
+                restored.append((request, charged, excluded_ms))
+
+        started = process._NoMeter()  # detach() returns None
+        arrived = _TupleMeter()
+        previous = process._meter
+        process._set_meter(started)
+        try:
+            with process._engine_work():
+                # The import that registers the real meter, as it happens
+                process._set_meter(arrived)
+                _burn(0.02)
+        finally:
+            process._set_meter(previous)
+
+        # The meter that arrived mid-block was never asked to restore
+        # something it had not detached. Before the fix this did not get
+        # this far: its restore unpacked the no-op meter's None
+        assert restored == [], 'the arriving meter restored nothing of the previous one'
+
 
 # ============================================================================
 # Pools

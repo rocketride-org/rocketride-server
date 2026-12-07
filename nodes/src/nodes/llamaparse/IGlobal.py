@@ -30,10 +30,7 @@ is each call's. ``LlamaParse`` binds those values at construction, so the
 IGlobal keeps a small bounded cache of clients keyed by the call's settings,
 built on first use; the connection and the parse lock are the IGlobal's.
 
-The node holds no key: its service declares a ``llamaparse`` credential, so
-the server resolves the connection the caller's levels chose, and every
-client is built on that connection's URL at the egress proxy with a
-placeholder key; the proxy writes the connection's key into each request.
+The node fetches its key when the pipeline starts.
 
 One IGlobal serves every caller whose resolved configuration is identical,
 possibly in different organizations, and what it keeps is safe to share
@@ -69,10 +66,7 @@ class IGlobal(IGlobalBase):
 
     def beginGlobal(self):
         """
-        Install the dependencies and take the node's connection; the clients are built per configuration.
-
-        Raises:
-            GatewayError: This engine has no egress proxy, or the node has no connection.
+        Install the dependencies and fetch the node's LlamaParse connection; the clients are built per configuration.
         """
         debug('LlamaParse Global: Starting global initialization')
         from depends import depends
@@ -80,8 +74,11 @@ class IGlobal(IGlobalBase):
         requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt'
         depends(requirements)
 
-        # The connection's URL and label at the proxy; no key is in either
-        self._credential = self.server.credential()
+        from .parser import api_base
+
+        creds = self.server.credentials('llamaparse')
+        self._apikey = creds.fields['apikey']
+        self._base_url = api_base(creds.fields)
 
         # Parsing is serialised on the parse lock; the cache has its own
         self._parserLock = threading.Lock()
@@ -132,7 +129,7 @@ class IGlobal(IGlobalBase):
                 return parser
 
             # Step 4: a new configuration builds its client from the call's settings on the IGlobal's connection
-            parser_args = llama_parse_args(settings, self._credential)
+            parser_args = llama_parse_args(settings, self._apikey, self._base_url)
             debug(f'LlamaParse Global: Creating LlamaParse instance with args: {list(parser_args)}')
             try:
                 llama_parse = LlamaParse(**parser_args)
@@ -145,7 +142,7 @@ class IGlobal(IGlobalBase):
             # recently used going past the bound. Nothing is shared through the
             # endpoint bag, which every IGlobal of the engine sees, and no request
             # changes the cached client (a request's own values go on a copy)
-            parser = Parser(settings.node.provider, settings, llama_parse, self.process, self._credential)
+            parser = Parser(settings.node.provider, settings, llama_parse, self.process)
             self._parsers[key] = parser
             while len(self._parsers) > MAX_PARSERS:
                 self._parsers.popitem(last=False)
@@ -155,4 +152,4 @@ class IGlobal(IGlobalBase):
         """Drop every client and the connection."""
         debug('LlamaParse Global: Starting global cleanup')
         self._parsers = None
-        self._credential = None
+        self._apikey = self._base_url = None

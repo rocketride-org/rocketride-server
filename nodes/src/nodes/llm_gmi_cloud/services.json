@@ -262,8 +262,8 @@
 	//		The type's host template appends that suffix to every value, so no
 	//		connection reaches outside gmi-serving.com. The node's config names
 	//		none and holds no key: each level (a person, a team, the workspace)
-	//		chooses a connection for the node, and the egress proxy writes its key
-	//		into each request it sends to that host.
+	//		chooses a connection for the node, and the node fetches its key when
+	//		the pipeline starts.
 	//
 	"credentials": { "type": "gmi" },
 	//

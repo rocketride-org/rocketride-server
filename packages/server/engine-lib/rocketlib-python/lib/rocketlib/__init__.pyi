@@ -852,6 +852,46 @@ class NodeServer:
         """The asyncio form of http: an httpx.AsyncClient."""
         ...
 
+# ---- credentials.py ----
+
+#: The channel command the server answers for a credential.
+CREDENTIAL_GET: str
+
+class CredentialRefused(RuntimeError):
+    """The server did not serve a credential; the message is the server's own sentence.
+
+    ``code`` is the refusal in a word, for a node that branches on why: the
+    sentence is for a person and may be reworded, the code is what code tests.
+    """
+
+    code: str
+    def __init__(self, message: str, code: str = ...) -> None: ...
+
+class CredentialUnavailable(CredentialRefused):
+    """The request could not be made: ``no_node`` to ask for, or ``no_channel``."""
+
+class Credential(Mapping[str, Any]):
+    """What the server served: a read-only mapping, with ``fields`` and ``type`` as attributes too."""
+
+    def __init__(self, body: Mapping[str, Any]) -> None: ...
+    @property
+    def fields(self) -> Mapping[str, Any]:
+        """The credential's fields by short name, read-only."""
+        ...
+    @property
+    def type(self) -> str:
+        """The credential type served."""
+        ...
+
+class BindingServer:
+    """``self.server``: the engine's server, plus ``credentials`` for this node's credential."""
+
+    def __init__(self, global_server: NodeServer, owner: Any = None) -> None: ...
+    def __getattr__(self, name: str) -> Any: ...
+    def credentials(self, type: str, scopes: Iterable[str] = ()) -> Credential:
+        """Ask the server for this node's credential; blocks for one round trip."""
+        ...
+
 # ---- config.py ----
 
 class ConfigError(ValueError):
@@ -900,7 +940,7 @@ class ConfigView(Mapping[str, Any]):
 def resolveConfig(schema: Dict[str, Any], connConfig: Any, node: Optional[NodeInfo] = None) -> ConfigView: ...
 
 class IGlobalBase:
-    """Base class for all Python global driver implementations: one object per GLOBAL KEY per node, shared by the controls of one resolved configuration."""
+    """Base class for all Python global driver implementations: one object PER CALLER per node (its control, org and user, and its configuration)."""
 
     IEndpoint: IEndpointBase
     # IFilterGlobal: controlId ('' for an IGlobal shared under a global key), id, name,
@@ -943,6 +983,8 @@ class Caller(NamedTuple):
     """Who a binding serves: the server-set caller context, frozen and read-only (plan 4.1 rule 7)."""
 
     controlId: str
+    #: The fingerprint of the control's resolved configuration: part of the
+    #: key the engine runs this binding's IGlobal under, not a shared set.
     globalKey: str
     userId: str
     teamId: str
@@ -1168,8 +1210,8 @@ def isCancelled() -> bool:
     """Return whether the engine or the calling engine thread is cancelled."""
     ...
 
-def releaseGlobals(globalKey: str) -> None:
-    """Release one global key's IGlobals on every node: idle ones end now, held ones at their last binding's release."""
+def releaseGlobals(controlId: str) -> None:
+    """Release a control's IGlobals on every node - every caller's: idle ones end now, held ones at their last binding's release."""
     ...
 
 def getTask() -> Optional[Dict[str, Any]]:

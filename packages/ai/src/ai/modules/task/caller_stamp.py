@@ -28,7 +28,8 @@ engine carries ``_caller``: who is calling, through which control (its
 ``controlId`` and ``globalKey`` on every subcommand; on the frame that STARTS
 a binding, the OPEN and a standalone ``tool`` call naming no pipe, its
 resolved ``config`` by stack index, from which the engine builds the IGlobal
-set of that key, shared by every control of the same config), with
+of THAT CALLER - its key is the control, the caller's org and user, and the
+fingerprint, so one caller's IGlobal is never another's), with
 which per-call parameters, environment, trace level and request id. Nodes
 read it through ``self.settings`` and nothing else, so it is the whole trust
 boundary between a client and the engine (plan 0 S2, 5.3). Its
@@ -234,8 +235,11 @@ def mint(
     stamp: Dict[str, Any] = {
         # Through which control: its handle
         'controlId': control.control_id,
-        # Which IGlobal set: the engine keys it by this, shared by every
-        # control whose config resolves to the same values
+        # The FINGERPRINT of the control's resolved configuration. The engine
+        # keys an IGlobal by control, org, user and this, so a request always
+        # runs on one built from its own frame's configuration: a slot still
+        # held when the configuration changed cannot serve the new one, and a
+        # pipe opened before the change finishes on the old one
         'globalKey': control.global_key,
         # Who: the authenticated account, never a client field
         'userId': getattr(account_info, 'userId', '') or '',

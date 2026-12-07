@@ -224,8 +224,7 @@
 	//		which holds the API key and its region (International, api.moonshot.ai,
 	//		or China, api.moonshot.cn). The node's config names none and holds no
 	//		key: each level (a person, a team, the workspace) chooses a connection
-	//		for the node, and the egress proxy writes its key into each request
-	//		it sends to that region.
+	//		for the node, and the node fetches its key when the pipeline starts.
 	//
 	"credentials": { "type": "moonshot" },
 	//

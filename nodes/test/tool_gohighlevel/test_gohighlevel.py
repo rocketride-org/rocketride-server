@@ -44,9 +44,11 @@ _TOOL_ARGS = (
     Path(__file__).resolve().parents[3] / 'packages' / 'ai' / 'src' / 'ai' / 'common' / 'utils' / 'tool_args.py'
 )
 
-#: GoHighLevel's API at the egress proxy, as the connection's URL names it: the node addresses
-#: every path under this, and never the provider's own host.
-PROXY_URL = 'http://127.0.0.1:7480/h/gohighlevel'
+#: GoHighLevel's API: the node addresses every path under this.
+GHL_API = 'https://services.leadconnectorhq.com'
+
+#: The Private Integration Token of the node's connection, as the stand-in server serves it
+TOKEN = 'pit-test-connection-token'  # gitleaks:allow
 
 #: Where every converted node's sentence sends a person: the connection, never a field of the node's.
 CONNECTION_FIX = 'check the connection chosen for this node in Agent Connections'
@@ -160,7 +162,7 @@ with _scoped_stubs():
     from tool_gohighlevel.tools import ALL_MIXINS
 
 #: The session's send: the class attribute, so every session the node holds (a plain one here,
-#: the egress session in production, a subclass) answers through the patch.
+#: a subclass) answers through the patch.
 _CLIENT = 'requests.Session.request'
 
 
@@ -193,9 +195,9 @@ def _instance(**overrides):
     """Build an IInstance without running the engine lifecycle, on a control whose session is a plain one."""
     inst = IInstance.__new__(IInstance)
     glob = Mock()
-    # A real session, so the class-level patch (_CLIENT) answers its sends; no token anywhere
+    # A real session, so the class-level patch (_CLIENT) answers its sends
     glob.session = requests.Session()
-    glob.base_url = PROXY_URL
+    glob.base_url = GHL_API
     glob.location_id = LOCATION_ID
     inst.IGlobal = glob
     # The write gate and the tool surface are the call's settings
@@ -484,14 +486,14 @@ class TestVersionHeader:
 
 
 # ---------------------------------------------------------------------------
-# The connection: no token in the node, and the failures that name it
+# The connection: the token on the session, and the failures that name it
 # ---------------------------------------------------------------------------
 
 
 class TestAuth:
     @patch(_CLIENT)
-    def test_get_sends_exactly_two_headers_and_no_authorization(self, mock_request):
-        """The egress proxy writes the connection's token into Authorization; the node sends none."""
+    def test_get_sends_exactly_two_headers_of_its_own(self, mock_request):
+        """The session carries the connection's token; each request adds only Accept and Version."""
         mock_request.return_value = _ok({'contacts': []})
         _instance().contact_list({})
 
@@ -524,13 +526,12 @@ class TestAuth:
         _instance().contact_list({'query': 'ada'})
 
         args, kwargs = _sent(mock_request)
-        assert args == ('GET', f'{PROXY_URL}/contacts/')
-        assert 'leadconnectorhq' not in args[1]
+        assert args == ('GET', f'{GHL_API}/contacts/')
         assert kwargs['timeout'] == 30
 
     @patch(_CLIENT)
     def test_a_credential_401_names_the_connection_and_not_gohighlevels_words(self, mock_request):
-        """The node cannot mask a token a body echoes (it never holds one), so those words are not shown."""
+        """A body may echo the token, so GoHighLevel's words are not shown for a credential 401."""
         mock_request.return_value = _resp(
             401,
             json_data={'message': 'Invalid token pit-echoed-back-by-the-api', 'statusCode': 401},
@@ -571,30 +572,6 @@ class TestAuth:
             _instance().contact_list({})
 
         assert str(exc.value) == f'GoHighLevel: could not reach GoHighLevel (TLS refused): {CONNECTION_FIX}'
-
-    @patch(_CLIENT)
-    def test_a_refusal_by_the_egress_proxy_names_the_proxys_reason(self, mock_request):
-        from ai.egress.sdk import ProxyRefused
-
-        mock_request.side_effect = ProxyRefused('The gohighlevel credential does not allow this request')
-        with pytest.raises(ValueError) as exc:
-            _instance().request({'method': 'GET', 'path': '/payments/orders'})
-
-        assert mock_request.call_count == 1
-        assert str(exc.value) == (
-            'GoHighLevel request refused by the egress proxy: The gohighlevel credential does not allow this request'
-        )
-
-    @patch(_CLIENT)
-    def test_a_redirect_off_the_proxy_names_no_origin(self, mock_request):
-        from ai.egress.sdk import OffProxyRequest
-
-        mock_request.side_effect = OffProxyRequest('A request to https://elsewhere.example:443 was not sent')
-        with pytest.raises(ValueError) as exc:
-            _instance().contact_list({})
-
-        assert 'elsewhere.example' not in str(exc.value)
-        assert 'redirected it away from the egress proxy' in str(exc.value)
 
     @patch(_CLIENT)
     def test_a_non_json_body_is_reported(self, mock_request):
@@ -719,7 +696,7 @@ class TestRawRequestPath:
         'path',
         [
             'https://evil.example/contacts/',  # a scheme
-            'http://127.0.0.1:7480/h/other/',  # another connection at the proxy
+            'http://127.0.0.1:7480/h/other/',  # another host
             '//evil.example/contacts/',  # a "//host" prefix
             '///evil.example/contacts/',
             'contacts/',  # no leading slash
@@ -766,7 +743,7 @@ class TestRawRequestPath:
     def test_a_path_on_the_api_is_sent_under_the_connections_url(self, mock_request, path):
         mock_request.return_value = _ok({'ok': True})
         assert _instance().request({'method': 'GET', 'path': path}) == {'ok': True}
-        assert mock_request.call_args[0][1] == PROXY_URL + path
+        assert mock_request.call_args[0][1] == GHL_API + path
 
     @patch(_CLIENT)
     def test_the_path_is_checked_before_the_write_gate(self, mock_request):
@@ -1500,7 +1477,7 @@ class TestGroupGating:
         inst.request({'method': 'POST', 'path': '/conversations/messages?x=%2f..%2fcontacts', 'body': {'type': 'SMS'}})
 
         args, _kwargs = _sent(mock_request)
-        assert args == ('POST', f'{PROXY_URL}/conversations/messages?x=%2f..%2fcontacts')
+        assert args == ('POST', f'{GHL_API}/conversations/messages?x=%2f..%2fcontacts')
 
     @patch(_CLIENT)
     def test_a_percent_encoded_path_is_sent_as_given(self, mock_request):
@@ -1510,7 +1487,7 @@ class TestGroupGating:
         inst.request({'method': 'POST', 'path': '/conversations/%6dessages', 'body': {'type': 'SMS'}})
 
         args, _kwargs = _sent(mock_request)
-        assert args == ('POST', f'{PROXY_URL}/conversations/%6dessages')
+        assert args == ('POST', f'{GHL_API}/conversations/%6dessages')
 
     @patch(_CLIENT)
     def test_dot_segments_elsewhere_are_still_allowed(self, mock_request):
@@ -1800,7 +1777,7 @@ class TestArgNormalisation:
         result = _instance().contact_get({'input': {'contactId': RECORD_ID}, 'security_context': {'user': 'x'}})
 
         assert result['id'] == RECORD_ID
-        assert mock_request.call_args[0][1] == f'{PROXY_URL}/contacts/{RECORD_ID}'
+        assert mock_request.call_args[0][1] == f'{GHL_API}/contacts/{RECORD_ID}'
 
     def test_a_top_level_key_beside_the_envelope_wins(self):
         assert real_normalize_tool_input({'input': {'a': 1}, 'a': 2}) == {'a': 2}
@@ -1965,13 +1942,13 @@ class TestToolNameLiterals:
 #
 # The runtime half of the group-typo story lives in IGlobal, not tool_groups: a
 # wholly unknown value has to stop startup. IGlobal also builds the control's
-# session on the node's connection at the egress proxy, and holds no token.
+# session on the token of the node's connection.
 # ---------------------------------------------------------------------------
 
 
 @contextmanager
-def _iglobal_harness(config: dict, *, connected: bool = True) -> Iterator:
-    """A begin-able IGlobal with the engine seams stubbed; ``connected``: ``self.server`` hands it a connection."""
+def _iglobal_harness(config: dict, *, connected: bool = True, server=None) -> Iterator:
+    """A begin-able IGlobal with the engine seams stubbed; ``connected``: ``self.server`` serves its connection."""
     # Through sys.modules: the package __init__ re-exports the IGlobal class under the
     # same name, so an ordinary "import tool_gohighlevel.IGlobal" hands back the class.
     # Under the same scoped stubs the module-level import block uses: test_tools.py
@@ -1983,10 +1960,11 @@ def _iglobal_harness(config: dict, *, connected: bool = True) -> Iterator:
 
     iglobal_mod = sys.modules['tool_gohighlevel.IGlobal']
 
-    # The connection at a stand-in proxy address, as self.server.credential() returns it
-    from test._egress import egress_credential
+    # The stand-in server: the node's connection with its token, or none (a refused fetch)
+    from rocketlib.testing.credentials import StandInServer
 
-    server = types.SimpleNamespace(credential=lambda: egress_credential(PROXY_URL))
+    if server is None:
+        server = StandInServer({'gohighlevel': {'apikey': TOKEN}} if connected else {})
 
     depends_mod = types.ModuleType('depends')
     depends_mod.load_depends = lambda _file: None
@@ -1996,11 +1974,8 @@ def _iglobal_harness(config: dict, *, connected: bool = True) -> Iterator:
         glob = iglobal_mod.IGlobal.__new__(iglobal_mod.IGlobal)
         # The stored config; self.config resolves it through the engine's schema.
         glob.glb = types.SimpleNamespace(logicalType='tool_gohighlevel', connConfig=dict(config))
-        if connected:
-            # ``server`` is a property of the engine's base class: the node's own class shadows it
-            with patch.object(iglobal_mod.IGlobal, 'server', server, create=True):
-                yield glob
-        else:
+        # ``server`` is a property of the engine's base class: the node's own class shadows it
+        with patch.object(iglobal_mod.IGlobal, 'server', server, create=True):
             yield glob
     finally:
         if original_depends is None:
@@ -2069,25 +2044,60 @@ class TestIGlobalGroups:
                 glob.beginGlobal()
 
     def test_the_session_is_built_on_the_connection_and_closed_at_the_end(self):
-        with _iglobal_harness(self._config()) as glob:
+        from rocketlib.testing.credentials import StandInServer
+
+        server = StandInServer({'gohighlevel': {'apikey': TOKEN}})
+        with _iglobal_harness(self._config(), server=server) as glob:
             glob.beginGlobal()
             session = glob.session
-            assert glob.base_url == PROXY_URL
+            assert server.fetches == [('gohighlevel', ())], 'one fetch, in beginGlobal'
+            assert glob.base_url == GHL_API
             assert glob.location_id == LOCATION_ID
             assert isinstance(session, requests.Session)
-            # No token of the node's anywhere on the session
-            assert 'Authorization' not in session.headers
+            prepared = session.prepare_request(requests.Request('GET', f'{GHL_API}/contacts/'))
+            assert prepared.headers['Authorization'] == f'Bearer {TOKEN}'
             glob.endGlobal()
 
         assert glob.session is None and glob.base_url == '' and glob.location_id == ''
 
-    def test_a_node_with_no_connection_is_refused(self):
-        from rocketlib import GatewayError
+    def test_a_netrc_entry_never_replaces_the_connections_token(self, tmp_path, monkeypatch):
+        """A .netrc entry, which requests reads for a session that trusts the environment, never replaces the token."""
+        netrc = tmp_path / 'netrc'
+        netrc.write_text('default login engine-user password engine-password\n', encoding='utf-8')
+        monkeypatch.setenv('NETRC', str(netrc))
+        with _iglobal_harness(self._config()) as glob:
+            glob.beginGlobal()
+            session = glob.session
+            try:
+                # The first request
+                prepared = session.prepare_request(requests.Request('GET', f'{GHL_API}/contacts/'))
+                assert prepared.headers['Authorization'] == f'Bearer {TOKEN}'
+
+                # A redirect on GoHighLevel keeps the token; one off it carries no credential at all
+                response = types.SimpleNamespace(request=prepared)
+                same = prepared.copy()
+                same.prepare_url(f'{GHL_API}/contacts/?page=2', None)
+                session.rebuild_auth(same, response)
+                assert same.headers['Authorization'] == f'Bearer {TOKEN}'
+                away = prepared.copy()
+                away.prepare_url('https://elsewhere.example/x', None)
+                session.rebuild_auth(away, response)
+                assert 'Authorization' not in away.headers
+            finally:
+                glob.endGlobal()
+
+    def test_a_refused_fetch_fails_begin_global(self):
+        from rocketlib.testing.credentials import CredentialRefused
 
         with _iglobal_harness(self._config(), connected=False) as glob:
-            with pytest.raises(GatewayError):
+            with pytest.raises(CredentialRefused):
                 glob.beginGlobal()
         assert glob.session is None
+
+    def test_the_node_imports_nothing_of_the_egress_proxy(self):
+        node = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'tool_gohighlevel'
+        for path in node.rglob('*.py'):
+            assert 'ai.egress' not in path.read_text(encoding='utf-8'), path.name
 
 
 # ---------------------------------------------------------------------------

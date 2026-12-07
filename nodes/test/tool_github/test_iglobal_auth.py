@@ -11,7 +11,7 @@ import pytest
 
 from rocketlib.config import ConfigError
 
-from ._fake_github import PROXY_URL, connected
+from ._fake_github import CONNECTION_TOKEN, connected, connection_server
 from ._stubs import conn_config, scoped_stubs
 
 
@@ -33,48 +33,63 @@ def _app_config(rsa_private_key_pem, **overrides):
 # ---------------------------------------------------------------------------
 
 
-def test_begin_global_pat_without_a_map_needs_no_token():
-    """A PAT node with no credentialMap holds no token: it reaches GitHub through its connection."""
+def test_begin_global_pat_without_a_map_fetches_its_connections_token_once():
+    """A PAT node with no credentialMap takes its token from its GitHub connection, fetched once at start."""
     with scoped_stubs({'token': ''}):
         from tool_github.IGlobal import IGlobal
 
         glb = _make_global(IGlobal)
-        with connected(IGlobal):
+        server = connection_server()
+        with patch.object(IGlobal, 'server', server, create=True):
             glb.beginGlobal()
-        assert glb.auth_type == 'pat'
-        assert glb.on_connection is True
-        assert glb.token == ''
+            assert glb.get_token('acme/app') == CONNECTION_TOKEN
+            assert glb.get_token('acme/other') == CONNECTION_TOKEN
+        assert server.fetches == [('github', ())]
+        assert glb.auth_type == 'pat' and glb.on_connection is True
+        assert glb.secrets() == (CONNECTION_TOKEN,)
 
 
 def test_begin_global_pat_without_a_map_reads_no_stored_token():
-    """A token a pipe still stores is not read without a map: the connection's token is the proxy's."""
+    """A token a pipe still stores is not read without a map: the connection's token is used."""
     with scoped_stubs({'token': 'ghp_abc'}):
         from tool_github.IGlobal import IGlobal
 
         glb = _make_global(IGlobal)
         with connected(IGlobal):
             glb.beginGlobal()
-        assert glb.auth_type == 'pat'
-        assert glb.token == ''
-        assert glb.secrets() == ()
+        assert glb.token == CONNECTION_TOKEN
 
 
 def test_begin_global_pat_without_a_connection_fails_at_start():
-    """The engine's refusal (no egress proxy, no connection chosen) stops the start, in its words."""
-
-    class GatewayError(Exception):
-        pass
-
-    def refuse():
-        raise GatewayError('this node has no connection')
+    """The server's refusal (no connection chosen) stops the start."""
+    from rocketlib.testing.credentials import CredentialRefused, StandInServer
 
     with scoped_stubs({}):
         from tool_github.IGlobal import IGlobal
 
         glb = _make_global(IGlobal)
-        with patch.object(IGlobal, 'server', types.SimpleNamespace(credential=refuse), create=True):
-            with pytest.raises(GatewayError, match='this node has no connection'):
+        with patch.object(IGlobal, 'server', StandInServer({}), create=True):
+            with pytest.raises(CredentialRefused):
                 glb.beginGlobal()
+
+
+def test_the_node_imports_nothing_of_the_egress_proxy():
+    from pathlib import Path
+
+    source = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'tool_github'
+    for path in source.glob('*.py'):
+        assert 'ai.egress' not in path.read_text(encoding='utf-8'), path.name
+
+
+def test_end_global_forgets_the_connections_token():
+    with scoped_stubs({}):
+        from tool_github.IGlobal import IGlobal
+
+        glb = _make_global(IGlobal)
+        with connected(IGlobal):
+            glb.beginGlobal()
+        glb.endGlobal()
+        assert glb.token == '' and glb.on_connection is False and glb.secrets() == ()
 
 
 @pytest.mark.parametrize('cfg', [{'token': 'ghp_abc', 'credentialMap': {'acme/*': 'ghp_map'}}, 'app'])
@@ -290,22 +305,6 @@ def test_validate_config_no_warning_on_valid_pat_config():
 # ---------------------------------------------------------------------------
 # get_token: caching + refresh
 # ---------------------------------------------------------------------------
-
-
-def test_get_token_without_a_map_is_the_connections_route():
-    """The "token" of a call on the connection is its route: empty text, the proxy's URL, no secret."""
-    with scoped_stubs({'token': 'ghp_abc'}):
-        from tool_github import github_client
-        from tool_github.IGlobal import IGlobal
-
-        glb = _make_global(IGlobal)
-        with connected(IGlobal):
-            glb.beginGlobal()
-        route = glb.get_token('acme/app')
-        assert isinstance(route, github_client.ConnectionRoute)
-        assert route == '' and route.base_url == PROXY_URL
-        assert glb.auth_type_for('acme/app') == 'pat'
-        assert glb.drop_token(route, 'acme/app') is False
 
 
 def test_get_token_pat_passthrough_with_a_map():

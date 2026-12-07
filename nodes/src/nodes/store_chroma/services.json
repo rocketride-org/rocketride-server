@@ -204,9 +204,8 @@
 	//     and database are its scopes, so they are configuration, and the
 	//     connection must list both. The collection stays a per-call
 	//     parameter and is no scope: Chroma names a collection by its id in
-	//     every call that reads or writes it, so the proxy cannot judge one,
-	//     and every collection of a listed database is reachable (as before,
-	//     when the key reached every collection)
+	//     every call that reads or writes it, and the node reaches every
+	//     collection its token can, as it did before connections
 	//
 	"credentials": {
 		"type": "chroma",

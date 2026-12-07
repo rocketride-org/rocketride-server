@@ -53,7 +53,6 @@ from ai.common.schema import Question
 from rocketlib import AVI_ACTION
 from rocketlib.process import ProcessApi
 
-from ._egress import egress_credential
 from .framework.controls import assert_config_refuses, assert_params, bind_call, control_config
 
 # ==== The schemas ================================================================
@@ -408,6 +407,9 @@ def _openai_sdk(sent):
             sent.append({'model': model, 'system': system[0] if system else '', 'max_tokens': max_completion_tokens})
             return _reply('seen')
 
+        def close(self):
+            pass
+
     errors = {'RateLimitError': type('RateLimitError', (Exception,), {})}
     errors['APIConnectionError'] = type('APIConnectionError', (Exception,), {})
     return 'openai_vision', {'openai': _module('openai', OpenAI=OpenAI, **errors)}
@@ -419,6 +421,12 @@ def _gemini_sdk(sent):
     class Client:
         def __init__(self, api_key, vertexai=None, http_options=None):
             self.models = self
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
 
         def generate_content(self, model, contents, config=None):
             config = config or {}
@@ -514,18 +522,13 @@ def _load_driver(monkeypatch, node: str, module: str, fakes) -> types.ModuleType
 #: The drivers that run each request on a thread they start through the ``process`` their IGlobal passes
 THREADED_DRIVERS = {'llm_vision_openai', 'llm_vision_gemini', 'llm_vision_ollama'}
 
-#: The drivers whose IGlobal passes the node's connection at the egress proxy (``self.server.credential()``),
-#: each with the proxy's URL for its connection type
-EGRESS_DRIVERS = {
-    'llm_vision_openai': 'http://127.0.0.1:7480/h/openai/v1',
-    'llm_vision_gemini': 'http://127.0.0.1:7480/h/gemini',
-    'llm_vision_mistral': 'http://127.0.0.1:7480/h/mistral',
-}
+#: The drivers whose IGlobal passes the key of the node's connection
+KEY_DRIVERS = {'llm_vision_openai', 'llm_vision_gemini', 'llm_vision_mistral'}
 
 
 def _driver_chat(driver: types.ModuleType, node: str, config):
     """The driver's chat over the control's config, as its IGlobal builds it."""
-    connection = {'credential': egress_credential(EGRESS_DRIVERS[node])} if node in EGRESS_DRIVERS else {}
+    connection = {'apikey': 'k1'} if node in KEY_DRIVERS else {}
     if node in THREADED_DRIVERS:
         return driver.Chat('test', config, {}, process=ProcessApi(), **connection)
     return driver.Chat('test', config, {}, **connection)
@@ -594,7 +597,7 @@ def test_the_context_window_is_the_one_the_call_resolved(monkeypatch, node):
 def test_a_vision_chat_outside_a_call_refuses_to_guess_its_model(monkeypatch):
     module, fakes = PROVIDERS['llm_vision_openai']([])
     chat = _load_driver(monkeypatch, 'llm_vision_openai', module, fakes).Chat(
-        'test', _vision_config('llm_vision_openai'), {}, egress_credential(), process=ProcessApi()
+        'test', _vision_config('llm_vision_openai'), {}, 'k1', process=ProcessApi()
     )
     with pytest.raises(RuntimeError, match='no call is being served'):
         chat.chat(_image_question())

@@ -47,7 +47,7 @@ class IGlobal(StoreGlobalBase):
         if not (self.config.get('apikey') or '').strip():
             raise ValueError("Pinecone: no API key: set the node's API key.")
 
-    def _open_store(self, logical_type: str, config: Mapping, bag: Dict[str, Any]):
+    def _open_store(self, logical_type: str, config: Mapping, bag: Dict[str, Any], client: Any = None):
         """Return the driver's Store, imported lazily so the validator path never loads the driver."""
         from .pinecone import Store
 

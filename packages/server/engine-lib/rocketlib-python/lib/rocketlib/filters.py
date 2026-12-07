@@ -35,6 +35,7 @@ from .error import APERR, Ec
 from .config import CREDENTIAL_KEY, ConfigError, ConfigView, NodeInfo, resolveConfig
 from .doors import NodeFiles, NodeState
 from .gateway import NodeServer, node_server
+from .credentials import BindingServer
 
 if TYPE_CHECKING:
     from ai.common.schema import Doc, Question, Answer
@@ -246,8 +247,16 @@ class IEndpointBase:
             # account: the credential's resolved value from the node's config
             with self.server.http(account) as client:
                 listing = client.get('/v1/files').json()
+
+        A SELF-DRIVEN source (a scan, a listener) may ask for its credential
+        here: that is the control's own work, so the request names no
+        binding and the server answers it as engine-level work.
         """
-        return node_server
+        server = self.__dict__.get(_SERVER_KEY)
+        if server is None:
+            server = BindingServer(node_server, self)
+            self.__dict__[_SERVER_KEY] = server
+        return server
 
     @property
     def process(self) -> 'ProcessApi':
@@ -474,23 +483,34 @@ class IGlobalBase:
     """
     Base class for all IGlobals.
 
-    One IGlobal per GLOBAL KEY per node (plan 4.1 rule 1): the server keys
-    every control by a hash of its whole resolved configuration, so the
-    controls of one configuration (callers of one pipeline with the same
-    values) share one IGlobal and a control of another configuration gets its
-    own. The engine builds it on the key's first request, from the config
-    that rode that open, and ends it when the server releases the key (the
-    last control using it on the engine ended) or after it has been idle for
-    a while. Everything the configuration needs across requests - clients,
-    pools, sessions, handles - is built here in ``beginGlobal`` from
-    ``self.config`` and closed in ``endGlobal``. An instance reaches only the
-    IGlobal of its own configuration, but that IGlobal may serve several
-    callers: per-caller state belongs on the instance (``self.caller``,
-    ``self.state``), never here, and the bindings of every control sharing
-    it run concurrently on it. The engine's slot lock serializes the
-    build, the end and the claim of a binding, not the node's own methods:
-    mutable state read across I/O that releases the GIL, and a client that
-    is not thread-safe, still need their own lock here.
+    ONE IGLOBAL PER CALLER per node (plan 4.1 rule 1). The engine keys it by
+    the control a request came through, the caller inside it (their org and
+    their user) and the fingerprint of the configuration that request
+    carried. So one caller's IGlobal is never another caller's, and to a
+    caller the node looks like their own engine.
+
+    That is what makes this the place to keep a caller's CONNECTIONS,
+    CLIENTS, SESSIONS and CREDENTIALS: they are that caller's, they live as
+    long as their slot, and nothing of theirs is ever handed to anyone else.
+    Build them in ``beginGlobal`` from ``self.config`` and close them in
+    ``endGlobal``. Module scope stays shared by everything in the process
+    and holds none of it.
+
+    Two callers with no user of one control and org share that control's own
+    slot, so what an anonymous caller's IGlobal holds is the control's rather
+    than one person's. The engine builds a slot on that caller's first
+    request, from the configuration that request carried, and ends it when
+    the server releases the control (it ended, or its configuration changed),
+    when the cap on live callers of one control needs the room, or after it
+    has been idle for a while. A connection changed while an IGlobal holds it
+    takes effect when that IGlobal is next built.
+
+    The engine's slot lock serializes the build, the end and the claim of a
+    binding, not the node's own methods. One caller can still have several
+    requests in flight on one IGlobal, so mutable state read across I/O that
+    releases the GIL, and a client that is not thread-safe, still need their
+    own lock here. Per-REQUEST state belongs on the instance
+    (``self.caller``, ``self.state``), never here.
 
     These calls may all be overridden in derived
     classes. The engine will call these functions.
@@ -586,7 +606,7 @@ class IGlobalBase:
     @property
     def server(self) -> NodeServer:
         """
-        Clients aimed at the egress proxy, built here once per control (plan §5).
+        Clients aimed at the egress proxy, and this caller's credential (plan §5).
 
         ``beginGlobal`` is where a node builds its clients. A node whose
         service declares ``credentials`` gets a server bound to its
@@ -607,7 +627,21 @@ class IGlobalBase:
         # skips the key, so self.config never serves it
         conn_config = getattr(self.glb, 'connConfig', None)
         account = conn_config.get(CREDENTIAL_KEY) if isinstance(conn_config, Mapping) else None
-        return NodeServer(account) if isinstance(account, Mapping) else node_server
+        inner = NodeServer(account) if isinstance(account, Mapping) else node_server
+
+        # Wrapped, so credentials(type) can be asked for HERE: beginGlobal is
+        # where a node asks for its credential and keeps it. Built on first
+        # use and kept - but only once the control's own value is there to
+        # build it from, for the reason the instance's property gives: a read
+        # before that (a constructor's) is answered unbound and not kept
+        if inner is node_server:
+            return BindingServer(inner, self)
+
+        server = self.__dict__.get(_SERVER_KEY)
+        if server is None:
+            server = BindingServer(inner, self)
+            self.__dict__[_SERVER_KEY] = server
+        return server
 
     @property
     def process(self) -> 'ProcessApi':
@@ -1321,7 +1355,11 @@ class Caller(NamedTuple):
     """
 
     controlId: str  #: The control the call came through (transient; never a storage key).
-    globalKey: str  #: The key of the IGlobal the binding runs on, shared by controls of one configuration.
+    #: The fingerprint of the control's resolved configuration. The engine
+    #: keys an IGlobal by control, org, user AND this, so it no longer names
+    #: a set of IGlobals shared by several controls: it says which
+    #: configuration this binding's IGlobal was built from.
+    globalKey: str
     userId: str  #: The calling user.
     teamId: str  #: The team whose environment the control runs with.
     orgId: str  #: The caller's organization.
@@ -1410,6 +1448,10 @@ def freeze_caller(envelope: Any) -> Caller:
 _CALLER_KEY = '_rocketlib_caller'
 _STATE_KEY = '_rocketlib_state'
 _FILES_KEY = '_rocketlib_files'
+
+#: Where an instance keeps its server (``self.server``), built on first use
+#: and cached, on the same terms as the doors above
+_SERVER_KEY = '_rocketlib_server'
 
 
 class BindingLogger:
@@ -1658,14 +1700,31 @@ class IInstanceBase:
         """
         Clients aimed at the egress proxy (plan §5); build them in ``beginGlobal`` and keep them there.
 
-        Unlike the storage doors it names no binding: it is the IGlobal's,
-        bound to the node's credential when it has one, which names the
-        control. A client made for one call is closed with it::
+        Everything the engine's own server offers answers through it, and
+        ``credentials(type)`` asks the server for this node's credential -
+        which a node calls in ``beginGlobal`` and keeps on the IGlobal. A
+        client made for one call is closed with it::
 
             with self.server.http(self.server.account) as client:
                 answer = client.post('/v1/lookup', json={'q': text}).json()
         """
-        return self.IGlobal.server if self.IGlobal is not None else node_server
+        # The engine builds this object and only THEN binds its IGlobal
+        # (python-instance.cpp), so a node that reads self.server in its own
+        # constructor has no IGlobal yet. Such a read is answered from the
+        # unbound server and NOT kept: caching it there would serve the
+        # unbound one for the rest of the binding, which is what the IGlobal
+        # exists to replace
+        if self.IGlobal is None:
+            return BindingServer(node_server, self)
+
+        server = self.__dict__.get(_SERVER_KEY)
+        if server is None:
+            # The engine handle rides with it: the ENGINE names the node and
+            # the binding for a credential request, so neither comes from
+            # anything node code passes
+            server = BindingServer(self.IGlobal.server, self)
+            self.__dict__[_SERVER_KEY] = server
+        return server
 
     def _bound_correlation_id(self) -> str:
         """
