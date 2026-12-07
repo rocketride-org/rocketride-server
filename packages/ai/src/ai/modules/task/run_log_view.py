@@ -120,13 +120,15 @@ def reader_view(event: Any, reader_user_id: str) -> Any:
 
 
 def _stamped_users(data: bytes) -> set:
-    """Every stamped user id in stored JSON, unescaped."""
+    """Every stamped user id in stored JSON, unescaped; an empty one (a status with no caller) stamps nobody."""
     users = set()
     for raw in _USER_ID.findall(data):
         try:
-            users.add(json.loads(b'"' + raw + b'"'))
+            user = json.loads(b'"' + raw + b'"')
         except ValueError:
-            users.add(raw.decode('utf-8', 'replace'))
+            user = raw.decode('utf-8', 'replace')
+        if user:
+            users.add(user)
     return users
 
 

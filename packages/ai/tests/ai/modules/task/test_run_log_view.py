@@ -388,7 +388,9 @@ class TestSegmentAsStored:
         return run_log.RunLogReader(make_file_store(istore), OWNER, PROJECT, SOURCE, KIND, spool_root=spool_root)
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize('user_id', ['alice', None], ids=['the-readers-own', 'no-stamped-user'])
+    @pytest.mark.parametrize(
+        'user_id', ['alice', None, ''], ids=['the-readers-own', 'no-stamped-user', 'an-empty-stamp-with-no-caller']
+    )
     async def test_the_stored_bytes_are_served_with_nothing_decoded(self, istore, spool_root, monkeypatch, user_id):
         reader = await self._stream(istore, spool_root, monkeypatch, user_id)
 
