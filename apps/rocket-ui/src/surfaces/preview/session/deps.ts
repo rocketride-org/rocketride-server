@@ -73,6 +73,12 @@ const BASE_URL = 'https://esm.sh';
 /** Bare names the dep graph resolves from the share scope, not the source. */
 const EXTERNAL_SHARES = ['react', 'react-dom', 'react/jsx-runtime', 'react/jsx-dev-runtime'];
 
+/**
+ * The longest declared version range resolved, in characters. A range goes into a registry URL, maybe
+ * before the app's code is approved; real ranges (`^1.2.3 || ^2.0.0-beta.1`) are far shorter.
+ */
+const MAX_RANGE_CHARS = 256;
+
 /** Graph ceiling — defense, not policy. */
 const MAX_MODULES_PER_DEP = 200;
 
@@ -267,8 +273,14 @@ export async function resolveDependencies(folder: string, pkg: PackageJsonLike, 
 			problems.push(`${name}: not a valid npm package name, so it is not resolved.`);
 			continue;
 		}
+		// step: so does the range, which may reach the registry before the app's code is approved: a bounded one only
+		const declaredRange = typeof range === 'string' ? range : '';
+		if (declaredRange.length > MAX_RANGE_CHARS) {
+			problems.push(`${name}: its version range is longer than ${MAX_RANGE_CHARS} characters, so it is not resolved. Declare a shorter range in package.json.`);
+			continue;
+		}
 		try {
-			const settled = await settleVersion(name, typeof range === 'string' ? range : '', lock);
+			const settled = await settleVersion(name, declaredRange, lock);
 			changed ||= settled.changed;
 			entries.set(name, `${BASE_URL}/${name}@${settled.version}?external=react,react-dom`);
 		} catch (err) {

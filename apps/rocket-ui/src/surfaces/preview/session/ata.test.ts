@@ -28,7 +28,7 @@ import type { TypescriptSetupHandle } from 'shared/components/monaco';
 import type { IWorkspaceFileSystem } from 'shared/modules/vfs/vfsTypes';
 import type { Workspace } from '../../workspace/vfs/workspace';
 import { createAtaEngine } from './ata';
-import { isExactVersion, isValidPackageName, prepareDependencies, relinkDependencies } from './deps';
+import { isExactVersion, isValidPackageName, prepareDependencies, relinkDependencies, resolveDependencies } from './deps';
 import { packAppSource } from './pack';
 
 /** Type files in the fake `heavy` package, more than one session may fetch. */
@@ -205,6 +205,17 @@ test('a dependency whose name breaks npm naming rules is not resolved: a problem
 	assert.deepEqual(deps.problems, ['../evil: not a valid npm package name, so it is not resolved.', 'Left-Pad: not a valid npm package name, so it is not resolved.']);
 	assert.deepEqual(requests, []);
 	assert.equal(deps.entries.size, 0);
+});
+
+test('a dependency whose declared range is longer than 256 characters is not resolved: a problem that says so, and no request; one of 256 resolves', async (t) => {
+	const requests = fakeEsm(t);
+	const long = `^1.0.0 ${'|| ^1.0.0 '.repeat(30)}`.slice(0, 257);
+	const resolution = await resolveDependencies('x-ui', { dependencies: { 'left-pad': long } }, lockView({}).view);
+	assert.deepEqual(resolution.problems, ['left-pad: its version range is longer than 256 characters, so it is not resolved. Declare a shorter range in package.json.']);
+	assert.deepEqual(requests, [], 'nothing reached the registry');
+	assert.equal(resolution.entries.size, 0);
+	const fits = await resolveDependencies('x-ui', { dependencies: { 'left-pad': long.slice(0, 256) } }, lockView({}).view);
+	assert.deepEqual([fits.problems, [...fits.entries.keys()], requests.length], [[], ['left-pad'], 1]);
 });
 
 test("a relinked approved build uses exactly the entry URLs it recorded, never the live lock map: a lock changed since changes nothing it fetches", async (t) => {
