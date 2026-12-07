@@ -60,7 +60,7 @@ A pipe saved before the node took a connection converts when it is opened, valid
 
 ### Collection
 
-The collection is a parameter: a call may name another one, and each call's collection must be one the connection lists. It must start with a letter or number, and the remaining characters may only be letters, numbers, or underscores; startup rejects any other name. This matters before the first write because that write creates the collection—correct the name rather than expecting a later query to create it.
+The collection is a parameter: a call may name another one. The node sends it to the Data API with the connection's token, so the token's own permissions decide which collections it reaches: list the node's collections on the connection, and give the token only those. It must start with a letter or number, and the remaining characters may only be letters, numbers, or underscores; startup rejects any other name. This matters before the first write because that write creates the collection—correct the name rather than expecting a later query to create it.
 
 ### Similarity and embedding dimension
 
@@ -88,7 +88,7 @@ The name defaults to `astra` and labels this store in tool-response messages. Pi
 
 The application token is the connection's (see Connection), kept encrypted in the server's keyring: the node reads none from its config, the environment or a file. When a caller's control starts, the node is served that caller's connection and builds one Data API client from it, which sends the token in the `Token` header of every request, straight to the connection's endpoint.
 
-The client is the caller's: one HTTP connection pool, shared by every collection that caller's calls name, and closed when the control ends. A call naming a collection the connection does not list is refused before anything is sent, and the message names the collections it does list. A connection edited while a control is running is served to that caller's next control.
+The client is the caller's, and its handles' HTTP clients are closed when the control ends. The node does not check a call's collection against the connection's list: Astra checks the token. A connection edited while a control is running is served to that caller's next control.
 
 ## Notes
 
