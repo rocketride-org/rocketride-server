@@ -1219,9 +1219,8 @@ class WebServer:
         # Clean it up
         moduleName = moduleName.lower().strip()
 
-        # Validate against allowlist to prevent arbitrary module injection.
-        # Without this check, an attacker could load arbitrary Python modules
-        # via importlib.import_module(), leading to remote code execution.
+        # Validate against the allowlist: importlib.import_module() only ever
+        # loads a module named on it, never one a request names.
         if moduleName not in ALLOWED_MODULES:
             raise ValueError(
                 f'Module {moduleName!r} is not allowed. Permitted modules: {", ".join(sorted(ALLOWED_MODULES))}'

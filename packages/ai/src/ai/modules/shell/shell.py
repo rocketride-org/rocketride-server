@@ -733,11 +733,11 @@ async def _serve_versioned(request: Request, kind: str, artifact_id: str, versio
 async def artifacts_session(request: Request):
     """Mint the artifact-serving cookie from the caller's Authorization header.
 
-    The token is VALIDATED before any cookie is set: an unauthenticated
-    cross-site POST could otherwise plant an attacker's token as the victim's
-    cookie (SameSite=Lax restricts when a cookie is SENT, not whether a
-    Set-Cookie response is accepted), and later same-site fetches would
-    authorize as the attacker. artifact_static re-validates on every serve —
+    The token is VALIDATED before any cookie is set, so a cookie only ever
+    carries a token that authenticated (SameSite=Lax restricts when a cookie
+    is SENT, not whether a Set-Cookie response is accepted, so an
+    unauthenticated cross-site POST never sets the session that later
+    same-site fetches use). artifact_static re-validates on every serve —
     this is defense in depth, not the only gate. Called by the shell right
     after a successful connect, so a valid session always mints cleanly. The
     cookie's path is '/': it rides /apps/* and /pipelines/* alike.

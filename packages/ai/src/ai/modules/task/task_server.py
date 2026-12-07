@@ -6753,8 +6753,8 @@ class TaskServer(DAPBase):
             await websocket.close(code=1008)  # 1008 = Policy Violation
             return
         # Global cap on number of distinct IPs holding slots: per-IP decrement
-        # prunes entries as they drop to zero, but an attacker rotating through
-        # many IPs (each at 1 slot) can still grow _unauthed_by_ip unbounded.
+        # prunes entries as they drop to zero, and the cap bounds
+        # _unauthed_by_ip however many IPs hold one slot each.
         # Reject new IPs once the table is full; existing IPs keep working.
         if client_ip and client_ip not in self._unauthed_by_ip and len(self._unauthed_by_ip) >= CONST_MAX_UNAUTHED_IPS:
             await websocket.close(code=1008)  # 1008 = Policy Violation
