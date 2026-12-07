@@ -464,14 +464,9 @@ inputs.
 > base branch against itself, reports no changes and warns. To comment on fork
 > PRs, compute on `pull_request` and post from a `workflow_run` workflow.
 
-> **Before the CLI release:** `rocketride diff` is not in a PyPI release yet;
-> 1.4.0 and earlier do not include it; the first release with it will be 1.5.0
-> or later. Until then, set `install-from` to a pip source
-> that does provide the subcommand. Inside `rocketride-server` that is the
-> checkout itself (`install-from: ./packages/client-python`); from any other
-> repository it is this repository's client package at a pinned commit:
-> `install-from: 'git+https://github.com/rocketride-org/rocketride-server@<full-commit-sha>#subdirectory=packages/client-python'`.
-> pip executes the source's build code, so pin a full SHA rather than a branch.
+> `rocketride diff` ships in `rocketride` 1.5.0 and later, so the action's default
+> `pip install rocketride` works. Earlier releases answer `invalid choice: 'diff'`;
+> see [Upgrade](/operate/upgrading).
 
 If you would rather not vendor the composite action, the same result can be
 assembled inline: check out with `fetch-depth: 0` so the base branch is present
@@ -485,16 +480,8 @@ for `--git`, then diff and post the Markdown yourself:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
-      # `rocketride diff` is not in a PyPI release yet (1.4.0 and earlier lack
-      # it), so `pip install rocketride` would install a CLI without the
-      # subcommand and the next step
-      # would fail with "invalid choice: 'diff'". Until that release, install the
-      # client package straight from this repository at a pinned commit; pip runs
-      # the source's build code, so pin a full SHA, never a branch. Afterwards
-      # switch to the published release: pip install "rocketride==<release>".
-      - run: >-
-          pip install
-          "rocketride @ git+https://github.com/rocketride-org/rocketride-server@<full-commit-sha>#subdirectory=packages/client-python"
+      # `rocketride diff` ships in rocketride 1.5.0 and later.
+      - run: pip install "rocketride>=1.5.0"
       - name: Semantic diff of the pipeline
         run: |
           set -o pipefail  # keep an exit-2 input error from being masked by tee
