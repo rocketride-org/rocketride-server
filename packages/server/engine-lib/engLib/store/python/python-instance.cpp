@@ -212,7 +212,10 @@ Error IPythonInstanceBase::beginBinding() noexcept {
                           captured.fingerprint};
             carried = captured.config;
         }
-        auto slot = m_global.acquireSlot(key, carried);
+        // And the binding goes with it: a node asking for its credential in
+        // beginGlobal is asking for the request that is BUILDING the slot
+        auto slot = m_global.acquireSlot(
+            key, carried, pipe && pipe->binding() ? *pipe->binding() : Text{});
         m_buildingGlobal.store(false);
         if (!slot) return slot.ccode();
         m_slot = _mv(*slot);

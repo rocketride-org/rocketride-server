@@ -432,7 +432,8 @@ Error IPythonGlobalBase::validateConfig() noexcept {
 ///		The configuration the IGlobal is built from
 //-------------------------------------------------------------------------
 Error IPythonGlobalBase::buildSlot(GlobalSlot &slot, const Text &controlId,
-                                   json::Value connConfig) noexcept {
+                                   json::Value connConfig,
+                                   const Text &binding) noexcept {
     // The config arrives as the pipeline stores it: a secret leaf rides its
     // `secureParameters` token (plan 12 F). The task-file launch decoded it
     // with the deployment secret before any node ran (Pipeline.cpp,
@@ -453,9 +454,27 @@ Error IPythonGlobalBase::buildSlot(GlobalSlot &slot, const Text &controlId,
         // glb.connConfig, the configuration as an owned copy
         slot.global.attr("glb") = py::cast(makeContext(controlId, connConfig));
 
+        // WHO IS ASKING, for the length of beginGlobal only. A node asks for
+        // its credential there (self.server.credentials(type)), and the
+        // request has to name this node and the binding whose request is
+        // building the slot - neither of which the IGlobal can know by
+        // itself, and neither of which may come from node code.
+        //
+        // Cleared again below, so a credential asked for later - from a
+        // helper, from a thread the node kept - finds no binding to borrow
+        // rather than borrowing one that has ended
+        slot.global.attr("_rr_node") = std::string(pipeType.id);
+        slot.global.attr("_rr_binding") = binding.empty()
+                                              ? py::object(py::none())
+                                              : py::object(py::str(binding));
+
         // Begin it
         if (py::hasattr(slot.global, "beginGlobal"))
             slot.global.attr("beginGlobal")();
+
+        // The build is over: the binding that built it is no longer the one
+        // any later call would be for
+        slot.global.attr("_rr_binding") = py::none();
         return {};
     };
 
@@ -504,7 +523,8 @@ Error IPythonGlobalBase::endSlot(GlobalSlot &slot) noexcept {
 ///		caller's first touch (plan 4.1 rules 1-2)
 //-------------------------------------------------------------------------
 ErrorOr<IPythonGlobalBase::SlotPtr> IPythonGlobalBase::acquireSlot(
-    const SlotKey &key, const py::object &carried) noexcept {
+    const SlotKey &key, const py::object &carried,
+    const Text &binding) noexcept {
     if (m_boundError) return m_boundError;
 
     if (!m_pyGlobalClass)
@@ -587,7 +607,8 @@ ErrorOr<IPythonGlobalBase::SlotPtr> IPythonGlobalBase::acquireSlot(
                               "- no frame of this control has carried one to "
                               "this engine");
             else
-                ccode = buildSlot(*slot, contextControlId, _mv(connConfig));
+                ccode = buildSlot(*slot, contextControlId, _mv(connConfig),
+                                  binding);
 
             // A build that failed is not a slot: the next open tries again
             if (ccode) {
