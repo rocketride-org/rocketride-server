@@ -21,8 +21,8 @@
  * editor frame (PipelineEditor) owns the state and the call.
  */
 
-import { validateConfig } from 'shared/components/node-config';
-import type { INodeSchema } from 'shared/components/node-config';
+import { validateConfig } from 'shell';
+import type { INodeSchema } from 'shell';
 
 // =============================================================================
 // Types

@@ -34,6 +34,7 @@ const path = require('path');
 const {
 	execCommand,
 	runPytest,
+	pytestPatternArgs,
 	syncDir,
 	formatSyncStats,
 	removeDirs,
@@ -136,11 +137,19 @@ function makeBuildWheelAction() {
 	};
 }
 
+/**
+ * Run the MCP client's tests against the server the test bracket started.
+ *
+ * @param {object} [options]  Builder options: `pytest` (arguments, one per value)
+ *                            and `pytestPattern` (a `-k` expression).
+ * @returns {object} The action, its run step.
+ */
 function makeRunPytestAction(options = {}) {
 	return {
 		run: async (ctx, task) => {
 			require('dotenv').config({ path: path.join(PROJECT_ROOT, '.env') });
 
+			// The tests talk to the server the bracket started; without one there is nothing to test
 			const bracket = ctx.brackets?.['mcp-test-server'];
 			if (!bracket?.serverUri) throw new Error('mcp-test-server bracket missing — server did not start');
 			const serverUri = bracket.serverUri;
@@ -151,9 +160,12 @@ function makeRunPytestAction(options = {}) {
 			const buildSrcDir = path.join(BUILD_DIR, 'src');
 			const testsDir = path.join(PACKAGE_DIR, 'tests');
 			const extraArgs = ['-v', '--rootdir', PACKAGE_DIR];
+			// --pytest values pass through as given, one argument each
 			if (options.pytest) {
 				extraArgs.push(...options.pytest);
 			}
+			// --pytest-pattern goes last, so it wins over a -k given through --pytest
+			extraArgs.push(...pytestPatternArgs(options));
 			await runPytest({
 				engine: ENGINE,
 				testsDir,

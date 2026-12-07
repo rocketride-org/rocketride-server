@@ -27,7 +27,6 @@ import React, { useState, useCallback, useRef, useEffect, useMemo } from 'react'
 import type { EndpointKeyMinter } from './components/pipeline-actions/endpointKey';
 import type { OpenToolHandler } from './components/pipeline-actions/PipelineActions';
 import { NewPipelineForm } from './components/NewPipelineForm';
-import { DeveloperIdBanner } from './components/DeveloperIdBanner';
 import type { NewPipelineIdentity } from './components/NewPipelineForm';
 import { INITIAL_CONVERT_STATE, applyConvertResult, currentBanner, documentSig, gearMessages, markAttempted, shouldConvert } from './convertOnOpen';
 import type { IConvertOnOpenState, IConversionBanner } from './convertOnOpen';
@@ -39,14 +38,18 @@ import { createMirroredPrefsStore, ConnectionManager, ConnectionState, PrefsProv
 import ProjectView from './ProjectView';
 import type { IAssetsHost } from '../../components/assets';
 import { parseServerEvent, isDevLiveEvent, isTeamLiveEvent } from './hostEvents';
+import { foldRunningControls } from './runningControls';
+import type { RunningBySource } from './runningControls';
 import { registerServiceIcons } from './panels/design/canvas';
 import { foldProjectDeployRuns } from './sidebar/taskFold';
 import type { TaskLifecycleEvent } from './sidebar/taskFold';
 import type { TaskStatus, ViewState } from './types';
 import { PIPELINE_PARTITION } from './types';
 import type { TaskEventMessage, TaskEventSession, TaskTimeline } from './panels/development/hooks/useTaskEvents';
+import { playGate, showGate } from './panels/development/hooks/showRelay';
 import { DeploymentRecordPanel, TeamDeploymentRecordPanel } from './panels/deploy';
 import type { DeploySnapshot } from './panels/deploy';
+import { sourceKindIn } from './panels/deploy/sourceKind';
 import { fetchDeployLifecycle as fetchLifecycleOp, fetchDeployment as fetchDeploymentOp, deploymentActions } from './deploy/deployOps';
 import { createLatestGate } from '../../utils/latestGate';
 import { createBusAppBuilderHost } from '../appdev/busHost';
@@ -114,7 +117,9 @@ export interface IPipelineEditorHost {
 	revert?(): void | Promise<void>;
 	/** Awaited save for the publish flow — MUST reject on failure so a
 	 *  failed save aborts the publish (a host whose publish path saves
-	 *  internally resolves immediately). */
+	 *  internally resolves immediately). A save the user dropped while it
+	 *  waited its turn rejects with SaveDroppedError: the publish stops, and
+	 *  the panel shows no failure for it. */
 	saveDocument(): Promise<void>;
 	/** Publishes the SAVED document to the registry. */
 	publish(comment: string, deployTo?: string): Promise<void>;
@@ -146,8 +151,6 @@ export interface IPipelineEditorHost {
 	/** The org's developer id, '' when none is claimed (plan §2.1). A host
 	 *  whose shell identity already carries it may omit this. */
 	getDeveloperId?(): Promise<string>;
-	/** Claims the org's developer id (org admins); answers the registered id. */
-	registerDeveloper?(developerId: string): Promise<string>;
 	/** The New Pipeline form's identity (plan §2.1, §9): developer id, create
 	 *  target, names in use. A host that offers this shows the form for an
 	 *  untitled document that has no pipeline yet. */
@@ -225,10 +228,11 @@ export const PipelineEditor: React.FC<IPipelineEditorProps> = ({ project, host }
 	// The org's developer id: the shell identity carries it where a shell
 	// signs the user in (rocket-ui); a host without that context (the VS Code
 	// webview) answers it through the host seam. '' = the org has none yet
-	// (the onboarding banner), undefined = unknown (no banner either way).
+	// (the developer-id gate stands in front of this editor then), undefined
+	// = unknown.
 	const [hostDeveloperId, setHostDeveloperId] = useState<string | undefined>(undefined);
 	// A lookup that failed (the connection was down) is retried on the next
-	// connection status change, so a recovered connection shows the banner.
+	// connection status change, so a recovered connection reads the id.
 	const [developerIdLookup, setDeveloperIdLookup] = useState(0);
 	useEffect(() => {
 		const off = ConnectionManager.getInstance().on('shell:statusChange', () => setDeveloperIdLookup((n) => n + 1));
@@ -251,24 +255,9 @@ export const PipelineEditor: React.FC<IPipelineEditorProps> = ({ project, host }
 			live = false;
 		};
 	}, [host, developerIdLookup]);
-	// A claim made here wins over a shell identity that has not refreshed yet.
+	// The host's answer wins over a shell identity that has not refreshed yet.
 	const knownDeveloperId = hostDeveloperId || (authUser?.organization ? (authUser.organization.developerId || '') : hostDeveloperId);
 	const developerId = knownDeveloperId || undefined;
-	// Who may claim: org admins. Unknown (no shell identity, the VS Code
-	// webview) shows the form and lets the server decide.
-	const canRegisterDeveloper = authUser?.organization ? authUser.organization.permissions.includes('org.admin') : undefined;
-	/** Claim through the host, then show the claimed id at once. */
-	const registerDeveloper = useMemo(
-		() =>
-			host.registerDeveloper
-				? async (id: string): Promise<string> => {
-						const assigned = await host.registerDeveloper!(id);
-						setHostDeveloperId(assigned);
-						return assigned;
-					}
-				: undefined,
-		[host]
-	);
 
 	// --- Framework state off the bus (mirrors + retained topics) --------------
 
@@ -282,22 +271,36 @@ export const PipelineEditor: React.FC<IPipelineEditorProps> = ({ project, host }
 	// Raw stamped live events (header eventTime + seq) for this project — the
 	// ProjectView sections' buffers and folds feed from this append-only array.
 	const [liveLogEvents, setLiveLogEvents] = useState<TaskEventMessage[]>([]);
+	// The lifecycle channel beside that feed (R222): which dev controls of
+	// this project run, by source, from EVERY apaevt_task lifecycle event,
+	// stamped or the server's own, seeded by the running snapshot
+	const [runningBySource, setRunningBySource] = useState<RunningBySource>(() => new Map());
 	const [envKeys, setEnvKeys] = useState<string[]>([]);
 
 	const projectIdRef = useRef(projectId);
 	useEffect(() => {
 		projectIdRef.current = projectId;
+		// Another project's runs say nothing of this one's sources
+		setRunningBySource(new Map());
 	}, [projectId]);
 
 	useEffect(() => {
 		const cm = ConnectionManager.getInstance();
+		// Whether the last status this effect saw was connected: the running
+		// state belongs to one connection (R222)
+		let wasConnected = false;
 		const applyConnection = (): void => {
 			const connected = cm.isConnected();
 			if (connected) {
 				// Stale per-connection facts reset on (re)connect.
 				setStatusMap({});
 				setLiveLogEvents([]);
+				// Only a NEW connection starts the running state over: a status
+				// notice on the same connection (a credential refresh, an auth
+				// phase) keeps the last answer the server gave on it
+				if (!wasConnected) setRunningBySource(new Map());
 			}
+			wasConnected = connected;
 			setIsConnected(connected);
 			const url = cm.getHttpUrl();
 			if (url) setServerHost(url);
@@ -475,6 +478,12 @@ export const PipelineEditor: React.FC<IPipelineEditorProps> = ({ project, host }
 				});
 			}
 
+			// The source panels' run switch: every dev lifecycle event of this
+			// project, the server's unstamped ones included (R222)
+			if (raw?.event === 'apaevt_task' && raw.body) {
+				setRunningBySource((prev) => foldRunningControls(prev, raw.body, pid) ?? prev);
+			}
+
 			// Where-live running badges: fold every deploy-run lifecycle event
 			// for THIS project into the per-team run map.
 			if (raw?.event === 'apaevt_task' && raw.body) {
@@ -625,15 +634,34 @@ export const PipelineEditor: React.FC<IPipelineEditorProps> = ({ project, host }
 		// Play items arrive on THIS realm's `log.event.<sessionId>` op —
 		// registration is the routing.
 		let offEvents: (() => void) | null = null;
+		// How many shows this session has started: each one's id (showGate)
+		let shows = 0;
 		cm.emitOp('client.log.openStream', { sessionId, projectId: projectIdRef.current, source, ...(teamId ? { teamId } : {}) });
 		const call = <T,>(method: 'seek' | 'getStatus' | 'getTrace', args: unknown[]): Promise<T> => cm.request('client.log.streamCall', { sessionId, method, args } as never, { timeoutMs: REQUEST_TIMEOUT_MS }) as Promise<T>;
 		return {
+			show: (pos, speed, cb) => {
+				// Each show names itself: items of the show (or play) before it
+				// that are still in flight on this session's channel carry
+				// another id, or none, and never reach the new callback
+				const showId = ++shows;
+				offEvents?.();
+				offEvents = cm.handle(`log.event.${sessionId}`, showGate(showId, cb));
+				// Resolves once the position is reached and delivery started,
+				// however long the server takes: this request has no deadline of
+				// its own. Rejected by a short one while the show was still
+				// reaching, the caller would resume (a positionless play), which
+				// takes the transport from the show and delivers from the
+				// position before it into a fold the show had cleared.
+				return cm.request('client.log.streamShow', { sessionId, pos, speed, showId } as never, { timeoutMs: 0x7fffffff }) as Promise<void>;
+			},
 			seek: (pos) => call<void>('seek', [pos]),
 			getStatus: () => call<Record<string, unknown> | null>('getStatus', []),
 			getTrace: (traceId) => call<{ events: TaskEventMessage[] }>('getTrace', [traceId]),
 			play: (pos, speed, cb) => {
+				// A resume takes what the show it resumes still has in flight; a
+				// play with a position takes only its own events (playGate)
 				offEvents?.();
-				offEvents = cm.handle(`log.event.${sessionId}`, (item) => cb(item as { event: TaskEventMessage }));
+				offEvents = cm.handle(`log.event.${sessionId}`, playGate(pos === undefined && shows > 0 ? shows : null, cb));
 				// LONG-LIVED by contract: the promise resolves at STREAM
 				// COMPLETION — give it the maximum timer budget.
 				return cm.request('client.log.streamPlay', { sessionId, pos: pos === undefined ? null : pos, speed } as never, { timeoutMs: 0x7fffffff }) as Promise<void>;
@@ -856,16 +884,16 @@ export const PipelineEditor: React.FC<IPipelineEditorProps> = ({ project, host }
 
 	const isReadonly = host.isReadonly === true;
 
+	// The focused deployment source's kind, from the artifact it runs: a
+	// request source takes no run-now (its record says why)
+	const recordSourceId = deploymentData?.sourceId ?? openDeployment?.sourceId;
+	const recordSourceKind = deploymentData && recordSourceId ? sourceKindIn(deploymentData.pipeline, recordSourceId, deploymentData.servicesJson) : undefined;
+
 	if (showNewForm) {
 		if (!newIdentity) {
 			return <div style={{ padding: 24, fontSize: 12, color: 'var(--rr-text-secondary)' }}>{newIdentityError ? `Could not load your identity: ${newIdentityError}` : 'Loading…'}</div>;
 		}
-		return (
-			<>
-				<DeveloperIdBanner developerId={knownDeveloperId} onRegister={registerDeveloper} canRegister={canRegisterDeveloper} />
-				<NewPipelineForm identity={{ ...newIdentity, developerId: knownDeveloperId || newIdentity.developerId }} creating={creating} error={createError} onCreate={handleCreatePipeline} onCancel={() => host.cancelNew?.()} />
-			</>
-		);
+		return <NewPipelineForm identity={{ ...newIdentity, developerId: knownDeveloperId || newIdentity.developerId }} creating={creating} error={createError} onCreate={handleCreatePipeline} onCancel={() => host.cancelNew?.()} />;
 	}
 
 	return (
@@ -886,13 +914,11 @@ export const PipelineEditor: React.FC<IPipelineEditorProps> = ({ project, host }
 				{...(host.initialViewState ? { initialViewState: host.initialViewState } : {})}
 				prefs={editorPrefs.store}
 				liveLogEvents={liveLogEvents}
+				runningBySource={runningBySource}
 				onContentChanged={host.onContentChanged}
 				onValidate={handleValidate}
 				getNodeSchema={handleGetNodeSchema}
 				{...(developerId ? { developerId } : {})}
-				knownDeveloperId={knownDeveloperId}
-				onRegisterDeveloper={registerDeveloper}
-				canRegisterDeveloper={canRegisterDeveloper}
 				onUnknownConfigKeys={handleUnknownConfigKeys}
 				configMessages={configMessages}
 				conversion={shownBanner}
@@ -1067,6 +1093,7 @@ export const PipelineEditor: React.FC<IPipelineEditorProps> = ({ project, host }
 										await deploymentActions.runSource(projectIdRef.current, openDeployment.teamId, sourceId);
 										loadDeployment(openDeployment.teamId, openDeployment.sourceId);
 									},
+									...(recordSourceKind ? { sourceKind: recordSourceKind } : {}),
 									onStopSource: async (sourceId) => {
 										await deploymentActions.stopSource(projectIdRef.current, openDeployment.teamId, sourceId);
 										loadDeployment(openDeployment.teamId, openDeployment.sourceId);

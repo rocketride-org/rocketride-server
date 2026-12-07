@@ -362,8 +362,8 @@ async def _control_is_live(client: Any, control_id: str) -> bool:
 
     ``rrext_get_task_status`` resolves the id through the same
     ``TaskServer.control_by_id`` gate the data OPEN does: an answer means the
-    open will find the control; a restarted run (its successor has a new id),
-    a terminated one, a foreign id and an unknown id are all refused
+    open will find the control (a restarted run keeps its id); a terminated
+    one, a foreign id and an unknown id are all refused
     ``permission_denied`` (plan 3.8), which here reads "gone". The body is
     not interpreted: a dormant control is still the caller's and its next
     request starts it.

@@ -39,16 +39,20 @@
 //
 // Because the sidebar and status nodes are ordinary children of the app's own
 // tree, the app is ONE program: state, module singletons, and callbacks are
-// shared naturally between sidebar and client area.
+// shared naturally between sidebar and client area. React context is the
+// exception: the shell renders the nodes in its chrome, so the app scope (the
+// client that stamps the app's id on its runs) is carried onto them here.
 //
 // TODAY this bridges the nodes into the shell's chrome slots. When apps move
 // to owning the full screen (one frame per app), this same component renders
 // the chrome in place — app code written against it does not change.
 // =============================================================================
 
-import React, { CSSProperties } from 'react';
+import React, { CSSProperties, useCallback, useMemo } from 'react';
 import type { ReactNode } from 'react';
 import { useSidebarContent, useStatusBarContent } from './HostChromeContext';
+import { useStampedApp, withAppScope } from '../../connection/appClient';
+import { useReport, withReporter } from '../../telemetry/TelemetryContext';
 import type { ShellSidebarMode, SidebarViewContainer } from '../../types/sidebarChrome';
 
 // =============================================================================
@@ -111,12 +115,24 @@ export interface AppLayoutProps {
  * @param props - See {@link AppLayoutProps}.
  */
 export const AppLayout: React.FC<AppLayoutProps> = ({ sidebar, sidebarMode, sidebarViews, showStatus, status, children }) => {
+	// The shell chrome renders these nodes OUTSIDE the app's subtree, so they
+	// carry the app's scope and its reporter with them: the client a sidebar or
+	// status-bar component gets stamps the app's id on its runs, and useReport()
+	// there reports as the app, as the client area's does. Memoized, because
+	// the slots dedupe registrations by identity.
+	const app = useStampedApp();
+	const reporter = useReport();
+	const carry = useCallback((node: ReactNode) => withAppScope(withReporter(node, reporter), app), [app, reporter]);
+	const scopedSidebar = useMemo(() => carry(sidebar ?? null), [sidebar, carry]);
+	const scopedViews = useMemo(() => sidebarViews?.map((view) => (view.content == null ? view : { ...view, content: carry(view.content) })) ?? null, [sidebarViews, carry]);
+	const scopedStatus = useMemo(() => carry(status ?? (showStatus ? <></> : null)), [status, showStatus, carry]);
+
 	// Bridge the declared chrome nodes into the shell slots. A non-null
 	// status registration is what summons the bar, so a bare `showStatus`
 	// registers an empty fragment (stock identity only). The view-container
 	// and mode declarations ride the same sidebar registration; the frame
 	// clamps the mode to what the declared data supports.
-	useSidebarContent(sidebar ?? null, { views: sidebarViews ?? null, mode: sidebarMode ?? null });
-	useStatusBarContent(status ?? (showStatus ? <></> : null));
+	useSidebarContent(scopedSidebar, { views: scopedViews, mode: sidebarMode ?? null });
+	useStatusBarContent(scopedStatus);
 	return <div style={styles.screen}>{children}</div>;
 };

@@ -14,17 +14,33 @@
 // Hosts own all chrome (nav, footer, background, padding) and pass the app
 // list; launch, versions, overrides, remove, unsubscribe, and subscription
 // status are handled internally (see adapter.ts) unless overridden.
+//
+// A host that passes `firstUse` also gets the first-run experience: the
+// "How will you use RocketRide?" question (when it asks for it), then a
+// guided tour of the page. Both are remembered in the workspace's first-use
+// record, so each shows once per account. A starter app the answer could not
+// add is named in a dismissible banner above the grid, with the Catalog as
+// the way to add it; the question itself does not come back.
 
-import React, { useEffect, useMemo, useState, type CSSProperties } from 'react';
+import React, { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'react';
+import { Plus } from 'lucide-react';
 import { useSubscriptions } from '../../hooks/useSubscriptions';
+import { Banner } from '../../components/banner/Banner';
+import { Button } from '../../components/button/Button';
+import { GuidedTour } from '../../components/guided-tour/GuidedTour';
+import { useAppTour, useFirstUse, type FirstUseMode } from '../../components/workspace/firstUse';
+import { useOptionalWorkspace } from '../../components/workspace/WorkspaceContext';
 import { DesktopAppCard } from './DesktopAppCard';
+import { FirstUseDialog } from './FirstUseDialog';
+import { ADD_ATTR, HEADER_ATTR, TILE_MENU_STOP, desktopTour, tourMenuApp } from './desktopTour';
+import { startAppName, startChanges } from './firstUseApps';
 import { RevealText } from './RevealText';
 import { useStaggerReveal } from './useStaggerReveal';
 import { createShellDesktopAdapter, defaultLaunch, launchAgent } from './adapter';
 import { isAgent } from './launch';
 import { getGreeting } from './greeting';
 import { DESKTOP_QUOTES, currentQuoteIndex } from './quotes';
-import type { DesktopViewProps } from './types';
+import type { DesktopAdapter, DesktopViewProps } from './types';
 
 // =============================================================================
 // STYLES
@@ -105,7 +121,146 @@ const S = {
 		width: '100%',
 		maxWidth: 1080,
 	} as CSSProperties,
+
+	/** The "Add apps and agents" tile — a dashed outline the size of its neighbours. */
+	addTile: {
+		display: 'flex',
+		alignItems: 'center',
+		justifyContent: 'center',
+		gap: 8,
+		minHeight: 96,
+		padding: 20,
+		borderRadius: 12,
+		boxSizing: 'border-box',
+		border: '1.5px dashed var(--rr-border)',
+		backgroundColor: 'transparent',
+		color: 'var(--rr-text-secondary)',
+		fontFamily: 'inherit',
+		fontSize: 15,
+		fontWeight: 600,
+		cursor: 'pointer',
+	} as CSSProperties,
+
+	/** The failed-starter-adds notice — as wide as the grid it sits above. */
+	notice: {
+		width: '100%',
+		maxWidth: 1080,
+	} as CSSProperties,
+
+	/** The notice's message and its Dismiss, on one row. */
+	noticeRow: {
+		display: 'flex',
+		alignItems: 'center',
+		justifyContent: 'space-between',
+		gap: 12,
+	} as CSSProperties,
+
+	noticeText: {
+		flex: 1,
+		minWidth: 0,
+	} as CSSProperties,
 };
+
+/** A host that passes no tour stops of its own (a stable reference, so the tour is not rebuilt each render). */
+const NO_STOPS: readonly never[] = [];
+
+// =============================================================================
+// FIRST-USE ANSWER
+// =============================================================================
+
+/**
+ * One desktop write as a promise: a returned promise is adopted, a plain
+ * return resolves, and a synchronous throw rejects (a host adapter may be
+ * either kind). An absent member resolves: the host chose not to write.
+ *
+ * @param write - The adapter member, bound, or undefined.
+ * @param appId - The app it writes.
+ * @returns The settled-able write.
+ */
+function settleWrite(write: ((appId: string) => void | Promise<void>) | undefined, appId: string): Promise<void> {
+	return new Promise<void>((resolve) => resolve(write?.(appId)));
+}
+
+/**
+ * Starts a desktop from the first-use answer.
+ *
+ * The answer is recorded FIRST, before any write is sent, so the question
+ * never comes back, whatever the writes do: a refused add is not a reason to
+ * ask again. The adds and removes then run together and are all waited for.
+ *
+ * @param mode - The answer.
+ * @param desktop - The ids on the desktop when the answer is given.
+ * @param adapter - Where the adds and removes go.
+ * @param remember - Records the answer (the first-use record's setMode).
+ * @returns The starter apps whose add failed, in start order ([] when all landed).
+ */
+export function startDesktop(mode: FirstUseMode, desktop: readonly string[], adapter: DesktopAdapter, remember: (mode: FirstUseMode) => void): Promise<string[]> {
+	const { add, remove } = startChanges(mode, desktop);
+	remember(mode);
+	const removeApp = adapter.removeApp?.bind(adapter);
+	const addApp = adapter.addApp?.bind(adapter);
+	const removals = Promise.allSettled(remove.map((id) => settleWrite(removeApp, id)));
+	const adds = Promise.allSettled(add.map((id) => settleWrite(addApp, id)));
+	return Promise.all([removals, adds]).then(([removed, added]) => {
+		// A failed removal leaves a sign-up tile in place, which the person can
+		// remove themselves; it is logged, not shown
+		removed.forEach((r, i) => {
+			if (r.status === 'rejected') console.log(`[desktop] first-use remove ${remove[i]} failed:`, r.reason);
+		});
+		const failed: string[] = [];
+		added.forEach((r, i) => {
+			if (r.status !== 'rejected') return;
+			console.log(`[desktop] first-use add ${add[i]} failed:`, r.reason);
+			failed.push(add[i]);
+		});
+		return failed;
+	});
+}
+
+/**
+ * The sentence naming the starter apps that could not be added, by the
+ * names the person knows them by.
+ *
+ * @param failed - Their ids (at least one).
+ * @returns The message.
+ */
+export function starterAddsMessage(failed: readonly string[]): string {
+	const named = failed.map(startAppName);
+	const names = named.length === 1 ? named[0] : `${named.slice(0, -1).join(', ')} and ${named[named.length - 1]}`;
+	const them = failed.length === 1 ? 'it' : 'them';
+	return `${names} could not be added to your desktop. You can add ${them} from the Catalog.`;
+}
+
+/** Props for {@link StarterAddsNotice}. */
+export interface IStarterAddsNoticeProps {
+	/** The starter apps whose add failed; none draws nothing. */
+	failed: readonly string[];
+	/** Hides the notice. */
+	onDismiss: () => void;
+}
+
+/**
+ * The notice a failed first-use add leaves on the desktop: which starter
+ * apps did not land, and where to add them.
+ *
+ * @param props - {@link IStarterAddsNoticeProps}.
+ * @returns The banner, or null when every add landed.
+ */
+export function StarterAddsNotice({ failed, onDismiss }: IStarterAddsNoticeProps): React.ReactElement | null {
+	if (failed.length === 0) return null;
+	return (
+		<div style={S.notice}>
+			<Banner variant="warning">
+				<div style={S.noticeRow}>
+					<span style={S.noticeText}>{starterAddsMessage(failed)}</span>
+					<Button variant="secondary" small onClick={onDismiss}>
+						Dismiss
+					</Button>
+				</div>
+			</Banner>
+		</div>
+	);
+}
 
 // =============================================================================
 // COMPONENT
@@ -128,7 +283,10 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	adapter: adapterProp,
 	greetingAttrs,
 	popoverBoundarySelector,
+	subtitle = 'What do you want to do today?',
 	emptyMessage = 'No apps installed. Build and deploy an app to see it here.',
+	onAddApps,
+	firstUse,
 	style,
 }) => {
 	// The adapter is built once — all server affordances flow through it.
@@ -174,12 +332,53 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	// individual cards animate on their own mount without re-cascading.
 	const reveal = useStaggerReveal(apps.length > 0 ? 'apps' : 'empty');
 
+	// --- First use: the question, then the tour ------------------------------------
+	// Both wait for the workspace file: until it is read the record is unknown,
+	// and a returning user must not see either flash. The tour is remembered
+	// under the id of the app hosting this desktop, as any app's would be, and
+	// that app's account menu offers it again ("Tour").
+	const record = useFirstUse();
+	const hostAppId = useOptionalWorkspace()?.activeAppId ?? '';
+	const asking = !!firstUse?.askMode && record.ready && !!hostAppId && !record.mode;
+	const appTour = useAppTour(firstUse ? hostAppId : '', asking);
+	const touring = appTour.open;
+	// The stop the tour is on: the tile-menu stop holds one tile's hover card open.
+	const [tourStop, setTourStop] = useState<string | null>(null);
+
+	// The starter apps the first-use answer could not add: shown until dismissed,
+	// since a refused add does not bring the question back
+	const [failedAdds, setFailedAdds] = useState<string[]>([]);
+	const dismissFailedAdds = useCallback(() => setFailedAdds([]), []);
+
+	/** The first-use answer: remember it, then start the desktop from it. */
+	const answer = useCallback(
+		(mode: FirstUseMode) => {
+			const desktop = apps.map((a) => a.id);
+			void startDesktop(mode, desktop, adapter, record.setMode).then(setFailedAdds);
+		},
+		[apps, adapter, record],
+	);
+
+	const menuAppId = tourMenuApp(record.mode, apps);
+	const hostStops = firstUse?.tourStops ?? NO_STOPS;
+	const canAdd = !!onAddApps;
+	const tour = useMemo(
+		() => (touring ? desktopTour({ mode: record.mode, apps, menuAppId, canAdd, name: greetingName, hostStops }) : null),
+		// eslint-disable-next-line react-hooks/exhaustive-deps -- the tiles' NAMES are read once, when the tour starts: rebuilding it as tiles arrive would restart the stop it is on
+		[touring, record.mode, menuAppId, canAdd, greetingName, hostStops],
+	);
+	const closeTour = appTour.close;
+	const endTour = useCallback(() => {
+		setTourStop(null);
+		closeTour();
+	}, [closeTour]);
+
 	return (
 		<div style={{ ...S.root, ...style }}>
 			{/* Header row — greeting (40%) / spacer (20%) / quote (40%) */}
 			{showHeader && (
 			<div style={S.headerRow}>
-				<div style={S.headerLeft}>
+				<div style={S.headerLeft} {...{ [HEADER_ATTR]: '' }}>
 					{/* data-rr-private: the greeting carries the user's real first name —
 			    session replay masks it and click capture ignores it (home-ui
 			    telemetry selectors; see replay.ts maskTextSelector). Hosts add
@@ -189,7 +388,7 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 						<RevealText key={greeting} text={greeting} />
 					</h1>
 					<p style={S.greetingSub}>
-						{apps.length > 0 ? 'Select an application to launch.' : emptyMessage}
+						{apps.length > 0 ? subtitle : emptyMessage}
 					</p>
 				</div>
 				<div style={S.headerSpacer} />
@@ -205,11 +404,14 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 			</div>
 			)}
 
+			{/* Starter apps the first-use answer could not add, and where to add them */}
+			<StarterAddsNotice failed={failedAdds} onDismiss={dismissFailedAdds} />
+
 			{/* Empty state without the header row (picker/compact surfaces). */}
 			{!showHeader && apps.length === 0 && <p style={S.greetingSub}>{emptyMessage}</p>}
 
-			{/* App grid */}
-			{apps.length > 0 && (
+			{/* App grid — with a Catalog to open, it is there even when empty: the add tile is the way to fill it */}
+			{(apps.length > 0 || onAddApps) && (
 				<div key={reveal.revealKey} style={S.grid}>
 					{apps.map((app, i) => (
 						<DesktopAppCard
@@ -222,10 +424,23 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 							resolveIcon={resolveIcon}
 							popoverBoundarySelector={popoverBoundarySelector}
 							animStyle={reveal.getItemStyle(i)}
+							menuOpen={tourStop === TILE_MENU_STOP && app.id === menuAppId}
 						/>
 					))}
+					{onAddApps && (
+						// Raw button: the shell has no tile control (a dashed, tile-sized
+						// drop-in for the grid); Button is a text button.
+						<button type="button" style={S.addTile} onClick={onAddApps} title="Browse the Catalog and add apps and agents to your desktop" {...{ [ADD_ATTR]: '' }}>
+							<Plus size={18} />
+							Add apps and agents
+						</button>
+					)}
 				</div>
 			)}
+
+			{/* First use — the question first; the tour once it is answered */}
+			{asking && <FirstUseDialog onAnswer={answer} />}
+			{tour && <GuidedTour stops={tour.stops} welcome={tour.welcome} finish={tour.finish} onStop={setTourStop} onClose={endTour} />}
 		</div>
 	);
 };

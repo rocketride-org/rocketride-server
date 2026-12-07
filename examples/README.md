@@ -19,7 +19,7 @@ Query:      chat -> embedding -> Qdrant -> prompt -> LLM -> response
 
 The file has two source components, so it names the one that starts by default: `"source": "chat_1"`, the query flow. To run the ingestion flow instead, name its source when you start the pipeline: `client.use(filepath='rag-pipeline.pipe', source='webhook_1')` in Python, or `client.use({ filepath: 'rag-pipeline.pipe', source: 'webhook_1' })` in TypeScript. Ingest documents first, or the query flow has nothing to retrieve.
 
-**Required env vars:** `ROCKETRIDE_OPENAI_KEY`, `ROCKETRIDE_QDRANT_HOST`, `ROCKETRIDE_COLLECTION_NAME`
+**Required env vars:** `ROCKETRIDE_OPENAI_KEY`. The Qdrant server and its key are not in the file: add a Qdrant connection that lists the collection the file names (`documents`), and choose it for the two Qdrant nodes, in Settings > Agent Connections. The collection is written in, never `${...}`: it is the connection's scope, the same for everyone who runs the file.
 
 ---
 
@@ -37,7 +37,7 @@ chat -> agent (Gemini)     ->
 - All answers are collected into a single response for comparison
 - Uses RocketRide, CrewAI, and LangChain agent frameworks
 
-**Required env vars:** `ROCKETRIDE_OPENAI_KEY`, `ROCKETRIDE_ANTHROPIC_KEY`, `ROCKETRIDE_GEMINI_KEY`
+**Required connections:** the three LLM nodes hold no key: choose an OpenAI, an Anthropic and a Gemini connection for them in Settings > Agent Connections.
 
 ---
 
@@ -98,6 +98,8 @@ webhook -> tool_n8n (triggers n8n workflow "rocketride-demo") -> response
 **Required env vars:** `ROCKETRIDE_N8N_URL` (e.g. `http://localhost:5678`), `ROCKETRIDE_N8N_KEY` (only for async mode / listing)
 
 The [`n8n/`](n8n/) subfolder has runnable test pipes covering every mode — `n8n-fanout.pipe` (sync + async + sequential), `n8n-agent.pipe` (agent calls n8n as a tool), and `n8n-roundtrip.pipe` + `n8n-roundtrip-target.pipe` (the full RR→n8n→RR loop).
+
+`n8n-agent.pipe` also has an LLM node (`llm_openai`), which takes its key from a connection, not an env var: before you start it, create or choose an OpenAI connection in Settings > Agent Connections and choose it for that node. Without one the run stops with `TASK_AUTH_REQUIRED`.
 
 ---
 
@@ -160,9 +162,12 @@ chat -> agent (RocketRide Wave) -> response
 - The agent acts on your Slack workspace via the `slack.*` tools: `message_post` (channel or thread), `channels_list`, `channel_history`, and `check_connection`
 - Ask it to announce a result in a channel, or to summarize recent discussion before answering
 - The bot must be invited to any channel it should post to or read (`/invite @your-bot`); see the [tool_slack README](../nodes/src/nodes/tool_slack/README.md) for the app setup and required scopes
-- For zero-scope, post-only setups, set the node's `webhookUrl` (Slack incoming webhook) instead of `token`
+- Bot mode (the default, `webhookUrl` empty) runs on a **Slack connection**: add one in Settings > Agent Connections with the app's bot token (`xoxb-...`, scopes `chat:write`, `channels:read`, `channels:history`) and choose it for the Slack node; the pipe holds no token
+- For zero-scope, post-only setups, set the node's `webhookUrl` (Slack incoming webhook, e.g. `${ROCKETRIDE_SLACK_WEBHOOK_URL}`) instead; webhook mode needs no connection
 
-**Required env vars:** `ROCKETRIDE_ANTHROPIC_KEY`, `ROCKETRIDE_SLACK_TOKEN` (a bot token with `chat:write`, `channels:read`, `channels:history`)
+**Required env vars:** `ROCKETRIDE_ANTHROPIC_KEY` (plus `ROCKETRIDE_SLACK_WEBHOOK_URL` if you reference it for webhook mode)
+
+**Required connection:** a Slack connection (Settings > Agent Connections) chosen for the Slack node, in bot mode
 
 ### guild-agent.pipe
 
@@ -196,6 +201,18 @@ chat -> agent (RocketRide Wave) -> response
 - Each `run_agent` call starts a billed, non-idempotent Guild session; the instructions tell the agent to call it once and not retry blindly
 
 **Required env vars:** `ROCKETRIDE_ANTHROPIC_KEY`, `ROCKETRIDE_GUILD_KEY_ID`, `ROCKETRIDE_GUILD_KEY_SECRET`, `ROCKETRIDE_GUILD_OWNER`, `ROCKETRIDE_GUILD_WORKSPACE`, `ROCKETRIDE_GUILD_AGENT`
+
+### tool-pipe-nested.pipe and tool-pipe-diamond.pipe
+
+**Agents that call other pipelines as tools**: nested (an inner agent pipeline behind a tool), and diamond-shaped (a tool pipeline whose input splits into two prompt branches that join into one LLM call).
+
+The LLM nodes are `llm_openai_api` on a local Ollama server, and hold no key or URL. Before running either file:
+
+- add an **OpenAI-compatible** connection in Settings > Agent Connections, with Ollama's OpenAI API base as its URL (`http://localhost:11434/v1`) and any placeholder text as its key (Ollama takes none, but the connection needs one for now);
+- choose it for the files' LLM nodes. A run whose node has no connection chosen is refused (`TASK_AUTH_REQUIRED`);
+- run them where the RocketRide server allows private addresses, since `localhost` is one.
+
+**Required env vars:** `ROCKETRIDE_OLLAMA_MODEL` (the Ollama model the LLM nodes run, e.g. `llama3.1`)
 
 ## Getting Started
 

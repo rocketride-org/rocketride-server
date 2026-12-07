@@ -23,11 +23,25 @@
 
 """
 Cohere Rerank client wrapper for the RocketRide pipeline.
+
+The client holds no key: it is built on the node's connection at the egress
+proxy (``self.server.credential()`` in the IGlobal), with a placeholder key,
+and sends through an httpx client carrying the proxy's hooks. The proxy
+writes the connection's own key into each request.
 """
 
 from typing import Any, Dict, List
 from cohere import ClientV2 as CohereClient
 from cohere.errors import BadRequestError, UnauthorizedError, TooManyRequestsError, InternalServerError
+
+from ai.egress.client import PLACEHOLDER_KEY, Credential
+from ai.egress.sdk import sdk_http_client
+
+#: The timeout, in seconds, the SDK sends with each request: Cohere's own
+#: default when it builds its own httpx client. Given one, the SDK takes that
+#: client's read timeout instead (httpx's 5 s for the proxy's clients), so
+#: the node passes the SDK's own default explicitly.
+REQUEST_TIMEOUT = 300.0
 
 
 # ---------------------------------------------------------------------------
@@ -104,26 +118,36 @@ class RerankClient:
 
     _client: CohereClient
 
-    def __init__(self, logicalType: str, config: Dict[str, Any], bag: Dict[str, Any]):
+    def __init__(self, logicalType: str, bag: Dict[str, Any], credential: Credential):
         """
-        Initialize the Cohere rerank client.
+        Initialize the Cohere rerank client on the node's connection.
 
         The model, the result count and the score threshold are each call's:
         ``rerank`` and ``rerank_with_threshold`` take them, so one client (one
-        API key) serves every call.
+        connection) serves every call.
 
         Args:
             logicalType: The logical type of the node.
-            config: The control's resolved configuration: the API key.
             bag: Shared bag for cross-node communication.
+            credential: The node's connection at the egress proxy; its ``url``
+                is Cohere's API base there.
         """
         self._logicalType = logicalType
 
-        apikey = config.get('apikey', '')
-        if not isinstance(apikey, str) or not apikey.strip():
-            raise ValueError('Cohere API key is required')
+        # The SDK is aimed at the connection's URL with a placeholder key and
+        # sends through the proxy's hooks. The node calls the SDK synchronously
+        # only, so it builds the sync client alone
+        self._http_client = sdk_http_client(credential)
+        self._client = CohereClient(
+            api_key=PLACEHOLDER_KEY,
+            base_url=credential.url,
+            httpx_client=self._http_client,
+            timeout=REQUEST_TIMEOUT,
+        )
 
-        self._client = CohereClient(api_key=apikey.strip())
+    def close(self) -> None:
+        """Close the httpx client the SDK sends through."""
+        self._http_client.close()
 
     def rerank(self, query: str, documents: List[str], top_n: int, model: str) -> List[Dict[str, Any]]:
         """
@@ -168,7 +192,7 @@ class RerankClient:
                 top_n=effective_top_n,
             )
         except UnauthorizedError as e:
-            raise RerankAuthenticationError(f'Invalid Cohere API key: {e}') from e
+            raise RerankAuthenticationError(f"Cohere refused the API key of the node's Cohere connection: {e}") from e
         except TooManyRequestsError as e:
             raise RerankRateLimitError(f'Cohere rate limit exceeded: {e}') from e
         except BadRequestError as e:

@@ -422,6 +422,28 @@ def test_execute_raw_rolls_back_over_max_execute_rows():
     assert driver.tx_events == ['begin', 'rollback']
 
 
+def test_a_lowered_execute_row_cap_is_read_from_the_stored_config():
+    """The node declares max_execute_rows: a stored cap resolves, and the execute and read paths obey it."""
+    from rocketlib.config import resolveConfig
+
+    # Resolve a stored cap below the default through the node's real schema; an undeclared key is refused here
+    schema = _real_rocketlib.getServiceSchema('graph_neo4j')
+    lowered = resolveConfig(schema, {'max_execute_rows': 3})
+
+    # The execute path reads that cap: the fourth row fails the call, and the write is rolled back
+    driver = _FakeDriver(_FakeResult(records=[{'n': i} for i in range(10)]))
+    glb = _FakeGlobal(driver)
+    with pytest.raises(ValueError, match='max_execute_rows=3'):
+        glb._run_query_raw('UNWIND range(1, 10) AS i CREATE (n:Item {id: i}) RETURN n.id', settings=lowered)
+    assert driver.tx_events == ['begin', 'rollback']
+
+    # The node has no read cap of its own, so generated reads stop at the same number
+    assert glb.read_row_cap(lowered) == 3
+
+    # Left unset, the cap is the default every graph node shares
+    assert glb.read_row_cap(resolveConfig(schema, {})) == graph_base.DEFAULT_MAX_EXECUTE_ROWS
+
+
 def test_execute_raw_rolls_back_when_the_driver_raises():
     driver = _FakeDriver(raise_error=_StubNeo4jError('boom'))
     with pytest.raises(_StubNeo4jError, match='boom'):

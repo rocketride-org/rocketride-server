@@ -44,8 +44,8 @@ takes a free-form one:
 | `rerank-v3.5`         | Rerank v3.5 | `rerank-v3.5`                   |
 | `custom`              | Custom      | _(free-form model name)_        |
 
-All preset profiles expose `top_n`, `min_score`, and the API key; `custom`
-additionally takes a free-form model name.
+All preset profiles expose `top_n` and `min_score`; `custom` additionally
+takes a free-form model name.
 
 ## Configuration
 
@@ -53,7 +53,7 @@ Select a preset for the supplied model name, or use Custom to enter a model name
 
 ### Model
 
-The named profiles provide their declared model values. Use Custom only when the API key is authorized for the name entered; the node rejects an empty or whitespace-only model before it can make a request.
+The named profiles provide their declared model values. Use Custom only when the connection's API key is authorized for the name entered; the node rejects an empty or whitespace-only model before it can make a request.
 
 ### Top N and Min Score
 
@@ -65,9 +65,19 @@ The named profiles provide their declared model values. Use Custom only when the
 
 ## Authentication
 
-A Cohere API key is required. Set it in the node's **API Key** field. The node fails to initialize (with a warning) if the key is missing or blank.
+The node has no `apikey` field and holds no key. Its service declares a `cohere`
+credential, so the key is the one held by an **Agent Connections** connection of the
+Cohere type: add one in Settings → Agent Connections with your Cohere API key, then
+choose it for the node (for yourself, your team or the workspace). The node reaches
+Cohere through the egress proxy, which writes the connection's key into each request;
+the node's client carries only a placeholder key. A pipeline started with no connection
+chosen for the node is refused with `TASK_AUTH_REQUIRED` naming the node ("no
+connection chosen"). A pipe saved before connections existed still opens: the
+`apikey` it stored is dropped when it is converted.
 
-The built-in pipeline test cases require the `ROCKETRIDE_RERANK_COHERE_KEY` environment variable to run against the live API.
+The built-in pipeline test cases require the `ROCKETRIDE_RERANK_COHERE_KEY` environment
+variable to run against the live API: the test's connection is the Cohere connection it
+adds to the keyring and chooses for the node, with that key.
 
 ---
 

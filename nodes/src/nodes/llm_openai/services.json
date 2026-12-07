@@ -81,16 +81,10 @@
 	//		Local property definitions. The model is the selector (one branch per
 	//		model, the branch value is the model id); each branch pins its context
 	//		window and capabilities as constants, and the leaves every model shares
-	//		(credentials, generation settings) sit at the root and are stored flat.
+	//		(the generation settings) sit at the root and are stored flat.
 	//		The "custom" branch takes a model id the catalog does not list.
 	//
 	"propertyDefinitions": {
-		"llm_openai.apikey": {
-			"base": "llm.cloud.apikey",
-			"description": "OpenAI API key",
-			"env": "ROCKETRIDE_LLM_OPENAI_APIKEY",
-			"required": true
-		},
 		"llm_openai.temperature": {
 			"param": true,
 			"type": "number",
@@ -469,6 +463,30 @@
 						{ "name": "modelOutputTokens", "type": "constant", "default": 32000 }
 					]
 				},
+				"gpt-6.1-sol": {
+					"title": "GPT-6.1 Sol",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1050000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"gpt-6-sol": {
+					"title": "GPT-6 Sol",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1050000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"gpt-6-luna": {
+					"title": "GPT-6 Luna",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1050000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
 				"gpt-6-astra": {
 					"title": "OpenAI: GPT-6 Astra",
 					"properties": [
@@ -491,18 +509,30 @@
 				}
 			}
 		},
-		"llm_openai.apikey",
 		"llm_openai.temperature"
 	],
 	//
 	// Optional:
+	//		The connection this node reaches OpenAI with: a keyring connection
+	//		of the shared "openai" type (core/services.credentials.json), which
+	//		holds the API key. The node's config names none and holds no key:
+	//		each level (a person, a team, the workspace) chooses a connection
+	//		for the node, and the egress proxy writes its key into each request.
+	//
+	"credentials": { "type": "openai" },
+	//
+	// Optional:
 	//		Test configuration for automated node testing. "profiles" lists
 	//		values of the "model" selector; the framework writes the selected one
-	//		at "model" and the mock credentials at their paths.
+	//		at "model". "connection" is the connection the test adds to the
+	//		keyring and chooses for the node: its secret fields, as
+	//		rrext_credentials create takes them (${NAME} reads the environment).
 	//
 	"test": [
 		{
 			"profiles": ["gpt-5.2", "gpt-5.4", "gpt-5.4-pro", "gpt-5.4-mini", "gpt-5.4-nano"],
+			// A dummy key: the mocked SDK sends nothing
+			"connection": { "secretFields": { "apikey": "sk-mock-placeholder-for-tests" } }, // gitleaks:allow
 			"outputs": ["answers"],
 			"cases": [
 				{
@@ -517,6 +547,7 @@
 		{
 			"requires": ["ROCKETRIDE_OPENAI_KEY"],
 			"avoidMocks": true,
+			"connection": { "secretFields": { "apikey": "${ROCKETRIDE_OPENAI_KEY}" } },
 			"profiles": ["gpt-4o-mini"],
 			"outputs": ["answers"],
 			"cases": [
@@ -536,8 +567,7 @@
 		"profiles": {
 			"custom": {
 				"model": "",
-				"modelTotalTokens": 16384,
-				"apikey": ""
+				"modelTotalTokens": 16384
 			},
 			"openai-5-4": {
 				"title": "GPT-5.4",
@@ -545,7 +575,6 @@
 				"modelSource": "provider",
 				"modelTotalTokens": 1050000,
 				"modelOutputTokens": 128000,
-				"apikey": "",
 				"capabilities": {
 					"reasoning": true
 				}
@@ -556,7 +585,6 @@
 				"modelSource": "provider",
 				"modelTotalTokens": 1050000,
 				"modelOutputTokens": 128000,
-				"apikey": "",
 				"capabilities": {
 					"reasoning": true
 				}
@@ -567,7 +595,6 @@
 				"modelSource": "provider",
 				"modelTotalTokens": 400000,
 				"modelOutputTokens": 128000,
-				"apikey": "",
 				"capabilities": {
 					"reasoning": true
 				}
@@ -578,7 +605,6 @@
 				"modelSource": "provider",
 				"modelTotalTokens": 400000,
 				"modelOutputTokens": 128000,
-				"apikey": "",
 				"capabilities": {
 					"reasoning": true
 				}
@@ -588,16 +614,14 @@
 				"model": "gpt-4o",
 				"modelSource": "provider",
 				"modelTotalTokens": 128000,
-				"modelOutputTokens": 16384,
-				"apikey": ""
+				"modelOutputTokens": 16384
 			},
 			"openai-4o-mini": {
 				"title": "GPT-4o-mini",
 				"model": "gpt-4o-mini",
 				"modelSource": "provider",
 				"modelTotalTokens": 128000,
-				"modelOutputTokens": 16384,
-				"apikey": ""
+				"modelOutputTokens": 16384
 			},
 			"openai-5": {
 				"title": "GPT-5",
@@ -605,7 +629,6 @@
 				"modelSource": "provider",
 				"modelTotalTokens": 400000,
 				"modelOutputTokens": 128000,
-				"apikey": "",
 				"capabilities": {
 					"reasoning": true
 				}
@@ -616,7 +639,6 @@
 				"modelSource": "provider",
 				"modelTotalTokens": 400000,
 				"modelOutputTokens": 128000,
-				"apikey": "",
 				"capabilities": {
 					"reasoning": true
 				}
@@ -627,7 +649,6 @@
 				"modelSource": "provider",
 				"modelTotalTokens": 400000,
 				"modelOutputTokens": 128000,
-				"apikey": "",
 				"capabilities": {
 					"reasoning": true
 				}
@@ -638,7 +659,6 @@
 				"modelSource": "provider",
 				"modelTotalTokens": 400000,
 				"modelOutputTokens": 128000,
-				"apikey": "",
 				"capabilities": {
 					"reasoning": true
 				}
@@ -649,7 +669,6 @@
 				"modelSource": "provider",
 				"modelTotalTokens": 400000,
 				"modelOutputTokens": 128000,
-				"apikey": "",
 				"capabilities": {
 					"reasoning": true
 				}
@@ -659,88 +678,77 @@
 				"model": "gpt-3.5-turbo",
 				"modelSource": "provider",
 				"modelTotalTokens": 16385,
-				"modelOutputTokens": 4096,
-				"apikey": ""
+				"modelOutputTokens": 4096
 			},
 			"gpt-3-5-turbo-16k": {
 				"title": "OpenAI: GPT-3.5 Turbo 16k",
 				"model": "gpt-3.5-turbo-16k",
 				"modelSource": "provider",
 				"modelTotalTokens": 16385,
-				"modelOutputTokens": 4096,
-				"apikey": ""
+				"modelOutputTokens": 4096
 			},
 			"gpt-4": {
 				"title": "OpenAI: GPT-4",
 				"model": "gpt-4",
 				"modelSource": "provider",
 				"modelTotalTokens": 8191,
-				"modelOutputTokens": 4096,
-				"apikey": ""
+				"modelOutputTokens": 4096
 			},
 			"gpt-4-1": {
 				"title": "OpenAI: GPT-4.1",
 				"model": "gpt-4.1",
 				"modelSource": "provider",
 				"modelTotalTokens": 1047576,
-				"modelOutputTokens": 32768,
-				"apikey": ""
+				"modelOutputTokens": 32768
 			},
 			"gpt-4-1-mini": {
 				"title": "OpenAI: GPT-4.1 Mini",
 				"model": "gpt-4.1-mini",
 				"modelSource": "provider",
 				"modelTotalTokens": 1047576,
-				"modelOutputTokens": 32768,
-				"apikey": ""
+				"modelOutputTokens": 32768
 			},
 			"gpt-4-1-nano": {
 				"title": "OpenAI: GPT-4.1 Nano",
 				"model": "gpt-4.1-nano",
 				"modelSource": "provider",
 				"modelTotalTokens": 1047576,
-				"modelOutputTokens": 32768,
-				"apikey": ""
+				"modelOutputTokens": 32768
 			},
 			"gpt-4-turbo": {
 				"title": "OpenAI: GPT-4 Turbo",
 				"model": "gpt-4-turbo",
 				"modelSource": "provider",
 				"modelTotalTokens": 128000,
-				"modelOutputTokens": 4096,
-				"apikey": ""
+				"modelOutputTokens": 4096
 			},
 			"gpt-5-1-chat-latest": {
 				"title": "GPT-5.1 Chat Latest",
 				"model": "gpt-5.1-chat-latest",
 				"modelSource": "provider",
 				"modelTotalTokens": 128000,
-				"modelOutputTokens": 16384,
-				"apikey": ""
+				"modelOutputTokens": 16384
 			},
 			"gpt-5-2-chat-latest": {
 				"title": "GPT-5.2 Chat Latest",
 				"model": "gpt-5.2-chat-latest",
 				"modelSource": "provider",
 				"modelTotalTokens": 128000,
-				"modelOutputTokens": 16384,
-				"apikey": ""
+				"modelOutputTokens": 16384
 			},
 			"gpt-5-3-chat-latest": {
 				"title": "GPT-5.3 Chat Latest",
 				"model": "gpt-5.3-chat-latest",
 				"modelSource": "provider",
 				"modelTotalTokens": 128000,
-				"modelOutputTokens": 16384,
-				"apikey": ""
+				"modelOutputTokens": 16384
 			},
 			"gpt-5-chat-latest": {
 				"title": "GPT-5 Chat Latest",
 				"model": "gpt-5-chat-latest",
 				"modelSource": "provider",
 				"modelTotalTokens": 128000,
-				"modelOutputTokens": 16384,
-				"apikey": ""
+				"modelOutputTokens": 16384
 			},
 			"o1": {
 				"title": "OpenAI: o1",
@@ -748,7 +756,6 @@
 				"modelSource": "provider",
 				"modelTotalTokens": 200000,
 				"modelOutputTokens": 100000,
-				"apikey": "",
 				"capabilities": {
 					"reasoning": true
 				}
@@ -759,7 +766,6 @@
 				"modelSource": "provider",
 				"modelTotalTokens": 200000,
 				"modelOutputTokens": 100000,
-				"apikey": "",
 				"capabilities": {
 					"reasoning": true
 				}
@@ -770,7 +776,6 @@
 				"modelSource": "provider",
 				"modelTotalTokens": 200000,
 				"modelOutputTokens": 100000,
-				"apikey": "",
 				"capabilities": {
 					"reasoning": true
 				}
@@ -781,7 +786,6 @@
 				"modelSource": "provider",
 				"modelTotalTokens": 200000,
 				"modelOutputTokens": 100000,
-				"apikey": "",
 				"capabilities": {
 					"reasoning": true
 				}
@@ -792,7 +796,6 @@
 				"modelSource": "provider",
 				"modelTotalTokens": 1050000,
 				"modelOutputTokens": 128000,
-				"apikey": "",
 				"capabilities": {
 					"reasoning": true
 				}
@@ -802,8 +805,7 @@
 				"model": "gpt-4-turbo-preview",
 				"modelSource": "openrouter",
 				"modelTotalTokens": 128000,
-				"modelOutputTokens": 4096,
-				"apikey": ""
+				"modelOutputTokens": 4096
 			},
 			"gpt-5-1-chat": {
 				"title": "OpenAI: GPT-5.1 Chat",
@@ -813,8 +815,7 @@
 				"modelOutputTokens": 16384,
 				"deprecated": true,
 				"deprecatedBy": "openrouter",
-				"migration": "Model no longer listed in OpenRouter. Please select a current model.",
-				"apikey": ""
+				"migration": "Model no longer listed in OpenRouter. Please select a current model."
 			},
 			"gpt-5-3-chat": {
 				"title": "OpenAI: GPT-5.3 Chat",
@@ -823,8 +824,7 @@
 				"modelTotalTokens": 128000,
 				"modelOutputTokens": 16384,
 				"deprecated": true,
-				"migration": "Model deprecated by OpenRouter (expiration date: 2026-08-10). Please select a current model.",
-				"apikey": ""
+				"migration": "Model deprecated by OpenRouter (expiration date: 2026-08-10). Please select a current model."
 			},
 			"gpt-5-6-luna": {
 				"title": "OpenAI: GPT-5.6 Luna",
@@ -834,8 +834,7 @@
 				"modelOutputTokens": 128000,
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"gpt-5-6-luna-pro": {
 				"title": "OpenAI: GPT-5.6 Luna Pro",
@@ -845,8 +844,7 @@
 				"modelOutputTokens": 128000,
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"gpt-5-6-sol": {
 				"title": "OpenAI: GPT-5.6 Sol",
@@ -856,8 +854,7 @@
 				"modelOutputTokens": 128000,
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"gpt-5-6-sol-pro": {
 				"title": "OpenAI: GPT-5.6 Sol Pro",
@@ -867,8 +864,7 @@
 				"modelOutputTokens": 128000,
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"gpt-5-6-terra": {
 				"title": "OpenAI: GPT-5.6 Terra",
@@ -878,8 +874,7 @@
 				"modelOutputTokens": 128000,
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"gpt-5-6-terra-pro": {
 				"title": "OpenAI: GPT-5.6 Terra Pro",
@@ -889,8 +884,7 @@
 				"modelOutputTokens": 128000,
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"gpt-5-chat": {
 				"title": "OpenAI: GPT-5 Chat",
@@ -900,16 +894,14 @@
 				"modelOutputTokens": 16384,
 				"deprecated": true,
 				"deprecatedBy": "openrouter",
-				"migration": "Model no longer listed in OpenRouter. Please select a current model.",
-				"apikey": ""
+				"migration": "Model no longer listed in OpenRouter. Please select a current model."
 			},
 			"gpt-chat-latest": {
 				"title": "OpenAI: GPT Chat Latest",
 				"model": "gpt-chat-latest",
 				"modelSource": "openrouter",
 				"modelTotalTokens": 400000,
-				"modelOutputTokens": 128000,
-				"apikey": ""
+				"modelOutputTokens": 128000
 			},
 			"gpt-latest": {
 				"title": "OpenAI GPT Latest",
@@ -919,8 +911,7 @@
 				"modelOutputTokens": 128000,
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"gpt-mini-latest": {
 				"title": "OpenAI GPT Mini Latest",
@@ -930,8 +921,7 @@
 				"modelOutputTokens": 128000,
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"gpt-oss-120b": {
 				"title": "OpenAI: gpt-oss-120b",
@@ -941,8 +931,7 @@
 				"modelOutputTokens": 117964,
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"gpt-oss-120b-free": {
 				"title": "OpenAI: gpt-oss-120b (free)",
@@ -954,8 +943,7 @@
 				"migration": "Model no longer listed in OpenRouter. Please select a current model.",
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"gpt-oss-20b": {
 				"title": "OpenAI: gpt-oss-20b",
@@ -965,8 +953,7 @@
 				"modelOutputTokens": 117964,
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"gpt-oss-20b-free": {
 				"title": "OpenAI: gpt-oss-20b (free)",
@@ -979,8 +966,7 @@
 				"migration": "Model no longer listed in OpenRouter. Please select a current model.",
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"gpt-oss-safeguard-20b": {
 				"title": "OpenAI: gpt-oss-safeguard-20b",
@@ -990,8 +976,7 @@
 				"modelOutputTokens": 65536,
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"o3-mini-high": {
 				"title": "OpenAI: o3 Mini High",
@@ -1001,8 +986,7 @@
 				"modelOutputTokens": 100000,
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"o3-pro": {
 				"title": "OpenAI: o3 Pro",
@@ -1012,8 +996,7 @@
 				"modelOutputTokens": 100000,
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"o4-mini-high": {
 				"title": "OpenAI: o4 Mini High",
@@ -1023,8 +1006,7 @@
 				"modelOutputTokens": 100000,
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"gpt-3-5-turbo-batch": {
 				"title": "OpenAI: GPT-3.5 Turbo (batch)",
@@ -1033,8 +1015,7 @@
 				"modelTotalTokens": 16385,
 				"modelOutputTokens": 4096,
 				"deprecated": true,
-				"migration": "OpenRouter batch routing alias — the OpenAI API serves no model with this ID. Please use 'gpt-3.5-turbo' instead.",
-				"apikey": ""
+				"migration": "OpenRouter batch routing alias — the OpenAI API serves no model with this ID. Please use 'gpt-3.5-turbo' instead."
 			},
 			"gpt-4-1-batch": {
 				"title": "OpenAI: GPT-4.1 (batch)",
@@ -1043,8 +1024,7 @@
 				"modelTotalTokens": 1047576,
 				"modelOutputTokens": 32768,
 				"deprecated": true,
-				"migration": "OpenRouter batch routing alias — the OpenAI API serves no model with this ID. Please use 'gpt-4.1' instead.",
-				"apikey": ""
+				"migration": "OpenRouter batch routing alias — the OpenAI API serves no model with this ID. Please use 'gpt-4.1' instead."
 			},
 			"gpt-4-1-mini-batch": {
 				"title": "OpenAI: GPT-4.1 Mini (batch)",
@@ -1053,8 +1033,7 @@
 				"modelTotalTokens": 1047576,
 				"modelOutputTokens": 32768,
 				"deprecated": true,
-				"migration": "OpenRouter batch routing alias — the OpenAI API serves no model with this ID. Please use 'gpt-4.1-mini' instead.",
-				"apikey": ""
+				"migration": "OpenRouter batch routing alias — the OpenAI API serves no model with this ID. Please use 'gpt-4.1-mini' instead."
 			},
 			"gpt-4-1-nano-batch": {
 				"title": "OpenAI: GPT-4.1 Nano (batch)",
@@ -1063,8 +1042,7 @@
 				"modelTotalTokens": 1047576,
 				"modelOutputTokens": 32768,
 				"deprecated": true,
-				"migration": "OpenRouter batch routing alias — the OpenAI API serves no model with this ID. Please use 'gpt-4.1-nano' instead.",
-				"apikey": ""
+				"migration": "OpenRouter batch routing alias — the OpenAI API serves no model with this ID. Please use 'gpt-4.1-nano' instead."
 			},
 			"gpt-4-turbo-batch": {
 				"title": "OpenAI: GPT-4 Turbo (batch)",
@@ -1073,8 +1051,7 @@
 				"modelTotalTokens": 128000,
 				"modelOutputTokens": 4096,
 				"deprecated": true,
-				"migration": "OpenRouter batch routing alias — the OpenAI API serves no model with this ID. Please use 'gpt-4-turbo' instead.",
-				"apikey": ""
+				"migration": "OpenRouter batch routing alias — the OpenAI API serves no model with this ID. Please use 'gpt-4-turbo' instead."
 			},
 			"gpt-4o-batch": {
 				"title": "OpenAI: GPT-4o (batch)",
@@ -1083,8 +1060,7 @@
 				"modelTotalTokens": 128000,
 				"modelOutputTokens": 16384,
 				"deprecated": true,
-				"migration": "OpenRouter batch routing alias — the OpenAI API serves no model with this ID. Please use 'gpt-4o' instead.",
-				"apikey": ""
+				"migration": "OpenRouter batch routing alias — the OpenAI API serves no model with this ID. Please use 'gpt-4o' instead."
 			},
 			"gpt-4o-mini-batch": {
 				"title": "OpenAI: GPT-4o-mini (batch)",
@@ -1093,8 +1069,7 @@
 				"modelTotalTokens": 128000,
 				"modelOutputTokens": 16384,
 				"deprecated": true,
-				"migration": "OpenRouter batch routing alias — the OpenAI API serves no model with this ID. Please use 'gpt-4o-mini' instead.",
-				"apikey": ""
+				"migration": "OpenRouter batch routing alias — the OpenAI API serves no model with this ID. Please use 'gpt-4o-mini' instead."
 			},
 			"gpt-5-1-batch": {
 				"title": "OpenAI: GPT-5.1 (batch)",
@@ -1106,8 +1081,7 @@
 				"migration": "OpenRouter batch routing alias — the OpenAI API serves no model with this ID. Please use 'gpt-5.1' instead.",
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"gpt-5-2-batch": {
 				"title": "OpenAI: GPT-5.2 (batch)",
@@ -1119,16 +1093,14 @@
 				"migration": "OpenRouter batch routing alias — the OpenAI API serves no model with this ID. Please use 'gpt-5.2' instead.",
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"gpt-5-2-chat": {
 				"title": "OpenAI: GPT-5.2 Chat",
 				"model": "gpt-5.2-chat",
 				"modelSource": "openrouter",
 				"modelTotalTokens": 128000,
-				"modelOutputTokens": 32000,
-				"apikey": ""
+				"modelOutputTokens": 32000
 			},
 			"gpt-5-2-pro-batch": {
 				"title": "OpenAI: GPT-5.2 Pro (batch)",
@@ -1140,8 +1112,7 @@
 				"migration": "OpenRouter batch routing alias — the OpenAI API serves no model with this ID. Please use 'gpt-5.2-pro' instead.",
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"gpt-5-4-batch": {
 				"title": "OpenAI: GPT-5.4 (batch)",
@@ -1153,8 +1124,7 @@
 				"migration": "OpenRouter batch routing alias — the OpenAI API serves no model with this ID. Please use 'gpt-5.4' instead.",
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"gpt-5-4-mini-batch": {
 				"title": "OpenAI: GPT-5.4 Mini (batch)",
@@ -1166,8 +1136,7 @@
 				"migration": "OpenRouter batch routing alias — the OpenAI API serves no model with this ID. Please use 'gpt-5.4-mini' instead.",
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"gpt-5-4-nano-batch": {
 				"title": "OpenAI: GPT-5.4 Nano (batch)",
@@ -1179,8 +1148,7 @@
 				"migration": "OpenRouter batch routing alias — the OpenAI API serves no model with this ID. Please use 'gpt-5.4-nano' instead.",
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"gpt-5-4-pro-batch": {
 				"title": "OpenAI: GPT-5.4 Pro (batch)",
@@ -1192,8 +1160,7 @@
 				"migration": "OpenRouter batch routing alias — the OpenAI API serves no model with this ID. Please use 'gpt-5.4-pro' instead.",
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"gpt-5-5-batch": {
 				"title": "OpenAI: GPT-5.5 (batch)",
@@ -1205,8 +1172,7 @@
 				"migration": "OpenRouter batch routing alias — the OpenAI API serves no model with this ID. Please use 'gpt-5.5' instead.",
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"gpt-5-5-pro-batch": {
 				"title": "OpenAI: GPT-5.5 Pro (batch)",
@@ -1218,8 +1184,7 @@
 				"migration": "OpenRouter batch routing alias — the OpenAI API serves no model with this ID. Please use 'gpt-5.5-pro' instead.",
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"gpt-5-6-luna-batch": {
 				"title": "OpenAI: GPT-5.6 Luna (batch)",
@@ -1231,8 +1196,7 @@
 				"migration": "OpenRouter batch routing alias — the OpenAI API serves no model with this ID. Please use 'gpt-5.6-luna' instead.",
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"gpt-5-6-luna-pro-batch": {
 				"title": "OpenAI: GPT-5.6 Luna Pro (batch)",
@@ -1244,8 +1208,7 @@
 				"migration": "OpenRouter batch routing alias — the OpenAI API serves no model with this ID. Please use 'gpt-5.6-luna-pro' instead.",
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"gpt-5-6-sol-batch": {
 				"title": "OpenAI: GPT-5.6 Sol (batch)",
@@ -1257,8 +1220,7 @@
 				"migration": "OpenRouter batch routing alias — the OpenAI API serves no model with this ID. Please use 'gpt-5.6-sol' instead.",
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"gpt-5-6-sol-pro-batch": {
 				"title": "OpenAI: GPT-5.6 Sol Pro (batch)",
@@ -1270,8 +1232,7 @@
 				"migration": "OpenRouter batch routing alias — the OpenAI API serves no model with this ID. Please use 'gpt-5.6-sol-pro' instead.",
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"gpt-5-6-terra-batch": {
 				"title": "OpenAI: GPT-5.6 Terra (batch)",
@@ -1283,8 +1244,7 @@
 				"migration": "OpenRouter batch routing alias — the OpenAI API serves no model with this ID. Please use 'gpt-5.6-terra' instead.",
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"gpt-5-6-terra-pro-batch": {
 				"title": "OpenAI: GPT-5.6 Terra Pro (batch)",
@@ -1296,8 +1256,7 @@
 				"migration": "OpenRouter batch routing alias — the OpenAI API serves no model with this ID. Please use 'gpt-5.6-terra-pro' instead.",
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"gpt-5-batch": {
 				"title": "OpenAI: GPT-5 (batch)",
@@ -1309,8 +1268,7 @@
 				"migration": "OpenRouter batch routing alias — the OpenAI API serves no model with this ID. Please use 'gpt-5' instead.",
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"gpt-5-mini-batch": {
 				"title": "OpenAI: GPT-5 Mini (batch)",
@@ -1322,8 +1280,7 @@
 				"migration": "OpenRouter batch routing alias — the OpenAI API serves no model with this ID. Please use 'gpt-5-mini' instead.",
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"gpt-5-nano-batch": {
 				"title": "OpenAI: GPT-5 Nano (batch)",
@@ -1335,8 +1292,7 @@
 				"migration": "OpenRouter batch routing alias — the OpenAI API serves no model with this ID. Please use 'gpt-5-nano' instead.",
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"gpt-5-pro-batch": {
 				"title": "OpenAI: GPT-5 Pro (batch)",
@@ -1348,8 +1304,37 @@
 				"migration": "OpenRouter batch routing alias — the OpenAI API serves no model with this ID. Please use 'gpt-5-pro' instead.",
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
+			},
+			"gpt-6-1-sol": {
+				"title": "GPT-6.1 Sol",
+				"model": "gpt-6.1-sol",
+				"modelSource": "provider",
+				"modelTotalTokens": 1050000,
+				"modelOutputTokens": 128000,
+				"capabilities": {
+					"reasoning": true
+				}
+			},
+			"gpt-6-sol": {
+				"title": "GPT-6 Sol",
+				"model": "gpt-6-sol",
+				"modelSource": "provider",
+				"modelTotalTokens": 1050000,
+				"modelOutputTokens": 128000,
+				"capabilities": {
+					"reasoning": true
+				}
+			},
+			"gpt-6-luna": {
+				"title": "GPT-6 Luna",
+				"model": "gpt-6-luna",
+				"modelSource": "provider",
+				"modelTotalTokens": 1050000,
+				"modelOutputTokens": 128000,
+				"capabilities": {
+					"reasoning": true
+				}
 			},
 			"gpt-6-astra": {
 				"title": "OpenAI: GPT-6 Astra",
@@ -1359,8 +1344,7 @@
 				"modelOutputTokens": 128000,
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"gpt-6-astra-batch": {
 				"title": "OpenAI: GPT-6 Astra (batch)",
@@ -1372,8 +1356,7 @@
 				"migration": "OpenRouter batch routing alias — the OpenAI API serves no model with this ID. Please use 'gpt-6-astra' instead.",
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"gpt-6-astra-pro": {
 				"title": "OpenAI: GPT-6 Astra Pro",
@@ -1383,8 +1366,7 @@
 				"modelOutputTokens": 128000,
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"gpt-6-astra-pro-batch": {
 				"title": "OpenAI: GPT-6 Astra Pro (batch)",
@@ -1396,8 +1378,7 @@
 				"migration": "OpenRouter batch routing alias — the OpenAI API serves no model with this ID. Please use 'gpt-6-astra-pro' instead.",
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"gpt-oss-120b-batch": {
 				"title": "OpenAI: gpt-oss-120b (batch)",
@@ -1409,8 +1390,7 @@
 				"migration": "OpenRouter batch routing alias — the OpenAI API serves no model with this ID. Please use 'gpt-oss-120b' instead.",
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"gpt-oss-20b-batch": {
 				"title": "OpenAI: gpt-oss-20b (batch)",
@@ -1422,8 +1402,7 @@
 				"migration": "OpenRouter batch routing alias — the OpenAI API serves no model with this ID. Please use 'gpt-oss-20b' instead.",
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"o3-batch": {
 				"title": "OpenAI: o3 (batch)",
@@ -1435,8 +1414,7 @@
 				"migration": "OpenRouter batch routing alias — the OpenAI API serves no model with this ID. Please use 'o3' instead.",
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"o3-mini-batch": {
 				"title": "OpenAI: o3 Mini (batch)",
@@ -1448,8 +1426,7 @@
 				"migration": "OpenRouter batch routing alias — the OpenAI API serves no model with this ID. Please use 'o3-mini' instead.",
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"o4-mini-batch": {
 				"title": "OpenAI: o4 Mini (batch)",
@@ -1461,11 +1438,11 @@
 				"migration": "OpenRouter batch routing alias — the OpenAI API serves no model with this ID. Please use 'o4-mini' instead.",
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			}
 		},
 		"dropped": [
+			"apikey",
 			"capabilities",
 			"deprecated",
 			"deprecatedBy",

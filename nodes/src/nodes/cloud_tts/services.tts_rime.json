@@ -48,7 +48,7 @@
 	// Optional:
 	//		Description of this driver
 	//
-	"description": ["Converts incoming text into speech using the Rime text-to-speech API.", "Calls the vendor API directly from the engine host over HTTPS and emits MP3 bytes on the audio lane.", "Rime speakers are model-specific, so each model exposes its own curated speaker list; the API key is read from the node config, a ${ROCKETRIDE_TTS_RIME_APIKEY} reference resolved per call."],
+	"description": ["Converts incoming text into speech using the Rime text-to-speech API.", "Calls the vendor API over HTTPS through the egress proxy and emits MP3 bytes on the audio lane.", "Rime speakers are model-specific, so each model exposes its own curated speaker list; the API key is the node's Rime connection's (Agent Connections), which the proxy writes into each request."],
 	//
 	// Optional:
 	//	  The icon to display in the UI for this node
@@ -71,16 +71,10 @@
 	//		Local property definitions. The model is the selector; Rime rejects
 	//		an out-of-model speaker at request time, so each model carries its
 	//		own speaker enum (every one resolves to the "voice" key the shared
-	//		engine reads). The API key is shared and stored flat. Speakers are
-	//		sourced from the live catalog and maintained manually.
+	//		engine reads). Speakers are sourced from the live catalog and
+	//		maintained manually.
 	//
 	"propertyDefinitions": {
-		"tts_rime.apikey": {
-			"base": "llm.cloud.apikey",
-			"description": "Rime API key",
-			"env": "ROCKETRIDE_TTS_RIME_APIKEY",
-			"required": true
-		},
 		"tts_rime.coda.voice": {
 			"type": "string",
 			"title": "Speaker",
@@ -178,13 +172,24 @@
 					"properties": ["tts_rime.mistv2.voice"]
 				}
 			}
-		},
-		"tts_rime.apikey"
+		}
 	],
 	//
 	// Optional:
+	//		The connection this node reaches Rime with: a keyring connection
+	//		of the shared "rime" type (core/services.credentials.json), which
+	//		holds the API key. The node's config names none and holds no key:
+	//		each level (a person, a team, the workspace) chooses a connection
+	//		for the node, and the egress proxy writes its key into each request.
+	//
+	"credentials": { "type": "rime" },
+	//
+	// Optional:
 	//		Test configuration for automated node testing. "profiles" lists
-	//		values of the "model" selector.
+	//		values of the "model" selector. "connection" is the connection the
+	//		test adds to the keyring and chooses for the node: its secret
+	//		fields, as rrext_credentials create takes them (${NAME} reads the
+	//		environment).
 	//
 	"test": [
 		{
@@ -192,6 +197,7 @@
 			// (ROCKETRIDE_TTS_RIME_KEY) and is skipped in CI otherwise.
 			"requires": ["ROCKETRIDE_TTS_RIME_KEY"],
 			"avoidMocks": true,
+			"connection": { "secretFields": { "apikey": "${ROCKETRIDE_TTS_RIME_KEY}" } },
 			"profiles": ["coda"],
 			"outputs": ["audio"],
 			"cases": [
@@ -214,28 +220,24 @@
 			"coda": {
 				"title": "Coda    - Flagship, best quality",
 				"model": "coda",
-				"voice": "astra",
-				"apikey": ""
+				"voice": "astra"
 			},
 			"arcana": {
 				"title": "Arcana  - Expressive, multilingual",
 				"model": "arcana",
-				"voice": "astra",
-				"apikey": ""
+				"voice": "astra"
 			},
 			"mistv3": {
 				"title": "Mist v3 - Lowest latency",
 				"model": "mistv3",
-				"voice": "astra",
-				"apikey": ""
+				"voice": "astra"
 			},
 			"mistv2": {
 				"title": "Mist v2 - Pronunciation control",
 				"model": "mistv2",
-				"voice": "astra",
-				"apikey": ""
+				"voice": "astra"
 			}
 		},
-		"dropped": []
+		"dropped": ["apikey"]
 	}
 }

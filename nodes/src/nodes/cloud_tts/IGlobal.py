@@ -10,14 +10,17 @@ from typing import Any, Tuple
 
 from rocketlib import IGlobalBase
 
+from ai.egress.client import http_client
+
 from . import elevenlabs_tts, openai_tts, rime_tts
 
 _MP3_MIME = 'audio/mpeg'
 
 # One entry per cloud TTS vendor. The key is matched (substring) against the node
 # logicalType to pick the vendor. Add a vendor by adding an entry here plus its
-# <vendor>_tts.synthesize(text, model, voice, api_key) -> bytes module. The
-# model, voice and key defaults are the vendor's services.*.json schema.
+# <vendor>_tts.synthesize(client, text, model, voice) -> bytes module and its
+# credential type in the services.*.json. The model and voice defaults are the
+# vendor's services.*.json schema.
 _ENGINES = {
     'openai': {
         'synthesize': openai_tts.synthesize,
@@ -72,29 +75,39 @@ def _resolve_engine(logical_type: Any) -> str:
 class IGlobal(IGlobalBase):
     """Cloud TTS node global state.
 
-    Holds the resolved vendor and the control's API key, nothing else: the
-    model and the voice are per-call parameters the instance reads from its
-    settings and hands to ``synthesize``. ``synthesize`` is safe to call
-    repeatedly; the HTTP client (``requests``) is imported lazily.
+    Holds the resolved vendor and the control's HTTP client, nothing else:
+    the model and the voice are per-call parameters the instance reads from
+    its settings and hands to ``synthesize``. ``synthesize`` is safe to call
+    repeatedly.
+
+    The node holds no key: each vendor's service declares its credential
+    (``openai``, ``elevenlabs``, ``rime``), so the server resolves the
+    connection the caller's levels chose, and the client reaches the vendor
+    through the egress proxy, which writes the connection's key into each
+    request.
     """
 
     _engine: str
-    _api_key: str
+    _client: Any = None
 
     def beginGlobal(self):
-        """Resolve the vendor from the logicalType and the key from the resolved config.
+        """Resolve the vendor from the logicalType and build the client on the node's connection.
 
-        The schema marks the key required, so an empty key never reaches here;
-        the key arrives through the node config (a ${ROCKETRIDE_TTS_*_APIKEY}
-        reference the server expands for the control). Then installs the
-        lightweight HTTP dependency.
+        Raises:
+            GatewayError: This engine has no egress proxy, or the node has no connection.
         """
         self._engine = _resolve_engine(self.config.node.provider)
-        self._api_key = self.config.apikey.strip()
 
         from depends import depends  # type: ignore
 
         depends(os.path.join(os.path.dirname(os.path.realpath(__file__)), 'requirements.txt'))
+
+        # The connection's URL and label at the proxy; no key is in either
+        credential = self.server.credential()
+
+        # The client's base URL is the vendor's API base at the proxy, and its
+        # hook adds the label and the engine's token to each request
+        self._client = http_client(credential)
 
     def synthesize(self, text: str, model: str, voice: str) -> Tuple[bytes, str]:
         """Synthesise ``text`` and return ``(mp3_bytes, mime_type)``.
@@ -125,12 +138,14 @@ class IGlobal(IGlobalBase):
             )
 
         synth = _ENGINES[self._engine]['synthesize']
-        audio = synth(text, model, voice, self._api_key)
+        audio = synth(self._client, text, model, voice)
         if not audio:
             # A 200 with an empty body would otherwise become a zero-byte clip.
             raise Exception(f'{label} returned no audio for the request')
         return audio, _MP3_MIME
 
     def endGlobal(self):
-        """Nothing to release — the HTTP client is created per request."""
-        self._api_key = ''
+        """Close the control's HTTP client and let it go."""
+        client, self._client = self._client, None
+        if client is not None:
+            client.close()

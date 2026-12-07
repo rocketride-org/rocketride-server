@@ -279,27 +279,35 @@ def load_folder(store: Any, folder: str) -> Tuple[List[Skill], List[str]]:
     """Read the skills in ``folder`` of a file store (the node's ``self.files``).
 
     ``folder`` is either one skill (it holds a SKILL.md) or a folder of skills
-    (each subfolder holding a SKILL.md). Returns ``(skills, warnings)``; a
-    subfolder that cannot be read or parsed is reported and skipped.
+    (each subfolder holding a SKILL.md), a path inside the ``.node-storage``
+    folder the files door reaches (it may begin with a scope word, as
+    ``@team/skills``). Returns ``(skills, warnings)``; a subfolder that cannot
+    be read or parsed is reported and skipped.
     """
+    # Step 1: the folder's entries: a folder no one wrote to lists empty
     folder = folder.strip().strip('/')
     listing = store.list_dir(folder)
     entries = listing.get('entries') or []
 
+    # Step 2: one skill when the folder holds a SKILL.md itself, else one per subfolder
     if any(e.get('type') == 'file' and e.get('name') == SKILL_FILE for e in entries):
         skill_dirs = [folder]
     else:
         skill_dirs = [_join(folder, e['name']) for e in entries if e.get('type') == 'dir']
 
+    # Step 3: an empty or skill-less folder is reported, never raised
     skills: List[Skill] = []
     warnings: List[str] = []
     if not entries:
-        warnings.append(f'no skills found: folder {folder!r} is empty or does not exist in your files')
+        warnings.append(
+            f'no skills found: folder {folder!r} is empty or does not exist in your node storage (.node-storage)'
+        )
         return skills, warnings
     if not skill_dirs:
         warnings.append(f'no skills found in folder {folder!r}: expected a SKILL.md, or subfolders that each hold one')
         return skills, warnings
 
+    # Step 4: each skill folder read on its own: one that fails is reported and skipped
     for skill_dir in skill_dirs:
         try:
             skill = _load_skill_dir(store, skill_dir, warnings)

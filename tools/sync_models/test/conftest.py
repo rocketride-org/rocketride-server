@@ -121,31 +121,50 @@ def mock_provider_client(mock_openai_models) -> MagicMock:
 _SAMPLE_SERVICES_JSON = """\
 {
 \t// Node configuration
-\t"type": "llm_test",
 \t"title": "Test LLM",
-
+\t"protocol": "llm_test://",
+\t"classType": ["llm"],
 \t//
-\t// Preconfig section
+\t// The model selector: one branch per model, keyed by model id
 \t//
-\t"preconfig": {
-\t\t//
-\t\t// Available profiles
-\t\t//
-\t\t"profiles": {
-\t\t\t"test-model-a": {
-\t\t\t\t"title": "Test Model A",
-\t\t\t\t"model": "test-model-a",
-\t\t\t\t"modelTotalTokens": 16384,
-\t\t\t\t"apikey": ""
-\t\t\t},
-\t\t\t"test-model-b": {
-\t\t\t\t"title": "Test Model B",
-\t\t\t\t"model": "test-model-b",
-\t\t\t\t"modelTotalTokens": 32768,
-\t\t\t\t"apikey": ""
+\t"properties": [
+\t\t{
+\t\t\t"name": "model",
+\t\t\t"type": "string",
+\t\t\t"title": "Model",
+\t\t\t"default": "test-model-a",
+\t\t\t"enum": {
+\t\t\t\t// The catalogue's models
+\t\t\t\t"test-model-a": {
+\t\t\t\t\t"title": "Test Model A",
+\t\t\t\t\t"properties": [
+\t\t\t\t\t\t{ "name": "modelTotalTokens", "type": "constant", "default": 16384 },
+\t\t\t\t\t\t{ "name": "modelOutputTokens", "type": "constant", "default": 4096 }
+\t\t\t\t\t]
+\t\t\t\t},
+\t\t\t\t"test-model-b": {
+\t\t\t\t\t"title": "Test Model B",
+\t\t\t\t\t"properties": [
+\t\t\t\t\t\t{ "name": "modelTotalTokens", "type": "constant", "default": 32768 }, // hand-checked
+\t\t\t\t\t\t{ "name": "modelOutputTokens", "type": "constant", "default": 4096 }
+\t\t\t\t\t]
+\t\t\t\t},
+\t\t\t\t"custom": {
+\t\t\t\t\t"title": "Custom model",
+\t\t\t\t\t"properties": ["llm_test.customModel"]
+\t\t\t\t}
 \t\t\t}
-\t\t},
-\t\t"default": "test-model-a"
+\t\t}
+\t],
+\t//
+\t// The old profiles, which old pipes convert from
+\t//
+\t"legacy": {
+\t\t"selector": "profile",
+\t\t"default": "test-a",
+\t\t"profiles": {
+\t\t\t"test-a": { "title": "Test Model A", "model": "test-model-a", "modelTotalTokens": 16384 }
+\t\t}
 \t}
 }
 """
@@ -154,7 +173,7 @@ _SAMPLE_SERVICES_JSON = """\
 @pytest.fixture
 def sample_services_json_file():
     """
-    Write a minimal services.json with comments to a temp file.
+    Write a minimal services file in the B6 node format, with comments, to a temp file.
 
     Yields the file path; cleans up after the test.
     """
@@ -167,7 +186,7 @@ def sample_services_json_file():
 
 @pytest.fixture
 def current_profiles() -> Dict[str, Any]:
-    """Profiles dict extracted from the sample services.json."""
+    """Profiles in the merger's shape, keyed by model id (the provider marked as their source)."""
     return {
         'test-model-a': {
             'title': 'Test Model A',

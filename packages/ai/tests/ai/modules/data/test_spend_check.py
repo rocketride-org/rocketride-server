@@ -97,13 +97,14 @@ def test_no_answer_refuses_the_pipe_with_the_reason(channel, error, reason):
     [(['--hosted'], True), ([], False), (['--shared-host'], False)],
 )
 def test_only_a_hosted_task_makes_require_credit_the_pipe_gate(monkeypatch, flags, hosted):
+    """The engine's one setPipeGate call is made at the data server's start: the credit gate when hosted, None otherwise (R389)."""
     set_gate = MagicMock()
     monkeypatch.setattr(data_server.engLib, 'setPipeGate', set_gate)
     monkeypatch.setattr(sys, 'argv', ['node.py', *flags])
 
     data_server.DataServer(server=MagicMock())
 
-    assert set_gate.call_args_list == ([((data_server.require_credit,),)] if hosted else [])
+    assert set_gate.call_args_list == [((data_server.require_credit if hosted else None,),)]
 
 
 def test_an_allowed_answer_stands_for_the_window(channel):
@@ -203,6 +204,56 @@ def test_the_gate_names_the_bindings_caller_and_remembers_the_allow_per_paying_u
         set_pending_caller(None)
         data_server.require_credit()
         assert len(channel.asked) == 3 and channel.arguments is None
+    finally:
+        set_pending_caller(None)
+
+
+def test_the_table_of_allows_holds_only_the_allows_of_the_last_window(channel, monkeypatch):
+    """R525 (CodeRabbit AZoMF): an allow is remembered per control, so expired allows are forgotten as a new one is added.
+
+    Two controls are allowed at t=0; past the window a third is: only the
+    third is left, and the table never holds a control served longer ago.
+    """
+    from ai.modules.data.caller_context import set_pending_caller
+
+    clock = [100.0]
+    monkeypatch.setattr(data_server.time, 'monotonic', lambda: clock[0])
+    stamp = {'userId': 'u-a', 'orgId': 'org-a', 'address': 'acme.docBrain.chat', 'rung': 'public'}
+    try:
+        for control in ('c-1', 'c-2'):
+            set_pending_caller({**stamp, 'controlId': control, 'correlationId': control * 16})
+            data_server.require_credit()
+        assert len(data_server._allowed_units) == 2
+        clock[0] += data_server.CONST_SPEND_ALLOW_SECONDS + 1.0
+        set_pending_caller({**stamp, 'controlId': 'c-3', 'correlationId': 'c3' * 16})
+        data_server.require_credit()
+        assert list(data_server._allowed_units) == [('org-a', 'acme.docBrain.chat', 'c-3')]
+    finally:
+        set_pending_caller(None)
+
+
+def test_an_allow_for_one_control_never_answers_for_another_with_the_same_org_and_address(channel):
+    """R525: EaaS checks the org a binding's control pays from, which the caller's orgId does not name.
+
+    Two controls on one shared engine carry the same orgId and address (a
+    caller who switched active org holds a control that still pays its old
+    org; another caller's control pays that org): each is asked, and the
+    allow is remembered for its own control only.
+    """
+    from ai.modules.data.caller_context import set_pending_caller
+
+    stamp = {'userId': 'u-a', 'orgId': 'org-a', 'address': 'acme.docBrain.chat', 'rung': 'public'}
+    try:
+        set_pending_caller({**stamp, 'controlId': 'control-pays-b', 'correlationId': 'c' * 32})
+        data_server.require_credit()
+        set_pending_caller({**stamp, 'controlId': 'control-pays-a', 'correlationId': 'd' * 32})
+        data_server.require_credit()
+        assert channel.asked == ['spend.check', 'spend.check']
+        # Each control's own allow still stands for its window
+        data_server.require_credit()
+        set_pending_caller({**stamp, 'controlId': 'control-pays-b', 'correlationId': 'e' * 32})
+        data_server.require_credit()
+        assert channel.asked == ['spend.check', 'spend.check']
     finally:
         set_pending_caller(None)
 

@@ -10,13 +10,15 @@ Run: pytest tools/sync_models/test/test_sync_logic.py
 
 from __future__ import annotations
 
+import ast
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import json5
 import pytest
 
 # tools/sync_models/src is added to sys.path by conftest.py
-from core import merger
+from core import merger, patcher
 from core.merger import (
     merge,
     _make_profile_key,
@@ -28,7 +30,7 @@ from core.merger import (
     CALL_VERIFIED,
 )
 from core.smoke import classify_failure
-from providers.base import is_retirement_anomaly
+from providers.base import CloudProvider, is_retirement_anomaly
 
 
 class _NotFound(Exception):
@@ -312,44 +314,42 @@ class TestModelSources:
 class TestPatcher:
     def test_load_json5(self, sample_services_json_file):
         data = patcher_load(sample_services_json_file)
-        assert 'preconfig' in data
-        assert 'profiles' in data['preconfig']
+        assert 'preconfig' not in data
+        assert data['properties'][0]['name'] == 'model'
 
-    def test_get_profiles(self, sample_services_json_file, current_profiles):
+    def test_get_profiles(self, sample_services_json_file):
         profiles = get_profiles(sample_services_json_file)
+        # Keyed by model id; custom is no model
         assert set(profiles.keys()) == {'test-model-a', 'test-model-b'}
-        assert profiles['test-model-a']['modelTotalTokens'] == 16384
+        assert profiles['test-model-a'] == {
+            'title': 'Test Model A',
+            'model': 'test-model-a',
+            'modelSource': 'manual',
+            'modelTotalTokens': 16384,
+            'modelOutputTokens': 4096,
+        }
 
     def test_patch_preserves_comments(self, sample_services_json_file):
         original = Path(sample_services_json_file).read_text(encoding='utf-8')
-        assert '// Node configuration' in original
+        comments = [line.strip() for line in original.splitlines() if '//' in line]
+        assert len(comments) >= 6
 
         new_profiles = {
-            'test-model-a': {
-                'title': 'Test Model A',
-                'model': 'test-model-a',
-                'modelTotalTokens': 16384,
-                'apikey': '',
-            },
-            'test-model-c': {
-                'title': 'Test Model C',
-                'model': 'test-model-c',
-                'modelTotalTokens': 65536,
-                'apikey': '',
-            },
+            'test-model-a': {'title': 'Test Model A', 'model': 'test-model-a', 'modelTotalTokens': 16384},
+            'test-model-c': {'title': 'Test Model C', 'model': 'test-model-c', 'modelTotalTokens': 65536},
         }
         result = patcher_patch(sample_services_json_file, new_profiles, dry_run=True)
 
-        # Comments must survive
-        assert '// Node configuration' in result
-        assert '// Preconfig section' in result
-        assert '// Available profiles' in result
+        # Every comment survives, on its own line as before
+        result_lines = [line.strip() for line in result.splitlines()]
+        assert all(comment in result_lines for comment in comments)
 
-        # New model must be present
-        assert 'test-model-c' in result
+        # The new model is a branch, before custom
+        branches = list(json5.loads(result)['properties'][0]['enum'])
+        assert branches == ['test-model-a', 'test-model-b', 'test-model-c', 'custom']
 
-        # Removed model must be gone
-        assert 'test-model-b' not in result
+        # A model the profiles leave out keeps its branch: a write never deletes one
+        assert '"test-model-b": {' in result
 
     def test_patch_dry_run_does_not_write(self, sample_services_json_file):
         original = Path(sample_services_json_file).read_text(encoding='utf-8')
@@ -369,11 +369,12 @@ class TestPatcher:
         }
         patcher_patch(sample_services_json_file, new_profiles, dry_run=False)
 
-        # Re-read and verify
+        # Re-read and verify: the constant changed, the title (not a sync's to rename) did not
         updated_profiles = get_profiles(sample_services_json_file)
-        assert 'test-model-a' in updated_profiles
         assert updated_profiles['test-model-a']['modelTotalTokens'] == 32000
-        assert 'test-model-b' not in updated_profiles
+        assert updated_profiles['test-model-a']['title'] == 'Test Model A'
+        assert 'test-model-b' in updated_profiles
+        assert 'apikey' not in Path(sample_services_json_file).read_text(encoding='utf-8')
 
 
 # ---------------------------------------------------------------------------
@@ -680,36 +681,65 @@ class TestSwappedOutputTokens:
             'confirmed': {'model': 'm2', 'modelTotalTokens': 16384, 'modelOutputTokens': 16384},
             'suspect': {'model': 'm3', 'modelTotalTokens': 131072, 'modelOutputTokens': 131072},
         }
-        assert find_swapped_output_profiles(profiles, confirmed_models={'m2'}) == [('suspect', 131072)]
+        assert find_swapped_output_profiles(profiles, confirmed_models={'m2': 16384}) == [('suspect', 131072)]
 
-    def test_native_only_skips_routed_aliases(self):
+    def test_every_branch_counts_whatever_first_listed_it(self):
+        # A branch records no source, and the node calls every model through its own provider
         profiles = {
-            'native': {
-                'model': 'm1',
-                'modelSource': 'provider',
-                'modelTotalTokens': 131072,
-                'modelOutputTokens': 131072,
-            },
-            'routed': {
-                'model': 'm2',
-                'modelSource': 'openrouter',
-                'modelTotalTokens': 131072,
-                'modelOutputTokens': 131072,
-            },
+            'listed-natively': {'model': 'm1', 'modelTotalTokens': 131072, 'modelOutputTokens': 131072},
+            'found-on-openrouter': {'model': 'm2', 'modelTotalTokens': 131072, 'modelOutputTokens': 131072},
         }
-        assert find_swapped_output_profiles(profiles, native_only=True) == [('native', 131072)]
         assert len(find_swapped_output_profiles(profiles)) == 2
 
     def test_catalogue_gate_is_clean(self):
-        # The real gate: fails only where the provider caps completions below its
-        # window and the profile came from that provider's own API.
+        # The real gate: fails where the provider caps completions below its window.
         repo_root = Path(__file__).resolve().parents[3]
         config = sync_models._load_config()
         providers = sorted(sync_models._PROVIDER_REGISTRY)
+        # It reads every node's branches: a gate that read nothing would pass vacuously
+        for name in providers:
+            assert get_profiles(str(repo_root / sync_models._SERVICES_JSON_PATHS[name])), name
         errors, _ = sync_models.check_swapped_outputs(repo_root, providers, config)
-        assert not errors, 'Profiles sending the context window as max_tokens:\n' + '\n'.join(
+        assert not errors, 'Models sending the context window as max_tokens:\n' + '\n'.join(
             f'{p}: {k} ({v:,})' for p, k, v in errors
         )
+
+    def test_the_gate_fails_on_a_capped_branch(self, tmp_path):
+        # A copy of llm_openai with one branch sending its whole window as max_tokens
+        repo_root = Path(__file__).resolve().parents[3]
+        rel = sync_models._SERVICES_JSON_PATHS['llm_openai']
+        target = tmp_path / rel
+        target.parent.mkdir(parents=True)
+        target.write_bytes((repo_root / rel).read_bytes())
+        # Seeded by hand: patch() itself holds an output that grows past 2x
+        node = patcher.read_selector(str(target))
+        output = patcher._constant_entries(node.branches['gpt-4o'])['modelOutputTokens'].get('default')
+        target.write_text(node.text[: output.start] + '128000' + node.text[output.end :], encoding='utf-8')
+
+        errors, _ = sync_models.check_swapped_outputs(tmp_path, ['llm_openai'], sync_models._load_config())
+        assert errors == [('llm_openai', 'gpt-4o', 128000)]
+
+    @pytest.mark.parametrize('override, failing', [(8192, True), (128000, False)])
+    def test_an_override_confirms_only_the_value_it_states(self, tmp_path, override, failing):
+        # A capped branch stores 128000/128000 and an override proposes 8192: the sync holds
+        # 8192 (below a tenth), so the file keeps 128000 and the override confirms nothing
+        repo_root = Path(__file__).resolve().parents[3]
+        rel = sync_models._SERVICES_JSON_PATHS['llm_openai']
+        target = tmp_path / rel
+        target.parent.mkdir(parents=True)
+        target.write_bytes((repo_root / rel).read_bytes())
+        node = patcher.read_selector(str(target))
+        output = patcher._constant_entries(node.branches['gpt-4o'])['modelOutputTokens'].get('default')
+        target.write_text(node.text[: output.start] + '128000' + node.text[output.end :], encoding='utf-8')
+        assert patcher.held_limits(
+            {'modelTotalTokens': 128000, 'modelOutputTokens': 128000}, {'modelOutputTokens': 8192}
+        )
+        config = sync_models._load_config()
+        config['model_output_tokens']['overrides']['gpt-4o'] = override
+
+        errors, _ = sync_models.check_swapped_outputs(tmp_path, ['llm_openai'], config)
+
+        assert (errors == [('llm_openai', 'gpt-4o', 128000)]) is failing
 
 
 # ---------------------------------------------------------------------------
@@ -992,32 +1022,6 @@ class TestCallVerifiedMarksSurviveTheListing:
         )
         assert updated['test-model-a'].get('deprecated') is None
 
-    def test_a_passing_call_lifts_a_call_made_mark(self, title_mappings):
-        updated, result = merge(
-            current_profiles=self._marked(CALL_VERIFIED),
-            api_models=[{'id': 'test-model-a'}],
-            title_mappings=title_mappings,
-            token_overrides={},
-            output_token_overrides={},
-            default_output_tokens=4096,
-            revived_models={'test-model-a'},
-        )
-        assert updated['test-model-a'].get('deprecated') is None
-        assert updated['test-model-a'].get('deprecatedBy') is None
-        assert any(r[0] == 'test-model-a' and r[1] == 'deprecated' for r in result.updated)
-
-    def test_a_call_that_did_not_pass_leaves_it_marked(self, title_mappings):
-        updated, _ = merge(
-            current_profiles=self._marked(CALL_VERIFIED),
-            api_models=[{'id': 'test-model-a'}],
-            title_mappings=title_mappings,
-            token_overrides={},
-            output_token_overrides={},
-            default_output_tokens=4096,
-            revived_models=set(),
-        )
-        assert updated['test-model-a']['deprecated'] is True
-
 
 class TestFailureClassification:
     def test_an_explicit_retirement_is_the_only_thing_that_deprecates(self):
@@ -1189,3 +1193,257 @@ class TestReasoningLookup:
     def test_candidates_are_ordered_and_unique(self):
         assert merger._openrouter_name_candidates('openai/gpt-5.2') == ['openai/gpt-5.2', 'gpt-5.2']
         assert merger._openrouter_name_candidates('claude-opus-4-5') == ['claude-opus-4-5', 'claude-opus-4.5']
+
+
+# =============================================================================
+# R270: a node converted to the egress proxy never gets its dropped fields back
+# =============================================================================
+
+
+#: Modules whose open() takes the file first and the mode second, as the builtin does
+_OPEN_MODULES = frozenset({'io', 'codecs', 'builtins', 'os'})
+
+
+def _call_name(call: ast.Call) -> tuple:
+    """
+    Name a call: (its owner when it is ``owner.name(...)`` on a plain name, its name).
+
+    Args:
+        call: A Call node
+
+    Returns:
+        (owner or None, name or None)
+    """
+    func = call.func
+    if isinstance(func, ast.Name):
+        return None, func.id
+    if isinstance(func, ast.Attribute):
+        owner = func.value.id if isinstance(func.value, ast.Name) else None
+        return owner, func.attr
+    return None, None
+
+
+def _open_writes(call: ast.Call, owner) -> bool:
+    """
+    Tell whether an open() call can write: its mode holds w, a, x or +, or is not a literal.
+
+    The builtin (and io.open, codecs.open) takes the mode second; a Path's .open
+    takes it first. A mode= keyword wins either way. No mode reads.
+    """
+    method = isinstance(call.func, ast.Attribute) and owner not in _OPEN_MODULES
+    mode = next((keyword.value for keyword in call.keywords if keyword.arg == 'mode'), None)
+    if mode is None:
+        position = 0 if method else 1
+        mode = call.args[position] if len(call.args) > position else None
+    if mode is None:
+        return False
+    if not (isinstance(mode, ast.Constant) and isinstance(mode.value, str)):
+        return True  # a mode decided at run time could be anything
+    return bool(set(mode.value) & set('wax+'))
+
+
+def _writes(text: str) -> list:
+    """
+    Every call in ``text`` that writes a file, read from its syntax tree.
+
+    Comments and docstrings are never calls, and a call is a call however it
+    is spaced (``open (path, 'w')``).
+
+    Args:
+        text: Python source
+
+    Returns:
+        The calls' source text, in order: open() whose mode holds w, a, x or + (or
+        is not a literal), and every os.replace / os.rename / shutil.copy* /
+        shutil.move / .write_text / .write_bytes
+    """
+    found = []
+    for node in ast.walk(ast.parse(text)):
+        if not isinstance(node, ast.Call):
+            continue
+        owner, name = _call_name(node)
+        writes = (
+            (name == 'open' and _open_writes(node, owner))
+            or (owner == 'os' and name in ('replace', 'rename'))
+            or (owner == 'shutil' and name is not None and (name.startswith('copy') or name == 'move'))
+            or name in ('write_text', 'write_bytes')
+        )
+        if writes:
+            found.append(((node.lineno, node.col_offset), ast.get_source_segment(text, node)))
+    return [call for _position, call in sorted(found)]
+
+
+def _services(tmp_path: Path, text: str) -> Path:
+    """A services file with ``text`` (JSONC, as the real ones are)."""
+    path = tmp_path / 'services.json'
+    path.write_text(text, encoding='utf-8')
+    return path
+
+
+class TestFormatGuard:
+    """
+    The tool reads and writes the B6 node format only (R271).
+
+    A node's models are the branches of its ``model`` selector. A file with no
+    such selector lists no models the tool can read, and a pre-B6 file
+    (``preconfig.profiles`` and a ``fields`` block) is no longer written: every
+    node the tool syncs is B6. Both are refused, read or written, and left as
+    they are.
+    """
+
+    _REPO = Path(__file__).resolve().parents[3]
+
+    #: A shipped B6 node and its services file, relative to the repository root.
+    _NODE = 'llm_gemini'
+    _REL = 'nodes/src/nodes/llm_gemini/services.json'
+
+    #: A pre-B6 node: its models in preconfig.profiles, its forms in a fields block
+    _PRE_B6 = '{"preconfig": {"profiles": {"m": {"model": "m"}}, "default": "m"}, "fields": {}}'
+
+    #: A node with no model selector (a list-form enum is no selector of branches)
+    _NO_SELECTOR = '{"properties": [{"name": "model", "type": "string", "enum": [["m", "M"]]}]}'
+
+    def _copy(self, tmp_path, text=None):
+        """A shipped services file (or ``text``) at its own path under ``tmp_path``: (path, its bytes)."""
+        path = tmp_path / self._REL
+        path.parent.mkdir(parents=True)
+        if text is None:
+            path.write_bytes((self._REPO / self._REL).read_bytes())
+        else:
+            path.write_text(text, encoding='utf-8')
+        return path, path.read_bytes()
+
+    def test_a_b6_file_is_written(self, tmp_path):
+        path, before = self._copy(tmp_path)
+        legacy = patcher.load(str(path))['legacy']
+        profiles = get_profiles(str(path))
+        profiles['models/gemini-9-pro'] = {'title': 'Gemini 9 Pro', 'model': 'models/gemini-9-pro'}
+
+        patcher.patch(str(path), profiles)
+
+        assert 'models/gemini-9-pro' in get_profiles(str(path))
+        assert patcher.load(str(path))['legacy'] == legacy
+        assert path.read_bytes() != before
+
+    @pytest.mark.parametrize('text, refusal', [(_PRE_B6, 'pre-B6'), (_NO_SELECTOR, 'no "model" selector')])
+    def test_an_unsupported_file_is_refused_and_left_untouched(self, tmp_path, text, refusal):
+        path, before = self._copy(tmp_path, text)
+        with pytest.raises(patcher.FormatError, match=refusal):
+            patcher.patch(str(path), {'new-model': {'title': 'New', 'model': 'new-model'}})
+        with pytest.raises(patcher.FormatError, match=refusal):
+            get_profiles(str(path))
+        assert path.read_bytes() == before
+
+    @pytest.mark.parametrize('apply', [True, False])
+    @pytest.mark.parametrize('text, refusal', [(_PRE_B6, 'pre-B6'), (_NO_SELECTOR, 'no "model" selector')])
+    def test_a_sync_refuses_an_unsupported_file_before_asking_the_provider(
+        self, tmp_path, monkeypatch, text, refusal, apply
+    ):
+        path, before = self._copy(tmp_path, text)
+
+        def asked(*_args, **_kwargs):
+            raise AssertionError('the provider was asked for models on a refused file')
+
+        monkeypatch.setattr(CloudProvider, 'sync', asked)
+        report = sync_models.sync_provider(self._NODE, sync_models._load_config(), tmp_path, apply=apply)
+        assert report.error and refusal in report.error
+        assert path.read_bytes() == before
+
+    def test_an_applied_sync_needs_the_selector(self):
+        # Every applied write goes through patch(), which needs the node's selector
+        class _Provider(CloudProvider):
+            def make_client(self, api_key):
+                raise AssertionError('not reached')
+
+            def fetch_models(self, client):
+                raise AssertionError('not reached')
+
+        with pytest.raises(ValueError, match='selector'):
+            _Provider({'env_var': 'UNSET_KEY'}).sync({}, {}, {}, 4096, None, apply=True, services_json_path='x')
+
+    #: The writes the tool makes: patch() itself, and the CI env file (no services file)
+    _ALLOWED_WRITERS = [
+        "core/patcher.py: open(file_path, 'w', encoding='utf-8', newline='')",
+        "sync_models.py: open(github_env, 'a', encoding='utf-8')",
+    ]
+
+    def test_patch_is_the_only_writer(self):
+        # No module but the patcher writes a file (the CI env file aside)
+        src = Path(__file__).resolve().parents[1] / 'src'
+        writers = []
+        for path in sorted(src.rglob('*.py')):
+            for call in _writes(path.read_text(encoding='utf-8')):
+                writers.append(f'{path.relative_to(src).as_posix()}: {call}')
+        assert writers == self._ALLOWED_WRITERS, writers
+
+    @pytest.mark.parametrize(
+        'code',
+        [
+            "open(path, 'a')",
+            "open(path, 'w', encoding='utf-8')",
+            "open(path, mode='x')",
+            "open(path, 'r+')",
+            "io.open(path, mode='wb')",
+            "Path(path).open('a', encoding='utf-8')",
+            'os.replace(new, path)',
+            'os.rename(new, path)',
+            'shutil.copyfile(new, path)',
+            'shutil.copy2(new, path)',
+            'shutil.move(new, path)',
+            'Path(path).write_text(text)',
+            'target.write_bytes(data)',
+            "open (path, 'w')",  # spaced
+            'open(path, mode)',  # a mode decided at run time
+        ],
+    )
+    def test_the_writer_scan_finds_every_write(self, code):
+        found = _writes(f'def f():\n    {code}\n')
+        assert len(found) == 1 and found[0] in code, found
+
+    @pytest.mark.parametrize(
+        'code',
+        [
+            "open(path, encoding='utf-8')",
+            "open(path, 'r', encoding='utf-8', newline='')",
+            "open(path, 'rb')",
+            'json5.load(fh)',
+            "pass  # open(path, 'w') in a comment",
+            '"""open(path, "a") in a docstring"""',
+        ],
+    )
+    def test_the_writer_scan_passes_a_read(self, code):
+        assert _writes(f'def f():\n    {code}\n') == []
+
+
+class TestNewProfileFields:
+    def test_a_node_with_a_credentials_block_gets_no_apikey(self, tmp_path):
+        path = _services(
+            tmp_path,
+            '{"credentials": {"type": "xai"}, // the key is the connection\'s\n "preconfig": {"profiles": {}}}',
+        )
+        assert 'apikey' not in sync_models.new_profile_fields({}, path)
+
+    def test_even_a_provider_config_that_names_apikey_does_not_bring_it_back(self, tmp_path):
+        path = _services(tmp_path, '{"credentials": {"type": "nebius"}, "legacy": {"dropped": ["apikey", "base_url"]}}')
+        config = {
+            'extra_profile_fields': {
+                'base_url': 'https://api.tokenfactory.nebius.com/v1/',
+                'apikey': '${ROCKETRIDE_NEBIUS_KEY}',
+                'tier': 'x',
+            }
+        }
+        fields = sync_models.new_profile_fields(config, path)
+        # base_url went into the connection too (legacy.dropped); an unrelated field stays
+        assert fields == {'tier': 'x'}
+
+    def test_a_node_without_credentials_keeps_the_key_placeholder(self, tmp_path):
+        path = _services(tmp_path, '{"preconfig": {"profiles": {}}}')
+        assert sync_models.new_profile_fields({}, path) == {'apikey': ''}
+
+    def test_every_converted_shipped_node_gets_no_apikey_from_a_sync(self):
+        # #3615 converted llm_openai and llm_anthropic; a sync must not re-add their key field
+        repo = Path(__file__).resolve().parents[3]
+        for provider in ('llm_openai', 'llm_anthropic'):
+            path = repo / sync_models._SERVICES_JSON_PATHS[provider]
+            fields = sync_models.new_profile_fields({}, path)
+            assert 'apikey' not in fields, provider

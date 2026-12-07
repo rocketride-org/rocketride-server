@@ -75,9 +75,7 @@
       "provider": "tool_slack",
       "name": "Slack",
       "config": {
-        "type": "tool_slack",
-        "token": "${ROCKETRIDE_SLACK_TOKEN}",
-        "webhookUrl": ""
+        "type": "tool_slack"
       },
       "ui": {
         "position": {
@@ -123,7 +121,6 @@
       "config": {
         "profile": "claude-sonnet-4-6",
         "claude-sonnet-4-6": {
-          "apikey": "${ROCKETRIDE_ANTHROPIC_KEY}"
         },
         "parameters": {}
       },

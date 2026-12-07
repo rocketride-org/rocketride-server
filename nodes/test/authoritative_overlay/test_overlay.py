@@ -1013,3 +1013,143 @@ def test_the_control_keeps_a_bounded_cache_per_company():
     # The oldest company was dropped past the bound; asking again starts it empty
     assert iglobal.submission_cache_for('0000000001') is not first
     iglobal.endGlobal()
+
+
+# --- One IGlobal shared by several callers ------------------------------------
+#
+# The engine gives every caller whose resolved configuration is identical the
+# same IGlobal, across organizations. Its cache may hold only the SEC's public
+# responses, keyed by the CIK and the shard name, and only for a bounded time.
+
+_PAYLOAD_OF_TWO = {'concept': 'Revenue', 'value': '2', 'form': '10-K', 'fy': 2025}
+
+
+class _Clock:
+    """A monotonic clock the tests move by hand."""
+
+    def __init__(self):
+        """Start at an arbitrary reading."""
+        self.now = 1000.0
+
+    def monotonic(self):
+        """The current reading, in seconds."""
+        return self.now
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """Make the IGlobal read a clock the test moves, so expiry is tested without waiting."""
+    # The IGlobal reads time.monotonic from its own module, so that name is the one replaced
+    fake = _Clock()
+    monkeypatch.setattr(_iglobal_module, 'time', types.SimpleNamespace(monotonic=fake.monotonic))
+    return fake
+
+
+def _sec_response(payload):
+    """One mocked SEC HTTP response whose JSON body is ``payload``."""
+    # A 200 that raises nothing and answers its JSON, the three things the connector reads
+    result = MagicMock()
+    result.status_code = 200
+    result.raise_for_status.return_value = None
+    result.json.return_value = payload
+    return result
+
+
+def _concept(accession):
+    """A company-concept body with one FY2025 10-K fact of value 2, filed under ``accession``."""
+    return {'units': {'USD': [{'end': '2025-12-31', 'val': 2, 'accn': accession, 'fy': 2025, 'form': '10-K'}]}}
+
+
+def _index(accession):
+    """A submission index whose recent filings give ``accession`` the fact's end date as its report date."""
+    return {'filings': {'recent': {'accessionNumber': [accession], 'reportDate': ['2025-12-31']}, 'files': []}}
+
+
+def _caller_instance(iglobal, cik, user, org):
+    """One caller's instance (``user`` in ``org``) on the shared ``iglobal``, its call asking about ``cik``."""
+    # Bound to the one shared IGlobal, as the engine binds every caller of the configuration
+    inst = IInstance()
+    inst.IGlobal = iglobal
+
+    # The caller names who the binding serves (the node may read it for logs, never store by it),
+    # the settings are this call's, and an abstain raises so a test sees it
+    inst.caller = types.SimpleNamespace(userId=user, orgId=org, controlId='')
+    inst.settings = types.SimpleNamespace(regulator_type='sec', cik=cik)
+    inst.instance = MagicMock()
+    inst.preventDefault = MagicMock(side_effect=_PreventDefault)
+    return inst
+
+
+def test_two_callers_on_one_global_leave_only_public_sec_data_on_it(clock):
+    """Two callers of different organizations leave only the SEC's responses, keyed by CIK, on the IGlobal."""
+    # Step 1: one IGlobal, two callers in different organizations asking about different companies
+    iglobal = _iglobal_module.IGlobal()
+    iglobal.beginGlobal()
+    alice = _caller_instance(iglobal, '320193', 'user-a', 'org-a')
+    bob = _caller_instance(iglobal, '789019', 'user-b', 'org-b')
+
+    # Step 2: each verifies one answer; the SEC answers each concept query, then that company's index
+    responses = [_concept('a-1'), _index('a-1'), _concept('b-1'), _index('b-1')]
+    with patch('authoritative_overlay.connectors.sec.requests.get', side_effect=[_sec_response(r) for r in responses]):
+        alice.writeAnswers(_answer(_PAYLOAD_OF_TWO))
+        bob.writeAnswers(_answer(_PAYLOAD_OF_TWO))
+    alice.preventDefault.assert_not_called()
+    bob.preventDefault.assert_not_called()
+
+    # Step 3: the IGlobal holds its lock and the cache and nothing else, and the cache is keyed by CIK alone
+    assert set(vars(iglobal)) == {'_lock', '_submissions'}
+    assert list(iglobal._submissions) == ['0000320193', '0000789019']
+
+    # Step 4: each company's entry is that company's SEC index under its SEC key; no caller identity,
+    # answer or filter of either call appears anywhere in what the IGlobal keeps
+    for cik, (_, cache) in iglobal._submissions.items():
+        assert set(cache) == {('index', cik)}
+    kept = repr(iglobal._submissions)
+    for private in ('user-a', 'org-a', 'user-b', 'org-b', 'Revenue', '10-K'):
+        assert private not in kept
+
+
+def test_callers_share_a_companys_index_only_while_it_is_young(clock):
+    """A second caller reuses a company's public index by its CIK; past MAX_AGE_SECONDS the SEC is asked again."""
+    # Step 1: three callers of one IGlobal, all asking about the same company
+    iglobal = _iglobal_module.IGlobal()
+    iglobal.beginGlobal()
+    first, second, third = (_caller_instance(iglobal, '320193', f'user-{n}', f'org-{n}') for n in range(3))
+
+    # Step 2: the first call fetches concept and index; the second, inside the age, fetches only its
+    # concept; the third, past the age, fetches concept and index again
+    responses = [_concept('x-1'), _index('x-1'), _concept('x-1'), _concept('x-1'), _index('x-1')]
+    with patch(
+        'authoritative_overlay.connectors.sec.requests.get', side_effect=[_sec_response(r) for r in responses]
+    ) as get:
+        first.writeAnswers(_answer(_PAYLOAD_OF_TWO))
+        clock.now += _iglobal_module.MAX_AGE_SECONDS - 1
+        second.writeAnswers(_answer(_PAYLOAD_OF_TWO))
+        clock.now += 2
+        third.writeAnswers(_answer(_PAYLOAD_OF_TWO))
+
+    # Step 3: the index was fetched twice in five requests, and every call verified its answer
+    urls = [call.args[0] for call in get.call_args_list]
+    assert get.call_count == 5
+    assert sum('/submissions/CIK0000320193.json' in url for url in urls) == 2
+    for inst in (first, second, third):
+        inst.preventDefault.assert_not_called()
+
+
+def test_an_expired_company_starts_empty_without_growing_the_bound(clock):
+    """An entry older than MAX_AGE_SECONDS is replaced in place by an empty cache, which is then reused."""
+    # Step 1: a company's cache holds something fetched now
+    iglobal = _iglobal_module.IGlobal()
+    iglobal.beginGlobal()
+    stale = iglobal.submission_cache_for('0000000001')
+    stale[('index', '0000000001')] = 'fetched long ago'
+
+    # Step 2: once it reaches the age it is not handed out again; the company starts an empty cache
+    clock.now += _iglobal_module.MAX_AGE_SECONDS
+    fresh = iglobal.submission_cache_for('0000000001')
+    assert fresh is not stale and fresh == {}
+
+    # Step 3: the replacement takes the old entry's place and is reused while it is young
+    assert len(iglobal._submissions) == 1
+    assert iglobal.submission_cache_for('0000000001') is fresh
+    iglobal.endGlobal()

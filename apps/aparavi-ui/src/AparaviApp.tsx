@@ -120,7 +120,7 @@ const AparaviApp: React.FC<ShellAppProps> = () => {
 	const identity = useAuthUser();
 
 	// Workspace binding — persists tab layout across sessions
-	const { loaded, appState, updateAppState, flushWorkspaceNow } = useWorkspace();
+	const { loaded, appState, updateAppState, flushWorkspaceNow, activeAppId } = useWorkspace();
 
 	// Pipeline token from client.use() — shared across all chat tabs
 	const [pipelineToken, setPipelineToken] = useState<string | null>(null);
@@ -174,8 +174,11 @@ const AparaviApp: React.FC<ShellAppProps> = () => {
 		if (!isConnected || !client || !identity || startedRef.current) return;
 		startedRef.current = true;
 
+		// The app's own id rides the call: the run is attributed to this app
+		// and lives in the app's namespace, so a user whose organization has
+		// no developer id can run it
 		client
-			.use({ pipeline, useExisting: true, name: 'Aparavi AQL Chat', pipelineTraceLevel: 'full' })
+			.use({ pipeline, useExisting: true, name: 'Aparavi AQL Chat', pipelineTraceLevel: 'full', appId: activeAppId || undefined })
 			.then((result) => {
 				setPipelineToken(result.token);
 			})
@@ -183,7 +186,7 @@ const AparaviApp: React.FC<ShellAppProps> = () => {
 				startedRef.current = false;
 				console.error('[AparaviApp] Failed to start pipeline:', err);
 			});
-	}, [isConnected, client, identity]);
+	}, [isConnected, client, identity, activeAppId]);
 
 	// Sidebar node keyed on readiness: the docs subscription binds on mount,
 	// so remount the sidebar when Documents appears.

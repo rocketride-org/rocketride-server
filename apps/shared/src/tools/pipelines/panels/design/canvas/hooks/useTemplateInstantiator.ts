@@ -45,9 +45,8 @@ import { useFlowGraph } from '../context/FlowGraphContext';
 import { useFlowProject } from '../context/FlowProjectContext';
 import { generateNodeId, getEdgesFromNodes, getProjectComponents } from '../util/graph';
 import type { IProject } from '../types';
-import { PIPELINE_SCHEMA_VERSION } from '../types';
 import { hasConfigurableSchema } from '../util/helpers';
-import { constantMarkers, validateConfig } from 'shared/components/node-config';
+import { PIPELINE_SCHEMA_VERSION, constantMarkers, validateConfig } from 'shell';
 import type { ITemplate } from '../templates/types';
 import type { INodeData } from '../types';
 

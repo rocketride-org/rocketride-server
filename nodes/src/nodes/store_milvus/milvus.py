@@ -23,9 +23,16 @@
 
 # ------------------------------------------------------------------------------
 # Interface implementation for the Milvus store
+#
+# The store holds no address and no key: its service declares a "milvus"
+# credential, so the server resolves the connection its caller's levels chose,
+# and the client reaches Milvus or Zilliz Cloud through the egress proxy's gRPC
+# listener, which writes the connection's key into each call's metadata.
 # ------------------------------------------------------------------------------
 # We now have real requirements, so load them before we start
 # loading our driver
+import base64
+import functools
 import os
 from depends import depends  # type: ignore
 
@@ -42,15 +49,26 @@ import json
 import uuid
 import random
 import engLib
+from rocketlib import warning
 
 from ai.common.schema import Doc, DocFilter, DocMetadata, QuestionText
 from ai.common.store import DocumentStoreBase
-from nodes.store_milvus.mode import is_local
+from ai.egress.client import Credential
+from ai.egress.grpc_sdk import (
+    binding_interceptor,
+    grpc_address,
+    grpc_channel_options,
+    grpc_slot_value,
+    is_proxy_target,
+    mark_proxy_target,
+)
 
 # Default batch size for bulk upsert operations
 DEFAULT_BULK_INSERT_BATCH_SIZE = 50
 
-# Default connection timeout in seconds
+# The client's timeout in seconds. pymilvus bounds the connection with it (the
+# Connect call, and a reconnect after the channel fails); a call that names no
+# timeout of its own (all but remove's delete) has no deadline.
 DEFAULT_TIMEOUT = 60
 
 # Plain reads (search, get, paths, count, render) see every write of this process at once, and
@@ -62,6 +80,186 @@ READ_CONSISTENCY = 'Session'
 # markActive change, a control row a Session read did not find, and all reads of a collection
 # configured as Strong. A Strong read waits for the server's next time tick (about 0.4 s).
 STRONG_CONSISTENCY = 'Strong'
+
+# What stands in a connect error's text where the slot's label or engine token was
+SCRUBBED = '<scrubbed>'
+
+# What is logged, once per process, when this pymilvus's channel setup is one the hook does not know (R396).
+# The node still runs: its calls go out with no binding part (unhooked), which the proxy serves and counts by
+# default (task_identity.UNHOOKED_REFUSED)
+UNHOOKABLE = (
+    "This pymilvus builds its gRPC channel in a way the egress proxy cannot add the request's binding to "
+    '(GrpcHandler._setup_grpc_channel, _final_channel and _stub), so its calls could not be checked against '
+    'the request they are made for'
+)
+
+# Whether UNHOOKABLE has been logged in this process
+_unhookable_logged = False
+
+
+def _log_unhookable() -> None:
+    """Log :data:`UNHOOKABLE` as a warning, the first time only: no address, label or token is in it."""
+    global _unhookable_logged
+    if _unhookable_logged:
+        return
+    _unhookable_logged = True
+    try:
+        warning(f'{UNHOOKABLE}; they go out unhooked')
+    except Exception:  # noqa: BLE001 - a log line never stops the node
+        pass
+
+
+def _channel_target(handler: Any, channel: Any) -> Any:
+    """
+    Where a channel ``_setup_grpc_channel`` builds on is aimed: the handler's own address, or the given channel's.
+
+    pymilvus 3 builds a reconnect's channel apart (``reconnect`` hands it in,
+    possibly for a new address) and stores it on the handler only after; grpcio
+    keeps the address a channel was made for as ``_target``. A target that
+    cannot be read is None, never the proxy's: no binding is added to it.
+    """
+    if channel is None:
+        return getattr(handler, '_address', None)
+    target = getattr(channel, '_target', None)
+    return target if isinstance(target, str) else None
+
+
+def bind_pymilvus_calls(target: str) -> None:
+    """
+    Have every pymilvus channel aimed at the proxy's gRPC listener ``target`` add the binding to each call (R396).
+
+    pymilvus carries the label and the engine's token in its token slot, fixed
+    when its client is built, and takes no per-call metadata. Every channel it
+    builds (at connect, at a reconnect, at a change of log level, in a handler
+    its connection manager makes anew) comes from
+    ``GrpcHandler._setup_grpc_channel``, so that one method is wrapped, once
+    per process: after it builds the channel, a channel aimed at a proxy
+    target gets :func:`~ai.egress.grpc_sdk.binding_interceptor` around it,
+    before any call is made on it (pymilvus's own Connect included), and the
+    identifier interceptor pymilvus adds later wraps it. Every other channel
+    is left as pymilvus built it.
+
+    Two shapes are known:
+
+    - pymilvus 2: ``_setup_grpc_channel(self)`` builds the channel from the
+      handler's own and stores ``_final_channel`` and ``_stub`` on it.
+    - pymilvus 3 (3.0.4 checked): ``_setup_grpc_channel(self, channel=None)``
+      returns ``(final_channel, stub)``; with no channel it also stores them
+      on the handler, and with one (``reconnect``) it stores nothing, the
+      caller does.
+
+    Never fails the node: a pymilvus of another shape (or none at all) is
+    logged once (:data:`UNHOOKABLE`, a warning) and its calls go out
+    unhooked, which the proxy serves and counts by default.
+
+    Args:
+        target: The proxy's gRPC listener as pymilvus addresses it (``grpc_address``).
+    """
+    # Step 1: the target, then the hook, installed once
+    mark_proxy_target(target)
+    try:
+        import grpc
+        from pymilvus.client.grpc_handler import GrpcHandler
+        from pymilvus.grpc_gen import milvus_pb2_grpc
+    except ImportError:
+        _log_unhookable()
+        return
+    if getattr(GrpcHandler, '_rr_binding_hook', False):
+        return
+    original = getattr(GrpcHandler, '_setup_grpc_channel', None)
+    if not callable(original):
+        _log_unhookable()
+        return
+
+    def bound(channel: Any) -> Any:
+        """The channel wrapped in the binding interceptor."""
+        return grpc.intercept_channel(channel, binding_interceptor())
+
+    # Step 2: the channel as pymilvus built it, wrapped in the binding interceptor when it is the proxy's
+    @functools.wraps(original)
+    def setup_grpc_channel(handler: Any, *args: Any, **kwargs: Any) -> Any:
+        result = original(handler, *args, **kwargs)
+        given = args[0] if args else kwargs.get('channel')
+        try:
+            if not is_proxy_target(_channel_target(handler, given)):
+                return result
+
+            # pymilvus 3, a channel handed in: only the returned pair is the new channel's
+            if given is not None:
+                if not (isinstance(result, tuple) and len(result) == 2 and result[0] is not None):
+                    _log_unhookable()
+                    return result
+                final_channel = bound(result[0])
+                return final_channel, milvus_pb2_grpc.MilvusServiceStub(final_channel)
+
+            # pymilvus 2 and 3 with the handler's own channel: it is stored on the handler
+            channel = getattr(handler, '_final_channel', None)
+            if channel is None:
+                _log_unhookable()
+                return result
+            final_channel = bound(channel)
+            stub = milvus_pb2_grpc.MilvusServiceStub(final_channel)
+            handler._final_channel, handler._stub = final_channel, stub
+            if isinstance(result, tuple) and len(result) == 2:
+                return handler._final_channel, handler._stub
+            return result
+        except Exception:  # noqa: BLE001 - never fail the node: the calls go out as pymilvus built them, unhooked
+            _log_unhookable()
+            return result
+
+    GrpcHandler._setup_grpc_channel = setup_grpc_channel
+    GrpcHandler._rr_binding_hook = True
+
+
+def connect_failure(error: BaseException, credential: Credential) -> str:
+    """
+    The words of a failed connect through the egress proxy: its kind, its status and its text, the slot scrubbed.
+
+    pymilvus wraps a failed connect in its own ``MilvusException`` ("Fail
+    connecting to server ..."), with the gRPC error that says why in its
+    chain: that ``RpcError`` is preferred, its status code and details. With
+    none in the chain, pymilvus's own code and message are used. Either can
+    quote the connection settings, the token among them, and the token here
+    is the slot value (the node's label and the engine's token), so every
+    form of it (the whole value, each part, and the base64 pymilvus sends) is
+    replaced before the text is shown. What is left names the cause: the
+    proxy's own refusal (``UNAUTHENTICATED``, ``PERMISSION_DENIED`` or
+    ``UNAVAILABLE`` with a text that names the type, never a value), or
+    Milvus's answer.
+
+    Args:
+        error: What the connect raised.
+        credential: The node's connection at the egress proxy.
+
+    Returns:
+        ``Failed to connect to Milvus through the egress proxy (<kind> <status>): <text>``.
+    """
+    # Step 1: the gRPC error in the chain (a status code and details), else pymilvus's own
+    status, text = None, ''
+    seen, depth = error, 0
+    while seen is not None and depth < 10:
+        code, details = getattr(seen, 'code', None), getattr(seen, 'details', None)
+        if callable(code) and callable(details):
+            try:
+                status, text = getattr(code(), 'name', None), details()
+            except Exception:
+                status, text = None, ''
+            break
+        seen, depth = seen.__cause__ or seen.__context__, depth + 1
+    if not status and not text:
+        code = getattr(error, 'code', None)
+        status = None if callable(code) else getattr(code, 'name', code)
+        text = getattr(error, 'message', None)
+    text = text if isinstance(text, str) and text else str(error)
+
+    # Step 3: every form of the slot value out of it, longest first
+    slot = grpc_slot_value(credential)
+    secrets = {slot, credential.key, credential.token, base64.b64encode(slot.encode('utf-8')).decode('ascii')}
+    for secret in sorted((s for s in secrets if isinstance(s, str) and s), key=len, reverse=True):
+        text = text.replace(secret, SCRUBBED)
+
+    kind = type(error).__name__ if status in (None, '') else f'{type(error).__name__} {status}'
+    return f'Failed to connect to Milvus through the egress proxy ({kind}): {text.strip()}'
 
 
 def _escape_milvus_str(value: object) -> str:
@@ -99,7 +297,6 @@ def _like_contains(text: str) -> str:
 
 
 class Store(DocumentStoreBase):
-    apikey: str = ''
     collection: str = ''
     vectorSize: int = 0
     renderChunkSize: int = 32 * 1024 * 1024
@@ -112,29 +309,23 @@ class Store(DocumentStoreBase):
     readConsistency: str = READ_CONSISTENCY
     levelChecked: bool = False
 
-    def __init__(self, provider: str, config: Mapping, bag: Dict[str, Any]):
+    def __init__(self, provider: str, config: Mapping, bag: Dict[str, Any], credential: Credential):
         """
-        Initialize the milvus vector store.
+        Initialize the milvus vector store on the node's connection at the egress proxy.
 
         Args:
             provider: The node's logical type.
-            config: The resolved node config (defaults applied, active branch flattened).
+            config: The resolved node config (defaults applied).
             bag: The endpoint's shared bag.
+            credential: The node's connection at the egress proxy
+                (``self.server.credential()`` in the IGlobal). Its values go
+                straight into the client and are kept nowhere else.
         """
         # Init the base
         super().__init__(provider, config, bag)
 
         # Save our parameters
         self.collection = config['collection']
-
-        # Remove leading and trailing spaces, leading http/https and :// and trailing slashes
-        self.host = re.sub(r'^https?://', '', (config['host'] or '').strip()).rstrip('/')
-        self.port = config['port']
-
-        # The token exists on the cloud branch only
-        self.apikey = config.get('apikey')
-        if self.apikey is not None:
-            self.apikey = self.apikey.strip()
 
         self.threshold_search = config['score']
 
@@ -146,17 +337,30 @@ class Store(DocumentStoreBase):
         self.timeout = DEFAULT_TIMEOUT
         self.bulkInsertBatchSize = DEFAULT_BULK_INSERT_BATCH_SIZE
 
-        # Establish a connection to the Milvus instance with configurable timeout
+        # Connect through the proxy's gRPC listener: cleartext HTTP/2 on loopback
+        # (http://, so pymilvus opens no TLS channel). pymilvus takes no extra
+        # metadata, so the label and the engine's token ride where its token goes
+        # (it sends base64(token) as "authorization", which the proxy decodes,
+        # checks and replaces with the connection's key, or drops for a keyless
+        # one). The channel never follows the environment's HTTPS_PROXY, which
+        # names the proxy's CONNECT listener. The slot is fixed here, so the
+        # request each call is made for rides beside it, added per call by the
+        # hook on pymilvus's channel setup (bind_pymilvus_calls, R396). A pymilvus
+        # the hook does not know is logged once and its calls go out unhooked.
+        bind_pymilvus_calls(grpc_address(credential))
         try:
-            # Read the same way as the key check (IGlobal._credentials).
-            if not is_local(config):
-                # Init the store (host was stripped of protocol at line 87, so always add https://)
-                self.client = MilvusClient(uri=f'https://{self.host}', token=self.apikey, timeout=self.timeout)
-            else:
-                self.client = MilvusClient(uri=f'http://{self.host}:{self.port}', timeout=self.timeout)
+            self.client = MilvusClient(
+                uri=f'http://{grpc_address(credential)}',
+                token=grpc_slot_value(credential),
+                grpc_options=dict(grpc_channel_options()),
+                timeout=self.timeout,
+            )
         except Exception as e:
             self.client = None
-            raise Exception(f'Failed to connect to Milvus at {self.host}: {e}') from e
+            # Its kind, status and text, the slot scrubbed (connect_failure), and
+            # not chained: pymilvus's own error can quote its connection settings,
+            # the token among them, which here carries the label and the engine's token
+            raise Exception(connect_failure(e, credential)) from None
 
         return
 
@@ -170,7 +374,6 @@ class Store(DocumentStoreBase):
         self.renderChunkSize = 0
         self.similarity = 'COSINE'
         self.client = None
-        self.apikey = None
 
     def _doesCollectionExist(self) -> bool:
         """

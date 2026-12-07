@@ -18,7 +18,9 @@
  *
  * Multi-level (2026-07-18): an entry that declares `children` renders as an
  * expandable SECTION — a bolder row with a right-aligned chevron that
- * toggles its indented children. Sections never navigate, and at most ONE
+ * toggles its indented children; a section's own `count` (typically its
+ * members' total) badges the row while it is closed. Sections never
+ * navigate, and at most ONE
  * section is open at a time (accordion): opening one closes the other, and
  * an `activeId` landing inside a closed section opens it. The section
  * containing the active entry starts open.
@@ -418,6 +420,9 @@ export function SidebarMenu({ menu, activeId, onSelect, sectionLabel, collapsed 
 							{/* Section icon shares the item icon slot (never active-tinted). */}
 							{entry.icon && <span style={styles.itemIcon(false, false)}>{entry.icon}</span>}
 							<span style={styles.label}>{entry.label}</span>
+							{/* A section's own count (its members' total) shows while it is
+							    closed; open, the members carry their own badges. */}
+							{!isOpen && entry.count != null && <ViewMenuBadge count={entry.count} severity={entry.severity} />}
 							{/* Open/closed chevron at the trailing edge. */}
 							<span style={styles.sectionChevron}>
 								{isOpen ? <BxChevronDown size={15} /> : <BxChevronRight size={15} />}

@@ -336,7 +336,7 @@ export const SidebarFooterExtras: React.FC<{
 
 			{/* ── Documentation row ─────────────────────────────────────── */}
 			{onOpenDocs && (
-				<button style={{ ...S.docsBtn, background: docsHovered ? 'var(--rr-bg-surface-alt)' : 'none' }} onMouseEnter={() => setDocsHovered(true)} onMouseLeave={() => setDocsHovered(false)} onClick={onOpenDocs}>
+				<button data-rr-tour="docs" style={{ ...S.docsBtn, background: docsHovered ? 'var(--rr-bg-surface-alt)' : 'none' }} onMouseEnter={() => setDocsHovered(true)} onMouseLeave={() => setDocsHovered(false)} onClick={onOpenDocs}>
 					<BxBookOpen size={16} />
 					Documentation
 				</button>
@@ -466,13 +466,13 @@ export const SidebarFooter: React.FC<SidebarFooterProps> = ({ collapsed, userNam
 
 			{/* ── Documentation button (collapsed: icon-only, above the avatar) */}
 			{collapsed && onOpenDocs && (
-				<button title="Documentation" aria-label="Documentation" style={{ ...S.docsBtn, justifyContent: 'center', background: docsHovered ? 'var(--rr-bg-surface-alt)' : 'none' }} onMouseEnter={() => setDocsHovered(true)} onMouseLeave={() => setDocsHovered(false)} onClick={onOpenDocs}>
+				<button data-rr-tour="docs" title="Documentation" aria-label="Documentation" style={{ ...S.docsBtn, justifyContent: 'center', background: docsHovered ? 'var(--rr-bg-surface-alt)' : 'none' }} onMouseEnter={() => setDocsHovered(true)} onMouseLeave={() => setDocsHovered(false)} onClick={onOpenDocs}>
 					<BxBookOpen size={16} />
 				</button>
 			)}
 
 			{/* ── Trigger row — avatar (signed in) or rocket branding (anonymous) */}
-			<div ref={triggerRef} role="button" tabIndex={0} aria-haspopup="menu" aria-expanded={menuOpen} style={S.avatarRow(hovered, menuOpen, collapsed)} onClick={() => { if (menuOpen) handleClose(); else setMenuOpen(true); }} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); if (menuOpen) handleClose(); else setMenuOpen(true); } }} onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)}>
+			<div ref={triggerRef} data-rr-tour="account" role="button" tabIndex={0} aria-haspopup="menu" aria-expanded={menuOpen} style={S.avatarRow(hovered, menuOpen, collapsed)} onClick={() => { if (menuOpen) handleClose(); else setMenuOpen(true); }} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); if (menuOpen) handleClose(); else setMenuOpen(true); } }} onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)}>
 				{userName ? (
 					<>
 						<div style={S.avatarCircle}>{initials}</div>

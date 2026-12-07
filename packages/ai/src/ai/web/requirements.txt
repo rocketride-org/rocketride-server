@@ -1,10 +1,23 @@
 fastapi
+# opentelemetry-api 1.46.0 (2026-12-04) takes one positional argument in
+# _logs.get_logger; fastapi 0.165.1 still passes three, so every HTTP request and
+# WebSocket upgrade returns 500. Remove this line once a fastapi release calls the
+# new signature.
+opentelemetry-api<1.46
 # 1.5.0 is the first release whose GZipMiddleware leaves 206 Partial Content alone.
 starlette>=1.5.0
 uvicorn
 python-multipart
 aiofiles
 websockets
+# The egress proxy's WebSocket lane (ai/egress): its upstream sockets and the
+# engine-side client, both on httpx so they share its TLS context and hooks.
+httpx-ws
+# The egress proxy's allow and deny rules (ai/egress/rules.py): RE2 matches in
+# time linear in the path whatever the pattern, so neither a credential type's
+# rule nor a request's path can make the proxy's loop spin on a match, and it
+# refuses back-references and look-around outright. Python's re backtracks.
+google-re2
 python_dotenv
 
 

@@ -51,6 +51,16 @@ function makeClientShell(): { client: RocketRideClient; calls: Array<{ args?: un
 		calls.push({ args, opts });
 	};
 	(client as unknown as { _monitorKeys: Map<string, Map<string, number>> })._monitorKeys = new Map();
+	(client as unknown as { _monitorAdds: Map<string, unknown>; _monitorAddId: number })._monitorAdds = new Map();
+	(client as unknown as { _monitorAddId: number })._monitorAddId = 0;
+	(client as unknown as { _monitorAddsLanded: Set<number> })._monitorAddsLanded = new Set();
+	// The restore-retry registry the constructor would make (R403)
+	(client as unknown as { _monitorRetries: Map<string, unknown>; _monitorRestoreGeneration: number })._monitorRetries = new Map();
+	(client as unknown as { _monitorRestoreGeneration: number })._monitorRestoreGeneration = 0;
+	(client as unknown as { _monitorSends: Map<string, number> })._monitorSends = new Map();
+	(client as unknown as { _monitorLanded: Map<string, number> })._monitorLanded = new Map();
+	(client as unknown as { _monitorSession: number })._monitorSession = 0;
+	(client as unknown as { _monitorReconciles: Map<string, unknown> })._monitorReconciles = new Map();
 	return { client, calls };
 }
 
@@ -150,5 +160,70 @@ describe('monitor key scope', () => {
 		expect(calls).toHaveLength(2);
 		expect((calls[1].args as Record<string, unknown>).teamId).toBe('team-1');
 		expect((calls[1].args as Record<string, unknown>).types).toEqual([]);
+	});
+
+	it("a team's bare id and its audience spelling are ONE entry: the holder that lets go first does not unsubscribe the other", async () => {
+		const { client, calls } = makeClientShell();
+		// A host's monitor names the team by its bare id; a DVR session names the same team by its audience
+		await client.addMonitor({ projectId: 'proj-1', source: 'src-1', teamId: 't1' }, ['summary']);
+		await client.addMonitor({ projectId: 'proj-1', source: 'src-1', teamId: '=team/t1' }, ['all']);
+		// The server keeps one subscription for both: it is sent both holders' types
+		expect((calls[1].args as Record<string, unknown>).types).toEqual(['summary', 'all']);
+		// The session lets go: the host's types stay subscribed, and no empty list is sent
+		await client.removeMonitor({ projectId: 'proj-1', source: 'src-1', teamId: '=team/t1' }, ['all']);
+		expect((calls[2].args as Record<string, unknown>).types).toEqual(['summary']);
+	});
+
+	it('a listener registered twice is two registrations: a disposer removes its own, once', () => {
+		const { client } = makeClientShell();
+		const entries = new Set<() => void>();
+		(client as unknown as { _connectSubscribers: Set<() => void> })._connectSubscribers = entries;
+		let heard = 0;
+		const listener = (): void => {
+			heard += 1;
+		};
+		// Both registrations live at once: the same function is heard twice
+		const first = client.subscribeConnected(listener);
+		const second = client.subscribeConnected(listener);
+		for (const entry of [...entries]) entry();
+		expect(heard).toBe(2);
+		// The first disposer, twice: it removes its own registration and never the other
+		first();
+		first();
+		heard = 0;
+		for (const entry of [...entries]) entry();
+		expect(heard).toBe(1);
+		second();
+		expect(entries.size).toBe(0);
+	});
+
+	it('a connection listener that ends the login ends the publication: no later listener is told', async () => {
+		const { client } = makeClientShell();
+		const internals = client as unknown as { _connectSubscribers: Set<() => void>; _lifecycleOperation: unknown; _publishConnected(operation: unknown): Promise<void> };
+		internals._connectSubscribers = new Set();
+		const operation = makeCurrentOperation(client);
+		const heard: string[] = [];
+		client.subscribeConnected(() => {
+			heard.push('first');
+			// What a disconnect() from inside the listener does to the login under way
+			internals._lifecycleOperation = null;
+		});
+		client.subscribeConnected(() => heard.push('second'));
+		await expect(internals._publishConnected(operation)).rejects.toThrow();
+		expect(heard).toEqual(['first']);
+	});
+
+	it("a listener that disconnects during the connect does not give the caller a disconnect with no connect before it", async () => {
+		const { client } = makeClientShell();
+		const internals = client as unknown as { _connectSubscribers: Set<() => void>; _publishConnected(operation: unknown): Promise<void>; _claimDisconnectedPublication(operation: unknown): boolean };
+		internals._connectSubscribers = new Set();
+		const operation = makeCurrentOperation(client);
+		let claimed: boolean | undefined;
+		// What disconnect() asks first: may the caller be told of the disconnect?
+		client.subscribeConnected(() => {
+			claimed = internals._claimDisconnectedPublication(operation);
+		});
+		await internals._publishConnected(operation).catch(() => undefined);
+		expect(claimed).toBe(false);
 	});
 });

@@ -29,7 +29,7 @@ import base64
 import subprocess
 from typing import ClassVar
 
-from rocketlib import IInstanceBase, AVI_ACTION, Entry, debug
+from rocketlib import IInstanceBase, AVI_ACTION, Entry, debug, warning
 
 from .IGlobal import IGlobal
 
@@ -48,7 +48,7 @@ class IInstance(IInstanceBase):
     """Pipeline instance for the video composer node.
 
     Accumulates incoming image frames in memory and encodes them into an
-    MP4 video via FFmpeg when the object is closed. The encoded video is
+    MP4 video via FFmpeg when the object is flushed. The encoded video is
     streamed to downstream nodes via AVI and to the UI client via SSE chunks.
 
     Attributes:
@@ -89,22 +89,45 @@ class IInstance(IInstanceBase):
         self._filename = (obj.name if obj.hasName else None) or 'output.mp4'
         debug(f'video_composer open: filename={self._filename!r} obj.hasName={obj.hasName}')
 
-    def close(self):
-        """Encode accumulated frames to MP4 and stream the result; no-op if no frames."""
-        frame_count = len(self._frames)
-        debug(f'video_composer close: frame_count={frame_count} filename={self._filename!r}')
-        if frame_count == 0:
-            debug('video_composer close: no frames, skipping encode')
-            self._cleanup()
+    def flush(self):
+        """Encode the frames that arrived since the previous flush to MP4 and stream the result; nothing when none did.
+
+        May run more than once per object: each run encodes only the frames
+        gathered since the previous one, as one video, and starts gathering
+        again. A cancelled request skips the flush pass, so nothing is encoded
+        for it.
+        """
+        # Step 1: the frames since the previous flush; gathering starts again whatever the encode does
+        frames, self._frames = self._frames, []
+        debug(f'video_composer flush: frame_count={len(frames)} filename={self._filename!r}')
+        if not frames:
+            debug('video_composer flush: no frames, skipping encode')
             return
 
-        mp4_bytes = self._encode_video()
+        # Step 2: one video of them, streamed downstream and to the client; a failed encode writes nothing
+        mp4_bytes = self._encode_video(frames)
         if mp4_bytes:
-            debug(f'video_composer close: encoded ok size={len(mp4_bytes)} bytes, streaming')
+            debug(f'video_composer flush: encoded ok size={len(mp4_bytes)} bytes, streaming')
             self._output_video(mp4_bytes)
         else:
-            debug('video_composer close: encode failed')
+            debug('video_composer flush: encode failed')
 
+    def close(self):
+        """Release the object's frame buffers; output went in flush().
+
+        The base ends an image stream the producer never ended before each
+        flush once it holds every byte it declared, so its frame is in that
+        flush's video. A frame still buffered here came from a stream that
+        became complete only after the last flush: the base ended it as the
+        object closed, after the video was encoded, so it is reported and
+        dropped. close writes nothing.
+        """
+        # Report the frames no flush took, then let every buffer go
+        if self._frames:
+            warning(
+                f'video_composer: {len(self._frames)} frame(s) completed after the last flush (their image stream '
+                'became complete only after it and was ended as the object closed) and are not in the video'
+            )
         self._cleanup()
 
     # ------------------------------------------------------------------
@@ -144,7 +167,12 @@ class IInstance(IInstanceBase):
         }
     )
 
-    def _encode_video(self) -> bytes | None:
+    def _encode_video(self, frames: list[bytes]) -> bytes | None:
+        """Encode ``frames`` to MP4 with ffmpeg; None when the settings are invalid or ffmpeg fails.
+
+        Runs from flush: invalid settings, a missing ffmpeg, a failed run and a
+        timeout are each logged and answered with None.
+        """
         # Validate config values before building the subprocess command.
         if self._codec not in self._ALLOWED_CODECS:
             debug(f'video_composer _encode_video: unsupported codec={self._codec!r}')
@@ -156,6 +184,7 @@ class IInstance(IInstanceBase):
             debug(f'video_composer _encode_video: fps={self._fps} out of valid range (0, 240]')
             return None
 
+        # The bundled ffmpeg when imageio_ffmpeg provides one, else the one on PATH
         try:
             import imageio_ffmpeg as iff
         except ImportError:
@@ -166,6 +195,7 @@ class IInstance(IInstanceBase):
             except AttributeError:
                 ffmpeg = 'ffmpeg'
 
+        # Frames go in on stdin in their own image codec; MP4 comes out on stdout
         input_codec = _MIME_CODEC.get(self._image_mime, 'png')
 
         cmd = [
@@ -194,12 +224,11 @@ class IInstance(IInstanceBase):
             'pipe:1',
         ]
 
-        stdin_data = b''.join(self._frames)
-        debug(
-            f'video_composer _encode_video: frame_count={len(self._frames)} input_codec={input_codec} cmd={" ".join(cmd)}'
-        )
+        # Run ffmpeg over every frame at once, bounded by a timeout
+        stdin_data = b''.join(frames)
+        debug(f'video_composer _encode_video: frame_count={len(frames)} input_codec={input_codec} cmd={" ".join(cmd)}')
         try:
-            proc = subprocess.Popen(
+            proc = self.process.popen(
                 cmd,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
@@ -212,9 +241,14 @@ class IInstance(IInstanceBase):
                 return None
             return stdout
         except subprocess.TimeoutExpired as e:
+            # Stop the stuck encoder this call started; a failure to stop it is
+            # logged, never raised, so the flush of the nodes after it still runs
             debug(f'video_composer _encode_video: timed out: {e}')
-            proc.kill()
-            proc.wait()
+            try:
+                proc.kill()  # flush-release-ok: the timed-out encoder this flush itself started
+                proc.wait()
+            except OSError as kill_error:
+                debug(f'video_composer _encode_video: could not stop ffmpeg: {kill_error}')
             return None
         except OSError as e:
             debug(f'video_composer _encode_video: ffmpeg not found or not executable: {e}')

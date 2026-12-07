@@ -220,16 +220,16 @@
 				// which OpenRouter doesn't list — it uses short canonical names instead
 				// ("mistral-medium-3.1"). Without protection the no-key fallback path would
 				// wrongly deprecate them.  They are confirmed active on docs.mistral.ai.
-				["mistral-medium", "2026-10-09"],
-				["mistral-small", "2026-10-09"],
-				["magistral-medium", "2026-10-09"],
-				["magistral-small", "2026-10-09"],
+				["mistral-medium-2508", "2026-10-09"],
+				["mistral-small-2506", "2026-10-09"],
+				["magistral-medium-2509", "2026-10-09"],
+				["magistral-small-2509", "2026-10-09"],
 				// devstral-medium and devstral-small are versioned-alias short names.
 				// OpenRouter lists only the dated snapshot "devstral-2512"; Mistral's
 				// own API accepts both. Protect so the OpenRouter fallback path can't
 				// deprecate them.
-				["devstral-medium", "2026-10-09"],
-				["devstral-small", "2026-10-09"]
+				["devstral-medium-2507", "2026-10-09"],
+				["devstral-small-2507", "2026-10-09"]
 			],
 			"model_filter": {
 				// All Mistral model families — needed for OpenRouter fallback mode where the
@@ -275,9 +275,8 @@
 			}
 		},
 		// ----------------------------------------------------------------------
-		// DeepSeek — cloud API models only (deepseek-reasoner, deepseek-chat)
-		// Note: local Ollama-style DeepSeek profiles (deepseek-r1:*b) are NOT
-		// managed by this tool — they belong to Handler B (Ollama registry).
+		// DeepSeek — cloud API models only (deepseek-reasoner, deepseek-chat).
+		// The node reaches only the DeepSeek API: it has no local Ollama models.
 		// ----------------------------------------------------------------------
 		"llm_deepseek": {
 			"handler": "cloud",
@@ -292,19 +291,7 @@
 				"exclude_prefixes": [],
 				"exclude_patterns": []
 			},
-			// Local Ollama profiles use Ollama's model:size format (e.g. deepseek-r1:7b)
-			// which never appears in any cloud API. Protect all of them permanently.
-			"protected_profiles": [
-				["custom", "2126-04-09"],
-				["deepseek-r1-1_5b", "2026-10-09"],
-				["deepseek-r1-7b", "2026-10-09"],
-				["deepseek-r1-8b", "2026-10-09"],
-				["deepseek-r1-14b", "2026-10-09"],
-				["deepseek-r1-32b", "2026-10-09"],
-				["deepseek-r1-70b", "2026-10-09"],
-				["deepseek-r1-671b", "2026-10-09"],
-				["deepseek-v3", "2026-10-09"]
-			],
+			"protected_profiles": [["custom", "2126-04-09"]],
 			"token_limit_overrides": {
 				// "deepseek-reasoner": 65536,
 				// "deepseek-chat": 65536
@@ -328,9 +315,9 @@
 				"exclude_patterns": ["image", "embed", "vision"]
 			},
 			// grok-4-1-fast-reasoning / grok-4-1-fast-non-reasoning use all-hyphen model IDs
-			// while OpenRouter lists them as grok-4.1-fast-reasoning (dot form). The key-collision
-			// fix in merger.py handles re-matching them, but protect them here as an extra guard
-			// so the OpenRouter fallback never re-deprecates them without an API key.
+			// while OpenRouter lists them as grok-4.1-fast-reasoning (dot form). The merger matches
+			// a branch by its exact model id only: the dot form is held as a possible alias, and
+			// these are protected so the OpenRouter fallback never deprecates them without a key.
 			"protected_profiles": [
 				["custom", "2126-04-09"],
 				["grok-4-1-fast-reasoning", "2026-10-09"],
@@ -445,17 +432,16 @@
 			// so the fallback path doesn't deprecate them on no-key runs.
 			"protected_profiles": [
 				["custom", "2126-04-09"],
-				["minimax-m2", "2026-10-09"],
-				["minimax-m2-1", "2026-10-09"],
-				["minimax-m2-1-highspeed", "2026-10-09"],
-				["minimax-m2-5", "2026-10-09"],
-				["minimax-m2-5-highspeed", "2026-10-09"],
-				["minimax-m2-7", "2026-10-09"],
-				["minimax-m2-7-highspeed", "2026-10-09"],
-				["minimax-m3", "2026-10-09"],
-				["minimax-m2-local", "2026-10-09"],
-				["minimax-m2-5-local", "2026-10-09"],
-				["minimax-m2-7-local", "2026-10-09"]
+				["MiniMax-M2", "2026-10-09"],
+				["MiniMax-M2.1", "2026-10-09"],
+				["MiniMax-M2.1-highspeed", "2026-10-09"],
+				["MiniMax-M2.5", "2026-10-09"],
+				["MiniMax-M2.5-highspeed", "2026-10-09"],
+				["MiniMax-M2.7", "2026-10-09"],
+				["MiniMax-M2.7-highspeed", "2026-10-09"],
+				["MiniMax-M3", "2026-10-09"]
+				// The MiniMaxAI/* (Hugging Face) branches are gone: the node reaches MiniMax's
+				// own API only, and a pipe saved on one is refused when it is converted (E3a)
 			],
 			"token_limit_overrides": {
 				// MiniMax's /v1/models endpoint doesn't return context_window. Lock every
@@ -486,11 +472,8 @@
 			"auth_header": "Authorization",
 			"auth_prefix": "Bearer",
 			"smoke_test": "chat",
-			// kimi.py refuses to start a profile whose serverbase is empty, and the node
-			// defines no field for it, so a new profile has to bring the endpoint itself.
-			"extra_profile_fields": {
-				"serverbase": "https://api.moonshot.ai/v1"
-			},
+			// No extra profile fields: the node reaches Moonshot on a moonshot connection,
+			// which holds the key and the region, so a profile carries neither (E3a)
 			"model_filter": {
 				"include_prefixes": ["kimi-", "moonshot-"],
 				"exclude_prefixes": [],
@@ -522,10 +505,8 @@
 			// three this node serves. A keyless run could only add that foreign ID, so the
 			// provider is synced through its own API alone (see llm_gmi_cloud).
 			"require_api_key": true,
-			// Every seeded profile carries the endpoint; new ones must match.
-			"extra_profile_fields": {
-				"serverbase": "https://qianfan.baidubce.com/v2"
-			},
+			// No extra profile fields: the node reaches Qianfan on a qianfan connection,
+			// which holds the key and the region, so a profile carries neither (E3a)
 			"model_filter": {
 				"include_prefixes": ["ernie-"],
 				"exclude_prefixes": [],
@@ -534,9 +515,9 @@
 			},
 			"protected_profiles": [
 				["custom", "2126-04-09"],
-				["ernie-4-5-turbo-128k", "2026-10-09"],
-				["ernie-4-5-turbo-32k", "2026-10-09"],
-				["ernie-5-0-thinking-preview", "2026-10-09"]
+				["ernie-4.5-turbo-128k", "2026-10-09"],
+				["ernie-4.5-turbo-32k", "2026-10-09"],
+				["ernie-5.0-thinking-preview", "2026-10-09"]
 			],
 			"default_context_window": 128000,
 			"token_limit_overrides": {
@@ -559,10 +540,9 @@
 			"auth_header": "Authorization",
 			"auth_prefix": "Bearer",
 			"smoke_test": "chat",
-			// Every seeded profile carries the endpoint; new ones must match.
-			"extra_profile_fields": {
-				"serverbase": "https://api.z.ai/api/paas/v4"
-			},
+			// No extra profile fields: the node reaches Z.ai on a zai connection, which
+			// holds the key and the region (its API path included), so a profile carries
+			// neither (E3a)
 			"model_filter": {
 				"include_prefixes": ["glm-"],
 				"exclude_prefixes": [],
@@ -574,14 +554,14 @@
 			// never wrongly retire it.
 			"protected_profiles": [
 				["custom", "2126-04-09"],
-				["glm-5-2", "2027-02-01"],
-				["glm-5-1", "2027-02-01"],
+				["glm-5.2", "2027-02-01"],
+				["glm-5.1", "2027-02-01"],
 				["glm-5", "2027-02-01"],
 				["glm-5-turbo", "2027-02-01"],
-				["glm-4-7", "2027-02-01"],
-				["glm-4-6", "2027-02-01"],
-				["glm-4-5", "2027-02-01"],
-				["glm-4-5-air", "2027-02-01"]
+				["glm-4.7", "2027-02-01"],
+				["glm-4.6", "2027-02-01"],
+				["glm-4.5", "2027-02-01"],
+				["glm-4.5-air", "2027-02-01"]
 			],
 			// Z.ai's /models endpoint omits context_window; lock the seeded models
 			// at their docs.z.ai model-card values (200K unless noted).
@@ -622,14 +602,10 @@
 			// another host serves says nothing about this one. So "openai/gpt-oss-*" — an
 			// open-weight family, not the API models — is deliberately not listed here.
 			"vendor_proxy_prefixes": ["openai/gpt-3", "openai/gpt-4", "openai/gpt-5", "openai/o1", "openai/o3", "openai/o4", "anthropic/claude-", "google/gemini-"],
-			// gmi_cloud.py refuses to start a profile whose serverbase is empty, and the
-			// field carries no default, so a new profile has to bring the endpoint itself.
-			// The shared one is the right value: discovery smoke-tests every new model
-			// against it, so a model that reaches the catalogue is one that answers there.
-			// A deploy-on-demand model still needs the console URL, entered per pipeline.
-			"extra_profile_fields": {
-				"serverbase": "https://api.gmi-serving.com/v1"
-			},
+			// No extra profile fields: the node reaches GMI Cloud on a gmi connection, whose
+			// endpoint host (the serverless api or a dedicated deployment) is the
+			// connection's, so a profile carries neither the key nor an endpoint (E3a).
+			// Discovery still smoke-tests a new model against the serverless API.
 			"model_filter": {
 				"include_prefixes": ["meta-llama/", "Qwen/", "deepseek-ai/", "moonshotai/", "zai-org/", "MiniMaxAI/", "openai/", "anthropic/", "google/"],
 				"exclude_prefixes": [],
@@ -639,35 +615,36 @@
 			// until that list has been reviewed once, so a first run cannot retire it.
 			"protected_profiles": [
 				["custom", "2126-04-09"],
-				["llama-4-scout", "2027-03-17"],
-				["llama-4-maverick", "2027-03-17"],
-				["qwen3-235b", "2027-03-17"],
-				["qwen3-32b", "2027-03-17"],
-				["qwen3-30b", "2027-03-17"],
-				["qwen3-coder-480b", "2027-03-17"],
-				["deepseek-v3-2", "2027-03-17"],
-				["deepseek-v3", "2027-03-17"],
-				["deepseek-r1", "2027-03-17"],
-				["deepseek-r1-distill-32b", "2027-03-17"],
-				["deepseek-r1-distill-1-5b", "2027-03-17"],
-				["deepseek-prover-v2", "2027-03-17"],
-				["gpt-5-2", "2027-03-17"],
-				["gpt-5-1", "2027-03-17"],
-				["gpt-5", "2027-03-17"],
-				["gpt-4o", "2027-03-17"],
-				["claude-opus-4-5", "2027-03-17"],
-				["claude-sonnet-4-5", "2027-03-17"],
-				["gemini-3-pro", "2027-03-17"],
-				["gemini-3-flash", "2027-03-17"],
-				["gemini-3-1-flash-lite", "2027-03-17"]
+				["meta-llama/Llama-4-Scout-17B-16E-Instruct", "2027-03-17"],
+				["meta-llama/Llama-4-Maverick-17B-128E-Instruct-FP8", "2027-03-17"],
+				["Qwen/Qwen3-235B-A22B-FP8", "2027-03-17"],
+				["Qwen/Qwen3-32B-FP8", "2027-03-17"],
+				["Qwen/Qwen3-30B-A3B", "2027-03-17"],
+				["Qwen/Qwen3-Coder-480B-A35B-Instruct-FP8", "2027-03-17"],
+				["deepseek-ai/DeepSeek-V3.2", "2027-03-17"],
+				["deepseek-ai/DeepSeek-V3-0324", "2027-03-17"],
+				["deepseek-ai/DeepSeek-R1", "2027-03-17"],
+				["deepseek-ai/DeepSeek-R1-Distill-Qwen-32B", "2027-03-17"],
+				["deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B", "2027-03-17"],
+				["deepseek-ai/DeepSeek-Prover-V2-671B", "2027-03-17"],
+				["openai/gpt-5.2", "2027-03-17"],
+				["openai/gpt-5.1", "2027-03-17"],
+				["openai/gpt-5", "2027-03-17"],
+				["openai/gpt-4o", "2027-03-17"],
+				["anthropic/claude-opus-4.5", "2027-03-17"],
+				["anthropic/claude-sonnet-4.5", "2027-03-17"],
+				["google/gemini-3.1-pro-preview", "2027-03-17"],
+				["google/gemini-3-flash-preview", "2027-03-17"],
+				["google/gemini-3.1-flash-lite-preview", "2027-03-17"]
 			],
 			"default_context_window": 131072
 		},
 		// ----------------------------------------------------------------------
 		// Nebius Token Factory — the Nebius service of llm_openai_api
-		// (services.nebius.json). OpenAI-compatible, org-prefixed IDs, so it
-		// runs only with its own key. New profiles carry the service's base URL
-		// and the same env-var key reference as the seeded ones.
+		// (services.nebius.json). OpenAI-compatible, org-prefixed IDs. The node
+		// reaches Nebius on a nebius connection, which holds the URL and the key,
+		// so new profiles carry neither (the key below is this tool's own, to list
+		// the models).
 		// ----------------------------------------------------------------------
 		"llm_nebius": {
 			"handler": "cloud",
@@ -681,10 +658,6 @@
 			// Nebius runs open-weight models itself and resells no vendor API, so no
 			// third-party database describes its deployments (see llm_gmi_cloud).
 			"allowed_sources": ["provider"],
-			"extra_profile_fields": {
-				"base_url": "https://api.tokenfactory.nebius.com/v1/",
-				"apikey": "${ROCKETRIDE_NEBIUS_KEY}"
-			},
 			"model_filter": {
 				"include_prefixes": ["meta-llama/", "Qwen/", "deepseek-ai/", "moonshotai/", "zai-org/", "MiniMaxAI/", "openai/", "google/", "mistralai/", "nvidia/", "NousResearch/"],
 				"exclude_prefixes": [],
@@ -693,9 +666,9 @@
 			// See llm_gmi_cloud: protected until the first run's list has been reviewed.
 			"protected_profiles": [
 				["custom", "2126-04-09"],
-				["llama-3-3-70b", "2027-03-17"],
-				["qwen3-235b", "2027-03-17"],
-				["deepseek-v3", "2027-03-17"]
+				["meta-llama/Llama-3.3-70B-Instruct", "2027-03-17"],
+				["Qwen/Qwen3-235B-A22B", "2027-03-17"],
+				["deepseek-ai/DeepSeek-V3", "2027-03-17"]
 			],
 			"default_context_window": 131072
 		},
@@ -788,15 +761,24 @@
 		}
 	},
 	// --------------------------------------------------------------------------
-	// Profile keys that must NEVER be deprecated, for every provider.
+	// Models that must NEVER be deprecated, for every provider.
 	// Per-provider protected_profiles are merged with this list.
-	// "custom" is the user-defined free-form profile present in every node.
+	// Every entry here and in protected_profiles names a model id: a branch key
+	// of the node's "model" selector (not an old profile key from legacy.profiles).
+	// "custom" is the branch that takes a model id the catalogue does not list;
+	// the sync never touches it either way.
 	// --------------------------------------------------------------------------
 	"default_protected_profiles": [["custom", "2126-04-09"]],
 	// --------------------------------------------------------------------------
-	// Conventions for deriving profile keys from model IDs.
-	// Applied by merger._make_profile_key() — documented here for reference only,
-	// not read at runtime.
+	// Derived keys, for the merger's derived-key callers only. A B6 branch is
+	// keyed by its model id, and a listed model matches a branch only by that
+	// exact id or by the provider's declared normalisation (Anthropic's dots,
+	// Gemini's "models/" prefix). A listed id whose derived form matches a
+	// branch's ("grok-4.1-fast-reasoning" against "grok-4-1-fast-reasoning")
+	// is neither merged nor added: "vendor/model_v1" and "vendor/model-v1"
+	// derive to one key but may be two models, so it is held for a human as a
+	// possible alias. Applied by merger._make_profile_key() — documented here
+	// for reference only, not read at runtime.
 	// --------------------------------------------------------------------------
 	"profile_key_conventions": {
 		"replacements": [
@@ -806,7 +788,7 @@
 			[":", "-"]
 		],
 		"lowercase": true,
-		"note": "Profile keys are derived from model IDs: dots/underscores/slashes/colons → hyphens, lowercase"
+		"note": "A model id's derived form: dots/underscores/slashes/colons → hyphens, lowercase. Not used to match B6 branches, which are keyed by the model id itself."
 	},
 	// --------------------------------------------------------------------------
 	// Title generation — prefix → display prefix mappings.

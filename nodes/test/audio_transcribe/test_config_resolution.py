@@ -131,8 +131,10 @@ def test_overrides_survive_alongside_the_model():
 
 def test_a_stale_model_value_is_an_error_naming_the_options():
     """A value the schema does not list fails loudly instead of running a different model."""
-    with pytest.raises(ConfigError, match="'sentence-v9'.*not one of its options") as raised:
+    with pytest.raises(ConfigError, match='is set to a value that is not one of its options') as raised:
         _resolve({'model': 'sentence-v9'})
+    # The options are named, never the value the config holds
+    assert 'sentence-v9' not in str(raised.value)
     for model in _MODELS:
         assert model in str(raised.value)
 

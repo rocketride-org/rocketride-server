@@ -79,7 +79,7 @@ earlier provenance entries.
 ### Answer forwarding
 
 The node suppresses the engine's default immediate forward, collects converted
-payloads for the input object, then writes each one at closing. This prevents
+payloads for the input object, then writes each one when the node is flushed. This prevents
 duplicates while preserving the distinction between a JSON answer and plain
 text that merely looks like JSON. The node is experimental.
 

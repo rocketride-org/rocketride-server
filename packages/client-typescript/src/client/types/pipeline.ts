@@ -150,6 +150,37 @@ export interface PipelineConfig {
 export type PipelineTraceLevel = 'none' | 'metadata' | 'summary' | 'full';
 
 /**
+ * An app's OWN pipe, named by reference: `use({ app })`, `submit({ app })`
+ * and `validate({ app })` take it in place of a pipeline.
+ *
+ * The server loads the pipe itself, from a version of the app it serves
+ * the caller, and runs it only when it is one of the `.pipe` files that
+ * version shipped, unchanged since deploy. The run is then verifiably the
+ * app's: its connections are the ones your organization chose for the app
+ * (agent key `app:<appId>/<project_id>`), and a body-sent run never shares
+ * its control. A version deployed before apps recorded their pipes is
+ * refused until it is redeployed.
+ *
+ * In an app on the shell loaded from a deployed version, pass only `pipe`:
+ * the client the app gets from `useShellConnection()` or `useClient()` fills
+ * `appId` and `version` (the version the shell loaded). A dev preview runs
+ * code from no deployed version, and the server serves only deployed
+ * versions and holds no dev state, so there the app passes `version` itself
+ * (a deployed one); a `local.<slug>` preview has no registry name and runs
+ * its pipes by body only. Anywhere else, pass all three.
+ */
+export interface AppPipeRef {
+	/** The app's registry name, `developerId.slug` (filled by the app's client on the shell, except in a `local.<slug>` preview). */
+	appId?: string;
+
+	/** The pipe's path inside the app's deployed source, as the source zip holds it (`pipelines/summarize.pipe`). */
+	pipe: string;
+
+	/** The registry version of the app the caller is served (filled by the app's client on the shell for an app loaded from a deployed version; a dev preview passes it). */
+	version?: number;
+}
+
+/**
  * What `submit()` returns: the pipe `close` body plus the resolution stamps.
  *
  * The close body's own fields (`result_types`, `objects` ...) ride beside these.
@@ -180,8 +211,11 @@ export interface SUBMIT_RESULT {
 	/** `'none'` when an existing control answered, `'started'` when this call created one */
 	converged: 'none' | 'started';
 
-	/** Server-controlled arguments a name call passed (threads/args/env/ttl) */
+	/** Server-controlled arguments a name call passed (threads/args/env/ttl/appId) */
 	ignored: string[];
+
+	/** The app the spec run was started for (absent for a name call and for a spec run started for no app) */
+	appId?: string;
 
 	/** The close body's fields */
 	[key: string]: unknown;
@@ -270,6 +304,8 @@ export interface PipeInterfaces {
 	rung: 'spec' | 'me' | 'team' | 'org' | 'public';
 	/** The registry version that publication points at; null when your own `spec` control answered (it has none). */
 	version: number | null;
+	/** The pipeline's display name, its own `name`; absent when it has none, or on a server that predates it. Show this, never the address. */
+	name?: string;
 	/** The answering team on the `team` rung. */
 	teamId?: string;
 	/** The map. */

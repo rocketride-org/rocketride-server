@@ -46,7 +46,16 @@ The result carries the stamps of plan 3.1: ``token`` (the control id),
 ``address``, ``resolved`` (the rung, ``team`` names the answering team),
 ``version`` (absent on ``@spec``), ``engineKey``, ``converged``
 (``none``/``started``) and ``ignored`` (server-controlled arguments a NAME
-call passed: ``threads``, ``args``, ``env``, ``ttl``).
+call passed: ``threads``, ``args``, ``env``, ``ttl``; on a SPEC call, what a
+``useExisting`` attach to a live control of another spec did not apply:
+``pipeline``, ``env``), and ``appId`` on a spec run started for an app. A
+spec call may name the app it runs for (``appId``, attribution only): the
+run is stamped with it and lives in the app's namespace
+(``TaskCommands.on_execute``); a NAME call ignores it and lists it in
+``ignored``, because a publication is paid for through its publisher. A spec
+call whose ``${ROCKETRIDE_*}`` values differ
+from those its live control runs with puts them on that control in place, so
+the request runs with them under the same control id.
 
 The server adds no deadline of its own (plan 3.1): a request runs until the
 pipeline answers, fails, or the caller cancels its pipe. How long to wait is
@@ -55,7 +64,7 @@ the caller's decision, made on the client.
 
 import asyncio
 import uuid
-from typing import TYPE_CHECKING, Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from ai.common.dap import DAPConn, TransportBase
 from .. import caller_stamp
@@ -63,7 +72,7 @@ from .engine_access import engine_for, wait_running
 from ai.constants import CONST_SUBMIT_CLOSE_SECONDS, CONST_SUBMIT_INLINE_MAX
 
 from ..address import parse_target, refuse_team_option
-from ..types import TaskError
+from ..types import TaskError, require_session
 
 if TYPE_CHECKING:
     from ..task_control import TaskControl
@@ -72,8 +81,12 @@ if TYPE_CHECKING:
 
 # ==== Shapes ===================================================================
 
-#: Arguments a NAME call may not set: the artifact and policy decide them (plan 1)
-SERVER_CONTROLLED = ('threads', 'args', 'env', 'ttl')
+#: Arguments a NAME call may not set: the artifact and policy decide them (plan 1),
+#: and the publication, not an app, is what its usage is attributed to
+SERVER_CONTROLLED = ('threads', 'args', 'env', 'ttl', 'appId')
+
+#: The refusal of a submit whose session was replaced while it awaited (R314)
+_SESSION_CHANGED = 'The session changed while the request was submitted: submit it again'
 
 
 class SubmitCommands(DAPConn):
@@ -102,10 +115,13 @@ class SubmitCommands(DAPConn):
 
         Args:
             request: The DAP request. ``arguments`` carry exactly one of
-                ``name`` (the address, bare or rooted) or ``pipeline`` (an
-                inline spec), and optionally ``source``, ``data`` (inline
+                ``name`` (the address, bare or rooted), ``pipeline`` (an
+                inline spec) or ``app`` (``{appId, pipe, version}``: an
+                app's own pipe, loaded by the server from a version it
+                serves the caller and run as a spec, R252), and optionally ``source``, ``data`` (inline
                 payload), ``objinfo``, ``mimetype``, ``pipelineTraceLevel``,
-                and the spec-only ``threads``/``args``/``env``/``ttl``. The
+                and the spec-only ``threads``/``args``/``env``/``ttl``/``appId``
+                (the app the spec is run for, ``TaskCommands.on_execute``). The
                 retired ``team`` option is refused (a root names the rung).
 
         Returns:
@@ -118,15 +134,20 @@ class SubmitCommands(DAPConn):
                 TASK_PAYLOAD_TOO_LARGE, TASK_ENGINE_UNAVAILABLE.
             PermissionError: No permission, or outside a scoped key's endpoints.
         """
-        # Step 1: exactly one of name / pipeline
+        # Step 1: exactly one of name / pipeline / app (an app's own pipe, R252)
         if not self._account_info:
             raise PermissionError('Not authenticated')
+        # ONE snapshot of the session, before any await (R314): the control
+        # is resolved for it, the inline delivery is admitted and stamped for
+        # it alone, and its answer goes back only while it is the session
+        info = self._account_info
+        epoch = getattr(self, '_session_epoch', 0)
         args = request.get('arguments') or {}
-        name, pipeline = args.get('name'), args.get('pipeline')
-        if (name is None) == (pipeline is None):
+        name = args.get('name')
+        if sum(args.get(key) is not None for key in ('name', 'pipeline', 'app')) != 1:
             raise TaskError(
                 TaskError.INVALID_ARGUMENT,
-                'Pass exactly one of name, pipeline or filepath',
+                'Pass exactly one of name, pipeline (or filepath) or app',
                 field='name',
             )
         refuse_team_option(args)
@@ -147,6 +168,10 @@ class SubmitCommands(DAPConn):
             control, stamps = await self._resolve_name(args)
         else:
             control, stamps = await self._resolve_spec(request, args)
+        # The control was resolved for the snapshot session: one a second
+        # `auth` replaced meanwhile is refused before its engine is started
+        # again or its params admitted (R314)
+        require_session(self, epoch, _SESSION_CHANGED)
 
         # Step 3b: per-call params, admitted by public name against the
         # control's parameters map and by value against the node descriptors
@@ -158,7 +183,10 @@ class SubmitCommands(DAPConn):
         # Step 4: deliver inline, or hand the control id back for streaming
         body: Dict[str, Any] = {}
         if data is not None:
-            body = await self._deliver(control, args, data, params)
+            body = await self._deliver(control, args, data, params, session=(info, epoch))
+        # The control (and the delivery's answer) are the snapshot session's:
+        # a session that replaced it during any await above gets neither
+        require_session(self, epoch, _SESSION_CHANGED)
         body.update(stamps)
         return self.build_response(request, body=body)
 
@@ -193,16 +221,24 @@ class SubmitCommands(DAPConn):
         Runs the ordinary dev execute path (dev team, plans, env, the address
         grammar): the caller's control with the same ``project_id`` and
         resolved config is reused, any other spec gets a control of its own.
+        When that control runs with other ``${ROCKETRIDE_*}`` values than
+        this call resolves, they are put on it IN PLACE first (the restart
+        rules, ``apply_env``), so the request runs with the call's values on
+        the same control id.
         """
-        # Step 1: execute as a dev run; the token slot of the result is the control id
+        # Step 1: execute as a dev run, applying the call's values to a live
+        # control of the same spec; the token slot of the result is the control id
         execute_args = {key: value for key, value in args.items() if key not in ('name', 'data')}
         execute = {**request, 'command': 'execute', 'arguments': execute_args}
-        response = await self.on_execute(execute)
+        response = await self.on_execute(execute, apply_env=True)
         result = response.get('body') or {}
 
-        # Step 2: the control that answered, by its id
+        # Step 2: the control that answered, by its id, and what a useExisting
+        # attach did not apply
         control = self._server.control_by_key(result['token'])
-        return control, self._stamps(control, converged=result.get('converged', 'none'))
+        return control, self._stamps(
+            control, converged=result.get('converged', 'none'), ignored=result.get('ignored') or []
+        )
 
     @staticmethod
     def _stamps(control: 'TaskControl', *, converged: str, ignored: Optional[List[str]] = None) -> Dict[str, Any]:
@@ -211,7 +247,9 @@ class SubmitCommands(DAPConn):
             'token': control.control_id,
             'address': control.address,
             'resolved': f'@{control.rung}',
-            'engineKey': control.task.engine_key if control.task is not None else '',
+            # The engine the spec runs on: for a control a restart moved, the
+            # one this request starts or joins
+            'engineKey': control.spec_engine_key,
             'converged': converged,
             'ignored': list(ignored or []),
         }
@@ -219,6 +257,8 @@ class SubmitCommands(DAPConn):
             stamps['team'] = control.owner_id
         if control.version is not None:
             stamps['version'] = control.version
+        if control.app_id:
+            stamps['appId'] = control.app_id
         return stamps
 
     # ==== Delivery ===============================================================
@@ -229,6 +269,8 @@ class SubmitCommands(DAPConn):
         args: Dict[str, Any],
         data: bytes,
         params: Optional[Dict[str, Any]] = None,
+        *,
+        session: Optional[Tuple[Any, int]] = None,
     ) -> Dict[str, Any]:
         """
         Open a pipe, write ``data``, close it, in process; the close body.
@@ -239,13 +281,28 @@ class SubmitCommands(DAPConn):
         The open carries a server-minted ``correlationId`` (idempotent open,
         ALB seam 7). A failure after the open closes the pipe before raising.
         Nothing here bounds the request: the server adds no deadline.
+
+        ``session`` is the handler's ``(account, epoch)`` snapshot (R314):
+        the binding is admitted only while that session is the connection's,
+        and it and every frame's ``_caller`` carry that account, whatever a
+        second ``auth`` does to the connection during the round trip. None
+        reads the connection's account.
         """
+        caller, epoch = session if session is not None else (self._account_info, 0)
         # Step 1: the engine (started again if it stopped, after the team
         # re-check), ready; the request is in flight through this control
-        # until it returns, so its ttl cannot expire it mid-flight
-        task = await engine_for(self, control, 'task.data')
+        # until it returns, so its ttl cannot expire it mid-flight, the wait
+        # for running included. A wait that fails ends the request here: the
+        # round trip below, whose cleanup ends it otherwise, never starts
+        task = await engine_for(
+            self, control, 'task.data', epoch=epoch if session is not None else None, refusal=_SESSION_CHANGED
+        )
         control.begin_request()
-        await wait_running(task)
+        try:
+            await wait_running(task)
+        except BaseException:
+            control.end_request()
+            raise
 
         # One server-minted request id for the whole round trip: the open is
         # idempotent on it (ALB seam 7) and every frame's _caller carries it
@@ -253,7 +310,9 @@ class SubmitCommands(DAPConn):
 
         def _stamped(arguments: Dict[str, Any]) -> Dict[str, Any]:
             """One data request carrying the server's _caller (plan 5.3, one mint point)."""
-            prepared = caller_stamp.prepare(self, control, arguments, correlation_id=correlation_id, params=params)
+            prepared = caller_stamp.prepare(
+                self, control, arguments, correlation_id=correlation_id, params=params, caller=caller
+            )
             return self._data_request(prepared)
 
         async def _round_trip() -> Dict[str, Any]:
@@ -283,7 +342,11 @@ class SubmitCommands(DAPConn):
                 rung=control.rung or '',
                 team=team,
                 version=version,
+                app_id=control.app_id,
             )
+            # The tree is the round trip's binding's on the engine: it is
+            # final when the binding ends (R327)
+            task.bind_tree(correlation_id, trace_id)
             control.stats.totalCount += 1
             succeeded = False
             try:
@@ -313,25 +376,46 @@ class SubmitCommands(DAPConn):
         # or fails. A caller that wants a bound streams through its own pipe
         # and cancels it. The binding is the control's on the engine from
         # before its open to after its close (plan 5.7), including a cleanup
-        # close the bounded wait gave up on, which still runs on the engine
+        # close the bounded wait gave up on, which still runs on the engine.
+        # It is admitted with no await since the wait for running, so a
+        # restart that moved the control meanwhile refuses it (send again)
+        # instead of racing the drain of the engine it resolved
         closing: Dict[str, Optional[asyncio.Future]] = {'close': None}
-        task.admit_binding(correlation_id, control.key)
         try:
-            return await _round_trip()
+            # The control was resolved, and its engine started, for the
+            # snapshot session: one replaced meanwhile is refused here, as a
+            # refused admission is, before the binding or any frame (R314)
+            if session is not None:
+                require_session(self, epoch, _SESSION_CHANGED)
+            self._server.admit_binding(control, task, correlation_id, caller)
+            # In flight from the open's send to the close's answer: the
+            # engine's CPU meanwhile is billable work (R190), as a streamed
+            # pipe's frames are (cmd_data's forward)
+            with task.request_in_flight(control.key):
+                return await _round_trip()
         finally:
             pending = closing['close']
             if pending is not None and not pending.done():
 
                 def _closed(done: asyncio.Future) -> None:
-                    """The close the wait gave up on finished: its binding ends now."""
+                    """The close the wait gave up on finished: its binding ends now, and with it a drain it held."""
+                    # Step 1: the close's own failure was reported when the wait gave up
                     if not done.cancelled():
                         done.exception()
+                    # Step 2: the binding ends; it may have been the last one
+                    # open on an engine a restart moved the control off
                     task.end_binding(correlation_id)
+                    self._server.settle_drains_soon(control)
 
                 pending.add_done_callback(_closed)
             else:
                 task.end_binding(correlation_id)
             control.end_request()
+            # The round trip may have been the last request open on an engine
+            # a restart moved the control off: that hold goes now (a cleanup
+            # close still running settles when it finishes, above)
+            if control.draining:
+                await self._server.settle_drains(control)
 
     async def _close_after_failure(self, task: Any, close: Dict[str, Any]) -> Optional[asyncio.Future]:
         """

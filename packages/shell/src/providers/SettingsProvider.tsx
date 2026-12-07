@@ -38,6 +38,12 @@
 //   wraps it over useWorkspace(); VS Code feeds it mirrored stores and
 //   injects its Connections sections. Rich sections are SELF-MANAGED
 //   (their own footer/apply semantics) and never touch the schema draft.
+//   Beside the host's own, the page merges every REGISTERED section source
+//   (registerSettingsSections), and a rich section may carry a nav count,
+//   severity and icon (a group's header totals its members' counts). The
+//   shell registers one source itself as this module loads (its import of
+//   settingsBuiltins): Agent Connections, so every host's page lists it with
+//   no app loaded first.
 // - store routing: 'host'-scoped entries read/write through the hostStore
 //   adapter (hidden entirely when the host provides none); everything else
 //   rides updateSetting into the workspace.
@@ -55,11 +61,12 @@
 //
 // =============================================================================
 
-import React, { useState, useMemo, useCallback, useEffect, useRef } from 'react';
+import React, { useState, useMemo, useCallback, useEffect, useRef, useSyncExternalStore } from 'react';
 import type { CSSProperties } from 'react';
 import { commonStyles } from '../themes/styles';
 import { ContentHeader } from '../components/content-header/ContentHeader';
 import { useWorkspace } from '../components/workspace/WorkspaceContext';
+import { getRegisteredSettingsSections, onRegisteredSettingsSectionsChanged } from '../components/workspace/settingsSections';
 import { useShellConnection } from '../connection/ConnectionContext';
 import { ConnectionManager } from '../connection/connection';
 import { labelFromKey, settingStoreOf } from '../components/workspace/settingsRegistry';
@@ -67,7 +74,8 @@ import type { RegistryEntry, RegistrySection, SettingsRegistry } from '../compon
 import type { SettingValue } from '../components/workspace/types';
 import { SidebarMenu } from '../components/sidebar-menu/SidebarMenu';
 import { Banner } from '../components/banner/Banner';
-import type { ViewMenu, ViewMenuEntry } from '../types/viewMenu';
+import type { ViewMenu } from '../types/viewMenu';
+import { buildSettingsNav } from '../components/workspace/settingsNav';
 import EnvironmentProvider from './EnvironmentProvider';
 import AccountProvider from './AccountProvider';
 import { useAuthUser } from '../hooks/useAuthUser';
@@ -76,6 +84,9 @@ import { telemetryEnabled } from '../telemetry/host';
 import { getConsentState } from '../telemetry/consentState';
 import { privacySectionVisible } from '../telemetry/consentUi';
 import { PrivacyPanel } from '../telemetry/PrivacyPanel';
+// The shell's built-in section sources (Agent Connections), registered as
+// this module, which every SettingsPage comes from, loads.
+import './settingsBuiltins';
 
 // =============================================================================
 // CONSTANTS
@@ -540,6 +551,14 @@ export interface SettingsRichSection {
 	order?: number;
 	/** Renders the section's whole pane. */
 	render: (ctx?: ISettingsRichContext) => React.ReactNode;
+	/** Count badge on the section's nav entry (absent = no badge). A group's
+	 *  header shows the sum of its members' counts while it is closed. */
+	count?: number;
+	/** 'error' draws the count badge in --rr-color-error (a group's header
+	 *  takes it when any member has it). */
+	severity?: 'error';
+	/** Leading nav icon (also the glyph the collapsed icon rail shows). */
+	icon?: React.ReactNode;
 }
 
 /** Props for {@link SettingsPage} — everything a host feeds the page. */
@@ -764,7 +783,11 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ registry, overrides,
 			.map((sec) => ({ ...sec, entries: sec.entries.filter((e) => settingStoreOf(e.schema) !== 'host') }))
 			.filter((sec) => sec.entries.length > 0);
 	}, [registry, hostStore]);
-	const richSections = extraSections ?? [];
+	// Rich sections: the host's own, then every registered source's (a pane
+	// built outside the shell reaches both hosts this way). The registry's
+	// snapshot is stable between changes, so the merge re-runs only on one.
+	const registeredSections = useSyncExternalStore(onRegisteredSettingsSectionsChanged, getRegisteredSettingsSections, getRegisteredSettingsSections);
+	const richSections = useMemo<SettingsRichSection[]>(() => [...(extraSections ?? []), ...registeredSections], [extraSections, registeredSections]);
 	const query = search.toLowerCase().trim();
 
 	// The selected section — defaults to the first, falls back when apps change
@@ -792,34 +815,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ registry, overrides,
 	}), [handleCancel]);
 
 	// ── Nav menu: sections + rich sections, group-folded and ORDERED ───────
-	// Entries sharing a group.id fold as children under one expandable parent
-	// (SidebarMenu's one-level accordion); everything else is a flat entry.
-	// Top-level position follows the declared `order` (default 100; a group
-	// sits at its lowest member's order), ties ALPHABETICAL by label — the
-	// product rule is Account, Environment Variables, Integrations,
-	// Connections, then every other category A→Z.
-	const navMenu = useMemo<ViewMenu>(() => {
-		const ranked: Array<{ entry: ViewMenuEntry; order: number }> = [];
-		const groupParents = new Map<string, { entry: ViewMenuEntry; order: number }>();
-		const add = (id: string, label: string, group?: { id: string; label: string }, order = 100): void => {
-			if (!group) {
-				ranked.push({ entry: { id, label }, order });
-				return;
-			}
-			let parent = groupParents.get(group.id);
-			if (!parent) {
-				parent = { entry: { id: `group:${group.id}`, label: group.label, children: [] }, order };
-				groupParents.set(group.id, parent);
-				ranked.push(parent);
-			}
-			parent.order = Math.min(parent.order, order);
-			parent.entry.children!.push({ id, label });
-		};
-		for (const sec of sections) add(sec.id, sec.title, sec.group, sec.order);
-		for (const rich of richSections) add(rich.id, rich.title, rich.group, rich.order);
-		ranked.sort((a, b) => a.order - b.order || a.entry.label.localeCompare(b.entry.label));
-		return { entries: ranked.map((r) => r.entry) };
-	}, [sections, richSections]);
+	// The rules (grouping, order then label, counts and icons, a group's
+	// total) live in buildSettingsNav, where they are tested.
+	const navMenu = useMemo<ViewMenu>(() => buildSettingsNav([...sections, ...richSections]), [sections, richSections]);
 
 	// Visible sections: search spans ALL sections; otherwise only the selected
 	// section renders — each nav entry is its own page.
@@ -992,6 +990,7 @@ const SettingsProvider: React.FC<ISettingsProviderProps> = ({ initialSectionId }
 	// account overlay collapsed to Profile / Billing / API Keys). Section ids
 	// are the deep-link vocabulary the legacy overlay ids map onto.
 	// Nav order (product rule): Account (10), Environment Variables (20),
+	// Agent Connections (25, the shell's registered source: settingsBuiltins),
 	// Integrations (30, VS Code), Connections (40, VS Code), then every other
 	// category at the default (100).
 	// Read per render: telemetry can switch off mid-load (its init failed). An

@@ -9,7 +9,7 @@
 	"prefix": "fs",
 	"icon": "file-system.svg",
 	"documentation": "https://docs.rocketride.ai/nodes/tool_filesystem",
-	"description": ["File Store pipeline sink. Persists incoming lane data (documents, text, tables, and streamed image/audio/video) to the account-scoped RocketRide file store (the same store exposed via the client SDK's fs_* methods).", "All writes are scoped to the task's storage anchor (the owning user's file tree for development runs, the task's team subtree for deployed runs), resolved automatically from the running task.", "For each persisted file a JSON reference {path, url?} is emitted on the json lane; the signed url is included when 'Emit download URL' is enabled."],
+	"description": ["File Store pipeline sink. Persists incoming lane data (documents, text, tables, and streamed image/audio/video) to the node storage folder (.node-storage) of the RocketRide file store (the same store exposed via the client SDK's fs_* methods).", "All writes land in the .node-storage folder of the caller's own files (for a run with no caller, of the rung it was started from), resolved by the server; nothing outside that folder is reachable.", "For each persisted file a JSON reference {path, url?} is emitted on the json lane; the signed url is included when 'Emit download URL' is enabled."],
 	"lanes": {
 		"documents": ["json"],
 		"text": ["json"],
@@ -24,7 +24,7 @@
 			"tool": false,
 			"type": "string",
 			"title": "Target directory",
-			"description": "Base directory (relative to the account file store root) that lane-written files are placed under.",
+			"description": "Base directory (relative to the .node-storage folder) that lane-written files are placed under.",
 			"default": "output/"
 		},
 		"filesystem.onConflict": {
@@ -70,7 +70,7 @@
 			"param": true,
 			"tool": false,
 			"title": "Path Whitelist",
-			"description": "Regex patterns applied to the relative path of every write using re.search semantics: a partial match anywhere in the path is enough, so a pattern like 'secret' will also match 'notsecret/file.txt'. Anchor with ^ and $ if you need a full-path match (e.g. '^docs/.*$'). If non-empty, a path must match at least one pattern. If empty, all paths under the task's storage anchor are allowed.",
+			"description": "Regex patterns applied to the relative path of every write using re.search semantics: a partial match anywhere in the path is enough, so a pattern like 'secret' will also match 'notsecret/file.txt'. Anchor with ^ and $ if you need a full-path match (e.g. '^docs/.*$'). If non-empty, a path must match at least one pattern. If empty, all paths inside the .node-storage folder are allowed.",
 			"type": "array",
 			"optional": true,
 			"minItems": 0,

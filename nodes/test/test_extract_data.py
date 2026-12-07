@@ -229,3 +229,68 @@ class TestDocumentsReachQuestion:
         assert question is not None, '_extractData should have built a Question'
         assert question.documents == [docs], f'documents should be passed to addDocuments, got {question.documents}'
         assert inst.instance.invoke.called, 'the LLM should be invoked with the built question'
+
+
+class _RecordedAnswer:
+    """Stand-in for ai.common.schema.Answer that keeps the value set on it."""
+
+    def __init__(self, expectJson=False):
+        """Start without a value."""
+        self.expectJson = expectJson
+        self.value = None
+
+    def setAnswer(self, value):
+        """Keep the value."""
+        self.value = value
+
+    def getJson(self):
+        """Return the value kept."""
+        return self.value
+
+
+def _table(rows):
+    """An LLM answer carrying the given table rows, as the node receives it in writeAnswers."""
+    answer = _RecordedAnswer(expectJson=True)
+    answer.setAnswer(rows)
+    return answer
+
+
+def _emitting(monkeypatch, node_module):
+    """An opened instance whose answers lane listens; returns it with a reader of the tables it emitted."""
+    monkeypatch.setattr(node_module, 'Answer', _RecordedAnswer)
+    inst = _make_instance(node_module)
+
+    # Only the answers lane listens; the stub and the real base alike must not raise on preventDefault
+    inst.instance.hasListener = lambda lane: lane == 'answers'
+    inst.preventDefault = lambda: None
+    inst.open(None)
+    return inst, lambda: [call.args[0].value for call in inst.instance.writeAnswers.call_args_list]
+
+
+class TestFlushMayRunMoreThanOnce:
+    """A flush emits the table built since the previous flush, once, and leaves the node ready for more."""
+
+    def test_two_flushes_emit_the_table_once_and_a_third_only_the_new_rows(self, monkeypatch, extract_data_module):
+        """Twice in a row emits once; input after that is emitted alone by the next flush."""
+        inst, emitted = _emitting(monkeypatch, extract_data_module)
+
+        # The first flush emits the table; the second has nothing new and emits nothing
+        inst.writeAnswers(_table([{'name': 'Alice'}]))
+        inst.flush()
+        inst.flush()
+        assert emitted() == [[{'name': 'Alice'}]]
+
+        # The next table starts empty: a later row goes out alone on the third flush
+        assert inst.table == []
+        inst.writeAnswers(_table([{'name': 'Bob'}]))
+        inst.flush()
+        assert emitted() == [[{'name': 'Alice'}], [{'name': 'Bob'}]]
+
+    def test_an_object_with_no_input_still_gets_its_empty_table_once(self, monkeypatch, extract_data_module):
+        """The single-flush output of an empty object is unchanged; repeating the flush adds nothing."""
+        inst, emitted = _emitting(monkeypatch, extract_data_module)
+
+        # The object's first flush emits its empty table as the node always did; a second emits nothing
+        inst.flush()
+        inst.flush()
+        assert emitted() == [[]]

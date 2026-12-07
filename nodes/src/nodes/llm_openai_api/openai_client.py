@@ -1,6 +1,13 @@
 """
 OpenAI-compatible API binding for the ChatLLM.
-Supports custom base_url for providers like Featherless, Together, Groq, Ollama, etc.
+
+Reaches any server with the OpenAI API (Featherless, Together, Groq, Ollama, a
+server of your own, ...) through the egress proxy, on the connection its
+caller's levels chose: the llm_openai_api service declares an
+``openai_compatible`` credential (the connection holds the server's URL and
+its key) and the llm_nebius preset a ``nebius`` one. The client is aimed at
+the connection's proxy URL with a placeholder key, and the proxy sends each
+request to the connection's server with its key written in.
 """
 
 import re
@@ -10,6 +17,8 @@ from typing import Any, Dict, Iterator, Tuple
 from pydantic import PrivateAttr
 from rocketlib import warning
 from ai.common.chat import ChatBase, UNBOUND_MODEL
+from ai.common.egress_chat import EgressChat
+from ai.egress.client import Credential
 from langchain_openai import ChatOpenAI as _LangChainChatOpenAI
 from openai import APIError, APIStatusError, AuthenticationError, RateLimitError, APIConnectionError
 
@@ -174,40 +183,41 @@ class ChatOpenAI(_LangChainChatOpenAI):
         yield from chunks
 
 
-class Chat(ChatBase):
+class Chat(EgressChat, ChatBase):
     """
-    Create an OpenAI-compatible API chat bot with custom base_url support.
+    Create an OpenAI-compatible API chat bot on the node's connection.
+
+    One ``ChatOpenAI`` aimed at the egress proxy for the node's connection; the
+    model, its output window and the temperature are the call's
+    (``call_kwargs``). The chat holds no key: the proxy writes the
+    connection's own in.
     """
 
     _llm: ChatOpenAI
 
     SUPPORTS_NATIVE_TOOLS = True
 
-    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any]):
+    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any], credential: Credential):
         """
         Initialize the OpenAI-compatible chat bot.
+
+        Args:
+            provider: The node's logical type (llm_openai_api, or the llm_nebius preset).
+            connConfig: The control's resolved configuration.
+            bag: The endpoint bag.
+            credential: The node's connection at the egress proxy
+                (``self.server.credential()`` in the IGlobal); its ``url`` is
+                the server's API base at the proxy.
         """
         # Init the base
         super().__init__(provider, connConfig, bag)
 
-        # Get the nodes configuration
-        config = self._config
+        # The connection and the two clients every SDK client sends through
+        self._egress_begin(credential)
 
-        # Get the api key and base url
-        apikey = config.get('apikey')
-        base_url = config.get('base_url') or None
-
-        # Build kwargs for ChatOpenAI: one client for every call, each request
-        # binds its model, max_tokens and temperature (call_kwargs)
-        kwargs = {
-            'model': UNBOUND_MODEL,
-            'api_key': apikey,
-        }
-        if base_url:
-            kwargs['base_url'] = base_url
-
-        # Get the llm
-        self._llm = ChatOpenAI(**kwargs)
+        # Get the llm: one client for every call, each request binds its
+        # model, max_tokens and temperature (call_kwargs)
+        self._llm = ChatOpenAI(model=UNBOUND_MODEL, **self._chat_openai_kwargs())
 
     def call_kwargs(self) -> Dict[str, Any]:
         """

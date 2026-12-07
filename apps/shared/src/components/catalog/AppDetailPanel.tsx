@@ -13,11 +13,12 @@ import remarkGfm from 'remark-gfm';
 import rehypeRaw from 'rehype-raw';
 import rehypeSanitize from 'rehype-sanitize';
 import { ChevronLeft, Check } from 'lucide-react';
-import { Banner, getShellApi } from 'shell';
+import { Banner, getShellApi, readmeImageAllowed } from 'shell';
 import type { AppManifestEntry } from 'shell';
 import { iconOf, type ICatalogPalette } from './palette';
-import { entryLabel, isAgentEntry } from './agentEntry';
+import { canLaunchEntry, entryLabel, isAgentEntry, type LaunchSurface } from './agentEntry';
 import { agentApi, type AgentApi, type ApiRow } from './agentApi';
+import { costStatOf } from './costPer1k';
 import EndpointInfoModal from '../../tools/pipelines/components/pipeline-actions/EndpointInfoModal';
 import { mintEndpointKey } from '../../tools/pipelines/components/pipeline-actions/endpointKey';
 import { openToolLabel } from '../../tools/pipelines/components/pipeline-actions/openTool';
@@ -227,12 +228,15 @@ export const AppDetailPanel: React.FC<AppDetailPanelProps> = ({
 	const [endpointRow, setEndpointRow] = useState<ApiRow | null>(null);
 	useEffect(() => { if (!open) setEndpointRow(null); }, [open, agentAddress]);
 	// A chat or dropper source opens in its app, bound to the source's address:
-	// the dialog's Open button, as the editors' dialog has it
+	// the dialog's Open button, as the editors' dialog has it. A host whose
+	// shell cannot carry the binding (canLaunchEntry: it predates agents)
+	// would open the app unbound, so it is offered no Open button
 	const endpointTool = useMemo(() => {
+		if (!app || !canLaunchEntry(getShellApi() as LaunchSurface, app)) return undefined;
 		const info = endpointRow ? publishedSourceEndpoint(endpointRow) : null;
 		const appId = info?.['open-tool'];
 		return appId && info?.nodeId && info.address ? { appId, nodeId: info.nodeId, address: info.address, label: openToolLabel(appId, info['button-text']) } : undefined;
-	}, [endpointRow]);
+	}, [endpointRow, app]);
 	const openTool = useCallback((appId: string, address: string) => {
 		ConnectionManager.getInstance().emit('shell:switchApp', { appId, params: { pipe: address } });
 	}, []);
@@ -274,11 +278,15 @@ export const AppDetailPanel: React.FC<AppDetailPanelProps> = ({
 	const pricingLabel = (mode ?? 'free') === 'free' ? 'Free' : mode === 'paywall' ? 'Free · Premium Features' : 'Subscription';
 
 	// Stats bar items
-	const stats: { label: string; value: string }[] = [
+	const stats: { label: string; value: string; caption?: string; title?: string }[] = [
 		// An agent (a published pipeline) reads "Agent" whatever its categories say.
 		{ label: 'CATEGORY',  value: entryLabel(app) ?? '—' },
 		{ label: 'DEVELOPER', value: app.publisher || 'Unknown' },
 	];
+	// Cost per 1,000 requests: only when the catalog sent the average (enough
+	// usage from enough customers); the stat is left out otherwise.
+	const costStat = costStatOf(app.costPer1k);
+	if (costStat) stats.push(costStat);
 
 	// Panel container style
 	const panelStyle: CSSProperties = {
@@ -324,6 +332,7 @@ export const AppDetailPanel: React.FC<AppDetailPanelProps> = ({
 				onOpenTool={openTool}
 				onCreateEndpointKey={createEndpointKey}
 				params={exampleParams}
+				{...(endpointRow?.lanes ? { lanes: endpointRow.lanes } : {})}
 			/>
 
 			{/* Panel */}
@@ -411,13 +420,18 @@ export const AppDetailPanel: React.FC<AppDetailPanelProps> = ({
 					borderBottom: `1px solid ${t.border}`,
 				}}>
 					{stats.map((stat) => (
-						<div key={stat.label} style={{ textAlign: 'center' }}>
+						<div key={stat.label} style={{ textAlign: 'center' }} title={stat.title}>
 							<div style={{ fontSize: 10, fontWeight: 700, color: t.textMuted, letterSpacing: 0.5, textTransform: 'uppercase' }}>
 								{stat.label}
 							</div>
 							<div style={{ fontSize: 14, fontWeight: 600, color: t.textPri, marginTop: 4 }}>
 								{stat.value}
 							</div>
+							{stat.caption && (
+								<div style={{ fontSize: 11, color: t.textMuted, marginTop: 2 }}>
+									{stat.caption}
+								</div>
+							)}
 						</div>
 					))}
 				</div>
@@ -437,10 +451,21 @@ export const AppDetailPanel: React.FC<AppDetailPanelProps> = ({
 									return readmeBase + url.replace(/^\.\//, '');
 								}}
 								components={{
-									/* Images scale to fit the panel */
-									img: ({ node: _node, ...props }) => (
-										<img {...props} style={{ maxWidth: '100%', height: 'auto', borderRadius: 8 }} />
-									),
+									/* Images scale to fit the panel. A third party wrote this README, so an
+									   image loads only from our artifact store or inline (readmeImageAllowed,
+									   the shell's rule); any other shows its alt text, since a remote image
+									   would tell its host who opened the listing. */
+									img: ({ node: _node, src, alt, ...props }) =>
+										readmeImageAllowed(typeof src === 'string' ? src : undefined) ? (
+											<img {...props} src={src} alt={alt} style={{ maxWidth: '100%', height: 'auto', borderRadius: 8 }} />
+										) : (
+											<span title="Image not loaded" style={{ border: `1px dashed ${t.border}`, borderRadius: 3, padding: '0 4px', fontSize: 12, color: t.textSec }}>
+												{alt || 'image'}
+											</span>
+										),
+									/* A <source>'s srcset is not vetted candidate by candidate: dropped, so a
+									   <picture> falls back to its checked <img> */
+									source: () => null,
 									/* Tables get horizontal scroll and themed borders */
 									table: ({ node: _node, ...props }) => (
 										<div style={{ overflowX: 'auto', margin: '12px 0' }}>

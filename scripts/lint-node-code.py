@@ -55,6 +55,53 @@ directory and never imports it. One check per rule of the contract:
                    package: a node never reaches past its own objects.
   glb-pipetype     any ``.glb`` or ``.pipeType`` read: the node's identity is
                    ``self.config.node`` (plan 5.6.4).
+  state-key        a state key the node names statically (a string literal, a
+                   module constant spelled from literals, or the known start
+                   of an f-string or a ``+``) in ``self.state.<op>(...)`` or
+                   ``self.state.at(...).<op>(...)`` that does not start with
+                   one of the node's own providers and a dot: every node of
+                   a scope shares one pool of keys, so a key is named
+                   ``<provider>.<key>``. A key built at run time is not checked.
+  closing-hook     a node instance class defining ``closing``: the hook is
+                   named ``flush`` (the engine reaches ``closing`` only as the
+                   older name of the same hook).
+  flush-release    a release inside a node's ``flush``, or in a method it calls
+                   through ``self.<m>()``: closing a file, connection or client,
+                   stopping a process or thread, deleting a temporary file or
+                   folder, ``del self.<attr>``. ``flush`` may run more than once
+                   per object; releases belong in ``close``, which always runs.
+                   A line whose comment carries ``# flush-release-ok: <why>``,
+                   with a reason, is exempt.
+  close-unguarded  a release call in a node's ``close`` (or a method it calls
+                   through ``self.<m>()``) that no ``try``/``except`` guards:
+                   a ``close`` that raises skips its own releases after the
+                   raise and fails the object's close (the nodes after it
+                   still close), so each release is guarded and its failure
+                   logged. A guard's handler catches the release's failure
+                   (not only exceptions no release raises, such as
+                   ``ValueError``) and raises nothing; a handler naming a
+                   name spelled like one of those that may be a library's own
+                   (``client_errors.ValueError``, or one the module or method
+                   imports from anywhere but ``builtins``) leaves its try
+                   unguarded when it raises, and passes the failure on to the
+                   next handler when it does not.
+  model-load       an import of a model library or tensor runtime (``torch``,
+                   ``transformers``, ``mediapipe``, ``kokoro`` and the rest of
+                   ``MODEL_LIBRARIES``, by ``import``, ``from ... import``,
+                   ``importlib.import_module`` or ``__import__``), or a
+                   ``from_pretrained`` call on anything not imported from
+                   ``ai.common.models``: a model loads only through
+                   ``ai.common.models``, which keeps one copy per process and
+                   runs it on the model server when one is configured (R27).
+  other-node-import  an import of another node's code (``nodes.<other>``, or a
+                   relative import that climbs out of the node's package).
+                   Code two nodes share lives in ``nodes.core`` or
+                   ``ai.common``.
+  unsupported-construct  a ``match`` statement or a ``try`` with ``except*``
+                   anywhere in node code, and a function, lambda or class
+                   defined in a node's ``close`` or a method it calls through
+                   ``self.<m>()``: the rules above do not follow them, so each
+                   is refused instead of modelled.
 
 The checks are best-effort static analysis: they refuse the patterns, they do
 not prove their absence. The runtime half is the two-replica test (plan 4.3).
@@ -67,9 +114,10 @@ import ast
 import json
 import re
 import sys
+import tokenize
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, FrozenSet, Iterable, Iterator, List, Optional, Set
+from typing import AbstractSet, Dict, FrozenSet, Iterable, Iterator, List, Optional, Set
 
 # =============================================================================
 # Vocabulary
@@ -142,6 +190,9 @@ IDENTITY_SAFE_CALLS = {
 #: The doors whose identity the server stamps (plan 5.7).
 DOOR_NAMES = {'state', 'files'}
 
+#: The ``self.state`` methods whose first argument is a state key.
+STATE_KEY_METHODS = {'get', 'put', 'delete', 'incr', 'lock'}
+
 #: Name words of a beginGlobal call that opens something (a connection, a client, a worker).
 OPENER_WORDS = {
     'connect',
@@ -176,6 +227,106 @@ VALUE_TYPES = {
 
 #: Class names whose body the class-mutable rule inspects.
 NODE_CLASSES = ('IGlobal', 'IInstance')
+
+#: Name endings of a node's instance class, or of the class it is built on, for
+#: the flush and close rules (``IInstance``, a shared ``MediaInstance``, ``IInstanceBase``).
+INSTANCE_CLASS_ENDINGS = ('Instance', 'InstanceBase')
+
+#: Methods whose call releases what a node holds, on any receiver: a file, a
+#: connection or a client, a process or a thread, a lock, a temporary file or folder.
+RELEASE_METHODS = {
+    'close',
+    'disconnect',
+    'shutdown',
+    'terminate',
+    'kill',
+    'stop',
+    'release',
+    'unlink',
+    'rmdir',
+    'cleanup',
+}
+
+#: Functions that delete files or folders, read only on the module that owns
+#: them (``os.remove``, never a list's ``remove``).
+RELEASE_FUNCTIONS = {'os': {'remove', 'removedirs', 'rmdir', 'unlink'}, 'shutil': {'rmtree'}}
+
+#: The same functions called by a bare imported name.
+RELEASE_NAMES = {'rmtree'}
+
+#: Model libraries and tensor runtimes no node imports (model-load): a model loads only through
+#: ai.common.models (R27), and a tensor runtime is what an engine with a model server never loads.
+#: spaCy is absent on purpose: preprocessor_langchain's small pipeline runs on thinc/numpy, no tensor runtime.
+MODEL_LIBRARIES = frozenset(
+    {
+        'accelerate',
+        'ctranslate2',
+        'cupy',
+        'diffusers',
+        'doctr',
+        'easyocr',
+        'faster_whisper',
+        'gliner',
+        'jax',
+        'keras',
+        'kokoro',
+        'mediapipe',
+        'onnxruntime',
+        'rfdetr',
+        'sentence_transformers',
+        'surya',
+        'tensorflow',
+        'timm',
+        'torch',
+        'torchaudio',
+        'torchvision',
+        'transformers',
+        'ultralytics',
+        'whisper',
+    }
+)
+
+#: Built-in exceptions a release does not raise. An ``except`` naming only these
+#: (``except ValueError``) lets a release's own failure (an ``OSError``, a driver's
+#: error) through, so it guards nothing for close-unguarded.
+NOT_RELEASE_FAILURES = frozenset(
+    {
+        'ArithmeticError',
+        'AssertionError',
+        'AttributeError',
+        'FloatingPointError',
+        'GeneratorExit',
+        'ImportError',
+        'IndexError',
+        'KeyError',
+        'KeyboardInterrupt',
+        'LookupError',
+        'ModuleNotFoundError',
+        'NameError',
+        'NotImplementedError',
+        'OverflowError',
+        'RecursionError',
+        'StopAsyncIteration',
+        'StopIteration',
+        'SyntaxError',
+        'SystemExit',
+        'TypeError',
+        'UnboundLocalError',
+        'UnicodeDecodeError',
+        'UnicodeEncodeError',
+        'UnicodeError',
+        'UnicodeTranslateError',
+        'ValueError',
+        'ZeroDivisionError',
+    }
+)
+
+#: The comment that exempts one line from flush-release; a reason must follow it.
+FLUSH_RELEASE_OK = '# flush-release-ok:'
+
+#: Statements the rules that follow statements in order never look inside, by AST class name, with what
+#: to write instead: each is refused as unsupported-construct (``TryStar`` is ``except*``, Python 3.11+).
+UNSUPPORTED_STATEMENTS = {'Match': 'match statements; use if/elif', 'TryStar': 'except*; use except'}
 
 
 # =============================================================================
@@ -292,6 +443,28 @@ def param_names(node_dir: Path) -> Set[str]:
     return names
 
 
+def provider_names(node_dir: Path) -> Set[str]:
+    """
+    Return the providers the node's services*.json declare: each ``protocol`` up to its ``:``.
+
+    The provider is how the engine names the node (``config.node.provider``),
+    and a node package may declare several.
+    """
+    providers: Set[str] = set()
+    for f in sorted(node_dir.rglob('services*.json')):
+        # Step 1: one definition; an unreadable file declares nothing
+        try:
+            service = json.loads(strip_jsonc(f.read_text(encoding='utf-8')))
+        except (OSError, ValueError):
+            continue
+
+        # Step 2: its protocol, as the node store reads it ('anomaly_detector://' -> 'anomaly_detector')
+        protocol = service.get('protocol') if isinstance(service, dict) else None
+        if isinstance(protocol, str) and protocol.split(':', 1)[0]:
+            providers.add(protocol.split(':', 1)[0])
+    return providers
+
+
 # =============================================================================
 # AST helpers
 # =============================================================================
@@ -391,16 +564,59 @@ def own_nodes(scope: ast.AST) -> Iterator[ast.AST]:
             todo.extend(ast.iter_child_nodes(sub))
 
 
+def comprehension_targets(scope: ast.AST) -> Set[int]:
+    """The ids of the names a comprehension's ``for`` binds under ``scope``: each binds only inside the comprehension."""
+    return {id(name) for sub in ast.walk(scope) if isinstance(sub, ast.comprehension) for name in ast.walk(sub.target)}
+
+
+def comprehension_bound(scope: ast.AST) -> Dict[int, Set[str]]:
+    """
+    For each node inside a comprehension under ``scope``, the names that comprehension's ``for`` clauses bind there.
+
+    A comprehension's targets bind only inside it, so a read of one of those
+    names there is the comprehension's own value, never the module's of that
+    spelling. Its first iterable runs in the enclosing scope, so the nodes of
+    that iterable are left out. A node inside nested comprehensions has the
+    names of each.
+    """
+    bound: Dict[int, Set[str]] = {}
+    for comp in own_nodes(scope):
+        # Step 1: a comprehension and the names all its for clauses bind
+        if not isinstance(comp, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+            continue
+        # (only the names a target binds: ``for KEY[0] in ...`` reads KEY, it binds nothing)
+        names = set().union(*(_bound_names(gen.target) for gen in comp.generators))
+
+        # Step 2: every node it runs in its own scope: the element (or key and value), every target (a target
+        # like ``KEY[KEY.get('n')]`` evaluates there), the conditions and every iterable after the first
+        inside: List[ast.AST] = [getattr(comp, field) for field in ('elt', 'key', 'value') if hasattr(comp, field)]
+        for index, gen in enumerate(comp.generators):
+            inside.append(gen.target)
+            inside.extend(gen.ifs)
+            if index:
+                inside.append(gen.iter)
+        for root in inside:
+            for node in ast.walk(root):
+                bound.setdefault(id(node), set()).update(names)
+    return bound
+
+
 def local_names(func: ast.AST) -> Set[str]:
     """Return the names ``func`` binds in its own scope: parameters, assignments, imports, defs."""
+    # Step 1: its parameters
     names: Set[str] = set()
     args = func.args
     for a in args.posonlyargs + args.args + args.kwonlyargs + [args.vararg, args.kwarg]:
         if a is not None:
             names.add(a.arg)
+
+    # Step 2: every name its own body binds; a comprehension's target binds only inside the comprehension,
+    # so it does not hide the module's name of that spelling from the rest of the function (a read inside
+    # the comprehension is its own: comprehension_bound)
+    inner = comprehension_targets(func)
     declared: Set[str] = set()
     for sub in own_nodes(func):
-        if isinstance(sub, ast.Name) and isinstance(sub.ctx, (ast.Store, ast.Del)):
+        if isinstance(sub, ast.Name) and isinstance(sub.ctx, (ast.Store, ast.Del)) and id(sub) not in inner:
             names.add(sub.id)
         elif isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             names.add(sub.name)
@@ -408,6 +624,8 @@ def local_names(func: ast.AST) -> Set[str]:
             names.update((a.asname or a.name).split('.')[0] for a in sub.names)
         elif isinstance(sub, ast.Global):
             declared.update(sub.names)
+
+    # Step 3: a name declared global is the module's, not this scope's
     return names - declared
 
 
@@ -521,7 +739,8 @@ def identity_taint(func: ast.AST) -> Dict[int, FrozenSet[str]]:
     loop body is followed until the taint at its head stops growing (a
     ``break`` skips the loop's ``else``), an exception handler sees every state
     its try body passed through, and a ``finally`` also every state an
-    ``else`` or a handler passed through.
+    ``else`` or a handler passed through. A ``match`` and a ``try`` with
+    ``except*`` are not followed: unsupported-construct refuses each.
 
     Returns:
         The taint in effect BEFORE each node of the function's own statements
@@ -557,10 +776,14 @@ def identity_taint(func: ast.AST) -> Dict[int, FrozenSet[str]]:
         return states
 
     def statement(stmt: ast.stmt, tainted: Set[str]) -> Set[str]:
-        # Step 1: a nested definition is its own scope; it rebinds its name
+        """Mark the taint before each node ``stmt`` runs; return the taint after it."""
+        # Step 1: a nested definition is its own scope; it rebinds its name. A match or a try with except*
+        # is refused on its own (unsupported-construct), so it is not followed and changes nothing here
         if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             mark(stmt.decorator_list, tainted)
             return tainted - {stmt.name}
+        if type(stmt).__name__ in UNSUPPORTED_STATEMENTS:
+            return tainted
 
         # Step 2: compound statements: their header runs before the body
         if isinstance(stmt, ast.If):
@@ -596,7 +819,7 @@ def identity_taint(func: ast.AST) -> Dict[int, FrozenSet[str]]:
                 mark([item.context_expr, item.optional_vars], tainted)
                 tainted = bind(_bound_names(item.optional_vars), item.context_expr, tainted)
             return block(stmt.body, tainted)
-        if isinstance(stmt, ast.Try) or type(stmt).__name__ == 'TryStar':
+        if isinstance(stmt, ast.Try):
             body = block(stmt.body, set(tainted))
             # An exception can leave the body before any of its nodes: a
             # handler sees every state the body passed through, not just its
@@ -616,13 +839,6 @@ def identity_taint(func: ast.AST) -> Dict[int, FrozenSet[str]]:
             if stmt.finalbody:
                 block(stmt.finalbody, exceptional | merged)
             return block(stmt.finalbody, merged)
-        if isinstance(stmt, ast.Match):
-            mark([stmt.subject], tainted)
-            merged = set(tainted)
-            for case in stmt.cases:
-                mark([case.guard], tainted)
-                merged |= block(case.body, set(tainted))
-            return merged
 
         # Step 3: a simple statement runs with the taint before it, then binds;
         # a break or continue hands its state to its loop and ends the block
@@ -758,8 +974,9 @@ def alias_flow(
     with those exceptional states as well as the normal exits, while only the
     normal exits flow past the ``try`` and an exception leaving it carries the
     state its ``finally`` left; a plain rebinding on the straight line ends
-    the alias. Nested function and class bodies do not run
-    here. ``trace``, when given, receives the set after every statement.
+    the alias. Nested function and class bodies do not run here, and a
+    ``match`` or a ``try`` with ``except*`` is not walked: unsupported-construct
+    refuses each. ``trace``, when given, receives the set after every statement.
 
     Limits (a static pass, not an interpreter): only plain names alias; an
     alias stored in an attribute, a container or passed through a call is not
@@ -767,18 +984,26 @@ def alias_flow(
     ``finally``, after each of its own statements: one raised by its first
     statement before that statement binds is not modelled).
     """
+    # Step 1: a copy, so the caller's set is never changed under it
     aliases = set(aliases)
 
     def walk(stmts: List[ast.stmt], state: Set[str]) -> Set[str]:
+        """Walk a nested block from ``state`` with this walk's source test, scan and trace."""
         return alias_flow(stmts, state, is_source, scan, trace)
 
+    # Step 2: each statement in execution order; a nested definition runs nothing where it stands, and a
+    # match or a try with except* is refused on its own (unsupported-construct), so it is not walked
     for stmt in body:
         if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             continue
+        if type(stmt).__name__ in UNSUPPORTED_STATEMENTS:
+            continue
         if isinstance(stmt, ast.If):
+            # A branch: its test runs first, and a name aliases after the join if either arm leaves it so
             scan(stmt.test, aliases)
             aliases = walk(stmt.body, aliases) | walk(stmt.orelse, aliases)
         elif isinstance(stmt, (ast.For, ast.AsyncFor, ast.While)):
+            # A loop: its header runs once before the first pass, the body zero or more times, then the else
             is_for = isinstance(stmt, (ast.For, ast.AsyncFor))
             scan(stmt.iter if is_for else stmt.test, aliases)
             entry = set(aliases)
@@ -792,16 +1017,22 @@ def alias_flow(
                 scan(stmt.test, entry)
             aliases = walk(stmt.orelse, entry)
         elif isinstance(stmt, (ast.With, ast.AsyncWith)):
+            # A with: each context expression runs, and its target, bound to what entering returned, aliases nothing
             for item in stmt.items:
                 scan(item.context_expr, aliases)
                 if item.optional_vars is not None:
                     aliases -= set(assigned_names(item.optional_vars))
             aliases = walk(stmt.body, aliases)
-        elif isinstance(stmt, (ast.Try, getattr(ast, 'TryStar', ast.Try))):
+        elif isinstance(stmt, ast.Try):
             # A handler may start from any point the body reached, not only its entry or end
             points: List[Set[str]] = [set(aliases)]
             after = alias_flow(stmt.body, aliases, is_source, scan, points)
             anywhere = set().union(after, *points)
+
+            # A handler's type is evaluated as an exception reaches it: with any state the body passed through
+            for handler in stmt.handlers:
+                if handler.type is not None:
+                    scan(handler.type, anywhere)
 
             # The else arm and the handlers can raise too: their points are exceptional states as well
             raised: List[Set[str]] = list(points)
@@ -820,10 +1051,6 @@ def alias_flow(
             if trace is not None:
                 trace.extend(leaving + [ended])
             aliases = walk(stmt.finalbody, normal)
-        elif isinstance(stmt, ast.Match):
-            scan(stmt.subject, aliases)
-            outs = [aliases] + [walk(case.body, aliases) for case in stmt.cases]
-            aliases = set().union(*outs)
         else:
             # A simple statement: its reads run before its bindings.
             scan(stmt, aliases)
@@ -835,8 +1062,11 @@ def alias_flow(
                         aliases.add(t.id)
                     else:
                         aliases.discard(t.id)
+        # The state after this statement, for a caller that traces every point
         if trace is not None:
             trace.append(set(aliases))
+
+    # Step 3: what may alias a source once the block has run
     return aliases
 
 
@@ -864,20 +1094,443 @@ def opens(value: ast.AST, tainted: Set[str]) -> bool:
     return bool(words & OPENER_WORDS)
 
 
+def is_instance_class(cls: ast.ClassDef) -> bool:
+    """True for a node's instance class: named like one (``IInstance``) or built on one (``IInstanceBase``)."""
+    # Step 1: the class's own name and the plain names of its bases
+    names = [cls.name]
+    for base in cls.bases:
+        if isinstance(base, ast.Name):
+            names.append(base.id)
+        elif isinstance(base, ast.Attribute):
+            names.append(base.attr)
+
+    # Step 2: any of them ending like an instance class makes this one
+    return any(name.endswith(INSTANCE_CLASS_ENDINGS) for name in names)
+
+
+def released(node: ast.AST, deletes: bool = True) -> Optional[str]:
+    """
+    Name the release ``node`` performs, or None.
+
+    A call of a release method on any receiver (``f.close()``, ``proc.kill()``),
+    of a deleting function on its module (``os.remove()``, ``shutil.rmtree()``)
+    or by its bare imported name (``rmtree()``); with ``deletes``, also
+    ``del self.<attr>``.
+    """
+    # Step 1: dropping one of the node's own attributes
+    if isinstance(node, ast.Delete):
+        if not deletes:
+            return None
+        for target in node.targets:
+            if isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name) and target.value.id == 'self':
+                return f'del self.{target.attr}'
+        return None
+
+    # Step 2: a call, judged by what it calls; a module function only on its own module
+    if not isinstance(node, ast.Call):
+        return None
+    func = node.func
+    if isinstance(func, ast.Attribute):
+        owner = func.value.id if isinstance(func.value, ast.Name) else None
+        if func.attr in RELEASE_FUNCTIONS.get(owner, ()):
+            return f'{owner}.{func.attr}()'
+        if func.attr in RELEASE_METHODS:
+            return f'.{func.attr}()'
+    elif isinstance(func, ast.Name) and func.id in RELEASE_NAMES:
+        return f'{func.id}()'
+    return None
+
+
+def line_comments(path: Path) -> Dict[int, str]:
+    """The comment each line of a source file ends in, by line number; a ``#`` inside a string is no comment."""
+    # Step 1: the file's own tokens, so a string that holds a ``#`` is read as the string it is
+    with path.open(encoding='utf-8') as source:
+        tokens = list(tokenize.generate_tokens(source.readline))
+
+    # Step 2: each comment token, by the line it is on
+    return {token.start[0]: token.string for token in tokens if token.type == tokenize.COMMENT}
+
+
+def self_method_called(node: ast.AST, methods: Dict[str, ast.AST]) -> Optional[str]:
+    """Return the same-class method ``node`` calls through ``self.<m>()``, else None."""
+    if (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and isinstance(node.func.value, ast.Name)
+        and node.func.value.id == 'self'
+        and node.func.attr in methods
+    ):
+        return node.func.attr
+    return None
+
+
+def handler_types(handler: ast.ExceptHandler) -> Optional[List[str]]:
+    """The names of the exceptions ``handler`` catches, as written (``psycopg2.Error``), None for all."""
+    # Step 1: a bare ``except:`` catches everything
+    if handler.type is None:
+        return None
+
+    # Step 2: one type or a tuple of them, each as written, so a qualified name is never read as a built-in
+    named = handler.type.elts if isinstance(handler.type, ast.Tuple) else [handler.type]
+    names = []
+    for node in named:
+        if isinstance(node, ast.Name):
+            names.append(node.id)
+        elif isinstance(node, ast.Attribute):
+            names.append(ast.unparse(node))
+        else:
+            return None  # a type computed at run time: it may catch anything
+    return names
+
+
+def guards_releases(handlers: List[ast.ExceptHandler], imported: AbstractSet[str] = frozenset()) -> bool:
+    """
+    Whether a ``try`` with ``handlers`` contains a release's failure raised in its body.
+
+    A release's failure is of a type no static check can name (an ``OSError``,
+    a driver's or an SDK's own error), so a handler may receive one unless
+    every type it names is a built-in exception no release raises
+    (``NOT_RELEASE_FAILURES``). Python hands an exception to the first
+    handler that matches it, so the first handler that surely may receive the
+    failure (one catching everything, or naming another type) decides: it
+    contains it when it raises nothing, and one with a ``raise`` in it, a
+    re-raise included, lets the failure out of ``close`` again whatever a
+    later handler would have done.
+
+    A name spelled like one of those built-ins that may be a library's own
+    error (qualified, ``client_errors.ValueError``, or bound by an import in
+    the file, ``from client_errors import ValueError``) cannot be told apart
+    from the built-in: a handler naming only such names and listed built-ins
+    may receive the failure or not. Re-raising, it may let the failure out,
+    so the try guards nothing; raising nothing, it contains the failure if it
+    receives it and passes it on if not, so the next handler decides.
+
+    Args:
+        handlers: The try's handlers, in order.
+        imported: The names the file binds by import (a bare name among them
+            that spells a listed built-in may be a library's own error).
+    """
+    for handler in handlers:
+        names = handler_types(handler)
+        raises = any(isinstance(sub, ast.Raise) for statement in handler.body for sub in _own_walk(statement))
+
+        # Step 1: a handler catching everything receives the failure and decides
+        if names is None:
+            return not raises
+
+        # Step 2: each type named: a listed built-in, a name that may be one or a library's own, or another
+        ambiguous = [
+            name
+            for name in names
+            if ('.' in name and name.rsplit('.', 1)[1] in NOT_RELEASE_FAILURES)
+            or (name in imported and name in NOT_RELEASE_FAILURES)
+        ]
+        builtin = [name for name in names if name in NOT_RELEASE_FAILURES and name not in imported]
+
+        # Step 3: another type may be the release's failure: this handler decides, containing it unless it raises
+        if len(ambiguous) + len(builtin) < len(names):
+            return not raises
+
+        # Step 4: one that may be a library's own error, re-raising, may let the failure out: no guard
+        if ambiguous and raises:
+            return False
+
+        # Step 5: otherwise the failure is contained here or passes on: the next handler decides
+
+    # Step 6: no handler surely receives a release's failure, so it may leave the try
+    return False
+
+
+def imported_names(scope: ast.AST) -> Set[str]:
+    """
+    The names the imports of ``scope``'s own body bind (not a nested function's or class's).
+
+    A name imported from ``builtins`` is the built-in itself, so it is left out:
+    only an import from elsewhere may stand for a library's own exception.
+    """
+    return {
+        (alias.asname or alias.name).split('.')[0]
+        for sub in own_nodes(scope)
+        if isinstance(sub, (ast.Import, ast.ImportFrom))
+        and not (isinstance(sub, ast.ImportFrom) and sub.module == 'builtins' and not sub.level)
+        for alias in sub.names
+    }
+
+
+def _imports_by_name(func: ast.AST, aliases: AbstractSet[str] = frozenset()) -> bool:
+    """
+    Whether a call's function imports a module named by a string.
+
+    ``importlib.import_module`` (through any name the module is bound to),
+    ``__import__``, ``import_module``, and each of ``aliases``: the names a
+    ``from importlib import import_module as <name>`` binds.
+    """
+    if isinstance(func, ast.Name):
+        return func.id in ('__import__', 'import_module') or func.id in aliases
+    return isinstance(func, ast.Attribute) and func.attr == 'import_module'
+
+
+def _dotted(expr: ast.AST) -> str:
+    """``a.b.c`` for a chain of attributes on a name; '' for any other expression."""
+    parts: List[str] = []
+    while isinstance(expr, ast.Attribute):
+        parts.append(expr.attr)
+        expr = expr.value
+    if not isinstance(expr, ast.Name):
+        return ''
+    parts.append(expr.id)
+    return '.'.join(reversed(parts))
+
+
+def _is_models_module(name: str) -> bool:
+    """Whether ``name`` is ``ai.common.models`` or a module inside it."""
+    return name == 'ai.common.models' or name.startswith('ai.common.models.')
+
+
+def facade_bindings(scope: ast.AST) -> Dict[str, str]:
+    """
+    What each name the imports of ``scope``'s own body bind stands for, for the model-load rule.
+
+    ``facade``: a name imported from ai.common.models (``from ai.common.models import CLIPModel``).
+    ``facade-module``: ai.common.models itself, or a module inside it, under a name
+    (``import ai.common.models as models``, ``from ai.common import models``).
+    ``ai-package``: the ``ai`` an ``import ai.common.models`` binds; only a chain that
+    goes on through ``ai.common.models.`` reaches a facade through it.
+    ``other``: anything else.
+    """
+    found: Dict[str, str] = {}
+    for sub in own_nodes(scope):
+        if isinstance(sub, ast.ImportFrom):
+            module = '' if sub.level else (sub.module or '')
+            for alias in sub.names:
+                if _is_models_module(module):
+                    kind = 'facade'
+                elif _is_models_module(f'{module}.{alias.name}'):
+                    kind = 'facade-module'
+                else:
+                    kind = 'other'
+                found[alias.asname or alias.name] = kind
+        elif isinstance(sub, ast.Import):
+            for alias in sub.names:
+                if alias.asname:
+                    found[alias.asname] = 'facade-module' if _is_models_module(alias.name) else 'other'
+                    continue
+                # `import a.b.c` binds `a`; for `ai` the chain at the call decides
+                root = alias.name.split('.')[0]
+                if _is_models_module(alias.name):
+                    found[root] = 'ai-package'
+                else:
+                    found.setdefault(root, 'other')
+    return found
+
+
+def unguarded_releases(
+    method: ast.AST, methods: Dict[str, ast.AST], imported: AbstractSet[str] = frozenset()
+) -> Iterator[tuple]:
+    """
+    Yield ``(node, release, method name)`` for each release call ``method`` runs outside a guard.
+
+    A guard is the body of a ``try`` whose first handler that may receive a
+    release's failure contains it (``guards_releases``): nothing it runs, the
+    methods it calls included, raises past it. That try's handlers (their
+    types as well as their bodies), ``else`` and ``finally`` are not guarded,
+    and neither is the body of a try whose handlers let the failure through.
+    A ``self.<m>()`` call outside a guard is followed into that method of the
+    class, once. A function, lambda or class defined in ``close`` or a method
+    it reaches, a ``match`` and a ``try`` with ``except*`` are not followed:
+    unsupported-construct refuses each. Removing an attribute (``del self.x``)
+    is not a release that fails.
+    """
+    seen: Set[str] = {method.name}
+    local_imports: Dict[str, Set[str]] = {}
+
+    def visible(owner: str) -> Set[str]:
+        """The names the imports of method ``owner`` bind, read once."""
+        if owner not in local_imports:
+            local_imports[owner] = imported_names(methods[owner]) if owner in methods else set()
+        return local_imports[owner]
+
+    def scan(expr: ast.AST, owner: str) -> Iterator[tuple]:
+        """Yield the releases ``expr`` runs, following the self-calls it makes."""
+        # An expression runs whole: report its releases and follow its self-calls
+        for sub in _own_walk(expr):
+            # A release made right here
+            what = released(sub, deletes=False)
+            if what is not None:
+                yield sub, what, owner
+            # A method of the class it calls, followed once
+            name = self_method_called(sub, methods)
+            if name is not None and name not in seen:
+                seen.add(name)
+                yield from block(methods[name].body, name)
+
+    def block(statements: List[ast.stmt], owner: str) -> Iterator[tuple]:
+        """Yield the releases ``statements`` run outside a guard, following the self-calls they make."""
+        for stmt in statements:
+            # Step 1: a nested definition runs nothing where it stands; it, a match and a try with except* are
+            # refused on their own (unsupported-construct), so none is looked inside
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                continue
+            if type(stmt).__name__ in UNSUPPORTED_STATEMENTS:
+                continue
+
+            # Step 2: a try whose first handler that may receive a release's failure contains it guards
+            # its body; the rest of the try, and the body of a try whose handlers let the failure
+            # through, are not guarded
+            if isinstance(stmt, ast.Try):
+                # The names a handler sees bound by imports: the module's, and its own method's
+                if not guards_releases(stmt.handlers, imported | visible(owner)):
+                    yield from block(stmt.body, owner)
+                for handler in stmt.handlers:
+                    # A handler's type is evaluated as an exception reaches it, outside this try's guard
+                    if handler.type is not None:
+                        yield from scan(handler.type, owner)
+                    yield from block(handler.body, owner)
+                yield from block(stmt.orelse, owner)
+                yield from block(stmt.finalbody, owner)
+                continue
+
+            # Step 3: a compound statement runs its header, then its bodies
+            bodies = [
+                getattr(stmt, field) for field in ('body', 'orelse') if isinstance(getattr(stmt, field, None), list)
+            ]
+            if bodies:
+                for child in ast.iter_child_nodes(stmt):
+                    if not isinstance(child, ast.stmt):
+                        yield from scan(child, owner)
+                for body in bodies:
+                    yield from block(body, owner)
+                continue
+
+            # Step 4: a simple statement runs whole
+            yield from scan(stmt, owner)
+
+    yield from block(method.body, method.name)
+
+
 # =============================================================================
 # The rules
 # =============================================================================
 
 
+def is_state_door(expr: ast.AST) -> bool:
+    """True for ``self.state`` and for a scoped door of it, ``self.state.at(...)``."""
+    # Step 1: a scoped door is a call of ``at`` on the door
+    if isinstance(expr, ast.Call) and isinstance(expr.func, ast.Attribute) and expr.func.attr == 'at':
+        expr = expr.func.value
+
+    # Step 2: the door itself
+    return (
+        isinstance(expr, ast.Attribute)
+        and expr.attr == 'state'
+        and isinstance(expr.value, ast.Name)
+        and expr.value.id == 'self'
+    )
+
+
+def module_bindings(stmt: ast.AST) -> Set[str]:
+    """The names a module-level statement binds in the module's scope: assigned, imported, defined or caught."""
+    names: Set[str] = set()
+    inner = comprehension_targets(stmt)
+    for sub in _own_walk(stmt):
+        # Step 1: an assignment of any shape, a loop or ``with`` target, a walrus, a ``del``; a comprehension's
+        # target binds only inside the comprehension, so the module's name of that spelling keeps its value
+        if isinstance(sub, ast.Name) and isinstance(sub.ctx, (ast.Store, ast.Del)) and id(sub) not in inner:
+            names.add(sub.id)
+        # Step 2: a def or class, an import and an ``except ... as`` name
+        elif isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names.add(sub.name)
+        elif isinstance(sub, (ast.Import, ast.ImportFrom)):
+            names.update((a.asname or a.name).split('.')[0] for a in sub.names)
+        elif isinstance(sub, ast.ExceptHandler) and sub.name:
+            names.add(sub.name)
+    return names
+
+
+def module_strings(tree: ast.Module) -> Dict[str, str]:
+    """
+    The module-level names bound to a string known whole, the last binding winning.
+
+    A string is known whole as ``static_text`` reads a key: a literal
+    (``_LOADS_KEY = 'loads'``), a name already bound to one, or an f-string or
+    a ``+`` of such pieces. A name the module binds any other way after it (a
+    value not known whole, an unpacking, an augmented assignment, an import, a
+    def, a binding inside an ``if``, a loop or a ``try``) is known only at
+    run time from there on, so it is dropped rather than kept at its stale
+    text. An annotation without a value (``KEY: str``) assigns nothing and
+    keeps it.
+    """
+    bound: Dict[str, str] = {}
+    for stmt in tree.body:
+        # Step 1: a plain or annotated assignment to one name of a string known whole binds it to that text
+        name, value = None, None
+        if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name):
+            name, value = stmt.targets[0].id, stmt.value
+        elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name) and stmt.value is not None:
+            name, value = stmt.target.id, stmt.value
+        text, whole = static_text(value, bound) if name is not None else ('', False)
+        if name is not None and whole:
+            bound[name] = text
+            continue
+
+        # Step 2: every name the statement binds any other way is no longer a known literal; a name
+        # annotated without a value keeps its value, so only what its annotation binds is dropped
+        runs: ast.AST = stmt
+        if isinstance(stmt, ast.AnnAssign) and stmt.value is None and isinstance(stmt.target, ast.Name):
+            runs = stmt.annotation
+        for dropped in module_bindings(runs):
+            bound.pop(dropped, None)
+    return bound
+
+
+def static_text(expr: Optional[ast.AST], constants: Dict[str, str]) -> 'tuple[str, bool]':
+    """
+    The text a key expression is known to start with, and whether that text is the whole key.
+
+    A literal, and a module constant bound to one, is known whole. An
+    f-string and a ``+`` are their pieces in order, each read the same way:
+    the known text runs on to the first piece not known whole, and the key
+    is whole when every piece is. ``('', False)`` for a key built at run
+    time (a local, a call, an f-string that opens with one).
+    """
+    # Step 1: a literal, or a module constant bound to one
+    if isinstance(expr, ast.Constant) and isinstance(expr.value, str):
+        return expr.value, True
+    if isinstance(expr, ast.Name) and expr.id in constants:
+        return constants[expr.id], True
+
+    # Step 2: an f-string or a concatenation is its pieces in order; anything else is built at run time
+    if isinstance(expr, ast.JoinedStr):
+        pieces = list(expr.values)
+    elif isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Add):
+        pieces = [expr.left, expr.right]
+    else:
+        return '', False
+
+    # Step 3: each piece's known text, up to the first piece not known whole; a formatted value is
+    # its expression's text, unless a conversion or a format spec makes it something else
+    text = ''
+    for piece in pieces:
+        value: Optional[ast.AST] = piece
+        if isinstance(piece, ast.FormattedValue):
+            value = piece.value if piece.conversion == -1 and piece.format_spec is None else None
+        known, whole = static_text(value, constants)
+        text += known
+        if not whole:
+            return text, False
+    return text, True
+
+
 class FileLint:
     """Run every rule over one parsed source file."""
 
-    def __init__(self, path: Path, rel: str, tree: ast.Module, params: Set[str]):
-        """Hold the file's tree, its display path and the node's param names."""
+    def __init__(self, path: Path, rel: str, tree: ast.Module, params: Set[str], providers: Set[str]):
+        """Hold the file's tree, its display path, the node's param names and its providers."""
         self.path = path
         self.rel = rel
         self.tree = tree
         self.params = params
+        self.providers = providers
         self.findings: List[Finding] = []
 
     def add(self, rule: str, node: ast.AST, message: str) -> None:
@@ -896,6 +1549,13 @@ class FileLint:
         self.identity_persist()
         self.introspection()
         self.glb_pipetype()
+        self.state_key()
+        self.closing_hook()
+        self.flush_release()
+        self.close_unguarded()
+        self.model_load()
+        self.other_node_import()
+        self.unsupported_construct()
         return sorted(self.findings, key=lambda f: (f.line, f.rule))
 
     # -------------------------------------------------------------------------
@@ -919,6 +1579,7 @@ class FileLint:
         # A name the function (or an enclosing one) binds itself is not the module's.
         reported: Set[str] = set()
         for func, bound in function_scopes(self.tree):
+            inner = comprehension_bound(func)
             for sub in own_nodes(func):
                 written = [
                     t.value.id
@@ -932,8 +1593,10 @@ class FileLint:
                     and isinstance(sub.func.value, ast.Name)
                 ):
                     written.append(sub.func.value.id)
+                # A comprehension's own target of that spelling is not the module's container
+                local = inner.get(id(sub), ())
                 for name in written:
-                    if name in containers and name not in bound and name not in reported:
+                    if name in containers and name not in bound and name not in local and name not in reported:
                         reported.add(name)
                         self.add(
                             'module-cache',
@@ -1296,6 +1959,273 @@ class FileLint:
                     f'.{sub.attr} read: the node identity is self.config.node (id, name, provider, physicalType)',
                 )
 
+    # -------------------------------------------------------------------------
+    # state-key
+    # -------------------------------------------------------------------------
+
+    def state_key(self) -> None:
+        """A state key named statically that does not start with one of the node's providers and a dot."""
+        # Step 1: nothing to check against for a node that declares no provider
+        if not self.providers:
+            return
+        prefixes = sorted(f'{provider}.' for provider in self.providers)
+        constants = module_strings(self.tree)
+
+        # Step 2: each scope with the module constants its names still reach: a name the
+        # function (or an enclosing one) binds, a parameter among them, is its own value,
+        # known only at run time, so it is never read as the module's constant
+        scopes = [(self.tree, frozenset())] + list(function_scopes(self.tree))
+        for scope, bound in scopes:
+            visible = {name: text for name, text in constants.items() if name not in bound}
+            inner = comprehension_bound(scope)
+
+            # Step 3: every call of a key method on the state door, scoped or not, and the key it names
+            for call in own_nodes(scope):
+                if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)):
+                    continue
+                if call.func.attr not in STATE_KEY_METHODS or not is_state_door(call.func.value):
+                    continue
+                key = call.args[0] if call.args else next((k.value for k in call.keywords if k.arg == 'key'), None)
+                # A comprehension's own target of a constant's spelling is its own value, known only at run time
+                local = inner.get(id(call))
+                names = {name: text for name, text in visible.items() if name not in local} if local else visible
+                text, whole = static_text(key, names)
+
+                # Step 4: a known start that opens with a provider and a dot passes; so does a key
+                # whose known start a provider's prefix can still follow (an unknown key's start is
+                # empty). A key known whole is checked as it stands, the empty key included
+                if any(text.startswith(prefix) for prefix in prefixes):
+                    continue
+                if not whole and any(prefix.startswith(text) for prefix in prefixes):
+                    continue
+                shown = text if whole else f'{text}...'
+                self.add(
+                    'state-key',
+                    call,
+                    f'state key "{shown}" does not start with this node\'s provider ({" or ".join(prefixes)}): '
+                    'every node of a scope shares one pool of keys, so a key is named <provider>.<key>',
+                )
+
+    # -------------------------------------------------------------------------
+    # closing-hook
+    # -------------------------------------------------------------------------
+
+    def closing_hook(self) -> None:
+        """A node instance class that defines ``closing``: the flush hook is named ``flush``."""
+        for cls in ast.walk(self.tree):
+            # Step 1: only a node's instance class carries the hook
+            if not isinstance(cls, ast.ClassDef) or not is_instance_class(cls):
+                continue
+
+            # Step 2: a method named closing in its own body is the hook under its older name
+            for method in cls.body:
+                if isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef)) and method.name == 'closing':
+                    self.add(
+                        'closing-hook',
+                        method,
+                        f'{cls.name}.closing: name the hook flush; it may run more than once per object '
+                        'and releases nothing, which close does',
+                    )
+
+    # -------------------------------------------------------------------------
+    # flush-release
+    # -------------------------------------------------------------------------
+
+    def flush_release(self) -> None:
+        """A release in a node's ``flush``, or in a method it calls through ``self.<m>()``, unless its line's comment says why."""
+        comments: Optional[Dict[int, str]] = None
+        for cls in ast.walk(self.tree):
+            # Step 1: a node instance class that defines flush
+            if not isinstance(cls, ast.ClassDef) or not is_instance_class(cls):
+                continue
+            methods = {m.name: m for m in cls.body if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef))}
+            if 'flush' not in methods:
+                continue
+
+            # Step 2: every release flush runs, in its own body or in a method it reaches
+            for method in method_closure(methods, 'flush'):
+                for sub in reached_nodes(method):
+                    what = released(sub)
+                    if what is None:
+                        continue
+
+                    # Step 3: a release whose line ends in a comment carrying the marker and a reason after
+                    # it is exempt; the marker in a string, or with no reason, exempts nothing
+                    if comments is None:
+                        comments = line_comments(self.path)
+                    if comments.get(sub.lineno, '').partition(FLUSH_RELEASE_OK)[2].strip():
+                        continue
+                    where = 'flush' if method.name == 'flush' else f'{method.name}, which flush calls'
+                    self.add(
+                        'flush-release',
+                        sub,
+                        f'{what} in {where}: flush may run more than once per object and releases nothing; '
+                        'release in close, which always runs',
+                    )
+
+    # -------------------------------------------------------------------------
+    # close-unguarded
+    # -------------------------------------------------------------------------
+
+    def close_unguarded(self) -> None:
+        """A release call in a node's ``close`` that no ``try``/``except`` guards."""
+        for cls in ast.walk(self.tree):
+            # Step 1: a node instance class that defines close
+            if not isinstance(cls, ast.ClassDef) or not is_instance_class(cls):
+                continue
+            methods = {m.name: m for m in cls.body if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef))}
+            if 'close' not in methods:
+                continue
+
+            # Step 2: each release close runs outside a guard, in its body or in a method it reaches; a bare
+            # name the module imports (or the handler's own method does) may be a library's own exception
+            # (guards_releases); an import in an unrelated function binds nothing the handler sees
+            imported = imported_names(self.tree)
+            for sub, what, owner in unguarded_releases(methods['close'], methods, imported):
+                where = 'close' if owner == 'close' else f'{owner}, which close calls'
+                self.add(
+                    'close-unguarded',
+                    sub,
+                    f'{what} in {where} is outside try/except: a close that raises skips its own releases '
+                    "after the raise and fails the object's close; guard each release and log its failure",
+                )
+
+    # -------------------------------------------------------------------------
+    # model-load
+    # -------------------------------------------------------------------------
+
+    def model_load(self) -> None:
+        """An import of a model library or tensor runtime, or a ``from_pretrained`` not on an ai.common.models facade."""
+        # Step 1: every name the file binds to importlib.import_module, in any scope: a call through one
+        # imports by name as surely as import_module itself
+        importers: Set[str] = {
+            alias.asname or alias.name
+            for sub in ast.walk(self.tree)
+            if isinstance(sub, ast.ImportFrom) and not sub.level and sub.module == 'importlib'
+            for alias in sub.names
+            if alias.name == 'import_module'
+        }
+
+        # Step 2: what a name stands for at a call: the import of the innermost function around it (or of the
+        # module) that binds it; an import in another function binds nothing there
+        parents = {child: parent for parent in ast.walk(self.tree) for child in ast.iter_child_nodes(parent)}
+        bound: Dict[ast.AST, Dict[str, str]] = {}
+
+        def visible(node: ast.AST, name: str) -> str:
+            scope = parents.get(node)
+            while scope is not None:
+                if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Module)):
+                    if scope not in bound:
+                        bound[scope] = facade_bindings(scope)
+                    if name in bound[scope]:
+                        return bound[scope][name]
+                scope = parents.get(scope)
+            return 'none'
+
+        for sub in ast.walk(self.tree):
+            # Step 3: a model library imported by statement, or by name through importlib / __import__
+            roots: List[str] = []
+            if isinstance(sub, ast.Import):
+                roots = [alias.name.split('.')[0] for alias in sub.names]
+            elif isinstance(sub, ast.ImportFrom) and not sub.level and sub.module:
+                roots = [sub.module.split('.')[0]]
+            elif isinstance(sub, ast.Call) and _imports_by_name(sub.func, importers) and sub.args:
+                first = sub.args[0]
+                if isinstance(first, ast.Constant) and isinstance(first.value, str):
+                    roots = [first.value.split('.')[0]]
+            for root in roots:
+                if root in MODEL_LIBRARIES:
+                    self.add(
+                        'model-load',
+                        sub,
+                        f'{root} is imported in node code: a model loads only through ai.common.models, which keeps '
+                        'one copy per process and runs it on the model server when one is configured',
+                    )
+
+            # Step 4: from_pretrained on anything but an ai.common.models facade, as the binding visible at
+            # the call names it: a facade imported by name, or one reached through the module
+            if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Attribute) and sub.func.attr == 'from_pretrained':
+                chain = _dotted(sub.func.value)
+                kind = visible(sub, chain.split('.')[0]) if chain else 'none'
+                facade = kind in ('facade', 'facade-module') or (
+                    kind == 'ai-package' and chain.startswith('ai.common.models.')
+                )
+                if not facade:
+                    self.add(
+                        'model-load',
+                        sub,
+                        'from_pretrained in node code loads a model directly: load it through an ai.common.models '
+                        'facade',
+                    )
+
+    # -------------------------------------------------------------------------
+    # other-node-import
+    # -------------------------------------------------------------------------
+
+    def other_node_import(self) -> None:
+        """An import of another node's code: ``nodes.<other>``, or a relative import out of the node's package."""
+        # Step 1: the node's own package, and how deep this file sits in it
+        parts = self.rel.split('/')
+        own, depth = parts[0], len(parts) - 1
+
+        for sub in ast.walk(self.tree):
+            # Step 2: an absolute import of a node other than this one (nodes.core is the nodes' shared library)
+            names: List[str] = []
+            if isinstance(sub, ast.Import):
+                names = [alias.name for alias in sub.names]
+            elif isinstance(sub, ast.ImportFrom) and not sub.level and sub.module == 'nodes':
+                # `from nodes import <node>` names the node in what it imports
+                names = [f'nodes.{alias.name}' for alias in sub.names]
+            elif isinstance(sub, ast.ImportFrom) and not sub.level and sub.module:
+                names = [sub.module]
+            for name in names:
+                segments = name.split('.')
+                if segments[0] == 'nodes' and len(segments) > 1 and segments[1] not in (own, 'core'):
+                    self.add(
+                        'other-node-import',
+                        sub,
+                        f"{name} is another node's code: code two nodes share lives in nodes.core or ai.common",
+                    )
+
+            # Step 3: a relative import that climbs out of the node's package
+            if isinstance(sub, ast.ImportFrom) and sub.level > depth:
+                self.add(
+                    'other-node-import',
+                    sub,
+                    "a relative import out of the node's package reaches another node's code: code two nodes "
+                    'share lives in nodes.core or ai.common',
+                )
+
+    # -------------------------------------------------------------------------
+    # unsupported-construct
+    # -------------------------------------------------------------------------
+
+    def unsupported_construct(self) -> None:
+        """A construct the rules do not follow, refused instead of modelled: a match, an except*, a definition in close."""
+        # Step 1: a match or a try with except* anywhere: the rules that follow statements in order skip
+        # both, so each is refused where it stands
+        for sub in ast.walk(self.tree):
+            instead = UNSUPPORTED_STATEMENTS.get(type(sub).__name__)
+            if instead is not None:
+                self.add('unsupported-construct', sub, f'the node lint does not follow {instead} here')
+
+        # Step 2: a function, lambda or class defined in an instance class's close, or in a method close
+        # calls through self.<m>(): close-unguarded never follows a call of one, so its releases go unseen
+        for cls in ast.walk(self.tree):
+            if not isinstance(cls, ast.ClassDef) or not is_instance_class(cls):
+                continue
+            methods = {m.name: m for m in cls.body if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef))}
+            for method in method_closure(methods, 'close'):
+                where = 'close' if method.name == 'close' else f'{method.name}, which close calls'
+                for sub in own_nodes(method):
+                    if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                        self.add(
+                            'unsupported-construct',
+                            sub,
+                            f'the node lint does not follow a function, lambda or class defined in {where}; '
+                            'make it a method of the class',
+                        )
+
 
 # =============================================================================
 # Entry points
@@ -1311,8 +2241,12 @@ def node_sources(node_dir: Path) -> Iterable[Path]:
 
 def lint_node(node_dir: Path) -> List[Finding]:
     """Lint every Python source of one node package."""
+    # Step 1: what the node's definitions declare: its param leaves and its providers
     node_dir = Path(node_dir)
     params = param_names(node_dir)
+    providers = provider_names(node_dir)
+
+    # Step 2: every source, parsed and linted; one that does not parse is a finding of its own
     findings: List[Finding] = []
     for path in node_sources(node_dir):
         rel = path.relative_to(node_dir.parent).as_posix()
@@ -1321,7 +2255,7 @@ def lint_node(node_dir: Path) -> List[Finding]:
         except SyntaxError as e:
             findings.append(Finding('syntax', rel, e.lineno or 0, f'cannot parse: {e.msg}'))
             continue
-        findings.extend(FileLint(path, rel, tree, params).run())
+        findings.extend(FileLint(path, rel, tree, params, providers).run())
     return findings
 
 

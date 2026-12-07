@@ -24,17 +24,24 @@
 """
 Apify tool node - global (shared) state.
 
-Reads the Apify API token from the resolved node config and creates an
-ApifyClient. Tool logic lives on IInstance via @tool_function, and so do the
-run bounds (max items, run timeout, max cost): they are per-call parameters
-the instance reads from ``self.settings``.
+Creates the control's ApifyClient on its Apify connection. Tool logic lives
+on IInstance via @tool_function, and so do the run bounds (max items, run
+timeout, max cost): they are per-call parameters the instance reads from
+``self.settings``.
+
+The node holds no key: its service declares an ``apify`` credential, so the
+server resolves the connection the caller's levels chose, and the client
+reaches Apify through the egress proxy, which writes the connection's token
+into each request.
 """
 
 from __future__ import annotations
 
 import os
 
-from rocketlib import IGlobalBase, warning
+from rocketlib import IGlobalBase
+
+from ai.egress.client import PLACEHOLDER_KEY
 
 from depends import depends
 
@@ -46,26 +53,36 @@ depends(os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt')
 
 from apify_client import ApifyClient
 
+from .egress_http import EgressHttpClient
+
 
 class IGlobal(IGlobalBase):
-    """Global state for tool_apify."""
+    """Global state for tool_apify: the control's ApifyClient on its connection."""
 
     client: ApifyClient | None = None
 
     def beginGlobal(self) -> None:
-        cfg = self.config
+        """
+        Build the control's ApifyClient on the node's connection at the egress proxy.
 
-        # The token reaches the node through its config (a ${ROCKETRIDE_APIFY_APIKEY}
-        # reference resolved per call); the schema marks it required
-        apikey = str(cfg.apikey or '').strip()
-        if not apikey:
-            raise Exception('tool_apify: apikey is required')
+        Raises:
+            GatewayError: This engine has no egress proxy, or the node has no connection.
+        """
+        # The connection's URL and label at the proxy; no key is in either
+        credential = self.server.credential()
 
-        try:
-            self.client = ApifyClient(apikey)
-        except Exception as e:
-            warning(str(e))
-            raise
+        # The SDK's requests go through the proxy's httpx client with the
+        # placeholder token, which the proxy replaces with the connection's.
+        # The URL ends with the type's clientBase, /v2, which the SDK keeps
+        # as the API version rather than adding another (to_api_base_url).
+        self.client = ApifyClient.with_custom_http_client(
+            token=PLACEHOLDER_KEY,
+            api_url=credential.url,
+            http_client=EgressHttpClient(credential),
+        )
 
     def endGlobal(self) -> None:
-        self.client = None
+        """Close the client's transport and let the client go."""
+        client, self.client = self.client, None
+        if client is not None:
+            client.http_client.close()

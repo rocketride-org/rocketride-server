@@ -36,7 +36,10 @@ table (plan 8.3, ``unattended_attribution``): the publisher on ``@me``, the
 team on ``@team``, the org on ``@org`` and ``@public``; who scheduled it lives
 in the audit log only. At fire time the deployment is RE-READ so a
 disable/remove/pointer-move or schedule pause between ticks always wins, and
-the artifact is sha256-verified before it runs.
+the artifact is sha256-verified before it runs. Its source must still take a
+schedule (``interfaces.schedule_refusal``: no request source, a listener only
+with a run window); one that no longer does is paused, the publication left
+serving.
 
 Caller responsibilities:
   • Call scheduler.sync(org_id, deployment) after every mutation
@@ -57,7 +60,9 @@ from rocketlib import debug, error, warning
 
 from ai.account import account
 from ai.account.pipe_deploy import listing_of
+from . import services_catalog
 from .deploy_events import broadcast_deploy_changed
+from .interfaces import schedule_refusal
 from .task_control import DeploymentRef, unattended_attribution
 from .task_server_facade import start_server_task_as_team
 
@@ -415,6 +420,14 @@ class TaskScheduler:
             pipeline = dict(pipeline)
             pipeline['source'] = source_id
 
+            # The version the pointer names now may have changed the source:
+            # a schedule it no longer takes (a request source, a listener's
+            # with no run window) is paused, and the publication keeps serving
+            refusal = await schedule_refusal(pipeline, source_id, services_catalog.get_service, window=sched.get('ttl'))
+            if refusal:
+                await self._pause_unfit(org_id, entry.key, refusal)
+                return
+
             # The run's row of the unattended rung table (plan 8.3): a personal
             # (@me) pointer's run is the publisher's, billed to the stamp
             # written at pointer time (fires only ever read it); a team
@@ -471,6 +484,35 @@ class TaskScheduler:
             # the guard reopens for the next tick.
             if self._active_tokens.get(entry.key) == _DISPATCHING:
                 self._active_tokens.pop(entry.key, None)
+
+    async def _pause_unfit(self, org_id: str, key: RunKey, refusal: str) -> None:
+        """Pause one schedule its source no longer takes, and say so.
+
+        Only that schedule stops: the deployment stays enabled and keeps
+        serving (``_mark_errored`` would take the whole deployment down). The
+        refusal is logged, the paused flag persisted, the heap resynced and
+        the deploy-changed event sent, so the deploy surfaces show it paused.
+
+        Args:
+            org_id: The deployment's organisation.
+            key: The schedule's ``(team, project, source)``.
+            refusal: Why its source takes no schedule (``schedule_refusal``).
+        """
+        team_id, project_id, source_id = key
+
+        # Step 1: the reason, in the server log
+        warning(f'[SCHEDULER] {key}: {refusal}; pausing the schedule')
+
+        # Step 2: persisted, resynced and announced; a failure is logged and
+        # the next tick meets the same rule
+        try:
+            dep = await account.deployments_schedule_set_paused(
+                org_id, team_id, project_id, source_id, True, _SCHEDULER_ACTOR
+            )
+            self.sync(org_id, dep)
+            await self._notify_deploy_changed(org_id, team_id, project_id, 'schedule_pause')
+        except Exception as e:
+            error(f'[SCHEDULER] {key}: failed to pause the schedule: {e}')
 
     async def _mark_errored(self, org_id: str, team_id: str, project_id: str) -> None:
         """Flip a deployment to 'errored' and drop its schedule entries.

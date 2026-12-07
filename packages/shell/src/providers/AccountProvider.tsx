@@ -36,10 +36,11 @@
 // VS Code page webview unchanged.
 // =============================================================================
 
-import React, { useState, useEffect, useCallback, useRef, CSSProperties } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef, CSSProperties } from 'react';
 import AccountView from '../modules/account/AccountView';
 import { monthPeriod } from '../modules/billing/components/publicationUsage';
 import { createLoadGenerations, settlePublicationUsage } from '../modules/billing/components/billingLoad';
+import type { IBillingReads } from '../modules/account/components/billingReads';
 import type { IDataGridPageRequest } from '../components/data-grid/DataGrid';
 import type { ConnectResult, AccountSection, ApiKeyRecord, OrgDetail, MemberRecord, TeamRecord, TeamDetail, ProfileUpdate, BillingDetail, CreditBalance, PublicationUsage, TransactionsResult, UsageRollup } from 'rocketride';
 import { useShellConnection } from '../connection/ConnectionContext';
@@ -345,6 +346,29 @@ const AccountProvider: React.FC<IAccountProviderProps> = ({ onSubscribe, embedde
 		},
 		[client, orgId]
 	);
+
+	/**
+	 * The on-demand billing reads the Billing and Earnings panes make (token
+	 * lots, usage by day and by month, history, earnings, payouts), bound to
+	 * this client and org, each through its typed `client.billing` method.
+	 * Undefined until connected, so the pane
+	 * asks for nothing it cannot be answered. A failed read rejects and the
+	 * card that asked shows it.
+	 */
+	const billingReads = useMemo<IBillingReads | undefined>(() => {
+		if (!client || !orgId) return undefined;
+		const billing = client.billing;
+		return {
+			lots: (resource) => billing.getLots(orgId, resource),
+			usageDay: (day, groupBy) => billing.getUsageDay(orgId, day, groupBy),
+			usageDays: (since, until) => billing.getUsageDays(orgId, since, until),
+			// The SDK answers the rows alone; the pane reads them as a reply.
+			usageMonth: async (from, to, groupBy) => ({ rows: (await billing.getUsageMonth(orgId, from, to, groupBy)).map((row) => ({ ...row, period: row.period ?? 0 })) }),
+			history: (cursor, limit) => billing.getHistory(orgId, { ...(cursor ? { cursor } : {}), ...(limit ? { limit } : {}) }),
+			earnings: (from, to) => billing.getEarnings(orgId, from, to),
+			payouts: () => billing.getPayouts(orgId),
+		};
+	}, [client, orgId]);
 
 	/** Purchase a top-up pack by charging the card on file. */
 	const handlePurchaseTopup = useCallback(
@@ -806,6 +830,7 @@ const AccountProvider: React.FC<IAccountProviderProps> = ({ onSubscribe, embedde
 				onTransactionPage={handleTransactionPage}
 				fetchTransactions={fetchTransactions}
 				fetchTransactionDistinct={fetchTransactionDistinct}
+				{...(billingReads ? { billingReads } : {})}
 				section={section}
 				onSectionChange={setSection}
 				activeTeamId={activeTeamId}

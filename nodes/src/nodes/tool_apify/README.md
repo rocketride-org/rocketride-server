@@ -29,7 +29,7 @@ The registered prefix is `apify`, so the agent sees `apify.run_actor` and `apify
 
 ## Configuration
 
-Set the API token first. The remaining settings are guardrails for agent-selected Actors; start with their defaults and increase them only when a known Actor needs more capacity.
+Choose an Apify connection for the node first (see Authentication). The settings are guardrails for agent-selected Actors; start with their defaults and increase them only when a known Actor needs more capacity.
 
 ### Max Items
 
@@ -45,7 +45,30 @@ This value is passed as the per-run total-charge limit for pay-per-event Actors 
 
 ## Authentication
 
-Provide an Apify API token in **API Token**. The node creates its client at pipeline startup and fails to start when the configured token is empty.
+The node has no `apikey` field and holds no token. Its service declares an `apify`
+credential, so the token is the one held by an **Agent Connections** connection of the
+Apify type: add one in Settings → Agent Connections with your Apify API token, then
+choose it for the node (for yourself, your team or the workspace). The node's Apify
+client sends every request, the Actor run's log stream included, through the egress
+proxy, which writes the connection's token into each one; the client carries only a
+placeholder token. A pipeline started with no connection chosen for the node is refused
+with `TASK_AUTH_REQUIRED` naming the node ("no connection chosen"). A pipe saved before
+connections existed still opens: the `apikey` it stored is dropped when it is converted.
+
+## Notes
+
+### Timeouts and redirects
+
+Each request keeps the Apify client's own timeout: none for starting the Actor, waiting
+for its run and streaming its log (the run's wait is bounded by **Run Timeout**), and the
+client's 360-second tier for reading the run, the Actor and the dataset. The node's
+client now applies a timeout to each connect and each socket read, so an answer that
+keeps arriving slowly can outlast it, where the Apify client's default transport held
+the whole request to it.
+
+The node follows no redirect: a 3xx answer is raised as an error, where the Apify
+client's default transport followed it. None of the node's calls (an Actor's run, its
+wait and log, a dataset's items) is answered with a redirect.
 
 ## Upstream docs
 
@@ -58,14 +81,13 @@ Provide an Apify API token in **API Token**. The node creates its client at pipe
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `tool_apify.apikey` | `string` | **API Token**<br/>Apify API token | `""` |
-| `tool_apify.max_cost_usd` | `number` | **Max Cost (USD)**<br/>Spend limit per run for pay-per-event Actors. | `1` |
-| `tool_apify.max_items` | `integer` | **Max Items**<br/>Upper cap on items returned per call (agent requests are clamped to this). | `100` |
-| `tool_apify.run_timeout_secs` | `integer` | **Run Timeout (seconds)**<br/>Max seconds an Actor run may take before it is stopped. | `120` |
+| `max_items` | `integer` | **Max Items**<br/>Upper cap on items returned per call (agent requests are clamped to this). | `100` |
+| `run_timeout_secs` | `integer` | **Run Timeout (seconds)**<br/>Max seconds an Actor run may take before it is stopped. | `120` |
+| `max_cost_usd` | `number` | **Max Cost (USD)**<br/>Spend limit per run for pay-per-event Actors. | `1` |
 
 ## Dependencies
 
-- `apify-client` `>=3,<4`
+- `apify-client` `>=3.5.1,<4`
 
 ## Source
 

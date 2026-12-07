@@ -97,6 +97,8 @@ def _build_stubs() -> dict:
 
     mod_agent.AgentBase = AgentBase
     mod_agent.AgentContext = AgentContext
+    # The manager captures each sub-agent's binding (R325); a stand-in invoker has none
+    mod_agent.binding_of = lambda invoker: None
 
     mod_agent_internal = types.ModuleType('ai.common.agent._internal')
     mod_agent_internal_host = types.ModuleType('ai.common.agent._internal.host')

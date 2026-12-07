@@ -33,6 +33,9 @@ class IInstance(IInstanceBase):
     chunkId: int = 0
     tableId: int = 0
 
+    # Text accumulated since the last flush.
+    text: str = ''
+
     def _writeTableOrText(self, text: str, isTable: bool = False):
         # Fill in the metadata using new API
         metadata = DocMetadata(self, isTable=isTable)
@@ -82,6 +85,18 @@ class IInstance(IInstanceBase):
     def writeText(self, text: str):
         self.text += text + '\n'
 
-    def closing(self):
-        self._writeTableOrText(self.text, False)
-        self.text = ''
+    def flush(self):
+        """Split the text accumulated since the last flush into documents and emit them.
+
+        A flush may run more than once per object: each one splits only what
+        arrived after the previous one (chunk ids run on), and one with nothing
+        new emits nothing.
+        """
+        # Take the text and start the next batch empty, so it is split exactly once
+        # whatever the write below does
+        text, self.text = self.text, ''
+
+        # Nothing arrived since the last flush: nothing to split or emit
+        if not text:
+            return
+        self._writeTableOrText(text, False)

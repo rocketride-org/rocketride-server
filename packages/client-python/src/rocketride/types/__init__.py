@@ -80,6 +80,7 @@ from .client import (
 # Pipeline types: the structures that describe a pipeline's topology — its
 # components and the connections wired between them.
 from .pipeline import (
+    AppPipeRef,
     BillingPlan,
     PipeStoreBilling,
     PipeStoreBlock,
@@ -165,6 +166,24 @@ from .account import (
     TeamMemberParams,
 )
 
+# Credential types: the keyring's connections and each level's choices (no secret in any).
+from .credentials import (
+    AgentConnections,
+    AgentNode,
+    ConnectionLevel,
+    ConnectionsContext,
+    ConnectionsTeam,
+    CredentialRecord,
+    CredentialScope,
+    CredentialStatus,
+    CredentialSummary,
+    CredentialTargetResult,
+    CredentialTestResult,
+    CredentialTypeInfo,
+    NodeChoiceChange,
+    NodeChoices,
+)
+
 # Deploy types: teams-as-environments deployment records.
 from .deploy import (
     DeployActor,
@@ -196,6 +215,8 @@ from .log import (
     LogTracesResult,
     LogTraceDetail,
     LogPlayItem,
+    LogSnapshot,
+    LogShowItem,
 )
 
 # Billing types: subscriptions, Stripe plans, compute credits, promo codes.
@@ -212,6 +233,22 @@ from .billing import (
     PublicationUsage,
     TransactionsResult,
     UsageRollup,
+    BillingHistoryItem,
+    BillingHistoryPage,
+    CatalogCost,
+    EarningsResult,
+    EarningsRow,
+    EarningsTotals,
+    Payout,
+    PublicationShares,
+    SubscribeResult,
+    TokenLot,
+    UsageDayResult,
+    UsageDaysResult,
+    UsageDayTotal,
+    UsageGroupBy,
+    UsageRow,
+    UsageTotal,
 )
 
 # Service types: shapes for service discovery responses, slot/lane descriptors,
@@ -224,6 +261,9 @@ from .service import (
     SERVICES_RESPONSE,
     VALIDATION_ERROR,
     VALIDATION_RESULT,
+    CREDENTIAL_BINDING,
+    CREDENTIAL_BINDING_REASON,
+    CREDENTIAL_CONNECTION,
     CONVERT_RESULT,
     PROTOCOL_CAPS,
 )
@@ -250,6 +290,7 @@ __all__ = [
     'AppManifestEntry',
     'DevEntry',
     # Pipeline types
+    'AppPipeRef',
     'BillingPlan',
     'PipeStoreBilling',
     'PipeStoreBlock',
@@ -305,6 +346,9 @@ __all__ = [
     'SERVICES_RESPONSE',
     'VALIDATION_ERROR',
     'VALIDATION_RESULT',
+    'CREDENTIAL_BINDING',
+    'CREDENTIAL_BINDING_REASON',
+    'CREDENTIAL_CONNECTION',
     'CONVERT_RESULT',
     'PROTOCOL_CAPS',
     # Account types
@@ -325,6 +369,21 @@ __all__ = [
     'InvitedMember',
     'TeamAssignment',
     'TeamMemberParams',
+    # Credential types
+    'AgentConnections',
+    'AgentNode',
+    'ConnectionLevel',
+    'ConnectionsContext',
+    'ConnectionsTeam',
+    'CredentialRecord',
+    'CredentialScope',
+    'CredentialStatus',
+    'CredentialSummary',
+    'CredentialTargetResult',
+    'CredentialTestResult',
+    'CredentialTypeInfo',
+    'NodeChoiceChange',
+    'NodeChoices',
     # Deploy types
     'AppVerifyCheck',
     'AppVerifyReport',
@@ -354,6 +413,8 @@ __all__ = [
     'LogTracesResult',
     'LogTraceDetail',
     'LogPlayItem',
+    'LogSnapshot',
+    'LogShowItem',
     # Billing types
     'AppPrice',
     'BillingDetail',
@@ -367,4 +428,20 @@ __all__ = [
     'PublicationUsage',
     'TransactionsResult',
     'UsageRollup',
+    'BillingHistoryItem',
+    'BillingHistoryPage',
+    'CatalogCost',
+    'EarningsResult',
+    'EarningsRow',
+    'EarningsTotals',
+    'Payout',
+    'PublicationShares',
+    'SubscribeResult',
+    'TokenLot',
+    'UsageDayResult',
+    'UsageDaysResult',
+    'UsageDayTotal',
+    'UsageGroupBy',
+    'UsageRow',
+    'UsageTotal',
 ]

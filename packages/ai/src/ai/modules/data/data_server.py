@@ -17,9 +17,11 @@ Primary Responsibilities:
 Designed for integration with a FastAPI application and built on top of the ai.web debug server stack.
 """
 
+import json
+import sys
 import threading
 import time
-from typing import TYPE_CHECKING, Any, Callable, Dict, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, Optional, Sequence, Tuple
 import hashlib
 import hmac
 from fastapi import WebSocket
@@ -27,15 +29,16 @@ from dataclasses import dataclass
 import engLib
 from hosting import is_hosted
 from starlette.websockets import WebSocketState
-from rocketlib import IEndpointBase, setNodeChannel
+from rocketlib import IEndpointBase, debug, setNodeChannel, setNodeGateway, warning
 from ai.common.dap import DAPBase, TransportWebSocket
 from ai.account.base import OutOfCreditsError, SubscriptionRequiredError
 from ai.constants import CONST_CHANNEL_CHUNK, CONST_SPEND_ALLOW_SECONDS, CONST_SPEND_CHECK_TIMEOUT
 from .channel import ChannelError, ChannelUnavailable, task_channel
 from .caller_context import pending_caller
-from .data_conn import DataConn
+from .data_conn import DataConn, trace_binding
 
 if TYPE_CHECKING:
+    from ai.egress.client import NodeGateway
     from ai.web import WebServer
 
 # Close code for a refused connection; before accept the client sees HTTP 403
@@ -115,13 +118,18 @@ class DataServer(DAPBase):
         # Hold the server reference for lazy target lookup.
         self._server = server
 
-        # A hosted task asks EaaS for credit before every getPipe()
-        if is_hosted():
-            engLib.setPipeGate(require_credit)
+        # A hosted task asks EaaS for credit before every getPipe(); any other
+        # sets no gate. Either way the engine's one call is made here, at its
+        # start, so node code can never set the gate after (R389)
+        engLib.setPipeGate(require_credit if is_hosted() else None)
 
         # A node's self.state and self.files ask EaaS over this channel, which
         # decides whose state and files those are (plan 5.7)
         setNodeChannel(node_request, CONST_CHANNEL_CHUNK)
+
+        # A node's self.server builds its clients from the egress section of
+        # the task file (egress proxy plan §2); without one every call raises
+        setNodeGateway(_node_gateway())
 
         # Only the token's hash is known here; None fails closed
         self._token_sha256 = token_sha256
@@ -286,9 +294,12 @@ class DataServer(DAPBase):
 # scan source's own getPipe), so a job asks once per window, not per object
 _allowed_until = 0.0
 
-# The same, per PAYING UNIT (orgId, address) for the bindings the data path
-# opens (plan P9): an allow for one caller never answers for another, nor for
-# a paid pipe of identical content on the same engine
+# The same, per PAYING UNIT for the bindings the data path opens (plan P9):
+# (orgId, address, controlId). EaaS checks the limit of the org the binding's
+# control pays from (R525), which the caller's orgId alone does not name, so
+# the control is part of the key; the address keeps a paid pipe of identical
+# content on the same engine apart (the subscription gate). An allow for one
+# control never answers for another
 _allowed_units: Dict[tuple, float] = {}
 
 # One question at a time: the threads that open pipes together wait for its answer
@@ -307,7 +318,11 @@ def require_credit() -> None:
     """
     global _allowed_until
     caller = pending_caller()
-    unit = (str(caller.get('orgId') or ''), str(caller.get('address') or '')) if caller else None
+    unit = (
+        (str(caller.get('orgId') or ''), str(caller.get('address') or ''), str(caller.get('controlId') or ''))
+        if caller
+        else None
+    )
     with _asking:
         # Step 1: a recent allow for the same paying unit answers without asking
         now = time.monotonic()
@@ -329,9 +344,14 @@ def require_credit() -> None:
             if reply.body.get('code') == SubscriptionRequiredError.code:
                 raise SubscriptionRequiredError(reply.body['refusal'], address=unit[1] if unit else '')
             raise OutOfCreditsError(reply.body['refusal'])
-        # Step 3: remember the allow for this unit only
+        # Step 3: remember the allow for this unit only, and forget every allow whose window has
+        # passed: the key names a control, so without this the table would keep one entry per control
+        # the engine ever served
         if unit is not None:
-            _allowed_units[unit] = time.monotonic() + CONST_SPEND_ALLOW_SECONDS
+            now = time.monotonic()
+            for expired in [key for key, until in _allowed_units.items() if until <= now]:
+                del _allowed_units[expired]
+            _allowed_units[unit] = now + CONST_SPEND_ALLOW_SECONDS
         else:
             _allowed_until = time.monotonic() + CONST_SPEND_ALLOW_SECONDS
 
@@ -357,3 +377,103 @@ def node_request(command: str, arguments: Dict[str, Any], data: Optional[bytes])
     """
     reply = task_channel.request_sync(command, arguments, data=data)
     return reply.body, reply.data
+
+
+def task_file_path(argv: Sequence[str]) -> Optional[str]:
+    """
+    The task file this engine runs, found on the command line as the engine finds it.
+
+    The engine strips its own options before the script sees ``sys.argv`` and
+    runs every later argument that is not an option as a task file
+    (``executeArguments``). The server's comes first (``task_argv`` puts it
+    right after the script), ahead of anything a pipeline adds, so the first
+    one is taken.
+
+    Args:
+        argv: The command line, the script first.
+
+    Returns:
+        The path, or None when there is none.
+    """
+    for arg in argv[1:]:
+        if not arg.startswith('-'):
+            return arg
+    return None
+
+
+def _node_gateway(argv: Optional[Sequence[str]] = None) -> Optional['NodeGateway']:
+    """
+    This engine's egress proxy, from the ``egress`` section of its launch line, else of its task file (egress proxy plan §2).
+
+    The server's launch puts the section, this launch's token included, on
+    the launch line the engine read from its stdin at start-up (R294), and
+    the engine hands it over in memory (``engLib.launchEgress()``): the task
+    file holds the addresses only. The file is read only for a task without
+    a launch line (an engine started by hand with a task file of its own).
+    It is read here because nothing else has it yet: ``rocketlib.getTask()``
+    answers only on the engine's main task thread inside the task's window,
+    which opens when ``processArguments`` runs, after this server started.
+    Only the section is kept; the rest of the file is dropped at return.
+
+    The engine's alone (R389): the gateway it builds carries the engine's
+    token and aims at the real proxy, so it is built once, for the engine's
+    one ``setNodeGateway`` call, never handed to node code.
+
+    Args:
+        argv: The command line; ``sys.argv`` when None.
+
+    Returns:
+        The gateway, or None when there is no launch line's section and no
+        readable task file, the file names no proxy (the proxy is off, or this
+        runtime is not wired to it yet), the file says a launch line is due
+        (its section is the line's alone), or the section is not usable
+        (warned). Without one, ``self.server`` raises ``GatewayError``: a
+        node fails closed, never around the proxy.
+    """
+    # Step 1: the launch line's section, held by the engine in memory
+    section = engLib.launchEgress()
+    if section is not None:
+        task: Any = {'egress': section}
+    else:
+        # Step 2: no line: the task file, if this process was started with one
+        path = task_file_path(sys.argv if argv is None else argv)
+        if path is None:
+            return None
+        try:
+            with open(path, 'r', encoding='utf-8') as f:
+                task = json.load(f)
+        except (OSError, ValueError) as e:
+            debug(f'egress: no task file to read the proxy from ({type(e).__name__})')
+            return None
+        if not isinstance(task, dict) or task.get('egress') is None:
+            return None
+
+        # A task whose secrets ride a launch line has no token in its file:
+        # the engine holds no line for it, and refuses the task when it loads
+        if task.get('launchLine') is not None:
+            debug('egress: the task file expects a launch line this engine does not hold; no proxy')
+            return None
+
+    # Step 3: the gateway; imported only now, so an engine with no proxy never
+    # loads the egress client and its dependencies
+    from ai.egress.client import EgressConfigError, NodeGateway, set_binding_source
+
+    try:
+        gateway = NodeGateway.from_task(task)
+    except EgressConfigError as e:
+        # The messages name a field or a listener, never the token
+        warning(f'egress: the engine names a proxy it cannot use: {e}')
+        return None
+
+    # Step 3: every request to the proxy names the binding of the request
+    # current where it is made (R396), from the request trees this
+    # connection opens; engine work names the explicit none
+    set_binding_source(trace_binding)
+
+    # Step 4: a node's own boto3/botocore client names it too (R401): every
+    # botocore session built from now on adds it to its requests to the
+    # proxy, and to nothing else; without botocore nothing is installed
+    from ai.egress.aws_sdk import install_botocore_binding_hook
+
+    install_botocore_binding_hook(gateway.proxy_origins())
+    return gateway

@@ -1,0 +1,3 @@
+# contract-check: skip-install  reason: MediaPipe (bundles TFLite) for face detection; PR lane skips, nightly --install-all verifies.
+# Face detection (MediaPipe BlazeFace), the model server's or the local engine's
+mediapipe>=0.10.35

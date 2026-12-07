@@ -6,16 +6,145 @@ import asyncio
 import os
 import shutil
 import sys
+import tempfile
+import time
 from pathlib import Path
 from typing import Optional
 import fnmatch
-from ...store import IStore, StorageError, StorageNotFoundError, VersionMismatchError
+from ...store import IStore, StorageError, StorageNotFoundError, VersionMismatchError, run_to_end
 
 # Import platform-specific locking
 if sys.platform == 'win32':
     import msvcrt
 else:
     import fcntl  # type: ignore # Unix-only, not available on Windows
+
+# The name a create-once write's temporary file starts with: short and fixed, so the temporary name fits the
+# filesystem's filename limit whatever the target's own name is
+_CREATE_PREFIX = '.rr-create-'
+
+# ... and ends with: the pair names ONLY this store's own temporaries, never a user's file that happens to share the prefix
+_CREATE_SUFFIX = '.new'
+
+
+def _read_umask() -> int:
+    """The process's umask, read once at import (os.umask can only be read by setting it)."""
+    current = os.umask(0)
+    os.umask(current)
+    return current
+
+
+#: The mode a file created with a plain ``open(path, 'wb')`` gets here (0o666
+#: less the umask). ``tempfile.mkstemp`` creates 0o600, so a file that takes
+#: its name by rename is given this mode first: a reader under another uid
+#: sharing the volume (a sidecar, a backup) keeps reading it.
+_NEW_FILE_MODE = 0o666 & ~_read_umask()
+
+#: How many times a replace refused by a reader that holds the target open
+#: (Windows: PermissionError) is tried again, and how long apart, before the
+#: write goes in place instead.
+_REPLACE_RETRIES = 20
+_REPLACE_RETRY_SECONDS = 0.025
+
+#: Whether a refused replace can be a reader's hold on the target, which the
+#: in-place copy gets past: Windows only. Elsewhere a rename is not refused by a
+#: reader, so a refusal (a sticky directory over another user's file) is the
+#: write's failure, and the target keeps its old content.
+_A_READER_REFUSES_A_REPLACE = os.name == 'nt'
+
+
+def _is_temporary(path: Path) -> bool:
+    """
+    Whether a name is one of this store's own temporary files (a write in flight, or left by a crash).
+
+    ``list_files`` and ``list_entries`` never show one; ``list_stored_files``
+    does, so a whole-folder delete or move takes it with the folder.
+    """
+    name = path.name
+    return (
+        name.startswith(_CREATE_PREFIX)
+        and name.endswith(_CREATE_SUFFIX)
+        and len(name) > len(_CREATE_PREFIX) + len(_CREATE_SUFFIX)
+    )
+
+
+def _write_in_place(target: Path, data: bytes) -> None:
+    """Open the target for writing (truncating it) and write the whole content: one blocking unit, for a worker thread."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with open(target, 'wb') as f:
+        f.write(data)
+
+
+def _replace_or_write_in_place(temporary: str, target: Path) -> bool:
+    """
+    Give a finished temporary the target's name, or past a reader that holds the target open, copy it in place.
+
+    THE replace rule of this store (``write_object`` and a write handle's
+    ``close_write`` both end here): ``os.replace``, one step, so a reader sees
+    the old file or the whole new one. On Windows a replace is refused
+    (PermissionError) while a reader holds the target open (a catalog being
+    read as the run ends); it is tried again ``_REPLACE_RETRIES`` times,
+    ``_REPLACE_RETRY_SECONDS`` apart, and then the temporary's bytes are
+    written into the target in place, which a reader does not block: the
+    write is never lost to a reader. One blocking unit, for a worker thread.
+
+    The in-place write is the one way a write here can leave the file other
+    than old or new: it truncates the target first, as develop's writes
+    always did, so a failure during that copy (a full disk) can leave the file
+    short. The temporary then stays beside it, holding the whole new content,
+    and its path is in the error and a warning: that write is recoverable.
+    POSIX never takes this path (a rename is not refused by a reader): a
+    refused rename there is raised, and the target is left as it was.
+
+    Args:
+        temporary: The temporary file beside the target, holding the whole new content.
+        target: The file it replaces.
+
+    Returns:
+        True when the temporary took the target's name (it is gone); False when
+        its bytes were written in place (the temporary is still there, for the
+        caller to remove).
+
+    Raises:
+        _KeptTemporary: The in-place write failed partway; the temporary is kept, named in the message.
+        OSError: If the replace fails other than by a reader's hold (on POSIX, any refusal).
+    """
+    for attempt in range(_REPLACE_RETRIES + 1):
+        try:
+            os.replace(temporary, str(target))
+            return True
+        except PermissionError:
+            # Not a reader's hold off Windows: copying in place would truncate a file this write may not replace
+            if not _A_READER_REFUSES_A_REPLACE:
+                raise
+            # Windows: a reader holds the target open. Wait for it briefly;
+            # past that, write in place (a reader does not block that), as
+            # write_bytes always has
+            if attempt < _REPLACE_RETRIES:
+                time.sleep(_REPLACE_RETRY_SECONDS)
+    try:
+        with open(temporary, 'rb') as source, open(target, 'wb') as destination:
+            shutil.copyfileobj(source, destination)
+    except OSError as e:
+        # The target may now be short: the temporary, the whole new content, stays and is named
+        from rocketlib import warning
+
+        kept = f'the write in place of {target} failed partway ({e}); the whole new content is kept at {temporary}'
+        warning(f'FilesystemStore: {kept}')
+        raise _KeptTemporary(kept) from e
+    return False
+
+
+class _KeptTemporary(StorageError):
+    """An in-place write failed partway; the temporary holding the whole new content is kept (its path is in the message)."""
+
+
+def _remove_temporary(temporary: str) -> None:
+    """Remove one of this store's temporary files; one already gone is no error."""
+    try:
+        os.unlink(temporary)
+    except FileNotFoundError:
+        pass
 
 
 def _os_path(path: Path) -> Path:
@@ -326,14 +455,148 @@ class FilesystemStore(IStore):
             raise StorageError(f'Failed to stat file {filename}: {e}') from e
 
     async def write_bytes(self, filename: str, data: bytes) -> None:
-        """Write binary data to file."""
+        """
+        Write binary data to file, in place.
+
+        The open (which truncates) and the write are ONE blocking unit off
+        the loop: a caller cancelled meanwhile cannot leave the file
+        truncated between them, because the thread finishes the unit (it
+        lands after the cancel). A write that FAILS part-way (a full disk)
+        can still leave the file short, as an in-place write always could;
+        ``write_object`` is the whole-or-nothing write. In place, it works
+        on Windows while a reader holds the file open, and the file keeps
+        the mode a plain open gives it.
+
+        Args:
+            filename: Relative path to the file.
+            data: The file's whole content.
+
+        Raises:
+            StorageError: If the write fails.
+        """
         try:
-            full_path = self._get_full_path(filename)
-            full_path.parent.mkdir(parents=True, exist_ok=True)
-            async with aiofiles.open(full_path, 'wb') as f:
-                await f.write(data)
+            await asyncio.to_thread(_write_in_place, self._get_full_path(filename), data)
         except Exception as e:
             raise StorageError(f'Failed to write file {filename}: {e}') from e
+
+    async def write_object(self, filename: str, data: bytes) -> None:
+        """
+        Store ``data`` as the whole file, its bytes exactly as given: whole or not at all, but for one case below.
+
+        The bytes go to a temporary file beside the target, given the mode a
+        plain open would give, which then takes the target's name in one step
+        (``os.replace``); all of it is one blocking unit off the loop. A write
+        that fails leaves the previous content, and a reader sees the old file
+        or the whole new one, never a truncated one. A caller cancelled
+        meanwhile does not stop the unit: the thread finishes it and the
+        write lands after the cancel.
+
+        The one case: on Windows a replace is refused while another open
+        handle holds the target (a catalog being read as the run ends). It is
+        tried again for about half a second, and then written in place, which
+        such a handle does not block, as develop wrote: the write is never lost
+        to a reader (``_replace_or_write_in_place``, the rule a write handle's
+        ``close_write`` shares). A failure during that in-place copy can leave
+        the file short; the temporary, the whole new content, is then kept
+        beside it and named in the error.
+
+        Args:
+            filename: Relative path to the file.
+            data: The file's whole content.
+
+        Raises:
+            StorageError: If the write fails.
+        """
+
+        def replace(target: Path) -> None:
+            """Write the bytes aside, then give them the target's name: one blocking unit."""
+            target.parent.mkdir(parents=True, exist_ok=True)
+            descriptor, temporary = tempfile.mkstemp(
+                dir=str(target.parent), prefix=_CREATE_PREFIX, suffix=_CREATE_SUFFIX
+            )
+            try:
+                with os.fdopen(descriptor, 'wb') as f:
+                    f.write(data)
+                if os.name != 'nt':
+                    os.chmod(temporary, _NEW_FILE_MODE)
+                if _replace_or_write_in_place(temporary, target):
+                    temporary = None
+            except _KeptTemporary:
+                # Named in the error: it holds the whole new content, so it is not removed
+                temporary = None
+                raise
+            finally:
+                if temporary is not None:
+                    _remove_temporary(temporary)
+
+        try:
+            await asyncio.to_thread(replace, self._get_full_path(filename))
+        except Exception as e:
+            raise StorageError(f'Failed to write file {filename}: {e}') from e
+
+    async def write_bytes_if_absent(self, filename: str, data: bytes) -> bool:
+        """
+        Create a file holding ``data`` only when none is at ``filename``, atomically.
+
+        The bytes go to a temporary file beside the target first, which then
+        takes the target's name with a primitive that fails when the name is
+        taken: ``os.link`` on POSIX (``link(2)`` never replaces), ``os.rename``
+        on Windows (``MoveFileExW`` without ``MOVEFILE_REPLACE_EXISTING``
+        raises ``FileExistsError`` for an existing target). The kernel decides
+        between racing calls, on one host or several sharing the volume, and a
+        reader sees no file or the whole of it.
+
+        Args:
+            filename: Relative path to the file.
+            data: The bytes of the new file.
+
+        Returns:
+            True when this call created the file; False when a file was already there.
+
+        Raises:
+            StorageError: If the write fails for any other reason (a filesystem without hard links on POSIX).
+        """
+
+        def create(target: Path) -> bool:
+            """Write the bytes aside, then give them the target's name unless it is taken: one blocking unit off the loop."""
+            # 1. The whole content in a temporary file in the target's own folder (one filesystem, so
+            #    the link or rename stays atomic), under a short name of its own: a name built from the target's
+            #    would pass the 255-byte filename limit for a long target the write itself supports
+            target.parent.mkdir(parents=True, exist_ok=True)
+            descriptor, temporary = tempfile.mkstemp(
+                dir=str(target.parent), prefix=_CREATE_PREFIX, suffix=_CREATE_SUFFIX
+            )
+            try:
+                with os.fdopen(descriptor, 'wb') as f:
+                    f.write(data)
+                # The mode a plain open would give, not mkstemp's 0o600
+                if os.name != 'nt':
+                    os.chmod(temporary, _NEW_FILE_MODE)
+
+                # 2. The name, only when free: a taken one is the answer False, the target left as it is
+                try:
+                    if sys.platform == 'win32':
+                        os.rename(temporary, str(target))
+                        temporary = None
+                    else:
+                        os.link(temporary, str(target))
+                except FileExistsError:
+                    return False
+                return True
+            finally:
+                # 3. The temporary name goes (on POSIX the target keeps its own link to the bytes)
+                if temporary is not None:
+                    try:
+                        os.unlink(temporary)
+                    except FileNotFoundError:
+                        pass
+
+        try:
+            return await asyncio.to_thread(create, self._get_full_path(filename))
+        except StorageError:
+            raise
+        except Exception as e:
+            raise StorageError(f'Failed to create file {filename}: {e}') from e
 
     async def move_file(self, src: str, dst: str) -> None:
         """Move a file onto ``dst``, replacing it if it exists.
@@ -374,7 +637,20 @@ class FilesystemStore(IStore):
             raise StorageError(f'Failed to read file {filename}: {e}') from e
 
     async def list_files(self, prefix: str = '') -> list:
-        """List all files with given prefix."""
+        """List all files with given prefix (this store's own temporary files left out)."""
+        return await self._list_files(prefix, temporaries=False)
+
+    async def list_stored_files(self, prefix: str = '') -> list:
+        """
+        List every file under the prefix, this store's own temporary files included.
+
+        What a whole-folder delete or move enumerates: a temporary a crash
+        left goes with its folder, instead of keeping the folder alive.
+        """
+        return await self._list_files(prefix, temporaries=True)
+
+    async def _list_files(self, prefix: str, *, temporaries: bool) -> list:
+        """List the files under the prefix, with or without this store's own temporary files."""
         try:
             if prefix:
                 search_path = self._get_full_path(prefix)
@@ -391,7 +667,7 @@ class FilesystemStore(IStore):
                 elif search_path.is_dir():
                     # If prefix points to a directory, list all files recursively
                     for item in search_path.rglob('*'):
-                        if item.is_file():
+                        if item.is_file() and (temporaries or not _is_temporary(item)):
                             relative_path = str(item.relative_to(self._root_path))
                             files.append(relative_path.replace('\\', '/'))
 
@@ -435,7 +711,8 @@ class FilesystemStore(IStore):
 
             for item in items:
                 if item.is_file():
-                    if include_files:
+                    # A write in flight (or one a crash left) is not a file of the store
+                    if include_files and not _is_temporary(item):
                         rel = str(item.relative_to(self._root_path)).replace('\\', '/')
                         result.append(rel)
                 elif item.is_dir():
@@ -455,13 +732,50 @@ class FilesystemStore(IStore):
     # =========================================================================
 
     async def open_write(self, filename: str) -> dict:
-        """Open a file for writing. Returns context with aiofiles handle."""
+        """
+        Open a file for writing: the bytes go to a temporary beside it, and the file changes only at ``close_write``.
+
+        Until the close the file keeps its old content (a new file does not
+        exist yet): a reader sees the old file whole, and a write abandoned
+        before its close (``discard_write``, or a crash) never touches it.
+        The close replaces it whole, except in ``close_write``'s one Windows
+        case (another handle holding the file past the retry window).
+        The temporary is named as ``write_object``'s are (``.rr-create-*.new``),
+        so listings skip it, and a folder's delete or move takes one a crash
+        left along with the folder.
+
+        Args:
+            filename: Relative path to the file.
+
+        Returns:
+            ``{'context': {'file', 'path', 'temporary'}}``: the open temporary,
+            the target's path, and the temporary's.
+
+        Raises:
+            StorageError: If the folder or the temporary cannot be made or opened.
+        """
+        temporary = None
         try:
+            # Step 1: the temporary, in the target's own folder (one filesystem, so the replace at close is one step)
             full_path = self._get_full_path(filename)
             full_path.parent.mkdir(parents=True, exist_ok=True)
-            f = await aiofiles.open(full_path, 'wb')
-            return {'context': {'file': f, 'path': full_path}}
-        except Exception as e:
+            descriptor, temporary = tempfile.mkstemp(
+                dir=str(full_path.parent), prefix=_CREATE_PREFIX, suffix=_CREATE_SUFFIX
+            )
+            os.close(descriptor)
+
+            # Step 2: opened for the chunks
+            f = await aiofiles.open(temporary, 'wb')
+            return {'context': {'file': f, 'path': full_path, 'temporary': temporary}}
+        except BaseException as e:
+            # A failed or cancelled open leaves no temporary behind (BaseException: a cancel is one)
+            if temporary is not None:
+                try:
+                    _remove_temporary(temporary)
+                except OSError:
+                    pass
+            if not isinstance(e, Exception):
+                raise
             raise StorageError(f'Failed to open file {filename} for writing: {e}') from e
 
     async def write_chunk(self, filename: str, context, data: bytes) -> int:
@@ -474,12 +788,97 @@ class FilesystemStore(IStore):
             raise StorageError(f'Failed to write chunk to {filename}: {e}') from e
 
     async def close_write(self, filename: str, context) -> None:
-        """Close the file handle, committing the data."""
-        try:
-            f = context['file']
-            await f.close()
-        except Exception as e:
-            raise StorageError(f'Failed to close file {filename}: {e}') from e
+        """
+        Commit the write: close the temporary and give it the file's name.
+
+        The replace is ``_replace_or_write_in_place``, the rule ``write_object``
+        uses: one step, or past another handle that holds the file open on
+        Windows beyond the retry window, the bytes written in place, as
+        develop wrote. The file gets the mode a plain open gives
+        (0o666 less the umask), not ``mkstemp``'s 0o600. A close that fails
+        removes the temporary and leaves the file as it was, except when that
+        in-place copy fails partway: the file can then be short, and the
+        temporary, the whole new content, is kept and named in the error. A caller
+        cancelled at any point does not stop it (``run_to_end``): the
+        temporary is closed and committed, or removed on a failure, and only
+        then is the cancel raised, so nothing is orphaned and nothing lands
+        after this returns.
+
+        Args:
+            filename: Relative path to the file.
+            context: The context from ``open_write``.
+
+        Raises:
+            StorageError: If the temporary cannot be closed or put in the file's place.
+        """
+        temporary = context['temporary']
+
+        def commit() -> None:
+            """Give the closed temporary the file's mode and name: one blocking unit off the loop."""
+            spare = False
+            try:
+                if os.name != 'nt':
+                    os.chmod(temporary, _NEW_FILE_MODE)
+                spare = _replace_or_write_in_place(temporary, context['path'])
+            except _KeptTemporary:
+                # Named in the error: it holds the whole new content, so it is not removed
+                spare = True
+                raise
+            finally:
+                if not spare:
+                    _remove_temporary(temporary)
+
+        async def finish() -> None:
+            """Close the temporary, then commit it; a failed close removes it."""
+            # Step 1: the temporary closed (its buffered bytes on disk); failing, it goes
+            try:
+                await context['file'].close()
+            except Exception as e:
+                try:
+                    _remove_temporary(temporary)
+                except OSError:
+                    pass
+                raise StorageError(f'Failed to close file {filename}: {e}') from e
+
+            # Step 2: in the file's place
+            try:
+                await asyncio.to_thread(commit)
+            except Exception as e:
+                raise StorageError(f'Failed to close file {filename}: {e}') from e
+
+        await run_to_end(finish())
+
+    async def discard_write(self, filename: str, context) -> None:
+        """
+        Drop the write uncommitted: close the temporary and remove it; the file was never touched.
+
+        A caller cancelled meanwhile does not stop it (``run_to_end``): the
+        temporary is closed and removed, and only then is the cancel raised.
+
+        Args:
+            filename: Relative path to the file.
+            context: The context from ``open_write``.
+
+        Raises:
+            StorageError: If the temporary cannot be closed or removed (the file is untouched either way,
+                and a temporary left behind is skipped by listings).
+        """
+
+        async def drop() -> None:
+            """Close the temporary, then remove it, whichever fails."""
+            failure = None
+            try:
+                await context['file'].close()
+            except Exception as e:
+                failure = e
+            try:
+                await asyncio.to_thread(_remove_temporary, context['temporary'])
+            except Exception as e:
+                failure = failure or e
+            if failure is not None:
+                raise StorageError(f'Failed to discard the write of {filename}: {failure}') from failure
+
+        await run_to_end(drop())
 
     async def open_read(self, filename: str) -> dict:
         """Open a file for reading. Returns context with aiofiles handle and file size."""

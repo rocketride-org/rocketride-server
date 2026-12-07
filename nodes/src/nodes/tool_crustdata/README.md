@@ -31,11 +31,7 @@ Every call returns an object carrying `success`, `filters` (the conditions echoe
 
 ## Configuration
 
-Two fields: the API key and a default result limit. Supply the key (or its environment fallback) and leave the limit alone unless agents routinely need larger pages.
-
-### API Key
-
-Required. The node reads it from this field, falling back to the `CRUSTDATA_API_KEY` environment variable; if neither supplies a value the node fails to start. See `## Authentication`.
+One field: a default result limit. Choose a Crustdata connection for the node (see `## Authentication`) and leave the limit alone unless agents routinely need larger pages.
 
 ### Default Result Limit
 
@@ -45,7 +41,9 @@ Keep it small when responses feed straight into an agent's context — raw Crust
 
 ## Authentication
 
-The node needs a Crustdata API key, issued from <https://crustdata.com>. Put it in the **API Key** field, where it is encrypted at rest and masked in the UI, or set `CRUSTDATA_API_KEY` on the engine host; the configured field wins when both are present. The key is sent as an `Authorization: Bearer <key>` header, alongside the `x-api-version: 2025-11-01` header that every request to this API carries.
+The node has no `apikey` field and holds no key. Its service declares a `crustdata` credential, so the key is the one held by an **Agent Connections** connection of the Crustdata type: add one in Settings → Agent Connections with your Crustdata API key (issued from <https://crustdata.com>), then choose it for the node (for yourself, your team or the workspace). The node reaches Crustdata through the egress proxy, which writes the connection's key into the `Authorization: Bearer <key>` header of each request; the node sends only the `x-api-version: 2025-11-01` header that every request to this API carries, and reads neither `CRUSTDATA_API_KEY` nor `ROCKETRIDE_CRUSTDATA_APIKEY`. A pipeline started with no connection chosen for the node is refused with `TASK_AUTH_REQUIRED` naming the node ("no connection chosen"). A pipe saved before connections existed still opens: the `apikey` it stored is dropped when it is converted.
+
+A request the egress proxy refuses itself (a path or method the connection does not allow, a private address the server does not reach) fails as `Crustdata search request refused by the egress proxy: <reason>`, the proxy's own sentence, which names the connection's type and what was refused, never the key or the proxy's address. Any other failure is the provider's.
 
 ## Notes
 
@@ -63,7 +61,7 @@ Pass a response's `next_cursor` back as the next call's `cursor`. For company se
 
 ### Request handling
 
-Calls go out through `requests`; no Crustdata SDK is used. Each request times out after 30 seconds and is retried with exponential backoff (up to four attempts) on timeouts, connection errors, HTTP 429 and 5xx responses. Other 4xx responses fail immediately without a retry.
+Calls go out through an httpx client on the node's connection at the egress proxy; no Crustdata SDK is used. Each request times out after 30 seconds and is retried with exponential backoff (up to four attempts) on timeouts, connection errors, HTTP 429 and 5xx responses. Other 4xx responses fail immediately without a retry, and a redirect is not followed: a 3xx comes back as `success: false`.
 
 ## Upstream docs
 
@@ -77,12 +75,11 @@ Calls go out through `requests`; no Crustdata SDK is used. Each request times ou
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `tool_crustdata.apikey` | `string` | **API Key**<br/>Crustdata API key (from https://crustdata.com) | `""` |
-| `tool_crustdata.defaultLimit` | `integer` | **Default Result Limit**<br/>Default maximum number of results per search (1-1000) | `10` |
+| `defaultLimit` | `integer` | **Default Result Limit**<br/>Default maximum number of results per search (1-1000) | `10` |
 
 ## Dependencies
 
-- `requests`
+- `httpx`
 
 ## Source
 

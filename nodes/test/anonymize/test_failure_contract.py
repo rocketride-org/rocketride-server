@@ -6,7 +6,7 @@
 """
 Tests for the anonymize node's failure contract in ``IInstance``.
 
-If ``writeClassifications`` fails, ``closing()`` must not emit the text the node
+If ``writeClassifications`` fails, ``flush()`` must not emit the text the node
 was holding, which is still the unredacted input. ``IInstance.py`` is loaded by
 file path under a synthetic package, with ``rocketlib`` and the package's
 ``IGlobal`` stubbed through ``monkeypatch`` so they are restored afterwards. The
@@ -65,8 +65,8 @@ def make_instance(monkeypatch):
     return _make
 
 
-def test_failed_classification_cannot_emit_on_closing(make_instance):
-    """A failed ``writeClassifications`` makes ``closing()`` raise and emit nothing; ``open()`` resets it."""
+def test_failed_classification_cannot_emit_on_flush(make_instance):
+    """A failed ``writeClassifications`` makes ``flush()`` raise and emit nothing; ``open()`` resets it."""
     calls = []
 
     def fail(*args, **redaction):
@@ -81,13 +81,13 @@ def test_failed_classification_cannot_emit_on_closing(make_instance):
         instance.writeClassifications({}, {}, {})
     assert calls == [{'redaction_style': 'mask', 'anonymize_char': 'X'}], 'the recognizer got this call redaction'
     with pytest.raises(RuntimeError, match='failed anonymization'):
-        instance.closing()
+        instance.flush()
     assert emitted == []
     instance.open(None)
     assert instance._anonymize_error is None
 
 
-def test_a_redaction_setting_that_does_not_resolve_cannot_emit_on_closing(make_instance):
+def test_a_redaction_setting_that_does_not_resolve_cannot_emit_on_flush(make_instance):
     """The call's redaction is read inside the guard: when it fails, the held text is still unredacted."""
 
     class Unresolved:
@@ -105,5 +105,77 @@ def test_a_redaction_setting_that_does_not_resolve_cannot_emit_on_closing(make_i
     with pytest.raises(ValueError, match='redactionStyle does not resolve'):
         instance.writeClassifications({}, {}, {})
     with pytest.raises(RuntimeError, match='failed anonymization'):
-        instance.closing()
+        instance.flush()
     assert emitted == []
+
+
+# =============================================================================
+# flush may run more than once per object; close releases
+# =============================================================================
+
+
+def _redacting(make_instance):
+    """An opened instance whose recognizer wraps the text it redacts in brackets; returns it with what it emitted."""
+    settings = types.SimpleNamespace(redactionStyle='mask', anonymizeChar='X', entityTypes=['person'])
+    instance, emitted = make_instance(None, settings)
+
+    # The default-entity path redacts through process(); writeText ends in preventDefault()
+    instance.IGlobal.recognizer.process = lambda text, labels, **redaction: f'[{text}]'
+    instance.preventDefault = lambda: None
+    instance.open(None)
+    return instance, emitted
+
+
+def test_each_text_is_redacted_and_emitted_once_however_often_the_node_is_flushed(make_instance):
+    """Two flushes in a row emit the collected text once; a third emits only what arrived after them."""
+    instance, emitted = _redacting(make_instance)
+
+    # The first flush redacts and emits; the second has nothing new and emits nothing
+    instance.writeText('Alice')
+    instance.flush()
+    instance.flush()
+    assert emitted == ['[Alice]']
+
+    # The node is ready for more: later text is redacted alone, never the earlier output again
+    instance.writeText('Bob')
+    instance.flush()
+    assert emitted == ['[Alice]', '[Bob]']
+
+
+def test_a_failed_classification_fails_one_flush_only(make_instance):
+    """The flush after a failed classification raises; a second one has nothing to emit and does not fail."""
+    instance, emitted = _redacting(make_instance)
+
+    def fail(*args, **redaction):
+        raise RuntimeError('injected prediction failure')
+
+    # The classification fails, so its flush refuses to emit the unredacted text
+    instance.IGlobal.recognizer.handleClassifications = fail
+    instance.writeText('Alice Example')
+    with pytest.raises(RuntimeError, match='prediction failure'):
+        instance.writeClassifications({}, {}, {})
+    with pytest.raises(RuntimeError, match='failed anonymization'):
+        instance.flush()
+
+    # That text is gone with the failed flush: a second flush emits nothing and does not raise
+    instance.flush()
+    assert emitted == []
+
+
+def test_close_releases_the_text_even_when_no_flush_ran(make_instance):
+    """A cancelled request skips the flush: close still drops the collected text, and nothing goes out."""
+    instance, emitted = _redacting(make_instance)
+    instance.writeText('Alice')
+
+    # No flush ran; close releases what the object held
+    instance.close()
+    assert instance.target_object_text is None
+    assert emitted == []
+
+
+def test_flush_leaves_the_node_ready_for_more_input(make_instance):
+    """Flush releases nothing: after it the node holds an empty text to collect into."""
+    instance, _ = _redacting(make_instance)
+    instance.writeText('Alice')
+    instance.flush()
+    assert instance.target_object_text == ''

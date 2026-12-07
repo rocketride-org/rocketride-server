@@ -42,6 +42,7 @@ const {
 	formatSyncStats,
 	execCommand,
 	runPytest,
+	pytestPatternArgs,
 	PROJECT_ROOT,
 	BUILD_ROOT,
 	DIST_ROOT,
@@ -77,6 +78,7 @@ const {
 const { runCompilerSetup } = require('../../../scripts/compiler');
 const cmake = require('../../../scripts/lib/cmake');
 const vcpkg = require('../../vcpkg/scripts/tasks');
+const { parseNmSymbols, multiarchLibDir, realCompiler } = require('./runtime-libs');
 
 // Paths
 const PACKAGES_DIR = path.join(PROJECT_ROOT, 'packages');
@@ -381,11 +383,77 @@ function stageRuntimeLib(src, dest) {
 	return syncFile(src, dest, { package: true });
 }
 
+// The lib dirs of the clang the build configured (CMAKE_CXX_COMPILER in the
+// CMake cache), the per-target dir first: where that compiler's own libc++ is.
+// Empty when nothing was configured here (a prebuilt engine).
+async function compilerRuntimeDirs() {
+	const cache = path.join(BUILD_ROOT, 'CMakeCache.txt');
+	if (!(await exists(cache))) return [];
+	const fs = require('fs');
+	const entries = fs.readFileSync(cache, 'utf8').split(/\r?\n/);
+	const valueOf = (key) => {
+		const line = entries.find((entry) => entry.startsWith(`${key}:`));
+		return line ? line.slice(line.indexOf('=') + 1).trim() : '';
+	};
+	// The compiler as configured, when its path is absolute; else the archiver
+	// CMake found beside it (the cache can hold a bare "clang++", found on the
+	// PATH of that configure); else the compiler on today's PATH
+	const compiler = valueOf('CMAKE_CXX_COMPILER');
+	const candidates = [compiler, valueOf('CMAKE_CXX_COMPILER_AR'), valueOf('CMAKE_CXX_COMPILER_RANLIB')].filter(
+		(tool) => tool && path.isAbsolute(tool)
+	);
+	if (compiler && !path.isAbsolute(compiler)) {
+		for (const dir of (process.env.PATH || '').split(path.delimiter)) {
+			if (dir) candidates.push(path.join(dir, compiler));
+		}
+	}
+	let tool = '';
+	for (const candidate of candidates) {
+		// /usr/bin/clang++ or /usr/local/bin/clang++ is a link to the real one, and
+		// /usr/lib/ccache/clang++ is ccache's: the real compiler is the next on the PATH
+		tool = realCompiler(candidate);
+		if (tool) break;
+	}
+	if (!tool) return [];
+	const prefix = path.dirname(path.dirname(tool));
+	const triple = `${process.arch === 'arm64' ? 'aarch64' : 'x86_64'}-unknown-linux-gnu`;
+	return [path.join(prefix, 'lib', triple), path.join(prefix, 'lib')];
+}
+
 async function copyClangRuntimeLibs() {
 	if (!isLinux()) return { copied: false, reason: 'Not Linux' };
 
 	const destLib = path.join(DIST_DIR, 'lib');
 	await mkdir(destLib);
+
+	// The compiler the build used comes first: its libc++ is the one the engine
+	// and the nodes were compiled against. A distro libc++ found first used to
+	// win over it: on a host building with the ~/toolchains clang 18 beside a
+	// distro libc++ 14 (rr-linux, a saas compile-path image), dist shipped
+	// libc++ 14, and the azure and msservices nodes died on their first
+	// exception_ptr (a symbol libc++ 18 added). checkRuntimeLibs is the guard
+	for (const dir of await compilerRuntimeDirs()) {
+		const libcpp = path.join(dir, 'libc++.so.1');
+		if (!(await exists(libcpp))) continue;
+		await stageRuntimeLib(libcpp, path.join(destLib, 'libc++.so.1'));
+		for (const name of ['libc++abi.so.1', 'libunwind.so.1']) {
+			const src = path.join(dir, name);
+			if (await exists(src)) await stageRuntimeLib(src, path.join(destLib, name));
+		}
+		if (!(await exists(path.join(destLib, 'libunwind.so.1')))) {
+			const multiarch = multiarchLibDir(process.arch);
+			const systemUnwinds = multiarch
+				? [path.join(multiarch, 'libunwind.so.1'), path.join(multiarch, 'libunwind.so.8')]
+				: [];
+			for (const unwind of systemUnwinds) {
+				if (await exists(unwind)) {
+					await stageRuntimeLib(unwind, path.join(destLib, 'libunwind.so.1'));
+					break;
+				}
+			}
+		}
+		return { copied: true, version: `compiler (${dir})` };
+	}
 
 	const clangVersions = ['18', '16', '15', '10'];
 	for (const ver of clangVersions) {
@@ -400,10 +468,10 @@ async function copyClangRuntimeLibs() {
 				await stageRuntimeLib(libcppabi, path.join(DIST_DIR, 'lib', 'libc++abi.so.1'));
 			}
 
+			const multiarch = multiarchLibDir(process.arch);
 			const unwindPaths = [
 				path.join(llvmLib, 'libunwind.so.1'),
-				'/usr/lib/x86_64-linux-gnu/libunwind.so.1',
-				'/usr/lib/x86_64-linux-gnu/libunwind.so.8',
+				...(multiarch ? [path.join(multiarch, 'libunwind.so.1'), path.join(multiarch, 'libunwind.so.8')] : []),
 			];
 
 			for (const unwindPath of unwindPaths) {
@@ -417,10 +485,10 @@ async function copyClangRuntimeLibs() {
 		}
 	}
 
-	const systemLib = '/usr/lib/x86_64-linux-gnu';
-	const systemLibcpp = path.join(systemLib, 'libc++.so.1');
+	const systemLib = multiarchLibDir(process.arch);
+	const systemLibcpp = systemLib ? path.join(systemLib, 'libc++.so.1') : '';
 
-	if (await exists(systemLibcpp)) {
+	if (systemLibcpp && (await exists(systemLibcpp))) {
 		await stageRuntimeLib(systemLibcpp, path.join(destLib, 'libc++.so.1'));
 
 		const systemLibcppabi = path.join(systemLib, 'libc++abi.so.1');
@@ -800,6 +868,140 @@ function makeSetupRuntimeLibsAction(options = {}) {
 	};
 }
 
+// The symbols a C++ runtime library provides, by name: libc++'s std::
+// (inline namespace and the ABI-stable ones, such as exception_ptr),
+// operator new and delete, libc++abi's __cxa_* and the unwinder's _Unwind_*
+const RUNTIME_SYMBOL = /^(_ZNSt|_ZNKSt|_ZSt|_ZTISt|_ZTVSt|_ZTSSt|_Znw|_Zna|_Zdl|_Zda|__cxa_|_Unwind_)/;
+
+// The dynamic symbols of an ELF file, defined or undefined, from nm -D
+async function dynamicSymbols(nm, file, undefinedOnly) {
+	const { execFile } = require('child_process');
+	const { promisify } = require('util');
+	const args = ['-D', undefinedOnly ? '--undefined-only' : '--defined-only', file];
+	const { stdout } = await promisify(execFile)(nm, args, { maxBuffer: 256 * 1024 * 1024 });
+	// A weak import (w, v) is one the loader leaves unresolved without failing: never required
+	return parseNmSymbols(stdout, undefinedOnly);
+}
+
+// A post-stage check, the real guard against a mismatched C++ runtime (version
+// numbers lie): every C++ runtime symbol the engine and the node libraries in
+// dist import must be defined by the staged libc++, libc++abi or libunwind, or
+// by one of those files themselves. The loader resolves them lazily, so a
+// missing one passes every load and kills the process the first time a node
+// reaches it (the azure and msservices nodes' exception_ptr, R361)
+async function checkRuntimeLibs() {
+	if (!isLinux()) return { checked: false, reason: 'Not Linux' };
+
+	// The runtime the loader takes: the engine's RUNPATH is $ORIGIN:$ORIGIN/lib,
+	// so a copy beside the engine wins over the one in lib/. Checked before
+	// anything else: an engine with no libc++ staged cannot load, downloaded or
+	// not, and that needs no nm to tell
+	const fs = require('fs');
+	const libDir = path.join(DIST_DIR, 'lib');
+	const runtimeNames = ['libc++.so.1', 'libc++abi.so.1', 'libunwind.so.1'];
+	const runtime = runtimeNames
+		.map((name) => [path.join(DIST_DIR, name), path.join(libDir, name)].find((file) => fs.existsSync(file)))
+		.filter(Boolean);
+	if (!runtime.some((file) => file.endsWith('libc++.so.1')))
+		throw new Error(`No libc++.so.1 staged in ${libDir}: the engine cannot load. Run server:setup-runtime-libs`);
+
+	// nm: binutils' (gcc is a build dependency on every Linux leg), else the
+	// configured compiler's llvm-nm; whichever actually runs (an LLVM release
+	// tarball's llvm-nm can need a libtinfo the host lacks)
+	const { execFile } = require('child_process');
+	const { promisify } = require('util');
+	const runs = async (tool) => {
+		try {
+			await promisify(execFile)(tool, ['--version']);
+			return true;
+		} catch {
+			return false;
+		}
+	};
+	const nmCandidates = ['nm'];
+	for (const dir of await compilerRuntimeDirs()) {
+		nmCandidates.push(path.join(path.dirname(dir.endsWith('-gnu') ? path.dirname(dir) : dir), 'bin', 'llvm-nm'));
+	}
+	let nm = '';
+	for (const candidate of nmCandidates) {
+		if (await runs(candidate)) {
+			nm = candidate;
+			break;
+		}
+	}
+	// A downloaded engine is the release's, checked where it was built; its host need not have
+	// binutils, so a missing nm or ldd skips the check there with a note, never fails the build
+	const downloaded = !!(await getState('server.downloadHash'));
+	if (!nm) {
+		const reason = `No nm runs here (tried ${nmCandidates.join(', ')}): the C++ runtime cannot be checked`;
+		if (downloaded) {
+			const note = `Skipped on a downloaded engine: ${reason} (install binutils to check it)`;
+			return { checked: false, reason: note };
+		}
+		throw new Error(reason);
+	}
+
+	// The importers: the engine and its libraries, and every node library;
+	// never a copy of the runtime itself
+	const importers = [];
+	for (const pattern of ['engine', 'lib*.so', 'lib*.so.*', 'nodes/*/*.so']) {
+		for (const file of await glob(pattern, { cwd: DIST_DIR, absolute: true, nodir: true })) {
+			if (!runtimeNames.includes(path.basename(file))) importers.push(file);
+		}
+	}
+
+	// What resolves: the runtime trio's definitions, what the importers define
+	// themselves (a node may take a template instance from libengine), and the
+	// system libraries the engine links: glibc defines __cxa_atexit and
+	// __cxa_finalize, which match the runtime pattern but are libc's
+	const systemLibs = [];
+	try {
+		const { stdout } = await promisify(execFile)('ldd', [path.join(DIST_DIR, getExecName('engine'))]);
+		for (const line of stdout.split('\n')) {
+			const match = line.match(/=>\s+(\/\S+)/);
+			if (!match) continue;
+			const lib = match[1];
+			if (!runtimeNames.includes(path.basename(lib)) && !lib.startsWith(DIST_DIR)) systemLibs.push(lib);
+		}
+	} catch (error) {
+		const reason = `Cannot list the engine's system libraries with ldd: ${error.message}`;
+		if (downloaded) return { checked: false, reason: `Skipped on a downloaded engine: ${reason}` };
+		throw new Error(reason);
+	}
+	const defined = new Set();
+	for (const file of [...runtime, ...importers, ...systemLibs]) {
+		for (const name of await dynamicSymbols(nm, file, false)) defined.add(name);
+	}
+
+	const missing = [];
+	for (const file of importers) {
+		for (const name of await dynamicSymbols(nm, file, true)) {
+			if (RUNTIME_SYMBOL.test(name) && !defined.has(name))
+				missing.push(`${path.relative(DIST_DIR, file)}: ${name}`);
+		}
+	}
+	if (missing.length) {
+		throw new Error(
+			`The staged C++ runtime (${libDir}) lacks ${missing.length} symbol(s) the built libraries import, ` +
+				'so they die at their first use. It is older than the compiler the build used: stage libc++, ' +
+				`libc++abi and libunwind from that compiler's own lib dir.\n  ${missing.slice(0, 20).join('\n  ')}` +
+				(missing.length > 20 ? `\n  ... and ${missing.length - 20} more` : '')
+		);
+	}
+	return { checked: true, importers: importers.length };
+}
+
+function makeCheckRuntimeLibsAction() {
+	return {
+		run: async (ctx, task) => {
+			const result = await checkRuntimeLibs();
+			task.output = result.checked
+				? `Every C++ runtime symbol of ${result.importers} libraries resolves against the staged runtime`
+				: result.reason;
+		},
+	};
+}
+
 function makeSetupSambaAction(options = {}) {
 	return {
 		run: async (ctx, task) => {
@@ -1061,66 +1263,99 @@ function makeSetupTestDepsAction() {
 
 function makeCopyTestDataAction() {
 	return {
-		run: async (ctx, task) => {
-			await mkdir(DIST_DIR);
-
-			// Test data is now in PROJECT_ROOT/testdata, organized by type
-			const testdataDir = path.join(PROJECT_ROOT, 'testdata');
-			const destDatasets = path.join(DIST_DIR, 'datasets');
-			await mkdir(destDatasets);
-
-			// Sync from each subdirectory (images, documents, audio, video, text, misc, ...)
-			// to flatten into a single datasets folder for C++ tests
-			const stats = {};
-			const subdirs = ['images', 'documents', 'audio', 'video', 'text', 'misc', 'contracts'];
-			for (const subdir of subdirs) {
-				const src = path.join(testdataDir, subdir);
-				if (await exists(src)) {
-					await syncDir(src, destDatasets, { mirror: false }, stats);
-				}
-			}
-			task.output = formatSyncStats(stats);
-
-			// Copy cacert.pem on Linux
-			if (isLinux()) {
-				const cacert = path.join(SERVER_DIR, 'engine-core', '3rdparty', 'cacert.pem');
-				if (await exists(cacert)) {
-					await copyFile(cacert, path.join(DIST_DIR, 'cacert.pem'));
-				}
-			}
-
-			// A multi-config generator writes into a per-configuration
-			// subdirectory, so each binary is looked for both ways
-			const testExes = [
-				{
-					name: getExecName('aptest'),
-					dir: path.join(BUILD_ROOT, 'engine-core', 'test'),
-				},
-				{
-					name: getExecName('engtest'),
-					dir: path.join(BUILD_ROOT, 'engine-lib', 'test'),
-				},
-				{
-					name: getExecName('nodetest'),
-					dir: path.join(BUILD_ROOT, 'engine-mod', 'test'),
-				},
-			];
-
-			for (const test of testExes) {
-				for (const src of [path.join(test.dir, 'Release', test.name), path.join(test.dir, test.name)]) {
-					if (await exists(src)) {
-						await copyFile(src, path.join(DIST_DIR, test.name));
-						break;
-					}
-				}
-			}
+		// One copy per builder invocation (R317). Its promise is published before
+		// the copy's first await, so a run action, or this action asked for again,
+		// starting while the copy is in flight joins it: no copy ever starts while
+		// another is rewriting the binaries a run is about to execute
+		run: (ctx, task) => {
+			if (!ctx._testDataStaged) ctx._testDataStaged = copyTestData(task);
+			return ctx._testDataStaged;
 		},
 	};
+}
+
+/**
+ * Copy the test data and the test binaries into dist (server:copy-test-data).
+ *
+ * Called once per invocation, through makeCopyTestDataAction.
+ *
+ * @param {object} task - The calling task, for its output.
+ */
+async function copyTestData(task) {
+	await mkdir(DIST_DIR);
+
+	// Test data is now in PROJECT_ROOT/testdata, organized by type
+	const testdataDir = path.join(PROJECT_ROOT, 'testdata');
+	const destDatasets = path.join(DIST_DIR, 'datasets');
+	await mkdir(destDatasets);
+
+	// Sync from each subdirectory (images, documents, audio, video, text, misc, ...)
+	// to flatten into a single datasets folder for C++ tests
+	const stats = {};
+	const subdirs = ['images', 'documents', 'audio', 'video', 'text', 'misc', 'contracts'];
+	for (const subdir of subdirs) {
+		const src = path.join(testdataDir, subdir);
+		if (await exists(src)) {
+			await syncDir(src, destDatasets, { mirror: false }, stats);
+		}
+	}
+	task.output = formatSyncStats(stats);
+
+	// Copy cacert.pem on Linux
+	if (isLinux()) {
+		const cacert = path.join(SERVER_DIR, 'engine-core', '3rdparty', 'cacert.pem');
+		if (await exists(cacert)) {
+			await copyFile(cacert, path.join(DIST_DIR, 'cacert.pem'));
+		}
+	}
+
+	// A multi-config generator writes into a per-configuration
+	// subdirectory, so each binary is looked for both ways
+	const testExes = [
+		{
+			name: getExecName('aptest'),
+			dir: path.join(BUILD_ROOT, 'engine-core', 'test'),
+		},
+		{
+			name: getExecName('engtest'),
+			dir: path.join(BUILD_ROOT, 'engine-lib', 'test'),
+		},
+		{
+			name: getExecName('nodetest'),
+			dir: path.join(BUILD_ROOT, 'engine-mod', 'test'),
+		},
+	];
+
+	for (const test of testExes) {
+		for (const src of [path.join(test.dir, 'Release', test.name), path.join(test.dir, test.name)]) {
+			if (await exists(src)) {
+				await copyFile(src, path.join(DIST_DIR, test.name));
+				break;
+			}
+		}
+	}
+}
+
+/**
+ * Stage the test binaries and data into dist before a test binary runs (R317).
+ *
+ * The binaries run from dist, so a run action invoked on its own (without
+ * server:copy-test-data before it) ran whatever binary an earlier copy left
+ * there. Staged once per builder invocation: actions running in parallel share
+ * the one copy, and none copies while another's binary runs.
+ *
+ * @param {object} ctx - The invocation's shared context.
+ * @param {object} task - The calling task, for its output.
+ */
+async function stageTestData(ctx, task) {
+	// The action publishes the one copy's promise itself: in flight or done, this joins it
+	await makeCopyTestDataAction().run(ctx, task);
 }
 
 function makeRunAptestAction(options = {}) {
 	return {
 		run: async (ctx, task) => {
+			await stageTestData(ctx, task);
 			const exe = path.join(DIST_DIR, getExecName('aptest'));
 			const args = [...(options.catch || [])];
 			if (options.trace?.length) {
@@ -1134,8 +1369,13 @@ function makeRunAptestAction(options = {}) {
 function makeRunEngtestAction(options = {}) {
 	return {
 		run: async (ctx, task) => {
+			await stageTestData(ctx, task);
 			const exe = path.join(DIST_DIR, getExecName('engtest'));
-			const args = [...(options.catch || [])];
+			// engtest reads its Catch arguments from --testArgs only (engine-lib
+			// test/main.cpp, split on whitespace) and passes nothing else to
+			// Catch, so a bare --catch value was dropped and the whole suite ran
+			// (R317). aptest and nodetest pass their argv to Catch as given
+			const args = options.catch?.length ? [`--testArgs=${options.catch.join(' ')}`] : [];
 			if (options.trace?.length) {
 				args.push(`--trace=${options.trace.join(',')}`);
 			}
@@ -1147,6 +1387,7 @@ function makeRunEngtestAction(options = {}) {
 function makeRunNodetestAction(options = {}) {
 	return {
 		run: async (ctx, task) => {
+			await stageTestData(ctx, task);
 			const exe = path.join(DIST_DIR, getExecName('nodetest'));
 			const args = [...(options.catch || [])];
 			if (options.trace?.length) {
@@ -1192,6 +1433,11 @@ function makeBuildAction() {
 			// The nodes build their c++ libraries first: a node staged without
 			// the library its services.json names is one the engine cannot load.
 			parallel(['nodes:submodule-build', 'ai:sync', 'client-python:sync-source'], 'Sync modules'),
+			// The engine and every node library are in dist now, compiled or
+			// downloaded: each C++ runtime symbol they import must resolve against
+			// the staged libc++, or the build fails here rather than a node dying
+			// at its first use in a run (R361)
+			'server:check-runtime-libs',
 			// After sync, the node/ai requirement files are in the dist, so depends()
 			// has the full constraint set — install the test/runtime deps through it.
 			'server:setup-test-deps',
@@ -1354,23 +1600,30 @@ function makeTestAction() {
 	};
 }
 
-// Pytest runner for the rocketlib Python package
-// (packages/server/engine-lib/rocketlib-python). Lives in the ``server``
-// namespace because ``server:setup-python`` is what makes ``rocketlib``
-// importable in dist — the test step is just the natural follow-up.
-//
-// Mirrors the structure of ``syncRocketlibPythonLib`` above: a single
-// top-level function, source path inlined, early-return on missing source.
-// ``rocketlib-python/lib`` has already been synced into ``dist/server`` by
-// the time we run, so ``from rocketlib import ...`` resolves at runtime —
-// the only thing pytest still needs from the source tree is the ``tests/``
-// directory itself (not copied to dist).
+/**
+ * Pytest runner for the rocketlib Python package
+ * (packages/server/engine-lib/rocketlib-python). Lives in the ``server``
+ * namespace because ``server:setup-python`` is what makes ``rocketlib``
+ * importable in dist — the test step is just the natural follow-up.
+ *
+ * Mirrors the structure of ``syncRocketlibPythonLib`` above: a single
+ * top-level function, source path inlined, early-return on missing source.
+ * ``rocketlib-python/lib`` has already been synced into ``dist/server`` by
+ * the time we run, so ``from rocketlib import ...`` resolves at runtime —
+ * the only thing pytest still needs from the source tree is the ``tests/``
+ * directory itself (not copied to dist).
+ *
+ * @param {object} [options]  Builder options: `pytest` (arguments, split on spaces)
+ *                            and `pytestPattern` (a `-k` expression).
+ * @returns {object} The action, its run step.
+ */
 function makeRocketlibPythonTestAction(options = {}) {
 	return {
 		run: async (_ctx, task) => {
 			const rocketrideTests = path.join(SERVER_DIR, 'engine-lib', 'rocketlib-python', 'tests');
 			const engine = path.join(DIST_DIR, getExecName('engine'));
 
+			// --pytest values are split into arguments on spaces
 			const extraArgs = ['-v'];
 			if (options.pytest) {
 				const tokens =
@@ -1379,6 +1632,8 @@ function makeRocketlibPythonTestAction(options = {}) {
 						: options.pytest.flatMap((o) => String(o).split(/\s+/).filter(Boolean));
 				extraArgs.push(...tokens);
 			}
+			// --pytest-pattern goes last, so it wins over a -k given through --pytest
+			extraArgs.push(...pytestPatternArgs(options));
 
 			await runPytest({
 				engine,
@@ -1467,6 +1722,7 @@ module.exports = {
 		{ name: 'server:setup-python', action: makeSetupPythonAction },
 		{ name: 'server:setup-jre', action: makeSetupJreAction },
 		{ name: 'server:setup-runtime-libs', action: makeSetupRuntimeLibsAction },
+		{ name: 'server:check-runtime-libs', action: makeCheckRuntimeLibsAction },
 		{ name: 'server:setup-samba', action: makeSetupSambaAction },
 		{ name: 'server:compile-engine', action: makeCompileEngineAction },
 		{ name: 'server:compile-tests', action: makeCompileTestsAction },

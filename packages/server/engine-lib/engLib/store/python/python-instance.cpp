@@ -88,8 +88,24 @@ IPythonInstanceBase::IPythonInstanceBase(const FactoryArgs &args) noexcept
         bindMethod(PythonMethod::CheckChanged, "checkChanged");
         bindMethod(PythonMethod::Control, "control");
         bindMethod(PythonMethod::Open, "open");
+        bindMethod(PythonMethod::Flush, "flush");
         bindMethod(PythonMethod::Closing, "closing");
         bindMethod(PythonMethod::Close, "close");
+
+        // The flush pass calls ONE hook: `flush`, or `closing`, its older
+        // name, kept so nodes not yet renamed (and nodes outside this
+        // repo) still flush. Each name counts as defined only when the
+        // node's class overrides rocketlib's base, which defines both. A
+        // node that defines both is flushed through `flush` alone, never
+        // both, and the log says so once per node, not once per pipe
+        if ((m_pyMethods & PythonMethod::Flush) &&
+            (m_pyMethods & PythonMethod::Closing)) {
+            m_pyMethods = m_pyMethods & ~PythonMethod::Closing;
+            if (!m_global.m_flushAndClosingLogged.exchange(true))
+                LOG(Always, "WARNING: node", m_global.m_modulePath,
+                    "defines both flush and closing; the engine calls "
+                    "flush only. Rename closing to flush");
+        }
 
         bindMethod(PythonMethod::WriteTag, "writeTag");
         bindMethod(PythonMethod::WriteText, "writeText");
@@ -159,10 +175,13 @@ py::object &IPythonInstanceBase::boundInstance() {
 ///
 ///			IEndpoint		contains an object of the users IEndpoint class
 ///			IGlobal			the users IGlobal object of the binding's
-///							CONTROL (pipe->caller['controlId']), built
-///							by the global on the first touch
+///							GLOBAL KEY (pipe->caller['globalKey'],
+///							shared by the controls of one resolved
+///							configuration), built by the global on the
+///							first touch
 ///			instance		this IPythonInstanceBase class which allows
-///							access to instance functions
+///							access to instance functions, through a
+///							handle held to this binding (R325)
 ///			_caller			the binding's caller context from the pipe,
 ///							when the opener set one
 ///
@@ -177,10 +196,14 @@ Error IPythonInstanceBase::beginBinding() noexcept {
     if (m_boundError) return m_boundError;
 
     const auto python = localfcn()->Error {
-        // The IGlobal of this binding's CONTROL (plan 4.1 rule 1): built by
-        // the global on the control's first touch of the node, from the
+        // The IGlobal of this binding's global key (plan 4.1 rule 1): built
+        // by the global on the key's first touch of the node, from the
         // config the open carried, and held until endBinding
+        // While it is built (a model load, perhaps minutes) another builder
+        // waiting on this node is never timed out (third round, item 1)
+        m_buildingGlobal.store(true);
         auto slot = m_global.acquireSlot(pipe ? pipe->caller : py::object{});
+        m_buildingGlobal.store(false);
         if (!slot) return slot.ccode();
         m_slot = _mv(*slot);
 
@@ -190,11 +213,16 @@ Error IPythonInstanceBase::beginBinding() noexcept {
         // Save the python part of the endpoint
         m_pyInstance.attr("IEndpoint") = m_global.m_pyEndpoint;
 
-        // The control's own global - never another control's
+        // The global of the binding's configuration - never one built from
+        // another configuration
         m_pyInstance.attr("IGlobal") = m_slot->global;
 
-        // Save the ptr to our functions
-        m_pyInstance.attr("instance") = this;
+        // Our functions, for this binding only (R325): the slot's filter
+        // instance serves every binding the slot takes, so the IInstance
+        // holds it through a handle that refuses a use once this binding's
+        // pipe is put back or serves another binding
+        m_pyInstance.attr("instance") =
+            makeBoundInstance(this, m_boundGeneration.load());
 
         // <deprecated>
         //		This is for compatability but it is ambiguous

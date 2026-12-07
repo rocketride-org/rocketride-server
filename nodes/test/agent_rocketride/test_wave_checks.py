@@ -40,13 +40,17 @@ def _call(tool, **args):
 
 def _run_steps(wave, steps, **checks):
     """Run each step through execute_wave with one run's state, and return all the results in order."""
-    host, state = _Host(), wave.run_state.RunState()
+    from rocketlib.process import ProcessApi
+
+    host, state, process = _Host(), wave.run_state.RunState(), ProcessApi()
     context = SimpleNamespace(memory=SimpleNamespace(put=lambda key, value: {'ok': True}))
     run = wave.executor.execute_wave
     return [
         r
         for i, calls in enumerate(steps)
-        for r in run(calls, agent_base=host, context=context, wave_name=f'wave-{i}', state=state, **checks)
+        for r in run(
+            calls, agent_base=host, context=context, process=process, wave_name=f'wave-{i}', state=state, **checks
+        )
     ]
 
 
@@ -96,7 +100,7 @@ def _driver(wave):
 
     iglobal = IGlobalBase()
     iglobal.glb = SimpleNamespace(logicalType='agent_rocketride', connConfig={})
-    return wave.rocketride_agent.RocketRideDriver(iglobal)
+    return wave.rocketride_agent.RocketRideDriver(iglobal, process=iglobal.process)
 
 
 def test_each_result_shows_the_arguments_the_model_sent(wave):
@@ -417,12 +421,15 @@ def _agent_result(**meta):
 
 def _worker_entry(wave, result):
     """The parent's result entry for one call to a worker that returns *result*."""
+    from rocketlib.process import ProcessApi
+
     host = SimpleNamespace(call_tool=lambda context, tool, args: result)
     context = SimpleNamespace(memory=SimpleNamespace(put=lambda key, value: {'ok': True}))
     entries = wave.executor.execute_wave(
         [_call(WORKER, query='brief')],
         agent_base=host,
         context=context,
+        process=ProcessApi(),
         wave_name='wave-0',
         state=wave.run_state.RunState(),
     )

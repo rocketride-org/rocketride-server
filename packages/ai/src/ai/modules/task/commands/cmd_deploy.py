@@ -57,7 +57,7 @@
 # =============================================================================
 
 import json
-from typing import TYPE_CHECKING, Any, Dict, List
+from typing import TYPE_CHECKING, Any, Dict, List, Tuple
 
 from rocketlib import debug
 
@@ -89,6 +89,35 @@ from ai.common.list_rows import paginate_rows
 
 from ..address import validate_component_ids, validate_segment
 from ..deploy_events import broadcast_deploy_changed, broadcast_review_state, release_deployment_holds
+from ..types import SessionChanged, require_standing, session_standing, standing_holds
+
+#: The refusal of a deploy request whose session was replaced while it awaited, before it changed anything (R314)
+_DEPLOY_SESSION_CHANGED = 'The session changed while the request ran, so nothing was changed: send it again'
+
+#: The refusal of a deploy request whose session was replaced after its change was made (R324): sending it again
+#: would make the change twice, so the caller is pointed at what stands
+_DEPLOY_DONE_SESSION_CHANGED = (
+    'The session changed after the change was made, so its answer was not sent: read the deployment to see it'
+)
+
+#: The refusal of a run whose session was replaced after it started (R324): the run is the previous session's
+_RUN_SESSION_CHANGED = "The session changed after the run started: it is the previous session's"
+
+#: The refusal of an answer whose session was replaced while it was read (R324): one session's rows, described
+#: with the next session's identity, never reach it
+_DEPLOY_READ_SESSION_CHANGED = 'The session changed while the request ran, so its answer was not sent: send it again'
+
+#: The refusal of a request that may write, once the session was replaced and nothing tells how far it got: an add
+#: may have stored its version before it failed or answered, so the caller is pointed at what stands, never told
+#: that nothing changed or to send it again, which could make the change twice
+_DEPLOY_MAY_HAVE_CHANGED = (
+    'The session changed while the request ran, so its answer was not sent: it may have changed the deployment '
+    'already, so read the deployment to see what stands before sending it again'
+)
+
+#: The subcommands, on either door, that only read: a refusal of one may say that nothing changed and to send it
+#: again. Every other subcommand may write, and an unknown one is treated as one that does
+_READ_SUBCOMMANDS = frozenset({'versions', 'artifact', 'history', 'list', 'get', 'preview', 'interfaces'})
 
 if TYPE_CHECKING:
     from ..task_scheduler import TaskScheduler
@@ -151,6 +180,41 @@ class _DeployBase(DAPConn):
             'display': getattr(self._account_info, 'displayName', '') or '',
             'email': getattr(self._account_info, 'email', '') or '',
         }
+
+    def _session_snapshot(self) -> Tuple[Tuple[Any, ...], Dict[str, str]]:
+        """
+        The session a mutating deploy handler acts for, read before its first await (R314).
+
+        A second ``auth`` on the connection replaces ``_account_info`` while a
+        handler may be suspended: one that reads its org before an await and
+        its actor after it would write one session's org beside another's
+        actor. A handler takes this snapshot with its org (no await between),
+        writes every audit identity from it, and calls
+        ``_require_same_session`` before each effect and its reply. What it
+        holds is the session's standing (``session_standing``, R324): a
+        refresh of the same person's token with the same rights is no change,
+        so a deploy that spans one is made and answered.
+
+        Returns:
+            ``(standing, actor)``: the session's standing and the audit identity (``_actor``).
+        """
+        return session_standing(getattr(self, '_account_info', None)), self._actor()
+
+    def _require_same_session(self, standing: Tuple[Any, ...], done: str = '') -> None:
+        """
+        Refuse once another principal holds the session a deploy handler snapshotted (R314, R324).
+
+        Args:
+            standing: The standing ``_session_snapshot`` returned.
+            done: The refusal once the handler's change was made ('' before
+                it): it says what stands, never "send it again", which would
+                make the change twice (R324).
+
+        Raises:
+            SessionChanged: The session changed: nothing more is written and
+                no reply goes to the next session.
+        """
+        require_standing(self, standing, done or _DEPLOY_SESSION_CHANGED)
 
     def _registry_id(self, project_id: Any) -> str:
         """
@@ -533,17 +597,51 @@ class _DeployBase(DAPConn):
         Shared by ``on_rrext_deploy`` and ``on_rrext_deploy_pipe``. Permission
         checks live in each handler because they differ per subcommand and per
         addressed team.
+
+        A handler's failure goes back only to the session that asked (R314):
+        the session's standing is read before the handler runs, and a failure
+        raised after another principal took the connection (a content write,
+        the store gate, any registry call) reaches the replacing session as
+        ``SessionChanged``, never as the error, whose text names the previous
+        session's versions, states and storage. What the handler did before
+        it failed stands (a version it marked failed stays so). So does its
+        answer (R324): a read that awaited the registry and then described
+        its rows with the connection's identity (``_describe``, the audience
+        handles) would describe one session's rows with the next session's
+        teams; once another principal holds the connection, no answer is
+        sent (``session_standing``: a refresh of the same person with the
+        same rights still gets it).
         """
+        standing = session_standing(getattr(self, '_account_info', None))
+        subcommand = None
         try:
             args = request.get('arguments') or {}
             subcommand = args.get('subcommand')
             if not subcommand:
                 raise ValueError('Subcommand is required')
             if handler := handlers.get(subcommand):
-                return await handler(request, args)
+                response = await handler(request, args)
+                # Another principal gets no answer, while a refresh of the same person's session with the
+                # same rights still does. Only a read's refusal may say to send it again: a handler that
+                # may write can have written before it answered (an error it returned included)
+                require_standing(
+                    self,
+                    standing,
+                    _DEPLOY_READ_SESSION_CHANGED if subcommand in _READ_SUBCOMMANDS else _DEPLOY_MAY_HAVE_CHANGED,
+                )
+                return response
             raise ValueError(f'Unknown subcommand: {subcommand}')
+        except SessionChanged:
+            self.debug_message(f'{label} operation refused: the session changed')
+            raise
         except Exception as e:
             self.debug_message(f'{label} operation failed: {str(e)}')
+            if not standing_holds(self, standing):
+                # Another principal holds the connection (a refresh of the same person's token is no
+                # change: the error stands as it is). Nothing tells how far the handler got before it failed: a read changed nothing, while
+                # anything else may have stored what it was writing (a version, its state, its audit)
+                read = subcommand in _READ_SUBCOMMANDS
+                raise SessionChanged(_DEPLOY_SESSION_CHANGED if read else _DEPLOY_MAY_HAVE_CHANGED) from None
             raise
 
 
@@ -630,11 +728,25 @@ class DeployCommands(_DeployBase):
         anything is written, so a refused target leaves the registry
         untouched; only the store's gate on ``@public``, which reads the new
         version's review state, runs after the write.
+
+        Every write names the org and actor of one session snapshot, taken
+        before the first await (R314). A session replaced on the connection
+        while the version was stored is refused (``SessionChanged``) after
+        the version's audit row: no one-step deploy and no reply.
         """
         # Publishing puts an inert artifact in the org registry — gate it on
         # holding task.control SOMEWHERE (anyone who could deploy it anyway).
         if not self._teams_with('task.control'):
             raise PermissionError("Permission 'task.control' denied")
+
+        # ONE snapshot of the session, with no await before it or before the
+        # registry write (R314): every write below (the registry row, its
+        # content, its state, the audit row, the one-step deploy) names this
+        # session's org and actor, never the next one's, and once a second
+        # `auth` replaced the session the one-step deploy and the reply are
+        # refused (the check after the audit row)
+        standing, actor = self._session_snapshot()
+        user_id = actor['userId']
 
         # The BUNDLE (plan 9, C.17b): the binary ``data`` frame is the zip of
         # the pipeline folder — the pipe at its root plus the files its store
@@ -732,7 +844,7 @@ class DeployCommands(_DeployBase):
             org_id,
             project_id,
             pipeline,
-            self._actor(),
+            actor,
             comment=str(args.get('comment') or ''),
             metadata=metadata,
         )
@@ -743,10 +855,10 @@ class DeployCommands(_DeployBase):
         # 'failed' (the rail refuses to serve that state) and surfaces the
         # cause by name, as the app door does.
         try:
-            await write_pipe_content(org_id, self._account_info.userId, entry, bundle, store_block)
+            await write_pipe_content(org_id, user_id, entry, bundle, store_block)
         except Exception as exc:
             try:
-                await account.set_artifact_state(org_id, project_id, entry['version'], 'failed', self._actor())
+                await account.set_artifact_state(org_id, project_id, entry['version'], 'failed', actor)
                 marked = 'marked failed'
             except Exception as flip_exc:
                 debug(f'[DEPLOY] could not flip {project_id} v{entry["version"]} to failed: {flip_exc}')
@@ -757,10 +869,10 @@ class DeployCommands(_DeployBase):
         if not account.review_ladder:
             # No reviewer exists: the deployer's version is approved as it is
             # stored, the same posture the app door takes on OSS
-            entry = await account.set_artifact_state(org_id, project_id, entry['version'], 'ready', self._actor())
-        await self._withdraw_stale_submissions(org_id, project_id, int(entry['version']))
+            entry = await account.set_artifact_state(org_id, project_id, entry['version'], 'ready', actor)
+        await self._withdraw_stale_submissions(org_id, project_id, int(entry['version']), actor)
         await account.audit(
-            self._account_info.userId,
+            user_id,
             'deploy',
             'deploy_add',
             request_data={'projectId': project_id, 'version': entry['version']},
@@ -772,21 +884,38 @@ class DeployCommands(_DeployBase):
         # landed in — cross-org targeting goes through an org switch.
         body: Dict[str, Any] = {'artifact': entry, 'orgId': org_id, 'fullName': full_name}
         await self._notify_deploy_changed(org_id, '', project_id, 'add')
+
+        # The version, its content, its state and its audit row are behind,
+        # all under the snapshot's org and actor: the version exists and its
+        # audit row says who added it. A second `auth` that replaced the
+        # session meanwhile is refused the rest (R314): the one-step deploy
+        # is not made on the previous session's authority, and the reply
+        # (the artifact, the org) never goes to the next session
+        # The refusals say what stands (R324): sending the request again would add another version
+        session_changed = (
+            'The session changed after the version was added, so it was not deployed and its answer was '
+            'not sent: deploy that version from the deployment rail'
+        )
+        require_standing(self, standing, session_changed)
         if deploy_team:
             # One-step add+deploy onto the target read above. The store takes
             # its gate on this door too: on a review-ladder server the version
             # just added is a draft, so it cannot go public
             if deploy_team == PUBLIC_AUDIENCE:
                 await self._require_store_publishable(org_id, project_id, int(entry['version']))
+                require_standing(self, standing, session_changed)
             dep = await account.deployments_deploy(
-                org_id, deploy_team, project_id, entry['version'], self._actor(), billing_team
+                org_id, deploy_team, project_id, entry['version'], actor, billing_team
             )
             self._scheduler.sync(org_id, dep)
             body['deployment'] = self._describe(dep)
             await self._notify_deploy_changed(org_id, deploy_team, project_id, 'deploy')
+            self._require_same_session(standing, done=_DEPLOY_DONE_SESSION_CHANGED)
         return self.build_response(request, body=body)
 
-    async def _withdraw_stale_submissions(self, org_id: str, project_id: str, new_version: int) -> None:
+    async def _withdraw_stale_submissions(
+        self, org_id: str, project_id: str, new_version: int, actor: Dict[str, str]
+    ) -> None:
         """Withdraw every OLDER version of the name still in review (submit -> private).
 
         Deploying supersedes pending reviews (plan S8, the app door's rule):
@@ -794,6 +923,14 @@ class DeployCommands(_DeployBase):
         leaving them queued spends review effort on code that is already
         replaced, or approves a version the publisher moved past. Best-effort
         per row: the deploy itself already succeeded.
+
+        Args:
+            org_id: The deploying session's org.
+            project_id: The registry name.
+            new_version: The version just added.
+            actor: The deploying session's audit identity (``_actor``), read
+                with its snapshot: every withdrawal names who deployed, never
+                a session that replaced theirs meanwhile (R314).
         """
         try:
             rail = await account.deployments_versions(org_id, project_id)
@@ -804,7 +941,7 @@ class DeployCommands(_DeployBase):
             if row_version >= new_version or str(row.get('state') or '') != 'submit':
                 continue
             try:
-                await account.set_artifact_state(org_id, project_id, row_version, 'private', self._actor())
+                await account.set_artifact_state(org_id, project_id, row_version, 'private', actor)
                 debug(
                     f'[DEPLOY] withdrew the stale review of {project_id} v{row_version} (superseded by v{new_version})'
                 )
@@ -841,10 +978,14 @@ class DeployCommands(_DeployBase):
         if not self._teams_with('task.control'):
             raise PermissionError("Permission 'task.control' denied")
         org_id = self._org_id()
+        # The org and the actor of one session (R314): the delete is the first
+        # await, so the audit row names who deleted, never a session that
+        # replaced theirs meanwhile, and that session gets no reply
+        standing, actor = self._session_snapshot()
 
-        body = await account.deployments_delete_version(org_id, project_id, version, self._actor())
+        body = await account.deployments_delete_version(org_id, project_id, version, actor)
         await account.audit(
-            self._account_info.userId,
+            actor['userId'],
             'deploy',
             'deploy_delete',
             request_data={'projectId': project_id, 'version': version},
@@ -853,6 +994,7 @@ class DeployCommands(_DeployBase):
         # Registry rails re-fetch on the org-scoped signal (nothing served
         # the version, so there is no hold to release and no scheduler row)
         await self._notify_deploy_changed(org_id, '', project_id, 'delete')
+        self._require_same_session(standing, done=_DEPLOY_DONE_SESSION_CHANGED)
         body = {**body, 'orgId': org_id}
         return self.build_response(request, body=body)
 

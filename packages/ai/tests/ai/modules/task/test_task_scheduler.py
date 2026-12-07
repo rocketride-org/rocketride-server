@@ -313,6 +313,80 @@ class TestStartRun:
 
 
 # ============================================================================
+# _start_run — a source that no longer takes its schedule
+# ============================================================================
+
+
+@pytest.fixture
+def kinds(monkeypatch, account_stub):
+    """The catalog's declared source kinds; the pause the scheduler persists answers the paused row."""
+
+    async def get_service(name):
+        """The entry of ``name``: its declared kind, or nothing for a provider the catalog does not know."""
+        # The three kinds by provider; anything else is unknown
+        kind = {'webhook': 'request', 'telegram': 'listener', 'filesys': 'scan'}.get(name)
+        return {'sourceKind': kind} if kind else None
+
+    monkeypatch.setattr(sched_mod.services_catalog, 'get_service', get_service)
+    account_stub.deployments_schedule_set_paused = AsyncMock(
+        return_value=_dep(schedules={'src-1': {'cron': '* * * * *', 'paused': True}})
+    )
+    return account_stub
+
+
+def _artifact(provider):
+    """The version the pointer names now: its ``src-1`` component of ``provider``."""
+    return {'project_id': 'proj-1', 'components': [{'id': 'src-1', 'provider': provider}]}
+
+
+class TestUnfitSchedule:
+    @pytest.mark.asyncio
+    async def test_a_pointer_moved_to_a_version_whose_source_takes_requests_pauses_the_schedule(
+        self, scheduler, account_stub, dispatch, kinds
+    ):
+        # The schedule was set on a scan source; the version deployed since
+        # made src-1 a webhook, which has nothing to do at fire time
+        entry = _entry(scheduler)
+        account_stub.deployments_artifact.return_value = _artifact('webhook')
+        await scheduler._start_run(entry)
+
+        # Nothing ran; the one schedule is paused, the deployment is not errored
+        dispatch.assert_not_awaited()
+        paused = account_stub.deployments_schedule_set_paused.await_args.args
+        assert paused[:5] == ('org-1', '=team/team-1', 'proj-1', 'src-1', True)
+        account_stub.deployments_set_state.assert_not_awaited()
+
+        # The heap holds no entry for it, the guard reopened, the surfaces told
+        assert entry.key not in scheduler._entries and entry.key not in scheduler._active_tokens
+        body = scheduler._server.broadcast_server_event.await_args.args[1]['body']
+        assert body['action'] == 'schedule_pause'
+
+    @pytest.mark.asyncio
+    async def test_a_listener_schedule_fires_only_with_a_window(self, scheduler, account_stub, dispatch, kinds):
+        entry = _entry(scheduler)
+        account_stub.deployments_artifact.return_value = _artifact('telegram')
+        await scheduler._start_run(entry)
+        dispatch.assert_not_awaited()
+        account_stub.deployments_schedule_set_paused.assert_awaited_once()
+
+        # With a run window it fires, and the window rides the dispatch
+        account_stub.deployments_get.return_value = _dep(
+            schedules={'src-1': {'cron': '* * * * *', 'paused': False, 'ttl': 3600}}
+        )
+        entry = _entry(scheduler)
+        await scheduler._start_run(entry)
+        assert dispatch.await_args.kwargs['ttl'] == 3600
+
+    @pytest.mark.asyncio
+    async def test_a_scan_source_and_an_unknown_provider_fire(self, scheduler, account_stub, dispatch, kinds):
+        for provider in ('filesys', 'my_custom_source'):
+            account_stub.deployments_artifact.return_value = _artifact(provider)
+            await scheduler._start_run(_entry(scheduler))
+        assert dispatch.await_count == 2
+        account_stub.deployments_schedule_set_paused.assert_not_awaited()
+
+
+# ============================================================================
 # Overlap guard (loop-level state exercised directly)
 # ============================================================================
 

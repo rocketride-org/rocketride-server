@@ -52,11 +52,23 @@ from ai.common.dap import DAPConn, TransportBase
 from ai.common.node_config import node_schema, resolve_node_config
 from ai.common.parameters import validate_parameters
 from ai.common.list_rows import paginate_rows
-from ai.account.models import resolve_run_permissions
-from ..address import in_endpoint_scope
+from ai.account.models import home_team, resolve_run_permissions
+from ..address import SEGMENT_PATTERN, in_endpoint_scope
+from ..app_pipe import APP_ARGUMENT, resolve_app_pipe
+from ..task_credentials import (
+    CredentialCheck,
+    app_key_for,
+    check_credentials,
+    pipeline_key_for,
+    pipeline_requirements,
+    record_requirements,
+)
 from ..task_convert import convert_pipeline
+from ..types import SessionChanged, session_standing, standing_holds
 from ..pipeline import (
     MultipleSourcesError,
+    _holds_engine_env_macro,
+    engine_env_macro_errors,
     resolve_implied_source,
     resolve_pipeline_env,
     substituted_env,
@@ -90,6 +102,71 @@ def _submitted_ids(resolved: Any, submitted: Any) -> Dict[str, Any]:
         if isinstance(after, dict) and isinstance(before, dict) and isinstance(after.get('id'), str):
             ids[after['id']] = before.get('id')
     return ids
+
+
+def _session_identity(info: Any) -> Tuple[str, str]:
+    """
+    Whose a session is, as validation reads it: ``(user id, org id)``.
+
+    The same reading builds a validation's merged environment and later
+    checks the connection still has that session, so requirements resolved
+    from one person's environment are never recorded for another.
+
+    Args:
+        info: The connection's ``_account_info``, or None.
+
+    Returns:
+        The person's and their org's ids; '' for one the session lacks.
+    """
+    if not info:
+        return '', ''
+    org = getattr(info, 'organization', None)
+    org_id = (org.get('id', '') if isinstance(org, dict) else getattr(org, 'id', '')) if org else ''
+    return str(getattr(info, 'userId', '') or ''), str(org_id or '')
+
+
+def _ladder_team(info: Any) -> str:
+    """
+    The team level of the ladder a session's run reads its connection choices from.
+
+    As ``cmd_task`` sets a dev run's environment team: the person's home
+    team, else their dev team. Read when a validation begins and again each
+    time it checks the session is still the one it began for.
+
+    Args:
+        info: The connection's ``_account_info``, or None.
+
+    Returns:
+        The team id, or '' for none.
+    """
+    return (home_team(info) or getattr(info, 'devTeam', '') or '') if info else ''
+
+
+def _listable_bindings(bindings: List[Dict[str, Any]], info: Any, ladder_team: str) -> List[Dict[str, Any]]:
+    """
+    A validation's bindings as the caller may see them: a team connection only where their own list shows it.
+
+    The ladder reads the dev team's choices when the session has no home
+    team (a scoped key not pinned to one team, :func:`_ladder_team`), but
+    ``rrext_credentials`` ``list`` reaches only the home team. A connection
+    chosen at that team is then named by its level alone: no id, no name
+    the caller's own list could not show them (R357).
+
+    Args:
+        bindings: The ``credentials`` entries, as ``check_credentials`` gave them.
+        info: The session's ``_account_info``.
+        ladder_team: The team the ladder read (:func:`_ladder_team`).
+
+    Returns:
+        The entries, a team-level entry without its ``connection`` when the
+        ladder's team is not the caller's home team.
+    """
+    if not ladder_team or ladder_team == (home_team(info) if info else ''):
+        return bindings
+    return [
+        {key: value for key, value in entry.items() if key != 'connection'} if entry.get('level') == 'team' else entry
+        for entry in bindings
+    ]
 
 
 def _template_message(substituted: Dict[str, str], kind: str) -> str:
@@ -135,6 +212,60 @@ def _restored_diagnostics(
                 diagnostic['id'] = ids[entry['id']]
             restored[kind].append(diagnostic)
     return restored
+
+
+def _resolved_env_macro_errors(submitted: Dict[str, Any], env: Dict[str, str]) -> list:
+    """
+    Where a pipeline holds the engine's ``$ENV[...]`` macro only once its ``${ROCKETRIDE_*}`` references resolve.
+
+    A hosted start checks the pipeline as it will run (``task_engine.hosted_refusal`` on
+    ``resolve_pipeline_env``), so a reference whose value holds the macro refuses the run. Each string is
+    resolved by that same function, and the walk is ``engine_env_macro_errors``'s, over a copy that keeps the
+    SUBMITTED keys and component names: an error names the field or reference as written, never the resolved
+    text. A key whose resolved form holds the macro takes that form in the copy, where it is named by its
+    position only. A place the submitted text already holds the macro is left to the submitted pass.
+
+    Args:
+        submitted: The pipeline as submitted (its references unresolved).
+        env: The values its references resolve from (the validation's merged environment).
+
+    Returns:
+        Error entries ``{id, message}`` the submitted pass does not give; empty when none.
+    """
+
+    def resolved(text: str) -> str:
+        """``text`` with its references resolved as the start resolves them."""
+        return resolve_pipeline_env({'text': text}, env)['text']
+
+    def copy_resolved(value: Any) -> Any:
+        """``value`` with its strings resolved and its keys as submitted, unless a key resolves to the macro."""
+        if isinstance(value, str):
+            return resolved(value)
+        if isinstance(value, dict):
+            out = {}
+            for key, item in value.items():
+                after = resolved(key) if isinstance(key, str) else key
+                out[after if isinstance(after, str) and _holds_engine_env_macro(after) else key] = copy_resolved(item)
+            return out
+        if isinstance(value, (list, tuple)):
+            return [copy_resolved(item) for item in value]
+        return value
+
+    # Step 1: the copy, each component named as submitted (a reference in an id or a provider is refused by
+    # validate_placeholders, and its resolved text must not name the component here)
+    probe = copy_resolved(submitted)
+    components = submitted.get('components')
+    probed = probe.get('components')
+    if isinstance(components, list) and isinstance(probed, list):
+        for before, after in zip(components, probed):
+            if isinstance(before, dict) and isinstance(after, dict):
+                for field in ('id', 'provider'):
+                    if field in before:
+                        after[field] = before[field]
+
+    # Step 2: what the resolved values add to what the submitted text already gives
+    own = {entry['message'] for entry in engine_env_macro_errors(submitted)}
+    return [entry for entry in engine_env_macro_errors(probe) if entry['message'] not in own]
 
 
 def _can_validate_echo(pipeline: Dict[str, Any]) -> bool:
@@ -350,6 +481,12 @@ class MiscCommands(DAPConn):
                       editor sends on save, passed through unwrapped so the
                       engine's single-component validator runs.
                     - source (str, optional): Override source component ID
+                    - app (Dict[str, Any], optional): ``{appId, pipe,
+                      version}`` in place of ``pipeline``: an app's own pipe,
+                      loaded as a by-reference run loads it (R252,
+                      ``app_pipe.resolve_app_pipe``, its refusals included);
+                      its connections are checked, and its requirements
+                      recorded, under ``app:<appId>/<project_id>``
 
         Returns:
             Dict[str, Any]: DAP response containing:
@@ -365,6 +502,29 @@ class MiscCommands(DAPConn):
 
             args = request.get('arguments', {})
             pipeline = args.get('pipeline', {})
+
+            # Whose session this validation is, read before the first await:
+            # the credential checks and the requirements below are that
+            # identity's or not made at all. The ladder's team is the one a
+            # run of theirs reads (cmd_task: their home team, else the dev team)
+            info = getattr(self, '_account_info', None)
+            identity = _session_identity(info)
+            ladder_team = _ladder_team(info)
+            # And what the session may do (R324): a refresh that takes a right away is a change, a plain one is not
+            standing = session_standing(info)
+
+            # An app's own pipe, named by reference (R252): loaded exactly as
+            # a run loads it, from a version the server serves the caller,
+            # and its requirements kept under the app's key, the org's. The
+            # load awaits the registry and the store, and was entitled to the
+            # session above: one replaced meanwhile is refused, the pipe
+            # neither returned nor its requirements recorded
+            app_key, app_org = '', ''
+            if args.get(APP_ARGUMENT) is not None:
+                pipeline, ref = await resolve_app_pipe(self, args)
+                if not self._validating_still(identity, ladder_team, standing):
+                    raise SessionChanged("The session changed while the app's pipe was loaded: validate it again")
+                app_key, app_org = app_key_for(ref.app_id, ref.project_id), ref.org_id
             # Accept the wrapped .pipe file form too — the config is
             # whatever sits under its 'pipeline' key; everything below
             # (env resolution, source inference) walks the flat config.
@@ -394,23 +554,19 @@ class MiscCommands(DAPConn):
                 elif not conversion.errors:
                     conversion = None
 
-            # Build merged environment for variable resolution (same as execute)
+            # Build merged environment for variable resolution (same as
+            # execute), for the session read above
             merged_env: Dict[str, str] = {}
-            if hasattr(self, '_account_info') and self._account_info:
-                # Determine org and team IDs from account info
-                org_id = ''
+            if info:
                 # The dev team's environment layer — one of devTeam's two
                 # legitimate jobs (billing being the other).
-                team_id = getattr(self._account_info, 'devTeam', '') or ''
-                org = getattr(self._account_info, 'organization', None)
-                if org:
-                    org_id = org.get('id', '') if isinstance(org, dict) else getattr(org, 'id', '')
+                team_id = getattr(info, 'devTeam', '') or ''
 
                 # Layer org → team → user secrets on top
                 merged_env.update(
                     await account.get_merged_env(
-                        user_id=self._account_info.userId,
-                        org_id=org_id,
+                        user_id=info.userId,
+                        org_id=identity[1],
                         team_id=team_id,
                     )
                 )
@@ -533,15 +689,38 @@ class MiscCommands(DAPConn):
                 data['errors'] = list(data.get('errors') or []) + config_errors
             # Placeholders: only ROCKETRIDE_* names, only in config values (plan
             # 6.2). Checked on the SUBMITTED text, so the message names what the
-            # author wrote and is never templated; both payload forms are checked
-            placeholder_errors = validate_placeholders(
+            # author wrote and is never templated; both payload forms are checked,
+            # the single component moved into the list (and only there, so a
+            # check that walks the whole pipeline names it once, by its id)
+            as_pipeline = (
                 submitted
                 if 'components' in submitted
-                else {**submitted, 'components': [submitted.get('component') or {}]}
+                else {
+                    **{key: value for key, value in submitted.items() if key != 'component'},
+                    'components': [submitted.get('component') or {}],
+                }
             )
+            placeholder_errors = validate_placeholders(as_pipeline)
+            # A hosted engine refuses the engine's $ENV[...] macro at every start (R468 (b),
+            # task_engine.hosted_refusal), so its validate says so first: in the text as written, and in
+            # what its references resolve to (the start checks the resolved pipeline), each named as
+            # submitted, never by the resolved text
+            from ..task_engine import _is_saas_engine  # deferred: task_engine loads this command package
+
+            if _is_saas_engine():
+                placeholder_errors = placeholder_errors + engine_env_macro_errors(as_pipeline)
+                if substituted:
+                    placeholder_errors = placeholder_errors + _resolved_env_macro_errors(as_pipeline, merged_env)
             if placeholder_errors:
                 data = dict(data)
                 data['errors'] = list(data.get('errors') or []) + placeholder_errors
+
+            # Credentials (spec §6), from the SUBMITTED text: each field a
+            # scope reads a literal (rule 6), V1 to V3, then the person's
+            # connection for each node (V4) and what it allows. No message
+            # quotes an environment value: scopes are literals of the .pipe.
+            # Added to the reply after the last await below
+            credentials = await self._credential_check(submitted, identity, ladder_team, key=app_key, standing=standing)
 
             if conversion is not None:
                 data = dict(data)
@@ -554,8 +733,54 @@ class MiscCommands(DAPConn):
                 data['conversion'] = list(conversion.warnings)
                 if conversion.errors:
                     data['errors'] = list(data.get('errors') or []) + list(conversion.errors)
+
+            # What the pipeline's credentialed nodes need, recorded for the
+            # Agent Connections screens under the key its dev run reads its
+            # choices under; the single-component form names no pipeline. A
+            # scope field set from the environment refuses the pipeline before
+            # any keyring is read (rule 6): nothing is read or recorded then
+            if 'components' in submitted and not credentials.from_env:
+                await self._record_validated_requirements(submitted, identity, key=app_key, served_org=app_org)
+
+            # The last await is behind: the credential findings were read from
+            # the validating person's keyring, under their home team, so a
+            # session that is no longer that person, org and team is answered
+            # the .pipe's own checks only, never what that keyring held
+            if not self._validating_still(identity, ladder_team, standing):
+                credentials = await self._credential_check(submitted, None, unchecked='session_changed')
+            if credentials.errors:
+                data = dict(data)
+                data['errors'] = list(data.get('errors') or []) + credentials.errors
+            if credentials.warnings:
+                data = dict(data)
+                data['warnings'] = list(data.get('warnings') or []) + credentials.warnings
+            # Each credentialed node's binding, for this caller: bound (with
+            # the connection and its level), unbound (and why), short of
+            # scopes, or not looked up (and why). A keyring lookup only, the
+            # one above, which a start makes too; no secret is opened (R344
+            # group 4a). Beside the errors, which are what they were; a
+            # pipeline with no credentialed node is answered as it always was
+            if credentials.bindings:
+                data = dict(data)
+                data['credentials'] = _listable_bindings(credentials.bindings, info, ladder_team)
+
+            # An app's own pipe (R252) goes back only to the session it was
+            # loaded for: one replaced during any await since the load (the
+            # environment, the keyring, the requirements) is refused here,
+            # after the last await, so the reply never carries the pipe to it
+            if app_key and not self._validating_still(identity, ladder_team, standing):
+                raise SessionChanged("The session changed while the app's pipe was validated: validate it again")
+
             # Return the results
             return self.build_response(request, body=data)
+
+        except SessionChanged:
+            # The session-change refusal quotes no value, so it needs no
+            # redaction, and its instruction (validate it again) is the
+            # caller's to read: it is raised as it is, never rewritten into
+            # the template failure below (R314)
+            self.debug_message('Pipeline validation refused: the session changed')
+            raise
 
         except Exception as e:
             message = _template_message(substituted, 'failed') if substituted else str(e)
@@ -565,6 +790,154 @@ class MiscCommands(DAPConn):
             if substituted:
                 raise RuntimeError(message) from None
             raise
+
+    def _validating_still(
+        self, identity: Optional[Tuple[str, str]], team_id: str, standing: Optional[Tuple[Any, ...]] = None
+    ) -> bool:
+        """
+        Whether the connection's session is still the one a validation began for: the same person, org and home team.
+
+        A refresh of the same person's session can move their home team
+        (their team order), and the ladder's team level is that team, so the
+        team is compared too, read as the validation read it at its start.
+        So are the session's rights when the validation took them (R324): a
+        refresh that took one away is not the session the keyring was read
+        for, while a plain refresh still is.
+
+        Args:
+            identity: ``(user id, org id)`` the validation began for.
+            team_id: The ladder's team it began with (:func:`_ladder_team`).
+            standing: ``session_standing`` as the validation began, or None
+                when the rights are not compared.
+
+        Returns:
+            True while all of them are unchanged.
+        """
+        info = getattr(self, '_account_info', None)
+        if standing is not None and not standing_holds(self, standing):
+            return False
+        return _session_identity(info) == identity and _ladder_team(info) == team_id
+
+    async def _credential_check(
+        self,
+        submitted: Dict[str, Any],
+        identity: Optional[Tuple[str, str]],
+        team_id: str = '',
+        *,
+        key: str = '',
+        unchecked: Optional[str] = None,
+        standing: Optional[Tuple[Any, ...]] = None,
+    ) -> CredentialCheck:
+        """
+        A validation's credential checks, for the person validating (``task_credentials.check_credentials``).
+
+        Both payload forms are checked from the ``.pipe`` alone (rule 6, V1
+        to V3). The person's connections (V4, and what each allows) are read
+        only for a full pipeline that names its ``project_id`` (the key its
+        dev run reads its choices under), with no scope field set from the
+        environment, and only while the session is still the person, org
+        and home team the validation began for, asked before and after each
+        keyring lookup: a session that changed since, the last lookup's
+        answer included, is not answered about that keyring.
+
+        Args:
+            submitted: The pipeline as submitted (after conversion), or the single-component form.
+            identity: ``(user id, org id)`` of the session the validation
+                began for; None for the ``.pipe``'s own checks alone, no keyring read.
+            team_id: That person's home team, the ladder's team level.
+            key: The key an app's own pipe (``app``, R252) reads its
+                choices under (``task_credentials.app_key_for``); '' for a
+                pipeline the call sent, whose dev key is derived here.
+            unchecked: Why no keyring is read at all, for the bindings
+                (``session_changed``), when the caller knows it.
+            standing: The session's ``session_standing`` as the validation
+                began (R324): a session that lost a right since is not
+                answered about the keyring either. None compares no rights.
+
+        Returns:
+            The errors (``{id, message}``), the warnings (``{message}``),
+            whether a scope field is set from the environment, and each
+            credentialed node's binding (R344 group 4a).
+        """
+        full = 'components' in submitted
+        components = submitted.get('components') if full else [submitted.get('component') or {}]
+        user_id, org_id = identity or ('', '')
+        project_id = submitted.get('project_id')
+        if not key and full and isinstance(project_id, str) and SEGMENT_PATTERN.fullmatch(project_id):
+            key = pipeline_key_for(project_id)
+
+        def current() -> bool:
+            """Whether the connection's session is still the person, org and home team the validation began for."""
+            return self._validating_still(identity, team_id, standing)
+
+        return await check_credentials(
+            components if isinstance(components, list) else [],
+            org_id=org_id,
+            user_id=user_id,
+            team_id=team_id,
+            key=key,
+            current=current,
+            single=not full,
+            unchecked=unchecked,
+        )
+
+    async def _record_validated_requirements(
+        self, pipeline: Dict[str, Any], identity: Tuple[str, str], *, key: str = '', served_org: str = ''
+    ) -> None:
+        """
+        Record a validated dev pipeline's credential requirements in the keyring.
+
+        Only for a signed-in caller with an org, and a pipeline that names
+        its ``project_id``: the key is the one its dev run reads its choices
+        under (``task_credentials.pipeline_key_for``). They are recorded for
+        the caller, who alone is shown them (``rrext_credentials``
+        ``agents``): a dev pipeline is one person's unpublished work. The
+        caller is the identity the validation began for; a connection that
+        signed in as another person or org since (``task_conn`` replaces
+        ``_account_info`` while a request waits) records nothing, for
+        either. The requirements are read from the ``.pipe`` alone: a scope
+        field is a literal (rule 6). Never raises: a validation does not fail
+        over what the connections screens list.
+
+        An app's own pipe (``app``, R252) passes its ``key``
+        (``task_credentials.app_key_for``): its rows are the org's, a function
+        of the app versions actually served (``served_requirements``), so the
+        validation writes none of its own and asks for that recompute once per
+        key per process, as a run of it does (R76 gap 1, R301).
+
+        Args:
+            pipeline: The pipeline as submitted (after conversion).
+            identity: ``(user id, org id)`` of the session the validation
+                began for (:func:`_session_identity`).
+            key: The app pipe's key; '' for a pipeline the call sent (its dev key).
+            served_org: The org that publishes the app pipe (``AppPipeRef.org_id``):
+                another org's public app is recomputed from what ITS publisher
+                serves, as a run of it is; '' for the caller's own.
+        """
+        try:
+            user_id, org_id = identity
+            project_id = pipeline.get('project_id')
+            if (
+                not org_id
+                or not user_id
+                or not isinstance(project_id, str)
+                or not SEGMENT_PATTERN.fullmatch(project_id)
+            ):
+                return
+            # The validation began for that identity: recorded for it while
+            # the session is still its own, never for the one now in place
+            if _session_identity(getattr(self, '_account_info', None)) != identity:
+                self.debug_message('The requirements of a validated pipeline were not recorded: the session changed')
+                return
+            await record_requirements(
+                org_id,
+                key or pipeline_key_for(project_id),
+                pipeline_requirements(pipeline),
+                user_id,
+                served_org=served_org if key else '',
+            )
+        except Exception as e:
+            self.debug_message(f'The requirements of a validated pipeline were not recorded: {type(e).__name__}')
 
     async def on_rrext_convert(self, request: Dict[str, Any]) -> Dict[str, Any]:
         """

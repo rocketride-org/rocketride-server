@@ -8,8 +8,8 @@ host of its own.
 """
 
 import os
-import subprocess
 import sys
+import types
 
 import pytest
 
@@ -29,28 +29,30 @@ def _argv_with(monkeypatch, *flags):
     monkeypatch.setattr(sys, 'argv', [*(a for a in sys.argv if a not in _FLAGS), *flags])
 
 
-def _popen_raises(monkeypatch):
+def _popen_raises():
+    """The node's ``self.process``, whose ``popen`` raises instead of launching."""
+
     def _popen(*_a, **_k):
         raise _Launched()
 
-    monkeypatch.setattr(subprocess, 'Popen', _popen)
+    return types.SimpleNamespace(popen=_popen)
 
 
 @pytest.mark.parametrize('flags', [('--hosted', '--shared-host'), ('--shared-host',)])
 def test_shared_host_refuses_stdio_before_launching(monkeypatch, flags):
     launched = []
-    monkeypatch.setattr(subprocess, 'Popen', lambda *a, **k: launched.append(a))
+    process = types.SimpleNamespace(popen=lambda *a, **k: launched.append(a))
     _argv_with(monkeypatch, *flags)
 
     with pytest.raises(RuntimeError, match='not available on RocketRide Cloud'):
-        McpStdioClient(command='true', args=[]).start()
+        McpStdioClient(command='true', args=[], process=process).start()
     assert launched == []
 
 
 @pytest.mark.parametrize('flags', [(), ('--hosted',)])
 def test_without_shared_host_start_reaches_popen(monkeypatch, flags):
-    _popen_raises(monkeypatch)
+    process = _popen_raises()
     _argv_with(monkeypatch, *flags)
 
     with pytest.raises(_Launched):
-        McpStdioClient(command='true', args=[]).start()
+        McpStdioClient(command='true', args=[], process=process).start()

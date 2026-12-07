@@ -24,35 +24,50 @@
 """
 Exa Search tool node - global (shared) state.
 
-Reads the Exa API key and search configuration from the resolved node config.
-Tool logic lives on IInstance via @tool_function.
+Holds the control's HTTP client on the node's Exa connection. The search
+defaults are each call's settings. Tool logic lives on IInstance via
+@tool_function.
 """
 
 from __future__ import annotations
 
-from rocketlib import IGlobalBase, error
+from typing import Optional
+
+import httpx
+
+from rocketlib import IGlobalBase
+
+from ai.egress.client import http_client
 
 
 class IGlobal(IGlobalBase):
-    """Global state for tool_exa_search."""
+    """
+    Global state for tool_exa_search.
 
-    apikey: str = ''
+    The node holds no key: its service declares an ``exa`` credential, so the
+    server resolves the connection its caller's levels chose, and the client
+    reaches Exa through the egress proxy, which writes the connection's key
+    into each request.
+    """
+
+    client: Optional[httpx.Client] = None
 
     def beginGlobal(self) -> None:
-        # The resolved config: defaults applied, numResults within 1-50, the
-        # booleans and the search type validated, the key a required secret
-        cfg = self.config
+        """
+        Build the control's HTTP client on the node's connection at the egress proxy.
 
-        # The key reaches the node through its config (a ${ROCKETRIDE_EXA_SEARCH_APIKEY}
-        # reference resolved per call); there is no process-env fallback
-        apikey = str(cfg.apikey or '').strip()
-        if not apikey:
-            error(
-                'tool_exa_search: apikey is required - set it in the node config (a ${ROCKETRIDE_EXA_SEARCH_APIKEY} reference)'
-            )
-            raise ValueError('tool_exa_search: apikey is required')
+        Raises:
+            GatewayError: This engine has no egress proxy, or the node has no connection.
+        """
+        # The connection's URL and label at the proxy; no key is in either
+        credential = self.server.credential()
 
-        self.apikey = apikey
+        # The client's base URL is Exa's API at the proxy, and its hook adds
+        # the label and the engine's token to each request
+        self.client = http_client(credential)
 
     def endGlobal(self) -> None:
-        self.apikey = ''
+        """Close the control's HTTP client and let it go."""
+        client, self.client = self.client, None
+        if client is not None:
+            client.close()

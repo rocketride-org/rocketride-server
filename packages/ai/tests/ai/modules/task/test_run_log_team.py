@@ -84,8 +84,8 @@ def spool_root():
     shutil.rmtree(temp_path, ignore_errors=True)
 
 
-async def open_deploy_writer(istore, spool_root, stamp=None, raise_floor=None):
-    """Create + open a TEAM-scoped deploy writer (internal identity)."""
+async def open_deploy_writer(istore, spool_root, stamp=None, raise_floor=None, version=None):
+    """Create + open a TEAM-scoped deploy writer (internal identity); ``version`` writes a pinned version's stream."""
     if stamp is None:
         stamp, raise_floor, _ = make_stamp()
     writer = RunLogWriter(
@@ -98,6 +98,7 @@ async def open_deploy_writer(istore, spool_root, stamp=None, raise_floor=None):
         raise_floor,
         team_id=TEAM,
         spool_root=spool_root,
+        version=version,
     )
     await writer.open(trigger='schedule', user=CLIENT, pipeline_hash='abc123', trace_level='summary')
     return writer

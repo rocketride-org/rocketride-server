@@ -7,8 +7,10 @@ concrete ``_TestableGlobal`` that supplies a fake store and drive the shared
 lifecycle with a stubbed ``IEndpoint``/``glb``; a call's settings are the resolver's view with the call's
 params overlaid, as ``IInstance.settings`` builds them. The config is the real
 resolver's view of a converted definition registered with the engine: the
-qdrant node (a selector with the key on its cloud branch, no tool switches)
-and the RocketRide vector node (both tool switches declared, off by default).
+chroma node (its server and key a connection's, its tenant and database
+configuration, no tool switches), the weaviate node (a selector that
+defaults to its local branch, with the key on its cloud branch) and
+the RocketRide vector node (both tool switches declared, off by default).
 
 The behaviors pinned here are the ones a regression in this shared file could
 silently break across all nine store nodes at once, including the lane
@@ -77,15 +79,18 @@ class _TestableInstance(StoreInstanceBase):
 # ---------------------------------------------------------------------------
 
 
-def _make(conn_config=None, logical_type='qdrant', cls=_TestableGlobal, store=None):
-    """A global on the stored config ``conn_config`` of the converted node ``logical_type``."""
+def _make(conn_config=None, logical_type='chroma', cls=_TestableGlobal, store=None):
+    """
+    A global on the stored config ``conn_config`` of the converted node ``logical_type``.
+
+    Chroma is the reference: a store whose collection is a per-call
+    parameter and whose tenant and database are configuration (its server
+    and key are its keyring connection's, as qdrant's and milvus's are). The
+    tests of a key still in a node's config use weaviate (``_keyed``).
+    """
     g = cls(store=store if store is not None else _FakeStore())
     g.IEndpoint = SimpleNamespace(endpoint=SimpleNamespace(bag={'bag': 1}))
-    # qdrant's default branch is the cloud, whose key is required: the tests start local unless they say otherwise
-    conn_config = dict(conn_config or {})
-    if logical_type == 'qdrant':
-        conn_config.setdefault('profile', 'local')
-    g.glb = SimpleNamespace(logicalType=logical_type, connConfig=conn_config)
+    g.glb = SimpleNamespace(logicalType=logical_type, connConfig=dict(conn_config or {}))
     return g
 
 
@@ -101,7 +106,7 @@ def _call(g, **params):
 
 def test_begin_global_opens_no_store():
     """The collection is a parameter: nothing is opened before a call names one."""
-    g = _make({'profile': 'local'})
+    g = _make({})
     g.beginGlobal()
     assert g.opened is False
     assert len(g._stores) == 0
@@ -109,20 +114,15 @@ def test_begin_global_opens_no_store():
 
 def test_store_for_hands_the_calls_settings_to_the_driver():
     """The hook receives the logical type, the call's settings (defaults applied, active branch flat) and the bag."""
-    g = _make({'profile': 'local', 'collection': 'docs'})
+    g = _make({'tenant': 't1', 'collection': 'docs'})
     g.beginGlobal()
 
     store = g.store_for(_call(g))
 
     logical_type, config, bag = g.opened_with
-    assert logical_type == 'qdrant'
-    assert (config['profile'], config['host'], config['port'], config['collection']) == (
-        'local',
-        'localhost',
-        6333,
-        'docs',
-    )
-    assert 'apikey' not in config
+    assert logical_type == 'chroma'
+    assert (config['tenant'], config['database'], config['collection']) == ('t1', 'default_database', 'docs')
+    assert 'apikey' not in config and 'host' not in config
     assert bag == {'bag': 1}
     assert store is g._store_to_return
 
@@ -140,7 +140,7 @@ class _CountingGlobal(_TestableGlobal):
 
 def test_two_collections_on_one_control_without_rebuilding_the_global():
     """One control serves two calls that name two collections; a third call reuses the first store."""
-    g = _make({'profile': 'local'}, cls=_CountingGlobal)
+    g = _make({}, cls=_CountingGlobal)
     g.beginGlobal()
 
     first = g.store_for(_call(g, collection='alpha'))
@@ -154,7 +154,7 @@ def test_two_collections_on_one_control_without_rebuilding_the_global():
 
 def test_the_tool_surface_settings_do_not_open_another_store():
     """The serverName setting only labels the tools: two calls that differ in it share one store."""
-    g = _make({'profile': 'local'}, cls=_CountingGlobal)
+    g = _make({}, cls=_CountingGlobal)
     g.beginGlobal()
 
     first = g.store_for(_call(g, serverName='one'))
@@ -168,7 +168,7 @@ def test_the_store_cache_is_bounded():
     """Past STORE_CACHE_MAX collections the least recently used store is dropped and reopened on its next use."""
     from ai.common.store.store_global_base import STORE_CACHE_MAX
 
-    g = _make({'profile': 'local'}, cls=_CountingGlobal)
+    g = _make({}, cls=_CountingGlobal)
     g.beginGlobal()
     for i in range(STORE_CACHE_MAX + 1):
         g.store_for(_call(g, collection=f'c{i}'))
@@ -181,7 +181,7 @@ def test_the_store_cache_is_bounded():
 @pytest.mark.parametrize('key', ['collection', 'score', 'serverName'])
 def test_a_param_read_through_the_global_config_raises(key):
     """The IGlobal's view refuses a param: it is per call and lives in the instance's settings."""
-    g = _make({'profile': 'local'})
+    g = _make({})
     with pytest.raises(ConfigError):
         g.config[key]
 
@@ -209,7 +209,7 @@ def _instance_on(g, **params):
 
 def test_server_name_taken_from_the_call_when_present():
     """A non-blank serverName in the call's settings overrides the class default."""
-    g = _make({'profile': 'local'})
+    g = _make({})
     g.beginGlobal()
     assert _instance_on(g, serverName='custom')._vectordb_server_name() == 'custom'
     assert g.serverName == 'defaultname'
@@ -217,7 +217,7 @@ def test_server_name_taken_from_the_call_when_present():
 
 def test_a_blank_server_name_keeps_the_class_default():
     """A blank value names no namespace: the class default stands."""
-    g = _make({'profile': 'local', 'serverName': ''})
+    g = _make({'serverName': ''})
     g.beginGlobal()
     assert _instance_on(g)._vectordb_server_name() == 'defaultname'
 
@@ -236,7 +236,7 @@ def test_a_non_string_server_name_is_a_config_error():
 
 def test_end_global_drops_the_stores():
     """The endGlobal teardown drops the cache; a lane after it says the store is not open."""
-    g = _make({'profile': 'local'})
+    g = _make({})
     g.beginGlobal()
     g.store_for(_call(g))
     assert len(g._stores) == 1
@@ -341,13 +341,13 @@ class _ManagedGlobal(_TestableGlobal):
 
 
 def test_switches_default_off_on_a_managed_node_and_on_elsewhere():
-    """The RocketRide vector definition declares both switches off; qdrant declares none, so the class defaults stand."""
+    """The RocketRide vector definition declares both switches off; chroma declares none, so the class defaults stand."""
     managed = _make({}, logical_type='rocketride_vector', cls=_ManagedGlobal)
     managed.beginGlobal()
     inst = _instance_on(managed)
     assert (inst._vectordb_expose_tools(), inst._vectordb_allow_write()) == (False, False)
 
-    g = _make({'profile': 'local'})
+    g = _make({})
     g.beginGlobal()
     inst = _instance_on(g)
     assert (inst._vectordb_expose_tools(), inst._vectordb_allow_write()) == (True, True)
@@ -389,7 +389,7 @@ def test_a_switch_is_a_boolean_or_a_config_error(switch, value):
 
 
 def test_a_switch_the_definition_does_not_declare_is_a_config_error():
-    """The qdrant definition declares no tool switches, so writing one is an unknown key."""
+    """The chroma definition declares no tool switches, so writing one is an unknown key."""
     g = _make({'allow_write': True})
     with pytest.raises(ConfigError, match='allow_write'):
         g.beginGlobal()
@@ -407,19 +407,24 @@ class _KeyedGlobal(_TestableGlobal):
 
 
 def _cloud(apikey):
-    return {'profile': 'cloud', 'cloud': {'host': 'x.qdrant.io', 'apikey': apikey}}
+    return {'profile': 'cloud', 'cloud': {'host': 'search.example.com', 'apikey': apikey}}
+
+
+def _keyed(conn_config, cls=_KeyedGlobal):
+    """A global on the weaviate node, whose key is still its own config (on its cloud branch)."""
+    return _make(conn_config, logical_type='weaviate', cls=cls)
 
 
 def test_an_unfilled_key_stops_the_store_before_it_opens():
-    g = _make(_cloud('${ROCKETRIDE_QDRANT_KEY}'), cls=_KeyedGlobal)
+    g = _keyed(_cloud('${ROCKETRIDE_WEAVIATE_KEY}'))
 
-    with pytest.raises(UnresolvedCredentialError, match='no variable named ROCKETRIDE_QDRANT_KEY was found'):
+    with pytest.raises(UnresolvedCredentialError, match='no variable named ROCKETRIDE_WEAVIATE_KEY was found'):
         g.beginGlobal()
     assert not g.opened, 'the driver opened a connection with the placeholder as its key'
 
 
 def test_a_filled_key_opens_the_store():
-    g = _make(_cloud('a-real-key'), cls=_KeyedGlobal)
+    g = _keyed(_cloud('a-real-key'))
 
     g.beginGlobal()
     g.store_for(_call(g))
@@ -429,7 +434,7 @@ def test_a_filled_key_opens_the_store():
 
 def test_a_branch_without_the_credential_is_not_checked():
     """The local branch has no key; ``_credentials`` reads nothing and the store opens."""
-    g = _make({'profile': 'local'}, cls=_KeyedGlobal)
+    g = _keyed({'profile': 'local'})
 
     g.beginGlobal()
     g.store_for(_call(g))
@@ -438,7 +443,7 @@ def test_a_branch_without_the_credential_is_not_checked():
 
 
 def test_a_driver_without_credential_fields_is_not_checked():
-    g = _make(_cloud('${ROCKETRIDE_NOT_SENT}'))
+    g = _keyed(_cloud('${ROCKETRIDE_NOT_SENT}'), cls=_TestableGlobal)
 
     g.beginGlobal()
     g.store_for(_call(g))

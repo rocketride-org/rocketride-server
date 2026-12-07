@@ -12,11 +12,11 @@ records what the node writes. No running server and no model are required.
 Asserts:
   (a) text and table input are buffered per object, and ``open`` starts over,
   (b) the lane handlers stop the engine forwarding the raw input,
-  (c) ``closing`` formats summary, key points and entities onto the text lane,
-  (d) ``closing`` emits one document per section onto the documents lane,
+  (c) ``flush`` formats summary, key points and entities onto the text lane,
+  (d) ``flush`` emits one document per section onto the documents lane,
   (e) only the configured number of chunks is summarized, and disabled
       sections are left out,
-  (f) ``closing`` works with the real langchain_text_splitters package, which
+  (f) ``flush`` works with the real langchain_text_splitters package, which
       the node's requirements.txt declares.
 """
 
@@ -323,7 +323,7 @@ def build():
 
 @pytest.fixture
 def splitter():
-    """Make ``from langchain_text_splitters import ...`` inside closing() load the fake."""
+    """Make ``from langchain_text_splitters import ...`` inside flush() load the fake."""
     saved = sys.modules.get('langchain_text_splitters')
     module = types.ModuleType('langchain_text_splitters')
     module.RecursiveCharacterTextSplitter = _FakeSplitter
@@ -380,11 +380,11 @@ def test_open_starts_a_new_document(build):
 
 
 # ---------------------------------------------------------------------------
-# closing()
+# flush()
 # ---------------------------------------------------------------------------
 
 
-def test_closing_writes_all_sections_to_the_text_lane(build, splitter):
+def test_flush_writes_all_sections_to_the_text_lane(build, splitter):
     """Summary, key points (plain and titled) and entities are written as one text.
 
     Args:
@@ -395,7 +395,7 @@ def test_closing_writes_all_sections_to_the_text_lane(build, splitter):
     inst, engine = build(listeners=['text'], results=[result])
     _write(inst.writeText, 'the whole document')
 
-    inst.closing()
+    inst.flush()
 
     assert len(engine.text) == 1
     text = engine.text[0]
@@ -409,7 +409,7 @@ def test_closing_writes_all_sections_to_the_text_lane(build, splitter):
     assert engine.asked[0].expectJson is True
 
 
-def test_closing_writes_one_document_per_section(build, splitter):
+def test_flush_writes_one_document_per_section(build, splitter):
     """The documents lane gets a summary, a key-points and an entities document.
 
     Args:
@@ -419,7 +419,7 @@ def test_closing_writes_one_document_per_section(build, splitter):
     inst, engine = build(listeners=['documents'], results=[_RESULT])
     _write(inst.writeText, 'the whole document')
 
-    inst.closing()
+    inst.flush()
 
     assert engine.text == []
     summary, key_points, entities = [doc.page_content for doc in engine.documents]
@@ -430,7 +430,7 @@ def test_closing_writes_one_document_per_section(build, splitter):
     assert all(doc.type == 'Document' for doc in engine.documents)
 
 
-def test_closing_summarizes_only_the_configured_number_of_chunks(build, splitter):
+def test_flush_summarizes_only_the_configured_number_of_chunks(build, splitter):
     """Chunks past numberOfSummaries are never sent to the LLM.
 
     Args:
@@ -440,13 +440,13 @@ def test_closing_summarizes_only_the_configured_number_of_chunks(build, splitter
     inst, engine = build(listeners=['text'], results=[_RESULT, _RESULT], numberOfSummaries=2)
     _write(inst.writeText, _CHUNK_BREAK.join(['chunk one', 'chunk two', 'chunk three']))
 
-    inst.closing()
+    inst.flush()
 
     assert [q.context for q in engine.asked] == [['chunk one'], ['chunk two']]
     assert engine.text[0].count('A short summary.') == 2
 
 
-def test_closing_leaves_out_disabled_sections(build, splitter):
+def test_flush_leaves_out_disabled_sections(build, splitter):
     """A section set to 0 is neither requested from the LLM nor written.
 
     Args:
@@ -456,7 +456,7 @@ def test_closing_leaves_out_disabled_sections(build, splitter):
     inst, engine = build(listeners=['text'], results=[_RESULT], numberOfKeyPointWords=0, numberOfEntities=0)
     _write(inst.writeText, 'the whole document')
 
-    inst.closing()
+    inst.flush()
 
     text = engine.text[0]
     assert 'A short summary.' in text
@@ -465,7 +465,7 @@ def test_closing_leaves_out_disabled_sections(build, splitter):
     assert engine.asked[0].instructions == ['Summary', 'Important Guidelines', 'Result Example']
 
 
-def test_closing_leaves_out_disabled_sections_on_the_documents_lane(build, splitter):
+def test_flush_leaves_out_disabled_sections_on_the_documents_lane(build, splitter):
     """A call that sets key points to 0 gets no key-points document, even when the LLM returns some.
 
     Args:
@@ -475,13 +475,13 @@ def test_closing_leaves_out_disabled_sections_on_the_documents_lane(build, split
     inst, engine = build(listeners=['documents'], results=[_RESULT], numberOfKeyPointWords=0)
     _write(inst.writeText, 'the whole document')
 
-    inst.closing()
+    inst.flush()
 
     contents = [doc.page_content for doc in engine.documents]
     assert contents == ['Summary:\nA short summary.\n', 'Entities:\n- Acme\n- Bob\n']
 
 
-def test_closing_writes_nothing_without_listeners(build, splitter):
+def test_flush_writes_nothing_without_listeners(build, splitter):
     """With no output lane connected, nothing is written.
 
     Args:
@@ -491,10 +491,74 @@ def test_closing_writes_nothing_without_listeners(build, splitter):
     inst, engine = build(listeners=[], results=[_RESULT])
     _write(inst.writeText, 'the whole document')
 
-    inst.closing()
+    inst.flush()
 
     assert engine.text == []
     assert engine.documents == []
+
+
+def test_each_text_is_summarized_once_however_often_the_node_is_flushed(build, splitter):
+    """Two flushes in a row ask the LLM once; a third summarizes only the text that arrived after them.
+
+    Args:
+        build: Instance factory fixture.
+        splitter: Fixture that installs the fake text splitter.
+    """
+    inst, engine = build(listeners=['text'], results=[_RESULT, _RESULT])
+
+    # The first flush summarizes; the second has no new text: no LLM call, no output
+    _write(inst.writeText, 'the first part')
+    inst.flush()
+    inst.flush()
+    assert [q.context for q in engine.asked] == [['the first part']]
+    assert len(engine.text) == 1
+
+    # Later text is summarized alone, never the first part again
+    _write(inst.writeText, 'the second part')
+    inst.flush()
+    assert [q.context for q in engine.asked] == [['the first part'], ['the second part']]
+    assert len(engine.text) == 2
+
+
+def test_documents_of_a_later_flush_take_new_chunk_ids(build, splitter):
+    """A second flush of one object never reuses a chunk id the first emitted.
+
+    A store replaces an object's chunks when it sees chunk 0 again, so a
+    restart at 0 would delete the first flush's summary.
+
+    Args:
+        build: Instance factory fixture.
+        splitter: Fixture that installs the fake text splitter.
+    """
+    inst, engine = build(listeners=['documents'], results=[_RESULT, _RESULT])
+
+    # Two flushes, three section documents each
+    _write(inst.writeText, 'the first part')
+    inst.flush()
+    first = {doc.metadata.chunkId for doc in engine.documents}
+    _write(inst.writeText, 'the second part')
+    inst.flush()
+    second = {doc.metadata.chunkId for doc in engine.documents[3:]}
+    assert first.isdisjoint(second)
+
+
+def test_an_object_with_no_text_is_flushed_as_before_once(build):
+    """The object's first flush runs as the node always did (an empty documents write); a second does nothing.
+
+    Runs through the real text splitter, which splits empty text into no chunks.
+
+    Args:
+        build: Instance factory fixture.
+    """
+    inst, engine = build(listeners=['documents'], results=[])
+    writes = []
+    engine.writeDocuments = writes.append
+
+    # No text: the first flush writes its empty list as before, the second writes nothing
+    inst.flush()
+    inst.flush()
+    assert writes == [[]]
+    assert engine.asked == []
 
 
 # ---------------------------------------------------------------------------
@@ -502,10 +566,10 @@ def test_closing_writes_nothing_without_listeners(build, splitter):
 # ---------------------------------------------------------------------------
 
 
-def test_closing_runs_through_the_real_text_splitter(build):
-    """closing() imports langchain_text_splitters and summarizes through it.
+def test_flush_runs_through_the_real_text_splitter(build):
+    """flush() imports langchain_text_splitters and summarizes through it.
 
-    The other closing() tests install a fake splitter, so they pass without the
+    The other flush() tests install a fake splitter, so they pass without the
     package. This test takes no ``splitter`` fixture, so it fails with
     ModuleNotFoundError where langchain-text-splitters is not installed.
 
@@ -515,7 +579,7 @@ def test_closing_runs_through_the_real_text_splitter(build):
     inst, engine = build(listeners=['text'], results=[_RESULT])
     _write(inst.writeText, 'the whole document')
 
-    inst.closing()
+    inst.flush()
 
     assert type(inst.summarySplitter).__module__.startswith('langchain_text_splitters.')
     assert engine.asked[0].context == ['the whole document']
@@ -523,7 +587,7 @@ def test_closing_runs_through_the_real_text_splitter(build):
 
 
 def test_requirements_declare_the_text_splitter():
-    """The node's requirements.txt names the package closing() imports.
+    """The node's requirements.txt names the package flush() imports.
 
     nodes/test/requirements.txt installs langchain-text-splitters for the test
     above, so under nodes:test that test passes whatever the node declares.

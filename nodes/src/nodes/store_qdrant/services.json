@@ -67,7 +67,15 @@
 	// Test configuration for automated node testing
 	//
 	"test": {
-		"profiles": ["local"],
+		//
+		// The connection the test adds to the keyring and chooses for the
+		// node (the node's config names none): its fields and secret fields,
+		// as rrext_credentials create takes them
+		//
+		"connection": {
+			// No key: the local test Qdrant takes none, and the connection sends none
+			"fields": { "url": "http://localhost:6333", "scopes": ["ROCKETRIDE"] }
+		},
 		"cases": [
 			{
 				"name": "Add document to store",
@@ -124,20 +132,6 @@
 	//     (see services.common.*.json) from "properties" via "use".
 	//
 	"propertyDefinitions": {
-		"qdrant.cloud.host": {
-			"base": "vector.host",
-			"description": "Enter the server IP address e.g. <your-instance-name>.<region>.qdrant.io"
-		},
-		"qdrant.local.host": {
-			"base": "vector.host",
-			"default": "localhost",
-			"env": "ROCKETRIDE_QDRANT_HOST"
-		},
-		"qdrant.port": {
-			"base": "vector.port",
-			"default": 6333,
-			"env": "ROCKETRIDE_QDRANT_PORT"
-		},
 		"qdrant.serverName": {
 			"type": "string",
 			"title": "Tool Server Name",
@@ -152,38 +146,23 @@
 	// Required:
 	//     Defines the fields shown in the node's config panel, in order
 	//
-	"properties": [
-		{
-			"name": "profile",
-			"title": "Type of Qdrant host",
-			"description": "Connect to...",
-			"type": "string",
-			"default": "cloud",
-			"enum": {
-				"cloud": {
-					"title": "Qdrant cloud server",
-					"properties": [
-						"qdrant.cloud.host",
-						"qdrant.port",
-						{ "base": "vector.apikey", "env": "ROCKETRIDE_QDRANT_APIKEY", "required": true },
-						{ "base": "vector.score", "param": true },
-						{ "base": "vector.collection", "param": true, "tool": false },
-						"qdrant.serverName"
-					]
-				},
-				"local": {
-					"title": "Your own Qdrant server",
-					"properties": [
-						"qdrant.local.host",
-						"qdrant.port",
-						{ "base": "vector.score", "param": true },
-						{ "base": "vector.collection", "param": true, "tool": false },
-						"qdrant.serverName"
-					]
-				}
-			}
-		}
-	],
+	"properties": [{ "base": "vector.score", "param": true }, { "base": "vector.collection", "param": true, "tool": false }, "qdrant.serverName"],
+	//
+	// Optional:
+	//     The connection this node reaches Qdrant with: a keyring connection
+	//     of the shared "qdrant" type (core/services.credentials.json), which
+	//     holds the server's URL, its API key (if it takes one) and the
+	//     collections it may reach. The node's config names none: each level
+	//     (a person, a team, the workspace) chooses one for the node. The
+	//     collection is chosen per call, as before the connection existed
+	//     (a parameter, never a tool argument): the node is granted every
+	//     collection its connection lists, and the proxy refuses a request
+	//     for any other.
+	//
+	"credentials": {
+		"type": "qdrant",
+		"scopes": [{ "field": "collection", "perCall": true }]
+	},
 	"legacy": {
 		"selector": "profile",
 		"default": "cloud",
@@ -208,7 +187,10 @@
 		},
 		"dropped": [
 			"mode",
-			"provider"
+			"provider",
+			"host",
+			"port",
+			"apikey"
 		]
 	}
 }

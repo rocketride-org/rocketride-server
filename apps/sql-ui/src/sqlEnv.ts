@@ -27,9 +27,10 @@
 // Every view and dialog reaches the engine through this ONE seam. Each realm
 // now holds a real RocketRideClient (the realm client's requests ride the
 // shell bus), so statement traffic, schema reads, service definitions,
-// validation and env keys all run locally on it in BOTH implementations (the
-// connection dialog's pipe picker reads the catalog and `interfaces()` on the
-// realm's client too). What still differs is ENDPOINT LIFECYCLE:
+// validation, env keys and keyring connections all run locally on it in BOTH
+// implementations (the connection dialog's pipe picker reads the catalog and
+// `interfaces()` on the realm's client too). What still differs is ENDPOINT
+// LIFECYCLE:
 //
 //   LOCAL  (createLocalSqlEnv)  — the realm that owns the saved-connection
 //          list resolves/releases endpoints itself (the full app).
@@ -44,8 +45,8 @@
 import { createContext, useContext } from 'react';
 import type { RocketRideClient } from 'rocketride';
 import type { ISqlOpsClient } from './ops';
-import { createSqlSession, releaseDirectEndpoint, resolveEndpoint } from './connect';
-import type { SqlEndpoint, SqlSession, SavedSqlConnection } from './connect';
+import { createSqlSession, keyringFromClient, releaseDirectEndpoint, resolveEndpoint } from './connect';
+import type { SqlEndpoint, SqlKeyring, SqlSession, SavedSqlConnection } from './connect';
 
 // =============================================================================
 // THE SEAM
@@ -70,6 +71,9 @@ export interface SqlEnv {
 	/** Environment-variable names for the config form's autocomplete.
 	 *  Never rejects — failures come back as an empty list. */
 	getEnvironmentKeys(): Promise<string[]>;
+	/** The keyring calls over the realm's client (the connection a direct
+	 *  record logs in with). Throws while disconnected. */
+	keyring(): SqlKeyring;
 }
 
 const SqlEnvContext = createContext<SqlEnv | null>(null);
@@ -114,8 +118,9 @@ export function getLocalSession(client: RocketRideClient, endpoint: SqlEndpoint)
 }
 
 /** The env members every realm runs on its own client (both factories). */
-function clientBackedEnv(need: () => RocketRideClient): Pick<SqlEnv, 'getSession' | 'getService' | 'validate' | 'getEnvironmentKeys'> {
+function clientBackedEnv(need: () => RocketRideClient): Pick<SqlEnv, 'getSession' | 'getService' | 'validate' | 'getEnvironmentKeys' | 'keyring'> {
 	return {
+		keyring: () => keyringFromClient(need()),
 		getSession: (endpoint) => getLocalSession(need(), endpoint),
 		getService: (provider) => need().getService(provider),
 		validate: (pipeline) => need().validate({ pipeline }),

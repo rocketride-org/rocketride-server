@@ -34,8 +34,9 @@
  * discard guard on X/Escape.
  *
  * The panel edits the plan's full Stripe-shaped surface — price, interval,
- * kind, ordering, seats, credits (initial/recurring + unit label), display
- * override, features, and the listing description lines. Metadata keys it
+ * kind, ordering, seats, credits (initial/recurring + unit label), the trial
+ * length (`trialDays`), display override, features, and the listing
+ * description lines. Metadata keys it
  * does not edit (e.g. an Enterprise `action` block) ride the save verbatim.
  */
 
@@ -47,6 +48,7 @@ import { DetailPanel } from 'shell';
 import { InputField } from 'shell';
 import { commonStyles } from 'shell';
 import type { BillingPlan } from '../../../../types';
+import { MAX_TRIAL_DAYS, TRIAL_NOTES, trialDaysOf } from './planTrial';
 
 // =============================================================================
 // TYPES
@@ -78,6 +80,8 @@ interface PlanMetadata {
 	credits?: { initial?: Record<string, number>; recurring?: Record<string, number> };
 	labels?: Record<string, string>;
 	displayAmount?: string;
+	/** Trial length in days; 0 or absent = no trial (at most MAX_TRIAL_DAYS). */
+	trialDays?: number;
 	[key: string]: unknown;
 }
 
@@ -92,6 +96,7 @@ interface StagedPlan {
 	creditsInitial: string;
 	creditsRecurring: string;
 	creditLabel: string;
+	trialDays: string;
 	displayAmount: string;
 	features: string;
 	description: string;
@@ -187,6 +192,7 @@ function stageOf(plan: BillingPlan | null): StagedPlan {
 		creditsInitial: meta.credits?.initial?.[CREDIT_UNIT] !== undefined ? String(meta.credits.initial[CREDIT_UNIT]) : '',
 		creditsRecurring: meta.credits?.recurring?.[CREDIT_UNIT] !== undefined ? String(meta.credits.recurring[CREDIT_UNIT]) : '',
 		creditLabel: meta.labels?.[CREDIT_UNIT] ?? '',
+		trialDays: String(trialDaysOf(meta.trialDays)),
 		displayAmount: meta.displayAmount ?? '',
 		features: Array.isArray(meta.features) ? meta.features.join(', ') : '',
 		description: Array.isArray(meta.description) ? meta.description.join('\n') : '',
@@ -219,6 +225,8 @@ function planOf(staged: StagedPlan, original: BillingPlan | null): BillingPlan {
 	setOrDelete('seats', numOf(staged.seats));
 	setOrDelete('kind', staged.kind || undefined);
 	setOrDelete('displayAmount', staged.displayAmount.trim() || undefined);
+	// No trial carries no key: 0 and absent mean the same to the server
+	setOrDelete('trialDays', trialDaysOf(staged.trialDays) || undefined);
 	setOrDelete('features', staged.features.split(',').map((f) => f.trim()).filter(Boolean));
 	setOrDelete('description', staged.description.split('\n').map((l) => l.trim()).filter(Boolean));
 
@@ -396,6 +404,19 @@ export const PlanPanel: React.FC<IPlanPanelProps> = ({ open, plan, appName, onSa
 							'Granted every interval.')}
 						{field('Credit label', <InputField value={staged.creditLabel} disabled={busy} placeholder="tokens" onChange={(e) => patch('creditLabel', e.target.value)} />, true,
 							'What the credits are called in the storefront.')}
+					</div>
+
+					{/* ── TRIAL ────────────────────────────────────────────── */}
+					<div style={S.sectionLabel}>Trial</div>
+					<div style={S.fieldGrid}>
+						{field('Trial (days)', <InputField type="number" min={0} max={MAX_TRIAL_DAYS} step={1} value={staged.trialDays} disabled={busy} onChange={(e) => patch('trialDays', e.target.value)} />, false,
+							`0 = no trial. Maximum ${MAX_TRIAL_DAYS}.`)}
+						<div style={S.fieldFull}>
+							{TRIAL_NOTES.map((note) => (
+								<div key={note} style={S.fieldHint}>{note}</div>
+							))}
+							<div style={S.fieldHint}>Trial tokens are free, so usage in the trial earns you $0. Your earnings start with the first paid invoice.</div>
+						</div>
 					</div>
 
 					{/* ── POSITIONING ──────────────────────────────────────── */}

@@ -29,6 +29,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from rocketride import EVENT_TYPE
 
 from ai.modules.task import task_server as task_server_module
 from ai.modules.task.task_control import TaskControl
@@ -66,6 +67,7 @@ def _make_server(*, config=None, web_server=None):
     ts._launched = {}
     ts._engine_restarts = {}
     ts._restart_tasks = set()
+    ts._release_tasks = set()
     ts._connections = {}
     ts._connection_id = 0
     ts._unauthed_by_ip = {}
@@ -103,6 +105,7 @@ def _make_control(*, key=KEY, user_id='user-1', team_id='team-1', task=None, ttl
         control_id=key,
         index_key=f'spec.{user_id}.acme.proj-1.src-1',
         config_hash='',
+        global_key='',
         last_activity=0.0,
         address='acme.proj-1.src-1',
         developer_id='acme',
@@ -118,10 +121,10 @@ def _make_control(*, key=KEY, user_id='user-1', team_id='team-1', task=None, ttl
         source='src-1',
         ttl=ttl,
         dormant=False,
-        restarting=False,
         deployment=None,
         registered_at=0.0,
         launch_owner=None,
+        draining=[],
         task=task or MagicMock(),
     )
 
@@ -645,7 +648,7 @@ async def test_broadcast_task_event_skips_when_key_unknown():
     conn.send_task_event = AsyncMock()
     ts._connections = {1: conn}
 
-    await TaskServer.broadcast_task_event(ts, event_type='etype', key=KEY, event={'event': 'x'})
+    await TaskServer.broadcast_task_event(ts, event_type=EVENT_TYPE.SUMMARY, key=KEY, event={'event': 'x'})
 
     conn.send_task_event.assert_not_called()
 
@@ -662,10 +665,10 @@ async def test_broadcast_task_event_calls_each_subscriber():
     ts._connections = {1: a, 2: b}
 
     payload = {'event': 'summary', 'body': {}}
-    await TaskServer.broadcast_task_event(ts, event_type='etype', key=KEY, event=payload)
+    await TaskServer.broadcast_task_event(ts, event_type=EVENT_TYPE.SUMMARY, key=KEY, event=payload)
 
-    a.send_task_event.assert_awaited_once_with('etype', key=KEY, event=payload)
-    b.send_task_event.assert_awaited_once_with('etype', key=KEY, event=payload)
+    a.send_task_event.assert_awaited_once_with(EVENT_TYPE.SUMMARY, key=KEY, event=payload)
+    b.send_task_event.assert_awaited_once_with(EVENT_TYPE.SUMMARY, key=KEY, event=payload)
 
 
 @pytest.mark.asyncio
@@ -680,7 +683,7 @@ async def test_broadcast_task_event_silently_skips_permission_errors():
     other.send_task_event = AsyncMock()
     ts._connections = {1: denied, 2: other}
 
-    await TaskServer.broadcast_task_event(ts, event_type='etype', key=KEY, event={'event': 'x'})
+    await TaskServer.broadcast_task_event(ts, event_type=EVENT_TYPE.SUMMARY, key=KEY, event={'event': 'x'})
 
     other.send_task_event.assert_awaited_once()
     ts.debug_message.assert_not_called()  # permission errors are normal
@@ -698,7 +701,7 @@ async def test_broadcast_task_event_logs_other_exceptions():
     good.send_task_event = AsyncMock()
     ts._connections = {1: bad, 2: good}
 
-    await TaskServer.broadcast_task_event(ts, event_type='etype', key=KEY, event={'event': 'x'})
+    await TaskServer.broadcast_task_event(ts, event_type=EVENT_TYPE.SUMMARY, key=KEY, event={'event': 'x'})
 
     good.send_task_event.assert_awaited_once()
     ts.debug_message.assert_called_once()
@@ -908,32 +911,27 @@ async def test_remove_task_calls_stop_and_broadcasts():
     ts = _make_server()
     ts.broadcast_server_event = AsyncMock()
 
+    key = '=control/d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0'
     task = MagicMock()
     task.stop_task = AsyncMock()
     task.is_task_complete.return_value = False
     task.is_live = True
     task.release.return_value = 0
-    control = SimpleNamespace(
+    # The control's one hold: the engine's last
+    task.holds = frozenset({key})
+    # A user-owned dev control (monitor-key cleanup builds the owner-scoped key from it)
+    control = TaskControl(
         id='acme.proj-1.src-1',
-        key='=control/d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0',
-        control_id='=control/d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0',
-        index_key='spec.u1.acme.proj-1.src-1',
+        key=key,
+        control_id=key,
         address='acme.proj-1.src-1',
         developer_id='acme',
         userId='u1',
         teamId='t1',
         run_kind='dev',
-        # Monitor-key cleanup builds the owner-scoped key from the control.
-        owner_id='u1',
-        owner='=user/u1',
-        pinned_version=None,
         task=task,
         project_id='proj-1',
         source='src-1',
-        apikey='ak_x',
-        deployment=None,
-        registered_at=0.0,
-        launch_owner=None,
     )
     ts._task_control[control.key] = control
 
@@ -1259,8 +1257,8 @@ def _launch_pipeline():
         'source': 'src',
         'components': [
             {'id': 'src', 'provider': 'webhook', 'config': {}},
-            # apikey: the resolver requires it, and a spec that cannot be keyed is refused at start
-            {'id': 'llm', 'provider': 'llm_openai', 'config': {'apikey': 'sk-test'}},
+            # A node that declares no credential: one that does (an LLM's) needs the egress proxy to start
+            {'id': 'out', 'provider': 'response_answers', 'config': {}},
         ],
     }
 
@@ -1294,7 +1292,7 @@ def _seed_running_task(ts):
         key=LAUNCH_ID,
         control_id=LAUNCH_ID,
         index_key=LAUNCH_INDEX,
-        config_hash=config_hash(content.config_by_index),
+        config_hash=config_hash(content),
         address=LAUNCH_ADDRESS,
         deployment=None,
         registered_at=0.0,
@@ -1313,8 +1311,14 @@ def _seed_running_task(ts):
         orgId=None,
         task=task,
         dormant=False,
-        restarting=False,
+        # The spec runs on its own engine (no restart moved it), with no
+        # environment values and nothing left finishing elsewhere
+        spec_engine_key=task.engine_key,
+        env={},
+        draining=[],
         last_activity=0.0,
+        # Started for no app (a control names the app its spec run is for)
+        app_id='',
     )
     ts._task_control[LAUNCH_ID] = control
     return control

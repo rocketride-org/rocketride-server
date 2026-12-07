@@ -878,10 +878,24 @@ def _excludes_content() -> str:
     Excludes `uv` (bootstrapped by depends.py; pip-installing it crashes on Windows)
     and, on non-Darwin, plain `onnxruntime` (it clobbers onnxruntime-gpu in the same
     folder; the gpu build provides `import onnxruntime`).
+
+    Excludes, on every platform, the three opencv wheels that are not
+    `opencv-contrib-python`. All four opencv wheels write the same `cv2` folder and
+    each keeps its own install record, so two of them installed together leave one
+    wheel's binary under another's record. Packages name them as dependencies
+    (easyocr, python-doctr, surya-ocr); with these excluded no resolve can bring one
+    in, and `opencv-contrib-python`, the superset, is the only wheel that ever
+    writes `cv2`. `ai.common.opencv` installs it.
     """
+    # uv itself: bootstrapped here, never installed through a resolve
     excludes = 'uv\n'
+
+    # plain onnxruntime would overwrite the gpu build that shares its folder
     if platform.system() != 'Darwin':
         excludes += 'onnxruntime\n'
+
+    # every opencv wheel but the contrib one, so only one wheel can own cv2
+    excludes += 'opencv-python\nopencv-python-headless\nopencv-contrib-python-headless\n'
     return excludes
 
 

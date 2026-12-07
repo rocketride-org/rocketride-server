@@ -23,12 +23,11 @@
 
 import os
 import re
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import as_completed
 from typing import Any, Dict, Mapping
 
 from rocketlib import debug, expand
 from ai.common.models import GLiNER
-from ai.common.models.base import make_device_lock
 from .Ruleparser import RuleParser
 from .anonymize import (
     anonymize as _anonymize,
@@ -38,7 +37,7 @@ from .anonymize import (
 
 
 class GliNERRecognizer:
-    def __init__(self, config: Mapping[str, Any], bag: Dict[str, Any]):
+    def __init__(self, config: Mapping[str, Any], bag: Dict[str, Any], process: Any):
         """
         Initialize the GLiNER Recognizer.
 
@@ -51,7 +50,11 @@ class GliNERRecognizer:
         Args:
             config: The control's resolved config (the selected profile's model flat).
             bag: The endpoint's shared runtime state.
+            process: The IGlobal's ``self.process``: ``predict`` runs its chunk workers on a pool from it.
         """
+        # The IGlobal's process API; the recognizer's own process() is the anonymizer
+        self._process = process
+
         self.model_name = config['model']
 
         enginePath = expand('%execPath%')
@@ -65,11 +68,12 @@ class GliNERRecognizer:
         # forward passes: doing so corrupts the CUDA heap and aborts the worker. With
         # --modelserver the forward pass runs in the model server, which has its own
         # workers, so a node-side lock would only hold the chunk workers
-        # below to one request in flight: make_device_lock() is that lock in-process
+        # below to one request in flight: the facade's lock is the shared copy's own lock
+        # in-process (one copy serves every control naming the model: ai.common.models.shared)
         # and a no-op in proxy mode. predict() holds it around the predict_entities
         # call only, so chunking, offset arithmetic and the overlap filter still run
         # concurrently.
-        self._predict_lock = make_device_lock()
+        self._predict_lock = self.model.lock
 
     def extract_keywords_from_xml(self, data):
         """
@@ -179,7 +183,7 @@ class GliNERRecognizer:
             return chunk_results
 
         all_results = []
-        with ThreadPoolExecutor(max_workers=4) as executor:
+        with self._process.new_executor(max_workers=4) as executor:
             futures = [executor.submit(process_chunk, index) for index in range(total_chunks)]
 
             completed = 0

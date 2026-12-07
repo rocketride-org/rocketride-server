@@ -35,26 +35,39 @@ from .exa_search import ExaSearch
 class IGlobal(IGlobalBase):
     """Shared Exa backend for the node.
 
+    The node holds no key: its service declares an ``exa`` credential, so the
+    server resolves the connection its caller's levels chose, and the backend
+    reaches Exa through the egress proxy, which writes the connection's key
+    into each request.
+
     Contract:
         - ``beginGlobal()`` runs when the node is opened for execution and
-          creates the shared ``ExaSearch`` backend from the resolved config.
-          The schema marks the key required, so a node without one never
-          reaches here; the key arrives through the node config (a
-          ${ROCKETRIDE_EXA_APIKEY} reference resolved per call).
-        - ``endGlobal()`` runs during teardown and releases the shared state.
+          creates the shared ``ExaSearch`` backend on the node's connection.
+        - ``endGlobal()`` runs during teardown, closes the backend's HTTP
+          client and releases the shared state.
     """
 
     search: ExaSearch | None = None
 
     def beginGlobal(self) -> None:
-        """Install the dependencies and create the shared Exa backend."""
+        """
+        Install the dependencies and create the shared Exa backend on the node's connection.
+
+        Raises:
+            GatewayError: This engine has no egress proxy, or the node has no connection.
+        """
         from depends import depends  # type: ignore
 
         requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt'
         depends(requirements)
 
-        self.search = ExaSearch(self.config.node.provider, self.config, self.IEndpoint.endpoint.bag)
+        # The connection's URL and label at the proxy; no key is in either
+        credential = self.server.credential()
+
+        self.search = ExaSearch(self.config.node.provider, self.config, self.IEndpoint.endpoint.bag, credential)
 
     def endGlobal(self) -> None:
-        """Release this control's Exa backend."""
-        self.search = None
+        """Close this control's Exa backend and let it go."""
+        search, self.search = self.search, None
+        if search is not None:
+            search.close()

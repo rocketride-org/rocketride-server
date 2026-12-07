@@ -60,10 +60,25 @@ Error decryptParameters(json::Value &service) noexcept {
     auto plaintext = crypto::paramTokenDecrypt(*decoded);
     if (!plaintext) return plaintext.ccode();
 
-    // Parse the JSON
-    auto res = json::parse(plaintext->toTextView());
+    // Parse the JSON as plain DATA, never the vars subsystem: a secure value
+    // is returned exactly as stored. parse() expanded the decrypted content's
+    // %name% / $ENV[...] against this process's own environment, which
+    // parameter content must never reach. Twin of
+    // PipelineConfig::decryptSection, which parses the same way.
+    auto res = json::parseData(plaintext->toTextView());
     if (!res) return res.ccode();
     auto secureValues = *res;
+
+    // A NULL payload is what this endpoint's own encrypt produces for a config
+    // with nothing secret in it: encryptParameters leaves `secretValues` null
+    // (it is only assigned for a SECURE parameter that has a value), stringifies
+    // it to "null", and writes the block unconditionally. So null means "no
+    // values", it is accepted, and nothing is restored from it — a guard has to
+    // accept what the engine itself writes. Any OTHER non-object is refused,
+    // since members are read by name below
+    if (!secureValues.isNull() && !secureValues.isObject())
+        return APERR(Ec::InvalidParam,
+                     "'secureParameters.token' must hold an object");
 
     // Extract each from the config
     for (auto &param : (*serviceInfo)->secureParameters) {
@@ -129,6 +144,9 @@ Error encryptParameters(IServiceConfig &config, json::Value &service) noexcept {
         // If we do not have a value on the input, skip this
         const auto *found = findNested(service, keyName);
         if (!found) continue;
+        // An empty secret stays in the tree as stored: listed, the server
+        // (which never decrypts) would read the setting as holding a value
+        if (type == PARAM_TYPE::SECURE && isEmptyValue(*found)) continue;
 
         // Get the value
         auto value = *found;

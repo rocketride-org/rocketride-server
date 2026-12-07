@@ -73,6 +73,41 @@ def make_pipeline(project_id: str) -> dict:
     }
 
 
+# The source a schedule and a run-now are aimed at. A request source (the
+# webhook above) is refused both: its callers start it. A scan source drives
+# itself, so it takes both; this one is given nothing to read.
+SCAN_SOURCE = 'files_1'
+
+
+def make_scan_pipeline(project_id: str) -> dict:
+    """A minimal valid pipeline whose one source is a scan, for schedules and run-now."""
+    return {
+        'project_id': project_id,
+        'name': 'SDK deploy scan test',
+        'components': [
+            {
+                'id': SCAN_SOURCE,
+                'provider': 'filesys',
+                'name': 'Test files',
+                'config': {'mode': 'Source', 'type': 'filesys', 'include': []},
+            },
+            {
+                'id': 'parse_1',
+                'provider': 'parse',
+                'config': {},
+                'input': [{'lane': 'tags', 'from': SCAN_SOURCE}],
+            },
+            {
+                'id': 'response_1',
+                'provider': 'response',
+                'config': {'lanes': []},
+                'input': [{'lane': 'text', 'from': 'parse_1'}],
+            },
+        ],
+        'source': SCAN_SOURCE,
+    }
+
+
 def fresh_project() -> str:
     """A unique project id per test — registry versions accumulate forever."""
     return f'sdk-deploy-{os.urandom(6).hex()}'
@@ -203,15 +238,15 @@ class TestDeploy:
     async def test_run_now_dispatches_and_is_stoppable(self):
         project = fresh_project()
         try:
-            await self.client.deploy.add(make_pipeline(project), deploy_to=TEAM)
-            result = await self.client.deploy.run(project, 'webhook_1', TEAM)
+            await self.client.deploy.add(make_scan_pipeline(project), deploy_to=TEAM)
+            result = await self.client.deploy.run(project, SCAN_SOURCE, TEAM)
             # The control id in the token slot, the address beside it: both required.
             assert re.fullmatch(r'=control/[0-9a-f]{32}', result['token'])
-            assert result['address'] == f'{self.registry_id(project)}.webhook_1'
+            assert result['address'] == f'{self.registry_id(project)}.{SCAN_SOURCE}'
             # The UI's stop path: resolve the live control and terminate it.
             # team_id addresses the TEAM's deploy run — an unscoped lookup
             # resolves the caller's own dev run and finds nothing here.
-            token = await self.client.get_task_token(project_id=project, source='webhook_1', team_id=TEAM)
+            token = await self.client.get_task_token(project_id=project, source=SCAN_SOURCE, team_id=TEAM)
             assert token == result['token']
             await self.client.terminate(token)
         finally:
@@ -221,10 +256,32 @@ class TestDeploy:
     async def test_run_now_refuses_disabled(self):
         project = fresh_project()
         try:
-            await self.client.deploy.add(make_pipeline(project), deploy_to=TEAM)
+            # A source that takes a run-now, so the refusal is the disabled state's
+            await self.client.deploy.add(make_scan_pipeline(project), deploy_to=TEAM)
             await self.client.deploy.disable(project, TEAM)
-            with pytest.raises(RuntimeError):
+            with pytest.raises(RuntimeError, match='disabled'):
+                await self.client.deploy.run(project, SCAN_SOURCE, TEAM)
+        finally:
+            await self._cleanup(project)
+
+    @pytest.mark.asyncio
+    async def test_a_request_source_takes_no_schedule_or_run_now(self):
+        project = fresh_project()
+        try:
+            await self.client.deploy.add(make_pipeline(project), deploy_to=TEAM)
+            refusal = '"Test webhook" is a request source: its callers start it, so it takes no schedule or run-now'
+
+            # Its callers start a webhook: the server refuses a schedule and a run-now of it, naming it
+            with pytest.raises(RuntimeError) as err:
+                await self.client.deploy.set_schedule(project, 'webhook_1', '0 * * * *', TEAM)
+            assert refusal in str(err.value)
+            with pytest.raises(RuntimeError) as err:
                 await self.client.deploy.run(project, 'webhook_1', TEAM)
+            assert refusal in str(err.value)
+
+            # Nothing was stored
+            dep = await self.client.deploy.get(project, TEAM)
+            assert dep['schedules'] == {}
         finally:
             await self._cleanup(project)
 
@@ -297,15 +354,15 @@ class TestDeploy:
     async def test_set_schedule_and_clear(self):
         project = fresh_project()
         try:
-            await self.client.deploy.add(make_pipeline(project), deploy_to=TEAM)
+            await self.client.deploy.add(make_scan_pipeline(project), deploy_to=TEAM)
 
-            dep = await self.client.deploy.set_schedule(project, 'webhook_1', '0 * * * *', TEAM)
-            assert dep['schedules']['webhook_1']['cron'] == '0 * * * *'
-            assert dep['schedules']['webhook_1']['paused'] is False
+            dep = await self.client.deploy.set_schedule(project, SCAN_SOURCE, '0 * * * *', TEAM)
+            assert dep['schedules'][SCAN_SOURCE]['cron'] == '0 * * * *'
+            assert dep['schedules'][SCAN_SOURCE]['paused'] is False
 
             # None clears the schedule row entirely.
-            dep = await self.client.deploy.set_schedule(project, 'webhook_1', None, TEAM)
-            assert 'webhook_1' not in dep['schedules']
+            dep = await self.client.deploy.set_schedule(project, SCAN_SOURCE, None, TEAM)
+            assert SCAN_SOURCE not in dep['schedules']
         finally:
             await self._cleanup(project)
 
@@ -313,19 +370,19 @@ class TestDeploy:
     async def test_pause_and_resume_one_schedule(self):
         project = fresh_project()
         try:
-            await self.client.deploy.add(make_pipeline(project), deploy_to=TEAM)
-            await self.client.deploy.set_schedule(project, 'webhook_1', '0 * * * *', TEAM, ttl=600)
+            await self.client.deploy.add(make_scan_pipeline(project), deploy_to=TEAM)
+            await self.client.deploy.set_schedule(project, SCAN_SOURCE, '0 * * * *', TEAM, ttl=600)
 
             # Pause keeps cron/ttl; a cron edit must not unpause it.
-            dep = await self.client.deploy.pause_schedule(project, 'webhook_1', TEAM)
-            assert dep['schedules']['webhook_1']['paused'] is True
-            assert dep['schedules']['webhook_1']['cron'] == '0 * * * *'
-            assert dep['schedules']['webhook_1']['ttl'] == 600
-            dep = await self.client.deploy.set_schedule(project, 'webhook_1', '30 * * * *', TEAM)
-            assert dep['schedules']['webhook_1']['paused'] is True
+            dep = await self.client.deploy.pause_schedule(project, SCAN_SOURCE, TEAM)
+            assert dep['schedules'][SCAN_SOURCE]['paused'] is True
+            assert dep['schedules'][SCAN_SOURCE]['cron'] == '0 * * * *'
+            assert dep['schedules'][SCAN_SOURCE]['ttl'] == 600
+            dep = await self.client.deploy.set_schedule(project, SCAN_SOURCE, '30 * * * *', TEAM)
+            assert dep['schedules'][SCAN_SOURCE]['paused'] is True
 
-            dep = await self.client.deploy.resume_schedule(project, 'webhook_1', TEAM)
-            assert dep['schedules']['webhook_1']['paused'] is False
+            dep = await self.client.deploy.resume_schedule(project, SCAN_SOURCE, TEAM)
+            assert dep['schedules'][SCAN_SOURCE]['paused'] is False
 
             # Pausing a source with no schedule is an explicit error.
             with pytest.raises(RuntimeError):
@@ -337,9 +394,11 @@ class TestDeploy:
     async def test_set_schedule_invalid_cron_raises(self):
         project = fresh_project()
         try:
-            await self.client.deploy.add(make_pipeline(project), deploy_to=TEAM)
-            with pytest.raises(RuntimeError):
-                await self.client.deploy.set_schedule(project, 'webhook_1', 'not-a-cron', TEAM)
+            # A source that takes a schedule, so the refusal is the cron's
+            await self.client.deploy.add(make_scan_pipeline(project), deploy_to=TEAM)
+            with pytest.raises(RuntimeError) as err:
+                await self.client.deploy.set_schedule(project, SCAN_SOURCE, 'not-a-cron', TEAM)
+            assert 'request source' not in str(err.value)
         finally:
             await self._cleanup(project)
 

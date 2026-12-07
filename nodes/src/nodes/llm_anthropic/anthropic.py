@@ -26,11 +26,18 @@ Anthropic binding for the ChatLLM.
 
 Extended-thinking streaming is handled globally via
 ``ai.common.llm_native_stream`` (``native_stream_key()`` names 'anthropic' for a thinking call).
+
+The node reaches Anthropic through the egress proxy, on the connection its
+caller's levels chose (its service declares an ``anthropic`` credential): the
+client is aimed at the connection's proxy URL with a placeholder key, and the
+proxy writes the connection's own key into each request.
 """
 
 from typing import Any, Dict
 
 from ai.common.chat import ChatBase, UNBOUND_MODEL
+from ai.common.egress_chat import EgressChat
+from ai.egress.client import PLACEHOLDER_KEY, Credential
 from ai.common.llm_native_stream import (
     PROMPT_CACHE_PREFIX_VAR,
     apply_prompt_cache_breakpoint,
@@ -58,7 +65,7 @@ class _ChatAnthropic(ChatAnthropic):
         return apply_prompt_cache_breakpoint(payload, PROMPT_CACHE_PREFIX_VAR.get())
 
 
-class Chat(ChatBase):
+class Chat(EgressChat, ChatBase):
     """
     Create an Anthropic chat bot.
     """
@@ -70,27 +77,37 @@ class Chat(ChatBase):
     SUPPORTS_PROMPT_CACHE_PREFIX = True
     SUPPORTS_NATIVE_TOOLS = True
 
-    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any]):
+    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any], credential: Credential):
         """
         Initialize the Anthropic chat bot.
+
+        Args:
+            provider: The node's logical type.
+            connConfig: The control's resolved configuration.
+            bag: The endpoint bag.
+            credential: The node's connection at the egress proxy
+                (``self.server.credential()`` in the IGlobal).
         """
-        # Init the chat base: it refuses a key left as ${ROCKETRIDE_...}. The
-        # model, its output window and extended thinking are the call's.
+        # Init the chat base. The model, its output window and extended
+        # thinking are the call's.
         super().__init__(provider, connConfig, bag)
-        config = self._config
 
-        # Get the API key, don't save it
-        apikey = (config.get('apikey') or '').strip()
-
-        # API key validation: must be non-empty and look like an Anthropic key
-        # Formats: sk-ant-... (standard), sk-ant-api03-... (newer keys)
-        if not apikey or not apikey.startswith('sk-ant'):
-            raise ValueError('Invalid Anthropic API key format, please check your API key.')
+        # The client sends to the proxy's URL for the connection; the SDK
+        # requires a key, so it gets a placeholder, which the proxy replaces
+        # with the connection's own. The native thinking stream uses the
+        # same SDK client (ChatAnthropic's _client), so it goes there too.
+        # The anthropic SDK is built on httpx2 and refuses an httpx client.
+        # No timeout is set on the clients: ChatAnthropic gives the SDK its
+        # own (default_request_timeout), sent with each request
+        self._egress_begin(credential, http2=True)
 
         # One client for every call: each request binds its model and max_tokens
         self._llm = _ChatAnthropic(
             model=UNBOUND_MODEL,
-            api_key=apikey,
+            base_url=credential.url,
+            api_key=PLACEHOLDER_KEY,
+            http_client=self._http_client,
+            http_async_client=self._http_async_client,
             custom_get_token_ids=_estimate_token_ids,
         )
 

@@ -93,28 +93,68 @@ public:
         auto guard =
             util::Scope{[&result]() noexcept { ::freeaddrinfo(result); }};
 
-        // Create a SOCKET for connecting to server
-        m_hSocket =
-            socket(result->ai_family, result->ai_socktype, result->ai_protocol);
+        // getaddrinfo returns a list of addresses (AF_UNSPEC, so IPv6 and
+        // IPv4 both). Try each in order until one connects, as the unx
+        // Socket does: on a host whose DNS lists an AAAA record first while
+        // IPv6 is routed but dead, the first address fails with
+        // WSAEHOSTUNREACH and a later IPv4 address works. Each failed
+        // attempt closes its own socket and keeps its error; if every
+        // address fails, the last attempt's error is returned. The last one
+        // is the final fallback (the IPv4 address on a dual-stack host), so
+        // it says why the address most likely to work did not; the earlier
+        // failures are each logged as they happen
+        Error ccode;
+        SOCKET hSocket = INVALID_SOCKET;
+        for (auto rp = result; rp != nullptr; rp = rp->ai_next) {
+            // Name this numeric address for the log
+            char host[INET6_ADDRSTRLEN] = {};
+            ::getnameinfo(rp->ai_addr, (socklen_t)rp->ai_addrlen, host,
+                          (DWORD)sizeof(host), nullptr, 0, NI_NUMERICHOST);
 
-        // Check to make sure it opened
-        if (m_hSocket == INVALID_SOCKET)
-            return APERRT(::WSAGetLastError(), "Unable to open socket");
+            // Create a SOCKET for connecting to this address
+            hSocket = ::socket(rp->ai_family, rp->ai_socktype, rp->ai_protocol);
 
-        // Connect it
-        if (auto socketStatus = ::connect(m_hSocket, result->ai_addr,
-                                          (int)result->ai_addrlen)) {
-            // Close the socket
-            closesocket(m_hSocket);
-            m_hSocket = INVALID_SOCKET;
+            // Check to make sure it opened - if not, try the next address
+            if (hSocket == INVALID_SOCKET) {
+                ccode = APERRT(::WSAGetLastError(), "Unable to open socket",
+                               address, port);
+                LOGT("Unable to open socket for", TextView{host}, port, ccode);
+                continue;
+            }
 
-            // Get the error code - if it indicates no error, then set it to one
-            auto code = ::WSAGetLastError();
-            if (!code) code = WSAEHOSTUNREACH;
+            // Connect it
+            if (::connect(hSocket, rp->ai_addr, (int)rp->ai_addrlen)) {
+                // Get the error code before closesocket can replace it - if
+                // it indicates no error, then set it to one
+                auto code = ::WSAGetLastError();
+                if (!code) code = WSAEHOSTUNREACH;
 
-            // Return the error
-            return APERRT(code, "Unable to connect socket", address, port);
+                // Close this attempt's socket
+                ::closesocket(hSocket);
+                hSocket = INVALID_SOCKET;
+
+                // Keep the error and try the next address
+                ccode = APERRT(code, "Unable to connect socket", address, port);
+                LOGT("Unable to connect to", TextView{host}, port, ccode);
+                continue;
+            }
+
+            // Connected
+            LOGT("Connected to", TextView{host}, port);
+            break;
         }
+
+        // If no address connected, return the last attempt's error (an
+        // empty list cannot keep one, so name the host as unreachable)
+        if (hSocket == INVALID_SOCKET) {
+            if (!ccode)
+                ccode = APERRT(WSAEHOSTUNREACH, "Unable to connect socket",
+                               address, port);
+            return ccode;
+        }
+
+        // Keep the connected socket
+        m_hSocket = hSocket;
 
         // Release the address info
         guard.exec();

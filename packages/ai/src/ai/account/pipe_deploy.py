@@ -73,7 +73,7 @@ from ai.account.audience import (
     user_audience,
 )
 from ai.account.deployment_backend import DEFAULT_REVIEW_STATE
-from ai.account.models import team_order
+from ai.account.models import team_id_of_name, team_order
 from ai.constants import CONST_PIPE_HOST_APP_ID
 
 if TYPE_CHECKING:
@@ -233,6 +233,42 @@ def teams_to_probe(account_info: 'AccountInfo', team: Optional[str] = None) -> L
     if team not in allowed:
         raise PermissionError(f'You are not a member of team {team!r}')
     return [team]
+
+
+def team_root(account_info: 'AccountInfo', ref: str, by_id: bool, label: str) -> str:
+    """
+    The team a team root names (``@<team>`` or ``=team/<tid>``), resolved for the caller (plan 2.5, 3.2).
+
+    THE resolution of a team root against a caller: by name (ignoring case)
+    inside the caller's own org only, then membership checked
+    (``teams_to_probe``); a scoped key's frozen team refuses any other team.
+    The task address grammar and the node doors' named-team scope both
+    resolve through here.
+
+    Args:
+        account_info: The caller's account.
+        ref: The team name (``by_id`` False) or the team id.
+        by_id: True for ``=team/<tid>``.
+        label: The root as the caller wrote it, for the refusal.
+
+    Returns:
+        The team id.
+
+    Raises:
+        PermissionError: No team of the caller carries the name, the caller is
+            not a member, or a scoped key names a team other than its own.
+    """
+    # Step 1: a name resolves inside the caller's own membership only, so
+    # another org's team names are inexpressible
+    team_id = ref if by_id else team_id_of_name(account_info, ref)
+    if not team_id:
+        if getattr(account_info, 'endpoints', None) is not None:
+            raise PermissionError(f'This API key is frozen to its own team; {label} names another')
+        raise PermissionError(f'You are not a member of a team named {ref!r}')
+
+    # Step 2: membership, and a scoped key's frozen team
+    teams_to_probe(account_info, team_id)
+    return team_id
 
 
 def _check_scope(endpoints: Optional[List[str]], address: 'Address') -> None:
@@ -584,7 +620,11 @@ def _picker_entry(row: Dict[str, Any], rung: str, team_name: str = '') -> Dict[s
     ``description``) with ``kind: 'pipe'``, the address in ``pipe`` and the
     rung that answers the caller for it; ``teamId``/``teamName`` on a
     ``@team`` entry. The display facts come from the row's snapshot; a row
-    without a name shows its registry name.
+    without a name shows its registry name. What the About of a pipe shows
+    rides along when the snapshot declares it: ``tagline``, and ``icon`` and
+    ``readme`` as the version's immutable URLs (``app_deploy.artifact_file_url``,
+    the builder every catalog row uses), each omitted when undeclared, as a
+    catalog row omits them.
 
     Args:
         row: The publish row (``publish_list`` shape).
@@ -594,7 +634,7 @@ def _picker_entry(row: Dict[str, Any], rung: str, team_name: str = '') -> Dict[s
     Returns:
         The entry.
     """
-    from ai.account.app_deploy import namespace_of
+    from ai.account.app_deploy import artifact_file_url, namespace_of
 
     pipe_name = _name_of(row)
     snapshot = row.get('snapshot') if isinstance(row.get('snapshot'), dict) else {}
@@ -608,11 +648,52 @@ def _picker_entry(row: Dict[str, Any], rung: str, team_name: str = '') -> Dict[s
         'rung': rung,
         'version': row.get('version'),
     }
+    if snapshot.get('tagline'):
+        entry['tagline'] = str(snapshot['tagline'])
+    # The snapshot names the files by path (the publish row's spelling, or the manifest's own)
+    if isinstance(row.get('version'), int):
+        for key, path_key in (('icon', 'iconPath'), ('readme', 'readmePath')):
+            url = artifact_file_url('pipe', pipe_name, row['version'], snapshot.get(path_key) or snapshot.get(key))
+            if url:
+                entry[key] = url
     if rung == 'team':
         team_id = str((row.get('audience') or {}).get('id') or '')
         entry['teamId'] = team_id
         entry['teamName'] = team_name or team_id
     return entry
+
+
+async def stamp_costs(account: Any, entries: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """
+    Put ``costPer1k`` on the catalog entries that have one, in ONE call for the whole list.
+
+    ``costPer1k`` is ``{tokens, cents, period}``: what 1,000 requests
+    through the name used in the last full month, and that at the floor price
+    of a token. The edition answers it (``AccountBase.catalog_costs``): OSS
+    has no billing and answers nothing; SaaS leaves out every name below its
+    thresholds, so most entries carry none. A decoration only: a failing
+    lookup is logged and the entries go out without it.
+
+    Args:
+        account: The account singleton.
+        entries: Catalog or picker entries (``id`` is the registry name); stamped in place.
+
+    Returns:
+        ``entries``.
+    """
+    names = [str(entry.get('id')) for entry in entries if entry.get('id')]
+    if not names:
+        return entries
+    try:
+        costs = await account.catalog_costs(names)
+    except Exception as exc:
+        debug(f'[pipe_deploy] catalog: no costs: {exc}')
+        return entries
+    for entry in entries:
+        cost = costs.get(entry.get('id')) if isinstance(costs, dict) else None
+        if cost:
+            entry['costPer1k'] = cost
+    return entries
 
 
 def _in_scope(endpoints: Optional[List[str]], pipe_name: str) -> bool:
@@ -702,7 +783,7 @@ async def own_pipe_publications(account: Any, account_info: 'AccountInfo') -> Li
             seen.add(pipe_name)
             group.append(_picker_entry(row, rung, team_names.get(team_id, '')))
         out.extend(sorted(group, key=lambda e: (e['name'].lower(), e['id'])))
-    return out
+    return await stamp_costs(account, out)
 
 
 async def search_public_pipes(account: Any, account_info: 'AccountInfo', search: str) -> List[Dict[str, Any]]:
@@ -753,7 +834,7 @@ async def search_public_pipes(account: Any, account_info: 'AccountInfo', search:
             continue
         seen.add(pipe_name)
         out.append(_picker_entry(row, 'public'))
-    return sorted(out, key=lambda e: (e['name'].lower(), e['id']))
+    return await stamp_costs(account, sorted(out, key=lambda e: (e['name'].lower(), e['id'])))
 
 
 # ==== The Catalog and the desktop (plan 9.1, Step 6b.4) ========================
@@ -883,9 +964,10 @@ async def catalog_pipe_entries(account: Any, account_info: 'AccountInfo') -> Lis
     resolver would pass over. Only serving rows count; a key's ``endpoints``
     scope drops the pipes it may not call; a version stored without a store
     block is unlisted and never shown. There is no entry-point filter: every
-    listed pipe opens in the one host app. A version whose registry entry
-    cannot be read is left off (logged), as an app whose artifact cannot be
-    read is.
+    listed pipe opens in the one host app. The registry is read once for the
+    whole listing (``deployments_version_entries``, R16): a version it does
+    not hold is left off, and a registry that cannot be read leaves the
+    agents off (logged), as an app whose artifact cannot be read is.
 
     Args:
         account: The account singleton.
@@ -917,18 +999,22 @@ async def catalog_pipe_entries(account: Any, account_info: 'AccountInfo') -> Lis
         seen.add(pipe_name)
         picks.append((pipe_name, str(row.get('orgId') or org_id), int(row['version']), 'public'))
 
-    # Step 3: the listed versions, as entries
+    # Step 3: the listed versions' registry entries, in one read for the whole listing (R16)
+    wanted = [(publisher_org, pipe_name, version) for pipe_name, publisher_org, version, _rung in picks]
+    try:
+        entries = await account.deployments_version_entries(wanted) if wanted else {}
+    except Exception as exc:
+        debug(f'[pipe_deploy] catalog: the registry could not be read, so no agent is listed: {exc}')
+        entries = {}
+
+    # Step 4: each listed version as its entry; one the registry does not hold is unlisted
     out: List[Dict[str, Any]] = []
     for pipe_name, publisher_org, version, rung in picks:
-        try:
-            entry = await _version_entry(account, publisher_org, pipe_name, version)
-        except Exception as exc:
-            debug(f'[pipe_deploy] catalog: {pipe_name} v{version} could not be read: {exc}')
-            continue
-        listed = pipe_catalog_entry(pipe_name, entry, rung)
+        listed = pipe_catalog_entry(pipe_name, entries.get((publisher_org, pipe_name, version)), rung)
         if listed is not None:
             out.append(listed)
-    return out
+    # One call for every agent of the Catalog (the edition keeps the answers for ten minutes)
+    return await stamp_costs(account, out)
 
 
 async def desktop_pipe_tiles(
@@ -979,3 +1065,38 @@ async def desktop_pipe_tiles(
             tile['onDesktop'] = True
             tiles.append(tile)
     return tiles
+
+
+async def removed_pipe_entries(account: Any, account_info: 'AccountInfo', names: Sequence[str]) -> List[Dict[str, Any]]:
+    """
+    The entries of pipes just taken off a desktop, each ``onDesktop: False``, for the account push.
+
+    An app taken off the desktop stays in the pushed list, ``onDesktop``
+    False, because the list is the caller's whole app inventory; a pipe is
+    in it only while it is a tile. So that every session of the user turns
+    the Catalog's Open back into Get, the push carries the pipes among
+    ``names`` as well: each resolved as :func:`desktop_pipe_tiles` resolves
+    a tile (the name rows' kind, then the caller's reach now), flagged off
+    the desktop. A name that is an app, or a pipe the caller no longer
+    reaches, has no entry.
+
+    Args:
+        account: The account singleton.
+        account_info: The caller.
+        names: The names just taken off the desktop.
+
+    Returns:
+        The entries, in the order of ``names``.
+
+    Raises:
+        Exception: The name-row lookup failed (the push catches it).
+    """
+    # Step 1: the entry each name's tile would carry now, so a removed pipe
+    # is described the one way the desktop describes it
+    entries = await desktop_pipe_tiles(account, account_info, names)
+
+    # Step 2: flag each one off the desktop, the app inventory's spelling
+    # of a name the user does not hold
+    for entry in entries:
+        entry['onDesktop'] = False
+    return entries

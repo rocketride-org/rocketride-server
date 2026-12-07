@@ -17,6 +17,7 @@ import type { CellComponent } from 'tabulator-tables';
 
 import type { GridColumnDefinition } from 'shell';
 import { formatTime } from 'shell';
+import type { SourceKind } from './sourceKind';
 
 // =============================================================================
 // DATA TYPES
@@ -102,6 +103,9 @@ export interface TeamDeploymentSource extends TeamDeploymentSchedule {
 	sourceName: string;
 	/** True while this source has a live run (drives the running badge). */
 	running?: boolean;
+	/** How work reaches the source (decides its schedule controls); absent
+	    for a source known only from a stored schedule. */
+	kind?: SourceKind;
 }
 
 /** One team's live deployment of the project (a where-live GROUP: the team

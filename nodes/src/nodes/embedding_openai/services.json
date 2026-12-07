@@ -68,18 +68,10 @@
 	// Optional:
 	//		Local property definitions. The model IS the selector (one value
 	//		per OpenAI embedding model, no per-model settings) and a per-call
-	//		parameter a caller may set (an LLM may not); the API key is
-	//		shared by every model and is a required leaf an account variable
-	//		can supply.
+	//		parameter a caller may set (an LLM may not). The API key is the
+	//		connection's (see "credentials"), not the node's.
 	//
-	"propertyDefinitions": {
-		"openai_embed.apikey": {
-			"base": "llm.cloud.apikey",
-			"description": "OpenAI API key",
-			"env": "ROCKETRIDE_EMBEDDING_OPENAI_APIKEY",
-			"required": true
-		}
-	},
+	"propertyDefinitions": {},
 	//
 	// Required:
 	//		Defines the properties shown in the pipeline builder side panel, in order
@@ -104,9 +96,17 @@
 				"text-embedding-large-exp-03-07": { "title": "Text Embedding Large Exp 03.07" },
 				"text-embedding-preview-0409": { "title": "Text Embedding Preview 0409" }
 			}
-		},
-		"openai_embed.apikey"
+		}
 	],
+	//
+	// Optional:
+	//		The connection this node reaches OpenAI with: a keyring connection
+	//		of the shared "openai" type (core/services.credentials.json), which
+	//		holds the API key. The node's config names none and holds no key:
+	//		each level (a person, a team, the workspace) chooses a connection
+	//		for the node, and the egress proxy writes its key into each request.
+	//
+	"credentials": { "type": "openai" },
 	"legacy": {
 		"selector": "profile",
 		"default": "text-embedding-3-small",
@@ -117,8 +117,7 @@
 				"modelSource": "manual",
 				"modelTotalTokens": 8191,
 				"modelOutputTokens": 0,
-				"tokens": 8191,
-				"apikey": ""
+				"tokens": 8191
 			},
 			"text-embedding-3-large": {
 				"title": "Text Large   - A larger and more powerful model",
@@ -126,8 +125,7 @@
 				"modelSource": "manual",
 				"modelTotalTokens": 8191,
 				"modelOutputTokens": 0,
-				"tokens": 8191,
-				"apikey": ""
+				"tokens": 8191
 			},
 			"text-embedding-ada-002": {
 				"title": "Text Ada     - First OpenAI embeddings model",
@@ -142,51 +140,46 @@
 				"model": "text-embedding-004",
 				"modelSource": "litellm",
 				"modelTotalTokens": 2048,
-				"modelOutputTokens": 0,
-				"apikey": ""
+				"modelOutputTokens": 0
 			},
 			"text-embedding-005": {
 				"title": "Text Embedding 005",
 				"model": "text-embedding-005",
 				"modelSource": "litellm",
 				"modelTotalTokens": 2048,
-				"modelOutputTokens": 0,
-				"apikey": ""
+				"modelOutputTokens": 0
 			},
 			"text-embedding-3-small-inference": {
 				"title": "Text Embedding 3 Small Inference",
 				"model": "text-embedding-3-small-inference",
 				"modelSource": "litellm",
 				"modelTotalTokens": 8191,
-				"modelOutputTokens": 0,
-				"apikey": ""
+				"modelOutputTokens": 0
 			},
 			"text-embedding-ada-002-v2": {
 				"title": "Text Embedding Ada 002 V2",
 				"model": "text-embedding-ada-002-v2",
 				"modelSource": "litellm",
 				"modelTotalTokens": 8191,
-				"modelOutputTokens": 0,
-				"apikey": ""
+				"modelOutputTokens": 0
 			},
 			"text-embedding-large-exp-03-07": {
 				"title": "Text Embedding Large Exp 03.07",
 				"model": "text-embedding-large-exp-03-07",
 				"modelSource": "litellm",
 				"modelTotalTokens": 8192,
-				"modelOutputTokens": 0,
-				"apikey": ""
+				"modelOutputTokens": 0
 			},
 			"text-embedding-preview-0409": {
 				"title": "Text Embedding Preview 0409",
 				"model": "text-embedding-preview-0409",
 				"modelSource": "litellm",
 				"modelTotalTokens": 3072,
-				"modelOutputTokens": 0,
-				"apikey": ""
+				"modelOutputTokens": 0
 			}
 		},
 		"dropped": [
+			"apikey",
 			"modelOutputTokens",
 			"modelSource",
 			"modelTotalTokens",

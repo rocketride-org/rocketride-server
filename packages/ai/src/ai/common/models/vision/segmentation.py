@@ -41,10 +41,11 @@ import os
 import time
 from typing import Any, Dict, List, Optional, Tuple, Union
 
-from ai.web.metrics import metrics
+from ai.web.metrics import _metrics  # the engine's own reference, never the public name (R389)
 from ai.common.utils.image_utils import image_to_bytes
 from ai.common.utils.cuda_utils import pick_torch_device, model_gpu_gb
 from ..base import BaseLoader, get_model_server_address, ModelClient
+from ..shared import NO_LOCK, SharedModel, acquire
 
 logger = logging.getLogger('rocketlib.models.segmentation')
 
@@ -421,6 +422,10 @@ class Segmenter:
     whether running locally or proxied.
     """
 
+    # Its use of the shared local weights, and their inference lock (none under a model server)
+    _shared: Optional[SharedModel] = None
+    lock: Any = NO_LOCK
+
     def __init__(
         self,
         mode: str = DEFAULT_MODE,
@@ -461,9 +466,17 @@ class Segmenter:
             self._metadata = self._client.metadata
         else:
             self._client = None
-            self._bundle, self._metadata, _ = SegmenterLoader.load(
-                self.model_name, mode=mode, device=device if device != 'server' else None, revision=revision, **kwargs
+            self._shared = acquire(
+                SegmenterLoader,
+                self.model_name,
+                mode=mode,
+                device=device if device != 'server' else None,
+                revision=revision,
+                **kwargs,
+                owner=self,
             )
+            self._bundle, self._metadata = self._shared.model, self._shared.metadata
+            self.lock = self._shared.lock
 
     def segment(
         self, image: Any, threshold: Optional[float] = None, max_edge: Optional[int] = None
@@ -503,7 +516,7 @@ class Segmenter:
 
     def _infer(self, resized_image: Any, threshold: Optional[float]) -> Union[List[Dict[str, Any]], Dict[str, Any]]:
         """Run inference on an already-resized image (proxy or local), returning inference-res masks."""
-        metrics.counter('gpu_inference_count', 1)
+        _metrics._count_engine('gpu_inference_count', 1)
         if self._proxy_mode:
             result = self._client.send_command(
                 'rrext_ms_inference',
@@ -522,7 +535,7 @@ class Segmenter:
         out = SegmenterLoader.postprocess(self._bundle, raw, 1, ['masks'], metadata=self._metadata)
         t_post = (time.perf_counter() - t0) * 1000
         inference_sec = (t_pre + t_gpu + t_post) / 1000.0
-        metrics.add_time(
+        _metrics._add_engine_time(
             {
                 'gpu_preprocess': t_pre,
                 'gpu_compute': t_gpu,
@@ -618,6 +631,10 @@ class Segmenter:
         Returns:
             None.
         """
+        # This facade no longer uses the shared local weights
+        if self._shared is not None:
+            self._shared.release()
+            self._shared = None
         if self._client is not None:
             try:
                 self._client.disconnect()

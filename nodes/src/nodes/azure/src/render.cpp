@@ -151,12 +151,18 @@ Error IFilterInstance::renderStandardFile(ServicePipe &target,
             blobSize -= sizeToRead;
             offset += sizeToRead;
         }
-    } catch (const std::exception &) {
-        // Handle exceptions that may occur when trying to get the blob
-        // properties.
+    } catch (const Azure::Core::RequestFailedException &failure) {
+        // Only the storage account's own 404 for the blob says it is gone
+        // (blobGone); a missing container, a refusal or a transport failure
+        // is named as what it is
+        if (!endpoint.blobGone(failure, *blobContainerClient))
+            return requestError(_location, "Reading the Azure blob", failure);
         return APERR(Ec::Unexpected, _location,
                      "Azure blob check for existance: blob '", pathName,
                      "' doesn't exist");
+    } catch (const std::exception &e) {
+        return APERRLL(Error, Ec::Exception, _location,
+                       "Reading the Azure blob", e);
     }
 
     // End the stream

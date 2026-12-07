@@ -15,8 +15,8 @@ invoke connection by agents, vector stores, database nodes, and other nodes that
 need an LLM (`classType: ["llm"]`, capability `invoke`). Can also be used directly
 in a pipeline via lanes.
 
-Built on **langchain-anthropic** (`ChatAnthropic`) with the **anthropic** SDK used
-directly for save-time validation. The configured `modelOutputTokens` is passed to
+Built on **langchain-anthropic** (`ChatAnthropic`) and the **anthropic** SDK,
+reaching Anthropic through the egress proxy. The configured `modelOutputTokens` is passed to
 the model as `max_tokens`. Token counts for budgeting are estimated at roughly
 4 characters per token.
 
@@ -58,12 +58,12 @@ database node validates and executes.
 
 ## Configuration
 
-Choose a model from the **Model** selector and provide an API key — that is the
-whole configuration for most pipelines. Each listed model pins its model id,
+Choose a model from the **Model** selector and choose a connection (see
+Authentication) — that is the whole configuration for most pipelines. Each listed model pins its model id,
 context window, and output limit. The default is **Claude Sonnet 4.6**
 (`claude-sonnet-4-6`).
 
-The model settings (the selector, a custom model id and its token limits) and extended thinking are per-call parameters: a pipeline can expose them in its `parameters` map, and each call then sends its own values to the same running node, which builds its client once from the key and binds the call's values onto each request. A caller may choose the model and its limits and turn thinking on; an LLM may not, through a tool call.
+The model settings (the selector, a custom model id and its token limits) and extended thinking are per-call parameters: a pipeline can expose them in its `parameters` map, and each call then sends its own values to the same running node, which builds its client once from its connection and binds the call's values onto each request. A caller may choose the model and its limits and turn thinking on; an LLM may not, through a tool call.
 
 ### Models
 
@@ -85,6 +85,9 @@ The model settings (the selector, a custom model id and its token limits) and ex
 | Anthropic: Claude Sonnet 4 | `claude-sonnet-4` | 1,000,000 | 64,000 |
 | Anthropic: Claude Sonnet 5 | `claude-sonnet-5` | 1,000,000 | 128,000 |
 | Anthropic Claude Sonnet Latest | `claude-sonnet-latest` | 1,000,000 | 128,000 |
+| Claude Opus 5.5 | `claude-opus-5-5` | 1,000,000 | 128,000 |
+| Claude Sonnet 5.5 | `claude-sonnet-5-5` | 1,000,000 | 128,000 |
+| Claude Haiku 5.5 | `claude-haiku-5-5` | 1,000,000 | 128,000 |
 | Claude Opus 5 | `claude-opus-5` | 1,000,000 | 128,000 |
 | Anthropic: Claude Fable 5.1 | `claude-fable-5-1` | 1,000,000 | 128,000 |
 | Custom model | _(user-specified)_ | editable | editable |
@@ -114,11 +117,16 @@ per-model behavior.
 
 ## Authentication
 
-Provide an Anthropic API key in the `apikey` field. The key is validated at
-startup: it must be non-empty and start with `sk-ant` (covers both standard
-`sk-ant-...` and newer `sk-ant-api03-...` formats). If the key fails this check,
-the node raises `Invalid Anthropic API key format, please check your API key.`
-The key is read at construction time and not stored by the node.
+The node has no `apikey` field and holds no key. Its service declares an
+`anthropic` credential, so the key is the one held by an **Agent Connections**
+connection of the Anthropic type: add one in Settings → Agent Connections with
+your Anthropic API key, then choose it for the node (for yourself, your team or
+the workspace). The node reaches Anthropic through the egress proxy, which writes
+the connection's key into each request; the node's client carries only a
+placeholder key. A pipeline started with no connection chosen for the node is
+refused with `TASK_AUTH_REQUIRED` naming the node ("no connection chosen"). A
+pipe saved before connections existed still opens: the `apikey` it stored is
+dropped when it is converted.
 
 ## Notes
 
@@ -148,18 +156,10 @@ Anthropic reuses a prompt only up to an explicit `cache_control` marker. When a 
 
 ### Save-time validation
 
-When the node configuration is saved, a lightweight validation pass runs before
-the first pipeline execution:
-
-- Checks that `modelTotalTokens` (custom model) is greater than 0.
-- Sends a minimal one-token probe request (`max_tokens: 1`) to the configured
-  model using the configured key.
-
-Any failure (bad key, unknown model, rate limit, network error) is surfaced as a
-concise single-line warning in the form `Error <status>: <type> - <message>`,
-extracted from the API's structured error payload when available. Network or SDK
-errors that carry no structured payload fall back to the raw exception message,
-collapsed to a single line.
+When the node configuration is saved, a lightweight validation pass checks it
+against the node's schema and that `modelTotalTokens` (custom model) is greater
+than 0. It no longer sends a probe request to Anthropic: a connection's key is
+tested in Agent Connections.
 
 ## Upstream docs
 

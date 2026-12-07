@@ -57,12 +57,28 @@ the dictionaries instead.
 
 ## Authentication
 
-Set **API Key** to a Reducto API key, or to the
-`${ROCKETRIDE_REDUCTO_APIKEY}` reference and supply the key through the
-environment. Configuration validation performs a minimal in-memory upload of
-`ping.txt`; a failure is reported as the warning `Reducto API key validation
-failed` and the configuration still saves. An unfilled reference is reported
-as such and skips the upload.
+The node has no `api_key` field and holds no key. Its service declares a `reducto`
+credential, so the key is the one held by an **Agent Connections** connection of the
+Reducto type: add one in Settings → Agent Connections with your Reducto API key, then
+choose it for the node (for yourself, your team or the workspace). The node's Reducto
+client reaches Reducto through the egress proxy, which writes the connection's key into
+each request; the client carries only a placeholder key, and its base URL is the
+connection's. The connection reaches Reducto's US platform (`https://platform.reducto.ai`)
+unless its **Custom endpoint** names another: the EU or AU platform, or a Reducto of your
+own. `REDUCTO_BASE_URL` is no longer read by the node: set the address as the Custom
+endpoint of the node's Reducto connection. While the variable is set in the engine's
+environment, a pipe holding the node is refused before it starts, rather than risk
+sending the documents to another platform. A pipeline started with no connection
+chosen for the node is refused with `TASK_AUTH_REQUIRED` naming the node ("no connection
+chosen"). A pipe saved before connections existed still opens: the `api_key` it stored is
+dropped when it is converted. Configuration validation checks the option dictionaries
+only; it sends nothing to Reducto.
+
+The node pins `reductoai` 0.27.0. Each request keeps the SDK's own timeout: one hour,
+with five seconds to connect. The egress proxy, though, waits at most 300 seconds for
+Reducto to start answering, so for now a parse that takes longer fails, naming the
+proxy's reason (see *Output and failure behavior*), until the proxy takes a longer wait
+for Reducto.
 
 ## Notes
 
@@ -70,9 +86,21 @@ as such and skips the upload.
 
 The node performs a remote parse only when processing a buffered document.
 It writes text or tables only when their respective output lane has a listener.
-If the API key is missing, upload or parsing fails, or the response cannot be
-read, the parser returns empty text and no tables; the instance logs the
-condition and emits no replacement error document.
+If the upload or the parse fails, the document fails, naming why, and the
+node writes nothing for it:
+
+- the egress proxy's own reason when it refused the request (for example a
+  parse that outlasted the proxy's wait for Reducto's answer);
+- Reducto's HTTP status when Reducto refused it (`Reducto answered HTTP 401`
+  for a key it does not take);
+- a timeout or an unreachable server.
+
+Before R344 such a document came back as empty text with no tables.
+
+### Redirects
+
+The node's Reducto client follows no redirect: a 3xx answer fails the request,
+where the SDK's default client followed it.
 
 ### Markdown reconstruction
 
@@ -93,19 +121,17 @@ summarization was enabled, in which case it is prefixed with
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `reducto.Contains_Handwritten_Text` | `boolean` | **Contains Handwritten Text**<br/>Enables Agentic OCR mode for better handwriting recognition and small text/table cell corrections. | `false` |
-| `reducto.Contains_Non_English_Text` | `boolean` | **Contains Non-English Text**<br/>Enables Multilingual OCR system which can parse non-Germanic languages and unicode symbols. | `false` |
-| `reducto.Summarize_Text` | `boolean` | **AI Summarize Figures/Images**<br/>Generate AI summaries for figures, diagrams, and images using vision-language models. | `false` |
-| `reducto.advanced_documentation` | `null` | **Advanced Parse Mode - How to**<br/>In advanced mode, you can use the full set of options from the Reducto API. For each set of options you must use and only include a python dictionary, e.g., {'key': 'value', 'flag': True}. If no information is provided for a set of options, the default values will be used. For more information on what options are available, see the Reducto API documentation at https://docs.reducto.ai/parsing/default-configurations. This page also contains examples of how to format the options fields. (In Advanced mode your configuration from Simple mode will be ignored) | `null` |
-| `reducto.advanced_options` | `string` | **Advanced Options**<br/>Advanced options for the Reducto API |  |
-| `reducto.api_key` | `string` | **API Key**<br/>Your Reducto API key |  |
-| `reducto.experimental_options` | `string` | **Experimental Options**<br/>Experimental options for the Reducto API |  |
-| `reducto.options` | `string` | **Options**<br/>Options for the Reducto API |  |
-| `reducto.parse_mode` | `boolean` | **Advanced Mode**<br/>Toggle to use the advanced parse mode, and have access to the full set of options from the Reducto API. | `false` |
+| `parse_mode` | `boolean` | **Advanced Mode**<br/>Toggle to use the advanced parse mode, and have access to the full set of options from the Reducto API. In advanced mode the simple-mode switches are ignored. | `false` |
+| `Contains_Handwritten_Text` | `boolean` | **Contains Handwritten Text**<br/>Simple mode: enables Agentic OCR mode for better handwriting recognition and small text/table cell corrections. | `false` |
+| `Contains_Non_English_Text` | `boolean` | **Contains Non-English Text**<br/>Simple mode: enables the Multilingual OCR system which can parse non-Germanic languages and unicode symbols. | `false` |
+| `Summarize_Text` | `boolean` | **AI Summarize Figures/Images**<br/>Simple mode: generate AI summaries for figures, diagrams, and images using vision-language models. | `false` |
+| `options` | `string` | **Options**<br/>Advanced mode: options for the Reducto API as a Python dictionary, e.g. {'key': 'value', 'flag': True}. Empty keeps the API defaults. See https://docs.reducto.ai/parsing/default-configurations for the available options and examples. | `""` |
+| `advanced_options` | `string` | **Advanced Options**<br/>Advanced mode: advanced options for the Reducto API as a Python dictionary. Empty keeps the API defaults. | `""` |
+| `experimental_options` | `string` | **Experimental Options**<br/>Advanced mode: experimental options for the Reducto API as a Python dictionary. Empty keeps the API defaults. | `""` |
 
 ## Dependencies
 
-- `reductoai`
+- `reductoai` `==0.27.0`
 
 ## Source
 

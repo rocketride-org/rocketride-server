@@ -66,7 +66,7 @@ class IInstance:
         # name (a no-op for normal names; stable across runs so the change /
         # skip detection in get_transform_key stays consistent).
         safe_target = shorten_path_components(f'{self.instance.targetObjectPath}.txt')
-        self.target_object_path = f'//{self.IEndpoint.server}/{safe_target}'
+        self.target_object_path = f'//{self.IEndpoint.smb_server}/{safe_target}'
 
         try:
             # Get key of the last transform

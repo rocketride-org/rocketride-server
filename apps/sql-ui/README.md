@@ -31,8 +31,8 @@ connection list follows you between them.
   [`db_clickhouse`](../../nodes/src/nodes/db_clickhouse/README.md) and
   [`rocketride_sql`](../../nodes/src/nodes/rocketride_sql/README.md). You
   either point the app at a database node already running in one of your
-  pipelines, or give it the connection details directly — both under
-  [Connections](#connections).
+  pipelines, or give it the connection details directly, which it keeps in
+  an encrypted connection — both under [Connections](#connections).
 - **Direct execution, if you want to run statements.** Each database node
   has an **Allow direct query execution** setting (`allow_execute`), off by
   default and worth leaving off until a caller truly needs it. With it off,
@@ -62,18 +62,39 @@ appear in the shell, in the App Builder preview and in VS Code.
   node: it is usable while the pipeline runs and goes dark when it stops,
   and statements run with exactly that node's configuration and permissions.
   An empty list here means no running task has a database node.
-- **Direct** takes the connection details itself — you pick the engine and
-  fill in the same configuration form the pipeline editor uses, host and
-  credentials included. When you open a direct connection, the app starts a
-  small temporary tool pipeline holding just that database node, and stops
-  it again when you close the connection's last document (an idle one is
-  reaped after 15 minutes either way; the app restarts it transparently the
-  next time you run something).
+- **Direct** has you pick the engine, fill in the node's own settings (the
+  database, table and direct-execution setting, in the same form the
+  pipeline editor uses), and pick the **connection** it logs in with: one of
+  your own connections of that engine's type, or a new one made from the
+  host, port, user, password and TLS mode you type there. A connection is
+  the same keyring connection Settings › Agent Connections manages: it keeps
+  the server's address and login encrypted and allows the write tier and the
+  databases it lists. A picked connection that does not allow the database
+  yet is allowed it when you save. When you open a direct connection, the
+  app chooses its connection for the node, starts a small temporary tool
+  pipeline holding just that database node, and stops it again when you
+  close the connection's last document (an idle one is reaped after 15
+  minutes either way; the app restarts it transparently the next time you
+  run something).
 
-One thing to know about direct connections: the configuration is stored
-as typed in your per-user file on the server. For passwords and other
-secrets, use a `${ROCKETRIDE_*}` environment reference instead of the
-literal value — the server stores those encrypted.
+A direct connection's entry in your per-user file on the server names its
+connection and holds no password. Every app you run can read that file, so
+an entry saved before connections existed, which still holds the database
+password it was saved with, is flagged: the sidebar shows `Saved passwords
+here are stored in your workspace settings. Move them into connections,
+which keep them encrypted.` whenever any entry still holds one. **Move all**
+moves every such entry, and **Move these settings into a connection** under
+an entry moves that one: each move creates a connection from the entry's
+host, port, user, password and database (with its TLS settings, if it had
+any), then rewrites the entry to name that connection, with the password
+removed. An entry that cannot be moved is named with the reason, and the
+others are moved regardless. Saving such an entry in its editor moves it the
+same way.
+
+An entry whose connection was deleted shows **Needs a connection**, with the
+action to choose another or create one. A run the server refuses because the
+node has no connection it may use offers **Choose connections**, which opens
+the entry's editor.
 
 Opening a connection gives it a workbench document and fills the sidebar
 with that database's tables. Everything else hangs off a connection: query
@@ -500,8 +521,9 @@ statements ran either way; only the app's picture of the schema is behind.
   pipelines published to you and your teams, a store search, or an address,
   and lists that pipe's database nodes. A direct connection owns its
   temporary pipeline, which the app starts and stops.
-- **Direct connections store their configuration as typed** in your per-user
-  server file. Use `${ROCKETRIDE_*}` references for secrets.
+- **A direct connection logs in with a keyring connection** of your own. The
+  per-user server file names it and holds no password; one saved before
+  connections existed is moved into one from the sidebar.
 - **The limit moves in front of a locking clause.** MySQL requires the
   locking clause after `LIMIT`; PostgreSQL accepts either order; the app
   inserts its `LIMIT` before a trailing locking clause so the read stays

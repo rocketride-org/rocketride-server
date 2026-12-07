@@ -24,43 +24,46 @@
 """
 Firecrawl tool node - global (shared) state.
 
-Reads the Firecrawl API key from the resolved node config and creates a
-FirecrawlApp client. Tool logic lives on IInstance via @tool_function.
+Holds the control's HTTP client on its Firecrawl connection. Tool logic lives
+on IInstance via @tool_function; the two Firecrawl calls are firecrawl_api's.
+
+The node holds no key: its service declares a ``firecrawl`` credential, so
+the server resolves the connection the caller's levels chose, and the client
+reaches Firecrawl through the egress proxy, which writes the connection's key
+into each request.
 """
 
 from __future__ import annotations
 
-import os
-from rocketlib import IGlobalBase, warning
+from typing import Any
 
-from depends import depends
+from rocketlib import IGlobalBase
 
-# firecrawl is imported at module scope, so the requirements are installed
-# before that happens. This module is only imported on the run path (config mode
-# imports the validator alone), so the install never runs while a user is merely
-# opening the node's settings panel.
-depends(os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt')
-
-from firecrawl import FirecrawlApp
+from ai.egress.client import http_client
 
 
 class IGlobal(IGlobalBase):
-    """Global state for tool_firecrawl."""
+    """Global state for tool_firecrawl: the connection's HTTP client."""
 
-    app: FirecrawlApp | None = None
+    client: Any = None
 
     def beginGlobal(self) -> None:
-        # The key reaches the node through its config (a ${ROCKETRIDE_FIRECRAWL_APIKEY}
-        # reference resolved per call); the schema marks it required
-        apikey = str(self.config.apikey or '').strip()
-        if not apikey:
-            raise Exception('tool_firecrawl: apikey is required')
+        """
+        Build the control's HTTP client on the node's connection at the egress proxy.
 
-        try:
-            self.app = FirecrawlApp(api_key=apikey)
-        except Exception as e:
-            warning(str(e))
-            raise
+        Raises:
+            GatewayError: This engine has no egress proxy, or the node has no connection.
+        """
+        # The connection's URL and label at the proxy; no key is in either
+        credential = self.server.credential()
+
+        # The client's base URL is the Firecrawl origin at the proxy (the type
+        # has no clientBase: the calls name /v2/...), and its hook adds the
+        # label and the engine's token to each request
+        self.client = http_client(credential)
 
     def endGlobal(self) -> None:
-        self.app = None
+        """Close the control's HTTP client and let it go."""
+        client, self.client = self.client, None
+        if client is not None:
+            client.close()

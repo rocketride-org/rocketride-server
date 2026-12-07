@@ -8,7 +8,7 @@ Provides an `llm` invoke connection backed by Amazon Bedrock. It is used primari
 agents and other nodes that need an LLM, and can also be wired directly via lanes:
 text arriving on the `questions` lane is answered on the `answers` lane.
 
-Uses **langchain-aws (`ChatBedrock`)** on top of **boto3 / botocore**. The chat client is
+Uses **langchain-aws (`ChatBedrock`, and `ChatBedrockConverse` for a non-Anthropic ARN)** on top of **boto3 / botocore**. The chat client is
 created once per pipeline run with a fixed `temperature` of `0`; the output token cap is
 taken from the model's configured output-token limit. Token counts are estimated at
 about four characters a token, so no tokenizer package is needed. The estimate feeds
@@ -19,13 +19,13 @@ characters, such as code, may count low.
 The node prepends a cross-region inference prefix to the model ID based on the
 configured AWS region: `eu.` for `eu*` regions, `apac.` for `ap*` regions, and `us.`
 otherwise (for example, `meta.llama3-3-70b-instruct-v1:0` becomes
-`us.meta.llama3-3-70b-instruct-v1:0` in `us-east-1`). The runtime client adds the
-prefix to every model ID; only the save-time probe leaves IDs that are ARNs or already
-carry a `us.` / `eu.` / `apac.` prefix untouched.
+`us.meta.llama3-3-70b-instruct-v1:0` in `us-east-1`). A model ID that is an ARN, or
+already names an inference profile (`us.`, `us-gov.`, `eu.`, `apac.`, `jp.`, `au.`,
+`ca.` or `global.`), is called as given, never prefixed a second time.
 
-When you save the node configuration, it is validated with a minimal live API call
-(`"Hi"`) against the selected model, so credential, model, and region problems surface
-immediately instead of at pipeline runtime.
+Saving the node checks only its settings (the model ID's shape and the token limits)
+and never calls AWS. Credential, model and region problems show on the pipeline's
+first call to the model.
 
 ## Lanes
 
@@ -80,8 +80,33 @@ provider-prefixed model ID (for example,
 (256,000 by default) and its output limit (4,096 when left empty; raise it for models
 that reason before answering). Bare model names without a provider prefix produce a
 save-time warning. The save-time check also accepts an ARN for a custom or provisioned
-model, but the runtime client prefixes every model ID with the region prefix, so an ARN
-does not reach Bedrock unchanged. See the
+model, which reaches Bedrock unchanged, as does an ID that already names an inference
+profile.
+
+An ARN (a provisioned, custom or imported model, or an application inference profile)
+does not say whose model it is, and Bedrock words each provider's request and reply
+its own way, so a model given as an ARN also needs its **Model provider**: Anthropic,
+Amazon, Cohere, DeepSeek, Meta, Mistral AI, OpenAI, Qwen or Writer. Saving the node with
+an ARN and no provider produces a warning, and a call on it is refused before anything
+is sent. For a model ID that names its provider (`anthropic.claude-...`,
+`us.meta.llama...`) the setting is not read.
+
+An Anthropic ARN is called through InvokeModel, like every Claude. An ARN of any other
+provider is called through Bedrock's **Converse API**, which words one request and reply
+for every model: an ARN does not say which of a provider's models it is, and InvokeModel
+words each model's prompt its own way (a Llama 2 template is not a Llama 3 one, a Command
+body is not a Command R one). Converse streams replies for most models; a Llama or
+Mistral model streams text but answers a tool call in one piece, and a model whose ARN
+does not name it (a provisioned or custom model of Amazon, Cohere, DeepSeek, OpenAI, Qwen
+or Writer) answers in one piece. For an application inference profile of any provider,
+Anthropic included, langchain-aws first asks Bedrock which model the profile fronts
+(`bedrock:GetInferenceProfile`). An imported model (`...:imported-model/...`) with OpenAI as
+its provider, an imported GPT-OSS, is not supported yet: it takes an OpenAI chat-completions
+body that the node does not send. Saving warns, and a call on it is refused before anything
+is sent; choose another model that Bedrock serves in the node's Region. Prompt caching (below) marks an ARN only
+when the ARN itself names a model that caches (`...:foundation-model/anthropic.claude-...`):
+the provider alone does not say which Claude a provisioned or custom model is, and a
+Claude 3 without caching would refuse the marker. See the
 [Bedrock model IDs reference](https://docs.aws.amazon.com/bedrock/latest/userguide/model-ids.html)
 for available identifiers.
 
@@ -112,11 +137,20 @@ Provide an AWS access key ID and secret access key with permission to invoke the
 Bedrock model in the configured region. Credentials are passed directly to the Bedrock
 client and are not persisted by the node.
 
-Save-time validation performs a minimal test invocation and reports provider errors
-verbatim. One gotcha: Bedrock returns a `ValidationException` (HTTP 400) when the
-**region** does not match your account or model availability, while incorrect keys
-surface as different error types. If you see a `ValidationException` during validation,
-verify the AWS region first.
+The IAM actions are the same whichever API a model is called through: `bedrock:InvokeModel`
+covers InvokeModel and Converse, and `bedrock:InvokeModelWithResponseStream` covers the
+streamed InvokeModel and ConverseStream. Grant both on the model (or its ARN): Bedrock has
+no separate Converse action. For an inference profile (a cross-region `us.`/`eu.`/`apac.` id
+or an application inference profile), grant both on the profile and on the foundation model
+in each Region the profile routes to: Bedrock checks both. An application inference profile,
+of any provider, also needs `bedrock:GetInferenceProfile` on the profile (see Custom model).
+
+Saving the node does not call AWS, so the keys, the region and the model are first
+tried when the pipeline runs and calls the model; a failure is reported then. One
+gotcha: Bedrock returns a `ValidationException` (HTTP 400) when the **region** does
+not match your account or model availability, while incorrect keys surface as
+different error types. If the first run reports a `ValidationException`, verify the
+AWS region first.
 
 ---
 

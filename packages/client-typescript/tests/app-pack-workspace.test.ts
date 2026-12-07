@@ -30,19 +30,26 @@
 
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 import * as fs from 'fs';
+import ignore from 'ignore';
 import * as os from 'os';
 import * as path from 'path';
+import { ensureGitignore, GITIGNORE_ENTRIES } from '../../client-common/typescript/src/provision';
 import {
 	createAppWorkspace,
 	ensureProjectId,
 	ensureWorkspaceFile,
 	ensureWorkspaceGitignore,
+	envFileRefusal,
+	isEnvFile,
+	packAppSource,
 	preflightApp,
 	readAppListing,
 	readProjectIdAt,
 	saveAppListing,
 	scanAppMarkers,
+	verifyAppSource,
 } from '../src/app-pack/index';
+import { isCredentialsFile } from '../src/app-pack/env-files';
 import { RocketRideClient } from '../src/client/client';
 
 let ws: string;
@@ -57,6 +64,15 @@ afterEach(() => {
 
 /** Reads a workspace-relative file as text. */
 const read = (rel: string): string => fs.readFileSync(path.join(ws, rel), 'utf8');
+
+/** The re-includes of the three secret-free templates every appender writes last. */
+const TEMPLATE_REINCLUDES = ['!.env.example', '!.env.sample', '!.env.template'];
+
+/** The env and credentials ignore lines every appender writes, in order (`.npmrc` deliberately absent). */
+const ENV_IGNORES = ['.env', '.env.*', '*.env', '.env-*', '.env_*', '.env~*', '.envrc', '.flaskenv', '.dev.vars', '.netrc'];
+
+/** Whether git (by the packer's own `ignore` matcher) ignores a root-level name under the workspace .gitignore. */
+const gitIgnores = (name: string): boolean => ignore().add(read('.gitignore')).ignores(name);
 
 /** Writes a minimal app (package.json + optional marker) at a workspace-relative folder. */
 function writeApp(rel: string, manifest: Record<string, unknown>, options: { marker?: boolean; extra?: Record<string, unknown> } = {}): string {
@@ -112,8 +128,12 @@ describe('createAppWorkspace', () => {
 
 		expect(read('pnpm-workspace.yaml')).toMatch(/^\s*- 'apps\/\*'/m);
 		const ignore = read('.gitignore').split(/\r?\n/);
-		for (const entry of ['.env', '.rocketride/', '**/node_modules/', '**/dist/']) {
+		for (const entry of ['.env', '.env.*', '*.env', '.envrc', '.flaskenv', '.rocketride/', '**/node_modules/', '**/dist/', ...TEMPLATE_REINCLUDES]) {
 			expect(ignore).toContain(entry);
+		}
+		// git's last match wins: the templates' re-includes must follow .env.*
+		for (const entry of TEMPLATE_REINCLUDES) {
+			expect(ignore.indexOf(entry)).toBeGreaterThan(ignore.indexOf('.env.*'));
 		}
 	});
 
@@ -185,17 +205,176 @@ describe('ensureWorkspaceFile', () => {
 });
 
 describe('ensureWorkspaceGitignore', () => {
-	it('treats any common spelling as covered', () => {
-		fs.writeFileSync(path.join(ws, '.gitignore'), 'node_modules\ndist/\n/.env\n.rocketride\n');
+	it('treats any common every-depth spelling as covered', () => {
+		fs.writeFileSync(path.join(ws, '.gitignore'), 'node_modules\ndist/\n**/.env\n.env.*\n*.env\n.env-*\n.env_*\n.env~*\n.envrc\n**/.flaskenv\n.dev.vars\n.netrc\n/.rocketride\n!.env.example\n!**/.env.sample\n!.env.template\n');
 
 		expect(ensureWorkspaceGitignore(ws)).toEqual([]);
 	});
 
-	it('appends only the missing entries', () => {
+	it('appends only the missing entries, the re-includes last', () => {
 		fs.writeFileSync(path.join(ws, '.gitignore'), 'node_modules/');
 
-		expect(ensureWorkspaceGitignore(ws)).toEqual(['.env', '.rocketride/', '**/dist/']);
+		expect(ensureWorkspaceGitignore(ws)).toEqual([...ENV_IGNORES, '.rocketride/', '**/dist/', ...TEMPLATE_REINCLUDES]);
 		expect(read('.gitignore').startsWith('node_modules/\n')).toBe(true);
+	});
+
+	it('adds the rest of the .env family to a file that ignores only .env', () => {
+		fs.writeFileSync(path.join(ws, '.gitignore'), '.env\n.rocketride/\n**/node_modules/\n**/dist/\n');
+
+		expect(ensureWorkspaceGitignore(ws)).toEqual([...ENV_IGNORES.slice(1), ...TEMPLATE_REINCLUDES]);
+	});
+
+	it('ignores every refused env and credentials name, nested too, but not .npmrc', () => {
+		ensureWorkspaceGitignore(ws);
+
+		for (const name of ['.env-production', '.env_local', '.env~', '.dev.vars', '.netrc', 'apps/x/.netrc', 'apps/x/.env-production']) expect(gitIgnores(name)).toBe(true);
+		expect(gitIgnores('.npmrc')).toBe(false);
+	});
+
+	it('appends the recursive .env.* to a file whose rule is root-only', () => {
+		// /.env.* ignores the root's .env.local alone; apps/x/.env.local would reach the deploy refusal
+		fs.writeFileSync(path.join(ws, '.gitignore'), `/.env.*\n${ENV_IGNORES.filter((l) => l !== '.env.*').join('\n')}\n.rocketride/\n**/node_modules/\n**/dist/\n${TEMPLATE_REINCLUDES.join('\n')}\n`);
+
+		expect(ensureWorkspaceGitignore(ws)).toEqual(['.env.*', ...TEMPLATE_REINCLUDES]);
+		expect(read('.gitignore').startsWith('/.env.*\n')).toBe(true);
+		expect(gitIgnores('apps/x/.env.local')).toBe(true);
+		expect(gitIgnores('apps/x/.env.example')).toBe(false);
+	});
+
+	it('appends the unanchored re-include when only a root-only one exists', () => {
+		// !/.env.sample re-includes the root's template alone; .env.* would still ignore apps/x/.env.sample
+		fs.writeFileSync(path.join(ws, '.gitignore'), `${ENV_IGNORES.join('\n')}\n.rocketride/\n**/node_modules/\n**/dist/\n!.env.example\n!/.env.sample\n!.env.template\n`);
+
+		expect(ensureWorkspaceGitignore(ws)).toEqual(['!.env.sample']);
+		expect(gitIgnores('apps/x/.env.sample')).toBe(false);
+		expect(gitIgnores('apps/x/.env.local')).toBe(true);
+	});
+
+	it('keeps .env.example un-ignored in a .env* file that already re-includes it', () => {
+		// git's last match wins: the appended .env.* would re-ignore the
+		// template if its re-include stayed above it, so the re-includes follow
+		fs.writeFileSync(path.join(ws, '.gitignore'), '.env*\n!.env.example\n');
+
+		ensureWorkspaceGitignore(ws);
+
+		expect(read('.gitignore').startsWith('.env*\n!.env.example\n')).toBe(true);
+		for (const name of ['.env.example', '.env.sample', '.env.template']) expect(gitIgnores(name)).toBe(false);
+		for (const name of ['.env', '.env.local', 'prod.env', '.envrc', '.flaskenv']) expect(gitIgnores(name)).toBe(true);
+	});
+
+	it('appends a missing re-include alone without repeating the others', () => {
+		fs.writeFileSync(path.join(ws, '.gitignore'), `${ENV_IGNORES.join('\n')}\n.rocketride/\n**/node_modules/\n**/dist/\n!.env.example\n!.env.template\n`);
+
+		expect(ensureWorkspaceGitignore(ws)).toEqual(['!.env.sample']);
+	});
+});
+
+describe('ensureGitignore (client-common provisioning)', () => {
+	it('re-includes all three templates after the .env family', () => {
+		ensureGitignore(ws);
+
+		expect(read('.gitignore').split(/\r?\n/).filter(Boolean)).toEqual([...GITIGNORE_ENTRIES]);
+		expect(GITIGNORE_ENTRIES.slice(-3)).toEqual(TEMPLATE_REINCLUDES);
+		for (const name of ['.env.example', '.env.sample', '.env.template']) expect(gitIgnores(name)).toBe(false);
+	});
+
+	it('keeps .env.example un-ignored in a .env* file that already re-includes it', () => {
+		fs.writeFileSync(path.join(ws, '.gitignore'), '.env*\n!.env.example\n');
+
+		expect(ensureGitignore(ws)).toBe(true);
+
+		expect(read('.gitignore').startsWith('.env*\n!.env.example\n')).toBe(true);
+		for (const name of ['.env.example', '.env.sample', '.env.template']) expect(gitIgnores(name)).toBe(false);
+		for (const name of ['.env', '.env.local', 'prod.env', '.envrc', '.flaskenv']) expect(gitIgnores(name)).toBe(true);
+		expect(ensureGitignore(ws)).toBe(false);
+	});
+
+	it('ignores every refused env and credentials name, nested too, but not .npmrc', () => {
+		ensureGitignore(ws);
+
+		for (const name of ['.env-production', '.env_local', '.env~', '.dev.vars', '.netrc', 'apps/x/.dev.vars']) expect(gitIgnores(name)).toBe(true);
+		expect(gitIgnores('.npmrc')).toBe(false);
+	});
+
+	it('a root-only rule or re-include never stands in for the unanchored one', () => {
+		fs.writeFileSync(path.join(ws, '.gitignore'), '/.env.*\n!/.env.sample\n');
+
+		expect(ensureGitignore(ws)).toBe(true);
+
+		expect(read('.gitignore').split(/\r?\n/)).toEqual(expect.arrayContaining(['.env.*', '!.env.sample']));
+		expect(gitIgnores('apps/x/.env.local')).toBe(true);
+		expect(gitIgnores('apps/x/.env.sample')).toBe(false);
+	});
+});
+
+describe('isEnvFile', () => {
+	it.each(['.env', '.env.local', '.env.production', '.ENV', '.env ', '.env.', 'prod.env', '.flaskenv', '.envrc', '.env-production', '.env_local', '.env~', 'apps/clock/.env.local', 'apps\\clock\\.env', 'cfg/.env/x', 'cfg/.env/.env.example', 'apps/clock/.Dev.Vars ', '.netrc.'])('refuses %j', (name) => {
+		expect(isEnvFile(name)).toBe(true);
+	});
+
+	// A token-free .npmrc is legitimate registry config, not refused by name (R469).
+	it.each(['.npmrc', '.env.example', '.env.sample', '.ENV.TEMPLATE', 'apps/clock/.env.example', '.environment', '.envoy.yaml', 'environment.ts', 'src/env.ts', ''])('allows %j', (name) => {
+		expect(isEnvFile(name)).toBe(false);
+	});
+
+	// The one table the agent's predicate, the Python SDK and the server are tested against too, so the copies
+	// cannot drift: NTFS stream suffixes and 8.3 short names included (R464).
+	const table = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../../../testdata/contracts/env_file_cases.json'), 'utf8')) as { cases: Array<{ path: string; refused: boolean; credentials: boolean }> };
+
+	it('reads the shared table', () => {
+		expect(table.cases.length).toBeGreaterThan(50);
+	});
+
+	it.each(table.cases)('answers the shared table for $path', ({ path: name, refused, credentials }) => {
+		expect(isEnvFile(name)).toBe(refused);
+		expect(isCredentialsFile(name)).toBe(credentials);
+	});
+});
+
+describe('envFileRefusal', () => {
+	it.each(['apps/clock/.Dev.Vars ', '.netrc.', '.netrc'])('names %j a credentials file, never a .env file (R469)', (name) => {
+		expect(envFileRefusal(name)).toBe(`${name} is a credentials file: uploads never include it. Remove it or add it to .gitignore. Credentials live in Agent Connections.`);
+	});
+
+	it('keeps the .env wording for the .env family', () => {
+		expect(envFileRefusal('.env.local')).toMatch(/^\.env\.local is a \.env file: uploads never include \.env files\./);
+	});
+});
+
+describe('packAppSource .env refusal', () => {
+	const refusal = (name: string): string => `${name} is a .env file: uploads never include .env files. Remove it or add it to .gitignore. Credentials live in Agent Connections; public build-time settings do not come from .env files; put them in the app's own source (a config module).`;
+
+	it.each(['.env', '.env.local', '.env.production', 'prod.env', '.flaskenv', 'cfg/.env/x'])('refuses an app carrying %s, naming it', (name) => {
+		writeApp('apps/clock', { id: 'clock', name: 'Clock' });
+		fs.mkdirSync(path.dirname(path.join(ws, 'apps', 'clock', name)), { recursive: true });
+		fs.writeFileSync(path.join(ws, 'apps', 'clock', name), 'OPENAI_API_KEY=sk-secret');
+
+		expect(() => packAppSource(ws, 'apps/clock')).toThrow(refusal(`apps/clock/${name}`));
+		const verify = verifyAppSource(ws, 'apps/clock');
+		expect(verify.ok).toBe(false);
+		expect(verify.checks).toContainEqual({ id: 'env-files', ok: false, note: refusal(`apps/clock/${name}`) });
+	});
+
+	it('refuses a .env file an include entry carries', () => {
+		writeApp('apps/clock', { id: 'clock', name: 'Clock', include: ['shared'] });
+		fs.mkdirSync(path.join(ws, 'shared'));
+		fs.writeFileSync(path.join(ws, 'shared', '.ENV'), 'SECRET=1');
+
+		expect(() => packAppSource(ws, 'apps/clock')).toThrow(refusal('shared/.ENV'));
+	});
+
+	it('packs the secret-free template and a gitignored .env stays out without a refusal', () => {
+		writeApp('apps/clock', { id: 'clock', name: 'Clock' });
+		fs.writeFileSync(path.join(ws, '.gitignore'), '.env\n.env.*\n!.env.example\n');
+		fs.writeFileSync(path.join(ws, 'apps', 'clock', '.env.local'), 'OPENAI_API_KEY=sk-secret');
+		fs.writeFileSync(path.join(ws, 'apps', 'clock', '.env.example'), 'OPENAI_API_KEY=');
+		fs.writeFileSync(path.join(ws, 'apps', 'clock', 'environment.ts'), 'export {};');
+
+		const packed = packAppSource(ws, 'apps/clock');
+
+		// package.json, clock.rrapp, .env.example, environment.ts: never .env.local
+		expect(packed.fileCount).toBe(4);
+		expect(verifyAppSource(ws, 'apps/clock').checks.some((c) => c.id === 'env-files')).toBe(false);
 	});
 });
 

@@ -56,13 +56,17 @@ Key parameters:
 
 ## Managing Secrets
 
+These are the engine's own settings (its store, database and signing keys). A model provider's API key is not one of
+them: it belongs in a connection (Agent Connections). A bare provider variable such as `OPENAI_API_KEY` set here never
+reaches a pipeline.
+
 **Development**: set `engine.secrets` in your values file:
 
 ```yaml
 engine:
   secrets:
     RR_APIKEY: 'a-long-random-value'
-    OPENAI_API_KEY: 'sk-...'
+    RR_STORE_SECRET_KEY: '{"access_key_id": "...", "secret_access_key": "..."}'
     POSTGRES_PASSWORD: 'my-password'
 ```
 

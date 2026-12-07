@@ -63,6 +63,7 @@ import { applyManagedComments, envKeysForGroup, mergeEnvText, resolveConnectionE
 import { getIdeName } from '../shared/util/ide';
 import { CloudAuthProvider } from '../auth/CloudAuthProvider';
 import { CONTAINER_APIKEY } from '../engine/docker/docker-manager';
+import { engineReadyWithoutAddressStatus, engineStartEndStatus } from './engineStartFailure';
 import {
 	ConnectionGenerationController,
 	GenerationOwnedOperationSlot,
@@ -235,6 +236,11 @@ export class ConnectionManager extends EventEmitter {
 		return true;
 	}
 
+	/** The engine mode this manager connects to: its group's mode, else the development mode, else 'local'. */
+	private targetEngineMode(): ConnectionMode {
+		return this.getGroupConfig().connectionMode ?? this.configManager.getConfig().development.connectionMode ?? 'local';
+	}
+
 	/**
 	 * Handles status events from EngineManager.
 	 * When engine is 'ready', initiates WebSocket connection.
@@ -263,9 +269,20 @@ export class ConnectionManager extends EventEmitter {
 
 			case 'idle':
 			case 'error':
+				// Nothing connected yet: a start for this manager's mode that ended
+				// without a connection (a FIRST start that failed) settles the status
+				// instead of leaving the start's 'connecting' for good (R567)
+				if (!this.connectedMode) {
+					const ended = engineStartEndStatus(
+						{ phase: event.phase === 'error' ? 'error' : 'idle', mode: event.mode, error: event.error, message: event.message },
+						{ targetMode: this.targetEngineMode(), state: this.connectionStatus.state }
+					);
+					if (ended) this.updateConnectionStatus({ ...ended, state: ConnectionState.DISCONNECTED, progressMessage: undefined, progressLogLine: undefined });
+					return;
+				}
 				// Only act if this event is for the engine we're currently connected to.
 				// Ignore events from other modes (e.g., docker event while connected to local).
-				if (!this.connectedMode || event.mode !== this.connectedMode) return;
+				if (event.mode !== this.connectedMode) return;
 
 				{
 					// Invalidate BEFORE tearing down so an in-flight connect attempt
@@ -305,7 +322,12 @@ export class ConnectionManager extends EventEmitter {
 					?? 'local';
 
 				if (event.mode !== effectiveMode) return;
-				if (!event.uri) return;
+				if (!event.uri) {
+					// No address to connect to: settle the start's 'connecting' rather than leave it (R567)
+					const ended = engineReadyWithoutAddressStatus(event, { targetMode: effectiveMode, connectedMode: this.connectedMode, state: this.connectionStatus.state });
+					if (ended) this.updateConnectionStatus({ ...ended, state: ConnectionState.DISCONNECTED, progressMessage: undefined, progressLogLine: undefined });
+					return;
+				}
 
 				// Already connected to this URI — no-op
 				if (this.engineUri === event.uri && this.client?.isConnected()) return;

@@ -4,10 +4,13 @@
 # =============================================================================
 
 """
-Kokoro TTS loader for the RocketRide model server (``kokoro.KPipeline`` / Kokoro-82M).
+Kokoro TTS (``kokoro.KPipeline`` / Kokoro-82M): the loader and the user-facing ``Kokoro`` facade.
 
-Weights download from Hugging Face on first use on the **server** when this loader
-is used; GPU placement follows ``allocate_gpu`` like Whisper/transformers loaders.
+The loader serves the RocketRide model server and the local path alike. On the
+model server the weights download on first use there; GPU placement follows
+``allocate_gpu`` like the Whisper and transformers loaders. Locally the
+``Kokoro`` facade acquires one pipeline per (repo, language) for the whole
+process (``ai.common.models.shared``); the voice is per synthesis.
 """
 
 from __future__ import annotations
@@ -21,7 +24,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
-from ..base import BaseLoader
+from ..base import BaseLoader, ModelClient, get_model_server_address
+from ..shared import NO_LOCK, SharedModel, acquire
 
 
 class KokoroLoader(BaseLoader):
@@ -251,3 +255,102 @@ class KokoroLoader(BaseLoader):
             row = {k: item[k] for k in output_fields if k in item}
             results.append(row)
         return results
+
+
+class Kokoro:
+    """
+    User-facing Kokoro TTS for one language: the model server when ``--modelserver`` is set, else local.
+
+    Locally the language's pipeline is the process's one copy (``ai.common.models.shared``),
+    shared by every control that speaks that language; ``KokoroLoader.inference`` serializes
+    synthesis on it. Both paths return the same WAV bytes (24 kHz mono, 16-bit).
+    """
+
+    # Its use of the shared local weights, and their inference lock (none under a model server)
+    _shared: Optional[SharedModel] = None
+    lock: Any = NO_LOCK
+
+    def __init__(self, lang_code: str = 'a', repo_id: str = 'hexgrad/Kokoro-82M', device: Optional[str] = None) -> None:
+        """
+        Load (or attach to) one language's Kokoro pipeline.
+
+        Args:
+            lang_code: The Kokoro language code (the first letter of a voice).
+            repo_id: The Hugging Face repository of the weights.
+            device: The device (None: the loader's choice; ``'server'``: the model server).
+
+        Raises:
+            Exception: The model server refused the load, or the local load failed.
+        """
+        self.lang_code = lang_code
+        self.repo_id = repo_id
+        options = {'lang_code': lang_code, 'repo_id': repo_id}
+        server_addr = get_model_server_address()
+        self._proxy_mode = bool(server_addr) and (device is None or device == 'server')
+
+        if self._proxy_mode:
+            # The model server holds the weights; a refused load leaves no half-open connection
+            self._client = ModelClient(server_addr)
+            try:
+                self._client.load_model(model_name=repo_id, model_type=KokoroLoader.LOADER_TYPE, loader_options=options)
+            except Exception:
+                try:
+                    self._client.disconnect()
+                except Exception:
+                    pass
+                raise
+            self._bundle = None
+            self._metadata = self._client.metadata
+        else:
+            self._client = None
+            self._shared = acquire(
+                KokoroLoader,
+                repo_id,
+                device=device if device != 'server' else None,
+                **options,
+                owner=self,
+            )
+            self._bundle, self._metadata = self._shared.model, self._shared.metadata
+            self.lock = self._shared.lock
+
+    def synthesize(self, text: str, voice: str, speed: float = 1.0) -> bytes:
+        """
+        Speak ``text`` in ``voice``.
+
+        Args:
+            text: The text to speak.
+            voice: The Kokoro voice (its first letter is this facade's language).
+            speed: The speech rate (1 = normal).
+
+        Returns:
+            The WAV file's bytes.
+
+        Raises:
+            ValueError: No audio came back.
+        """
+        inputs = [{'text': text, 'voice': voice, 'speed': speed}]
+        if self._proxy_mode:
+            body = self._client.send_command('inference', {'inputs': inputs, 'output_fields': ['wav_base64']})
+            rows = body.get('result') or []
+        else:
+            preprocessed = KokoroLoader.preprocess(self._bundle, inputs, self._metadata)
+            raw = KokoroLoader.inference(self._bundle, preprocessed, self._metadata)
+            rows = KokoroLoader.postprocess(self._bundle, raw, 1, ['wav_base64'])
+        if not rows or not rows[0].get('wav_base64'):
+            raise ValueError('Kokoro returned no audio')
+        return base64.b64decode(rows[0]['wav_base64'])
+
+    def disconnect(self) -> None:
+        """Release the shared local pipeline, or close the model-server connection."""
+        # This facade no longer uses the shared local weights
+        if self._shared is not None:
+            self._shared.release()
+            self._shared = None
+            # Nor does it keep them alive itself, if its owner holds on to it
+            self._bundle = None
+        if self._client is not None:
+            try:
+                self._client.disconnect()
+            except Exception:
+                pass
+            self._client = None

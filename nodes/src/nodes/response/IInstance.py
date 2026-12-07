@@ -77,6 +77,7 @@ class IInstance(IInstanceBase):
     text: str = ''
 
     def __init__(self, *args, **kwargs):
+        """Start with no media buffered, no result keys read and no object described."""
         super().__init__(*args, **kwargs)
         # Per-lane buffers + descriptors; per-instance, not class-level mutables (shared).
         self._media_buffers = {}
@@ -84,6 +85,9 @@ class IInstance(IInstanceBase):
         # This call's result keys (see beginInstance)
         self._lane_name = None
         self._lanes = {}
+        # Whether the current object's own fields (its hash, metadata, name, path)
+        # are in the result: its first flush writes them, a later one does not
+        self._described = False
 
     def beginInstance(self):
         """
@@ -144,47 +148,47 @@ class IInstance(IInstanceBase):
         # Per-lane media buffers + descriptors; each lane's BEGIN (re)initializes its entry.
         self._media_buffers = {}
         self._media_descriptors = {}
+        # The new object's own fields are not in the result yet
+        self._described = False
 
-    def close(self):
+    def flush(self):
         """
-        Finalize the instance for the current object.
+        Write what arrived since the previous flush into the result object.
 
-        This method is called when processing of the current object is complete.
+        The text gathered since the previous flush becomes one entry and the
+        gathering starts again, so a flush with no new text writes no text.
+        The object's own fields (its hash entry, metadata, name and path) are
+        written by its first flush only. The result is output, so it is written
+        here and never from close(): a cancelled request skips the flush pass,
+        and its result is the cancellation.
         """
-
-        def deep_merge_dicts(src: dict, dest: dict):
-            for key, value in src.items():
-                if isinstance(value, dict) and isinstance(dest.get(key), dict):
-                    deep_merge_dicts(value, dest[key])
-                else:
-                    # Manually copy dict or list to avoid shared references
-                    if isinstance(value, dict):
-                        dest[key] = deep_merge_dicts(value, {})
-                    elif isinstance(value, list):
-                        dest[key] = [deep_merge_dicts(item, {}) if isinstance(item, dict) else item for item in value]
-                    else:
-                        dest[key] = value
-            return dest
-
-        if self.instance.currentObject.hasComponentId and self.IGlobal.config.node.provider == 'response_hash':
+        # Step 1: the object's hash entry, on its first flush only
+        first = not self._described
+        self._described = True
+        if (
+            first
+            and self.instance.currentObject.hasComponentId
+            and self.IGlobal.config.node.provider == 'response_hash'
+        ):
             key = self._getkey('hash')
-
             if key not in self.instance.currentObject.response:
                 self.instance.currentObject.response[key] = []
-
             self.instance.currentObject.response[key].append(self.instance.currentObject.componentId)
 
+        # Step 2: the text since the previous flush, as one entry, and the gathering starts again
         if self.text:
-            # Get the key to write to
+            text, self.text = self.text, ''
             key = self._getkey('text')
-
-            # If it isn't there, create it
             if key not in self.instance.currentObject.response:
                 self.instance.currentObject.response[key] = []
+            self.instance.currentObject.response[key].append(text)
 
-            # Add the text
-            self.instance.currentObject.response[key].append(self.text)
+        # Step 3: the object's metadata, name and path, on its first flush only
+        if first:
+            self._describe_object()
 
+    def _describe_object(self) -> None:
+        """Copy the current object's metadata (less tika's), name and folder into the result."""
         # Copy over the metadata info
         if self.instance.currentObject.hasMetadata:
             # Create the dict we will return

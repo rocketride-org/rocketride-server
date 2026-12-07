@@ -18,8 +18,10 @@ the message and the guard free again; the unredacted text must never come back.
 ``glinerRecognizer.py`` is loaded by file path under a synthetic package whose
 ``__path__`` is the node's source directory, so its relative imports
 (``.Ruleparser``, ``.anonymize``) resolve to the real modules. The GLiNER model
-wrapper, the rule file and the engine path lookup are stubbed;
-``ai.common.models.base.make_device_lock`` is the real one.
+wrapper, the rule file and the engine path lookup are stubbed. The guard is the
+GLiNER facade's own lock (R27: the shared copy's lock in-process, a no-op with
+``--modelserver``; ai.common.models.shared and its tests), which the stub carries
+for the run mode.
 
 Usage:
     ./builder.cmd nodes:test --pytest-pattern=anonymize --verbose
@@ -35,6 +37,7 @@ import types
 from pathlib import Path
 
 import pytest
+from rocketlib.process import ProcessApi
 
 _PKG = '_anonymize_lock_pkg_under_test'
 _SRC = Path(__file__).parent.parent.parent / 'src' / 'nodes' / 'anonymize'
@@ -86,9 +89,12 @@ def make_recognizer(monkeypatch, tmp_path):
         argv = ['node.py'] + (['--modelserver=5590'] if model_server else [])
         monkeypatch.setattr(sys, 'argv', argv)
         monkeypatch.setattr(_mod, 'GLiNER', _StubGLiNER)
+        monkeypatch.setattr(
+            _StubGLiNER, 'lock', contextlib.nullcontext() if model_server else threading.Lock(), raising=False
+        )
         monkeypatch.setattr(_mod, 'RuleParser', lambda _path: None)
         monkeypatch.setattr(_mod, 'expand', lambda _spec: str(tmp_path))
-        return GliNERRecognizer(_CONFIG, {})
+        return GliNERRecognizer(_CONFIG, {}, ProcessApi())
 
     return _make
 
@@ -119,11 +125,13 @@ def _run_threads(n: int, fn) -> list:
 
 def test_local_guard_is_a_lock(make_recognizer) -> None:
     rec = make_recognizer(model_server=False)
+    assert rec._predict_lock is rec.model.lock
     assert isinstance(rec._predict_lock, type(threading.Lock()))
 
 
 def test_model_server_guard_is_a_no_op(make_recognizer) -> None:
     rec = make_recognizer(model_server=True)
+    assert rec._predict_lock is rec.model.lock
     assert isinstance(rec._predict_lock, contextlib.nullcontext)
 
 

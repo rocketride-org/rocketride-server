@@ -23,6 +23,7 @@
 # =============================================================================
 
 from __future__ import annotations  # Enables forward references
+import contextvars
 import copy
 import functools
 import json
@@ -31,11 +32,13 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Dict, Any, List, NamedTuple, Optional, TypedDict, Callable, Protocol
 from .types import AVI_ACTION, OPEN_MODE, ENDPOINT_MODE, SERVICE_MODE, Entry, IControl, IInvoke, IJson
 from .error import APERR, Ec
-from .config import ConfigError, ConfigView, NodeInfo, resolveConfig
+from .config import CREDENTIAL_KEY, ConfigError, ConfigView, NodeInfo, resolveConfig
 from .doors import NodeFiles, NodeState
+from .gateway import NodeServer, node_server
 
 if TYPE_CHECKING:
     from ai.common.schema import Doc, Question, Answer
+    from .process import ProcessApi
 
 
 # =========================================================================
@@ -162,16 +165,27 @@ class IServiceEndpoint(Protocol):
     def setToken(self, serviceConfig: IServiceEndpoint_ServiceConfig, key: str, value: str) -> None:  #
         ...
 
-    def getPipe(self, traceLevel: Optional[str] = None, traceId: int = 0) -> 'IServiceFilterInstance':  #
+    def getPipe(
+        self, traceLevel: Optional[str] = None, parent: Optional['IServiceFilterInstance'] = None
+    ) -> 'IServiceFilterInstance':  #
         """
         Take a pipe as a new binding.
 
         Args:
             traceLevel: 'none' / 'metadata' / 'summary' / 'full'; None binds at the
                 endpoint default (the task file's pipelineTraceLevel).
-            traceId: 0 mints a new id and starts a request tree; a live id joins
-                that tree: the pipe reports the same traceId and inherits its trace
-                level. An unknown or released id is refused.
+            parent: None mints a new id and starts a request tree; a node's
+                ``self.instance`` joins the tree its binding serves: the pipe
+                reports the same traceId and inherits its trace level. A tree is
+                never named by its id, and a tree no pipe holds any more is
+                refused. An instance kept after its call ended is refused
+                (RuntimeError, R325): it acts for no caller any more.
+
+        Returns:
+            The pipe, held to this binding as a node's ``self.instance`` is
+            (R351): kept and used after its ``putPipe`` it is refused
+            (RuntimeError), and a second ``putPipe`` of it is refused too, as
+            its slot may already serve another call.
         """
         ...
 
@@ -209,14 +223,48 @@ class IEndpointBase:
     @property
     def files(self) -> NodeFiles:
         """
-        The owner's file store for engine-level work: a source's scan (plan 5.7).
+        The ``.node-storage`` folder for engine-level work: a source's scan (plan 5.7).
 
-        Engine-level work belongs to no binding, so the server answers it only
-        on an engine that exactly one control holds, and resolves the store
-        for that control. Work inside a binding uses the instance's own
+        Engine-level work belongs to no binding and has no caller, so the
+        server answers it only on an engine that exactly one control holds,
+        and resolves the scope through the rung that control was started from
+        (a person's run that person, a team deployment the team, an org
+        deployment the org). Work inside a binding uses the instance's own
         ``self.files``.
         """
         return NodeFiles('')
+
+    @property
+    def server(self) -> NodeServer:
+        """
+        Clients aimed at the egress proxy, for engine-level work such as a source's scan (plan §5).
+
+        The same object as every node's ``self.server``: a client is built
+        from the credential's resolved value, which names its control, not
+        from anything about this endpoint::
+
+            # account: the credential's resolved value from the node's config
+            with self.server.http(account) as client:
+                listing = client.get('/v1/files').json()
+        """
+        return node_server
+
+    @property
+    def process(self) -> 'ProcessApi':
+        """
+        Processes, threads and event loops for engine-level work: a listener's connection, a source's scan.
+
+        Engine-level work belongs to no binding, so what it starts is
+        charged to no request. On its own engine (a listener's, a scan's) the
+        owner pays for it as for the rest of the engine: the engine's own CPU
+        only while a pipe is out (a binding, a scan's item), so a listener's
+        connection loop between bindings is not charged, and all of the CPU
+        of the child processes it starts. Work inside a binding uses the
+        instance's own ``self.process``.
+        """
+        from .process import _process_api_of
+
+        return _process_api_of(self)
 
     def beginEndpoint(self) -> None:
         """
@@ -295,17 +343,20 @@ class IFilterGlobal(IServiceGlobal, Protocol):
     """
 
     """
-    The control this IGlobal belongs to (plan 4.1 rule 1): the id the server
-    minted for it, transient, never a storage key. Empty for the default
-    IGlobal of a binding the engine opened itself (a scan source).
+    Empty for an IGlobal built under a global key: every control of the same
+    resolved configuration shares that IGlobal (plan 4.1 rule 1), so it names
+    none of them; a binding's own control is ``self.caller.controlId`` on
+    the instance. Also empty for the default IGlobal of a binding the engine
+    opened itself (a scan source). Transient, never a storage key.
     """
     controlId: str
 
     """
-    The control's node configuration, as the server delivered it with the
-    control's open: env-expanded, a tree addressed by the schema's paths, an
-    OWNED dict built by the engine at slot build (never a view into engine
-    memory). One IGlobal, one control, one config.
+    The node configuration, as the server delivered it with the open of the
+    IGlobal's first binding: env-expanded, a tree addressed by the schema's
+    paths, an OWNED dict built by the engine at slot build (never a view
+    into engine memory). One IGlobal, one resolved configuration: every
+    control sharing it carries exactly this config.
     """
     connConfig: Dict
 
@@ -330,18 +381,113 @@ class IFilterGlobal(IServiceGlobal, Protocol):
     physicalType: str
 
 
+def _close_pools(node_global: Any, abandon: bool = False) -> None:
+    """
+    Close the pools a node global defined on ``self.process.iglobal``, if it made any.
+
+    The pools serve every control that shares the node global, so closing
+    them is engine work (``rocketlib.process._engine_work``), never the
+    request that happened to end the node global.
+
+    Args:
+        node_global: The node global.
+        abandon: Also close the items taken with no request and still out
+            (after a ``beginGlobal`` that failed, nothing will give them back).
+    """
+    api = node_global.__dict__.get('_rr_process_api')
+    if api is not None:
+        from .process import _engine_work
+
+        with _engine_work():
+            api.close(abandon)
+
+
+#: The (node global, hook name) pairs whose beginGlobal or endGlobal is running in this
+#: context: a subclass hook's super() into the same hook runs plain
+_IN_GLOBAL_HOOK: contextvars.ContextVar[frozenset] = contextvars.ContextVar('rr_in_global_hook', default=frozenset())
+
+
+def _global_hook(fn: Callable[..., Any], name: str) -> Callable[..., Any]:
+    """
+    Wrap a node's ``beginGlobal`` or ``endGlobal`` to run as engine work.
+
+    A node global is built and ended inside whichever request touches it
+    first or last, but it serves every control that shares it: the hook runs
+    with no request current (``rocketlib.process._engine_work``). After the
+    outermost ``endGlobal`` the node global's pools close, however it ended;
+    a subclass hook calling ``super()`` into the same hook runs the base's
+    hook plain. Each hook is tracked on its own, so an ``endGlobal`` called
+    inside ``beginGlobal`` (to undo a failed start) still closes the pools. A
+    ``beginGlobal`` that raises closes them too, with the items it took and
+    never gave back: the engine drops such a node global without ending it.
+
+    Args:
+        fn: The node's hook.
+        name: The hook's name: ``beginGlobal`` or ``endGlobal``.
+
+    Returns:
+        The wrapped hook.
+    """
+    closes_pools = name == 'endGlobal'
+
+    @functools.wraps(fn)
+    def hook(self, *args: Any, **kwargs: Any) -> Any:
+        running = _IN_GLOBAL_HOOK.get()
+        key = (id(self), name)
+        if key in running:
+            return fn(self, *args, **kwargs)
+
+        from .process import _defining_pools, _engine_work
+
+        token = _IN_GLOBAL_HOOK.set(running | {key})
+        try:
+            # Pools are defined in beginGlobal alone (R389)
+            with _engine_work(), _defining_pools(name == 'beginGlobal'):
+                try:
+                    return fn(self, *args, **kwargs)
+                except BaseException:
+                    # The engine drops a node global whose beginGlobal fails without
+                    # ending it: its pools close here, as after an endGlobal (closing
+                    # them twice, after an endGlobal it called itself, is harmless),
+                    # and the items it took and never gave back close with them
+                    if not closes_pools:
+                        try:
+                            _close_pools(self, abandon=True)
+                        except Exception as e:
+                            # The start's own failure is the one raised
+                            from .engine import warning
+
+                            warning(f'Closing the pools of a node global whose start failed: {e}')
+                    raise
+                finally:
+                    # Inside the same engine work as the hook, however it ended
+                    if closes_pools:
+                        _close_pools(self)
+        finally:
+            _IN_GLOBAL_HOOK.reset(token)
+
+    hook.__rr_global_hook__ = True
+    return hook
+
+
 class IGlobalBase:
     """
     Base class for all IGlobals.
 
-    One IGlobal per CONTROL per node (plan 4.1 rule 1): the engine builds it
-    on the control's first request, from the config that rode the control's
-    open, and ends it after the control has been idle for a while. Everything
-    a control needs across its requests - clients, pools, sessions, handles -
-    is built here in ``beginGlobal`` from ``self.config`` and closed in
-    ``endGlobal``. An instance reaches only its own control's IGlobal, so no
-    other control's data is ever on it; but the bindings of ONE control run
-    concurrently on the same IGlobal. The engine's slot lock serializes the
+    One IGlobal per GLOBAL KEY per node (plan 4.1 rule 1): the server keys
+    every control by a hash of its whole resolved configuration, so the
+    controls of one configuration (callers of one pipeline with the same
+    values) share one IGlobal and a control of another configuration gets its
+    own. The engine builds it on the key's first request, from the config
+    that rode that open, and ends it when the server releases the key (the
+    last control using it on the engine ended) or after it has been idle for
+    a while. Everything the configuration needs across requests - clients,
+    pools, sessions, handles - is built here in ``beginGlobal`` from
+    ``self.config`` and closed in ``endGlobal``. An instance reaches only the
+    IGlobal of its own configuration, but that IGlobal may serve several
+    callers: per-caller state belongs on the instance (``self.caller``,
+    ``self.state``), never here, and the bindings of every control sharing
+    it run concurrently on it. The engine's slot lock serializes the
     build, the end and the claim of a binding, not the node's own methods:
     mutable state read across I/O that releases the GIL, and a client that
     is not thread-safe, still need their own lock here.
@@ -437,6 +583,53 @@ class IGlobalBase:
             self._config_restricted = self._resolved().restricted(refuse_params=True)
         return self._config_restricted
 
+    @property
+    def server(self) -> NodeServer:
+        """
+        Clients aimed at the egress proxy, built here once per control (plan §5).
+
+        ``beginGlobal`` is where a node builds its clients. A node whose
+        service declares ``credentials`` gets a server bound to its
+        credential's resolved value (``credential`` in its config, written by
+        the server), which names this IGlobal's control, so a client built
+        from it serves exactly that control::
+
+            def beginGlobal(self):
+                cred = self.server.credential()
+                self.client = OpenAI(
+                    base_url=cred.url, api_key='rr-egress', http_client=self.server.http(self.server.account)
+                )
+
+        The ``api_key`` is a placeholder: the proxy writes the real key in.
+        Any other node gets the shared, unbound ``node_server``.
+        """
+        # The server's value, read from the control's own config: the resolver
+        # skips the key, so self.config never serves it
+        conn_config = getattr(self.glb, 'connConfig', None)
+        account = conn_config.get(CREDENTIAL_KEY) if isinstance(conn_config, Mapping) else None
+        return NodeServer(account) if isinstance(account, Mapping) else node_server
+
+    @property
+    def process(self) -> 'ProcessApi':
+        """
+        Processes, threads, event loops and pools for this node (``rocketlib.process``).
+
+        Each call charges the request current when it is made. Pools defined
+        on ``self.process.iglobal`` belong to this node global and close after
+        its ``endGlobal``.
+        """
+        from .process import _process_api_of
+
+        return _process_api_of(self)
+
+    def __init_subclass__(cls, **kwargs):
+        """Run the subclass's ``beginGlobal`` and ``endGlobal`` as engine work, and close its pools after ``endGlobal``."""
+        super().__init_subclass__(**kwargs)
+        for name in ('beginGlobal', 'endGlobal'):
+            fn = cls.__dict__.get(name)
+            if callable(fn) and not getattr(fn, '__rr_global_hook__', False):
+                setattr(cls, name, _global_hook(fn, name))
+
     # -------------------
     # These the following are all overridable by
     # the python implementation driver
@@ -451,7 +644,11 @@ class IGlobalBase:
         """
         Clean up global resources at the end of execution.
         """
-        pass
+        # Reached through a subclass's super() from its endGlobal: the subclass
+        # may still use its pools after this returns, and its wrapper closes
+        # them when it ends
+        if (id(self), 'endGlobal') not in _IN_GLOBAL_HOOK.get():
+            _close_pools(self)
 
 
 class IValidatorBase(IGlobalBase):
@@ -730,11 +927,62 @@ class IServiceFilterInstance(Protocol):
         pass
 
     def closing(self) -> None:
-        """Perform any actions required before closing."""
+        """Run the flush pass on the nodes below: each finishes producing its output.
+
+        Refused with ``Ec.Cancelled`` once the request is cancelled.
+        """
         pass
 
     def close(self) -> None:
-        """Close the instance."""
+        """Run the close pass on the nodes below: each releases what it holds. Never refused."""
+        pass
+
+    def cancel(self) -> bool:
+        """
+        Cancel the request this pipe serves, from any thread.
+
+        Accepted until the pipe's close pass begins: the call in flight fails at
+        its next node boundary with ``Ec.Cancelled``, the flush pass stops at the
+        next node, and the object fails before any node's ``close()``. Refused
+        once the close pass has begun: the command is complete, and its real
+        result is returned.
+
+        Returns:
+            bool: True when the request is cancelled; False when the cancel is too late.
+        """
+        pass
+
+    def sendSSE(self, type: str, **data) -> None:
+        """
+        Send a real-time SSE event for the binding this pipe is serving.
+
+        The engine stamps the event with the binding's slot and request tree; a
+        node names only the event's type and fields.
+        """
+        pass
+
+    def emitTrace(self, op: str, component: str, trace: Optional[Dict[str, Any]] = None) -> None:
+        """
+        Emit one trace line for the binding this pipe is serving.
+
+        Stamped with the binding's slot and request tree and gated on its trace
+        level, like the engine's own trace lines.
+
+        Args:
+            op: BEGIN, ENTER, LEAVE or END.
+            component: The component the line names: 1 to 256 letters, digits or
+                ``_ . : - / @ ( )``; anything else raises ``ValueError``.
+            trace: The trace payload.
+        """
+        pass
+
+    def captureBinding(self) -> Any:
+        """
+        Capture the binding this pipe is serving now, for a worker that outlives the call.
+
+        Returns:
+            The engine's ``IBindingStamp``: read-only ``pipeId`` and ``traceId``, and ``sendSSE``.
+        """
         pass
 
 
@@ -772,8 +1020,9 @@ class IFilterInstance(IServiceFilterInstance, Protocol):
 # The wrapper below closes that for every node at once. It counts the bytes a
 # stream receives, compares them against the size the stream's own BEGIN
 # declared, and calls the node's own END handler for a stream that got
-# everything it promised — before letting the next BEGIN through. Consumers see
-# whole streams and need no bookkeeping of their own.
+# everything it promised — before letting the next BEGIN through, and before
+# the node's flush, where it writes its output. Consumers see whole streams and
+# need no bookkeeping of their own.
 # =========================================================================
 
 #: Doc.type values marking a media BEGIN payload as a stream descriptor. Mirrors
@@ -858,6 +1107,20 @@ class _AviLane:
         self.written = 0
         self.late = 0
 
+    @property
+    def complete(self) -> bool:
+        """
+        Whether the stream received exactly the bytes its BEGIN declared, and at least one.
+
+        The declared size is the only completeness signal a lane has: a stream that declared none, fell short,
+        ran over or carried nothing is not complete, so nothing is ever committed on a guess.
+
+        Returns:
+            bool: True when an END may be delivered in the producer's place.
+        """
+        # A known size, met exactly, by a stream that carried something
+        return self.declared is not None and self.written == self.declared and self.written > 0
+
 
 def _avi_media_wrapper(method: Callable, lane: str) -> Callable:
     """
@@ -939,6 +1202,101 @@ def _avi_close_wrapper(method: Callable) -> Callable:
     return wrapper
 
 
+def _avi_flush_wrapper(method: Callable) -> Callable:
+    """
+    Wrap flush(), or its older name closing(), so a byte-complete stream gets its END before the node's own flush.
+
+    The engine calls one of the two names; a call under the other reaches the node's hook through the base's
+    ``flush`` or ``closing``, and a node subclassing another reaches the parent's wrapper through ``super()``.
+    However the call arrives, the settle runs once per flush call, in the outermost wrapper.
+
+    Args:
+        method (Callable): The subclass's own ``flush`` or ``closing``.
+
+    Returns:
+        Callable: The wrapping hook, stamped so it is never wrapped twice.
+    """
+
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        # Step 1: reached from inside another flush wrapper (super(), or the base running one name as the other):
+        # that one settled already, so this passes straight through
+        if getattr(self, '_avi_flushing', False):
+            return method(self, *args, **kwargs)
+
+        # Step 2: the complete streams are ended first, so the node's flush writes their output with the rest;
+        # then the node's own body, with the flag held so an inner wrapper does not settle again
+        self._avi_flushing = True
+        try:
+            self._avi_settle_complete_lanes()
+            return method(self, *args, **kwargs)
+        finally:
+            self._avi_flushing = False
+
+    wrapper.__avi_normalized__ = True
+    return wrapper
+
+
+def _avi_default_hook(self, *args, **kwargs) -> None:
+    """
+    The body of a per-object hook a media node does not define: nothing of its own.
+
+    The wrapper around it (``_avi_open_wrapper``, ``_avi_flush_wrapper``, ``_avi_close_wrapper``) does the work;
+    this only stands where the node's own body would.
+
+    Args:
+        *args: What the engine passes the hook (``open`` gets the object), unused.
+        **kwargs: Unused.
+    """
+    return None
+
+
+def _avi_default_hooks(cls: type) -> None:
+    """
+    Give a node class that consumes a media lane the per-object hooks it does not define, so the engine calls them.
+
+    The engine calls a node's ``open``, its flush hook (``flush``, or ``closing``, the older name) and ``close`` only
+    when the node's class defines them: it probes each name against ``IInstanceBase``'s (python-instance.cpp). The
+    settle those base bodies carry therefore never ran for a node defining none of them, though it consumes media:
+    a byte-complete stream got no END before the flush pass (so text its END produces missed a downstream node that
+    writes at its own flush), an unfinished one was never settled or reported at close, and an object's leftover
+    END debt crossed into the next object. Each missing hook is given here as the normalization's wrapper around a
+    body that does nothing else, which the engine's probe counts as defined. A node that consumes no media lane has
+    no stream to settle, and is left with the hooks it defines.
+
+    Each is decided by plain lookup, the engine's own test (``_overrides``): a default is given only under a name the
+    class resolves to the base's. The one correction after that is for a subclass defining ``closing`` under a parent
+    given the default ``flush``: it takes the base's ``flush`` back, so the engine, which calls ``flush`` when it
+    finds both names, calls that ``closing``. This follows single inheritance of node classes (``IInstanceBase``).
+
+    Args:
+        cls: The node class being created.
+    """
+    # Step 1: only a node that consumes a media lane has streams to settle
+    if not any(_overrides(cls, name) for name in _AVI_MEDIA_METHODS):
+        return
+
+    # Step 2: open clears what the last object left and close settles what is still open, where the node (or a
+    # class between it and the base) defines neither
+    for name, wrap in (('open', _avi_open_wrapper), ('close', _avi_close_wrapper)):
+        if not _overrides(cls, name):
+            hook = wrap(_avi_default_hook)
+            hook.__avi_default__ = True
+            setattr(cls, name, hook)
+
+    # Step 3: the flush hook, under the name the engine calls first, where the node defines neither name: it
+    # ends every byte-complete stream before the flush pass reaches the nodes downstream
+    if not _overrides(cls, 'flush') and not _overrides(cls, 'closing'):
+        hook = _avi_flush_wrapper(_avi_default_hook)
+        hook.__avi_default__ = True
+        setattr(cls, 'flush', hook)
+
+    # Step 4: a class defining closing under a parent given that default flush takes the base's flush back, so the
+    # engine finds no flush in front of the closing and calls the closing, which its own wrapper settles
+    if _overrides(cls, 'closing') and getattr(cls.flush, '__avi_default__', False):
+        setattr(cls, 'flush', IInstanceBase.flush)
+
+
 # =========================================================================
 # The caller of a binding (plan 4.1 rule 7)
 #
@@ -963,6 +1321,7 @@ class Caller(NamedTuple):
     """
 
     controlId: str  #: The control the call came through (transient; never a storage key).
+    globalKey: str  #: The key of the IGlobal the binding runs on, shared by controls of one configuration.
     userId: str  #: The calling user.
     teamId: str  #: The team whose environment the control runs with.
     orgId: str  #: The caller's organization.
@@ -977,6 +1336,7 @@ class Caller(NamedTuple):
 #: The caller of a binding that has none (a scan source's own binding, a test).
 NO_CALLER = Caller(
     controlId='',
+    globalKey='',
     userId='',
     teamId='',
     orgId='',
@@ -1031,6 +1391,7 @@ def freeze_caller(envelope: Any) -> Caller:
     env = envelope.get('env') if isinstance(envelope.get('env'), Mapping) else {}
     return Caller(
         controlId=text('controlId'),
+        globalKey=text('globalKey'),
         userId=text('userId'),
         teamId=text('teamId'),
         orgId=text('orgId'),
@@ -1058,12 +1419,29 @@ class BindingLogger:
     Taken with ``IInstanceBase.logger()`` inside a call, it keeps emitting under
     that binding from a worker thread or asyncio task after the pipe has moved on
     to the next holder. ``debug`` / ``warning`` / ``error`` go to the engine log
-    like the module-level functions; ``sendSSE`` tags the captured ids.
+    like the module-level functions; ``sendSSE`` names the captured binding.
+    The binding is the engine's stamp (``captureBinding``): a node cannot make
+    one or change it, so its events name only a binding it was given.
     """
 
-    def __init__(self, pipe_id: int, trace_id: int):
-        self.pipeId = pipe_id  #: The pipe slot at capture.
-        self.traceId = trace_id  #: The request tree at capture.
+    def __init__(self, stamp: Any):
+        """
+        Hold a binding the engine captured.
+
+        Args:
+            stamp: The engine's ``IBindingStamp`` from ``instance.captureBinding()``.
+        """
+        self._stamp = stamp
+
+    @property
+    def pipeId(self) -> int:
+        """The pipe slot at capture."""
+        return self._stamp.pipeId
+
+    @property
+    def traceId(self) -> int:
+        """The request tree at capture."""
+        return self._stamp.traceId
 
     def debug(self, *args) -> None:
         """Output a debug message to the engine log (not binding-tagged; the module-level ``debug``)."""
@@ -1084,10 +1462,26 @@ class BindingLogger:
         error(*args)
 
     def sendSSE(self, type: str, **data) -> None:
-        """Send a real-time SSE event tagged with the captured binding."""
-        from .engine import monitorSSE
+        """Send a real-time SSE event for the captured binding; the engine stamps its ids."""
+        self._stamp.sendSSE(type, **data)
 
-        monitorSSE(self.pipeId, type, data or None, self.traceId)
+
+def _overrides(cls: type, name: str) -> bool:
+    """
+    Whether a node class defines its own ``name`` rather than inheriting ``IInstanceBase``'s.
+
+    The test the engine makes when it probes a node class (python-instance.cpp):
+    the attribute read through the class is not the base's own function. A
+    method defined anywhere between the node class and the base counts.
+
+    Args:
+        cls: The node's class.
+        name: The method name.
+
+    Returns:
+        bool: True when the class resolves ``name`` to something other than the base's.
+    """
+    return getattr(cls, name, None) is not getattr(IInstanceBase, name)
 
 
 class IInstanceBase:
@@ -1101,7 +1495,8 @@ class IInstanceBase:
     for ``writeImage``/``writeAudio``/``writeVideo`` receives, per stream, exactly
     one BEGIN, zero or more WRITEs, and at most one END. That END is either the
     producer's own, forwarded exactly as it arrives, or one this base supplies in its
-    place — when the next stream begins on the lane, or as the object closes.
+    place — when the next stream begins on the lane, before the node's flush, or as
+    the object closes.
 
     The base supplies one only for a stream that received every byte its BEGIN
     declared, so the guarantee is this and no more: a stream displaced by the next
@@ -1111,16 +1506,33 @@ class IInstanceBase:
     having lost nothing. A producer's own END is never checked against the declared
     size, so a handler that must know its bytes are whole still checks them itself.
 
+    Before each flush the base ends only a stream that has all its declared bytes, so
+    the output the node writes in ``flush`` includes it. A stream still short of its
+    size is left as it is there, neither ended nor reported: flush may run more than
+    once and the stream may still be arriving. The close settles or reports it.
+
     A displaced stream that carried no bytes, fell short of what it declared, or
     declared nothing at all gets no END; the handler learns of it from the next BEGIN
     on that lane, or from ``open()``, and must release whatever it holds there. A
-    handler owning an external resource (a write handle, a decoder) should also sweep
-    in its own ``closing()``.
+    handler owning an external resource (a write handle, a decoder) should also
+    release it in its own ``close()``, which always runs.
+
+    All of this follows single inheritance of node classes. A media handler or a
+    per-object hook (``open``, ``flush`` or ``closing``, ``close``) is wrapped where
+    a node class defines it in its own body, and a subclass inherits that wrapper.
+    One a node takes from a class outside this hierarchy (a mixin among its bases)
+    is not wrapped, and under multiple inheritance a media base's default hook can
+    resolve ahead of a hook another base defines. A node combining classes that
+    define any of these methods defines the method in its own body and calls
+    theirs from it, so the normalization runs around them.
     """
 
     IEndpoint: IEndpointBase = None  #: Endpoint instance for communication.
     IGlobal: IGlobalBase = None  #: The IGlobal of this binding's CONTROL, assigned by the engine.
-    instance: IFilterInstance = None  #: Instance data reference.
+    #: The engine's filter instance for this binding, through a handle
+    #: (``engLib.IBoundInstance``) that forwards to it while this call lasts
+    #: and refuses any use once its pipe is put back (R325).
+    instance: IFilterInstance = None
 
     # An instance lives exactly ONE binding (plan 4.1 rule 2): the engine
     # constructs it on the binding's first touch, binds the pipe's caller
@@ -1202,36 +1614,67 @@ class IInstanceBase:
     # the engine froze into it at bind, never anything read off the shared
     # pipe (which serves the next binding after putPipe()). The server ends
     # that id with the binding, so an instance kept past it reaches nothing.
-    # The state door also names this node's component id, which the server
-    # puts in every state key so each node of a pipeline has its own keys.
+    # Whose scope each reaches the server decides from the binding; a node
+    # names a scope word at most (``self.state.at('@team')``).
     # ------------------------------------------------------------------
 
     @property
+    def process(self) -> 'ProcessApi':
+        """
+        ``self.process`` of this binding's node global: processes, threads, event loops and pools.
+
+        Each call charges the request current when it is made, which inside a
+        binding's work is this binding's request.
+        """
+        from .process import _process_api_of
+
+        return _process_api_of(self.IGlobal if self.IGlobal is not None else self)
+
+    @property
     def state(self) -> NodeState:
-        """Small JSON values that survive a call, owned by this binding's control and this node (plan 5.7)."""
+        """Small JSON values that survive a call, in the scope the server resolves for this binding (plan 5.7)."""
+        # One door per instance, built on first use. It reads the binding frozen
+        # at bind at each request, never at its own construction: the engine
+        # binds the caller after the node's constructor ran, so a door a
+        # constructor built is the one kept and still names the binding
         door = self.__dict__.get(_STATE_KEY)
         if door is None:
-            # The record config.node is filled from; reading it here does not
-            # resolve the node's schema
-            glb = self.IGlobal
-            node_id = glb._node_info().id if glb is not None else ''
-            door = NodeState(self.caller.correlationId, node_id)
-            # The engine assigns IGlobal after it constructs the instance: a
-            # read from the node's constructor gets a door that names no node
-            # (it refuses every call), and that door is never kept, so the
-            # first read after the assignment builds the real one
-            if node_id:
-                self.__dict__[_STATE_KEY] = door
+            door = NodeState(self._bound_correlation_id)
+            self.__dict__[_STATE_KEY] = door
         return door
 
     @property
     def files(self) -> NodeFiles:
-        """The file store rooted at this binding's owner's tree (plan 5.7)."""
+        """The ``.node-storage`` folder of the scope the server resolves for this binding (plan 5.7)."""
+        # One door per instance, built on first use; like the state door it reads the binding at each request
         door = self.__dict__.get(_FILES_KEY)
         if door is None:
-            door = NodeFiles(self.caller.correlationId)
+            door = NodeFiles(self._bound_correlation_id)
             self.__dict__[_FILES_KEY] = door
         return door
+
+    @property
+    def server(self) -> NodeServer:
+        """
+        Clients aimed at the egress proxy (plan §5); build them in ``beginGlobal`` and keep them there.
+
+        Unlike the storage doors it names no binding: it is the IGlobal's,
+        bound to the node's credential when it has one, which names the
+        control. A client made for one call is closed with it::
+
+            with self.server.http(self.server.account) as client:
+                answer = client.post('/v1/lookup', json={'q': text}).json()
+        """
+        return self.IGlobal.server if self.IGlobal is not None else node_server
+
+    def _bound_correlation_id(self) -> str:
+        """
+        The ``correlationId`` of the binding the engine bound to this instance, read when a door sends a request.
+
+        Returns:
+            The id frozen with the caller at bind; ``''`` before the bind and for a binding with no caller.
+        """
+        return self.caller.correlationId
 
     # ------------------------------------------------------------------
     # Binding identity
@@ -1252,10 +1695,11 @@ class IInstanceBase:
 
         The sub-pipe joins this binding's tree: it reports the same ``traceId``
         and inherits its trace level, so its trace and SSE reach the same control as
-        the request that caused them. The binding's caller context, as the server
-        set it on this pipe, is set on the sub-pipe, and the engine binds it into
-        each of its instances as it constructs them, so its nodes read this
-        call's ``settings``.
+        the request that caused them. The binding's caller context comes with it:
+        the engine carries this pipe's caller onto the sub-pipe as it hands it
+        out, and binds it into each of its instances as it constructs them, so
+        its nodes read this call's ``settings``. Nothing here sets it, and the
+        caller cannot be set from Python at all.
 
         Args:
             traceLevel: Ignored when inside a binding (the joined pipe inherits);
@@ -1264,9 +1708,7 @@ class IInstanceBase:
         Returns:
             IServiceFilterPipe: The bound pipe; return it with ``putPipe``.
         """
-        pipe = self.IEndpoint.endpoint.getPipe(traceLevel, self.traceId)
-        pipe.caller = self.instance.caller
-        return pipe
+        return self.IEndpoint.endpoint.getPipe(traceLevel, parent=self.instance)
 
     def putPipe(self, pipe: IServiceFilterPipe) -> None:
         """Return a sub-pipe taken with ``getPipe``; the engine ends its instances and clears the caller."""
@@ -1276,10 +1718,10 @@ class IInstanceBase:
         """
         Capture this binding for a worker thread or asyncio task.
 
-        The ids read off ``self.instance`` follow the binding that is CURRENT on
-        the pipe; a thread the node spawns outlives that and would read the next
-        holder's. Take the logger inside the call and use it from the worker
-        instead: ``sendSSE`` carries the captured ids. ``debug`` / ``warning`` /
+        ``self.instance`` refuses any use once the call's pipe is put back
+        (R325); a thread the node spawns can outlive that. Take the logger
+        inside the call and use it from the worker instead: ``sendSSE`` names
+        the captured binding. ``debug`` / ``warning`` /
         ``error`` write to the engine log, which carries no binding, exactly like
         the module-level functions; they are on the logger so a worker holds one
         object for all its output.
@@ -1287,7 +1729,7 @@ class IInstanceBase:
         Returns:
             BindingLogger: sendSSE tagged with this binding, plus the engine log calls.
         """
-        return BindingLogger(self.instance.pipeId, self.traceId)
+        return BindingLogger(self.instance.captureBinding())
 
     # ------------------------------------------------------------------
     # Media lane normalization
@@ -1299,18 +1741,36 @@ class IInstanceBase:
     # ------------------------------------------------------------------
 
     def __init_subclass__(cls, **kwargs):
-        """Wrap the subclass's media and per-object handlers with the AVI normalization."""
+        """Wrap the subclass's media and per-object handlers with the AVI normalization.
+
+        Only what the subclass defines itself is wrapped, once: an inherited handler is already its parent's
+        wrapper. Both names of the flush hook are wrapped, since the engine calls whichever one the node defines.
+        A subclass that consumes a media lane is then given the per-object hooks it lacks (``_avi_default_hooks``),
+        since the engine calls only the hooks a node defines.
+        """
         super().__init_subclass__(**kwargs)
 
+        # Step 1: each media handler counts its stream's bytes and settles a displaced one
         for name, lane in _AVI_MEDIA_METHODS.items():
             fn = cls.__dict__.get(name)
             if callable(fn) and not getattr(fn, '__avi_normalized__', False):
                 setattr(cls, name, _avi_media_wrapper(fn, lane))
 
-        for name, wrap in (('open', _avi_open_wrapper), ('close', _avi_close_wrapper)):
+        # Step 2: the per-object hooks: open clears what the last object left, flush ends what is complete before
+        # the node writes its output, close settles or reports what is left
+        hooks = (
+            ('open', _avi_open_wrapper),
+            ('flush', _avi_flush_wrapper),
+            ('closing', _avi_flush_wrapper),
+            ('close', _avi_close_wrapper),
+        )
+        for name, wrap in hooks:
             fn = cls.__dict__.get(name)
             if callable(fn) and not getattr(fn, '__avi_normalized__', False):
                 setattr(cls, name, wrap(fn))
+
+        # Step 3: a media node is given the per-object hooks it lacks, so the engine calls the settle in them
+        _avi_default_hooks(cls)
 
     def _avi_lane(self, lane: str) -> '_AviLane':
         """
@@ -1440,7 +1900,8 @@ class IInstanceBase:
             state (_AviLane): The lane's state.
             method (Callable): The subclass's own (unwrapped) handler.
         """
-        if state.declared is not None and state.written == state.declared and state.written > 0:
+        # A stream with every byte it declared gets the END its producer never sent; any other is reported lost
+        if state.complete:
             self._avi_invoke(method, AVI_ACTION.END, state.mime, b'')
             return
         self._avi_warn_lost(lane, state)
@@ -1468,9 +1929,9 @@ class IInstanceBase:
         Settle whatever is still open as the object closes.
 
         ``close()`` is the last point at which ``currentObject`` is still the
-        stream's own object: ``open()`` has already advanced it and ``closing()``
-        runs after it is cleared, so this is the only per-object place a synthesized
-        END can be attributed correctly. A failed object settles nothing — it must
+        stream's own object: the engine clears it right after the close pass and
+        ``open()`` advances it to the next one, so this is the last per-object place
+        a synthesized END can be attributed correctly. A failed object settles nothing — it must
         not publish output it would never otherwise have produced — and its pending
         streams are reported with that as the stated reason.
 
@@ -1498,6 +1959,41 @@ class IInstanceBase:
                 if method is not None:
                     self._avi_settle(lane, state, method)
             state.open = False
+
+    def _avi_settle_complete_lanes(self) -> None:
+        """
+        End every open stream that has received all its declared bytes, before the node flushes.
+
+        ``flush`` runs before ``close``, while the object is current, and is where a node writes its output. A
+        stream whose producer never sent its END would otherwise be ended only at close, after that output went,
+        and its content would be lost to it. Only a byte-complete stream is touched here: flush may run more than
+        once, and a stream short of its declared size may still be arriving, so it stays open and unreported for a
+        later flush, or for the close-time settle (``_avi_settle_lanes``), which ends or reports whatever is left.
+        A failed object, or no current object, settles nothing: it must not publish output it would never
+        otherwise have produced, and the close reports its streams with that reason.
+        """
+        # Step 1: nothing has streamed through this node
+        lanes = getattr(self, '_avi_lanes', None)
+        if not lanes:
+            return
+
+        # Step 2: only the stream's own object, current and not failed, may have its output written
+        obj = self._avi_current_object()
+        if obj is None or _avi_object_failed(obj):
+            return
+
+        # Step 3: each open, byte-complete lane gets its END through the node's own handler
+        for lane, state in lanes.items():
+            if not state.open or not state.complete:
+                continue
+            method = self._avi_handler(lane)
+            if method is None:
+                continue
+            # Closed before the END runs, as the producer's own END closes it, and owed one swallow: the producer
+            # may still send that END later, and the node must not receive a second one for the stream
+            state.open = False
+            state.late += 1
+            self._avi_invoke(method, AVI_ACTION.END, state.mime, b'')
 
     def _avi_reset_lanes(self) -> None:
         """
@@ -1899,18 +2395,66 @@ class IInstanceBase:
         """Send classification context data."""
         pass
 
-    def closing(self) -> None:
-        """Perform any actions required before closing.
+    def flush(self) -> None:
+        """Finish producing this node's output for the current object.
 
-        Nothing is settled here: this runs after the final ``close()``, when the
-        engine has already cleared the current object, so a stream committed from
-        here would have no object to belong to. A node holding an external resource
-        still sweeps it here — releasing a handle needs no object.
+        The engine's flush pass calls it on every node before the close pass,
+        while the object is still current: a node that buffers its input (a
+        summary over the whole text, a batch of rows) writes its output here.
+        It may be called MORE THAN ONCE between ``open()`` and ``close()``, so it
+        must leave the node ready for more input. It releases nothing: resources
+        are released in ``close()``, which always runs.
+
+        A cancelled request skips the flush of every node not yet flushed, and a
+        node's write from here is refused once its request is cancelled.
+
+        A node written against the older name defines ``closing()`` instead; for
+        such a node this runs that ``closing()``, so either spelling reaches the
+        node's hook. The engine itself looks ``flush`` up first and falls back to
+        ``closing``, and calls only one of them.
+
+        Before the node's own flush, every media stream that received all the
+        bytes its BEGIN declared but no END gets that END, so the node's output
+        includes it (``_avi_settle_complete_lanes``). A subclass defining either
+        name gets that wrapped around its hook; this body carries it for the
+        nodes that define neither.
         """
-        pass
+        # Step 1: a node that kept the older name has its hook there: run it, so
+        # a caller using the new name reaches it, and its wrapper settles. Not
+        # when the node defines flush itself: then this is its own
+        # super().flush(), and its wrapper settled already
+        if _overrides(type(self), 'closing') and not _overrides(type(self), 'flush'):
+            self.closing()
+        # Step 2: a node with neither hook has no wrapper, so the settle runs here
+        elif not _overrides(type(self), 'flush'):
+            self._avi_settle_complete_lanes()
+
+    def closing(self) -> None:
+        """Older name of ``flush()``: deprecated, define ``flush()``.
+
+        For a node that defines ``flush()``, this runs it, so code calling the
+        older name still reaches the node's hook. A node that defines neither has
+        nothing of its own to flush, and gets the settle of complete media
+        streams that ``flush()`` describes, here as there.
+        """
+        # Step 1: a node renamed to flush has its hook there: run it, so a
+        # caller using the older name reaches it, and its wrapper settles. Not
+        # when the node defines closing itself: then this is its own
+        # super().closing(), and its wrapper settled already
+        if _overrides(type(self), 'flush') and not _overrides(type(self), 'closing'):
+            self.flush()
+        # Step 2: a node with neither hook has no wrapper, so the settle runs here
+        elif not _overrides(type(self), 'closing'):
+            self._avi_settle_complete_lanes()
 
     def close(self) -> None:
-        """Close the instance.
+        """Release what this node holds for the current object.
+
+        Always runs, for every node, after the flush pass: on a completed object,
+        a failed one and a cancelled one alike, so a node releases its resources
+        here and nowhere else. A node that commits what it holds at close must
+        check ``self.instance.currentObject.objectFailed`` first: a failed or
+        cancelled object is not committed.
 
         A subclass defining its own ``close()`` gets the same settle wrapped around
         it; this body carries it for the nodes that define none.
@@ -1957,16 +2501,17 @@ def _patch_classes():
         self.control(param.lane, control, nodeId=component_id)
         return control.result
 
-    def sendSSE(self, type: str, **data) -> None:
-        from .engine import monitorSSE
-
-        monitorSSE(self.pipeId, type, data or None, self.traceId)
-
-    # Add to the actual C++ class
+    # Add to the actual C++ classes: a node's own instance, and the handle its
+    # IInstance holds it through (R325), which carries the same API
     from engLib import IFilterInstance as Impl_IFilterInstance
 
     Impl_IFilterInstance.invoke = invoke
-    Impl_IFilterInstance.sendSSE = sendSSE
+    try:
+        from engLib import IBoundInstance as Impl_IBoundInstance
+    except ImportError:  # an engine from before R325
+        Impl_IBoundInstance = None
+    if Impl_IBoundInstance is not None:
+        Impl_IBoundInstance.invoke = invoke
 
 
 # Apply patches

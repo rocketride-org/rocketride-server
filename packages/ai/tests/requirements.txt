@@ -16,7 +16,50 @@ time_machine
 # (collection time), before any depends() runs, so they must be pre-installed
 # here. Unpinned to track the source packages' own (unpinned) declarations.
 #   pillow -> from PIL import Image (tests/ai/common/image, .../models/vision)
+#   cryptography -> from cryptography import x509 (the test certificates of
+#     tests/ai/egress/test_login_*.py, .../commands/test_cmd_credentials.py)
+#   openai -> the SDK's error classes (tests/ai/common/test_egress_chat_first_use.py,
+#     whose sanitizer tests would otherwise be skipped with the module)
 pillow
+cryptography
+openai
+
+# uvicorn's second HTTP parser. The egress proxy pins h11, the parser production
+# runs (ProxyCore.add_http_app, R310); the two hand the app different paths for
+# a raw "#" and an absolute target, so the relay and target-guard tests still run
+# under both, and import it outright so a missing parser fails the run instead
+# of skipping half of it.
+# Pinned to the version the SaaS dist ships.
+httptools==0.9.0
+
+# The providers' own SDKs, as the reference the egress proxy's signers are
+# checked against: every AWS Signature Version 4 the aws-sigv4 signer writes
+# is compared with botocore's, every Shared Key with azure-storage-blob's
+# (tests/ai/egress/test_signer_*.py import them at collection). Test-only:
+# the proxy signs without them.
+botocore
+azure-storage-blob
+
+# The database drivers the login lane's node side builds engines for (E6):
+# SQLAlchemy imports a dialect's driver when an engine is created, and the
+# terminators' tests drive real PyMySQL logins. Pinned as the nodes pin them
+# (db_postgres, db_mysql), whose own requirements install them at run time.
+psycopg2-binary==2.9.12
+pymysql>=1.2.0
+# R10's binding is checked against each client-side driver's own quoting
+# (tests/database/test_db_connection_binds.py imports all three at collection,
+# so a missing one fails the run). Pinned as db_clickhouse pins it.
+clickhouse-driver==0.2.9
+# The ClickHouse dialect db_clickhouse runs on: the same tests carry a statement
+# and its per-query settings through its native cursor to clickhouse-driver's
+# Client, with no server. Pinned as db_clickhouse pins it.
+clickhouse-sqlalchemy==0.3.2
+
+# A real gRPC client and server around the egress proxy's gRPC relay
+# (tests/ai/egress/test_grpc_relay.py): trailers, streaming, metadata and
+# status codes as grpcio writes and reads them. Test-only: the relay speaks
+# HTTP/2 itself with h2. The nodes that use gRPC install it through depends.
+grpcio
 
 # AI module dependencies — each sub-package declares its own deps and
 # installs them via depends() at import time. Listing them here pre-installs

@@ -7,8 +7,9 @@ and the account-layer behaviour built on it.
 - ``AccountBase.desktop_app_ids`` / ``decorate_desktop`` — the first read
   seeds the inventory; later reads keep what the user chose.
 - ``handle_app`` desktop writes — change the list, push the account.
-- ``handle_public`` — the public catalog carries the same decoration and is
-  answered by name (``catalog_order``), sorted before the page is cut.
+- ``handle_public`` — the public catalog carries the same decoration, is
+  filtered (``catalog_filter``) and answered by name (``catalog_order``),
+  both before the page is cut.
 - The OSS login assembly and the OSS account push decorate with the real
   membership (no forced ``onDesktop: True`` anywhere).
 - Concurrency: the per-user lock keeps two adds from losing one another.
@@ -96,10 +97,12 @@ def _req(sub: str, **extra):
 
 @pytest.fixture
 def pushes(monkeypatch):
-    """Record every account push the desktop writes make."""
+    """Record the user of every account push the desktop writes make."""
     seen: List[str] = []
 
-    async def push_account(server, user_id):
+    async def push_account(server, user_id, removed=()):
+        """The push, recorded by user (the names it carries off are another test's)."""
+        # Only who was pushed to: the removal's names are asserted on their own
         seen.append(user_id)
 
     monkeypatch.setattr(manifest_push, 'push_account', push_account)
@@ -278,6 +281,53 @@ async def test_handle_public_decorates_for_the_signed_in_caller():
         'rocketride.playground': ('free', True),
         'rocketride.sql': ('free', False),
     }
+
+
+#: Three catalog entries the filter tests read: categories, and text in the name, description or tagline.
+_FILTERED = [
+    {'id': 'acme.ledger', 'name': 'Ledger', 'description': 'Books and invoices', 'categories': ['Finance']},
+    {'id': 'acme.chat', 'name': 'Chat', 'tagline': 'Talk to your invoices', 'categories': ['assistants']},
+    {'id': 'acme.sql', 'name': 'SQL', 'categories': ['data']},
+]
+
+
+def test_catalog_filter_keeps_a_category_and_a_search_inside_one_field():
+    """R139: a category the entry lists, and a substring of its id, name, description or tagline."""
+    before = [dict(e) for e in _FILTERED]
+
+    def ids(**arguments):
+        return [e['id'] for e in AccountBase.catalog_filter(_FILTERED, arguments)]
+
+    assert ids(search='INVOICE') == ['acme.ledger', 'acme.chat']
+    assert ids(category='finance') == ['acme.ledger']
+    assert ids(search='invoice', category='assistants') == ['acme.chat']
+    assert ids(search='  ', category='') == ['acme.ledger', 'acme.chat', 'acme.sql']
+    assert ids() == ['acme.ledger', 'acme.chat', 'acme.sql']
+    # Text that runs across two fields (name 'Ledger', description 'Books ...') is in neither
+    assert ids(search='ledger books') == []
+    # The input list and its entries are left as they were
+    assert _FILTERED == before
+
+
+def test_catalog_filter_matches_by_unicode_case_folding():
+    """'STRASSE' finds the name 'Straße' and 'STRASSENBAU' the category 'Straßenbau', which lower() alone misses."""
+    entries = [{'id': 'acme.maps', 'name': 'Straße', 'categories': ['Straßenbau']}]
+    assert [e['id'] for e in AccountBase.catalog_filter(entries, {'search': 'STRASSE'})] == ['acme.maps']
+    assert [e['id'] for e in AccountBase.catalog_filter(entries, {'category': 'STRASSENBAU'})] == ['acme.maps']
+
+
+@pytest.mark.asyncio
+async def test_handle_public_filters_before_the_page_and_counts_what_it_kept():
+    """The OSS catalog applies catalog_filter to the whole list: the page and its total are of what it kept."""
+    acct = _Account(inventory=[dict(e) for e in _FILTERED])
+
+    async def ids(**arguments):
+        result = await acct.handle_public(_conn(), {'command': 'rrext_public_catalog', 'arguments': arguments})
+        return [a['id'] for a in result['body']['apps']], result['body']['total']
+
+    assert await ids(search='INVOICE') == (['acme.chat', 'acme.ledger'], 2)
+    assert await ids(search='invoice', limit=1) == (['acme.chat'], 2)
+    assert await ids(category='STRASSENBAU') == ([], 0)
 
 
 @pytest.mark.asyncio
@@ -926,3 +976,128 @@ async def test_oss_sign_in_delivers_the_desktops_agents_through_the_payload(monk
         'rocketride_playground',
     )
     assert 'kind' not in pushed['rocketride.playground']
+
+
+# ---------------------------------------------------------------------------
+# An agent taken off the desktop: every session of the user hears it, off the
+# desktop, as an app taken off is heard (the inventory carries it)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_desktop_remove_names_what_it_took_off_for_the_push(monkeypatch):
+    """The removal hands its name to the push; an add hands none."""
+    calls: List[Any] = []
+
+    async def push_account(server, user_id, removed=()):
+        """The push, recorded with the names it carries off."""
+        # Both arguments: the test is about what the removal passes on
+        calls.append((user_id, tuple(removed)))
+
+    # A desktop holding the agent, the push recorded
+    monkeypatch.setattr(manifest_push, 'push_account', push_account)
+    acct = _agent_account()
+    await acct._desktop_backend().write('local', 'local', ['rocketride.playground', BOT])
+
+    # One removal, then one add
+    await acct.handle_app(_conn(), _req('desktop_remove', appId=BOT))
+    await acct.handle_app(_conn(), _req('desktop_add', appId='rocketride.sql'))
+
+    assert calls == [('local', (BOT,)), ('local', ())]
+
+
+async def _push_once(monkeypatch, acct: _Account, removed) -> List[Dict[str, Any]]:
+    """
+    The apps one OSS push sends to one connection of ``local``, ``acct`` being the live account.
+
+    Args:
+        monkeypatch: The test's monkeypatch.
+        acct: The account the push reads (its desktop, kinds and inventory).
+        removed: The names the push carries off the desktop.
+
+    Returns:
+        The pushed ``apps``.
+    """
+    # The push reads the live account off the package; the pipe resolver
+    # answers every name with a fresh copy of the one agent
+    from ai.account import pipe_deploy
+
+    monkeypatch.setattr('ai.account.account', acct)
+    monkeypatch.setattr(pipe_deploy, 'reachable_pipe_entry', AsyncMock(side_effect=lambda *_a: dict(AGENT)))
+
+    # One connection of the user, recording what it is sent
+    sent: List[Dict[str, Any]] = []
+
+    class _Info:
+        """The connection's identity: the user, the org the desktop belongs to, the apps a push sets."""
+
+        userId = 'local'
+        organization = {'id': 'local'}
+        apps: List[Dict[str, Any]] = []
+
+        def to_push_result(self):
+            """The pushed body: the apps as the push set them."""
+            return {'apps': list(self.apps)}
+
+    class _Conn:
+        """A connection of the user that records every event sent to it."""
+
+        _account_info = _Info()
+
+        async def send_event(self, name, body=None):
+            """Record one event."""
+            sent.append({'name': name, 'body': body})
+
+    server = MagicMock()
+    server._connections = {1: _Conn()}
+
+    # The push, then the one event it sent
+    await manifest_push.push_account(server, 'local', removed=removed)
+    assert [e['name'] for e in sent] == ['apaext_account']
+    return sent[0]['body']['apps']
+
+
+@pytest.mark.asyncio
+async def test_the_oss_push_carries_a_removed_agent_off_the_desktop(monkeypatch):
+    """The other sessions merge the push by id: the agent must be in it, onDesktop False, or they keep Open."""
+    # The agent is already off the stored desktop
+    acct = _agent_account()
+    await acct._desktop_backend().write('local', 'local', ['rocketride.playground'])
+
+    # An app among the removed names is already in the inventory: it is not listed twice
+    apps = await _push_once(monkeypatch, acct, (BOT, 'rocketride.sql'))
+
+    assert [a['id'] for a in apps] == ['rocketride.playground', 'rocketride.sql', BOT]
+    assert (apps[2]['kind'], apps[2]['pipe'], apps[2]['onDesktop']) == ('pipe', BOT, False)
+
+
+@pytest.mark.asyncio
+async def test_a_removed_agent_added_back_before_the_push_stays_a_tile(monkeypatch):
+    """The stored desktop decides: a name back on it is pushed once, as the tile it is."""
+    # Removed, then added back before this push read the desktop
+    acct = _agent_account()
+    await acct._desktop_backend().write('local', 'local', ['rocketride.playground', BOT])
+
+    apps = await _push_once(monkeypatch, acct, (BOT,))
+
+    assert [(a['id'], a.get('onDesktop')) for a in apps if a['id'] == BOT] == [(BOT, True)]
+
+
+@pytest.mark.asyncio
+async def test_a_removed_agent_that_cannot_be_resolved_costs_its_entry_never_the_push(monkeypatch):
+    """A name-row lookup that fails drops the extra entry; the apps still reach every session."""
+
+    class _DownRows(_Account):
+        """An account whose name rows do not answer."""
+
+        async def deployments_kinds(self, org_id, project_ids):
+            """Fail the kind lookup as an unreachable registry does."""
+            raise RuntimeError('registry down')
+
+    # The agent is off the stored desktop, and its kind cannot be read
+    acct = _DownRows(agents=[AGENT])
+    await acct._desktop_backend().write('local', 'local', ['rocketride.playground'])
+
+    apps = await _push_once(monkeypatch, acct, (BOT,))
+
+    assert [a['id'] for a in apps] == ['rocketride.playground', 'rocketride.sql']

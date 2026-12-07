@@ -80,7 +80,11 @@ Usage:
 """
 
 from enum import Flag
-from typing import Literal, TypedDict, List, Union
+from typing import Literal, List, Union
+
+# TypedDict comes with NotRequired: on Python 3.10, typing's TypedDict takes typing_extensions' NotRequired as required
+from typing_extensions import NotRequired, TypedDict
+
 from .task import TASK_STATUS
 from .data import PIPELINE_RESULT
 
@@ -227,6 +231,7 @@ class TASK_RUNNING_ENTRY(TypedDict):
     name: str  # Display name of the task (e.g. 'Parser1.Chat')
     projectId: str  # Project identifier
     source: str  # Source component entry point
+    controlId: NotRequired[str]  # The control the row is about: the controlId its later begin, end and restart carry
 
 
 class TASK_EVENT_RUNNING(TypedDict):
@@ -243,24 +248,44 @@ class TASK_EVENT_BEGIN(TypedDict):
     name: str  # Display name of the task
     projectId: str  # Project identifier
     source: str  # Source component identifier
+    controlId: NotRequired[str]  # The control whose run began: key a list of running controls by it
 
 
 class TASK_EVENT_END(TypedDict):
-    """A task has completed or been terminated."""
+    """
+    A task has completed or been terminated.
+
+    ``reason`` says why, when the server says: ``'restart'`` when a restart
+    moved the control off its engine (its run ended, its status reads stopped
+    with ``awaitingRequestAfterRestart``, and its next request sends
+    ``begin`` as any engine start does). An engine that stopped for a reason
+    names it too (``'user'``, ``'ttl'``, and ``'restart'`` when a restart let
+    its last hold go). Absent when the run ended on its own.
+    """
 
     action: Literal['end']
     name: str  # Display name of the task
     projectId: str  # Project identifier
     source: str  # Source component identifier
+    reason: NotRequired[str]  # Why the run ended: 'restart' for a control a restart moved off its engine
+    controlId: NotRequired[str]  # The control whose run ended: drop the running entry it names, whatever the reason
 
 
 class TASK_EVENT_RESTART(TypedDict):
-    """A task has been restarted."""
+    """
+    A restart put a new spec on a control that runs on.
+
+    The control stays on the engine it was running on, so its run goes on,
+    now with the new spec. A restart that moves the control to another engine
+    sends ``end`` (reason ``'restart'``) instead, and its next request sends
+    ``begin``.
+    """
 
     action: Literal['restart']
     name: str  # Display name of the task
     projectId: str  # Project identifier
     source: str  # Source component identifier
+    controlId: NotRequired[str]  # The control that was restarted
 
 
 TASK_EVENT = Union[TASK_EVENT_RUNNING, TASK_EVENT_BEGIN, TASK_EVENT_END, TASK_EVENT_RESTART]

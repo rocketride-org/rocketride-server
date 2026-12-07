@@ -40,10 +40,11 @@ import os
 import time
 from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 
-from ai.web.metrics import metrics
+from ai.web.metrics import _metrics  # the engine's own reference, never the public name (R389)
 from ai.common.utils.image_utils import image_to_bytes
 from ai.common.utils.cuda_utils import pick_torch_device, model_gpu_gb
 from ..base import BaseLoader, get_model_server_address, ModelClient
+from ..shared import NO_LOCK, SharedModel, acquire
 
 logger = logging.getLogger('rocketlib.models.detection')
 
@@ -432,6 +433,10 @@ class DetectorLoader(BaseLoader):
 class Detector:
     """User-facing object detector. Model server when --modelserver is set, else local."""
 
+    # Its use of the shared local weights, and their inference lock (none under a model server)
+    _shared: Optional[SharedModel] = None
+    lock: Any = NO_LOCK
+
     def __init__(
         self,
         backend: str = DEFAULT_BACKEND,
@@ -475,13 +480,17 @@ class Detector:
             self._metadata = self._client.metadata
         else:
             self._client = None
-            self._bundle, self._metadata, _ = DetectorLoader.load(
+            self._shared = acquire(
+                DetectorLoader,
                 self.model_name,
                 backend=backend,
                 device=device if device != 'server' else None,
                 revision=revision,
                 **kwargs,
+                owner=self,
             )
+            self._bundle, self._metadata = self._shared.model, self._shared.metadata
+            self.lock = self._shared.lock
 
     def detect(
         self, image: Any, prompt: Optional[str] = None, threshold: Optional[float] = None
@@ -501,7 +510,7 @@ class Detector:
 
         prompt = self.prompt if prompt is None else prompt
         threshold = self.threshold if threshold is None else threshold
-        metrics.counter('gpu_inference_count', 1)
+        _metrics._count_engine('gpu_inference_count', 1)
 
         from PIL import Image
         from ai.common.image.dense_resize import resize_for_inference
@@ -535,7 +544,7 @@ class Detector:
             out = DetectorLoader.postprocess(self._bundle, raw, 1, ['detections'], metadata=self._metadata)
             t_post = (time.perf_counter() - t0) * 1000
             inference_sec = (t_pre + t_gpu + t_post) / 1000.0
-            metrics.add_time(
+            _metrics._add_engine_time(
                 {
                     'gpu_preprocess': t_pre,
                     'gpu_compute': t_gpu,
@@ -574,6 +583,10 @@ class Detector:
         Returns:
             None.
         """
+        # This facade no longer uses the shared local weights
+        if self._shared is not None:
+            self._shared.release()
+            self._shared = None
         if self._client is not None:
             try:
                 self._client.disconnect()

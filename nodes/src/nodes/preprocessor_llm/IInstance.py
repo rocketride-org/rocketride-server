@@ -40,6 +40,10 @@ class IInstance(IInstanceBase):
     # Reference to a global instance providing shared functionality.
     IGlobal: IGlobal
 
+    # The next chunk and table ids of the current object (see open and flush).
+    _chunkId: int = 0
+    _tableId: int = 0
+
     def beginInstance(self) -> None:
         """
         Begin the instance for processing.
@@ -404,8 +408,13 @@ class IInstance(IInstanceBase):
         Args:
             object (Entry): The object to initialize processing for.
         """
+        # Nothing collected yet for the new object
         self.text = ''
         self.chunks = []
+
+        # Its chunk and table ids count from zero, and run on across its flushes
+        self._chunkId = 0
+        self._tableId = 0
 
     def writeText(self, text: str):
         """
@@ -432,13 +441,27 @@ class IInstance(IInstanceBase):
             }
         )
 
-    def closing(self):
+    def flush(self):
         """
-        Process the accumulated text and extract chunks.
+        Process the text and tables accumulated since the last flush and emit their chunks.
 
-        This method performs the final chunking operation on the accumulated text,
-        then outputs the results to appropriate listeners based on their requirements.
+        This method performs the chunking operation on the accumulated text, then
+        outputs the results to appropriate listeners based on their requirements.
+        A flush may run more than once per object: each one chunks only what
+        arrived after the previous one, one with nothing new emits nothing, and
+        chunk and table ids run on across the flushes of an object so a later
+        flush never reuses an id (a store replaces an object's chunks when it
+        sees chunk 0 again).
         """
+        # Nothing arrived since the last flush: no LLM call, nothing to emit
+        if not self.text and not self.chunks:
+            return
+
+        # Take what was collected and start the next batch empty, so whatever this
+        # flush does the same text is never chunked twice
+        text, pending = self.text, self.chunks
+        self.text, self.chunks = '', []
+
         # As of now, we cannot call .invoke within beginFilter so we
         # can do it here instead
         if not self._init:
@@ -455,12 +478,10 @@ class IInstance(IInstanceBase):
             self._init = True
 
         # Split into partial documents
-        text_chunks = self._splitText(self.text)
+        text_chunks = self._splitText(text)
 
         # If we have a listener on our documents lane, write individual chunk documents
         documents = []
-        chunk_counter = 0
-        table_id = 0
 
         # For each chunk of the document
         for text_chunk in text_chunks:
@@ -472,10 +493,11 @@ class IInstance(IInstanceBase):
 
             # Now, add each of the returned chunks to our overall chunk list
             for chunk in chunks:
-                self.chunks.append(chunk)
+                pending.append(chunk)
 
         def _add_chunk(chunk: Dict[str, any], table_id: int = 0):
-            nonlocal chunk_counter, documents
+            """Add one chunk as a document, numbered after every chunk this object emitted before."""
+            nonlocal documents
 
             # Get all the necessary fields from the chunk
             content = chunk.get('content', '').strip()
@@ -485,7 +507,7 @@ class IInstance(IInstanceBase):
             # Build the metadata
             metadata = DocMetadata(
                 self,
-                chunkId=chunk_counter,
+                chunkId=self._chunkId,
                 isSummary=isSummary,
                 isTable=isTable,
                 tableId=table_id,
@@ -497,10 +519,10 @@ class IInstance(IInstanceBase):
             documents.append(doc)
 
             # One more chunk
-            chunk_counter += 1
+            self._chunkId += 1
 
         # Process create chunk and create and add it to the documents list
-        for chunk in self.chunks:
+        for chunk in pending:
             # Get all the necessary fields from the chunk
             content = chunk.get('content', '').strip()
             isTable = chunk.get('table', False)
@@ -520,10 +542,10 @@ class IInstance(IInstanceBase):
                 # For each table chunk, add a document
                 for table_chunk in table_chunks:
                     # Create a new chunk with the table content
-                    _add_chunk({'content': table_chunk, 'table': True}, table_id)
+                    _add_chunk({'content': table_chunk, 'table': True}, self._tableId)
 
                 # Move to the next table
-                table_id += 1
+                self._tableId += 1
 
         # Emit all the chunk documents
         if documents:

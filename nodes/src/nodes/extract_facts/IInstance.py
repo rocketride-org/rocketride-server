@@ -65,18 +65,21 @@ class IInstance(IInstanceBase):
                             re-reads the source, reconciles disagreements, and
                             returns corrected, fully-qualified facts.
 
-    Facts are emitted on closing() to the answers and/or documents lanes.
+    Facts are emitted on flush() to the answers and/or documents lanes.
     """
 
     # Reference to a global instance providing shared functionality.
     IGlobal: IGlobal
 
-    # Accumulated per-object context.
+    # Context accumulated since the last flush.
     doc_text: str = ''
     table_text: str = ''
     table_id: int = 0
 
-    # Final reconciled facts, populated in closing().
+    # The next fact document's chunk id: it runs on across the flushes of one object.
+    chunk_id: int = 0
+
+    # Final reconciled facts, populated in flush().
     facts: List[Dict[str, Any]]
 
     # -- lifecycle ------------------------------------------------------------
@@ -101,17 +104,21 @@ class IInstance(IInstanceBase):
         Args:
             obj (Entry): The object to initialize processing for.
         """
+        # Drop the previous object's context and facts
         self.doc_text = ''
         self.table_text = ''
-        self.table_id = 0
         self.facts = []
+
+        # Table and chunk ids number this object's tables and fact documents from zero
+        self.table_id = 0
+        self.chunk_id = 0
 
     # -- input lanes (buffered, not forwarded) --------------------------------
 
     def writeText(self, text: str):
         """
         Accumulate free-text document context. The text is buffered rather than
-        forwarded; the node re-emits derived facts in closing().
+        forwarded; the node re-emits derived facts in flush().
 
         Args:
             text (str): The input text to process.
@@ -425,17 +432,29 @@ class IInstance(IInstanceBase):
 
     # -- emit -----------------------------------------------------------------
 
-    def closing(self):
+    def flush(self):
         """
-        Run the two-pass extraction over the accumulated context and emit the
-        reconciled facts to whichever output lanes have listeners.
+        Run the two-pass extraction over the context accumulated since the last
+        flush and emit the reconciled facts to whichever output lanes have listeners.
+
+        A flush may run more than once per object: each one extracts from its own
+        context only, and one with no new context emits nothing. Table ids and
+        the documents' chunk ids run on across the flushes of an object, so a
+        later flush never reuses an id an earlier one emitted.
         """
         # Nothing to work with.
         if not self.doc_text and not self.table_text:
             return
 
-        candidates = self._runExtraction()
-        self.facts = self._stripProvenance(self._runValidator(candidates))
+        try:
+            # Two passes against the same LLM lane: extract, then reconcile
+            candidates = self._runExtraction()
+            self.facts = self._stripProvenance(self._runValidator(candidates))
+        finally:
+            # The context is answered, or failed with the object: either way the
+            # next flush starts from what arrives after this one
+            self.doc_text = ''
+            self.table_text = ''
 
         if self.instance.hasListener('answers'):
             answer = Answer(expectJson=True)
@@ -445,17 +464,19 @@ class IInstance(IInstanceBase):
         if self.instance.hasListener('documents'):
             documents: List[Doc] = []
 
-            for index, fact in enumerate(self.facts):
+            # One document per fact, numbered after those earlier flushes emitted
+            for fact in self.facts:
                 provenance = fact.get('_provenance', {}) or {}
                 fact_table_id = provenance.get('table_id')
 
                 metadata = DocMetadata(
                     self,
-                    chunkId=index,
+                    chunkId=self.chunk_id,
                     isTable=fact_table_id is not None,
                     tableId=fact_table_id if fact_table_id is not None else 0,
                     isDeleted=False,
                 )
+                self.chunk_id += 1
 
                 doc = Doc(page_content=json.dumps(fact), type='Document', metadata=metadata)
                 documents.append(doc)

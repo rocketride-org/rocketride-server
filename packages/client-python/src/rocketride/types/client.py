@@ -274,13 +274,35 @@ class AppManifestEntry(TypedDict, total=False):
     When returned as a desktop app in ConnectResult.apps, also includes
     subscription status fields.
 
+    Every key the server puts on an entry is declared here: the engine's
+    ``AccountInfo.apps`` validates its entries against this type, and a key
+    it does not declare is dropped from the sign-in payload and from every
+    pushed account update.
+
     Attributes:
         id (str): Unique app identifier (e.g. "rocketride.pipeBuilder").
         moduleId (str): Module Federation remote name.
         name (str): Human-readable app name.
+        publisher (str): The publisher's developer id, derived by the
+            server from the id's namespace (``acme`` for ``acme.reports``);
+            never authored.
         description (str): Short description.
         icon (str): URL path to the app's icon.
+        readme (str): URL of the version's readme (``/apps/<id>/v<N>/...``,
+            ``/pipelines/<id>/v<N>/...`` for an agent). Absent when the
+            manifest declares none.
         categories (list[str]): Category tags for filtering.
+        shells (list[str] | None): The shell editions the app serves
+            (``'saas'``, ``'oss'``, ``'vscode'``). None or absent: every
+            shell.
+        mode (str): The app's monetization model: ``'free'``,
+            ``'paywall'`` or ``'subscription'`` (absent = free). Distinct
+            from ``appStatus``, which is this account's relationship to it.
+        requiredPermissions (list[str]): The platform permissions a caller
+            must hold, all of them, to be served the app (SaaS enforces
+            them; empty = none).
+        rung (str): The rung whose publication answers the caller:
+            ``'personal'``, ``'team'``, ``'org'`` or ``'public'``.
         configuration (dict): Settings contribution in the VSCode
             ``contributes.configuration`` shape ({title, properties}). Preserved
             through ConnectResult so permission-gated desktop apps (which never
@@ -315,14 +337,28 @@ class AppManifestEntry(TypedDict, total=False):
         hostAppId (str): The app an agent entry opens, bound to it with
             ``?pipe=<address>``; ``moduleId`` is that app's module. Absent
             on an app.
+        tagline (str): An agent entry's one-line pitch from its store
+            block. Absent on an app.
+        tags (list[str]): An agent entry's search tags from its store
+            block. Absent on an app.
+        links (dict[str, str]): An agent entry's links from its store
+            block, label to URL. Absent on an app.
+        defaultSource (str): The source an agent entry's address names
+            when it names none. Absent on an app.
     """
 
     id: str
     moduleId: str
     name: str
+    publisher: str
     description: str
     icon: str
+    readme: str
     categories: list[str]
+    shells: Optional[list[str]]
+    mode: str
+    requiredPermissions: list[str]
+    rung: str
     configuration: dict[str, Any]
     entry: str
     registryVersion: int
@@ -342,6 +378,10 @@ class AppManifestEntry(TypedDict, total=False):
     kind: str
     pipe: str
     hostAppId: str
+    tagline: str
+    tags: list[str]
+    links: dict[str, str]
+    defaultSource: str
 
 
 class ConnectResult(TypedDict, total=False):

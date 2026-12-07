@@ -4,11 +4,11 @@ A RocketRide audio node with OpenAI, ElevenLabs, and Rime registrations that con
 
 ## About OpenAI, ElevenLabs, and Rime
 
-OpenAI, ElevenLabs, and Rime each publish a cloud text-to-speech API. This directory implements all three as separate registrations over one shared RocketRide engine, which selects the vendor from the node logical type and sends synthesis requests from the engine host over HTTPS.
+OpenAI, ElevenLabs, and Rime each publish a cloud text-to-speech API. This directory implements all three as separate registrations over one shared RocketRide engine, which selects the vendor from the node logical type and sends synthesis requests over HTTPS through the egress proxy.
 
 ## What it does
 
-Accepts content on any of four lanes, turns the resulting text into speech through the selected cloud vendor, and writes the returned MP3 bytes to `audio`. Choose the OpenAI registration for the OpenAI text-to-speech API, the ElevenLabs registration for the ElevenLabs text-to-speech API, or the Rime registration for the Rime text-to-speech API; their lane wiring is identical, while their model, voice, and credential settings are separate. Unlike a local TTS node, this node makes an HTTPS request directly from the engine host and needs vendor credentials before it can start.
+Accepts content on any of four lanes, turns the resulting text into speech through the selected cloud vendor, and writes the returned MP3 bytes to `audio`. Choose the OpenAI registration for the OpenAI text-to-speech API, the ElevenLabs registration for the ElevenLabs text-to-speech API, or the Rime registration for the Rime text-to-speech API; their lane wiring is identical, while their model, voice, and connection are separate. Unlike a local TTS node, this node makes an HTTPS request to the vendor through the egress proxy and needs a connection of the vendor's type before it can start.
 
 ## Lanes
 
@@ -45,13 +45,13 @@ which one applies depends on the service you added to the pipeline.
 
 ## Configuration
 
-Select the registration first, then choose a model profile and a compatible voice for that vendor. The shared engine reads `model`, `voice`, and `apikey` from the selected configuration and falls back to its vendor-specific default model and voice only when those values are blank.
+Select the registration first, then choose a model profile and a compatible voice for that vendor. The shared engine reads `model` and `voice` from the selected configuration and falls back to its vendor-specific default model and voice only when those values are blank.
 
-| Registration | Node | Endpoint | Key env |
+| Registration | Node | Endpoint | Connection type |
 | --- | --- | --- | --- |
-| `services.tts_openai.json` | OpenAI TTS | `api.openai.com/v1/audio/speech` | `OPENAI_API_KEY` |
-| `services.tts_elevenlabs.json` | ElevenLabs TTS | `api.elevenlabs.io/v1/text-to-speech/{voice}` | `ELEVENLABS_API_KEY` |
-| `services.tts_rime.json` | Rime TTS | `users.rime.ai/v1/rime-tts` | `RIME_API_KEY` |
+| `services.tts_openai.json` | OpenAI TTS | `api.openai.com/v1/audio/speech` | `openai` |
+| `services.tts_elevenlabs.json` | ElevenLabs TTS | `api.elevenlabs.io/v1/text-to-speech/{voice}` | `elevenlabs` |
+| `services.tts_rime.json` | Rime TTS | `users.rime.ai/v1/rime-tts` | `rime` |
 
 The per-vendor HTTPS call lives in `openai_tts.py`, `elevenlabs_tts.py`, and `rime_tts.py`; each returns MP3 bytes.
 
@@ -69,7 +69,20 @@ The Rime registration offers the `coda`, `arcana`, `mistv3`, and `mistv2` profil
 
 ## Authentication
 
-All three registrations require an API key at startup. Put it in the node configuration as `apikey`, or leave that value blank and set `OPENAI_API_KEY` for the OpenAI registration, `ELEVENLABS_API_KEY` for the ElevenLabs registration, or `RIME_API_KEY` for the Rime registration on the engine host. A missing key prevents startup; the requests use a bearer authorization header for OpenAI and Rime and the `xi-api-key` header for ElevenLabs.
+The node has no `apikey` field and holds no key. Each registration's service declares
+its vendor's credential (`openai`, `elevenlabs` or `rime`), so the key is the one held by
+an **Agent Connections** connection of that type: add one in Settings → Agent Connections
+with the vendor's API key, then choose it for the node (for yourself, your team or the
+workspace). The node reaches the vendor through the egress proxy, which writes the
+connection's key into each request where the vendor expects it (a bearer authorization
+header for OpenAI and Rime, the `xi-api-key` header for ElevenLabs); the node's requests
+carry no key. A pipeline started with no connection chosen for the node is refused with
+`TASK_AUTH_REQUIRED` naming the node ("no connection chosen"). A pipe saved before
+connections existed still opens: the `apikey` it stored is dropped when it is converted.
+
+The built-in live test cases run only when `ROCKETRIDE_TTS_OPENAI_KEY`,
+`ROCKETRIDE_TTS_ELEVENLABS_KEY` or `ROCKETRIDE_TTS_RIME_KEY` is set: each test's
+connection is the one it adds to the keyring and chooses for the node, with that key.
 
 ## Notes
 
@@ -83,7 +96,7 @@ Each record is sent to the vendor in a single request, so the vendor's per-reque
 
 ### Request failures
 
-Each vendor request has a 120-second HTTP timeout and raises for a non-success HTTP status. The lane handler logs a `Cloud TTS synthesis failed` warning and re-raises the exception, so a failed request does not emit a partial audio clip.
+Each vendor request has a 120-second HTTP timeout and raises for a non-success HTTP status. The whole MP3 clip is read from the response before it is written; the node does not stream audio. The lane handler logs a `Cloud TTS synthesis failed` warning and re-raises the exception, so a failed request does not emit a partial audio clip.
 
 ## Upstream docs
 

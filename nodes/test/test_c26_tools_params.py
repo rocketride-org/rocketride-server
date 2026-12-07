@@ -119,16 +119,16 @@ _GUARDRAILS_CUSTOM = (
 
 #: logical type -> (every param leaf path, the tool: false ones, the stored config the default view needs)
 SCHEMAS = {
-    'tts_elevenlabs': (['model', 'voice'], [], {'apikey': 'k1'}),
-    'tts_openai': (['model', 'voice'], [], {'apikey': 'k1'}),
-    'tts_rime': (['model', 'arcana.voice', 'coda.voice', 'mistv2.voice', 'mistv3.voice'], [], {'apikey': 'k1'}),
+    'tts_elevenlabs': (['model', 'voice'], [], {}),
+    'tts_openai': (['model', 'voice'], [], {}),
+    'tts_rime': (['model', 'arcana.voice', 'coda.voice', 'mistv2.voice', 'mistv3.voice'], [], {}),
     'currency_convert_explicit': (
         ['source_currency', 'target_currency', 'rate', 'rate_date', 'amount_field', 'currency_field', 'decimals'],
         [],
         {},
     ),
-    'landing_ai_extract': (['strict'], [], {'api_key': 'k1'}),
-    'landing_ai_parse': (['model'], ['model'], {'api_key': 'k1'}),
+    'landing_ai_extract': (['strict'], [], {}),
+    'landing_ai_parse': (['model'], ['model'], {}),
     'tool_daytona': (['exec_timeout_secs', 'max_output_chars'], [], {'apikey': 'k1'}),
     'prompt': (['instructions'], [], {}),
     'video_composer': (['profile', 'fps', 'high.crf', 'standard.crf'], [], {}),
@@ -146,8 +146,8 @@ SCHEMAS = {
     'local-text-output': (['exclude'], ['exclude'], {}),
     'extract_data': (['fields'], [], {}),
     'preprocessor_llm': (['numberOfTokens'], [], {}),
-    'twelvelabs': (['instructions'], [], {'apikey': 'k1'}),
-    'tool_crustdata': (['defaultLimit'], [], {'apikey': 'k1'}),
+    'twelvelabs': (['instructions'], [], {}),
+    'tool_crustdata': (['defaultLimit'], [], {}),
     'aparavi_aql': (['db_description'], ['db_description'], {'url': 'https://aql.example'}),
     'tool_pipe': (['tool_description', 'return_type'], ['tool_description', 'return_type'], {}),
     'mcp_client': (
@@ -162,9 +162,9 @@ SCHEMAS = {
         ['chunk_kb', 'max_input_mb'],
         {},
     ),
-    'tool_deepl': (['targetLang', 'formality', 'modelType'], [], {'apikey': 'k1'}),
-    'tool_tavily': (['maxResults', 'searchDepth', 'topic'], [], {'apikey': 'k1'}),
-    'tool_exa_search': (['numResults', 'useAutoprompt', 'searchType', 'includeText'], [], {'apikey': 'k1'}),
+    'tool_deepl': (['targetLang', 'formality', 'modelType'], [], {}),
+    'tool_tavily': (['maxResults', 'searchDepth', 'topic'], [], {}),
+    'tool_exa_search': (['numResults', 'useAutoprompt', 'searchType', 'includeText'], [], {}),
     'summarization': (
         ['numberOfSummaries', 'numberOfSummaryWords', 'numberOfKeyPointWords', 'numberOfEntities'],
         [],
@@ -234,7 +234,7 @@ SCHEMAS = {
         {},
     ),
     'audio_tts': (['kokoro_voice'], [], {}),
-    'embedding_openai': (['model'], ['model'], {'apikey': 'k1'}),
+    'embedding_openai': (['model'], ['model'], {}),
     'embedding_transformer': (
         ['custom.truncate_dim', 'custom.document_prefix', 'custom.query_prefix'],
         ['custom.truncate_dim'],
@@ -245,22 +245,22 @@ SCHEMAS = {
         ['extraction.max_frames', 'extraction.maxVideoSizeMB'],
         {},
     ),
-    'rerank_cohere': (['profile', 'top_n', 'min_score', 'custom.model'], [], {'apikey': 'k1'}),
+    'rerank_cohere': (['profile', 'top_n', 'min_score', 'custom.model'], [], {}),
     'accessibility_describe': (
         ['systemPrompt', 'prompt', 'prioritizeHazards', 'spatialFormat'],
         ['systemPrompt'],
-        {'apikey': 'k1'},
+        {},
     ),
-    'search_exa': (['type', 'numResults', 'includeHighlights', 'highlightChars'], [], {'apikey': 'k1'}),
+    'search_exa': (['type', 'numResults', 'includeHighlights', 'highlightChars'], [], {}),
     'llamaparse': (
         ['configMode', 'advanced.advanced_config', 'simple.parse_mode', 'simple.spreadsheet_extract_sub_tables']
         + [f'simple.{mode}.lvm_model' for mode in ('agentic', 'agentic_plus', 'parse_page_with_lvm')]
         + ['simple.parse_page_with_lvm.system_prompt_append'],
         ['configMode', 'advanced.advanced_config', 'simple.parse_mode']
         + [f'simple.{mode}.lvm_model' for mode in ('agentic', 'agentic_plus', 'parse_page_with_lvm')],
-        {'api_key': 'k1'},
+        {},
     ),
-    'tool_bland_ai': (['voice', 'maxDuration', 'language', 'record'], ['maxDuration', 'record'], {'apikey': 'k1'}),
+    'tool_bland_ai': (['voice', 'maxDuration', 'language', 'record'], ['maxDuration', 'record'], {}),
     'tool_cognee': (
         ['dataset', 'allow_dataset_override', 'search_type', 'top_k', 'request_timeout'],
         ['allow_dataset_override'],
@@ -277,7 +277,7 @@ SCHEMAS = {
     'tool_gohighlevel': (
         _CRM_GATES,
         _CRM_GATES,
-        {'privateIntegrationToken': 'pit-1', 'locationId': 'loc1'},
+        {'locationId': 'loc1'},
     ),
     'tool_pipedrive': (_CRM_GATES, _CRM_GATES, {'apiToken': 'k1'}),
     'tool_laserdata_memory': (
@@ -300,13 +300,13 @@ SCHEMAS = {
         ['user_id', 'group_ids', 'agent_id', 'app_id', 'wait', 'ingest_timeout']
         + ['extract_artifacts', 'search_mode', 'search_limit'],
         ['agent_id', 'app_id', 'wait', 'ingest_timeout'],
-        {'api_key': 'k1', 'org_id': 'o1'},
+        {},
     ),
     'reducto': (
         ['parse_mode', 'Contains_Handwritten_Text', 'Contains_Non_English_Text', 'Summarize_Text']
         + ['options', 'advanced_options', 'experimental_options'],
         [],
-        {'api_key': 'k1'},
+        {},
     ),
     **{
         f'response_{lane}': (_RESPONSE, _RESPONSE, {})

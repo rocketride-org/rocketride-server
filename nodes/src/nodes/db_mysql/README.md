@@ -8,6 +8,9 @@ needs both MySQL query tools and an `answers`-lane destination for rows.
 
 MySQL is the database product this node connects to. This implementation uses
 SQLAlchemy with the PyMySQL driver to connect and reflect MySQL table schemas.
+The same implementation also ships as a MariaDB entry (`services.mariadb.json`,
+protocol `db_mariadb://`; see Notes), so it is a node of its own, not separate
+code.
 
 ## What it does
 
@@ -47,9 +50,9 @@ configurable server-name prefix.
 | `refresh_schema` | Re-read the schema, replace the cache, and return it. |
 | `get_sql` | Generate a safe `SELECT` without executing it. |
 | `execute` | Run raw SQL, bypassing LLM translation and the safety check. |
-| `begin` | Open a transaction and return its session ID. |
-| `commit` | Commit and close a transaction session. |
-| `rollback` | Roll back and close a transaction session. |
+| `begin` | Open a transaction on the pipe's connection; needs an open pipe. |
+| `commit` | Commit the pipe's transaction. |
+| `rollback` | Roll back the pipe's transaction. |
 | `dialect` | Return `{ "dialect": "mysql" }`. |
 
 `get_data` and `get_sql` require a non-empty `question`; `get_data` accepts an
@@ -74,13 +77,13 @@ they were. `get_data` returns
 `{valid: false, answer}`, and a query execution failure returns
 `{valid: false, error, sql, rows: []}`.
 
-`execute` requires non-empty `sql` and optionally accepts a transaction
-`session_id`, positional values for `$1`, `$2`, and so on, and a `row_mode`:
+`execute` requires non-empty `sql` and optionally accepts positional values
+for `$1`, `$2`, and so on, and a `row_mode`:
 `object` (default) keys rows by column name, while `array` returns positional
 arrays that preserve column order and keep duplicate column names — the shape
 ORM drivers such as Drizzle require. It returns `{rows, affected_rows}`. A
 failed statement raises `SQL execution failed:` followed by the database's own
-primary message, identically with and without a `session_id`. What is removed
+primary message, identically inside a transaction and outside one. What is removed
 is the tail: SQLAlchemy's `[SQL: ...]` / `[parameters: ...]` echo. The primary
 sentence itself is passed through as MySQL wrote it: a `SIGNAL`'s text comes
 back whole, a constraint error names the value that collided, and a syntax
@@ -92,25 +95,81 @@ query execution**, and a caller who has it can read the same data with a
 `SELECT`. The full text is written to the server log. For ClickHouse, use the
 `db_clickhouse` node: pointed at ClickHouse's MySQL interface, this node
 returns ClickHouse's error text as is, which can repeat the statement and its
-bound values. `begin` takes no arguments and returns `{session_id}`; `commit`
-and `rollback` require that ID and return
-`{ok: true}`. These four write-capable operations fail when **Allow direct
-query execution** is off; unknown or expired session IDs also fail. Invalid
-tool input raises an error.
+bound values. `begin`, `commit` and `rollback` take no arguments. `commit` and
+`rollback` return `{ok: true}`; `begin` returns `{ok: true, nodeId}`, where
+`nodeId` names this node, the one holding the transaction (it is left out when
+the engine gave the node no id). Send the transaction's `execute`, `commit`
+and `rollback` calls to that node: a call sent to no node in particular can
+reach another node of the pipeline that also has an `execute` tool and run
+there, outside the transaction. These four write-capable operations fail when **Allow direct
+query execution** is off. Invalid tool input raises an error, and so does the
+`session_id` argument of earlier versions: it is refused rather than ignored,
+because ignoring it would commit a statement its caller believed was inside a
+transaction.
 
-A failed statement does **not** roll the session back. The session stays open
-and MySQL leaves its transaction usable, so a later `commit` persists the work
-that preceded the error — recovery is the client's responsibility. Issue
-`rollback` to discard the session, or `rollback to savepoint <name>` to undo
-only the failed portion and continue; the idle reaper is the backstop for
-sessions that are abandoned instead. (Postgres differs: it aborts the whole
-transaction on any failure, so the node refuses the later commit rather than
-letting it degrade to a silent rollback.)
+On MySQL, a statement sent with parameters is preceded by the door's session
+read, so it cannot see `ROW_COUNT()` or the warnings of the statement before
+it. Inside a transaction opened with `begin`, a statement without parameters
+(`SELECT ROW_COUNT()`, `SHOW WARNINGS`) still sees them. Outside a transaction
+each statement is committed on its own, so no statement sees the previous
+call's `ROW_COUNT()`. The affected-row count the door returns for a statement
+is always that statement's own.
+
+The node keeps no connection pool. Each pipe has its own connection: opened by
+the pipe's first call that needs the database, closed when the pipe ends —
+closed by the client, cancelled, failed, or reaped after 60 seconds with no
+call, whether or not its client is still connected (a call still running is
+not reaped, and each call starts the 60 seconds again), so keep a
+transaction's calls together. A transaction is plain tool calls on one open pipe:
+open a pipe, send `begin`, `execute` as often as needed, then `commit` or
+`rollback`, and close the pipe; any number of such cycles may run on one pipe.
+A pipe that ends with a transaction open has it rolled back: closing the
+connection ends it, and InnoDB rolls back the transaction of a session that
+goes away. A rollback, however it comes, undoes only what MySQL itself can
+roll back, though `rollback` still answers `{ok: true}`: not work a statement
+commits by itself (DDL, which also commits the transaction's work before it),
+and not writes to a table whose engine has no transactions, such as MyISAM.
+Check such writes in the database before repeating them. A commit the node refuses
+(the transaction lost with its connection, for example) carries the
+`TRANSACTION_NOT_COMMITTED` code only when nothing was written or committed
+since the pipe's last `begin` (a savepoint statement aside); otherwise it
+carries none, whatever the SQL: check what is in the database before
+repeating the work. A tool call that names no pipe runs as
+one committed unit on a connection of its own; `begin`, `commit` and
+`rollback` without an open pipe are refused,
+because the transaction would end with the call. While a transaction is open
+on a pipe, the insert lanes run inside it on that pipe and see its uncommitted
+writes: an insert batch runs in a savepoint released when the whole batch
+succeeds and rolled back to when it fails. A generated query is refused while a
+transaction is open: `get_data`, `get_sql` and the `questions` lane answer that
+a generated query cannot run inside a transaction, before the LLM is asked and
+before anything reaches the database. MySQL cannot make a transaction that has
+begun read-only, and a transaction's statements are already written, so send
+them with `execute`, or `commit` or `rollback` first; after that, generated
+queries run as usual, in a read-only session of their own.
+
+A failed statement does **not** roll the transaction back. It stays open and
+MySQL leaves it usable, so a later `commit` persists the work that preceded
+the error — recovery is the client's responsibility. Issue `rollback` to
+discard it, or `rollback to savepoint <name>` to undo only the failed portion
+and continue; the pipe's end is the backstop for a transaction that is
+abandoned instead. That holds for an error of the statement alone. A deadlock
+is the exception: InnoDB rolls back the whole transaction of the session it
+chooses as the victim, the writes before the failed statement included, so a
+later `commit` has nothing of them to persist. After a deadlock error, send
+`rollback` and run the transaction again from `begin`. An `execute` whose
+result exceeds the row cap (25,000 rows by default) fails after MySQL has run
+the statement, so a later `commit` persists what that statement wrote as well;
+to discard it, send `rollback` before the commit, or
+`rollback to savepoint <name>` for a savepoint taken before it. (Postgres
+differs: a statement it refuses aborts the whole transaction, so the node
+refuses the later commit rather than letting it degrade to a silent
+rollback.)
 
 ## Configuration
 
-Start with the default connection values, then set the database endpoint and
-target table. The generated schema below is the complete field reference;
+Choose a connection for the node (see Authentication), then set the database
+and target table. The generated schema below is the complete field reference;
 describe the data well and leave direct execution disabled unless a trusted
 caller truly needs it.
 
@@ -124,12 +183,12 @@ replace the actual table and column information collected at startup.
 
 ### Connection and target table
 
-Set the host, user, password, database, and table to the MySQL server and
-target table. User, password, and database are URL-encoded before the PyMySQL
-DSN is built, so reserved characters in those values are safe. The node
-reflects the complete database for query context at startup, then separately
-checks the target table: if it is absent, it warns and waits to create it from
-the first incoming `answers` data.
+Set the database and table. Where the server is and who logs in belong to the
+node's connection, which must allow the database; the database is the node's
+scope, so it is configuration, never a per-call parameter. The node reflects
+the complete database for query context at startup, then separately checks the
+target table: if it is absent, it warns and waits to create it from the first
+incoming `answers` data.
 
 ### Max validation attempts
 
@@ -145,16 +204,56 @@ guarantee that a subsequent execution will succeed.
 
 Leave this off by default. When on, the `execute`, `begin`, `commit`, and
 `rollback` tools can bypass LLM translation and the generated-query safety
-check. A raw call without a session uses a transaction that commits on success;
-use `begin` followed by `execute` with its session ID when several statements
-must share a transaction. Enable it only for trusted callers that need writes
+check. A raw call outside a transaction is a unit of its own that commits on
+success; send `begin`, the `execute` calls and `commit` on one open pipe when
+several statements must share a transaction. Enable it only for trusted callers that need writes
 or dialect-specific SQL; use `get_data` for ordinary read-only retrieval.
+
+## Authentication
+
+The node has no host, user or password field. Its service declares a `mysql`
+credential (`db_mariadb` a `mariadb` one), so the password lives in an
+**Agent Connections** connection of that type, kept encrypted in the server's
+keyring: add one in Settings → Agent Connections with the server's host, port,
+user and password and the databases it may open, then choose it for the node
+(for yourself, your team or the workspace). The node logs in through the egress
+proxy: it opens its connections to the proxy's MySQL (or MariaDB) listener with
+a login naming the run and the node and no password of its own, and the proxy
+logs in to the server with the connection's user and password, so the node
+never holds the database password.
+
+The connection must allow the node's database, and the proxy checks it at
+login only. After the login, `USE other_db` (or a statement naming
+`other_db.table`) is SQL the proxy does not parse, so it is not stopped there:
+the database user's own grants are the real boundary. Give the connection's
+user privileges on the databases the node may reach and no others. The node
+asks for the connection's write tier (it inserts rows); a connection with a
+separate read-only user gives that user only to a node that asks for reads.
+
+A pipeline started with no connection chosen for the node is refused with
+`TASK_AUTH_REQUIRED` naming the node ("no connection chosen"), and so is one
+whose connection does not allow the node's database. A pipe saved before
+connections existed still opens: the `host`, `port`, `user` and `password` it
+stored are dropped when it is converted, and the node asks for a connection
+instead.
 
 ## Limitations
 
 This node declares the `noremote` capability, so it cannot run in a remote
-execution environment. It requires network reachability to the MySQL server
-from the environment where the pipeline runs.
+execution environment. The server that runs the egress proxy needs network
+reachability to the MySQL server the connection names; the node itself reaches
+only the proxy.
+
+The login lane serves spawn engines only for now: the node logs in with its
+engine's per-launch token, which only a spawn engine sends. A Docker or
+Kubernetes engine cannot log in, whatever connection is chosen, until its
+egress-proxy wiring lands.
+
+The login lane speaks UTF-8 only, on both hops: a handshake whose character set
+and collation are not a utf8mb3 or utf8mb4 one is refused with error 1115
+(`The login lane speaks UTF-8 only: connect with charset utf8mb4`). The node's
+driver connects with utf8mb4, PyMySQL's default; a driver connecting through the
+lane any other way must use charset utf8mb4.
 
 ## Notes
 
@@ -174,7 +273,7 @@ The `EXPLAIN` and the query run in a read-only session
 (`SET SESSION TRANSACTION READ ONLY`), which refuses writes and DDL, with
 `max_execution_time` (`max_statement_time` on MariaDB) set to 60 seconds; both
 get back the values the session had before, not the server defaults, before the
-connection is reused. The shape check is a first pass, not
+pipe's next statement runs on the connection. The shape check is a first pass, not
 the guarantee, and a read-only session does not stop `LOAD_FILE()` or
 `SELECT ... INTO OUTFILE`, because a file is not a table: connect as a user that
 has `SELECT` on the tables it should answer from and no `FILE` privilege.
@@ -210,7 +309,8 @@ not-null violation -- omitting the column is the one shape that works for a
 default, a trigger and a generated key alike. Where nothing fills the key in,
 MySQL refuses the row itself (`Field '<name>' doesn't have a default value`, or
 a not-null error) in strict mode -- `STRICT_TRANS_TABLES`, the default since
-MySQL 5.7 -- and every row of the batch is rolled back. Under a non-strict
+MySQL 5.7 -- and the batch is rolled back, as far as MySQL can roll it back
+(above). Under a non-strict
 `sql_mode` MySQL stores the implicit default instead, so an omitted `CHAR` key
 lands as an empty string and the next such row collides with a duplicate-key
 error. SQLAlchemy emits a Python `SAWarning` (once per column per process under
@@ -225,15 +325,30 @@ explained.
 
 ### Connection checks and transactions
 
-Saving configuration probes the server with `SELECT 1` using a five-second
-connect timeout and reports the driver error when it cannot connect. The
-runtime connection pool allows 30 concurrent connections. It retains at most
-20 transaction sessions by default, rolls idle ones back after five minutes,
-and rolls all open sessions back when the pipeline closes.
+Saving configuration checks it against the schema and opens no connection: the
+node's connection is the keyring's, which a save does not open, and it is
+tested from the Agent Connections screens. At run time there is no connection
+pool: each pipe opens one connection when it first needs the database and
+closes it when it ends, which rolls back a transaction still open on it. The
+schema is reflected at start-up on a connection opened for that alone and
+closed after it.
+
+### MariaDB
+
+`services.mariadb.json` registers the same node as MariaDB (`db_mariadb://`);
+its tools carry the same bare names and its fields are MySQL's. It takes a
+`mariadb` connection instead of a `mysql` one. The proxy's MariaDB listener
+greets the node as MariaDB, so SQLAlchemy uses its `mariadb` dialect
+(`mariadb+pymysql`) and the MariaDB names of the session variables
+(`max_statement_time` for the generated-query time limit). The `dialect` tool
+answers `mysql` on both entries, since the SQL is MySQL's. Everything above
+holds for it, the login-only database check included. `COM_CHANGE_USER` is
+not supported through the proxy on either entry.
 
 ## Upstream docs
 
 - [MySQL documentation](https://dev.mysql.com/doc/)
+- [MariaDB documentation](https://mariadb.com/kb/en/documentation/)
 
 ---
 
@@ -242,17 +357,26 @@ and rolls all open sessions back when the pipeline closes.
 
 ## Schema
 
+### MySQL (`services.json`)
+
 | Field | Type | Description | Default |
 |---|---|---|---|
 | `mysql.allow_execute` | `boolean` | **Allow direct query execution**<br/>Permit the execute, begin, commit, and rollback tool functions to run raw SQL without LLM translation or safety checks. Leave OFF unless a trusted application explicitly needs to issue SQL directly. | `false` |
-| `mysql.database` | `string` | **Database name**<br/>Name of database | `"database"` |
+| `mysql.database` | `string` | **Database name**<br/>Name of database. The node's connection must allow it. | `"database"` |
 | `mysql.db_description` | `string` | **Database description**<br/>What is this database used for? Describe its content and purpose, this helps the LLM generate more accurate queries. | `""` |
-| `mysql.host` | `string` | **MySQL host**<br/>Host name or IP address of the MySQL server | `"localhost"` |
 | `mysql.max_attempts` | `integer` | **Max validation attempts**<br/>Maximum number of times to re-ask the LLM if EXPLAIN rejects the generated SQL | `5` |
-| `mysql.password` | `string` | **Password**<br/>Password to connect to the MySQL server |  |
 | `mysql.profile` | `string` |  | `"default"` |
 | `mysql.table` | `string` | **Table name**<br/>Name of table | `"table"` |
-| `mysql.user` | `string` | **User**<br/>User to connect to the MySQL server | `"root"` |
+
+### MariaDB (`services.mariadb.json`)
+
+| Field | Type | Description | Default |
+|---|---|---|---|
+| `mysql.allow_execute` | `boolean` | **Allow direct query execution**<br/>Permit the execute, begin, commit, and rollback tool functions to run raw SQL without LLM translation or safety checks. Leave OFF unless a trusted application explicitly needs to issue SQL directly. | `false` |
+| `mysql.database` | `string` | **Database name**<br/>Name of database. The node's connection must allow it. | `"database"` |
+| `mysql.db_description` | `string` | **Database description**<br/>What is this database used for? Describe its content and purpose, this helps the LLM generate more accurate queries. | `""` |
+| `mysql.max_attempts` | `integer` | **Max validation attempts**<br/>Maximum number of times to re-ask the LLM if EXPLAIN rejects the generated SQL | `5` |
+| `mysql.table` | `string` | **Table name**<br/>Name of table | `"table"` |
 
 ## Dependencies
 

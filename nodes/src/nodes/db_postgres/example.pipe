@@ -28,18 +28,9 @@
       "provider": "db_postgres",
       "name": "PostgreSQL",
       "config": {
-        "profile": "default",
-        "default": {
-          "host": "${ROCKETRIDE_POSTGRES_HOST}",
-          "user": "${ROCKETRIDE_POSTGRES_USER}",
-          "password": "${ROCKETRIDE_POSTGRES_PASSWORD}",
-          "database": "${ROCKETRIDE_POSTGRES_DB}",
-          "table": "orders",
-          "db_description": "Application database with customers, orders and order_items tables.",
-          "max_attempts": 5,
-          "allow_execute": false
-        },
-        "parameters": {}
+        "database": "postgres",
+        "table": "orders",
+        "db_description": "Application database with customers, orders and order_items tables."
       },
       "input": [
         {
@@ -67,7 +58,6 @@
       "config": {
         "profile": "claude-sonnet-4-6",
         "claude-sonnet-4-6": {
-          "apikey": "${ROCKETRIDE_ANTHROPIC_KEY}"
         },
         "parameters": {}
       },

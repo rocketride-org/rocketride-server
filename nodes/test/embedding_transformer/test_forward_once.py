@@ -229,33 +229,72 @@ def test_second_full_batch_does_not_redeliver_the_first():
     assert encoded == [first, second]
 
 
-def test_close_flushes_stragglers_exactly_once_and_still_closes():
+def test_flush_forwards_stragglers_exactly_once_and_the_engine_goes_on():
     """
-    Below the threshold nothing flushes until close().
+    Below the threshold nothing is forwarded until flush().
 
-    close() must not raise PreventDefault: the parent call it would suppress is
-    Parent::close(), and every downstream node would be left open.
+    flush() must not raise PreventDefault: the parent call it would suppress is
+    the engine's own flush, and the nodes after this one would never flush.
     """
+    # A batch below the threshold stays buffered
     inst, delivered, encoded = _make_instance()
     batch = _docs(3)
     _write(inst, delivered, batch)
     assert delivered == []
 
-    closed = []
-    _simulate_engine_dispatch(inst.close, lambda: closed.append('parent-close'))
+    # The flush forwards it once, and the engine's own flush still runs after it
+    flushed = []
+    _simulate_engine_dispatch(inst.flush, lambda: flushed.append('parent-flush'))
 
     assert delivered == batch
     assert encoded == [batch]
-    assert closed == ['parent-close'], 'close() suppressed Parent::close(); downstream never closes'
+    assert flushed == ['parent-flush'], 'flush() suppressed the engine flush; downstream never flushes'
 
 
-def test_close_with_empty_buffer_delivers_nothing_and_still_closes():
+def test_flush_with_empty_buffer_delivers_nothing_and_the_engine_goes_on():
+    """A flush of an empty buffer forwards nothing and suppresses nothing."""
+    # An empty buffer: the flush writes nothing, and the engine's own flush still runs
     inst, delivered, encoded = _make_instance()
 
+    flushed = []
+    _simulate_engine_dispatch(inst.flush, lambda: flushed.append('parent-flush'))
+
+    assert (delivered, encoded, flushed) == ([], [], ['parent-flush'])
+
+
+def test_flush_emits_only_what_arrived_since_the_previous_flush():
+    """Two flushes in a row forward the stragglers once; a third forwards only what came after."""
+    inst, delivered, encoded = _make_instance()
+    first, later = _docs(3), _docs(2, start=3)
+
+    # The first flush forwards the buffer; the second has nothing new
+    _write(inst, delivered, first)
+    inst.flush()
+    inst.flush()
+    assert (delivered, encoded) == (first, [first])
+
+    # Later documents are forwarded alone
+    _write(inst, delivered, later)
+    inst.flush()
+    assert (delivered, encoded) == (first + later, [first, later])
+
+
+def test_close_releases_and_never_writes():
+    """close() forwards nothing: after a flush the buffer is empty, and a cancelled object's stragglers are dropped."""
+    inst, delivered, encoded = _make_instance()
+
+    # A flushed object: close has nothing left to write
+    _write(inst, delivered, _docs(3))
+    inst.flush()
+    inst.close()
+    assert len(delivered) == 3 and len(encoded) == 1
+
+    # A cancelled object skips the flush pass: close lets its stragglers go, writing nothing
+    _write(inst, delivered, _docs(2, start=3))
     closed = []
     _simulate_engine_dispatch(inst.close, lambda: closed.append('parent-close'))
-
-    assert (delivered, encoded, closed) == ([], [], ['parent-close'])
+    assert len(delivered) == 3 and len(encoded) == 1
+    assert inst.documents == [] and closed == ['parent-close']
 
 
 def test_write_questions_relies_on_the_engine_default_forward():

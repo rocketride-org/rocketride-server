@@ -253,6 +253,9 @@ importers:
       '@types/react-dom':
         specifier: ~18.3.7
         version: 18.3.7(@types/react@18.3.31)
+      jsdom:
+        specifier: 20.0.3
+        version: 20.0.3
       tsx:
         specifier: ~4.23.1
         version: 4.23.1
@@ -514,7 +517,7 @@ importers:
         version: link:../../packages/client-typescript
       shared:
         specifier: file:../shared
-        version: file:apps/shared(53b845d219dd3d427f2b2904432fc736)
+        version: file:apps/shared(1058894300e019a1d7f5e891179780ae)
       shell:
         specifier: workspace:*
         version: link:../../packages/shell
@@ -609,18 +612,12 @@ importers:
       dagre:
         specifier: ~0.8.5
         version: 0.8.5
-      dompurify:
-        specifier: '>=3.4.17 <3.5.0'
-        version: 3.4.17
       elkjs:
         specifier: ~0.9.3
         version: 0.9.3
       fuzzysort:
         specifier: ~3.1.0
         version: 3.1.0
-      html-react-parser:
-        specifier: ~5.2.3
-        version: 5.2.15(@types/react@18.3.31)(react@18.3.1)
       i18next:
         specifier: ~23.11.3
         version: 23.11.5
@@ -854,7 +851,7 @@ importers:
         version: link:../../packages/client-typescript
       shared:
         specifier: file:../shared
-        version: file:apps/shared(53b845d219dd3d427f2b2904432fc736)
+        version: file:apps/shared(1058894300e019a1d7f5e891179780ae)
       shell:
         specifier: workspace:*
         version: link:../../packages/shell
@@ -1134,6 +1131,12 @@ importers:
       chart.js:
         specifier: ^4.4.0
         version: 4.5.1
+      dompurify:
+        specifier: '>=3.4.17 <3.5.0'
+        version: 3.4.17
+      html-react-parser:
+        specifier: ~5.2.3
+        version: 5.2.15(@types/react@18.3.31)(react@18.3.1)
       lucide-react:
         specifier: ^0.577.0
         version: 0.577.0(react@18.3.1)
@@ -10875,11 +10878,9 @@ packages:
       clsx: ~2.1.1
       d3: ~7.9.0
       dagre: ~0.8.5
-      dompurify: '>=3.4.17 <3.5.0'
       elkjs: ~0.9.3
       es-module-lexer: ^1.7.0
       fuzzysort: ~3.1.0
-      html-react-parser: ~5.2.3
       i18next: ~23.11.3
       immer: ~9.0.6
       is-hotkey: ~0.2.0
@@ -17157,8 +17158,7 @@ snapshots:
     dependencies:
       '@textlint/ast-node-types': 15.8.0
 
-  '@tootallnate/once@2.0.1':
-    optional: true
+  '@tootallnate/once@2.0.1': {}
 
   '@tsconfig/node10@1.0.12':
     optional: true
@@ -18007,8 +18007,7 @@ snapshots:
       d3-selection: 3.0.0
       d3-zoom: 3.0.0
 
-  abab@2.0.6:
-    optional: true
+  abab@2.0.6: {}
 
   accepts@1.3.8:
     dependencies:
@@ -18024,7 +18023,6 @@ snapshots:
     dependencies:
       acorn: 8.18.0
       acorn-walk: 8.3.5
-    optional: true
 
   acorn-import-phases@1.0.4(acorn@8.16.0):
     dependencies:
@@ -18034,14 +18032,17 @@ snapshots:
     dependencies:
       acorn: 8.16.0
 
+  acorn-jsx@5.3.2(acorn@8.18.0):
+    dependencies:
+      acorn: 8.18.0
+
   acorn-walk@8.3.5:
     dependencies:
       acorn: 8.16.0
 
   acorn@8.16.0: {}
 
-  acorn@8.18.0:
-    optional: true
+  acorn@8.18.0: {}
 
   address@1.2.2: {}
 
@@ -18054,7 +18055,6 @@ snapshots:
       debug: 4.4.3(supports-color@8.1.1)
     transitivePeerDependencies:
       - supports-color
-    optional: true
 
   agent-base@7.1.4: {}
 
@@ -19130,16 +19130,13 @@ snapshots:
     dependencies:
       css-tree: 2.2.1
 
-  cssom@0.3.8:
-    optional: true
+  cssom@0.3.8: {}
 
-  cssom@0.5.0:
-    optional: true
+  cssom@0.5.0: {}
 
   cssstyle@2.3.0:
     dependencies:
       cssom: 0.3.8
-    optional: true
 
   csstype@3.2.3: {}
 
@@ -19305,7 +19302,6 @@ snapshots:
       abab: 2.0.6
       whatwg-mimetype: 3.0.0
       whatwg-url: 11.0.0
-    optional: true
 
   data-view-buffer@1.0.2:
     dependencies:
@@ -19343,8 +19339,7 @@ snapshots:
 
   decamelize@4.0.0: {}
 
-  decimal.js@10.6.0:
-    optional: true
+  decimal.js@10.6.0: {}
 
   decode-named-character-reference@1.3.0:
     dependencies:
@@ -19502,7 +19497,6 @@ snapshots:
   domexception@4.0.0:
     dependencies:
       webidl-conversions: 7.0.0
-    optional: true
 
   domhandler@4.3.1:
     dependencies:
@@ -19735,7 +19729,7 @@ snapshots:
   esast-util-from-js@2.0.1:
     dependencies:
       '@types/estree-jsx': 1.0.5
-      acorn: 8.16.0
+      acorn: 8.18.0
       esast-util-from-estree: 2.0.0
       vfile-message: 4.0.3
 
@@ -19818,7 +19812,6 @@ snapshots:
       esutils: 2.0.3
     optionalDependencies:
       source-map: 0.6.1
-    optional: true
 
   eslint-compat-utils@0.5.1(eslint@9.39.4(jiti@2.6.1)):
     dependencies:
@@ -19944,8 +19937,7 @@ snapshots:
       acorn-jsx: 5.3.2(acorn@8.16.0)
       eslint-visitor-keys: 4.2.1
 
-  esprima@4.0.1:
-    optional: true
+  esprima@4.0.1: {}
 
   esquery@1.7.0:
     dependencies:
@@ -20769,7 +20761,6 @@ snapshots:
   html-encoding-sniffer@3.0.0:
     dependencies:
       whatwg-encoding: 2.0.0
-    optional: true
 
   html-escaper@2.0.2: {}
 
@@ -20873,7 +20864,6 @@ snapshots:
       debug: 4.4.3(supports-color@8.1.1)
     transitivePeerDependencies:
       - supports-color
-    optional: true
 
   http-proxy-agent@7.0.2:
     dependencies:
@@ -20913,7 +20903,6 @@ snapshots:
       debug: 4.4.3(supports-color@8.1.1)
     transitivePeerDependencies:
       - supports-color
-    optional: true
 
   https-proxy-agent@7.0.6:
     dependencies:
@@ -21168,8 +21157,7 @@ snapshots:
     dependencies:
       isobject: 3.0.1
 
-  is-potential-custom-element-name@1.0.1:
-    optional: true
+  is-potential-custom-element-name@1.0.1: {}
 
   is-promise@4.0.0: {}
 
@@ -21932,7 +21920,6 @@ snapshots:
       - bufferutil
       - supports-color
       - utf-8-validate
-    optional: true
 
   jsesc@3.1.0: {}
 
@@ -22630,8 +22617,8 @@ snapshots:
 
   micromark-extension-mdxjs@3.0.0:
     dependencies:
-      acorn: 8.16.0
-      acorn-jsx: 5.3.2(acorn@8.16.0)
+      acorn: 8.18.0
+      acorn-jsx: 5.3.2(acorn@8.18.0)
       micromark-extension-mdx-expression: 3.0.1
       micromark-extension-mdx-jsx: 3.0.2
       micromark-extension-mdx-md: 2.0.0
@@ -23017,8 +23004,7 @@ snapshots:
       schema-utils: 3.3.0
       webpack: 5.104.1(clean-css@5.3.3)(cssnano@6.1.2(postcss@8.5.26))(html-minifier-terser@7.2.0)(postcss@8.5.26)
 
-  nwsapi@2.2.27:
-    optional: true
+  nwsapi@2.2.27: {}
 
   object-assign@4.1.1: {}
 
@@ -23916,7 +23902,6 @@ snapshots:
   psl@1.15.0:
     dependencies:
       punycode: 2.3.1
-    optional: true
 
   pump@3.0.3:
     dependencies:
@@ -23948,8 +23933,7 @@ snapshots:
 
   query-selector-shadow-dom@1.0.1: {}
 
-  querystringify@2.2.0:
-    optional: true
+  querystringify@2.2.0: {}
 
   queue-microtask@1.2.3: {}
 
@@ -24741,7 +24725,6 @@ snapshots:
   saxes@6.0.0:
     dependencies:
       xmlchars: 2.2.0
-    optional: true
 
   scheduler@0.19.1:
     dependencies:
@@ -24962,7 +24945,7 @@ snapshots:
 
   shallowequal@1.1.0: {}
 
-  shared@file:apps/shared(53b845d219dd3d427f2b2904432fc736):
+  shared@file:apps/shared(1058894300e019a1d7f5e891179780ae):
     dependencies:
       '@cfworker/json-schema': 4.1.1
       '@dnd-kit/core': 6.1.0(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
@@ -24981,11 +24964,9 @@ snapshots:
       clsx: 2.1.1
       d3: 7.9.0
       dagre: 0.8.5
-      dompurify: 3.4.17
       elkjs: 0.9.3
       es-module-lexer: 1.7.0
       fuzzysort: 3.1.0
-      html-react-parser: 5.2.15(@types/react@18.3.31)(react@18.3.1)
       i18next: 23.11.5
       immer: 9.0.21
       is-hotkey: 0.2.0
@@ -25403,8 +25384,7 @@ snapshots:
       picocolors: 1.1.1
       sax: 1.6.1
 
-  symbol-tree@3.2.4:
-    optional: true
+  symbol-tree@3.2.4: {}
 
   sync-child-process@1.0.2:
     dependencies:
@@ -25494,7 +25474,7 @@ snapshots:
   terser@5.48.0:
     dependencies:
       '@jridgewell/source-map': 0.3.11
-      acorn: 8.16.0
+      acorn: 8.18.0
       commander: 2.20.3
       source-map-support: 0.5.21
 
@@ -25561,14 +25541,12 @@ snapshots:
       punycode: 2.3.1
       universalify: 0.2.0
       url-parse: 1.5.10
-    optional: true
 
   tr46@0.0.3: {}
 
   tr46@3.0.0:
     dependencies:
       punycode: 2.3.1
-    optional: true
 
   tree-changes@0.11.3:
     dependencies:
@@ -25839,8 +25817,7 @@ snapshots:
 
   universal-user-agent@7.0.3: {}
 
-  universalify@0.2.0:
-    optional: true
+  universalify@0.2.0: {}
 
   universalify@2.0.1: {}
 
@@ -25915,7 +25892,6 @@ snapshots:
     dependencies:
       querystringify: 2.2.0
       requires-port: 1.0.0
-    optional: true
 
   use-composed-ref@1.4.0(@types/react@18.3.31)(react@18.3.1):
     dependencies:
@@ -26051,7 +26027,6 @@ snapshots:
   w3c-xmlserializer@4.0.0:
     dependencies:
       xml-name-validator: 4.0.0
-    optional: true
 
   walker@1.0.8:
     dependencies:
@@ -26078,8 +26053,7 @@ snapshots:
 
   webidl-conversions@3.0.1: {}
 
-  webidl-conversions@7.0.0:
-    optional: true
+  webidl-conversions@7.0.0: {}
 
   webpack-bundle-analyzer@4.10.2:
     dependencies:
@@ -26322,14 +26296,12 @@ snapshots:
   whatwg-encoding@2.0.0:
     dependencies:
       iconv-lite: 0.6.3
-    optional: true
 
   whatwg-encoding@3.1.1:
     dependencies:
       iconv-lite: 0.6.3
 
-  whatwg-mimetype@3.0.0:
-    optional: true
+  whatwg-mimetype@3.0.0: {}
 
   whatwg-mimetype@4.0.0: {}
 
@@ -26337,7 +26309,6 @@ snapshots:
     dependencies:
       tr46: 3.0.0
       webidl-conversions: 7.0.0
-    optional: true
 
   whatwg-url@5.0.0:
     dependencies:
@@ -26477,8 +26448,7 @@ snapshots:
     dependencies:
       sax: 1.6.1
 
-  xml-name-validator@4.0.0:
-    optional: true
+  xml-name-validator@4.0.0: {}
 
   xml2js@0.5.0:
     dependencies:
@@ -26487,8 +26457,7 @@ snapshots:
 
   xmlbuilder@11.0.1: {}
 
-  xmlchars@2.2.0:
-    optional: true
+  xmlchars@2.2.0: {}
 
   xtend@4.0.2: {}
 

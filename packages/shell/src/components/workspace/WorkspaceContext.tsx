@@ -42,6 +42,7 @@ import { resetRemote, setDescriptorInvalidator, isDevPreviewPage, previewLockedA
 import { getAppVersionOverride, clearAppVersionOverride } from '../../util/versionOverride';
 import { LAUNCH_PARAMS_STATE_KEY, launchKeysOf, launchSearch } from '../../util/launchParams';
 import { sessionScopedStore } from '../../util/devGate';
+import { awaitsSubscription } from '../../util/appServing';
 import { SHELL_API_VERSION } from '../../apiver';
 
 // =============================================================================
@@ -456,6 +457,13 @@ export const WorkspaceProvider: React.FC<IWorkspaceProviderProps> = ({ apps, wor
 		const entry = apps.find((a) => a.id === appId);
 		if (!entry) { return false; }
 
+		// Subscription gate: the server withholds a subscription app's bundle
+		// until the organization subscribes, answering like a missing app. Do
+		// not ask for it: nothing is recorded as failed, the layout opens
+		// checkout, and the load runs when the account push says the app is
+		// served (the auto-load effect re-runs on every manifest change).
+		if (awaitsSubscription(entry)) { return false; }
+
 		// Forward-compat gate: an app stamped with a NEWER shell-api version
 		// than this shell provides would load, then hit undefined API members
 		// at runtime. Fail fast with a clear message instead. (shellApiVersion
@@ -610,6 +618,25 @@ export const WorkspaceProvider: React.FC<IWorkspaceProviderProps> = ({ apps, wor
 		return () => setDescriptorInvalidator(null);
 	}, [invalidateDescriptor]);
 
+	// An app that BECOMES served (the account push after a checkout flips a
+	// subscription app to subscribed) starts clean: a load that failed while
+	// the server was withholding its bundle is forgotten, and the remote's
+	// half-initialized container is torn down, so the auto-load below fetches
+	// it fresh without a page reload. Declared before that effect so it runs
+	// first in the same commit.
+	const withheldRef = useRef<Set<string>>(new Set());
+	useEffect(() => {
+		const withheld = new Set(apps.filter((a) => awaitsSubscription(a)).map((a) => a.id));
+		for (const appId of withheldRef.current) {
+			if (withheld.has(appId)) continue;
+			const entry = apps.find((a) => a.id === appId);
+			if (!entry) continue;
+			if (failedSetRef.current.delete(appId) && entry.moduleId) resetRemote(entry.moduleId);
+			setAppLoadErrors((prev) => { if (!prev[appId]) return prev; const next = { ...prev }; delete next[appId]; return next; });
+		}
+		withheldRef.current = withheld;
+	}, [apps]);
+
 	// Load the active app's descriptor once workspace state is ready
 	// (seeded is enough — don't wait for the full disk load)
 	useEffect(() => {
@@ -648,6 +675,19 @@ export const WorkspaceProvider: React.FC<IWorkspaceProviderProps> = ({ apps, wor
 			// the launch parameters in the URL) lands BEFORE the app commits,
 			// so the app reads its parameters when it mounts.
 			if (loadedAppsRef.current[resolved]) {
+				pushAppHistory(resolved, launchParams);
+				switchApp(resolved);
+				persistActiveApp(resolved);
+				return;
+			}
+
+			// A subscription app the organization has not subscribed to has no
+			// bundle to load (the server withholds it). Switch to it anyway:
+			// the layout's subscription gate opens checkout for the active
+			// app, and the app loads when the account push says it is served.
+			// A load-before-switch here could only end in a false "failed to
+			// load".
+			if (awaitsSubscription(entry)) {
 				pushAppHistory(resolved, launchParams);
 				switchApp(resolved);
 				persistActiveApp(resolved);

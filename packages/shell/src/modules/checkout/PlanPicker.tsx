@@ -23,6 +23,8 @@
 
 import React, { useState, useMemo, useCallback, useEffect, type CSSProperties } from 'react';
 import type { CheckoutPlan, PlanAction } from './types';
+import { planTrialDays, trialHeadline, trialTerms } from './trial';
+import { StatusBadge } from '../../components/status-badge/StatusBadge';
 
 // =============================================================================
 // HELPERS
@@ -214,6 +216,22 @@ const S = {
 		fontWeight: 700,
 		color: 'var(--rr-text-primary)',
 		margin: '4px 0 0',
+	} as CSSProperties,
+
+	/** The trial block under the price: the badge, then its terms. */
+	cardTrial: {
+		display: 'flex',
+		flexDirection: 'column',
+		alignItems: 'center',
+		gap: 4,
+		marginTop: 8,
+	} as CSSProperties,
+
+	/** What follows the trial (price, card, how to avoid the charge). */
+	cardTrialTerms: {
+		fontSize: 11,
+		lineHeight: 1.4,
+		color: 'var(--rr-text-secondary)',
 	} as CSSProperties,
 
 	cardInterval: {
@@ -670,6 +688,13 @@ export const PlanPicker: React.FC<PlanPickerProps> = ({
 								) : cardImageSrc ? (
 									<div style={S.cardInterval} aria-hidden="true">&#160;</div>
 								) : null}
+								{/* A free trial, plainly: its length, the price after, the card, the way out */}
+								{planTrialDays(plan) > 0 && (
+									<div style={S.cardTrial}>
+										<StatusBadge variant="info">{trialHeadline(planTrialDays(plan))}</StatusBadge>
+										<div style={S.cardTrialTerms}>{trialTerms(`${planAmount(plan)}${plan.interval === 'month' ? '/mo' : plan.interval === 'year' ? '/yr' : ''}`)}</div>
+									</div>
+								)}
 							</div>
 
 							{/* Optional decorative image (host-supplied) */}

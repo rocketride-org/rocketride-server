@@ -134,8 +134,8 @@ def test_avoid_mocks_is_part_of_the_content_identity():
     assert content_hash(**parts) != content_hash(**parts, avoid_mocks=True)
 
     def facts(provider, stored):
-        """A one-line catalog stand-in: every component resolves to its stored config, a door source."""
-        return stored, ('source', 'webhook')
+        """A one-line catalog stand-in: every component resolves to its stored config, a request source."""
+        return stored, 'request'
 
     spec = {'components': [{'id': 'a', 'provider': 'webhook', 'config': {}}], 'source': 'a'}
     plain = engine_content(spec, 'a', facts)
@@ -149,7 +149,8 @@ def test_configuration_is_out_of_the_engine_key_and_kept_for_the_control():
     from ai.modules.task.engine_key import engine_content
 
     def facts(provider, stored):
-        return {'provider': provider, **stored}, ('source', 'webhook')
+        """A catalog stand-in: the provider stamped on the stored config, a request source."""
+        return {'provider': provider, **stored}, 'request'
 
     spec = {
         'source': 'a',

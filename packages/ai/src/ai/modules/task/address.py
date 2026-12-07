@@ -229,6 +229,42 @@ def validate_pipe_name(value: Any, field: str = 'project_id') -> Address:
     return Address(validate_segment(developer_id, 'developerId'), validate_segment(pipe_id, field), None)
 
 
+def validate_app_id(value: Any, field: str = 'appId') -> str:
+    """
+    Require ``value`` to be an app's REGISTRY name: ``developerId.slug``.
+
+    The id a spec call names its app by (``appId`` on ``execute`` and
+    ``rrext_submit``). It is the full registry name, the developer namespace
+    first: the namespace is what the spec runs under and what names the
+    publisher, so a bare slug says neither and is refused. Every segment is
+    held to the address grammar, because the first one becomes the first
+    segment of the run's address and the whole id enters the control's index
+    key and the usage key. The grammar is the whole check: the id is
+    attribution, not a grant (the caller pays as without it), so whether
+    such an app exists is never asked here.
+
+    Args:
+        value: The candidate app id.
+        field: What the value is, for the error.
+
+    Returns:
+        The validated app id.
+
+    Raises:
+        TaskError: ``TASK_INVALID_ARGUMENT`` unless the value is two or more
+            dot-separated address segments.
+    """
+    if not isinstance(value, str) or value.count('.') < 1:
+        raise TaskError(
+            TaskError.INVALID_ARGUMENT,
+            f'{field} {value!r} is not an app id: expected developerId.appSlug',
+            field=field,
+        )
+    for segment in value.split('.'):
+        validate_segment(segment, field)
+    return value
+
+
 def parse_address(address: Any) -> Address:
     """
     Split an address into its 2 or 3 segments.

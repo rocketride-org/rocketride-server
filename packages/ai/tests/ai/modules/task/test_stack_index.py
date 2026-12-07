@@ -232,7 +232,8 @@ def test_engine_content_orders_configs_by_the_engines_stack(stub_binding):
     """The control's config follows the engine's stack; the engine key is built on the shape hash, which ignores the ids."""
 
     def facts(provider, stored):
-        return dict(stored), ('source', 'webhook')
+        """A catalog stand-in: every component resolves to its stored config, a request source."""
+        return dict(stored), 'request'
 
     spec = _pipeline(instructions=['dry'])
     spec['components'].reverse()

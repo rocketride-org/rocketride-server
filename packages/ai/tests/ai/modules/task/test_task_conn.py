@@ -69,6 +69,7 @@ def _make_conn(
         its attributes.
     """
     conn = TaskConn.__new__(TaskConn)
+    conn._task_order = asyncio.Lock()
     conn._connection_id = connection_id
     conn._client_ip = '127.0.0.1'
     conn._authenticated = authenticated

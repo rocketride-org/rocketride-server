@@ -46,22 +46,35 @@ import type { BuiltinToolServices } from 'shared/tools/core';
 import { registerBuiltinTools } from 'shared/tools/builtins';
 import { appdevFrames } from '../preview/session/appdevFrames';
 import { BxExport, useSidebarCollapsed, useSidebarActiveView } from 'shell';
-import type { ProjectEntry } from 'shared/tools/pipelines/sidebar/types';
+import type { ProjectEntry, TaskRunRef } from 'shared/tools/pipelines/sidebar/types';
+import { controlIdOfRun } from 'shared/tools/pipelines/sidebar/taskFold';
+import { play } from 'shared/tools/pipelines/playClient';
+import { developerStateOf } from 'shared/tools/pipelines/developerRequired';
+import { getSourceComponents } from 'shared/tools/pipelines/utils/parse';
+import { NOTHING_TO_RESTART, restartOfferOf, restartSource } from 'shared/tools/pipelines/envChanged';
+import type { IRestartOffer } from 'shared/tools/pipelines/envChanged';
+import { RestartOfferMessage } from 'shared/tools/pipelines/components/RestartOfferMessage';
+import { authOfferOf, openSettingsAt } from 'shared/tools/pipelines/authRequired';
+import { AuthRequiredMessage } from 'shared/tools/pipelines/components/AuthRequiredMessage';
 import { defaultStoreBlock } from 'rocketride';
+import type { PipelineConfig } from 'rocketride';
 import type { SidebarMode, ToolTabsSidebar } from 'shared/tools/core/chrome/types';
 import type { AppListItem } from 'shared/tools/appdev/sidebarTypes';
 import { useDevToolPins } from '../devtools/devToolPins';
 import { getSidebarPeer, getToolChannel } from '../devtools/peer';
 import DevToolMount from '../devtools/DevToolMount';
 import { isPipelineFile, pipelineExtension } from '../workspace/projectStore';
-import { createProjectVfs } from '../workspace/projectVfs';
+import { createProjectVfs, pipelineViewPath } from '../workspace/projectVfs';
 import { ensurePipeReadme } from '../pipelines/scaffoldPipe';
 import { getWorkspaceVfs, storePathToVirtual } from '../workspace/vfs/workspace';
+import { renameWithTabs } from '../workspace/vfs/openWorkspaceFile';
 import { scopedFileSystem } from 'shared/modules/vfs/scopedFileSystem';
 import { downloadJson } from '../../utils/downloadFile';
 import { scanApps } from '../preview/session/appStore';
 import { INTRO_PAGES } from 'shared/tools/introCatalog';
 import type { IntroMode } from 'shared/tools/introCatalog';
+import { holdConfirm } from './confirmSlot';
+import type { ConfirmResolver } from './confirmSlot';
 
 // A TOOL IS AN APP: the builtin tools register once per realm; this host's
 // sidebar renders them by iterating the registry.
@@ -121,17 +134,22 @@ const SidebarProvider: React.FC = () => {
 	const refreshCountRef = useRef(0);
 
 	// Confirmation dialog — resolve ref avoids state-update cascades
-	const confirmResolveRef = useRef<((v: boolean) => void) | null>(null);
+	const confirmResolveRef = useRef<ConfirmResolver | null>(null);
 	const [confirmState, setConfirmState] = useState<{
 		title: string;
-		message: string;
+		message: ReactNode;
 		confirmLabel: string;
 	} | null>(null);
 
-	/** Show a confirm dialog and return a promise that resolves to true/false. */
-	const showConfirm = useCallback((title: string, message: string, confirmLabel = 'Delete'): Promise<boolean> => {
+	/**
+	 * Show a confirm dialog (its message text or markup) and return a promise that resolves to true/false.
+	 * A confirmation still pending when another replaces the dialog resolves to false (cancelled).
+	 */
+	const showConfirm = useCallback((title: string, message: ReactNode, confirmLabel = 'Delete'): Promise<boolean> => {
+		// The dialog renders from state; its resolver waits in a ref until a choice settles it,
+		// and the one it displaces is answered as cancelled so its caller does not wait forever
 		return new Promise((resolve) => {
-			confirmResolveRef.current = resolve;
+			holdConfirm(confirmResolveRef, resolve);
 			setConfirmState({ title, message, confirmLabel });
 		});
 	}, []);
@@ -179,7 +197,9 @@ const SidebarProvider: React.FC = () => {
 								path,
 								type: 'file',
 								projectId: pipeline?.project_id,
-								sources: (pipeline?.components ?? []).filter((c: any) => c.type === 'source').map((c: any) => ({ id: c.id, name: c.name ?? c.id, provider: c.provider })),
+								...(typeof pipeline?.name === 'string' && pipeline.name.trim() ? { name: pipeline.name.trim() } : {}),
+								// The sources are the components whose config says mode: "Source"
+								sources: Array.isArray(pipeline?.components) ? getSourceComponents(pipeline).map((c) => ({ id: c.id, name: c.name ?? c.id, provider: c.provider })) : [],
 							});
 						} catch {
 							out.push({ path, type: 'file' });
@@ -284,21 +304,7 @@ const SidebarProvider: React.FC = () => {
 						const dir = path.includes('/') ? path.substring(0, path.lastIndexOf('/')) : '';
 						const ext = pipelineExtension(path);
 						const newPath = dir ? `${dir}/${newName}${ext}` : `${newName}${ext}`;
-						if (newPath !== path) {
-							await projectVfs.rename(path, newPath);
-							// Update open editor tabs: close old, reopen at new path
-							const docs = getDocs();
-							if (docs) {
-								const st = docs.getState();
-								// A folder rename moves every open descendant too —
-								// match at path-segment boundaries only.
-								const affected = Object.entries(st.editors)
-									.filter(([, ed]) => ed.documentUri === path || ed.documentUri.startsWith(`${path}/`));
-								const reopen = new Set(affected.map(([, ed]) => newPath + ed.documentUri.slice(path.length)));
-								for (const [eid] of affected) docs.closeEditor(eid);
-								for (const uri of reopen) await docs.openDocument(uri);
-							}
-						}
+						if (newPath !== path) await renameWithTabs(getWorkspaceVfs(), getDocs(), pipelineViewPath(path), pipelineViewPath(newPath));
 						break;
 					}
 					case 'delete': {
@@ -347,7 +353,7 @@ const SidebarProvider: React.FC = () => {
 						try {
 							await ensurePipeReadme(file, file.slice(file.lastIndexOf('/') + 1, -'.pipe'.length));
 						} catch (err) {
-							console.error('[SidebarProvider] starter README failed:', err);
+							console.log('[SidebarProvider] starter README failed:', err);
 							setActionError(`"${file}" was created, but its starter README could not be written: ${err instanceof Error ? err.message : String(err)}`);
 						}
 						break;
@@ -356,7 +362,7 @@ const SidebarProvider: React.FC = () => {
 				refresh();
 			} catch (err) {
 				// Constant format string (SAST rule): the action rides as an arg.
-				console.error('[SidebarProvider] action failed:', action, err);
+				console.log('[SidebarProvider] action failed:', action, err);
 				// The user asked for this action; a refusal (a bundle that already
 				// exists, a failed rename) is told in the dialog, not only logged.
 				setActionError(err instanceof Error ? err.message : String(err));
@@ -379,7 +385,7 @@ const SidebarProvider: React.FC = () => {
 				const filename = path.split('/').pop() ?? 'pipeline.pipe';
 				downloadJson(filename, pipeline);
 			} catch (err) {
-				console.error('[SidebarProvider] export failed:', err);
+				console.log('[SidebarProvider] export failed:', err);
 			}
 		},
 		[client, projectVfs]
@@ -391,55 +397,125 @@ const SidebarProvider: React.FC = () => {
 	const { settings: workspaceSettings } = useWorkspace();
 
 	/**
+	 * Shows the restart offer of a Play the server refused because the live
+	 * control runs with other environment values, and restarts the source
+	 * with the saved pipeline when the user chooses it.
+	 *
+	 * @param offer - The offer (restartOfferOf).
+	 * @param projectId - The pipeline's project id.
+	 * @param sourceId - The source the Play was for.
+	 * @param pipeline - The pipeline as saved.
+	 */
+	const offerRestart = useCallback(
+		async (offer: IRestartOffer, projectId: string, sourceId: string, pipeline: Record<string, unknown>): Promise<void> => {
+			// Step 1: the shell's confirm, the changed variables listed beneath the
+			// message (an older server's own words instead), as the editor's offer shows them
+			const confirmed = await showConfirm(offer.title, <RestartOfferMessage offer={offer} />, offer.confirmLabel);
+			if (!confirmed || !client) return;
+
+			// Step 2: restart; a control that stopped meanwhile has nothing to
+			// restart (Play is the way on), and a refusal is the error dialog
+			try {
+				if (!(await restartSource(client, projectId, sourceId, pipeline))) setActionError(NOTHING_TO_RESTART);
+			} catch (err) {
+				setActionError(err instanceof Error ? err.message : String(err));
+			}
+		},
+		[client, showConfirm]
+	);
+
+	/**
 	 * Handles run/stop actions on source components.
 	 */
 	const handleSourceAction = useCallback(
-		async (action: 'run' | 'stop', filePath: string, sourceId: string, projectId?: string) => {
+		async (action: 'run' | 'stop', filePath: string, sourceId: string, projectId?: string, run?: TaskRunRef) => {
 			if (!client || !isConnected) return;
 			if (action === 'run' && filePath) {
+				// The pipeline and its name, kept for the restart offer a refused Play makes:
+				// its own `name` once read, the file name only while it has none
+				let name =
+					filePath
+						.split('/')
+						.pop()
+						?.replace(/\.pipe$/, '') ?? filePath;
+				let pipeline: Record<string, unknown> | undefined;
 				try {
 					// D1: a run executes what is SAVED to the workspace (staged
 					// included) — the view, not necessarily the server copy.
-					const pipeline = JSON.parse(String(await projectVfs.read(filePath)));
-					const name =
-						filePath
-							.split('/')
-							.pop()
-							?.replace(/\.pipe$/, '') ?? filePath;
+					pipeline = JSON.parse(String(await projectVfs.read(filePath))) as Record<string, unknown>;
+					if (typeof pipeline.name === 'string' && pipeline.name.trim()) name = pipeline.name.trim();
 					const rawTrace = workspaceSettings['rocketride.pipeBuilder.pipelineTraceLevel'];
 					const traceLevel = rawTrace === 'none' || rawTrace === 'metadata' || rawTrace === 'summary' || rawTrace === 'full' ? rawTrace : 'full';
-					await client.use({ pipeline, source: sourceId, name, pipelineTraceLevel: traceLevel });
+					// The developer's own pipeline, run as VS Code runs it: the shared
+					// client stamps no appId, so the run carries the account's developer
+					// id. An organization with none has no name to run under: Play
+					// starts nothing there and the error dialog says where the id
+					// is registered (play)
+					const shared = ConnectionManager.getInstance().getClient();
+					const account = developerStateOf((shared ?? client).getAccountInfo());
+					const runPipeline = pipeline as unknown as PipelineConfig;
+					await play({
+						appClient: client,
+						sharedClient: shared,
+						developerId: account.developerId,
+						start: (runner) => runner.use({ pipeline: runPipeline, source: sourceId, name, pipelineTraceLevel: traceLevel }),
+					});
 				} catch (err) {
+					// A Play refused because the live control runs with other
+					// environment values offers the restart that applies them
+					const offer = restartOfferOf(err, name);
+					if (offer && pipeline) {
+						await offerRestart(offer, typeof pipeline.project_id === 'string' ? pipeline.project_id : '', sourceId, pipeline);
+						return;
+					}
+					// Nodes with no connection to use offer Settings where the
+					// connections are chosen (the one action), the nodes listed
+					const auth = authOfferOf(err, name);
+					if (auth) {
+						if (await showConfirm(auth.title, <AuthRequiredMessage offer={auth} />, auth.confirmLabel)) openSettingsAt(ConnectionManager.getInstance(), auth.section);
+						return;
+					}
+					// Any other failure is the error dialog
 					setActionError(err instanceof Error ? err.message : String(err));
 				}
 			} else if (action === 'stop' && projectId) {
 				try {
-					const token = await client.getTaskToken({ projectId, source: sourceId });
+					// The run the row names (its control id), never whichever run
+					// project and source would select for the caller (controlIdOfRun)
+					const token = await controlIdOfRun((pid, source) => client.getTaskToken({ projectId: pid, source }), projectId, sourceId, run);
 					if (token) await client.terminate(token);
 				} catch (err) {
 					setActionError(err instanceof Error ? err.message : String(err));
 				}
 			}
 		},
-		[client, isConnected, projectVfs, workspaceSettings]
+		[client, isConnected, projectVfs, workspaceSettings, offerRestart, showConfirm]
 	);
 
 	/**
 	 * Opens a read-only status view for a task that has no local .pipe file.
 	 * Fetches the real pipeline config from the running task so the designer
 	 * renders the full component graph (same approach as VS Code's StatusProvider).
+	 * The task is the one the row names: its control id selects the pipeline,
+	 * and its address and control id the document. Two runs of one project
+	 * and source (two developers' pipelines) are two documents, and so are
+	 * two controls at one address (a pinned and an unpinned run can hold
+	 * different pipelines): opened under one URI, the second would only
+	 * focus the first one's graph.
 	 */
 	const handleOpenUnknownTask = useCallback(
-		async (projectId: string, sourceId: string, displayName: string) => {
+		async (projectId: string, sourceId: string, displayName: string, run?: TaskRunRef) => {
 			const docs = getDocs();
 			if (!docs || !client) return;
 
-			const uri = `pipeline:${projectId}.${sourceId}`;
+			// The same key the VS Code viewer uses (`task:<address>#<controlId>`);
+			// a row that names no control keeps the key of its task
+			const uri = `pipeline:${run?.address ?? `${projectId}.${sourceId}`}${run?.controlId ? `#${run.controlId}` : ''}`;
 
 			// Fetch the real pipeline from the running task
 			let pipeline: any;
 			try {
-				const token = await client.getTaskToken({ projectId, source: sourceId });
+				const token = await controlIdOfRun((pid, source) => client.getTaskToken({ projectId: pid, source }), projectId, sourceId, run);
 				if (token) pipeline = await client.getTaskPipeline(token);
 			} catch {
 				// Fetch failed — fall back to a minimal stub

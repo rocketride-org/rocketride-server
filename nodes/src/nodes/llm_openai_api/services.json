@@ -50,8 +50,9 @@
 	"description": [
 		"A component that connects to any OpenAI-compatible API endpoint for language model ",
 		"inference. Supports custom base URLs for providers like Featherless, Together, Groq, ",
-		"Ollama, LM Studio, and any other OpenAI SDK-compatible service. Configure with your ",
-		"provider's base URL, API key, and model name."
+		"Ollama, LM Studio, vLLM, and any other OpenAI SDK-compatible service, your own server ",
+		"included. Choose an OpenAI-compatible connection (the server's URL and its API key) and ",
+		"set the model name."
 	],
 	//
 	// Optional:
@@ -77,21 +78,10 @@
 	// Optional:
 	//		Local property definitions. The model is a free-text id: this node
 	//		reaches any OpenAI-compatible endpoint, so there is no catalog to
-	//		select from. Every leaf is stored flat.
+	//		select from. Every leaf is stored flat. The server's URL and its key
+	//		are the connection's (see "credentials"), not the node's.
 	//
 	"propertyDefinitions": {
-		"llm_openai_api.apikey": {
-			"base": "llm.cloud.apikey",
-			"description": "API key of the OpenAI-compatible provider",
-			"env": "ROCKETRIDE_LLM_OPENAI_API_APIKEY",
-			"required": false
-		},
-		"llm_openai_api.base_url": {
-			"type": "string",
-			"title": "Base URL",
-			"description": "API base URL (e.g. https://api.featherless.ai/v1)",
-			"default": ""
-		},
 		"llm_openai_api.model": {
 			"param": true,
 			"tool": false,
@@ -127,18 +117,32 @@
 		"llm_openai_api.model",
 		"llm_openai_api.modelTotalTokens",
 		"llm_openai_api.modelOutputTokens",
-		"llm_openai_api.apikey",
-		"llm_openai_api.base_url",
 		"llm_openai_api.temperature"
 	],
 	//
 	// Optional:
-	//		Test configuration for automated node testing. "profiles" lists
-	//		values of the "model" selector; the framework writes the selected one
-	//		at "model" and the mock credentials at their paths.
+	//		The connection this node reaches its server with: a keyring
+	//		connection of the shared "openai_compatible" type
+	//		(core/services.credentials.json), which holds the server's URL (its
+	//		OpenAI API base, such as https://api.featherless.ai/v1 or a server of
+	//		your own) and its API key. The node's config names none and holds no
+	//		key: each level (a person, a team, the workspace) chooses a
+	//		connection for the node, and the egress proxy sends each request to
+	//		the connection's URL with its key written in.
+	//
+	"credentials": { "type": "openai_compatible" },
+	//
+	// Optional:
+	//		Test configuration for automated node testing. The node has no model
+	//		selector, so "config" names the model. "connection" is the
+	//		connection the test adds to the keyring and chooses for the node:
+	//		its fields and secret fields, as rrext_credentials create takes them.
 	//
 	"test": {
 		"profiles": ["custom"],
+		"config": { "model": "mock-model" },
+		// A dummy server and key: the mocked SDK sends nothing
+		"connection": { "fields": { "url": "https://llm.example.com/v1" }, "secretFields": { "apikey": "sk-mock-placeholder-for-tests" } }, // gitleaks:allow
 		"outputs": ["answers"],
 		"cases": [
 			{
@@ -156,11 +160,16 @@
 		"profiles": {
 			"custom": {
 				"model": "",
-				"base_url": "",
-				"modelTotalTokens": 32768,
-				"apikey": ""
+				"modelTotalTokens": 32768
 			}
 		},
-		"dropped": []
+		"dropped": ["apikey", "base_url"],
+		// The server a pipe used is the connection's now: it is named, so the connection is made for it
+		"warn": [
+			{
+				"key": "base_url",
+				"message": "this pipe used the server {value}: choose an OpenAI-compatible connection to that server in Settings > Agent Connections"
+			}
+		]
 	}
 }

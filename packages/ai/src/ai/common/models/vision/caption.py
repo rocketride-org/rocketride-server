@@ -32,6 +32,7 @@ Caption: image captioning loader + facade (vision family).
   model identity; ``task`` (caption granularity) is per-request.
 """
 
+import contextvars
 import io
 import logging
 import os
@@ -39,10 +40,11 @@ import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
-from ai.web.metrics import metrics
+from ai.web.metrics import _metrics  # the engine's own reference, never the public name (R389)
 from ai.common.utils.image_utils import image_to_bytes
 from ai.common.utils.cuda_utils import pick_torch_device, pick_torch_dtype, model_gpu_gb
 from ..base import BaseLoader, get_model_server_address, ModelClient
+from ..shared import NO_LOCK, SharedModel, acquire
 
 logger = logging.getLogger('rocketlib.models.caption')
 
@@ -242,6 +244,10 @@ class CaptionerLoader(BaseLoader):
 class Captioner:
     """User-facing image captioner. Model server when --modelserver is set, else local."""
 
+    # Its use of the shared local weights, and their inference lock (none under a model server)
+    _shared: Optional[SharedModel] = None
+    lock: Any = NO_LOCK
+
     def __init__(
         self,
         model_name: str = DEFAULT_MODEL,
@@ -274,9 +280,16 @@ class Captioner:
             self._metadata = self._client.metadata
         else:
             self._client = None
-            self._bundle, self._metadata, _ = CaptionerLoader.load(
-                model_name, device=device if device != 'server' else None, revision=revision, **kwargs
+            self._shared = acquire(
+                CaptionerLoader,
+                model_name,
+                device=device if device != 'server' else None,
+                revision=revision,
+                **kwargs,
+                owner=self,
             )
+            self._bundle, self._metadata = self._shared.model, self._shared.metadata
+            self.lock = self._shared.lock
 
     def caption(self, image: Any, task: Optional[str] = None) -> str:
         """Return a caption string for one image.
@@ -292,7 +305,7 @@ class Captioner:
             raise ValueError('Image must not be None')
 
         task = self.task if task is None else task
-        metrics.counter('gpu_inference_count', 1)
+        _metrics._count_engine('gpu_inference_count', 1)
 
         from PIL import Image
         from ai.common.image.dense_resize import resize_for_inference
@@ -326,14 +339,25 @@ class Captioner:
         """
         result: List[Optional[str]] = [None]
         error: List[Optional[BaseException]] = [None]
+        # The request this call works for, read here: on a request step's
+        # thread the engine's step mark wins over any context node code runs
+        # this call in (one captured under another request), and the worker
+        # is a step of that request, so its GPU time lands there alone (R389)
+        request = _metrics._current()
 
         def _work():
+            step = _metrics._begin_step(request) if request is not None else None
             try:
                 result[0] = self._infer_local(image, task)
             except BaseException as exc:  # propagated to the caller after join
                 error[0] = exc
+            finally:
+                if step is not None:
+                    _metrics._end_step(step)
 
-        worker = threading.Thread(target=_work, daemon=True)
+        # The worker runs in a copy of this context: the request it works for
+        # rides it, so the GPU time _infer_local books lands on that request
+        worker = threading.Thread(target=contextvars.copy_context().run, args=(_work,), daemon=True)
         worker.start()
         worker.join(timeout=INFERENCE_TIMEOUT)
         if worker.is_alive():
@@ -362,7 +386,7 @@ class Captioner:
         out = CaptionerLoader.postprocess(self._bundle, raw, 1, ['caption'], metadata=self._metadata)
         t_post = (time.perf_counter() - t0) * 1000
         inference_sec = (t_pre + t_gpu + t_post) / 1000.0
-        metrics.add_time(
+        _metrics._add_engine_time(
             {
                 'gpu_preprocess': t_pre,
                 'gpu_compute': t_gpu,
@@ -379,6 +403,10 @@ class Captioner:
         Returns:
             None.
         """
+        # This facade no longer uses the shared local weights
+        if self._shared is not None:
+            self._shared.release()
+            self._shared = None
         if self._client is not None:
             try:
                 self._client.disconnect()

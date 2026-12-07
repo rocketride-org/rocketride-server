@@ -13,9 +13,8 @@ rocketride_add_node(azure)
 find_package(cpprestsdk CONFIG REQUIRED)
 target_link_libraries(azure PRIVATE cpprestsdk::cpprest)
 
-find_package(azure-identity-cpp CONFIG REQUIRED)
 find_package(azure-storage-blobs-cpp CONFIG REQUIRED)
-target_link_libraries(azure PRIVATE Azure::azure-identity Azure::azure-storage-blobs)
+target_link_libraries(azure PRIVATE Azure::azure-storage-blobs)
 
 # Disable export definitions on the azure sdk otherwise it tries to dll import on us
 # Disable platform strings this prevents the U macro from being defined

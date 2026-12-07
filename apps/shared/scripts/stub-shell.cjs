@@ -16,12 +16,28 @@
  * smoke test may draw (Button as a native button carrying its accessible
  * name, title and disabled state; ConfirmDialog as nothing, since a closed
  * dialog draws nothing; StatusBadge as a span carrying its variant; Modal
- * inline as its title, body and footer, since an open dialog draws them),
+ * inline as its title, body and footer, since an open dialog draws them;
+ * Banner as a status or alert div carrying its variant; StatusDot as a span
+ * carrying its variant; AnchoredPopup in place while open and nothing while
+ * closed; PopupRow as its content; InputField as a native input; ToggleGroup
+ * as its pressed-state buttons; useLatest as the shell's latest-value ref;
+ * DetailPanel in place while open with its title, subtitle, body and footer;
+ * Card, ContentHeader and EmptyState as their text; DropZone as an empty
+ * region; MiniContainer, MiniCard, Section and LabelValue as their text),
  * serves the shell's own category formatter (a pure module, loaded from its
  * source on first use, so the catalog's tests read the labels the shell
- * serves and no copy can drift), and leaves every other export undefined,
- * matching what the tests already tolerate. Loaded via `--require` before
- * tsx starts resolving test files.
+ * serves and no copy can drift) and its README image rule the same way,
+ * stands in getShellApi as a connection that is never up, serves the shell's REAL node-config form
+ * the same way (the form, its OAuth environment, the model, the validator
+ * and the rest of its barrel members this package imports,
+ * each loaded from its source under packages/shell on first use: the
+ * form's own modules import the shell's controls relatively, never through
+ * 'shell', so inside the form the real Button, InputField, Modal, Chip and
+ * commonStyles draw, while a screen around it keeps the stand-ins above;
+ * React is set as a global for those sources, which compile outside this
+ * package's tsconfig and so under the classic JSX transform), and leaves
+ * every other export undefined, matching what the tests already tolerate.
+ * Loaded via `--require` before tsx starts resolving test files.
  *
  * 'rocketride' is NOT stubbed: it is a workspace dependency (the SDK's own
  * build), and pure modules under test (the Assets model's path and README
@@ -39,6 +55,34 @@ const FORMAT_CATEGORY_SOURCE = path.join(
 	'../../../packages/shell/src/modules/desktop/formatCategory.ts',
 );
 
+/** The shell's artifact-URL rules (the README image rule): pure, so the stub serves the real one. */
+const ARTIFACT_URL_SOURCE = path.join(__dirname, '../../../packages/shell/src/util/artifactUrl.ts');
+/** The shell's node-config form sources: the stub serves the real form. */
+const NODE_CONFIG_DIR = path.join(__dirname, '../../../packages/shell/src/components/node-config');
+
+/** The node-config components the barrel names after a module's default export: member, then its source. */
+const NODE_CONFIG_DEFAULTS = {
+	NodeConfigForm: 'NodeConfigForm.tsx',
+};
+
+/** The node-config members the barrel names as their modules do: source, then its members. */
+const NODE_CONFIG_NAMED = {
+	'OAuthEnvContext.tsx': ['OAuthEnvProvider'],
+	'model.ts': [
+		'getAtPath',
+		'setAtPath',
+		'deleteAtPath',
+		'dottedNames',
+		'flattenLeaves',
+		'hasConfigurableSchema',
+		'constantMarkers',
+	],
+	'validate.ts': ['validateConfig', 'withoutStaleCredentialValues'],
+	'credentialFields.ts': ['credentialsDeclOf', 'withoutCredentialFields'],
+	'pipelineSchema.ts': ['PIPELINE_SCHEMA_VERSION', 'validationProblemFromResponse'],
+	'widgets/ExposeNameDialog.tsx': ['PUBLIC_NAME_PATTERN', 'publicNameProblem'],
+};
+
 const stub = {
 	// Any style-fragment lookup yields an empty, spreadable object.
 	commonStyles: new Proxy({}, { get: () => ({}) }),
@@ -53,9 +97,102 @@ const stub = {
 	// An open dialog, drawn in place (the real one portals): title, body, footer.
 	Modal: ({ title, children, footer }) =>
 		React.createElement('div', { role: 'dialog' }, React.createElement('h2', null, title), children, footer),
+	// The callout strip: its message, with the variant a smoke test asserts on.
+	Banner: ({ variant, children }) => {
+		const role = variant === 'error' ? 'alert' : 'status';
+		return React.createElement('div', { role, 'data-variant': variant }, children);
+	},
+	// The latest-value ref, as the shell's own hook keeps it.
+	useLatest: (value) => {
+		const ref = React.useRef(value);
+		ref.current = value;
+		return ref;
+	},
+	// The state dot: an empty span carrying its variant.
+	StatusDot: ({ variant }) => React.createElement('span', { 'data-variant': variant }),
+	// The anchored popup, drawn in place while open (the real one portals); closed draws nothing.
+	AnchoredPopup: ({ open, children }) =>
+		open ? React.createElement('div', { 'data-popup': 'open' }, children) : null,
+	// A popup menu row: its content.
+	PopupRow: ({ children }) => React.createElement('div', null, children),
+	// The shell's input is a styled native input: every prop passes through.
+	InputField: (props) => React.createElement('input', props),
+	// The segmented control: one pressed-state button per option.
+	ToggleGroup: ({ options, value, disabled }) =>
+		React.createElement(
+			'div',
+			{ role: 'group' },
+			options.map((option) =>
+				React.createElement(
+					'button',
+					{ key: option.id, type: 'button', 'aria-pressed': option.id === value, disabled },
+					option.label,
+				),
+			),
+		),
+	// The connected client: the one a test installs on globalThis.__shellTestClient, none by default.
+	getClient: () => globalThis.__shellTestClient,
+	// The bus: a test's emits (file-change notices and the like) go nowhere.
+	ConnectionManager: { getInstance: () => ({ emit: () => {}, on: () => () => {} }) },
 	// registerBuiltinTool contributes settings for builtins that declare a
 	// configuration; the test runner has no settings registry to receive them.
 	registerSettings: () => () => {},
+	// An open record panel, drawn in place (the real one portals and slides):
+	// its title, subtitle, body and footer; closed draws nothing.
+	DetailPanel: ({ open, title, subtitle, children, footer }) =>
+		open
+			? React.createElement(
+					'div',
+					{ role: 'dialog', 'aria-label': title },
+					React.createElement('h2', null, title),
+					subtitle ? React.createElement('p', null, subtitle) : null,
+					children,
+					footer ? React.createElement('footer', null, footer) : null,
+				)
+			: null,
+	// The stock card: its header, header actions and body.
+	Card: ({ header, headerActions, children }) =>
+		React.createElement(
+			'section',
+			null,
+			header != null ? React.createElement('header', null, header, headerActions) : null,
+			children,
+		),
+	// The page header: title, subtitle and actions.
+	ContentHeader: ({ title, subtitle, actions }) =>
+		React.createElement(
+			'div',
+			null,
+			React.createElement('h1', null, title),
+			subtitle ? React.createElement('p', null, subtitle) : null,
+			actions,
+		),
+	// The empty state: title, description and action.
+	EmptyState: ({ title, description, action }) =>
+		React.createElement(
+			'div',
+			{ 'data-empty': 'true' },
+			React.createElement('strong', null, title),
+			description ? React.createElement('p', null, description) : null,
+			action,
+		),
+	// A drop target: an empty region (the smoke tests never drop).
+	DropZone: () => React.createElement('div', { 'data-dropzone': 'true' }),
+	// The figure cards and labelled rows a pane draws, as their text.
+	MiniContainer: ({ children }) => React.createElement('div', null, children),
+	MiniCard: ({ value, label }) =>
+		React.createElement(
+			'div',
+			null,
+			React.createElement('span', null, value),
+			React.createElement('span', null, label),
+		),
+	Section: ({ label, children }) =>
+		React.createElement('section', null, React.createElement('h3', null, label), children),
+	LabelValue: ({ label, children }) =>
+		React.createElement('div', null, React.createElement('span', null, label), children),
+	// A glyph: an empty span.
+	BxGridAlt: () => React.createElement('span', { 'data-icon': 'grid' }),
 	/**
 	 * The shell's own category formatter, read from its source on first use.
 	 *
@@ -65,7 +202,79 @@ const stub = {
 		// Loaded lazily: this preload runs before tsx registers, and tsx is what compiles the .ts source
 		return require(FORMAT_CATEGORY_SOURCE).formatCategory;
 	},
+	/**
+	 * The shell's README image rule, read from its source on first use (pure),
+	 * so the catalog's README tests apply the rule the shell serves.
+	 *
+	 * @returns The real readmeImageAllowed.
+	 */
+	get readmeImageAllowed() {
+		return require(ARTIFACT_URL_SOURCE).readmeImageAllowed;
+	},
+	/**
+	 * The curated accessor, for modules that take ConnectionManager from it at
+	 * load: a connection that is never up (no client, a fixed local server URL, events
+	 * dropped), so a smoke render reaches nothing.
+	 *
+	 * @returns The stand-in API.
+	 */
+	getShellApi: () => ({
+		ConnectionManager: { getInstance: () => ({ getClient: () => null, emit: () => {}, getHttpUrl: () => 'http://localhost:5565' }) },
+	}),
 };
+
+/** The shell's own source root, for the pure modules the stub serves as they are. */
+const SHELL_SRC = path.join(__dirname, '../../../packages/shell/src');
+
+/**
+ * Pure shell modules the barrel re-exports, served real so a test exercises the
+ * shell's behaviour, not a stand-in: source (relative to packages/shell/src),
+ * then the members the barrel names. The Agent tab's turn controller and the
+ * workspace's cached view and dev-tool pin list are among them.
+ */
+const SHELL_PURE = {
+	'components/chat/turns/turnController.ts': ['TurnController'],
+	'modules/explorer/CachedVfs.ts': ['CachedVfs'],
+	'workspace/devToolPins.ts': ['BUILTIN_PIN_PREFIX', 'DEV_TOOL_PINS_KEY', 'hasDevToolPins', 'readDevToolPins'],
+};
+
+/**
+ * Serves one node-config member from the shell's source, read on first use.
+ *
+ * @param {string} member - The name the barrel exports it under.
+ * @param {string} source - Its module, relative to node-config/.
+ * @param {string} exported - The module's export that holds it.
+ */
+function serveNodeConfig(member, source, exported) {
+	Object.defineProperty(stub, member, {
+		enumerable: true,
+		// Loaded lazily: this preload runs before tsx registers, and tsx is what compiles the .ts/.tsx source
+		get: () => require(path.join(NODE_CONFIG_DIR, source))[exported],
+	});
+}
+
+// step: React as a global for the shell's sources. They sit outside this
+// package's tsconfig, so tsx compiles them with esbuild's classic JSX
+// transform (React.createElement on a free `React`) instead of the tsconfig's
+// automatic runtime, and the node-config modules import only named bindings
+// from 'react'. The global is the same React every test renders with.
+globalThis.React = React;
+
+// step: the real node-config form, member by member, as the barrel names it
+for (const [member, source] of Object.entries(NODE_CONFIG_DEFAULTS)) serveNodeConfig(member, source, 'default');
+for (const [source, members] of Object.entries(NODE_CONFIG_NAMED)) {
+	for (const member of members) serveNodeConfig(member, source, member);
+}
+
+// step: the pure shell modules, member by member, loaded on first use (tsx compiles them)
+for (const [source, members] of Object.entries(SHELL_PURE)) {
+	for (const member of members) {
+		Object.defineProperty(stub, member, {
+			enumerable: true,
+			get: () => require(path.join(SHELL_SRC, source))[member],
+		});
+	}
+}
 
 // step: intercept CJS loads of the shell specifier before tsx resolves it
 const origLoad = Module._load;

@@ -23,12 +23,13 @@
 // SESSION — tool calls by address, and the revival retry of direct connections
 // =============================================================================
 
-import { describe, it } from 'node:test';
+import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import type { RocketRideClient } from 'shell';
 import type { DirectConnection, SqlEndpoint } from '../src/connect';
 import { createSqlSession } from '../src/connect/session';
-import { resolveEndpoint } from '../src/connect/resolver';
+import { resolveEndpoint, setDirectAppId } from '../src/connect/resolver';
+import { applySavedConnections, resetSavedConnections } from '../src/connect/savedConnections';
 
 // =============================================================================
 // FAKES
@@ -66,7 +67,17 @@ const DIRECT: DirectConnection = {
 	mode: 'direct',
 	provider: 'db_mysql',
 	config: { host: 'localhost' },
+	connectionId: 'conn-k1',
 };
+
+/** The keyring of a fake client: a choice is accepted and kept nowhere. */
+const KEYRING = { choose: async () => ({ teams: {} }) };
+
+// A revival starts the record as the realm's list holds it now, and refuses
+// one the list no longer holds: the realm resolving a direct connection
+// holds its record, so these tests do too.
+before(() => applySavedConnections([DIRECT]));
+after(() => resetSavedConnections());
 
 /**
  * Build a fake client whose `tool()` answers through `behave` and whose
@@ -79,6 +90,7 @@ function fakeClient(behave: (call: IToolCall, index: number) => unknown): IFakeC
 	const calls: IToolCall[] = [];
 	const state = { starts: 0 };
 	const client = {
+		credentials: KEYRING,
 		use: async () => {
 			state.starts += 1;
 			return { token: 'acme.sqlconn-c1.tools_1' };
@@ -181,6 +193,33 @@ describe('retry policy', () => {
 			await run.call(createSqlSession(fake.client, endpoint));
 			assert.deepEqual(fake.calls.map((c) => c.tool), [run.tool, run.tool]);
 			assert.equal(fake.starts, 2);
+		}
+	});
+
+	it('revives a direct connection under the app that opened it, after the shell switched apps', async () => {
+		const appIds: Array<string | undefined> = [];
+		let toolCalls = 0;
+		const client = {
+			credentials: KEYRING,
+			use: async (spec: { appId?: string }) => {
+				appIds.push(spec.appId);
+				return { token: 'acme.sqlconn-c1.tools_1' };
+			},
+			terminate: async () => undefined,
+			tool: async () => {
+				toolCalls += 1;
+				if (toolCalls === 1) throw new Error('tool call failed');
+				return { rows: [], affected_rows: 0 };
+			},
+		} as unknown as RocketRideClient;
+		try {
+			setDirectAppId('acme.appA');
+			const endpoint = await resolveEndpoint(client, DIRECT);
+			setDirectAppId('acme.appB');
+			await createSqlSession(client, endpoint).execute('SELECT 1', { idempotent: true });
+			assert.deepEqual(appIds, ['acme.appA', 'acme.appA']);
+		} finally {
+			setDirectAppId(undefined);
 		}
 	});
 });

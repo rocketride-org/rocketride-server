@@ -46,6 +46,7 @@ from functools import cached_property
 from .core import DAPClient, CommandException, RocketRideException, CONST_DEFAULT_WEB_CLOUD
 from .account import AccountApi
 from .billing import BillingApi
+from .credentials import CredentialsApi
 from .database import DatabaseApi
 from .deploy import DeployApi
 from .log import LogApi
@@ -399,8 +400,9 @@ class RocketRideClient(
                 covers the whole pipe whichever source is named.
 
         Returns:
-            ``{'address', 'rung', 'version', 'teamId'?, 'interfaces',
-            'sources', 'parameters'}`` where ``interfaces`` is
+            ``{'address', 'rung', 'version', 'name'?, 'teamId'?, 'interfaces',
+            'sources', 'parameters'}`` (``name`` is the pipeline's display
+            name, its own ``name``, absent when it has none) where ``interfaces`` is
             ``{address: {classType: [{'nodeId', 'name'}]}}``; ``sources`` is
             what each source is, by the source's address,
             ``{address: {'nodeId', 'name', 'title', 'kind', 'entry', 'lanes'}}``
@@ -432,6 +434,11 @@ class RocketRideClient(
     def billing(self) -> BillingApi:
         """Billing and subscription operations (plans, checkout, credits)."""
         return BillingApi(self)
+
+    @cached_property
+    def credentials(self) -> CredentialsApi:
+        """The signed-in person's keyring: the screens (context, types, agents), choosing (choose, allow, test) and managing (create, list, update, delete)."""
+        return CredentialsApi(self)
 
     @cached_property
     def database(self) -> DatabaseApi:
@@ -487,6 +494,9 @@ class RocketRideClient(
 
         Args:
             token: Task token returned by :meth:`get_task_token`.
+
+        A run of another organization's published pipeline is refused: only
+        the publisher's organization reads a published pipeline's source.
 
         Returns:
             The unresolved pipeline dict, or None if the task is not found.

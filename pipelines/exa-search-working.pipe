@@ -43,7 +43,6 @@
       "provider": "search_exa",
       "name": "Exa search",
       "config": {
-        "apikey": "${ROCKETRIDE_EXA_APIKEY}",
         "type": "auto",
         "numResults": 5,
         "includeHighlights": true,

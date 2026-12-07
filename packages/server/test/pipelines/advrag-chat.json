@@ -76,13 +76,8 @@
       "id": "qdrant_1",
       "provider": "qdrant",
       "config": {
-        "profile": "local",
-        "local": {
-          "collection": "summary",
-          "host": "localhost",
-          "port": 6333,
-          "score": 0.5
-        }
+        "collection": "summary",
+        "score": 0.4
       },
       "ui": {
         "position": {
@@ -109,13 +104,8 @@
       "id": "qdrant_2",
       "provider": "qdrant",
       "config": {
-        "profile": "local",
-        "local": {
-          "collection": "content",
-          "host": "localhost",
-          "port": 6333,
-          "score": 0.5
-        }
+        "collection": "content",
+        "score": 0.4
       },
       "ui": {
         "position": {

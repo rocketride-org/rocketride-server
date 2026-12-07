@@ -31,12 +31,14 @@ namespace py = pybind11;
 using namespace engine::store::pythonBase;
 
 //-----------------------------------------------------------------------------
-// One node, one IGlobal per CONTROL (plan 4.1 rule 1, C.22). The node under
-// test is a Python package injected into sys.modules and registered for the
-// test thread as a custom service with its filter factories, so nothing in
-// nodes/ is touched. Its IGlobal records every beginGlobal / endGlobal with
-// the control id and the label it read from glb.connConfig; its IInstance
-// records which control's global it was handed.
+// One node, one IGlobal per GLOBAL KEY (plan 4.1 rule 1, C.22): the controls
+// whose opens carry the same configuration share a key and one IGlobal. The
+// node under test is a Python package injected into sys.modules and
+// registered for the test thread as a custom service with its filter
+// factories, so nothing in nodes/ is touched. Its IGlobal records every
+// beginGlobal / endGlobal with glb.controlId and the label it read from
+// glb.connConfig; its IInstance records the label of the global it was
+// handed and the control and key of its caller.
 //-----------------------------------------------------------------------------
 namespace {
 
@@ -56,9 +58,9 @@ import types
 
 from rocketlib import IGlobalBase, IInstanceBase, IJson
 
-log = []              # ('begin' | 'end', controlId, label), in order
-seen = []             # (IGlobal.glb.controlId, IGlobal.label, self.caller.controlId)
-raise_on_end = set()  # control ids whose endGlobal raises
+log = []              # ('begin' | 'end', glb.controlId, label), in order
+seen = []             # (IGlobal.label, self.caller.controlId, self.caller.globalKey)
+raise_on_end = set()  # labels whose endGlobal raises
 state = {'begin_delay': 0.0,  # seconds beginGlobal sleeps: widens the build window
          'stash': False}      # stash glb.connConfig and self.config at MODULE scope
 kept = {}             # what beginGlobal stashed: outlives the IGlobal
@@ -68,7 +70,7 @@ class IGlobal(IGlobalBase):
     label = None
 
     def beginGlobal(self):
-        # glb.connConfig is the control's configuration as an owned dict
+        # glb.connConfig is the configuration as an owned dict
         self.label = self.glb.connConfig.get('label')
         if state['begin_delay']:
             time.sleep(state['begin_delay'])
@@ -79,13 +81,13 @@ class IGlobal(IGlobalBase):
 
     def endGlobal(self):
         log.append(('end', self.glb.controlId, self.label))
-        if self.glb.controlId in raise_on_end:
-            raise RuntimeError('endGlobal failed for ' + self.glb.controlId)
+        if self.label in raise_on_end:
+            raise RuntimeError('endGlobal failed for ' + self.label)
 
 
 class IInstance(IInstanceBase):
     def beginInstance(self):
-        seen.append((self.IGlobal.glb.controlId, self.IGlobal.label, self.caller.controlId))
+        seen.append((self.IGlobal.label, self.caller.controlId, self.caller.globalKey))
 
 
 def _module(name, **attrs):
@@ -163,9 +165,9 @@ void setStash(bool stash) {
     py::module_::import(kNodePackage).attr("state")["stash"] = stash;
 }
 
-void raiseOnEnd(const char *controlId) {
+void raiseOnEnd(const char *label) {
     engine::python::LockPython lock;
-    py::module_::import(kNodePackage).attr("raise_on_end").attr("add")(controlId);
+    py::module_::import(kNodePackage).attr("raise_on_end").attr("add")(label);
 }
 
 // A binding under test: the pipe and the entry it has open
@@ -183,21 +185,35 @@ size_t nodeIndex(ServiceEndpoint &endpoint) {
     return 0;
 }
 
-// Takes a pipe, stamps the caller the server would (none when controlId is
+// Who a binding comes from, as the server stamps it: the global key its
+// IGlobal is shared by and the control it came through. Both empty and no
+// config: no caller at all (the default slot)
+struct Stamp {
+    std::string globalKey;
+    std::string controlId;
+};
+
+// The control a key's binding comes through when the test names none
+Stamp keyed(const std::string &key) {
+    return {key, key.empty() ? std::string() : "control-of-" + key};
+}
+
+// Takes a pipe, stamps the caller the server would (none when the stamp is
 // empty and no config is given) and opens an entry: the first touch of the
-// node under that control. A null config is an open without one; otherwise
-// it is this node's entry of the open's config list, as stored
-Error openUnderConfig(IFilterTest &test, ServiceEndpoint &endpoint,
-                      Binding &binding, const std::string &controlId,
-                      const json::Value *nodeConfig, const char *name) {
+// node under that key. A null config is an open without one; otherwise it
+// is this node's entry of the open's config list, as stored
+Error openStamped(IFilterTest &test, ServiceEndpoint &endpoint,
+                  Binding &binding, const Stamp &stamp,
+                  const json::Value *nodeConfig, const char *name) {
     auto pipe = endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE);
     if (!pipe) return pipe.ccode();
     binding.pipe = *pipe;
 
-    if (!controlId.empty() || nodeConfig) {
+    if (!stamp.globalKey.empty() || !stamp.controlId.empty() || nodeConfig) {
         engine::python::LockPython lock;
         py::dict caller;
-        caller["controlId"] = controlId;
+        if (!stamp.globalKey.empty()) caller["globalKey"] = stamp.globalKey;
+        caller["controlId"] = stamp.controlId;
         if (nodeConfig) {
             py::list config;
             for (size_t i = 0; i < endpoint->pipeStack.size(); ++i)
@@ -213,16 +229,23 @@ Error openUnderConfig(IFilterTest &test, ServiceEndpoint &endpoint,
     return binding.pipe->open(binding.entry);
 }
 
-// The common case: a config holding one plain label. A null label is an
-// open without config
-Error openUnder(IFilterTest &test, ServiceEndpoint &endpoint, Binding &binding,
-                const std::string &controlId, const char *label,
-                const char *name = "object.txt") {
-    if (!label) return openUnderConfig(test, endpoint, binding, controlId, nullptr, name);
-
+// A config holding one plain label; a null label is no config
+json::Value labelConfig(const char *label) {
     json::Value mine = json::objectValue;
     mine["label"] = label;
-    return openUnderConfig(test, endpoint, binding, controlId, &mine, name);
+    return mine;
+}
+
+// The common case: a binding of `key` (through that key's control) whose
+// open carries one plain label. A null label is an open without config
+Error openUnder(IFilterTest &test, ServiceEndpoint &endpoint, Binding &binding,
+                const std::string &key, const char *label,
+                const char *name = "object.txt") {
+    if (!label)
+        return openStamped(test, endpoint, binding, keyed(key), nullptr, name);
+
+    auto mine = labelConfig(label);
+    return openStamped(test, endpoint, binding, keyed(key), &mine, name);
 }
 
 // Sets the deployment secret for the life of the scope, then restores it
@@ -269,6 +292,9 @@ void sweepNow() {
     IPythonGlobalBase::sweepIdleGlobals(std::chrono::seconds(0));
 }
 
+// The server's release of a key, as the data channel's `release` delivers it
+void releaseNow(const char *key) { IPythonGlobalBase::releaseGlobals(key); }
+
 }  // namespace
 
 TEST_CASE("store::controls") {
@@ -290,7 +316,7 @@ TEST_CASE("store::controls") {
                            }};
 
     // The node rides the task file with a configuration of its own: the
-    // default slot runs on it, a control's slot on the config its open carries
+    // default slot runs on it, a key's slot on the config its open carries
     json::Value node = json::objectValue;
     node["id"] = kNodeType;
     node["provider"] = kNodeType;
@@ -301,7 +327,7 @@ TEST_CASE("store::controls") {
     IFilterTest test({"pipe", "bottom"}, taskConfig);
     REQUIRE_NO_ERROR(test.connect());
 
-    // Nothing per control is built with the endpoint
+    // Nothing per key is built with the endpoint
     REQUIRE(entries("begin").empty());
 
     // Reach the endpoint and the node's global
@@ -313,59 +339,99 @@ TEST_CASE("store::controls") {
     REQUIRE_NO_ERROR(test.putPipe(*first));
     REQUIRE(entries("begin").empty());
 
-    SECTION("two controls on one node: two IGlobals, each begun with its own config") {
+    SECTION("two keys on one node: two IGlobals, each begun with its own config") {
         Binding a, b;
-        REQUIRE_NO_ERROR(openUnder(test, endpoint, a, "control-a", "a-cfg", "a.txt"));
-        REQUIRE_NO_ERROR(openUnder(test, endpoint, b, "control-b", "b-cfg", "b.txt"));
+        REQUIRE_NO_ERROR(openUnder(test, endpoint, a, "key-a", "a-cfg", "a.txt"));
+        REQUIRE_NO_ERROR(openUnder(test, endpoint, b, "key-b", "b-cfg", "b.txt"));
 
+        // A keyed IGlobal names no control: several may share it
         auto begins = entries("begin");
         REQUIRE(begins.size() == 2);
-        REQUIRE(begins[0] == Record{"begin", "control-a", "a-cfg"});
-        REQUIRE(begins[1] == Record{"begin", "control-b", "b-cfg"});
+        REQUIRE(begins[0] == Record{"begin", "", "a-cfg"});
+        REQUIRE(begins[1] == Record{"begin", "", "b-cfg"});
 
-        // Each binding's instance sees its own control's global
+        // Each binding's instance sees the global of its own key
         auto seen = records("seen");
         REQUIRE(seen.size() == 2);
-        REQUIRE(seen[0] == Record{"control-a", "a-cfg", "control-a"});
-        REQUIRE(seen[1] == Record{"control-b", "b-cfg", "control-b"});
+        REQUIRE(seen[0] == Record{"a-cfg", "control-of-key-a", "key-a"});
+        REQUIRE(seen[1] == Record{"b-cfg", "control-of-key-b", "key-b"});
 
-        auto ids = global->controlIds();
-        REQUIRE(ids.size() == 2);
+        auto keys = global->globalKeys();
+        REQUIRE(keys.size() == 2);
 
         REQUIRE_NO_ERROR(closeUnder(endpoint, a));
         REQUIRE_NO_ERROR(closeUnder(endpoint, b));
 
-        // Ending the binding does not end the control's global
+        // Ending the binding does not end the key's global
         REQUIRE(entries("end").empty());
-        REQUIRE(global->controlIds().size() == 2);
+        REQUIRE(global->globalKeys().size() == 2);
     }
 
-    SECTION("the same control twice: one IGlobal, begun once") {
+    SECTION("the same key twice: one IGlobal, begun once") {
         Binding a1, a2;
-        REQUIRE_NO_ERROR(openUnder(test, endpoint, a1, "control-a", "a-cfg", "a1.txt"));
+        REQUIRE_NO_ERROR(openUnder(test, endpoint, a1, "key-a", "a-cfg", "a1.txt"));
         REQUIRE_NO_ERROR(closeUnder(endpoint, a1));
-        REQUIRE_NO_ERROR(openUnder(test, endpoint, a2, "control-a", "a-cfg", "a2.txt"));
+        REQUIRE_NO_ERROR(openUnder(test, endpoint, a2, "key-a", "a-cfg", "a2.txt"));
         REQUIRE_NO_ERROR(closeUnder(endpoint, a2));
 
         REQUIRE(entries("begin").size() == 1);
         auto seen = records("seen");
         REQUIRE(seen.size() == 2);
-        REQUIRE(std::get<0>(seen[0]) == "control-a");
-        REQUIRE(std::get<0>(seen[1]) == "control-a");
-        REQUIRE(global->controlIds().size() == 1);
+        REQUIRE(std::get<2>(seen[0]) == "key-a");
+        REQUIRE(std::get<2>(seen[1]) == "key-a");
+        REQUIRE(global->globalKeys().size() == 1);
     }
 
-    SECTION("a write under a control whose open never reached the engine is refused") {
+    SECTION("two controls of one key share one IGlobal, begun once") {
+        // Two callers' controls whose opens carry the same config: the
+        // server gives them one key
+        auto config = labelConfig("shared-cfg");
+        Binding one, two;
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, one, {"key-s", "control-1"},
+                                     &config, "one.txt"));
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, two, {"key-s", "control-2"},
+                                     &config, "two.txt"));
+
+        // One beginGlobal; both instances hold that global, each knowing its
+        // own control through its caller
+        REQUIRE(entries("begin").size() == 1);
+        auto seen = records("seen");
+        REQUIRE(seen.size() == 2);
+        REQUIRE(seen[0] == Record{"shared-cfg", "control-1", "key-s"});
+        REQUIRE(seen[1] == Record{"shared-cfg", "control-2", "key-s"});
+        REQUIRE(global->globalKeys().size() == 1);
+
+        REQUIRE_NO_ERROR(closeUnder(endpoint, one));
+        REQUIRE_NO_ERROR(closeUnder(endpoint, two));
+        REQUIRE(entries("end").empty());
+    }
+
+    SECTION("a caller without a global key keeps the slot of its control, and its glb names the control") {
+        auto config = labelConfig("x-cfg");
+        Binding x;
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, x, {"", "control-x"}, &config,
+                                     "x.txt"));
+
+        auto begins = entries("begin");
+        REQUIRE(begins.size() == 1);
+        REQUIRE(begins[0] == Record{"begin", "control-x", "x-cfg"});
+        auto keys = global->globalKeys();
+        REQUIRE(keys.size() == 1);
+        REQUIRE(keys[0] == "control-x");
+        REQUIRE_NO_ERROR(closeUnder(endpoint, x));
+    }
+
+    SECTION("a write under a key whose open never reached the engine is refused") {
         Binding a;
-        REQUIRE_ERROR(openUnder(test, endpoint, a, "control-x", nullptr),
+        REQUIRE_ERROR(openUnder(test, endpoint, a, "key-x", nullptr),
                       Ec::InvalidCommand, "did not reach this engine");
         REQUIRE(entries("begin").empty());
-        REQUIRE(global->controlIds().empty());
+        REQUIRE(global->globalKeys().empty());
         REQUIRE_NO_ERROR(endpoint->putPipe(a.pipe));
 
         // The next open with its config builds it
         Binding again;
-        REQUIRE_NO_ERROR(openUnder(test, endpoint, again, "control-x", "x-cfg"));
+        REQUIRE_NO_ERROR(openUnder(test, endpoint, again, "key-x", "x-cfg"));
         REQUIRE(entries("begin").size() == 1);
         REQUIRE_NO_ERROR(closeUnder(endpoint, again));
     }
@@ -375,10 +441,10 @@ TEST_CASE("store::controls") {
         auto config = encryptedLabel("s3cret-label", "example-control-token-secret");
 
         Binding a;
-        REQUIRE_NO_ERROR(openUnderConfig(test, endpoint, a, "control-a", &config, "a.txt"));
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, a, keyed("key-a"), &config, "a.txt"));
         auto begins = entries("begin");
         REQUIRE(begins.size() == 1);
-        REQUIRE(begins[0] == Record{"begin", "control-a", "s3cret-label"});
+        REQUIRE(begins[0] == Record{"begin", "", "s3cret-label"});
         REQUIRE_NO_ERROR(closeUnder(endpoint, a));
     }
 
@@ -387,9 +453,9 @@ TEST_CASE("store::controls") {
         auto config = encryptedLabel("s3cret-label", "another-secret");
 
         Binding a;
-        REQUIRE(openUnderConfig(test, endpoint, a, "control-a", &config, "a.txt"));
+        REQUIRE(openStamped(test, endpoint, a, keyed("key-a"), &config, "a.txt"));
         REQUIRE(entries("begin").empty());
-        REQUIRE(global->controlIds().empty());
+        REQUIRE(global->globalKeys().empty());
         REQUIRE_NO_ERROR(endpoint->putPipe(a.pipe));
     }
 
@@ -402,16 +468,16 @@ TEST_CASE("store::controls") {
         REQUIRE_NO_ERROR(closeUnder(endpoint, none));
     }
 
-    SECTION("the sweep ends an idle control once and the next open rebuilds it") {
+    SECTION("the sweep ends an idle key once and the next open rebuilds it") {
         Binding a;
-        REQUIRE_NO_ERROR(openUnder(test, endpoint, a, "control-a", "a-cfg"));
+        REQUIRE_NO_ERROR(openUnder(test, endpoint, a, "key-a", "a-cfg"));
         REQUIRE_NO_ERROR(closeUnder(endpoint, a));
 
         sweepNow();
         auto ends = entries("end");
         REQUIRE(ends.size() == 1);
-        REQUIRE(ends[0] == Record{"end", "control-a", "a-cfg"});
-        REQUIRE(global->controlIds().empty());
+        REQUIRE(ends[0] == Record{"end", "", "a-cfg"});
+        REQUIRE(global->globalKeys().empty());
 
         // A second sweep has nothing to end
         sweepNow();
@@ -419,10 +485,10 @@ TEST_CASE("store::controls") {
 
         // The next open rebuilds it from THAT open's config
         Binding again;
-        REQUIRE_NO_ERROR(openUnder(test, endpoint, again, "control-a", "a-cfg-2"));
+        REQUIRE_NO_ERROR(openUnder(test, endpoint, again, "key-a", "a-cfg-2"));
         auto begins = entries("begin");
         REQUIRE(begins.size() == 2);
-        REQUIRE(begins[1] == Record{"begin", "control-a", "a-cfg-2"});
+        REQUIRE(begins[1] == Record{"begin", "", "a-cfg-2"});
         REQUIRE_NO_ERROR(closeUnder(endpoint, again));
     }
 
@@ -432,15 +498,15 @@ TEST_CASE("store::controls") {
         setStash(true);
         util::Guard unstash{[] {}, [] { setStash(false); }};
         Binding a;
-        REQUIRE_NO_ERROR(openUnder(test, endpoint, a, "control-a", "a-cfg"));
+        REQUIRE_NO_ERROR(openUnder(test, endpoint, a, "key-a", "a-cfg"));
         REQUIRE_NO_ERROR(closeUnder(endpoint, a));
 
-        // The sweep ends the control and erases its slot: the engine
-        // releases the IGlobal and its glb, and a python garbage pass
-        // collects whatever nothing holds any more
+        // The sweep ends the key and erases its slot: the engine releases
+        // the IGlobal and its glb, and a python garbage pass collects
+        // whatever nothing holds any more
         sweepNow();
         REQUIRE(entries("end").size() == 1);
-        REQUIRE(global->controlIds().empty());
+        REQUIRE(global->globalKeys().empty());
         {
             engine::python::LockPython lock;
             py::module_::import("gc").attr("collect")();
@@ -457,25 +523,26 @@ TEST_CASE("store::controls") {
             REQUIRE(py::cast<std::string>(config.attr("label")) == "a-cfg");
 
             // The reserved config.node record: the node's identity as the
-            // engine filled it (plan 5.6.4)
+            // engine filled it (plan 5.6.4). A keyed IGlobal names no
+            // control: every control of its configuration shares it
             auto node = config.attr("node");
             REQUIRE(py::cast<std::string>(node.attr("id")) == kNodeType);
             REQUIRE(py::cast<std::string>(node.attr("name")) == kNodeType);
             REQUIRE(py::cast<std::string>(node.attr("provider")) == kNodeType);
             REQUIRE(py::cast<std::string>(node.attr("physicalType")) == "python");
-            REQUIRE(py::cast<std::string>(node.attr("controlId")) == "control-a");
+            REQUIRE(py::cast<std::string>(node.attr("controlId")).empty());
             REQUIRE(py::isinstance<py::int_>(node.attr("capabilities")));
             stashed.attr("clear")();
         }
     }
 
-    SECTION("a control with an open binding is never swept") {
+    SECTION("a key with an open binding is never swept") {
         Binding a;
-        REQUIRE_NO_ERROR(openUnder(test, endpoint, a, "control-a", "a-cfg"));
+        REQUIRE_NO_ERROR(openUnder(test, endpoint, a, "key-a", "a-cfg"));
 
         sweepNow();
         REQUIRE(entries("end").empty());
-        REQUIRE(global->controlIds().size() == 1);
+        REQUIRE(global->globalKeys().size() == 1);
 
         REQUIRE_NO_ERROR(closeUnder(endpoint, a));
         sweepNow();
@@ -484,9 +551,9 @@ TEST_CASE("store::controls") {
 
     SECTION("an endGlobal that raises is logged to ops and the slot is erased anyway") {
         Binding a;
-        REQUIRE_NO_ERROR(openUnder(test, endpoint, a, "control-a", "a-cfg"));
+        REQUIRE_NO_ERROR(openUnder(test, endpoint, a, "key-a", "a-cfg"));
         REQUIRE_NO_ERROR(closeUnder(endpoint, a));
-        raiseOnEnd("control-a");
+        raiseOnEnd("a-cfg");
 
         auto &monitor = ::engine::config::monitor();
         const auto errorsBefore = monitor->errors().size();
@@ -495,17 +562,17 @@ TEST_CASE("store::controls") {
         REQUIRE(entries("end").size() == 1);
         REQUIRE(monitor->errors().size() == errorsBefore + 1);
         REQUIRE(Text{monitor->errors().back().message()}.contains(
-            "endGlobal failed for control-a"));
-        REQUIRE(global->controlIds().empty());
+            "endGlobal failed for a-cfg"));
+        REQUIRE(global->globalKeys().empty());
 
         // The next open rebuilds it
         Binding again;
-        REQUIRE_NO_ERROR(openUnder(test, endpoint, again, "control-a", "a-cfg"));
+        REQUIRE_NO_ERROR(openUnder(test, endpoint, again, "key-a", "a-cfg"));
         REQUIRE(entries("begin").size() == 2);
         REQUIRE_NO_ERROR(closeUnder(endpoint, again));
     }
 
-    SECTION("concurrent bindings of one control build its IGlobal once") {
+    SECTION("concurrent bindings of one key build its IGlobal once") {
         // A slow beginGlobal keeps the build window open while the second
         // binding arrives; it must wait on the slot, not build a second one
         setBeginDelay(0.3);
@@ -514,7 +581,7 @@ TEST_CASE("store::controls") {
         std::vector<Error> results;
         auto worker = [&](const char *name) {
             Binding binding;
-            auto ccode = openUnder(test, endpoint, binding, "control-a", "a-cfg", name);
+            auto ccode = openUnder(test, endpoint, binding, "key-a", "a-cfg", name);
             if (!ccode) ccode = closeUnder(endpoint, binding);
             std::lock_guard<std::mutex> guard(resultsLock);
             results.push_back(ccode);
@@ -533,15 +600,139 @@ TEST_CASE("store::controls") {
         REQUIRE(entries("begin").size() == 1);
         auto seen = records("seen");
         REQUIRE(seen.size() == 2);
-        REQUIRE(std::get<0>(seen[0]) == "control-a");
-        REQUIRE(std::get<0>(seen[1]) == "control-a");
-        REQUIRE(global->controlIds().size() == 1);
+        REQUIRE(std::get<2>(seen[0]) == "key-a");
+        REQUIRE(std::get<2>(seen[1]) == "key-a");
+        REQUIRE(global->globalKeys().size() == 1);
     }
 
-    SECTION("ending the endpoint ends every control's IGlobal") {
+    SECTION("a released key's idle IGlobal ends at once and the next open builds a new one") {
+        Binding a;
+        REQUIRE_NO_ERROR(openUnder(test, endpoint, a, "key-a", "a-cfg"));
+        REQUIRE_NO_ERROR(closeUnder(endpoint, a));
+        REQUIRE(entries("end").empty());
+
+        // No binding holds it: the release ends it now, no sweep needed
+        releaseNow("key-a");
+        auto ends = entries("end");
+        REQUIRE(ends.size() == 1);
+        REQUIRE(ends[0] == Record{"end", "", "a-cfg"});
+        REQUIRE(global->globalKeys().empty());
+
+        // A second release has nothing to end
+        releaseNow("key-a");
+        REQUIRE(entries("end").size() == 1);
+
+        // The next open builds a fresh IGlobal: beginGlobal runs again
+        Binding again;
+        REQUIRE_NO_ERROR(openUnder(test, endpoint, again, "key-a", "a-cfg-2"));
+        auto begins = entries("begin");
+        REQUIRE(begins.size() == 2);
+        REQUIRE(begins[1] == Record{"begin", "", "a-cfg-2"});
+        REQUIRE_NO_ERROR(closeUnder(endpoint, again));
+    }
+
+    SECTION("a held key's IGlobal ends at its last binding's release, not before") {
+        Binding a1, a2;
+        REQUIRE_NO_ERROR(openUnder(test, endpoint, a1, "key-a", "a-cfg", "a1.txt"));
+        REQUIRE_NO_ERROR(openUnder(test, endpoint, a2, "key-a", "a-cfg", "a2.txt"));
+
+        // Two bindings hold it: the release only marks it
+        releaseNow("key-a");
+        REQUIRE(entries("end").empty());
+        REQUIRE(global->globalKeys().size() == 1);
+
+        // The first binding's release leaves it to the second
+        REQUIRE_NO_ERROR(closeUnder(endpoint, a1));
+        REQUIRE(entries("end").empty());
+        REQUIRE(global->globalKeys().size() == 1);
+
+        // The last binding's release ends and erases it
+        REQUIRE_NO_ERROR(closeUnder(endpoint, a2));
+        REQUIRE(entries("end").size() == 1);
+        REQUIRE(global->globalKeys().empty());
+
+        // The next open builds a fresh one, which carries no mark: its own
+        // binding's release leaves it for the sweep or another release
+        Binding again;
+        REQUIRE_NO_ERROR(openUnder(test, endpoint, again, "key-a", "a-cfg-2"));
+        REQUIRE(entries("begin").size() == 2);
+        REQUIRE_NO_ERROR(closeUnder(endpoint, again));
+        REQUIRE(entries("end").size() == 1);
+        REQUIRE(global->globalKeys().size() == 1);
+    }
+
+    SECTION("a release ends only its key; an unknown key and the default slot are untouched") {
+        Binding none, b;
+        REQUIRE_NO_ERROR(openUnder(test, endpoint, none, "", nullptr, "none.txt"));
+        REQUIRE_NO_ERROR(closeUnder(endpoint, none));
+        REQUIRE_NO_ERROR(openUnder(test, endpoint, b, "key-b", "b-cfg", "b.txt"));
+        REQUIRE_NO_ERROR(closeUnder(endpoint, b));
+        REQUIRE(global->globalKeys().size() == 2);
+
+        // An unknown key does nothing
+        releaseNow("key-unknown");
+        REQUIRE(entries("end").empty());
+        REQUIRE(global->globalKeys().size() == 2);
+
+        // The empty key is the default slot's: never released
+        releaseNow("");
+        REQUIRE(entries("end").empty());
+        REQUIRE(global->globalKeys().size() == 2);
+
+        // The named key goes; the default slot stays
+        releaseNow("key-b");
+        auto ends = entries("end");
+        REQUIRE(ends.size() == 1);
+        REQUIRE(ends[0] == Record{"end", "", "b-cfg"});
+        auto keys = global->globalKeys();
+        REQUIRE(keys.size() == 1);
+        REQUIRE(keys[0].empty());
+    }
+
+    SECTION("a released endGlobal that raises is logged to ops and the slot is erased anyway") {
+        Binding a;
+        REQUIRE_NO_ERROR(openUnder(test, endpoint, a, "key-a", "a-cfg"));
+        REQUIRE_NO_ERROR(closeUnder(endpoint, a));
+        raiseOnEnd("a-cfg");
+
+        auto &monitor = ::engine::config::monitor();
+        const auto errorsBefore = monitor->errors().size();
+
+        releaseNow("key-a");
+        REQUIRE(entries("end").size() == 1);
+        REQUIRE(monitor->errors().size() == errorsBefore + 1);
+        REQUIRE(Text{monitor->errors().back().message()}.contains(
+            "endGlobal failed for a-cfg"));
+        REQUIRE(global->globalKeys().empty());
+    }
+
+    SECTION("a release racing the last binding's release ends the IGlobal exactly once") {
+        // Every round builds the key's IGlobal, then releases the key on one
+        // thread while the binding lets go on another: whichever runs first,
+        // the IGlobal must end, and only once
+        constexpr int kRounds = 40;
+        for (int round = 0; round < kRounds; ++round) {
+            Binding a;
+            REQUIRE_NO_ERROR(openUnder(test, endpoint, a, "key-a", "a-cfg"));
+
+            Error closed;
+            async::Thread releaser{_location, "ctl-release",
+                                   [] { releaseNow("key-a"); }};
+            REQUIRE_NO_ERROR(releaser.start());
+            closed = closeUnder(endpoint, a);
+            REQUIRE_NO_ERROR(releaser.join());
+            REQUIRE_NO_ERROR(closed);
+
+            REQUIRE(entries("begin").size() == static_cast<size_t>(round + 1));
+            REQUIRE(entries("end").size() == static_cast<size_t>(round + 1));
+            REQUIRE(global->globalKeys().empty());
+        }
+    }
+
+    SECTION("ending the endpoint ends every key's IGlobal") {
         Binding a, b;
-        REQUIRE_NO_ERROR(openUnder(test, endpoint, a, "control-a", "a-cfg", "a.txt"));
-        REQUIRE_NO_ERROR(openUnder(test, endpoint, b, "control-b", "b-cfg", "b.txt"));
+        REQUIRE_NO_ERROR(openUnder(test, endpoint, a, "key-a", "a-cfg", "a.txt"));
+        REQUIRE_NO_ERROR(openUnder(test, endpoint, b, "key-b", "b-cfg", "b.txt"));
         REQUIRE_NO_ERROR(closeUnder(endpoint, a));
         REQUIRE_NO_ERROR(closeUnder(endpoint, b));
 

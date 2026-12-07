@@ -6,7 +6,7 @@ A RocketRide filter node that sends images to Google Gemini vision-capable model
 
 Sends images to Google Gemini vision models and returns text analysis: image description, OCR, visual understanding, and scene description. Accepts either a single streamed image (via the `image` lane) or a stream of image documents such as frames from a frame grabber (via the `documents` lane). Metadata such as frame number and timestamp is preserved on the `documents` output.
 
-Uses the **google-genai** SDK (`>=1.14.0`). Each inference call runs in its own client and worker thread with a **30-second hard timeout**, plus one automatic retry with exponential backoff for transient errors (timeouts, connection failures, 5xx responses). The **Prompt** field defaults to `Describe this image in detail.`
+Uses the **google-genai** SDK (`>=2`), reaching Gemini through the egress proxy. Each inference call runs in its own client and worker thread with a **30-second hard timeout**, plus one automatic retry with exponential backoff for transient errors (timeouts, connection failures, 5xx responses). The **Prompt** field defaults to `Describe this image in detail.`
 
 Most models support a 1 million token context window, making this node well-suited for high-volume frame analysis pipelines where many images are processed in sequence. The exception is Gemini 3.1 Flash Image Preview, which has a 131,072-token limit.
 
@@ -21,11 +21,11 @@ When both lanes are connected for the same frame, the node calls Gemini once and
 
 ## Configuration
 
-Choose a vision model from the **Model** selector, then provide the API key and prompts
-for the analysis task. Each listed model pins its model id and context limit. The
+Choose a vision model from the **Model** selector, choose a connection (see Authentication),
+and set the prompts for the analysis task. Each listed model pins its model id and context limit. The
 default is **Gemini 2.5 Flash - Fast Vision (1M tokens)** (`models/gemini-2.5-flash`).
 
-The model settings (the selector, a custom model id and its token limits), the system prompt and the prompt are per-call parameters: a pipeline can expose them in its `parameters` map, and each call then sends its own values to the same running node, which keeps one API key and sends each request on the call's model. The call's output limit is sent to the provider as the request's output cap. A caller may choose the model and its limits; an LLM may not, through a tool call.
+The model settings (the selector, a custom model id and its token limits), the system prompt and the prompt are per-call parameters: a pipeline can expose them in its `parameters` map, and each call then sends its own values to the same running node, which keeps one connection and sends each request on the call's model. The call's output limit is sent to the provider as the request's output cap. A caller may choose the model and its limits; an LLM may not, through a tool call.
 
 ### Models
 
@@ -84,9 +84,19 @@ to perform on each image. The **Prompt** field defaults to
 
 ## Authentication
 
-Get a key at [aistudio.google.com/apikey](https://aistudio.google.com/apikey). Keys are free for development use and grant access to all Gemini models listed above.
+The node has no `apikey` field and holds no key. Its service declares a `gemini`
+credential, so the key is the one held by an **Agent Connections** connection of the
+Google Gemini type: add one in Settings → Agent Connections with your Google AI API key
+(get one at [aistudio.google.com/apikey](https://aistudio.google.com/apikey)), then
+choose it for the node (for yourself, your team or the workspace). The node reaches
+Gemini through the egress proxy, which writes the connection's key into each request
+(`x-goog-api-key`); the node's client carries only a placeholder key. A pipeline
+started with no connection chosen for the node is refused with `TASK_AUTH_REQUIRED`
+naming the node ("no connection chosen"). A pipe saved before connections existed
+still opens: the `apikey` it stored is dropped when it is converted.
 
-The node validates the key format at startup: keys beginning with `sk-` are rejected immediately with a clear message indicating that the key appears to be an OpenAI key. When the configuration is saved, the node also runs a minimal API probe against the selected model and surfaces any provider error (invalid key, missing model, quota exceeded, etc.) as a warning. The probe never runs with a blank API key: the key is required, so configuration resolution rejects it first.
+When the configuration is saved, it is checked against the node's schema. It no longer
+sends a probe request to Gemini: a connection's key is tested in Agent Connections.
 
 ## Notes
 
@@ -111,7 +121,6 @@ Retry behavior: one retry for transient errors (timeout, connection, `500`/`502`
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `image_vision_gemini.apikey` | `string` | **API Key**<br/>Google AI API key. Get one at https://aistudio.google.com/apikey |  |
 | `image_vision_gemini.profile` | `string` | **Vision Model**<br/>Select the Gemini vision model to use | `"gemini-2_5-flash"` |
 | `model` | `string` | **Model**<br/>Gemini Vision model |  |
 | `modelTotalTokens` | `number` | **Tokens**<br/>Maximum context length in tokens |  |

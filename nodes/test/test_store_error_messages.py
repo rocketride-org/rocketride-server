@@ -123,10 +123,11 @@ _SIMILARITY_CASES = [
 
 
 @pytest.mark.parametrize(('logical_type', 'allowed'), _SIMILARITY_CASES, ids=[case[0] for case in _SIMILARITY_CASES])
-def test_an_unsupported_similarity_metric_names_the_value_and_the_choices(logical_type, allowed):
+def test_an_unsupported_similarity_metric_names_the_choices_never_the_value(logical_type, allowed):
     """The metric is an enum of the schema: the resolver every store runs at start
-    refuses an unknown value before the driver is built, naming the value and the
-    accepted ones, which is also the list the driver's operator table is keyed by.
+    refuses an unknown value before the driver is built, naming the accepted ones,
+    which is also the list the driver's operator table is keyed by, and never the
+    value (a secret pasted into the wrong field must not print).
     """
     import rocketlib
     from rocketlib.config import ConfigError, resolveConfig
@@ -137,7 +138,8 @@ def test_an_unsupported_similarity_metric_names_the_value_and_the_choices(logica
     with pytest.raises(ConfigError) as excinfo:
         resolveConfig(schema, {'similarity': 'no-such-metric'})
 
-    assert f'"similarity" must be one of {allowed}, got \'no-such-metric\'' in str(excinfo.value)
+    assert f'"similarity" must be one of {allowed}' in str(excinfo.value)
+    assert 'no-such-metric' not in str(excinfo.value)
 
 
 # ---------------------------------------------------------------------------

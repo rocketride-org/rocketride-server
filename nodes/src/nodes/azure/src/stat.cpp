@@ -39,9 +39,11 @@ namespace engine::store::filter::azure {
 ///		ErrorOr<bool>
 ///         - where
 ///             Error if there are some errors
-///             true  if file was deleted (couldn't be stat: entry doesn't
-///             exist, is a directory not a file) false if entry exists is a
-///             file
+///             true  if the blob is gone: the storage account's own 404
+///             for the blob, its container there (blobGone), and nothing
+///             else; false if it exists. A missing container, a refusal
+///             (the proxy's, or a 401 or 403), any other status and a
+///             transport failure are errors, never a deletion
 //---------------------------------------------------------------------
 ErrorOr<bool> IFilterInstance::stat(Entry &object) noexcept {
     LOGT("Checking existence of Azure object '{}'", object.fileName());
@@ -52,30 +54,30 @@ ErrorOr<bool> IFilterInstance::stat(Entry &object) noexcept {
     Text pathName = errorOr.value().gen();
 
     LOGT("Checking for changes Azure object '{}'", pathName);
-    if (auto ccode = callAndCatch(
-            _location, "Checking for changes Azure object", [&]() -> Error {
-                auto blob = blobContainerClient->GetBlobClient(pathName);
-                Azure::Response<Azure::Storage::Blobs::Models::BlobProperties>
-                    blobProperties = blob.GetProperties();
-                auto blobValues = blobProperties.Value;
-                // Skip if Blob is not in Hot Storage
-                auto accessTier = blobValues.AccessTier.ValueOr(
-                    Azure::Storage::Blobs::Models::AccessTier::Cold);
-                if (accessTier !=
-                    Azure::Storage::Blobs::Models::AccessTier::Hot) {
-                    return MONERR(
-                        warning, Ec::Warning,
-                        "Skipping: Blob has been moved out of the hot storage",
-                        pathName);
-                }
-                return {};
-            })) {
-        // Blob doesn't exists
-        MONERR(warning, Ec::Warning, "Azure blob check for existance: blob '",
-               pathName, "' doesn't exist");
-        return true;
+    try {
+        auto blob = blobContainerClient->GetBlobClient(pathName);
+        auto blobValues = blob.GetProperties().Value;
+
+        // Not in Hot Storage: it exists, and is skipped when rendered
+        auto accessTier = blobValues.AccessTier.ValueOr(
+            Azure::Storage::Blobs::Models::AccessTier::Cold);
+        if (accessTier != Azure::Storage::Blobs::Models::AccessTier::Hot)
+            MONERR(warning, Ec::Warning,
+                   "Skipping: Blob has been moved out of the hot storage",
+                   pathName);
+        return false;
+    } catch (const Azure::Core::RequestFailedException &failure) {
+        if (endpoint.blobGone(failure, *blobContainerClient)) {
+            MONERR(warning, Ec::Warning,
+                   "Azure blob check for existance: blob '", pathName,
+                   "' doesn't exist");
+            return true;
+        }
+        return requestError(_location, "Checking the Azure blob", failure);
+    } catch (const std::exception &e) {
+        return APERRLL(Error, Ec::Exception, _location,
+                       "Checking the Azure blob", e);
     }
-    return false;
 }
 
 }  // namespace engine::store::filter::azure

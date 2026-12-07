@@ -30,11 +30,30 @@ from ai.common.store import StoreGlobalBase
 
 
 class IGlobal(StoreGlobalBase):
+    """
+    The control's PostgreSQL stores.
+
+    The node holds no address, user or password: its service declares a
+    ``postgres`` credential, so the server resolves the connection its
+    caller's levels chose, and each store logs in through the egress proxy's
+    login lane (``self.server.db_connect``), where the proxy logs in to
+    PostgreSQL with the connection's own user and password.
+    """
+
     serverName: str = 'postgres'
-    credential_fields = ('password',)
 
     def _open_store(self, logical_type: str, config: Mapping, bag: Dict[str, Any]):
-        """Return the driver's Store, imported lazily so the validator path never loads the driver."""
+        """
+        Return the driver's Store on the control's connection, imported lazily so the validator path never loads the driver.
+
+        Args:
+            logical_type: The service's logical type.
+            config: The call's settings.
+            bag: The endpoint's bag.
+
+        Returns:
+            The store.
+        """
         from .postgres import Store
 
-        return Store(logical_type, config, bag)
+        return Store(logical_type, config, bag, self.server)

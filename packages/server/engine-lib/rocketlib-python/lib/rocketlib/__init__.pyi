@@ -10,7 +10,22 @@
 from __future__ import annotations
 
 from enum import Enum
-from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, NamedTuple, Optional, Protocol, TypedDict, overload
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    Iterable,
+    Iterator,
+    List,
+    Mapping,
+    NamedTuple,
+    Optional,
+    Protocol,
+    TypedDict,
+    overload,
+)
+
+from .process import ProcessApi
 
 # ---------------------------------------------------------------------------
 # Re-exports — everything listed in __all__
@@ -585,8 +600,10 @@ class IServiceEndpoint(Protocol):
     def setToken(
         self, serviceConfig: 'IServiceEndpoint.IServiceEndpoint_ServiceConfig', key: str, value: str
     ) -> None: ...
-    def getPipe(self, traceLevel: Optional[str] = None, traceId: int = 0) -> 'IServiceFilterPipe':
-        """Take a pipe as a new binding: traceLevel none/metadata/summary/full (None = endpoint default); traceId 0 starts a new tree, a live traceId joins it (same id, inherited level)."""
+    def getPipe(
+        self, traceLevel: Optional[str] = None, parent: Optional['IServiceFilterPipe'] = None
+    ) -> 'IServiceFilterPipe':
+        """Take a pipe as a new binding: traceLevel none/metadata/summary/full (None = endpoint default); no parent starts a new tree, a node's self.instance joins the tree its binding serves (same id, inherited level). A tree is never named by its id; one no pipe holds is refused; an instance kept past its call is refused (RuntimeError, R325). The pipe is held to its binding (R351): used after its putPipe, or put back twice, it is refused."""
         ...
     def putPipe(self, pipe: 'IServiceFilterPipe') -> None: ...
 
@@ -671,11 +688,35 @@ class IServiceFilterPipe(Protocol):
         classificationsRules: Dict[str, Any],
     ) -> None: ...
     def writeClassificationContext(self, classifications: Dict[str, Any]) -> None: ...
-    def closing(self) -> None: ...
-    def close(self) -> None: ...
+    def closing(self) -> None:
+        """Run the flush pass on the nodes below; refused with Ec.Cancelled once the request is cancelled."""
+        ...
+    def close(self) -> None:
+        """Run the close pass on the nodes below: each releases what it holds. Never refused."""
+        ...
+    def cancel(self) -> bool:
+        """Cancel the request: True when it is cancelled, False once the close pass has begun (too late)."""
+        ...
+
+    def sendSSE(self, type: str, **data: Any) -> None:
+        """Send a real-time SSE event for the binding this pipe serves; the engine stamps its slot and request tree."""
+        ...
+    def emitTrace(self, op: str, component: str, trace: Optional[Dict[str, Any]] = None) -> None:
+        """Emit one trace line (BEGIN/ENTER/LEAVE/END) for the binding this pipe serves, stamped and gated on its trace level by the engine."""
+        ...
+    def captureBinding(self) -> 'IBindingStamp':
+        """Capture the binding this pipe serves now, for a worker that outlives the call."""
+        ...
 
     # Monkey-patched by _patch_classes() in filters.py
     def invoke(self, param: Any, component_id: str = '') -> Any: ...
+
+class IBindingStamp:
+    """A binding the engine captured (captureBinding()): read-only, never constructed from Python."""
+
+    pipeId: int
+    traceId: int
+
     def sendSSE(self, type: str, **data: Any) -> None: ...
 
 class IEndpointBase:
@@ -686,7 +727,15 @@ class IEndpointBase:
     def preventDefault(self) -> None: ...
     @property
     def files(self) -> NodeFiles:
-        """The owner's file store for engine-level work (a source's scan): answered only on an engine one control holds."""
+        """The .node-storage folder for engine-level work (a source's scan): the rung's scope, on an engine one control holds."""
+        ...
+    @property
+    def server(self) -> NodeServer:
+        """Clients aimed at the egress proxy, for engine-level work (the same object as every node's self.server)."""
+        ...
+    @property
+    def process(self) -> ProcessApi:
+        """Processes, threads and event loops for engine-level work (a listener's connection, a source's scan); charged to no request."""
         ...
     def beginEndpoint(self) -> None: ...
     def getConfigSubKey(self) -> str: ...
@@ -707,9 +756,18 @@ def setNodeChannel(
     ...
 
 class NodeState:
-    """self.state: small JSON values that survive a call, owned by the binding's control and this node (plan 5.7)."""
+    """
+    self.state: small JSON values that survive a call, in the scope the server resolves for the binding (plan 5.7).
 
-    def __init__(self, binding: str, node_id: str) -> None: ...
+    One pool of at most 64 keys per scope, shared by every node reaching it:
+    name keys ``<provider>.<key>``. ``at('@team')`` (``@me``, ``@org``,
+    ``@<team name>``) is the binding's door to another scope.
+    """
+
+    def __init__(self, binding: str, *, scope: str = '') -> None: ...
+    def at(self, scope: Optional[str]) -> NodeState:
+        """This binding's door to another scope (@me, @team, @org, @<team name>; '' for the default); one per word."""
+        ...
     def get(self, key: str, default: Any = None) -> Any: ...
     def put(self, key: str, value: Any, ttl: Optional[float] = None) -> None: ...
     def delete(self, key: str) -> bool: ...
@@ -719,12 +777,24 @@ class NodeState:
         ...
 
 class NodeFiles:
-    """self.files: the file store rooted at the binding's owner's tree (plan 5.7)."""
+    """
+    self.files: the .node-storage folder of the scope the server resolves for the binding (plan 5.7).
 
-    def __init__(self, binding: str) -> None: ...
+    Any path inside the folder, nothing outside it. The scope is the default
+    one, a door's ``at('@team')``, or the word a path begins with
+    (``'@team/x.txt'``), never two.
+    """
+
+    def __init__(self, binding: str, *, scope: str = '') -> None: ...
+    def at(self, scope: Optional[str]) -> NodeFiles:
+        """This binding's door to another scope's .node-storage (@me, @team, @org, @<team name>; '' for the default)."""
+        ...
     def read(self, path: str, max_size: int = ...) -> bytes: ...
     def write(self, path: str, data: bytes) -> None: ...
     def put_json(self, path: str, value: Any) -> int: ...
+    def create_json(self, path: str, value: Any) -> bool:
+        """Create a JSON document only when no file is at ``path``, atomically; True when this call created it."""
+        ...
     def get_json(self, path: str) -> Any: ...
     def open_write(self, path: str) -> str: ...
     def write_chunk(self, handle: str, data: bytes) -> int: ...
@@ -735,6 +805,52 @@ class NodeFiles:
     def stat(self, path: str) -> Dict[str, Any]: ...
     def rename(self, old_path: str, new_path: str, overwrite: bool = False) -> None: ...
     def get_url(self, path: str, expires_in: Optional[int] = None, download_name: Optional[str] = None) -> str: ...
+
+# ---- gateway.py ----
+
+class GatewayError(RuntimeError):
+    """This engine has no egress proxy, so self.server has nothing to build clients from."""
+
+class NoConnectionError(GatewayError):
+    """The node has no connection of its own: its service declares none, or its config selects a mode that uses none."""
+
+def setNodeGateway(gateway: Optional[Any]) -> None:
+    """Install what self.server builds clients with (the task's data server does this, from the task file)."""
+    ...
+
+class NodeServer:
+    """
+    self.server: clients aimed at the egress proxy, built with no round trip (egress proxy plan §5).
+
+    Each method takes a credential's resolved value; a node with a credential
+    of its own gets a server bound to it (``account``), which ``credential()``
+    uses when given none. Hand an SDK the client ``http`` returns: its hook
+    adds the label and the engine's token, so neither sits in a node variable.
+    """
+
+    def __init__(self, account: Optional[Mapping[str, Any]] = None) -> None: ...
+    @property
+    def account(self) -> Optional[Mapping[str, Any]]:
+        """The node's own credential's resolved value; None when it has none."""
+        ...
+    def credential(self, account: Optional[Mapping[str, Any]] = None, scopes: Iterable[str] = ()) -> Any:
+        """The credential's proxy URL (``url``), label (``key``) and TLS context (``verify``); the node's own when none is given."""
+        ...
+    def db_url(self, account: Mapping[str, Any], database: str, scopes: Iterable[str] = (), **kwargs: Any) -> str:
+        """A SQLAlchemy URL to the proxy's database listener: the label as the user, no password. Prefer db_engine or db_connect: an engine built from the bare URL is unhooked (it names no binding part; see ai.egress.task_identity.UNHOOKED_REFUSED)."""
+        ...
+    def db_engine(self, database: str, **kwargs: Any) -> Any:
+        """A SQLAlchemy engine for the node's own database connection, through the proxy's login lane; no password in its URL."""
+        ...
+    def db_connect(self, connect: Callable[..., Any], database: str, **kwargs: Any) -> Any:
+        """A raw driver connection (``connect`` is e.g. ``psycopg2.connect``) for the node's own database connection, through the login lane."""
+        ...
+    def http(self, account: Optional[Mapping[str, Any]] = None, scopes: Iterable[str] = (), **kwargs: Any) -> Any:
+        """An httpx.Client aimed at the proxy for the account; with none, open egress to the platform hosts."""
+        ...
+    def async_http(self, account: Optional[Mapping[str, Any]] = None, scopes: Iterable[str] = (), **kwargs: Any) -> Any:
+        """The asyncio form of http: an httpx.AsyncClient."""
+        ...
 
 # ---- config.py ----
 
@@ -784,15 +900,24 @@ class ConfigView(Mapping[str, Any]):
 def resolveConfig(schema: Dict[str, Any], connConfig: Any, node: Optional[NodeInfo] = None) -> ConfigView: ...
 
 class IGlobalBase:
-    """Base class for all Python global driver implementations: one object per CONTROL per node."""
+    """Base class for all Python global driver implementations: one object per GLOBAL KEY per node, shared by the controls of one resolved configuration."""
 
     IEndpoint: IEndpointBase
-    # IFilterGlobal: controlId, id, name, logicalType, physicalType, capabilities (the
-    # config.node record) and connConfig, the control's configuration as an owned dict
+    # IFilterGlobal: controlId ('' for an IGlobal shared under a global key), id, name,
+    # logicalType, physicalType, capabilities (the config.node record) and connConfig,
+    # the configuration as an owned dict
     glb: Any
 
     @property
     def config(self) -> ConfigView: ...
+    @property
+    def server(self) -> NodeServer:
+        """Clients aimed at the egress proxy; build them in beginGlobal from the credential's resolved value."""
+        ...
+    @property
+    def process(self) -> ProcessApi:
+        """Processes, threads, event loops and pools for this node, charged to the request current at each call; iglobal pools close after endGlobal."""
+        ...
     def preventDefault(self) -> None: ...
     def beginGlobal(self) -> None: ...
     def endGlobal(self) -> None: ...
@@ -808,7 +933,7 @@ class BindingLogger:
     pipeId: int
     traceId: int
 
-    def __init__(self, pipe_id: int, trace_id: int) -> None: ...
+    def __init__(self, stamp: IBindingStamp) -> None: ...
     def debug(self, *args: Any) -> None: ...
     def warning(self, *args: Any) -> None: ...
     def error(self, *args: Any) -> None: ...
@@ -818,6 +943,7 @@ class Caller(NamedTuple):
     """Who a binding serves: the server-set caller context, frozen and read-only (plan 4.1 rule 7)."""
 
     controlId: str
+    globalKey: str
     userId: str
     teamId: str
     orgId: str
@@ -857,6 +983,14 @@ class IInstanceBase:
     @property
     def files(self) -> NodeFiles: ...
     @property
+    def server(self) -> NodeServer:
+        """Clients aimed at the egress proxy (plan §5); build them in beginGlobal and keep them there."""
+        ...
+    @property
+    def process(self) -> ProcessApi:
+        """This binding's node global's self.process: each call charges the request current when it is made."""
+        ...
+    @property
     def traceId(self) -> int: ...
     def getPipe(self, traceLevel: Optional[str] = None) -> IServiceFilterPipe:
         """Open a sub-pipe in this binding's tree (same traceId, inherited trace level, caller set on the pipe)."""
@@ -889,8 +1023,15 @@ class IInstanceBase:
         classificationsRules: Dict[str, Any],
     ) -> None: ...
     def writeClassificationContext(self, classifications: Dict[str, Any]) -> None: ...
-    def closing(self) -> None: ...
-    def close(self) -> None: ...
+    def flush(self) -> None:
+        """Finish producing this node's output; may run more than once between open and close; releases nothing."""
+        ...
+    def closing(self) -> None:
+        """Deprecated older name of flush(): define flush()."""
+        ...
+    def close(self) -> None:
+        """Release what this node holds; always runs, completed, failed or cancelled."""
+        ...
 
     # Internal dispatch helpers (not typically overridden)
     def _collect_invoke_methods(self) -> Dict[str, Callable]: ...
@@ -939,16 +1080,20 @@ def monitorDependencyDownload(*args: Any) -> None:
     """Emit a dependency-download progress event."""
     ...
 
-def monitorMetrics(*args: Any) -> None:
-    """Emit arbitrary metrics to the monitor."""
+def monitorMetrics() -> None:
+    """Send the engine's metrics snapshot now, read by the engine from ai.web.metrics; a snapshot handed in is refused with ValueError."""
+    ...
+
+def busyCpuMs() -> float:
+    """The engine's busy CPU in milliseconds: this process's CPU while at least one pipe was out (a running total)."""
     ...
 
 def monitorOther(*args: Any) -> None:
-    """Emit any other monitor information."""
+    """Emit a monitor line with a tag node code may write (CHN); every other tag is refused with ValueError."""
     ...
 
-def monitorSSE(pipe_id: int, type: str, data: Optional[Dict[str, Any]] = None, trace_id: int = 0) -> None:
-    """Send a real-time SSE event to the UI, tagged with the binding that produced it."""
+def monitorUser(notes: Optional[List[Dict[str, Any]]] = None) -> None:
+    """Publish a source's notes for the status panel, or clear them with None."""
     ...
 
 def isLevelEnabled(level: Lvl) -> bool:
@@ -1003,6 +1148,10 @@ def getServiceDefinitions(custom: List[Dict[str, Any]] = ..., internal: bool = .
     """Return all registered service definitions, plus the custom ones passed in; internal ones only when asked for."""
     ...
 
+def getCredentialTypes(custom: List[Dict[str, Any]] = ...) -> Dict[str, Dict[str, Any]]:
+    """Every credential type, resolved, by name: shared, declared by registered nodes, and by the custom ones passed in."""
+    ...
+
 def getVersion() -> Dict[str, Any]:
     """Return engine version information."""
     ...
@@ -1011,12 +1160,16 @@ def processArguments(args: List[str]) -> None:
     """Process engine command-line arguments."""
     ...
 
-def setPipeGate(gate: Callable[[], None]) -> None:
-    """Set the callable run before every getPipe(); raising refuses the pipe. Call once, before any pipe is taken."""
+def setPipeGate(gate: Optional[Callable[[], None]]) -> None:
+    """The engine's: set the callable run before every getPipe() (raising refuses the pipe), or None for none; only the first call, at the engine's start, is taken (R389)."""
     ...
 
 def isCancelled() -> bool:
     """Return whether the engine or the calling engine thread is cancelled."""
+    ...
+
+def releaseGlobals(globalKey: str) -> None:
+    """Release one global key's IGlobals on every node: idle ones end now, held ones at their last binding's release."""
     ...
 
 def getTask() -> Optional[Dict[str, Any]]:

@@ -13,7 +13,7 @@ import { test } from 'node:test';
 import { TASK_STATE } from '../../types';
 import { actionButtons } from './openTool';
 import type { IOpenToolNote } from './openTool';
-import { afterPress, isRunEnded, isRunLive, pressOnce, REQUEST_SOURCE_APP, startActionButton, startToolButton, wantOpen, wantedOpenMessage, wantedOpenStep } from './openWhenReady';
+import { afterPress, isAwaitingNextRequest, isRunEnded, isRunLive, pressOnce, REQUEST_SOURCE_APP, startActionButton, startToolButton, wantOpen, wantedOpenMessage, wantedOpenStep } from './openWhenReady';
 import type { IPressGate, IRunStatus, IStartToolButton } from './openWhenReady';
 
 // ==== Fixtures ===============================================================
@@ -59,6 +59,17 @@ test('a run has ended when it completed, was cancelled, or carries the completed
 	assert.equal(isRunEnded(stopping), false);
 	assert.equal(isRunEnded(none), false);
 	assert.equal(isRunEnded(undefined), false);
+});
+
+test('a control a restart moved waits for its next request: the server says so on its status', () => {
+	// The status the server announces for a moved control carries the flag
+	const moved = { state: TASK_STATE.CANCELLED, completed: true, startTime: 0, errors: [], awaitingRequestAfterRestart: true };
+	assert.equal(isAwaitingNextRequest(moved), true);
+	// The same stopped shape without the flag (a stopped run, or a server that predates it) is not waiting
+	assert.equal(isAwaitingNextRequest({ ...moved, awaitingRequestAfterRestart: undefined }), false);
+	// Only true is the signal; no status is not waiting
+	assert.equal(isAwaitingNextRequest({ awaitingRequestAfterRestart: false }), false);
+	assert.equal(isAwaitingNextRequest(undefined), false);
 });
 
 // ==== Which button a node shows ==============================================

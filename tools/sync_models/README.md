@@ -1,7 +1,28 @@
 # sync_models: LLM Model List Sync Tool
 
 Fetches available models from provider APIs, smoke-tests new ones, and merges
-the results into `nodes/src/nodes/*/services.json` profile lists.
+the results into the `model` selector of each node's `nodes/src/nodes/*/services.json`.
+
+A node lists its models as the branches of that selector (the B6 node format):
+an object-form `enum` keyed by model id, each branch a title and the constants
+it pins.
+
+```jsonc
+"models/gemini-3.1-pro-preview": {
+    "title": "Gemini 3.1 Pro",
+    "properties": [
+        { "name": "modelTotalTokens", "type": "constant", "default": 1048576 },
+        { "name": "modelOutputTokens", "type": "constant", "default": 65536 }
+    ]
+},
+```
+
+The sync reads each branch as one model and writes back only what a branch
+holds: its token limits, its `reasoning` constant, and a ` (deprecated)` mark
+on its title. It never deletes a branch, never touches the `custom` branch,
+and never reads or writes `legacy.profiles` (the old profiles that old pipes
+convert from). A file still in the pre-B6 format (`preconfig.profiles` and a
+`fields` block), or one with no `model` selector, is refused and left as it is.
 
 ---
 
@@ -133,13 +154,17 @@ Pick primary source  →  fetch model list  →  discovery gate  →  capability
 
    One more guard sits above all of it: if **more than half** of a provider's verified models come back `retired`, the run deprecates nothing and warns instead. A retirement message is per-model evidence, but a break one level up — a retired API version, say — produces that same message for every model at once. Providers do not retire most of a catalogue in one go, so a majority verdict says more about the API than about the models, and a real mass retirement is then applied deliberately rather than swept in.
 
-   **A mark made by a call records `deprecatedBy: "provider-call"`, and only a call that passes can lift it.** The listing path must not: the premise of a call-verified retirement is that the provider *still lists the model*, so a scheduled run — which does not pass `--verify-existing` — would otherwise see it listed and resurrect it, deleting the provider's replacement note along the way.
-5. **Merge**: smart merge into `preconfig.profiles`:
-   - New model, smoke passed → add profile. Its form (field object) gets the API key, then the properties that **every** existing model form of the node shows (a vision node's prompt fields, for example), then the hidden model source. A property only some forms show, such as `temperature` on part of OpenAI's models, is a per-model choice and is not copied
-   - Existing model → update token limits if authoritative data differs; preserve title and other manual fields
-   - Model no longer in API → mark `"deprecated": true` (only by sources authoritative for the profile's `modelSource`) and record `"deprecatedBy"` with the source that marked it. The same ownership applies to an OpenRouter `expiration_date`: it is evidence about the models OpenRouter serves, not about one the native provider still supports
-   - Model back in the API → lift the mark, **but only a mark this sync made**: a profile deprecated by hand carries no `deprecatedBy` and is left alone. A provider that keeps listing a model it has retired is exactly why someone marks one by hand, so its reappearance is not evidence to the contrary. Any source with authority over the profile may lift it, not only the one that applied it — the OpenRouter expiration path can stamp a `provider` profile, and requiring a match would strand it. A mark left standing is reported as "listed again but still deprecated" rather than passing silently
+   **No mark is lifted by the sync, a passing call included.** A branch records only the ` (deprecated)` mark on its title, not who made it or why, so every mark reads as one a human made. A model that turns up again is reported as "listed again but still deprecated", and a human clears the mark.
+5. **Merge** into the `model` selector. Each branch is read as one profile keyed by its model id; a branch records no source, so every one reads as `modelSource: manual`: the provider's own API has authority to deprecate it, a fallback source (OpenRouter, LiteLLM) has none.
+   - New model, smoke passed → a new branch, inserted immediately before `custom` wherever it sits (appended after the last member, past its comma and comment, when there is no `custom`), in sorted model-id order, so a repeated run writes the same bytes. It is wired like its siblings: it pins the token limits the node's model branches pin (a vision node's pin the context window only, an embedding node's pin nothing), and `reasoning: true` when the model reasons and some branch of the node pins `reasoning` already. A sync never adds a constant kind that none of a node's branches carries: Gemini's branches pin no `reasoning`, so none is written there, whatever OpenRouter says. Nothing else of the new profile reaches the branch: not `apikey`, not a `base_url` or `serverbase` from `extra_profile_fields`. Properties the node's form shows for every model (a vision node's prompts, the key) sit at the selector's level and need nothing per branch
+   - New model whose id differs from an existing branch's only in case or punctuation (its derived key, dots, underscores, slashes and colons as hyphens and lowercase, matches the branch's: `grok-4.1-fast-reasoning` against `grok-4-1-fast-reasoning`) → **not added**, and not merged either: reported under "Not added" as a possible alias of that branch, which is left as it was. The two may be one model or two. A provider's declared alias (Gemini's `models/` prefix, Anthropic's dots) is the only automatic match, and `patch()` refuses such a look-alike as a backstop
+   - New model on a node whose every model branch supplies a leaf the sync does not write (such as a per-model `serverbase`; no node in the catalogue has one today, since `llm_minimax` and `llm_gmi_cloud` take their endpoint from their connection) → **not added**: reported under "Not added" for a human to write, since a branch without it would not start
+   - Existing model → update its token-limit constants (insert one the node pins and the branch lacks) and stamp `reasoning` when a source says it reasons, on a node some branch of which pins `reasoning` already; titles are left as they are. A change a branch cannot hold (a limit the node's branches do not pin, `modelSource`) is not written and not reported
+   - A limit change that looks wrong → **held for a human**, never written: the context window growing more than 10x, the output limit (`modelOutputTokens`) growing more than 2x, either shrinking below a tenth of its current value, a limit the branch holds no value for (or holds as 0), or a change that would leave the resulting pair (each limit as written, or as it stands when its change is held) with the output above the window. In that last case every change to the pair is held, so a window lowered under an unchanged output is held too. Sources do report an output limit as the window, or a window in the wrong unit, and a wrong limit breaks every call to the model. The branch's other changes still apply; a new branch whose output exceeds its own window is not added. Each one is listed under "Held for a human" with the old and new value, and `patch()` refuses such a change as a backstop
+   - Model no longer in API → ` (deprecated)` appended to its branch title. The branch stays: old pipes and saved configs still select it. No mark is ever lifted by the sync: only a human clears one
    - Model in `protected_profiles` → never deprecated (e.g. `"custom"`)
+   - Every edit is made in place. Comments, formatting, line endings and everything outside the selector's branches are left byte for byte, and a write that would change anything outside them is refused
+   - A dry run renders exactly what an applied run would write, without writing it, so a write the patcher refuses (a branch it cannot edit, such as a hand-added title-only one on a node whose branches pin limits) shows in the dry run too. Either way it is that provider's error: the run carries on with the other providers and exits 1
 
 ### Token limit resolution (priority order)
 
@@ -156,14 +181,14 @@ The same priority applies to output tokens: `model_output_tokens.overrides` → 
 
 The equality is only a defect where the provider enforces a separate completion limit. OpenAI rejects an oversized `max_tokens` with _"This model supports at most N completion tokens"_, and litellm swaps the fields for Anthropic; both set `output_limit_below_context`. Mistral and xAI accept `max_tokens` up to the context window and publish no separate limit, so **every** source reports the two values as equal there and it is correct data — do not set the flag for them.
 
-After the run the sync reports every profile with `modelOutputTokens == modelTotalTokens`, and exits 1 for those that are also (a) on a provider with `output_limit_below_context`, (b) `modelSource: provider` — a routed OpenRouter or LiteLLM alias is served elsewhere and is not bound by this provider's limit — and (c) not `deprecated`. Fix a failing profile with `model_output_tokens.overrides`; adding a model there also marks the value as confirmed and silences the warning.
+After the run the sync reports every model branch with `modelOutputTokens == modelTotalTokens`, and exits 1 for those that are also (a) on a provider with `output_limit_below_context` and (b) not `deprecated`. Every branch counts, whichever source first listed it: the node calls each of its models through its own provider, and a branch records no source anyway. Fix a failing model with `model_output_tokens.overrides`; adding a model there also marks the value as confirmed and silences the warning.
 
 ### Discovery vs enrichment
 
 The sync has two distinct modes:
 
-- **Enrichment-only (default)**: refreshes `modelTotalTokens`, `modelOutputTokens`, `modelSource` provenance, and `deprecated`/`migration` fields on profiles already in `services.json`. Never adds or removes profile keys. Safe to run anywhere; no API key required.
-- **Discovery (with `--enable-discovery`)**: additionally adds new profiles found in the configured sources. The discovery source for each provider is the first `--model-source` entry whose prerequisite is satisfied (and which is permitted for discovery, see below).
+- **Enrichment-only (default)**: refreshes the `modelTotalTokens`, `modelOutputTokens` and `reasoning` constants and the deprecated mark on branches already in `services.json`. Never adds or removes a branch. Safe to run anywhere; no API key required.
+- **Discovery (with `--enable-discovery`)**: additionally adds new branches for models found in the configured sources. The discovery source for each provider is the first `--model-source` entry whose prerequisite is satisfied (and which is permitted for discovery, see below).
 
 **Strict discovery (default when `--enable-discovery` is set)**: only the `provider` source can introduce new profiles. If the provider's API key is missing, that provider runs enrichment-only and the report shows `discovery skipped — set ROCKETRIDE_APIKEY_<PROVIDER>`. This is the production-safe mode: profiles in `services.json` only ever come from the native API, so they are guaranteed to be invokable through the native SDK.
 
@@ -208,7 +233,7 @@ These serve many vendors' models behind one API, and their token data needs care
 - `allowed_sources` drops LiteLLM for both. Nebius keeps only `provider`.
 - `vendor_proxy_prefixes` lists the models the host **resells** rather than runs — `openai/gpt-5.2`, `anthropic/claude-opus-4.5`, `google/gemini-3-flash-preview` on GMI Cloud. There the vendor's own published limits apply, and OpenRouter files them under the bare vendor ID, so those profiles get the same numbers as `llm_openai`, `llm_anthropic` and `llm_gemini`. Everything else keeps its host ID, which matches nothing on purpose.
 - The open-weight families under a vendor's name (`openai/gpt-oss-*`) are deliberately **not** listed: the org is the model's author, not the API vendor.
-- `extra_profile_fields` gives each new profile the host's shared endpoint, because both nodes need one in the profile: GMI Cloud's driver refuses to start without it, and the Nebius service pins its base URL. For GMI the shared endpoint is the honest value — discovery smoke-tests each new model against it. A deploy-on-demand model still needs the URL from the GMI console, entered per pipeline.
+- GMI Cloud's `extra_profile_fields` (its shared endpoint) stays on the merger's new profile and never reaches the services file: a branch is written from its token constants alone. Nebius has none: it reaches its API on a nebius connection, which holds the URL and the key, so a new Nebius branch needs neither. Every GMI Cloud branch supplies its own `serverbase` (the shared endpoint as a constant, or the console URL a deploy-on-demand model takes per pipeline), which the sync does not write, so a new GMI model is reported under "Not added" for a human to write.
 
 OpenRouter also lists `GMICloud` and `Nebius` as providers, and its `/models/<slug>/endpoints` API would give their exact per-host windows. It is not used: of the 25 models in these two nodes, OpenRouter serves exactly one through the host in question.
 
@@ -241,13 +266,13 @@ A new vision model is then smoke-tested with a small PNG attached (`vision_opena
   (no changes — 12 profiles unchanged)
 ```
 
-| Symbol | Meaning                                      |
-| ------ | -------------------------------------------- |
-| `+`    | New model added                              |
-| `~`    | Existing model updated (token limits)        |
-| `-`    | Model deprecated (`"deprecated": true` set)  |
-| `!`    | New model skipped, smoke test failed        |
-| `?`    | Token limit is an estimate, verify manually |
+| Symbol | Meaning                                                                   |
+| ------ | ------------------------------------------------------------------------- |
+| `+`    | New model added (a new branch)                                            |
+| `~`    | Existing model updated (a branch constant)                                |
+| `-`    | Model deprecated (` (deprecated)` appended to its branch title)           |
+| `!`    | New model skipped (smoke test failed), or not added (see "Not added")     |
+| `?`    | Token limit is an estimate, or a deprecated model is listed again: verify |
 
 ---
 
@@ -258,7 +283,7 @@ A new vision model is then smoke-tested with a small PNG attached (`vision_opena
 | Key                                 | Purpose                                                                         |
 | ----------------------------------- | ------------------------------------------------------------------------------- |
 | `providers`                         | Per-provider config blocks (see below)                                          |
-| `default_protected_profiles`        | Profile keys never deprecated for **any** provider (e.g. `["custom"]`)          |
+| `default_protected_profiles`        | Model ids never deprecated for **any** provider (e.g. `["custom"]`)             |
 | `title_mappings`                    | Prefix → display prefix for auto-generating `title` on new profiles             |
 | `model_output_tokens.defaults.chat` | Fallback `modelOutputTokens` when no override and litellm has no data           |
 | `model_output_tokens.overrides`     | Per model-id `modelOutputTokens` overrides (highest priority for output tokens) |
@@ -269,13 +294,13 @@ A new vision model is then smoke-tested with a small PNG attached (`vision_opena
 "llm_openai": {
     "env_var": "ROCKETRIDE_OPENAI_KEY",
     "default_context_window": 128000,  // fallback for new models when API + litellm have no data
-    "protected_profiles": ["custom"],  // these keys are never deprecated (merged with default_protected_profiles)
+    "protected_profiles": ["custom"],  // these model ids are never deprecated (merged with default_protected_profiles)
     "exclude_dated_snapshots": true,   // drop -2024-04-09 and -0613 date suffixes
     "output_limit_below_context": true, // provider caps completions below its window (see above)
     "require_api_key": false,          // true = skip the provider entirely without its key
     "allowed_sources": ["provider"],   // optional: the only sources this provider may use, even if --model-source lists more
     "vendor_proxy_prefixes": [],       // model hosts only: IDs resold from a vendor, looked up under the vendor's own ID
-    "extra_profile_fields": {},        // added to every new profile, over the default {"apikey": ""}
+    "extra_profile_fields": {},        // added to every new profile, over the default {"apikey": ""}; never written into a branch
     "model_filter": {
         "include_prefixes": ["gpt-", "o1"],  // only these prefixes; empty = allow all
         "exclude_prefixes": [],
@@ -331,12 +356,16 @@ but should not be synced:
 
 ### Protected profiles
 
-`default_protected_profiles` at the top level protects keys across **all** providers.
+`default_protected_profiles` at the top level protects models across **all** providers.
 Per-provider `protected_profiles` adds to this list for that provider only.
 
-Each entry is either a bare string (always active) or a `["key", "YYYY-MM-DD"]` pair
+Every entry names a model id: a branch key of the node's `model` selector, exactly as
+the node stores it (`MiniMaxAI/MiniMax-M2.5`, `glm-4.5-air`, `meta-llama/Llama-4-Scout-17B-16E-Instruct`),
+not a key of `legacy.profiles`. A test checks that each one names a branch.
+
+Each entry is either a bare string (always active) or a `["model-id", "YYYY-MM-DD"]` pair
 that is active only while the current date is on or before the expiry date. Expired
-entries are silently dropped, making the profile eligible for normal deprecation again.
+entries are silently dropped, making the model eligible for normal deprecation again.
 
 ```json
 "default_protected_profiles": [
@@ -347,7 +376,7 @@ entries are silently dropped, making the profile eligible for normal deprecation
 ```json
 "protected_profiles": [
     ["custom", "2126-04-09"],
-    ["devstral-medium", "2026-10-09"]
+    ["devstral-medium-2507", "2026-10-09"]
 ]
 ```
 
@@ -389,7 +418,9 @@ pytest tools/sync_models/test/test_sync_live.py
 
 `test_new_providers.py` also checks the wiring of every registered provider: config block, `services.json` path, handler class, the workflow's key map, and `scripts/tasks.js`. A provider missing from the workflow is never synced, and this test is what notices.
 
-It also checks that a provider whose seeded profiles all carry an endpoint (`serverbase` / `base_url`) writes that endpoint into new profiles through `extra_profile_fields`. Without it a synced profile can be unusable: `gmi_cloud.py` and `kimi.py` refuse to start when theirs is empty, and neither field has a default.
+It also checks that a node whose every model branch supplies a leaf the sync does not write (a per-model `serverbase`) holds new models instead of adding them. Without that a synced branch could not start: `minimax.py` and `gmi_cloud.py` read the endpoint from the model's branch and raise when it is missing.
+
+`test_model_selector.py` pins the writer on copies of real services files: comments, formatting and `legacy` survive byte for byte, every old pipe still converts as it did through the engine's converter, the new branch resolves, and a second run changes nothing. The converter check needs the engine's `rocketlib` (run the suite with `dist/server/engine.exe -m pytest`); plain Python skips it.
 
 ---
 

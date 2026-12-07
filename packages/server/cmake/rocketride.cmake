@@ -200,7 +200,10 @@ function(rocketride_load_sources output_var)
         if(NOT IS_ABSOLUTE ${pattern})
             set(pattern ${CMAKE_CURRENT_SOURCE_DIR}/${pattern})
         endif()
-        file(GLOB_RECURSE _source_files LIST_DIRECTORIES false ${pattern})
+        # CONFIGURE_DEPENDS: the build re-checks the glob, so a source file added
+        # or removed since the last configure reconfigures by itself instead of
+        # needing `./builder server:configure --force`
+        file(GLOB_RECURSE _source_files LIST_DIRECTORIES false CONFIGURE_DEPENDS ${pattern})
         set(source_files ${source_files} ${_source_files})
     endforeach()
 

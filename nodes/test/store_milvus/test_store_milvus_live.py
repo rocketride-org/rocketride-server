@@ -34,8 +34,34 @@ _NODE_DIR = _REPO / 'nodes/src/nodes/store_milvus'
 _REQUIRED = bool(os.environ.get('RR_REQUIRE_DB_TESTS'))
 _URI = os.environ.get('RR_TEST_MILVUS_URI')
 
-# The writer process runs this file's _write_and_wait with the Store config
-_WRITER = 'import json, runpy, sys; runpy.run_path(sys.argv[1])["_write_and_wait"](json.loads(sys.argv[2]))'
+# The writer process runs this file's _write_and_wait with the Store config and the server's URI
+_WRITER = (
+    'import json, runpy, sys; runpy.run_path(sys.argv[1])["_write_and_wait"](json.loads(sys.argv[2]), sys.argv[3])'
+)
+
+
+def _credential(uri):
+    """The node's connection as the store reads it, aimed straight at the test server.
+
+    The store dials the connection's gRPC listener; here that is the test Milvus
+    itself, which takes no key, so the slot the client sends where its token goes
+    is ignored. The egress proxy's own part is tested in test_store_milvus_egress.py.
+
+    Args:
+        uri: The test server's ``http://<host>:<port>``.
+
+    Returns:
+        The credential.
+    """
+    from ai.egress.client import Credential, shared_ssl_context
+
+    url = urlsplit(uri)
+    return Credential(
+        url=f'http://{url.hostname}:{url.port or 19530}',
+        key='0123456789abcdef0123456789abcdef~milvus_1~',
+        verify=shared_ssl_context(),
+        token='live-test-engine-token',
+    )
 
 
 def _load_driver(prepend_path, set_module):
@@ -55,25 +81,24 @@ def _load_driver(prepend_path, set_module):
     package = types.ModuleType('nodes.store_milvus')
     package.__path__ = [str(_NODE_DIR)]
     set_module(package.__name__, package)
-    module = None
-    for name in ('mode', 'milvus'):
-        spec = importlib.util.spec_from_file_location(f'nodes.store_milvus.{name}', _NODE_DIR / f'{name}.py')
-        module = importlib.util.module_from_spec(spec)
-        set_module(spec.name, module)
-        spec.loader.exec_module(module)
+    spec = importlib.util.spec_from_file_location('nodes.store_milvus.milvus', _NODE_DIR / 'milvus.py')
+    module = importlib.util.module_from_spec(spec)
+    set_module(spec.name, module)
+    spec.loader.exec_module(module)
     return module
 
 
-def _write_and_wait(config):
+def _write_and_wait(config, uri):
     """Write chunk 'a' to the collection, print 'written', and wait until stdin closes.
 
     Runs in the writer process, started with ``_WRITER``.
 
     Args:
         config: The Store's config.
+        uri: The test server's URI.
     """
     module = _load_driver(lambda path: sys.path.insert(0, path), sys.modules.__setitem__)
-    store = module.Store('milvus', config, {})
+    store = module.Store('milvus', config, {}, _credential(uri))
     store.addChunks([_doc('a')])
     print('written', flush=True)
     sys.stdin.read()
@@ -95,8 +120,7 @@ def open_store(monkeypatch):
         pytest.skip('Set RR_TEST_MILVUS_URI to a Milvus test server; CI starts none yet (#3094)')
     url = urlsplit(_URI)
     if url.scheme != 'http' or not url.hostname or ':' in url.hostname:
-        # The store opens in local mode, which connects to http://<host>:<port>, and
-        # pymilvus does not connect to an IPv6 host
+        # The store connects to http://<host>:<port>, and pymilvus does not connect to an IPv6 host
         message = 'RR_TEST_MILVUS_URI must be an http://<host>:<port> address with a host name or an IPv4 address'
         if _REQUIRED:
             pytest.fail(message)
@@ -120,13 +144,7 @@ def open_store(monkeypatch):
         monkeypatch.syspath_prepend, lambda name, value: monkeypatch.setitem(sys.modules, name, value)
     )
 
-    config = {
-        'collection': 'rr_test_' + uuid4().hex,
-        'host': url.hostname,
-        'port': url.port or 19530,
-        'mode': 'local',
-        'similarity': 'COSINE',
-    }
+    config = {'collection': 'rr_test_' + uuid4().hex, 'score': 0.0}
     stores = []
 
     def open_store():
@@ -135,7 +153,7 @@ def open_store(monkeypatch):
         Returns:
             A new driver Store with its own Milvus client.
         """
-        store = module.Store('milvus', dict(config), {})
+        store = module.Store('milvus', dict(config), {}, _credential(_URI))
         stores.append(store)
         return store
 
@@ -339,7 +357,7 @@ def test_a_mark_reaches_a_chunk_another_process_wrote_a_moment_before(open_store
     """
     store = open_store()
     writer = subprocess.Popen(
-        [sys.executable, '-c', _WRITER, __file__, json.dumps(open_store.config)],
+        [sys.executable, '-c', _WRITER, __file__, json.dumps(open_store.config), _URI],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         text=True,

@@ -34,8 +34,8 @@ error message instead of raising an exception.
 
 ## Configuration
 
-Configure the API key first, then use the remaining values as sensible defaults for tool
-calls. An agent can override the result count, search type, autoprompt choice, and text
+Choose an Exa connection for the node first, then use the remaining values as sensible
+defaults for tool calls. An agent can override the result count, search type, autoprompt choice, and text
 inclusion on an individual search.
 
 ### Number of Results
@@ -59,15 +59,26 @@ URL discovery because returned text can substantially enlarge the result payload
 
 ## Authentication
 
-Set **API Key**, or provide `EXA_API_KEY` on the engine host when the field is empty. A
-key is required at startup and is sent in the `x-api-key` header for each search.
+The node has no `apikey` field and holds no key. Its service declares an `exa`
+credential, so the key is the one held by an **Agent Connections** connection of the
+Exa type: add one in Settings → Agent Connections with your Exa API key, then choose it
+for the node (for yourself, your team or the workspace). The node reaches Exa through
+the egress proxy, which writes the connection's key into the `x-api-key` header of each
+search; the node's requests carry no key, and neither `EXA_API_KEY` nor
+`ROCKETRIDE_EXA_SEARCH_APIKEY` is read. A pipeline started with no connection chosen for
+the node is refused with `TASK_AUTH_REQUIRED` naming the node ("no connection chosen").
+A pipe saved before connections existed still opens: the `apikey` it stored is dropped
+when it is converted.
+
+A request the egress proxy refuses itself (a path or method the connection does not allow, a private address the server does not reach) fails as `Exa search request refused by the egress proxy: <reason>`, the proxy's own sentence, which names the connection's type and what was refused, never the key or the proxy's address. Any other failure is the provider's.
 
 ## Notes
 
 ### Retries
 
-Requests use a 30-second timeout. Rate limits, server errors, and timeouts retry up to
-three times with 2-, 4-, and 8-second waits before the failure is returned to the agent.
+Requests go through the egress proxy, each with a 30-second timeout. Rate limits, server errors, and timeouts retry up to
+three times with 2-, 4-, and 8-second waits before the failure is returned to the agent. A redirect is not followed: a
+3xx from Exa comes back as a failed search, as does a control whose client was never built.
 
 ## Upstream docs
 
@@ -83,8 +94,8 @@ When an agent calls the `exa_search` tool, the node runs a real-time search agai
 Exa `/search` REST API and hands back structured results: title, URL, text content,
 relevance score, published date, and author.
 
-Implemented with the **requests** library, no Exa SDK is used. Requests time out after
-30 seconds and are retried up to 3 times with exponential backoff (2 s base delay) on
+Implemented with an **httpx** client through the egress proxy, no Exa SDK is used.
+Requests time out after 30 seconds and are retried up to 3 times with exponential backoff (2 s base delay) on
 rate limits (HTTP 429), server errors (5xx), and timeouts. Failures are returned to the
 agent as a structured `{"success": false, "error": ...}` result rather than raised.
 
@@ -98,7 +109,6 @@ the `invoke` capability.
 
 | Field | Type | Description |
 |---|---|---|
-| `apikey` | string | Default empty. Exa API key (from https://exa.ai) |
 | `numResults` | integer | Default 10. Maximum number of search results to return (1-50) |
 | `useAutoprompt` | boolean | Default true. Let Exa optimize the query for better results |
 | `searchType` | string | Default "auto". Type of search to perform |
@@ -130,11 +140,8 @@ requested and returned), and `error` on failure.
 
 ### Authentication
 
-Drop your Exa API key into the **API Key** config field (grab one at https://exa.ai).
-The field is encrypted at rest and masked in the UI. Alternatively, set the
-`EXA_API_KEY` environment variable on the engine host, the config field takes
-precedence when both are set. The key is sent to the Exa API in the `x-api-key`
-request header.
+The key is the node's Exa connection's (Settings → Agent Connections), never the
+node's own; see **Authentication** above.
 
 ---
 
@@ -147,15 +154,14 @@ request header.
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `tool_exa_search.apikey` | `string` | **API Key**<br/>Exa API key (from https://exa.ai) | `""` |
-| `tool_exa_search.includeText` | `boolean` | **Include Text Content**<br/>Include full text content in results | `true` |
-| `tool_exa_search.numResults` | `integer` | **Number of Results**<br/>Maximum number of search results to return (1-50) | `10` |
-| `tool_exa_search.searchType` | `string` | **Search Type**<br/>Type of search to perform | `"auto"` |
-| `tool_exa_search.useAutoprompt` | `boolean` | **Use Autoprompt**<br/>Let Exa optimize the query for better results | `true` |
+| `numResults` | `integer` | **Number of Results**<br/>Maximum number of search results to return (1-50) | `10` |
+| `useAutoprompt` | `boolean` | **Use Autoprompt**<br/>Let Exa optimize the query for better results | `true` |
+| `searchType` | `string` | **Search Type**<br/>Type of search to perform | `"auto"` |
+| `includeText` | `boolean` | **Include Text Content**<br/>Include full text content in results | `true` |
 
 ## Dependencies
 
-- `requests`
+- `httpx`
 
 ## Source
 

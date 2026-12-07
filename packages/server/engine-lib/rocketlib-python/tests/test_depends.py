@@ -158,7 +158,7 @@ class TestWriteExcludesFile:
         path = depends._write_excludes_file()
 
         assert path == str(exe_dir / 'cache' / 'excludes.txt')
-        assert (exe_dir / 'cache' / 'excludes.txt').read_text(encoding='utf-8') == 'uv\n'
+        assert (exe_dir / 'cache' / 'excludes.txt').read_text(encoding='utf-8').splitlines()[0] == 'uv'
 
     def test_excludes_plain_onnxruntime_off_darwin(self, exe_dir, monkeypatch):
         depends.engine_cache_dir(create=True)
@@ -166,7 +166,20 @@ class TestWriteExcludesFile:
 
         depends._write_excludes_file()
 
-        assert (exe_dir / 'cache' / 'excludes.txt').read_text(encoding='utf-8') == 'uv\nonnxruntime\n'
+        assert 'onnxruntime' in (exe_dir / 'cache' / 'excludes.txt').read_text(encoding='utf-8').splitlines()
+
+    @pytest.mark.parametrize('system', ['Darwin', 'Linux', 'Windows'])
+    def test_only_the_contrib_opencv_wheel_can_be_resolved(self, exe_dir, monkeypatch, system):
+        """Every opencv wheel but opencv-contrib-python is excluded on every platform, so one wheel owns cv2."""
+        depends.engine_cache_dir(create=True)
+        monkeypatch.setattr(depends.platform, 'system', lambda: system)
+
+        depends._write_excludes_file()
+
+        excluded = (exe_dir / 'cache' / 'excludes.txt').read_text(encoding='utf-8').splitlines()
+        assert {'opencv-python', 'opencv-python-headless', 'opencv-contrib-python-headless'} <= set(excluded)
+        assert 'opencv-contrib-python' not in excluded
+        assert ('onnxruntime' in excluded) == (system != 'Darwin')
 
 
 class TestEnsureConstraints:

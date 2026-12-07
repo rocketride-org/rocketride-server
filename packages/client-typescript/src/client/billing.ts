@@ -31,7 +31,7 @@
  */
 
 import type { RocketRideClient } from './client.js';
-import type { BillingDetail, AppPrice, CreditBalance, CreditPack, PromoRedemption, PromoValidation, PublicationUsage, TransactionsResult, UsageRollup } from './types/billing.js';
+import type { BillingDetail, AppPrice, BillingHistoryPage, CreditBalance, CreditPack, EarningsResult, Payout, PromoRedemption, PromoValidation, PublicationShares, PublicationUsage, SubscribeResult, TokenLot, TransactionsResult, UsageDayResult, UsageDaysResult, UsageGroupBy, UsageRollup, UsageRow } from './types/billing.js';
 
 // =============================================================================
 // BILLING API CLASS
@@ -89,19 +89,47 @@ export class BillingApi {
 	 * promotion code) — the subscription is already active and no payment
 	 * step is needed.
 	 *
+	 * `intentType` says what the secret confirms: `'payment'`
+	 * (`stripe.confirmPayment()`), or `'setup'` for a plan with a free trial,
+	 * where the card is saved and nothing is charged yet
+	 * (`stripe.confirmSetup()`). `trialDays` is the plan's trial length (0 for
+	 * none); with a trial and a card already on file `clientSecret` is `null`
+	 * and the trial has started.
+	 *
 	 * @param orgId         - Organisation UUID to subscribe.
 	 * @param appId         - App being subscribed (e.g. "brandi").
 	 * @param priceId       - Stripe price_* identifier for the plan.
 	 * @param promotionCode - Optional promo code to apply (validated server-side).
-	 * @returns Object with client_secret (or null), subscription_id, and status.
+	 * @returns The client secret (or null), what it confirms, the subscription id, its status and the trial length.
 	 */
-	async createCheckoutSession(orgId: string, appId: string, priceId: string, promotionCode?: string): Promise<{ clientSecret: string | null; subscriptionId: string; status: string }> {
-		return this.client.call<{ clientSecret: string | null; subscriptionId: string; status: string }>('rrext_account_billing', {
+	async createCheckoutSession(orgId: string, appId: string, priceId: string, promotionCode?: string): Promise<SubscribeResult> {
+		return this.client.call<SubscribeResult>('rrext_account_billing', {
 			subcommand: 'subscribe',
 			orgId,
 			appId,
 			priceId,
 			...(promotionCode ? { promotionCode } : {}),
+		});
+	}
+
+	/**
+	 * Tells the server the checkout was confirmed in the browser, before
+	 * Stripe's webhook lands, so the app shows as pending (or active, or
+	 * trialing, when Stripe already reports that) at once. The server checks
+	 * with Stripe that the subscription belongs to this org and app. Org
+	 * admins only.
+	 *
+	 * @param orgId          - Organisation UUID that subscribed.
+	 * @param appId          - App that was subscribed.
+	 * @param subscriptionId - The `subscriptionId` {@link createCheckoutSession} returned.
+	 * @returns The subscription's status as recorded: `incomplete`, `active`, `trialing` or `past_due`.
+	 */
+	async confirmPending(orgId: string, appId: string, subscriptionId: string): Promise<{ status: string }> {
+		return this.client.call<{ status: string }>('rrext_account_billing', {
+			subcommand: 'confirm_pending',
+			orgId,
+			appId,
+			subscriptionId,
 		});
 	}
 
@@ -355,6 +383,120 @@ export class BillingApi {
 	async getUsageByPublication(orgId: string, options: { since?: string; until?: string } = {}): Promise<PublicationUsage[]> {
 		const body = await this.client.call('rrext_account_billing', { subcommand: 'usage_by_publication', orgId, ...options });
 		return body.usage ?? [];
+	}
+
+	// =========================================================================
+	// TOKEN LOTS, USAGE BY DAY AND MONTH, HISTORY
+	// =========================================================================
+
+	/**
+	 * Fetches the org's token lots: the open ones in the order they are used
+	 * (`order` 1 is used next), then the ones used up or expired in the last
+	 * 180 days. Any org member may read them.
+	 *
+	 * @param orgId    - Organisation UUID.
+	 * @param resource - Only this resource (e.g. "tokens"); every resource when omitted.
+	 * @returns The lots.
+	 */
+	async getLots(orgId: string, resource?: string): Promise<TokenLot[]> {
+		const body = await this.client.call('rrext_account_billing', { subcommand: 'lots', orgId, ...(resource ? { resource } : {}) });
+		return body.lots ?? [];
+	}
+
+	/**
+	 * Fetches one UTC day of the org's usage, grouped, biggest token use first.
+	 * A day older than the detail window (180 days) answers no rows and
+	 * `detailUntil`, the oldest day kept. Org admins only.
+	 *
+	 * @param orgId   - Organisation UUID.
+	 * @param day     - The day, 'YYYY-MM-DD' (UTC).
+	 * @param groupBy - 'user', 'team', 'subject' (the publication), 'app', or 'detail' (one row per user, team, publication and app).
+	 * @returns The day, its totals and its rows.
+	 */
+	async getUsageDay(orgId: string, day: string, groupBy: UsageGroupBy): Promise<UsageDayResult> {
+		return this.client.call<UsageDayResult>('rrext_account_billing', { subcommand: 'usage_day', orgId, day, groupBy });
+	}
+
+	/**
+	 * Fetches the org's daily usage totals over a range of UTC days, oldest
+	 * first; days with no usage are absent. Org admins only.
+	 *
+	 * @param orgId - Organisation UUID.
+	 * @param since - First day, 'YYYY-MM-DD' (inclusive).
+	 * @param until - The day after the last one, 'YYYY-MM-DD' (exclusive).
+	 * @returns The days, and `detailUntil` when the range starts before the detail window.
+	 */
+	async getUsageDays(orgId: string, since: string, until: string): Promise<UsageDaysResult> {
+		return this.client.call<UsageDaysResult>('rrext_account_billing', { subcommand: 'usage_days', orgId, since, until });
+	}
+
+	/**
+	 * Fetches the org's usage per month and group over a range of months,
+	 * newest month first. Monthly totals are kept without limit. Org admins only.
+	 *
+	 * @param orgId   - Organisation UUID.
+	 * @param from    - First month, YYYYMM (inclusive; 0 includes usage from before the billing cutover).
+	 * @param to      - Last month, YYYYMM (inclusive).
+	 * @param groupBy - 'user', 'team', 'subject', 'app' or 'detail'.
+	 * @returns One row per month and group.
+	 */
+	async getUsageMonth(orgId: string, from: number, to: number, groupBy: UsageGroupBy): Promise<UsageRow[]> {
+		const body = await this.client.call('rrext_account_billing', { subcommand: 'usage_month', orgId, from, to, groupBy });
+		return body.rows ?? [];
+	}
+
+	/**
+	 * Fetches one page of the org's billing history, newest first: payments,
+	 * token grants and days of usage for the last 180 days, then one `rollup`
+	 * line per kind per month before that. Org admins only.
+	 *
+	 * @param orgId   - Organisation UUID.
+	 * @param options - `cursor` (the `next` of the previous page) and `limit` (default 50, at most 200).
+	 * @returns The page's lines, and `next` when there are more.
+	 */
+	async getHistory(orgId: string, options: { cursor?: string; limit?: number } = {}): Promise<BillingHistoryPage> {
+		return this.client.call<BillingHistoryPage>('rrext_account_billing', { subcommand: 'history', orgId, ...options });
+	}
+
+	// =========================================================================
+	// PUBLISHER: EARNINGS, PAYOUTS, SHARES
+	// =========================================================================
+
+	/**
+	 * Fetches what the org earned as a publisher over a range of months: one
+	 * row per published name, kind (usage or subscription) and month, with
+	 * where each stands (accruing, held, payable, paid) and its pay date.
+	 * Rows never name who paid. Org admins only.
+	 *
+	 * @param orgId - The publisher's organisation UUID.
+	 * @param from  - First month, YYYYMM (inclusive).
+	 * @param to    - Last month, YYYYMM (inclusive).
+	 * @returns The rows and their totals.
+	 */
+	async getEarnings(orgId: string, from: number, to: number): Promise<EarningsResult> {
+		return this.client.call<EarningsResult>('rrext_account_billing', { subcommand: 'earnings', orgId, from, to });
+	}
+
+	/**
+	 * Fetches the org's payouts as a publisher, newest month first. Org admins only.
+	 *
+	 * @param orgId - The publisher's organisation UUID.
+	 * @returns The payouts.
+	 */
+	async getPayouts(orgId: string): Promise<Payout[]> {
+		const body = await this.client.call('rrext_account_billing', { subcommand: 'payouts', orgId });
+		return body.payouts ?? [];
+	}
+
+	/**
+	 * Fetches the revenue shares in force for a name the caller's org
+	 * publishes (read-only). Any member of the publisher org may read them.
+	 *
+	 * @param appId - Registry name (an app id, or a pipe's `developerId.pipeId`).
+	 * @returns The usage share and the subscription share, in percent.
+	 */
+	async getShares(appId: string): Promise<PublicationShares> {
+		return this.client.call<PublicationShares>('rrext_account_billing', { subcommand: 'shares', appId });
 	}
 
 	// =========================================================================

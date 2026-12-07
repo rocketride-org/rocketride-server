@@ -28,24 +28,29 @@ A node keeps state that must survive a call here (a rolling window, a
 session, a counter), never on its IGlobal: the balancer sends one control's
 calls to different replicas and the idle sweep forgets globals, so in-engine
 state is wrong by construction. The node names only its own key; the server
-builds the PHYSICAL key from the control that owns the binding and the node's
-component id (``state_key``: org, owner, address, node id, then the node's
-key, each escaped), so a node can never reach another owner's rows and two
-nodes of one pipeline that choose the same key name keep separate values.
+builds the PHYSICAL key from the SCOPE the binding resolves to (a user, a
+team or an org, ``door_scope.resolve_door_scope``) and the node's key as
+given (``state_key``: org, scope owner, then the node's key, each escaped),
+so a node can never reach the rows of a scope its binding does not resolve to.
+
+The pool is flat inside a scope: every node of every pipeline that resolves
+to one scope reaches the same keys, like tables of one database. Nodes keep
+apart by naming, ``<provider>.<key>``; the server does not enforce the name
+(the node lint does).
 
 Three rules hold in every backend:
 
-- A key belongs to one node: the first four segments are the node's SCOPE
+- A key belongs to one scope: the first two segments are the SCOPE
   (``state_scope``), and nothing outside the scope is reachable from it.
 - Every value expires. A write names a ``ttl`` in
   ``(0, CONST_STATE_MAX_TTL_SECONDS]`` seconds and restarts the value's
   expiry; no value is stored without one. A value still in use is kept alive
   by writing it.
 - A scope holds at most ``max_keys`` live values (the server passes
-  ``CONST_STATE_MAX_KEYS_PER_NODE``). A write that would add one more is
-  refused; nothing is evicted to make room. A write to a key that already
-  holds a live value always fits. Expired values and lock leases are not
-  counted.
+  ``CONST_STATE_MAX_KEYS_PER_SCOPE``). A write that would add one more is
+  refused, naming the key prefixes that hold the most (``scope_full``);
+  nothing is evicted to make room. A write to a key that already holds a
+  live value always fits. Expired values and lock leases are not counted.
 
 One primitive, two backends, as the file store has disk and S3:
 
@@ -66,11 +71,13 @@ import math
 import threading
 import time
 from abc import ABC, abstractmethod
-from typing import Any, Dict, Optional, Set, Tuple
-from urllib.parse import quote
+from collections import Counter
+from typing import Any, Dict, Iterable, Optional, Set, Tuple
+from urllib.parse import quote, unquote
 
 from ai.account.audience import AudienceError, parse_owner
 from ai.constants import (
+    CONST_STATE_FULL_PREFIXES_NAMED,
     CONST_STATE_MAX_ENTRIES,
     CONST_STATE_MAX_KEY_LENGTH,
     CONST_STATE_MAX_TTL_SECONDS,
@@ -81,72 +88,65 @@ from ai.constants import (
 
 
 class StateError(ValueError):
-    """A state request the store refuses: a bad key, ttl or value, a node at its key limit, a full store."""
+    """A state request the store refuses: a bad key, ttl or value, a scope at its key limit, a full store."""
 
 
 # ==== Keys and values ============================================================
 
 
-def state_scope(org_id: str, owner: str, address: str, node_id: str) -> str:
+def state_scope(org_id: str, owner: str) -> str:
     """
-    The scope of one node's keys: the prefix every physical key of the node starts with.
+    The scope of a pool of keys: the prefix every physical key of the scope starts with.
 
-    Every segment is percent-escaped, so a ``/`` inside one can never forge
-    another owner's or another node's prefix. The per-node key limit is
-    counted per scope.
+    Both segments are percent-escaped, so a ``/`` inside one can never forge
+    another scope's prefix. The key limit is counted per scope.
 
     The owner carries its kind (``=user/<uid>``, ``=team/<tid>``,
-    ``=org/<oid>``): a user, a team and an org are different owners even
+    ``=org/<oid>``): a user, a team and an org are different scopes even
     when their ids are the same string (every id is ``local`` on a
     standalone server), so a bare id is refused rather than trusted to be
     unique across the three tables.
 
     Args:
-        org_id: The control's organization.
-        owner: The control's owner (``TaskControl.owner``).
-        address: The control's address.
-        node_id: The node's component id in the pipeline.
+        org_id: The organization the scope resolved in.
+        owner: The resolved scope identity (``DoorScope.owner``).
 
     Returns:
-        ``org/owner/address/nodeId``, each segment escaped (three ``/``).
+        ``org/owner``, each segment escaped (one ``/``).
 
     Raises:
-        StateError: The owner is not ``=user/<uid>``, ``=team/<tid>`` or
-            ``=org/<oid>``, or the node id is not a non-empty string.
+        StateError: The owner is not ``=user/<uid>``, ``=team/<tid>`` or ``=org/<oid>``.
     """
     # Step 1: the owner names its kind; parse_owner refuses a bare id and
     # every other spelling
     try:
         parse_owner(str(owner or ''))
     except AudienceError:
-        raise StateError(f'a state owner is =user/<uid>, =team/<tid> or =org/<oid>, got {owner!r}') from None
+        raise StateError(f'a state scope is =user/<uid>, =team/<tid> or =org/<oid>, got {owner!r}') from None
 
-    # Step 2: the node the scope belongs to
-    if not isinstance(node_id, str) or not node_id:
-        raise StateError('a node id is a non-empty string')
-
-    # Step 3: every segment escaped, so none can carry a '/' into the next
-    return '/'.join(quote(str(part or ''), safe='') for part in (org_id, owner, address, node_id))
+    # Step 2: both segments escaped, so neither can carry a '/' into the next
+    return '/'.join(quote(str(part or ''), safe='') for part in (org_id, owner))
 
 
-def state_key(org_id: str, owner: str, address: str, node_id: str, key: str) -> str:
+def state_key(org_id: str, owner: str, key: str) -> str:
     """
-    The physical key of a node's key, owned by (org, owner, address) and the node.
+    The physical key of a node's key in one scope: the key AS THE NODE GAVE IT, under the scope.
+
+    No pipeline address and no node id: every node of every pipeline that
+    resolves to the scope names the same value by the same key.
 
     Args:
-        org_id: The control's organization.
-        owner: The control's owner, ``=user/<uid>``, ``=team/<tid>`` or ``=org/<oid>``.
-        address: The control's address.
-        node_id: The node's component id in the pipeline.
-        key: The node's own key.
+        org_id: The organization the scope resolved in.
+        owner: The resolved scope identity, ``=user/<uid>``, ``=team/<tid>`` or ``=org/<oid>``.
+        key: The node's own key (by convention ``<provider>.<key>``).
 
     Returns:
-        ``state_scope(org_id, owner, address, node_id) + '/' + key``, the
-        key escaped like the scope's segments (four ``/`` in all).
+        ``state_scope(org_id, owner) + '/' + key``, the key escaped like the
+        scope's segments (two ``/`` in all).
 
     Raises:
-        StateError: The owner or node id is refused by ``state_scope``, or
-            the node's key is empty or longer than ``CONST_STATE_MAX_KEY_LENGTH``.
+        StateError: The owner is refused by ``state_scope``, or the node's
+            key is empty or longer than ``CONST_STATE_MAX_KEY_LENGTH``.
     """
     # Step 1: the node's own key, bounded
     if not isinstance(key, str) or not key:
@@ -154,8 +154,55 @@ def state_key(org_id: str, owner: str, address: str, node_id: str, key: str) -> 
     if len(key) > CONST_STATE_MAX_KEY_LENGTH:
         raise StateError(f'a state key is at most {CONST_STATE_MAX_KEY_LENGTH} characters')
 
-    # Step 2: under the node's scope, escaped like its segments
-    return state_scope(org_id, owner, address, node_id) + '/' + quote(key, safe='')
+    # Step 2: under the scope, escaped like its segments
+    return state_scope(org_id, owner) + '/' + quote(key, safe='')
+
+
+def key_prefix(scope: str, key: str) -> str:
+    """
+    The prefix of a physical key as the node named it: its key up to the first dot.
+
+    Args:
+        scope: The scope the key belongs to.
+        key: The physical key (``state_key``).
+
+    Returns:
+        The node's key before its first ``.`` (the whole key when it has none).
+    """
+    # Step 1: the node's own key, unescaped (state_key escaped it whole)
+    named = unquote(key[len(scope) + 1 :]) if key.startswith(scope + '/') else unquote(key)
+
+    # Step 2: its part before the first dot, the provider by convention
+    return named.split('.', 1)[0]
+
+
+def scope_full(scope: str, keys: Iterable[str], max_keys: int) -> StateError:
+    """
+    The refusal of a new key in a scope at its limit, naming which prefixes hold the most keys.
+
+    Every backend raises this one message, so a person reading it can see
+    what to clear whichever store refused. A backend passes the scope's live
+    physical keys as it counts them.
+
+    Args:
+        scope: The scope at its limit.
+        keys: The scope's live physical keys.
+        max_keys: The limit the write was given.
+
+    Returns:
+        The StateError to raise.
+    """
+    # Step 1: the scope's keys counted by prefix, the largest first (ties by name, so the text is stable)
+    counts = Counter(key_prefix(scope, key) for key in keys)
+    largest = sorted(counts.items(), key=lambda item: (-item[1], item[0]))[:CONST_STATE_FULL_PREFIXES_NAMED]
+
+    # Step 2: the refusal, naming them
+    named = ', '.join(f'"{prefix}" ({count})' for prefix, count in largest)
+    return StateError(
+        f'this scope keeps at most {max_keys} state keys and holds {max_keys}; '
+        f'the most are under {named or "no prefix"}; '
+        'delete a key or let one expire before adding another'
+    )
 
 
 def check_write(scope: str, key: str, ttl: float, max_keys: int) -> float:
@@ -163,7 +210,7 @@ def check_write(scope: str, key: str, ttl: float, max_keys: int) -> float:
     Validate what every write (``put``, ``incr``) is given; each backend calls it first.
 
     Args:
-        scope: The node's scope (``state_scope``).
+        scope: The scope (``state_scope``).
         key: The physical key (``state_key``).
         ttl: Seconds until the value expires.
         max_keys: The most live values the scope may hold.
@@ -221,19 +268,18 @@ class StateStore(ABC):
 
     The arguments every method shares:
 
-    - ``key`` is always the PHYSICAL key, ``state_key(org, owner, address,
-      node_id, key)`` with the owner kind-qualified (``=team/<tid>``). It is
-      opaque to a backend apart from one fact: it starts with its scope
-      followed by ``/``.
-    - ``scope`` is ``state_scope(org, owner, address, node_id)``, the node the
-      key belongs to. The methods that add or remove a value take it so the
-      backend can keep the scope's count of live values without parsing keys.
+    - ``key`` is always the PHYSICAL key, ``state_key(org, owner, key)`` with
+      the owner kind-qualified (``=team/<tid>``). It is opaque to a backend
+      apart from one fact: it starts with its scope followed by ``/``.
+    - ``scope`` is ``state_scope(org, owner)``, the pool the key belongs to.
+      The methods that add or remove a value take it so the backend can keep
+      the scope's count of live values without parsing keys.
     - ``ttl`` is seconds until the value expires, a number in
       ``(0, CONST_STATE_MAX_TTL_SECONDS]``. It is required: None, 0, a
       negative number and a longer one are refused. Every write restarts the
       value's expiry, so no value is ever stored without one.
     - ``max_keys`` is the most LIVE values the scope may hold, a positive
-      integer chosen by the caller (``CONST_STATE_MAX_KEYS_PER_NODE``).
+      integer chosen by the caller (``CONST_STATE_MAX_KEYS_PER_SCOPE``).
     - ``token`` names the lock lease a write is made under.
 
     A write (``put``, ``incr``) calls ``check_write(scope, key, ttl,
@@ -245,8 +291,8 @@ class StateStore(ABC):
        have been reassigned) gets a ``StateError`` and writes nothing.
     2. The limit: when ``key`` holds no live value, the write would add one
        to the scope. If the scope already holds ``max_keys`` live values the
-       write is refused with a ``StateError`` whose message names the limit,
-       and nothing is stored or evicted. A key that holds a live value is
+       write is refused with ``scope_full`` (the limit and the key prefixes
+       holding the most), and nothing is stored or evicted. A key that holds a live value is
        always written, whatever the count. An expired value is absent: it is
        not counted and writing its key adds a value. Lock leases are never
        counted. Two concurrent writes of two new keys into a scope with one
@@ -380,7 +426,7 @@ class MemoryStateStore(StateStore):
     Bounded by ``max_entries``, values and locks alike: expired entries are
     dropped first, and a store still full refuses the next new key rather
     than evicting a live value or a live lease. Each scope's keys are also
-    kept in a set of their own, so the per-node limit is checked against that
+    kept in a set of their own, so the per-scope limit is checked against that
     scope's few keys and never by a scan of the store.
     """
 
@@ -428,21 +474,24 @@ class MemoryStateStore(StateStore):
         dropped ``key`` itself when it was expired.
 
         Raises:
-            StateError: The scope holds ``max_keys`` live values, or the store is full.
+            StateError: The scope holds ``max_keys`` live values (``scope_full``,
+                naming the prefixes that hold the most), or the store is full.
         """
+        # Step 1: a key that holds a value takes no new room
         if key in self._values:
             return
         now = time.monotonic()
         keys = self._scopes.get(scope, ())
+
+        # Step 2: the scope's limit. Expired values of this scope do not count:
+        # drop them, then look again; still full, the refusal names what fills it
         if len(keys) >= max_keys:
-            # Expired values of this scope do not count: drop them, then look again
             for stale in [k for k in keys if self._values[k][1] <= now]:
                 self._drop(stale)
             if len(self._scopes.get(scope, ())) >= max_keys:
-                raise StateError(
-                    f'a node keeps at most {max_keys} state keys and this one holds {max_keys}; '
-                    'delete a key or let one expire before adding another'
-                )
+                raise scope_full(scope, self._scopes[scope], max_keys)
+
+        # Step 3: the store's own bound, expired values dropped first
         if len(self._values) >= self._max_entries:
             for stale in [k for k, entry in self._values.items() if entry[1] <= now]:
                 self._drop(stale)

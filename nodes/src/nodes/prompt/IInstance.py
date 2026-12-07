@@ -47,7 +47,7 @@ class IInstance(IInstanceBase):
 
     # The engine forwards a handler's raw input unless preventDefault() raises, so
     # each collector ends with it, after the input is stored. Only the merged
-    # question from closing() goes downstream.
+    # question from flush() goes downstream.
 
     def writeQuestions(self, question: Question):
         """
@@ -62,7 +62,7 @@ class IInstance(IInstanceBase):
             for item in question.history or []:
                 self.question.addHistory(item)
         # A turn-mode question carries its conversation and tools instead, under the same
-        # rule. The configured instructions added in closing become its system prompt.
+        # rule. The configured instructions added in flush become its system prompt.
         if question.messages and not self.question.messages:
             self.question.messages = list(question.messages)
             self.question.tools = list(question.tools)
@@ -97,19 +97,23 @@ class IInstance(IInstanceBase):
         """Whether anything at all was written to this node during the turn."""
         return any(getattr(self.question, lane, None) for lane in ('context', 'questions', 'documents', 'messages'))
 
-    def closing(self):
+    def flush(self):
         """
-        When the node is closing, merge all collected inputs into one question.
+        When the node is flushed, merge all inputs collected since the last flush into one question.
 
         SILENCE WHEN NOTHING ARRIVED. A pipe can hold several prompt nodes - one
         per intake lane - and a turn reaches exactly one of them. The others were
-        still emitting, because closing does not otherwise ask whether anything
+        still emitting, because the flush does not otherwise ask whether anything
         was written, and a question carrying nothing but its own instructions is
         still a question: downstream an agent answers it, so one turn drew two
         answers, and whatever the empty lane produced was recorded as what the
         person asked. A node that heard nothing has nothing to ask.
+
+        A flush may run more than once per object: each one starts the next
+        question fresh, so a second flush in a row hears nothing and emits
+        nothing, and input after it becomes a question of its own.
         """
-        # Decided by THIS close alone, even one driven without a matching open.
+        # Decided by THIS flush alone, even one driven without a matching open.
         self.has_output = False
         try:
             if not self._received_input():
@@ -145,3 +149,9 @@ class IInstance(IInstanceBase):
             # named — a bare message reads the same for a missing config key as
             # for a broken collaborator.
             error(f'prompt node dropped a turn: {type(e).__name__}: {e}')
+
+        finally:
+            # The question is answered, dropped or empty: the next flush merges only
+            # what arrives after this one, and never adds the instructions twice. A
+            # new question, so the one handed downstream is never changed under it
+            self.question = Question()

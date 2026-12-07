@@ -4,7 +4,7 @@ A RocketRide tool node that gives an agent custom skills: written instructions f
 
 ## What it does
 
-The node has no data lanes and binds to an agent's `tools` connection. It loads skills on each call, from skills entered in the node and from a folder of skills in your RocketRide files. The agent sees each skill's name and description in the `load_skill` tool description, loads a skill's instructions only when the task matches it, and reads a skill's other files only when the instructions call for them. A skill therefore costs context only when the agent uses it, and one node can hold many skills. Use the Python, Daytona or Luxor Sandbox tool nodes alongside it when a skill's scripts need to run: this node returns files as text and runs nothing.
+The node has no data lanes and binds to an agent's `tools` connection. It loads skills on each call, from skills entered in the node and from a folder of skills in the node storage folder (`.node-storage`) of your RocketRide files. The agent sees each skill's name and description in the `load_skill` tool description, loads a skill's instructions only when the task matches it, and reads a skill's other files only when the instructions call for them. A skill therefore costs context only when the agent uses it, and one node can hold many skills. Use the Python, Daytona or Luxor Sandbox tool nodes alongside it when a skill's scripts need to run: this node returns files as text and runs nothing.
 
 ## As a tool
 
@@ -35,21 +35,24 @@ Markdown the agent follows after loading the skill. Write steps, rules and examp
 
 ### Skills folder
 
-A folder in the RocketRide file store, the same store the File System node reads. The folder can hold one subfolder per skill, or be one skill itself:
+A folder inside the node storage folder, `.node-storage`, of the RocketRide file store: the only part of the file store a node reaches, and the folder the File System node works in. Set **Skills folder** to its path inside `.node-storage`; `skills` by convention. The folder can hold one subfolder per skill, or be one skill itself:
 
 ```text
-skills/
-  release-notes/
-    SKILL.md
-    references/style.md
-    templates/entry.md
-  triage/
-    SKILL.md
+.node-storage/
+  skills/
+    release-notes/
+      SKILL.md
+      references/style.md
+      templates/entry.md
+    triage/
+      SKILL.md
 ```
 
 Each `SKILL.md` needs a `description` in its frontmatter; the name defaults to the subfolder name. Every other file in the skill folder, up to 200 files and five folder levels deep, becomes readable through `read_skill_file`. A subfolder without a `SKILL.md`, or with one that cannot be parsed, is skipped with a warning naming it. When a skill in the folder has the same name as a skill entered in the node, the node's skill is kept.
 
-Development runs read the folder from your own files. Deployed runs read it from the deployment's files, so copy the folder there before you deploy a pipeline that uses one.
+To put skills there, write them to `.node-storage/skills/<skill>/SKILL.md` in your files: with the file browser, the client SDK's `fs_*` methods, or the File System node. A file elsewhere in your files is not reachable, by design.
+
+Whose folder it is follows the caller. A call with a caller (a person chatting with the agent, a webhook) reads the folder from the caller's own `.node-storage`, on every rung: each person calling a team's deployment needs the skills in their own files. To share one folder with a team, put it in the team's files (`.node-storage/skills` in the team's file space) and set the folder to `@team/skills`, the caller's default team, or `@<team name>/skills`, a team the caller is a member of. A run with no caller reads the `.node-storage` of the rung it was started from: your own for your run, the team's for a team deployment, the organization's for an org deployment.
 
 ## Notes
 
@@ -87,7 +90,7 @@ Skills are read again on every call, so a skill you change in the folder is used
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `tool_skills.folder` | `string` | **Skills folder**<br/>Folder in your RocketRide files that holds skills: one subfolder per skill, each with a SKILL.md. Example: skills. Leave empty to use only the skills entered below. | `""` |
+| `tool_skills.folder` | `string` | **Skills folder**<br/>Folder inside the node storage folder (.node-storage) of your RocketRide files that holds skills: one subfolder per skill, each with a SKILL.md. Example: skills, for .node-storage/skills; @team/skills reads your default team's. Leave empty to use only the skills entered below. | `""` |
 | `tool_skills.skillDescription` | `string` | **Description**<br/>What the skill does and when to use it. The agent reads this to decide whether to load the skill. Leave empty to use the description in the SKILL.md frontmatter. | `""` |
 | `tool_skills.skillInstructions` | `string` | **Instructions**<br/>The skill's instructions in markdown, or a whole SKILL.md including its frontmatter. | `""` |
 | `tool_skills.skillName` | `string` | **Name**<br/>Lowercase letters, numbers and hyphens, for example release-notes. Leave empty to use the name in the SKILL.md frontmatter. | `""` |

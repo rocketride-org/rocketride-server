@@ -120,8 +120,9 @@ class IInstance(IInstanceBase):
         # Without this downstream also receives the un-enriched originals.
         return self.preventDefault()
 
-    def closing(self):
-        """Called before close, finalize any pending operations."""
+    def flush(self):
+        """Nothing to finish: each write is enriched and forwarded as it arrives, so a flush emits nothing."""
+        # No output is held back between writes, so there is nothing to emit here
         pass
 
     def close(self):

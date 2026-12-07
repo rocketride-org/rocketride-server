@@ -15,7 +15,7 @@ same shape: the trimmed question and the untrimmed original both went downstream
 memory_persistent (#1638), on all six exits of its questions and answers handlers.
 
 A second shape leaks the same way: summarization, tool_guild and tool_n8n only buffer
-their input in the lane handlers and emit their own result from closing(), so the raw
+their input in the lane handlers and emit their own result from flush(), so the raw
 input also reached downstream next to that result.
 
 _simulate_engine_dispatch stands in for that rule, so these assert delivery counts
@@ -834,7 +834,7 @@ def test_context_optimizer_question_delivered_once_without_optimizer():
 
 
 # ============================================================================
-# summarization, tool_guild, tool_n8n: handlers only buffer, closing() emits
+# summarization, tool_guild, tool_n8n: handlers only buffer, flush() emits
 # ============================================================================
 
 
@@ -871,7 +871,7 @@ _BUFFERING_HANDLERS = [
     ids=[f'{pkg}.{handler}' for pkg, handler, *_ in _BUFFERING_HANDLERS],
 )
 def test_buffering_handler_delivers_nothing(pkg, handler, args, buffer, expected):
-    """The input is buffered for closing(), and the raw input is not delivered.
+    """The input is buffered for flush(), and the raw input is not delivered.
 
     Args:
         pkg: Node package name.
@@ -889,7 +889,7 @@ def test_buffering_handler_delivers_nothing(pkg, handler, args, buffer, expected
         delivered.extend(payloads)
 
     assert delivered == [], (
-        f'{pkg}.{handler} let {delivered} through. Its result is emitted from closing(), so '
+        f'{pkg}.{handler} let {delivered} through. Its result is emitted from flush(), so '
         f'the handler must suppress the engine forwarding the raw input'
     )
     assert getattr(inst, buffer) == expected

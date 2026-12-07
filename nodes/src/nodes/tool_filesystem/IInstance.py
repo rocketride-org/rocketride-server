@@ -25,8 +25,9 @@
 File system tool node — instance.
 
 Exposes one ``@tool_function`` per operation of the node's ``self.files``
-(plan 5.7: the file store the SERVER roots at the calling binding's owner
-tree):
+(plan 5.7: the ``.node-storage`` folder of the scope the SERVER resolves for
+the calling binding: the caller's own for a request, the rung's for a run
+with no caller; nothing outside that folder is reachable):
 
   * ``read_file(path, encoding?)``
   * ``write_file(path, content, encoding?)``
@@ -37,8 +38,11 @@ tree):
 
 Each method checks the corresponding allow-flag of the call's policy (built
 from its settings, see ``policy.py``), validates the path against the call's
-regex whitelist, and then calls ``self.files``. The node has no IGlobal: the
-control holds nothing.
+regex whitelist, and then calls ``self.files``. Every path is relative to the
+folder, which every node reaching the scope shares: the agent sees the other
+nodes' folders there (``tool_gcs/`` holds that node's downloads), and the
+whitelist is how a pipeline narrows what the agent may touch. The node has no
+IGlobal: the control holds nothing.
 A refusal from the store (``DoorError`` carrying the server's reason, or a
 ``ValueError`` from the node's own checks) propagates to the agent as a tool
 error.
@@ -114,7 +118,7 @@ class IInstance(IInstanceBase):
             'properties': {
                 'path': {
                     'type': 'string',
-                    'description': 'Relative path within the account file store (e.g. "notes/todo.md").',
+                    'description': 'Relative path within the node storage folder (e.g. "notes/todo.md").',
                 },
                 'encoding': {
                     'type': 'string',
@@ -132,7 +136,7 @@ class IInstance(IInstanceBase):
             'additionalProperties': False,
         },
         description=(
-            'Read a file from the account file store and return its contents as a decoded string. Required: "path" (relative path). Optional: "encoding" (default "utf-8"), "maxBytes" (default 256 KB, max 4 MB). Returns: {path, content, size} where size is the byte length before decoding. Files larger than maxBytes are rejected.'
+            'Read a file from the node storage folder and return its contents as a decoded string. Required: "path" (relative path). Optional: "encoding" (default "utf-8"), "maxBytes" (default 256 KB, max 4 MB). Returns: {path, content, size} where size is the byte length before decoding. Files larger than maxBytes are rejected.'
         ),
     )
     def read_file(self, args):
@@ -161,7 +165,7 @@ class IInstance(IInstanceBase):
             'properties': {
                 'path': {
                     'type': 'string',
-                    'description': 'Relative path within the account file store.',
+                    'description': 'Relative path within the node storage folder.',
                 },
                 'content': {
                     'type': 'string',
@@ -176,7 +180,7 @@ class IInstance(IInstanceBase):
             'additionalProperties': False,
         },
         description=(
-            'Write (or overwrite) a file in the account file store. Required: "path", "content". Optional: "encoding" (default "utf-8"). Returns: {path, bytesWritten}.'
+            'Write (or overwrite) a file in the node storage folder. Required: "path", "content". Optional: "encoding" (default "utf-8"). Returns: {path, bytesWritten}.'
         ),
     )
     def write_file(self, args):
@@ -203,7 +207,7 @@ class IInstance(IInstanceBase):
             'additionalProperties': False,
         },
         description=(
-            'Delete a file from the account file store. Only available when the operator has enabled "allowDelete" on this node. Required: "path". Returns: {path, deleted: true}.'
+            'Delete a file from the node storage folder. Only available when the operator has enabled "allowDelete" on this node. Required: "path". Returns: {path, deleted: true}.'
         ),
     )
     def delete_file(self, args):
@@ -218,14 +222,14 @@ class IInstance(IInstanceBase):
             'properties': {
                 'path': {
                     'type': 'string',
-                    'description': 'Relative directory path. Defaults to the account root.',
+                    'description': 'Relative directory path. Defaults to the folder root.',
                     'default': '',
                 },
             },
             'additionalProperties': False,
         },
         description=(
-            'List the immediate children of a directory in the account file store. Optional: "path" (defaults to the account root). Returns: {entries: [{name, type, size?, modified?}], count}.'
+            'List the immediate children of a directory in the node storage folder. Optional: "path" (defaults to the folder root). Returns: {entries: [{name, type, size?, modified?}], count}.'
         ),
     )
     def list_directory(self, args):
@@ -247,7 +251,7 @@ class IInstance(IInstanceBase):
             'additionalProperties': False,
         },
         description=(
-            'Create a directory in the account file store. Intermediate segments are created as needed. Required: "path". Returns: {path, created: true}.'
+            'Create a directory in the node storage folder. Intermediate segments are created as needed. Required: "path". Returns: {path, created: true}.'
         ),
     )
     def create_directory(self, args):
@@ -269,7 +273,7 @@ class IInstance(IInstanceBase):
             'additionalProperties': False,
         },
         description=(
-            'Get metadata for a file or directory in the account file store. Required: "path". Returns: {exists, type?, size?, modified?}.'
+            'Get metadata for a file or directory in the node storage folder. Required: "path". Returns: {exists, type?, size?, modified?}.'
         ),
     )
     def stat_file(self, args):
@@ -312,7 +316,7 @@ class IInstance(IInstanceBase):
         extracts the per-op fields, and checks ``path`` against the whitelist.
 
         ``path_required=False`` makes ``path`` optional (defaults to ``''``,
-        meaning the account root) — use this for directory-listing-style ops.
+        meaning the folder root) — use this for directory-listing-style ops.
         ``needs_encoding`` / ``needs_content`` pull those fields for ops that
         take them. Fields not requested are returned as ``None``.
 
@@ -320,6 +324,7 @@ class IInstance(IInstanceBase):
         intentionally — defence-in-depth against direct method calls that
         bypass the tool dispatcher.
         """
+        # Step 1: the arguments, and the call's allow-flag for this tool
         args = require_dict(args) if args is not None else {}
         flag_attr = _ALLOW_FLAG_BY_TOOL.get(tool_name)
         if flag_attr is None:
@@ -328,6 +333,7 @@ class IInstance(IInstanceBase):
             label = flag_attr.removeprefix('allow_')
             raise ValueError(f'{label} access is not enabled for this filesystem tool')
 
+        # Step 2: the path (relative to the node storage folder), checked against the whitelist
         if path_required:
             path = require_str(args, 'path', tool_name=tool_name)
             self._check_path(path)
@@ -335,12 +341,13 @@ class IInstance(IInstanceBase):
             path = args.get('path', '')
             if not isinstance(path, str):
                 raise ValueError('path must be a string')
-            # Empty path means "account root" for list-style ops; skip the
+            # Empty path means the folder root for list-style ops; skip the
             # whitelist check so a configured whitelist doesn't block listing
             # the root (an empty string can't match a non-trivial regex).
             if path:
                 self._check_path(path)
 
+        # Step 3: the fields only some operations take
         encoding: str | None = None
         if needs_encoding:
             encoding = optional_str(args, 'encoding', default='utf-8', tool_name=tool_name) or 'utf-8'
@@ -363,7 +370,7 @@ class IInstance(IInstanceBase):
     # Pipeline sink (lanes)
     #
     # The node doubles as a pipeline sink: data arriving on a lane is written to
-    # the account-scoped FileStore and a JSON reference is emitted downstream.
+    # the node storage folder and a JSON reference is emitted downstream.
     # Each lane owns its own filename rule — text/table are markdown, documents
     # keep the source extension, media derive from the mime — instead of one
     # tangled precedence chain.
@@ -518,13 +525,15 @@ class IInstance(IInstanceBase):
         """
         self._media_abort_all()
 
-    def closing(self):
-        """Last chance to drop a stream: no further object will open to sweep it.
+    def close(self):
+        """Drop every stream the object left unfinished: its write handle, uncommitted.
 
-        Without this a run whose final object is cut off leaves its partial file in the
-        store for good — a truncated file under ``unique``/``skip``, an orphaned
-        ``.part-*`` under ``overwrite``.
+        Runs for every object, completed, failed or cancelled alike, and no further
+        object may open to sweep it: without this a run whose final object is cut off
+        leaves its write handle open until the call ends.
         """
+        # A stream still in flight never got its END: abort it, which discards its
+        # handle, so nothing it wrote reaches the store
         self._media_abort_all()
 
     def writeDocuments(self, documents):
@@ -564,19 +573,31 @@ class IInstance(IInstanceBase):
         return _ext_from_mime(mime) or self._sink_source_ext() or '.bin'
 
     def _media_abort(self, kind: str) -> None:
-        """Discard an in-flight stream (e.g. a fresh BEGIN before the previous END)."""
+        """Discard an in-flight stream (e.g. a fresh BEGIN before the previous END).
+
+        The write handle is discarded, never committed (``files.discard_write``):
+        what the stream wrote never becomes visible, on any backend (a filesystem
+        temporary removed, an S3 multipart upload aborted, Azure blocks never
+        committed), and the path keeps what it held before. So there is nothing
+        to delete: deleting the path would remove a file the stream never
+        touched (an ``overwrite`` written in place, when the whitelist rejects
+        the staging sibling).
+        """
+        # Take the lane's stream out first, so nothing revisits it whatever fails below
         streams = getattr(self, '_media_streams', None)
         if not streams:
             return
         st = streams.pop(kind, None)
         if st and st.get('handle') is not None:
-            # Best-effort close, then best-effort delete — separately, so a
-            # failed close never strands the partial file in the store.
+            # Best-effort, and never raises: close() runs this, and must not stop the nodes after it.
+            # A discard that fails leaves nothing visible either: the binding's end discards the handle
             try:
-                self.files.close_write(st['handle'])
-            except Exception:
-                pass
-            self._discard_partial(st)
+                self.files.discard_write(st['handle'])
+            except Exception as e:
+                warning(
+                    f'tool_filesystem: could not discard the write handle of an unfinished {kind} stream: '
+                    f'{type(e).__name__}'
+                )
 
     def _staging_path(self, path: str) -> str:
         """A sibling path to stream into before it replaces ``path``.
@@ -597,9 +618,11 @@ class IInstance(IInstanceBase):
     def _write_path_for(self, path: str) -> str:
         """Where the stream's bytes actually go.
 
-        Only ``overwrite`` stages: ``open_write`` truncates the destination, so the bytes
-        go to a sibling and rename in on success, keeping the existing file until a
-        complete one can replace it. ``unique`` and ``skip`` probed their path free.
+        Only ``overwrite`` stages: the bytes go to a sibling and rename in on success,
+        keeping the existing file until a complete one can replace it. The files door
+        no longer truncates at open on any backend (the write replaces the target at
+        close, and an aborted one is discarded), so the staging is a belt, not the only
+        guard. ``unique`` and ``skip`` probed their path free.
 
         Args:
             path: The final destination.

@@ -9,34 +9,34 @@
 	"prefix": "v0",
 	"icon": "vercel.svg",
 	"documentation": "https://docs.rocketride.ai/nodes/tool_v0",
-	"description": ["A component that connects to Vercel's v0 API to generate React + Tailwind CSS UI ", "components from natural-language prompts. Supports generate_ui (create a new component ", "from a description) and refine_ui (iterate on a previous generation with follow-up ", "instructions). Experimental: API availability and behavior may change."],
+	"description": ["A component that connects to Vercel's v0 API to generate React + Tailwind CSS UI ", "components from natural-language prompts. Supports generate_ui (create a new component ", "from a description) and refine_ui (iterate on a previous generation with follow-up ", "instructions). Experimental: API availability and behavior may change. ", "The API key is the node's v0 connection's (Agent Connections), which the egress proxy writes into each request."],
 	"tile": ["Tool: v0 UI Generation"],
 	"lanes": {},
 	//
 	// Optional:
-	//		Local property definitions. The API key is a required secret the account
-	//		variable supplies.
+	//		Local property definitions: none. The key is the node's connection's
+	//		(see "credentials"), never its config's.
 	//
-	"propertyDefinitions": {
-		"tool_v0.apikey": {
-			"type": "string",
-			"title": "API Key",
-			"description": "Vercel v0 API key",
-			"secret": true,
-			"env": "ROCKETRIDE_V0_APIKEY",
-			"required": true
-		}
-	},
-	"properties": ["type", "tool_v0.apikey"],
+	"propertyDefinitions": {},
+	"properties": ["type"],
+	//
+	// Optional:
+	//		The connection this node reaches the v0 Platform API with: a keyring
+	//		connection of the shared "v0" type (core/services.credentials.json),
+	//		which holds the API key. The node's config names none and holds no
+	//		key: each level (a person, a team, the workspace) chooses a
+	//		connection for the node, and the egress proxy writes its key into
+	//		each request.
+	//
+	"credentials": { "type": "v0" },
 	"legacy": {
 		"selector": "profile",
 		"default": "default",
 		"profiles": {
 			"default": {
-				"title": "v0 by Vercel",
-				"apikey": ""
+				"title": "v0 by Vercel"
 			}
 		},
-		"dropped": []
+		"dropped": ["apikey"]
 	}
 }

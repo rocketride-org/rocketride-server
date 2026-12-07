@@ -36,6 +36,12 @@ import type { ConnectionManager } from '../../connection/connection';
 import { parsePipelineContent } from 'shared/tools/pipelines/utils/parse';
 import type { ParsedPipelineFile, ServiceClassInfo } from 'shared/tools/pipelines/utils/parse';
 import { checkMissingEnvVars } from '../../shared/util/envVarCheck';
+import { offerRestartOnEnvChanged } from '../../shared/util/envChangedRestart';
+import { offerConnectionsOnAuthRequired } from '../../shared/util/authRequiredOffer';
+import { playedSource, restartSource } from 'shared/tools/pipelines/envChanged';
+import { controlIdOfRun } from 'shared/tools/pipelines/sidebar/taskFold';
+import type { TaskRunRef } from 'shared/tools/pipelines/sidebar/types';
+import type { PipelineConfig } from 'rocketride';
 import { getLogger } from '../../shared/util/output';
 import { decidePipeFile, emptyPipelineSkeleton, readPipeProjectId, starterReadme, withProjectId, withStoreBlock, EMPTY_FILE_SETTLE_MS } from '../../shared/util/pipeFileDecision';
 import type { PipeFileEvent } from '../../shared/util/pipeFileDecision';
@@ -427,24 +433,26 @@ export class PipelineFiles {
 
 	/** Reads the pipeline JSON from disk and sends it to the engine via client.use(). */
 	async runPipeline(fsPath: string, sourceId?: string): Promise<void> {
+		// The pipeline and its name, kept for the restart offer a refused Play makes
+		let pipelineJson: Record<string, unknown> | undefined;
+		const pipeName = path.basename(fsPath).replace(/\.pipe$/, '');
+		const client = this.connectionManager.getClient();
 		try {
+			// Step 1: the pipeline as saved on disk
 			const uri = this.resolveFileUri(fsPath);
 			const fileContent = await vscode.workspace.fs.readFile(uri);
-			const pipelineJson = JSON.parse(Buffer.from(fileContent).toString('utf8'));
-
-			const client = this.connectionManager.getClient();
+			pipelineJson = JSON.parse(Buffer.from(fileContent).toString('utf8')) as Record<string, unknown>;
 			if (!client) throw new Error('Not connected to server');
 
 			// Gate: check for missing ROCKETRIDE_* env vars
 			const missing = await checkMissingEnvVars(client, pipelineJson);
 			if (missing.length > 0) return;
 
-			const pipeName = path.basename(fsPath).replace(/\.pipe$/, '');
 			// Same per-task settings as editor launches (PipelineProvider.runPipeline)
 			// — a pipeline must run identically regardless of where it is started.
 			const cfg = ConfigManager.getInstance().getConfig();
 			await client.use({
-				pipeline: pipelineJson,
+				pipeline: pipelineJson as unknown as PipelineConfig,
 				source: sourceId ?? '',
 				pipelineTraceLevel: cfg.pipelineTraceLevel,
 				args: ConfigManager.getInstance().getTaskArgs(),
@@ -452,16 +460,34 @@ export class PipelineFiles {
 				...(cfg.pipelineTtl !== undefined ? { ttl: cfg.pipelineTtl } : {}),
 			});
 		} catch (error) {
+			// A Play refused because the live control runs with other
+			// environment values offers the restart that applies them, on the
+			// source that Play ran (resolved as the server resolved it when the
+			// Play named none)
+			const source = pipelineJson ? playedSource(pipelineJson, sourceId) : undefined;
+			if (client && pipelineJson && source) {
+				const projectId = typeof pipelineJson.project_id === 'string' ? pipelineJson.project_id : '';
+				if (await offerRestartOnEnvChanged(client, error, { projectId, source, pipeline: pipelineJson, name: pipeName })) return;
+			}
+			// Nodes with no connection to use offer Settings where the connections are chosen
+			if (offerConnectionsOnAuthRequired(error, pipeName)) return;
+			// Any other failure is reported as it always was
 			vscode.window.showErrorMessage(`Failed to run pipeline: ${error}`);
 		}
 	}
 
-	/** Terminates a running pipeline task by project + source. */
-	async stopPipeline(projectId: string, sourceId: string): Promise<void> {
+	/**
+	 * Terminates a running pipeline task.
+	 *
+	 * @param projectId - The run's project id.
+	 * @param sourceId - The run's source component id.
+	 * @param run - The run the row names (its control id, its address), when it knows it: that run is ended, never whichever run project and source would select for the caller (controlIdOfRun).
+	 */
+	async stopPipeline(projectId: string, sourceId: string, run?: TaskRunRef): Promise<void> {
 		try {
 			const client = this.connectionManager.getClient();
 			if (!client) return;
-			const token = await client.getTaskToken({ projectId, source: sourceId });
+			const token = await controlIdOfRun((pid, source) => client.getTaskToken({ projectId: pid, source }), projectId, sourceId, run);
 			if (token) await client.terminate(token);
 		} catch (err) {
 			this.logger.error(`[SidebarProvider] stopPipeline failed: ${String(err)}`);
@@ -471,16 +497,15 @@ export class PipelineFiles {
 	/** Restarts a running pipeline task with the latest file content. */
 	private async restartPipeline(projectId: string, sourceId: string, uri: vscode.Uri): Promise<void> {
 		try {
+			// Step 1: the pipeline as saved on disk, and the connection
 			const fileContent = await vscode.workspace.fs.readFile(uri);
-			const pipelineJson = JSON.parse(Buffer.from(fileContent).toString('utf8'));
+			const pipelineJson = JSON.parse(Buffer.from(fileContent).toString('utf8')) as Record<string, unknown>;
 			const client = this.connectionManager.getClient();
 			if (!client) throw new Error('Not connected to server');
 
-			// No token = no running task to restart; the server rejects a
-			// tokenless restart outright, so there is nothing to send
-			const token = await client.getTaskToken({ projectId, source: sourceId });
-			if (!token) return;
-			await client.restart({ token, projectId, source: sourceId, pipeline: pipelineJson });
+			// Step 2: the one restart call every host makes; with no running
+			// control there is nothing to restart and nothing is sent
+			await restartSource(client, projectId, sourceId, pipelineJson);
 		} catch (error) {
 			this.logger.error(`[SidebarProvider] restartPipeline failed: ${error}`);
 			vscode.window.showErrorMessage(String(error));

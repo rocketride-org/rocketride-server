@@ -28,13 +28,20 @@ from ai.common.schema import Question, QuestionType, Answer, Doc, DocMetadata
 
 
 class IInstance(IInstanceBase):
-    """Pipeline instance that buffers a document's text and emits an LLM summary on close."""
+    """Pipeline instance that buffers a document's text and emits an LLM summary on flush."""
 
     # Reference to a global instance providing shared functionality.
     IGlobal: IGlobal
     maxTokens: int = 0
     baseSummaryTokens: int = 0
     baseCombineTokens: int = 0
+
+    # The next summary document's chunk id: it runs on across the flushes of one object.
+    chunkId: int = 0
+
+    # True while the object holds input no flush has answered. open() sets it, so
+    # an object's first flush runs even when no text arrived, as the node always did
+    _unflushed: bool = True
 
     def beginInstance(self) -> None:
         """
@@ -158,7 +165,12 @@ class IInstance(IInstanceBase):
         Args:
             object (Entry): The object to initialize processing for.
         """
+        # A new document: no text yet, its summary documents count from chunk 0
         self.text = ''
+        self.chunkId = 0
+
+        # The object's first flush is owed, even if no text arrives
+        self._unflushed = True
 
     def writeText(self, text: str):
         """
@@ -167,10 +179,12 @@ class IInstance(IInstanceBase):
         Args:
             text (str): The input text to process.
         """
-        # Accumulate the text so we can see the whole document
+        # Accumulate the text so we can see the whole document; it owes a flush
         self.text += text
+        if text:
+            self._unflushed = True
 
-        # Only the summary from closing() goes downstream, not the raw text; preventDefault() raises, so it stays last.
+        # Only the summary from flush() goes downstream, not the raw text; preventDefault() raises, so it stays last.
         return self.preventDefault()
 
     def writeTable(self, text: str):
@@ -180,14 +194,30 @@ class IInstance(IInstanceBase):
         Args:
             text (str): The input text to process.
         """
-        # Accumulate the text so we can see the whole document
+        # Accumulate the text so we can see the whole document; it owes a flush
         self.text += text
+        if text:
+            self._unflushed = True
         return self.preventDefault()
 
-    def closing(self):
+    def flush(self):
         """
-        Process the accumulated text and extract summaries.
+        Process the text accumulated since the last flush and extract summaries.
+
+        A flush may run more than once per object: each one summarizes only the
+        text that arrived after the previous one, one with nothing new emits
+        nothing, and the summary documents' chunk ids run on across the flushes
+        of an object.
         """
+        # Nothing arrived since the last flush: it was already summarized
+        if not self._unflushed:
+            return
+
+        # Take the text and start the next batch empty, so the same text is never
+        # summarized twice whatever the LLM calls below do
+        document, self.text = self.text, ''
+        self._unflushed = False
+
         # As of now, we cannot call .invoke within beginFilter so we
         # can do it here instead
         if not self.init:
@@ -209,7 +239,7 @@ class IInstance(IInstanceBase):
             self.init = True
 
         # Perform the fist pass
-        chunks = self.summarySplitter.split_text(self.text)
+        chunks = self.summarySplitter.split_text(document)
 
         # Respect the maximum number of chunks to process
         chunks = chunks[: self.settings.numberOfSummaries]
@@ -263,10 +293,11 @@ class IInstance(IInstanceBase):
         if 'documents' in lanes:
             documents = []
 
-            # Prepare metadata for the table being processed.
+            # Prepare metadata for the table being processed, numbered after the
+            # documents earlier flushes of this object emitted
             metadata = DocMetadata(
                 self,
-                chunkId=0,
+                chunkId=self.chunkId,
                 isTable=False,
                 tableId=0,
                 isDeleted=False,
@@ -299,6 +330,9 @@ class IInstance(IInstanceBase):
                     doc = Doc(page_content=text, type='Document', metadata=metadata)
                     documents.append(doc)
                     metadata.chunkId = metadata.chunkId + 1
+
+            # The next flush numbers its documents after these
+            self.chunkId = metadata.chunkId
 
             # Emit the summary
             self.instance.writeDocuments(documents)

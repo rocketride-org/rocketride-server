@@ -24,31 +24,50 @@
 """
 Tavily tool node - global (shared) state.
 
-Reads the Tavily API key and search configuration from the resolved node
-config. Tool logic lives on IInstance via @tool_function.
+Holds the control's HTTP client on the node's Tavily connection. The search
+defaults are each call's settings. Tool logic lives on IInstance via
+@tool_function.
 """
 
 from __future__ import annotations
 
-from rocketlib import IGlobalBase, error
+from typing import Optional
+
+import httpx
+
+from rocketlib import IGlobalBase
+
+from ai.egress.client import http_client
 
 
 class IGlobal(IGlobalBase):
-    """Global state for tool_tavily."""
+    """
+    Global state for tool_tavily.
 
-    apikey: str = ''
+    The node holds no key: its service declares a ``tavily`` credential, so
+    the server resolves the connection its caller's levels chose, and the
+    client reaches Tavily through the egress proxy, which writes the
+    connection's key into each request.
+    """
+
+    client: Optional[httpx.Client] = None
 
     def beginGlobal(self) -> None:
-        # The resolved config: maxResults within 1-20, the depth and topic pinned
-        # to their enums, the key a required secret (a ${ROCKETRIDE_TAVILY_KEY}
-        # reference resolved per call, no process-env fallback)
-        cfg = self.config
+        """
+        Build the control's HTTP client on the node's connection at the egress proxy.
 
-        apikey = str(cfg.apikey or '').strip()
-        if not apikey:
-            error('tool_tavily: apikey is required - set it in the node config (a ${ROCKETRIDE_TAVILY_KEY} reference)')
-            raise ValueError('tool_tavily: apikey is required')
-        self.apikey = apikey
+        Raises:
+            GatewayError: This engine has no egress proxy, or the node has no connection.
+        """
+        # The connection's URL and label at the proxy; no key is in either
+        credential = self.server.credential()
+
+        # The client's base URL is Tavily's API at the proxy, and its hook adds
+        # the label and the engine's token to each request
+        self.client = http_client(credential)
 
     def endGlobal(self) -> None:
-        self.apikey = ''
+        """Close the control's HTTP client and let it go."""
+        client, self.client = self.client, None
+        if client is not None:
+            client.close()

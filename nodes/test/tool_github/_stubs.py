@@ -194,6 +194,15 @@ def install_stubs(node_config: dict | None = None) -> None:
     # The real submodules by their sys.modules entries, so a leaked stub parent cannot hide them.
     mod_rl.engine = importlib.import_module('rocketlib.engine')
     mod_rl.config = importlib.import_module('rocketlib.config')
+    # Package-shaped: the stub searches the real package's directory, so a submodule
+    # nobody imported yet (``rocketlib.process``, which IGlobalBase's begin/end hook
+    # imports) loads the real one instead of failing with "'rocketlib' is not a package".
+    mod_rl.__path__ = [str(Path(mod_rl.engine.__file__).parent)]
+    mod_rl.__package__ = 'rocketlib'
+    # The real gateway errors: the connection mode catches the no-connection refusal by its class
+    gateway = importlib.import_module('rocketlib.gateway')
+    mod_rl.GatewayError = gateway.GatewayError
+    mod_rl.NoConnectionError = gateway.NoConnectionError
 
     def mock_tool_function(*, input_schema=None, description=None, output_schema=None):
         # Stamp the metadata like rocketlib does, so the node's tool list is the real one.

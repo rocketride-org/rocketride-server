@@ -33,6 +33,7 @@ from rocketlib.config import ConfigError, resolveConfig
 
 from test.framework.discovery import _parse_service_json
 from test.framework.pipeline import SchemaPaths
+from test._egress import egress_credential
 
 _NODES = Path(__file__).resolve().parents[2] / 'src' / 'nodes'
 while str(_NODES) in sys.path:
@@ -152,7 +153,8 @@ def _sent(monkeypatch, conn_config: dict) -> tuple:
     schema = rocketlib.getServiceSchema('llm_openai')
     assert schema is not None, 'llm_openai is not registered with the engine'
     view = resolveConfig(schema, conn_config)
-    chat = openai_client.Chat('llm_openai', view.restricted(refuse_params=True), {})
+    credential = egress_credential('http://127.0.0.1:7480/h/openai/v1')
+    chat = openai_client.Chat('llm_openai', view.restricted(refuse_params=True), {}, credential)
     with chat.calling(chat.resolve_call(view)):
         kwargs = chat.call_kwargs()
     return kwargs['model'], kwargs.get('max_tokens') or kwargs.get('max_completion_tokens')
@@ -173,15 +175,13 @@ def _default_output_limit() -> int:
 
 def test_a_value_from_the_form_reaches_the_request(monkeypatch):
     """Custom OpenAI model, output limit 32,000 typed in the form: the request carries it."""
-    _, limit = _sent(
-        monkeypatch, {'model': 'custom', 'apikey': 'sk-test', 'custom': {**_CUSTOM, 'modelOutputTokens': 32000}}
-    )
+    _, limit = _sent(monkeypatch, {'model': 'custom', 'custom': {**_CUSTOM, 'modelOutputTokens': 32000}})
     assert limit == 32000
 
 
 def test_a_custom_model_without_a_value_keeps_the_default_models_limit(monkeypatch):
     """Nothing set in the form: the default model's limit applies, clamped to the custom window."""
-    _, limit = _sent(monkeypatch, {'model': 'custom', 'apikey': 'sk-test', 'custom': dict(_CUSTOM)})
+    _, limit = _sent(monkeypatch, {'model': 'custom', 'custom': dict(_CUSTOM)})
     assert limit == min(_default_output_limit(), _CUSTOM['modelTotalTokens'])
 
 
@@ -189,7 +189,6 @@ def test_a_top_level_limit_is_refused_by_name(monkeypatch):
     """The old format kept a hand-written limit at the top level; the schema has no leaf there."""
     conn = {
         'model': 'custom',
-        'apikey': 'sk-test',
         'modelOutputTokens': 32000,
         'custom': {**_CUSTOM, 'modelOutputTokens': 8192},
     }
@@ -201,8 +200,6 @@ def test_a_stale_block_of_another_branch_is_not_reported(monkeypatch):
     """Only the selected branch's settings are in play; the custom block is kept for a switch back."""
     service = _service('llm_openai/services.json')
     default_model = _model_selector(service)['default']
-    model, limit = _sent(
-        monkeypatch, {'model': default_model, 'apikey': 'sk-test', 'custom': {**_CUSTOM, 'modelOutputTokens': 8192}}
-    )
+    model, limit = _sent(monkeypatch, {'model': default_model, 'custom': {**_CUSTOM, 'modelOutputTokens': 8192}})
     assert model == default_model
     assert limit == _default_output_limit()

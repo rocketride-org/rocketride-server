@@ -21,28 +21,33 @@
 # SOFTWARE.
 # =============================================================================
 
+"""
+Mistral AI vision binding for the ChatLLM.
+
+The node reaches Mistral AI through the egress proxy, on the connection its
+caller's levels chose (its service declares a ``mistral`` credential): the
+client is aimed at the connection's proxy URL with a placeholder key, and the
+proxy writes the connection's own key into each request.
+"""
+
 import os
 import time
-import base64
 from depends import depends  # type: ignore
 from typing import Any, Dict, Tuple
 from ai.common.schema import Answer, Question
 from ai.common.chat import ChatBase
+from ai.common.egress_chat import EgressChat
+from ai.egress.client import PLACEHOLDER_KEY, Credential
 
 # Load requirements
 requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt'
 depends(requirements)
 
-import httpx
-
-try:
-    from mistralai.client import Mistral  # 2.x layout
-except ImportError:
-    from mistralai import Mistral  # 1.x layout
+from mistralai.client import Mistral
 from mistral_common.tokens.tokenizers.mistral import MistralTokenizer
 
 
-class Chat(ChatBase):
+class Chat(EgressChat, ChatBase):
     """
     Mistral Vision AI chat bot.
 
@@ -54,28 +59,35 @@ class Chat(ChatBase):
 
     _client: Mistral
 
-    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any]):
-        """Initialize the Mistral Vision chat instance."""
+    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any], credential: Credential):
+        """
+        Initialize the Mistral Vision chat instance.
+
+        Args:
+            provider: The node's logical type.
+            connConfig: The control's resolved configuration.
+            bag: The endpoint bag.
+            credential: The node's connection at the egress proxy
+                (``self.server.credential()`` in the IGlobal).
+        """
         super().__init__(provider, connConfig, bag)
-        # Get the nodes configuration
-        config = self._config
-        api_key = config.get('apikey')
-        # Get vision-specific configuration
-        # API key validation with specific error messages
-        if not api_key:
-            raise ValueError('Missing Mistral AI API key. Please check your configuration.')
-        if api_key.startswith('sk-'):
-            raise ValueError(
-                'Invalid API key format. You seem to be using an OpenAI API key. Please provide a Mistral AI API key.'
-            )
-        if api_key.startswith('AI'):
-            raise ValueError(
-                'Invalid API key format. You seem to be using a Google AI/Gemini API key. Please provide a Mistral AI API key.'
-            )
-        # Initialize the client with a custom httpx client to handle large image payloads
+
+        # The client sends to the proxy's URL for the connection; the type has
+        # no clientBase, so the URL is the origin's root and the SDK's own
+        # paths (/v1/chat/completions) follow it. The SDK requires a key, so
+        # it gets a placeholder, which the proxy replaces with the
+        # connection's own. mistralai 3 is built on httpx2. No timeout is set
+        # on the clients: the SDK sends its own with each request (300 s
+        # unless a call names one), which also overrode the 120 s of the
+        # client this node built before
+        self._egress_begin(credential, http2=True)
         try:
-            http_client = httpx.Client(follow_redirects=True, timeout=120.0)
-            self._client = Mistral(api_key=api_key, client=http_client)
+            self._client = Mistral(
+                api_key=PLACEHOLDER_KEY,
+                server_url=credential.url,
+                client=self._http_client,
+                async_client=self._http_async_client,
+            )
         except Exception as e:
             raise ValueError(f'Failed to initialize Mistral AI client: {str(e)}')
 
@@ -101,40 +113,39 @@ class Chat(ChatBase):
             return 60
 
     def _validateImageInput(self, image_data: str) -> bool:
-        """Validate image input format and size."""
+        """
+        Tell whether an image input is one the node sends to Mistral.
+
+        Only two forms are accepted: an ``http://`` or ``https://`` URL, which
+        Mistral fetches (the engine never does), and a ``data:image/...`` or
+        ``data:application/...`` URI. Anything else, a local file path or a
+        ``file://`` URL included, is refused here, before any file-system
+        call: whoever controls the input must not get the node to read a file
+        the engine can read and upload it.
+        """
         if not image_data or not image_data.strip():
             return False
         if image_data.startswith(('http://', 'https://')):
             return True
         if image_data.startswith('data:image/') or image_data.startswith('data:application/'):
             return True
-        if os.path.exists(image_data):
-            file_size = os.path.getsize(image_data)
-            if file_size > 10 * 1024 * 1024:
-                return False
-            return True
         return False
 
     def _processImageInput(self, image_data: str) -> Dict[str, Any]:
-        """Process image input and return the appropriate format for Mistral API."""
-        if image_data.startswith(('http://', 'https://')):
-            return {'type': 'image_url', 'image_url': image_data}
-        if image_data.startswith('data:image/') or image_data.startswith('data:application/'):
-            return {'type': 'image_url', 'image_url': image_data}
-        if os.path.exists(image_data):
-            with open(image_data, 'rb') as image_file:
-                image_bytes = image_file.read()
-                ext = os.path.splitext(image_data)[1].lower()
-                mime_type = {
-                    '.jpg': 'image/jpeg',
-                    '.jpeg': 'image/jpeg',
-                    '.png': 'image/png',
-                    '.gif': 'image/gif',
-                    '.webp': 'image/webp',
-                }.get(ext, 'image/jpeg')
-                base64_image = base64.b64encode(image_bytes).decode('utf-8')
-                return {'type': 'image_url', 'image_url': f'data:{mime_type};base64,{base64_image}'}
-        raise ValueError('Invalid image input format. Please provide a valid URL, base64 encoded image, or file path.')
+        """
+        Return the image input as Mistral's image part, passed through unchanged.
+
+        Raises:
+            ValueError: The input is not an http(s) URL or a data: URI. A
+                local file path is not accepted, and is refused before any
+                file-system call.
+        """
+        if not self._validateImageInput(image_data):
+            raise ValueError(
+                'Invalid image input: the image must be an http(s) URL or a data: URI; '
+                'a local file path is not accepted.'
+            )
+        return {'type': 'image_url', 'image_url': image_data}
 
     def getTokens(self, value: str) -> int:
         """Count tokens using the official Mistral tokenizer SDK, for the call's model."""
@@ -146,7 +157,7 @@ class Chat(ChatBase):
         """Convert API error messages to user-friendly format."""
         error_lower = error_msg.lower()
         if any(phrase in error_lower for phrase in ['unauthorized', 'invalid api key', 'authentication']):
-            return 'Authentication failed. Please check your Mistral AI API key.'
+            return "Authentication failed. Please check the Mistral AI API key of the node's Mistral connection."
         if any(phrase in error_lower for phrase in ['rate limit', 'too many requests', '429']):
             return 'Rate limit exceeded. Please wait a moment before trying again.'
         if any(phrase in error_lower for phrase in ['quota', 'billing', 'insufficient', 'credits']):
@@ -228,7 +239,8 @@ class Chat(ChatBase):
         # Validate image input
         if not image_data or not self._validateImageInput(image_data):
             raise ValueError(
-                'Invalid image input. Please provide a valid image URL, base64 encoded image, or file path.'
+                'Invalid image input: the image must be an http(s) URL or a data: URI; '
+                'a local file path is not accepted.'
             )
         for attempt in range(max_retries + 1):
             try:

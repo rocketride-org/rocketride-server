@@ -6,7 +6,7 @@ A RocketRide database node that answers natural-language questions against a Pos
 
 Plays two roles in a pipeline. As a pipeline node, it receives natural-language questions on the `questions` lane, asks a connected LLM to translate them into SQL, executes the query, and emits the results; it also accepts structured data on the `answers` lane and inserts it into the configured table. As a tool node, agents call it directly through nine functions: five that are always available (`get_data`, `get_schema`, `refresh_schema`, `get_sql`, `dialect`) and four raw-SQL ones gated behind `allow_execute` (`execute`, `begin`, `commit`, `rollback`).
 
-Uses SQLAlchemy with the psycopg2 driver (`psycopg2-binary`). The connection string is built as `postgresql+psycopg2://user:password@host/database`; user, password, and database are URL-encoded so reserved characters (`@`, `/`, `#`, `:`) are safe, and the host may carry an explicit port (e.g. `localhost:5433`).
+Uses SQLAlchemy with the psycopg2 driver (`psycopg2-binary`). The node holds no host, user or password: it reaches PostgreSQL through the connection chosen for it in Agent Connections, logging in at the egress proxy (see Authentication).
 
 Safety defaults: generated SQL must be shaped like a `SELECT` (see Notes), is validated with `EXPLAIN` against the live database, and runs in a read-only transaction with a 60-second statement timeout; raw SQL execution is disabled by default via `allow_execute`.
 
@@ -85,28 +85,34 @@ Four more tool functions run raw SQL and explicit transactions. All four are gat
 
 | Tool       | Input                     | Returns                    | Description                                                                                                   |
 | ---------- | ------------------------- | -------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `execute`  | `{"sql": "<statement>"}`, optional `params` (positional `$1..$n`), `session_id` and `row_mode` (`object` or `array`) | `{"rows": [...], "affected_rows": N}` | Runs the statement as written — no LLM translation and no SELECT-only check. Without a `session_id` it runs on a fresh auto-commit connection, and a `SELECT` over the row cap (25,000 by default) fails and rolls back rather than returning a truncated result; inside a session that overflowing statement stays pending in the open transaction until the client rolls it back. A failed statement raises `SQL execution failed:` followed by PostgreSQL's own primary message (see the error contract below). |
-| `begin`    | _(none)_                  | `{"session_id": "<id>"}`   | Opens a new transaction and reserves a dedicated connection for it. Returns a `session_id` that callers must thread through subsequent `execute`, `commit`, and `rollback` calls. |
-| `commit`   | `{"session_id": "<id>"}` | `{"ok": true}`             | Commits all statements made on the given session, releases the held connection back to the pool, and removes the session entry. Errors if an earlier statement aborted the transaction (see below). |
-| `rollback` | `{"session_id": "<id>"}` | `{"ok": true}`             | Discards all statements made on the given session, releases the held connection, and removes the session entry. |
+| `execute`  | `{"sql": "<statement>"}`, optional `params` (positional `$1..$n`) and `row_mode` (`object` or `array`) | `{"rows": [...], "affected_rows": N}` | Runs the statement as written — no LLM translation and no SELECT-only check. Outside a transaction it is a unit of its own, committed when it succeeds, and a `SELECT` over the row cap (25,000 by default) fails and rolls back rather than returning a truncated result; inside a transaction that overflowing statement's writes stay pending there, and a later `commit` keeps them unless the client rolls back first (see below). A failed statement raises `SQL execution failed:` followed by PostgreSQL's own primary message (see the error contract below). |
+| `begin`    | _(none)_                  | `{"ok": true, "nodeId": "..."}` | Opens a transaction on the pipe's connection. Needs an open pipe (see below). One transaction per pipe at a time. `nodeId` names this node, the one holding the transaction (left out when the engine gave the node no id): send the transaction's `execute`, `commit` and `rollback` to it, since a call sent to no node in particular can reach another node with an `execute` tool and run there, outside the transaction. |
+| `commit`   | _(none)_                  | `{"ok": true}`             | Commits the pipe's transaction; the pipe stays open for more work. Errors if an earlier statement aborted the transaction (see below). |
+| `rollback` | _(none)_                  | `{"ok": true}`             | Discards the pipe's transaction; the pipe stays open for more work. |
 
-A failed `execute` raises `SQL execution failed:` followed by PostgreSQL's own primary message, identically with and without a `session_id`. What is removed is the tail: SQLAlchemy's `[SQL: ...]` / `[parameters: ...]` echo, PostgreSQL's `LINE n:` quotation of the statement, and its DETAIL, HINT and CONTEXT blocks. The primary sentence itself is passed through as PostgreSQL wrote it, so it can name a value the statement carried or touched — `invalid input syntax for type integer: "..."` names the offending value even when an `INSERT ... SELECT` or a `CAST` read it from another table. That is deliberate rather than overlooked: reaching this tool at all requires **Allow direct query execution**, and a caller who has that can read the same data with a `SELECT`, so the error channel grants no access a query would not. The full text stays in the server log.
+The node keeps no connection pool. Each pipe has its own connection to the database: it is opened by the pipe's first call that needs the database and closed when the pipe ends, however it ends — closed by the client, cancelled, failed, or reaped after 60 seconds with no call, whether or not its client is still connected (a call still running is not reaped, and each call starts the 60 seconds again), so keep a transaction's calls together. A transaction is plain tool calls on one open pipe: open a pipe, send `begin`, then `execute` as often as needed, then `commit` or `rollback`, and close the pipe; every tool call that names the pipe runs on the same connection, so the transaction carries from one call to the next, and any number of `begin`/`commit` cycles may run on one pipe. A pipe that ends with a transaction still open has it rolled back: closing the connection ends it, and PostgreSQL rolls back the transaction of a session that goes away in any case.
 
-To run a statement inside an open transaction, pass the `session_id` returned by `begin` as the `session_id` field of an `execute` tool call. Statements without a `session_id` run on a fresh auto-commit connection and are not part of any transaction. The `execute` tool also accepts an optional `row_mode` field: `'object'` (default) returns rows as objects keyed by column name; `'array'` returns rows as positional arrays (column order preserved, duplicate column names kept) — the shape ORM drivers such as Drizzle require.
+A tool call that names no pipe (a standalone call) gets a binding of its own that ends with the call, so it connects, runs as one committed unit, and disconnects. `begin`, `commit` and `rollback` without an open pipe are refused, because the transaction would end with the call. The `session_id` argument of earlier versions is refused too rather than ignored: ignoring it would commit a statement its caller believed was inside a transaction.
 
-A failed statement leaves the session open so the caller can recover with `rollback`, or `rollback to savepoint` for nested transactions. Postgres, however, marks the whole transaction aborted: a later `COMMIT` silently degrades to `ROLLBACK` and reports success while discarding the write. The node therefore refuses that commit — it rolls the session back and returns an error instead of `{"ok": true}`, so a discarded write is never reported as committed.
+A failed `execute` raises `SQL execution failed:` followed by PostgreSQL's own primary message, identically inside a transaction and outside one. What is removed is the tail: SQLAlchemy's `[SQL: ...]` / `[parameters: ...]` echo, PostgreSQL's `LINE n:` quotation of the statement, and its DETAIL, HINT and CONTEXT blocks. The primary sentence itself is passed through as PostgreSQL wrote it, so it can name a value the statement carried or touched — `invalid input syntax for type integer: "..."` names the offending value even when an `INSERT ... SELECT` or a `CAST` read it from another table. That is deliberate rather than overlooked: reaching this tool at all requires **Allow direct query execution**, and a caller who has that can read the same data with a `SELECT`, so the error channel grants no access a query would not. The full text stays in the server log.
 
-Sessions are server-scoped: the `session_id` is only valid on the node instance that issued it. Idle sessions are reaped automatically after a configurable timeout; the engine also closes all sessions when the pipeline is torn down.
+The `execute` tool also accepts an optional `row_mode` field: `'object'` (default) returns rows as objects keyed by column name; `'array'` returns rows as positional arrays (column order preserved, duplicate column names kept) — the shape ORM drivers such as Drizzle require.
 
-The Python SDK exposes these as `client.database.begin_transaction()`, `client.database.commit()`, and `client.database.rollback()`. The TypeScript SDK exposes them as `client.database.beginTransaction()`, `client.database.commit()`, and `client.database.rollback()`.
+A failed statement leaves the transaction open so the caller can recover with `rollback`, or `rollback to savepoint` for nested transactions. A statement Postgres refuses, however, marks the whole transaction aborted: a later `COMMIT` silently degrades to `ROLLBACK` and reports success while discarding the write. The node therefore refuses that commit — it rolls the transaction back and returns an error instead of `{"ok": true}`, so a discarded write is never reported as committed. That refusal carries no `TRANSACTION_NOT_COMMITTED` code: the failed statement was sent in the transaction, and the code is sent only when nothing was. An `execute` over the row cap is not such a statement: the node refuses its result after Postgres has run it, so the transaction is not aborted and a later `commit` keeps what that statement wrote (an `INSERT ... RETURNING`, for example). To discard it, send `rollback` before the commit, or `rollback to savepoint <name>` for a savepoint taken before it.
 
-To run a statement **inside** an open session from the SDK, pass the `session_id` (and any positional `$1..$n` `params`) to the database query method — Python `client.database.query(token=..., sql=..., session_id=..., params=[...])`, TypeScript `client.database.query({ token, sql, sessionId, params })`. Parameters are bound server-side. A `query(...)` call without a `session_id` runs on a fresh auto-commit connection and is not part of any transaction.
+While a transaction is open on a pipe, the `answers` insert lane runs inside it on that pipe and sees its uncommitted writes. An insert batch runs in a savepoint released when the whole batch succeeds and rolled back to when it fails. A transaction a failed statement aborted refuses this work as it refuses every statement, until `rollback`.
+
+A generated query is refused while a transaction is open on the pipe: `get_data`, `get_sql` and the `questions` lane answer that a generated query cannot run inside a transaction, before the LLM is asked and before anything reaches the database. A transaction's statements have a known purpose and are already written, so send them with `execute`, or `commit` or `rollback` first; after that, generated queries run as usual, in a read-only transaction of their own.
+
+From the SDK, `client.database.transaction(...)` opens a pipe, sends `begin` on it and sends the transaction's later calls to the node passed as `node_id`, else to the node `begin` named (broadcast when it names none). To send the tool calls yourself, open a pipe and send every call of the transaction, `begin` included, to this node by its id in the pipeline (`node`, e.g. `'db_postgres_1'`), so none reaches another node with an `execute` tool — Python `async with await client.pipe(token, mime_type='text/plain') as pipe:`, then `pipe.tool(tool='begin', node_id=node)`, `pipe.tool(tool='execute', node_id=node, input={'sql': ..., 'params': [...]})` and `pipe.tool(tool='commit', node_id=node)`; TypeScript `const pipe = await client.pipe(token, {}, 'text/plain'); await pipe.open();`, then `pipe.tool('begin', node)`, `pipe.tool('execute', node, { sql, params })`, `pipe.tool('commit', node)` and `pipe.close()`. Parameters travel as values, never pasted into your SQL text, but they are not bound by the PostgreSQL server: psycopg2 quotes each value and puts it into the statement on the client before sending it, so PostgreSQL receives the statement with the values in it. `client.database.query(...)` makes a standalone call: one committed unit, not part of any transaction.
 
 ## Configuration
 
-Connection settings (host, user, password, database, table) plus three fields
-that shape query behavior, detailed below. The single `default` profile presets
-`database` to `postgres`.
+The database and the table, plus three fields that shape query behavior,
+detailed below. The database defaults to `postgres`; it is the node's scope, so
+its connection must allow it, and it is configuration, never a per-call
+parameter. Where the server is and who logs in belong to the connection (see
+Authentication).
 
 ### Database description
 
@@ -131,11 +137,45 @@ Off by default — leave it off unless a trusted application explicitly needs to
 issue SQL directly, because enabled callers bypass the LLM translation, the
 SELECT-only check and the read-only transaction.
 
+## Authentication
+
+The node has no host, user or password field. Its service declares a
+`postgres` credential, so the password lives in an **Agent Connections**
+connection of the PostgreSQL type, kept encrypted in the server's keyring: add
+one in Settings → Agent Connections with the server's host, port, user and
+password and the databases it may open, then choose it for the node (for
+yourself, your team or the workspace). The node logs in through the egress
+proxy: it opens its connections to the proxy's PostgreSQL listener with a login
+naming the run and the node and no password of its own, and the proxy logs in
+to PostgreSQL with the connection's user and password, so the node never holds
+the database password. The proxy's PostgreSQL listener takes logins from the
+engine's own machine only: until it speaks TLS toward the node, a login from any
+other address is refused before anything is sent.
+
+The connection must allow the node's database, and the proxy checks it when the
+node logs in. The node asks for the connection's write tier (it inserts rows);
+a connection with a separate read-only user gives that user only to a node
+that asks for reads. Grant the database user what the node should be able to
+do and no more: its grants are what PostgreSQL enforces.
+
+A pipeline started with no connection chosen for the node is refused with
+`TASK_AUTH_REQUIRED` naming the node ("no connection chosen"), and so is one
+whose connection does not allow the node's database. A pipe saved before
+connections existed still opens: the `host`, `port`, `user` and `password` it
+stored are dropped when it is converted, and the node asks for a connection
+instead.
+
 ## Limitations
 
 Declared `noremote`: this node runs on the local engine host only and is not
-available for remote execution. It needs a direct network path to the
-PostgreSQL server it queries.
+available for remote execution. The server that runs the egress proxy needs a
+network path to the PostgreSQL server the connection names; the node itself
+reaches only the proxy.
+
+The login lane serves spawn engines only for now: the node logs in with its
+engine's per-launch token, which only a spawn engine sends. A Docker or
+Kubernetes engine, a local Docker engine included, cannot log in, whatever
+connection is chosen, until its egress-proxy wiring lands.
 
 ## Notes
 
@@ -161,16 +201,16 @@ Rows arriving on the `answers` lane are inserted into the configured `table`:
 - A `null` supplied for any column the database fills in itself — a generated primary key, a `DEFAULT`, an identity — counts as not carried, because the sender on this lane is an upstream node that may emit every schema key with `null` for the ones it has no value for. A `null` on a column with nothing behind it is inserted as `NULL` as given. (The `execute` tool is unaffected: a statement you write binds your `NULL`.)
 - A primary key PostgreSQL is not known to generate (a composite key, a text key with no default) that a row omits is left out of the statement too, and PostgreSQL decides. The node does not refuse the row: "generates it itself" is read from reflected metadata, which does not describe triggers, so a `uuid`/`CHAR(36)` key filled by a `BEFORE INSERT` trigger is indistinguishable from a key nobody supplies — omitting the column is what lets the trigger run. Where nothing fills it in, PostgreSQL rejects the row with `null value in column "..." violates not-null constraint` and the whole batch is rolled back. (SQLAlchemy emits a Python `SAWarning` — once per column per process under the default filter — for a statement that leaves a primary key unbound; it is expected here.)
 - Lists and dicts are serialised as JSON strings; booleans are stored as `0`/`1`.
-- Each batch is inserted in a single transaction: on failure every row of it is rolled back and the error is raised as `Insert into "<table>" failed:` followed by PostgreSQL's own primary message, with the statement echo stripped exactly as for `execute`. On the `answers` lane the error is logged, not returned, so check the server log when rows do not appear.
+- Each batch is inserted as one unit (a transaction of its own, or a savepoint in the pipe's open transaction): on failure every row of it is rolled back and the error is raised as `Insert into "<table>" failed:` followed by PostgreSQL's own primary message, with the statement echo stripped exactly as for `execute`. On the `answers` lane the error is logged, not returned, so check the server log when rows do not appear.
 
 ### Supabase preset
 
-`services.supabase.json` registers the same node as Supabase (`db_supabase://`); its tools carry the same bare names. The connection is encrypted over TLS. Operational notes:
+`services.supabase.json` registers the same node as Supabase (`db_supabase://`); its tools carry the same bare names. It takes a PostgreSQL connection like the PostgreSQL entry, and the proxy reaches Supabase over TLS. Operational notes for the connection:
 
-- **Use the Supavisor pooler** from the Supabase dashboard (Connect button): `aws-0-<region>.pooler.supabase.com:6543` (transaction) or `:5432` (session). It works over IPv4.
+- **Give it the Supavisor pooler** from the Supabase dashboard (Connect button) as its host and port: `aws-0-<region>.pooler.supabase.com` with `6543` (transaction) or `5432` (session). It works over IPv4.
 - The **direct connection** (`db.<project-ref>.supabase.co:5432`) is IPv6-only and will fail to resolve on networks without IPv6.
-- For the pooler, the user must include your project ref: `postgres.<project-ref>`. Without the suffix the pooler returns `no tenant identifier`. For the direct connection it is just `postgres`.
-- The database password comes from your Supabase project (Project Settings -> Database); the database name defaults to `postgres`.
+- For the pooler, the connection's user must include your project ref: `postgres.<project-ref>`. Without the suffix the pooler returns `no tenant identifier`. For the direct connection it is just `postgres`.
+- The connection's password comes from your Supabase project (Project Settings -> Database); the node's database defaults to `postgres`, which the connection must allow.
 
 ---
 
@@ -184,28 +224,22 @@ Rows arriving on the `answers` lane are inserted into the configured `table`:
 | Field | Type | Description | Default |
 |---|---|---|---|
 | `postgresdb.allow_execute` | `boolean` | **Allow direct query execution**<br/>Permit the execute, begin, commit, and rollback tool functions to run raw SQL without LLM translation or safety checks. Leave OFF unless a trusted application explicitly needs to issue SQL directly. | `false` |
-| `postgresdb.database` | `string` | **Database name**<br/>Name of database | `"postgres"` |
+| `postgresdb.database` | `string` | **Database name**<br/>Name of database. The node's connection must allow it. | `"postgres"` |
 | `postgresdb.db_description` | `string` | **Database description**<br/>What is this database used for? Describe its content and purpose, this helps the LLM generate more accurate queries. | `""` |
-| `postgresdb.host` | `string` | **PostgreSQL host**<br/>Host name or IP address of the PostgreSQL server, optionally including a port (e.g. localhost:5433) | `"localhost"` |
 | `postgresdb.max_attempts` | `integer` | **Max validation attempts**<br/>Maximum number of times to re-ask the LLM if EXPLAIN rejects the generated SQL | `5` |
-| `postgresdb.password` | `string` | **Password**<br/>Password to connect to the PostgreSQL server |  |
 | `postgresdb.profile` | `string` |  | `"default"` |
 | `postgresdb.table` | `string` | **Table name**<br/>Name of table | `"table"` |
-| `postgresdb.user` | `string` | **User**<br/>User to connect to the PostgreSQL server | `"postgres"` |
 
 ### Supabase (`services.supabase.json`)
 
 | Field | Type | Description | Default |
 |---|---|---|---|
 | `postgresdb.allow_execute` | `boolean` | **Allow direct query execution**<br/>Permit the execute, begin, commit, and rollback tool functions to run raw SQL without LLM translation or safety checks. Leave OFF unless a trusted application explicitly needs to issue SQL directly. | `false` |
-| `postgresdb.database` | `string` | **Database name**<br/>Name of database (Supabase default is 'postgres') | `"postgres"` |
+| `postgresdb.database` | `string` | **Database name**<br/>Name of database (Supabase default is 'postgres'). The node's connection must allow it. | `"postgres"` |
 | `postgresdb.db_description` | `string` | **Database description**<br/>What is this database used for? Describe its content and purpose, this helps the LLM generate more accurate queries. | `""` |
-| `postgresdb.host` | `string` | **Supabase host**<br/>From the Supabase dashboard (Connect button), including the port. Recommended: the Supavisor pooler (works over IPv4) -> aws-0-<region>.pooler.supabase.com:6543 (transaction) or :5432 (session). The Direct connection (db.<project-ref>.supabase.co:5432) is IPv6-only and will fail to resolve on networks without IPv6. |  |
 | `postgresdb.max_attempts` | `integer` | **Max validation attempts**<br/>Maximum number of times to re-ask the LLM if EXPLAIN rejects the generated SQL | `5` |
-| `postgresdb.password` | `string` | **Password**<br/>Database password from your Supabase project (Project Settings -> Database) |  |
 | `postgresdb.profile` | `string` |  | `"default"` |
 | `postgresdb.table` | `string` | **Table name**<br/>Name of table | `"table"` |
-| `postgresdb.user` | `string` | **User**<br/>Database user. For the pooler (recommended) it MUST include your project ref: postgres.<project-ref>, without the .<project-ref> suffix the pooler returns 'no tenant identifier'. For the direct connection it is just: postgres | `"postgres"` |
 
 ## Dependencies
 

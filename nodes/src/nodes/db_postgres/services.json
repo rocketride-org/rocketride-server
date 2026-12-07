@@ -47,7 +47,7 @@
 	// Optional:
 	//		Description of this driver
 	//
-	"description": ["A processing component that takes structured table data and inserts it ", "into a PostgreSQL database. Designed for straightforward data ingestion, it ", "supports field mapping and basic configuration of connection credentials ", "and target tables. Ideal for storing processed results or structured outputs, ", "this component ensures reliable insertion of records into relational storage."],
+	"description": ["A processing component that takes structured table data and inserts it ", "into a PostgreSQL database. Designed for straightforward data ingestion, it ", "supports field mapping and reaches the database through a PostgreSQL connection ", "chosen in Agent Connections. Ideal for storing processed results or structured outputs, ", "this component ensures reliable insertion of records into relational storage."],
 	//
 	// Optional:
 	//	  The icon is the icon to display in the UI for this node
@@ -76,8 +76,8 @@
 	},
 	//
 	// Optional:
-	//		Local property definitions. Every field is stored flat; the
-	//		password is a secret an account variable can supply.
+	//		Local property definitions. Every field is stored flat. The node
+	//		holds no host, user or password: those are its connection's.
 	//
 	"propertyDefinitions": {
 		"postgresdb.db_description": {
@@ -87,32 +87,13 @@
 			"default": "",
 			"description": "What is this database used for? Describe its content and purpose, this helps the LLM generate more accurate queries."
 		},
-		"postgresdb.host": {
-			"type": "string",
-			"title": "PostgreSQL host",
-			"default": "localhost",
-			"description": "Host name or IP address of the PostgreSQL server, optionally including a port (e.g. localhost:5433)"
-		},
-		"postgresdb.user": {
-			"type": "string",
-			"title": "User",
-			"default": "postgres",
-			"description": "User to connect to the PostgreSQL server"
-		},
-		"postgresdb.password": {
-			"type": "string",
-			"title": "Password",
-			"description": "Password to connect to the PostgreSQL server",
-			"secret": true,
-			"env": "ROCKETRIDE_DB_POSTGRES_PASSWORD"
-		},
 		"postgresdb.database": {
 			"type": "string",
 			"title": "Database name",
 			"default": "postgres",
 			"minLength": 2,
 			"maxLength": 63,
-			"description": "Name of database"
+			"description": "Name of database. The node's connection must allow it."
 		},
 		"postgresdb.table": {
 			"type": "string",
@@ -141,14 +122,28 @@
 	//
 	"properties": [
 		"postgresdb.db_description",
-		"postgresdb.host",
-		"postgresdb.user",
-		"postgresdb.password",
 		"postgresdb.database",
 		"postgresdb.table",
 		"postgresdb.max_attempts",
 		"postgresdb.allow_execute"
 	],
+	//
+	// Optional:
+	//		The connection this node reaches PostgreSQL with: a keyring
+	//		connection of the shared "postgres" type
+	//		(core/services.credentials.json), which holds the server's address,
+	//		its user and password and the databases it may open. The node's
+	//		config names none: each level (a person, a team, the workspace)
+	//		chooses one for the node, and the node logs in through the egress
+	//		proxy's login lane, which logs in to PostgreSQL for it. "write" is
+	//		the tier it asks for; the database is its scope, so it is
+	//		configuration, never a per-call parameter, and the connection must
+	//		allow it.
+	//
+	"credentials": {
+		"type": "postgres",
+		"scopes": ["write", { "field": "database" }]
+	},
 	"legacy": {
 		"selector": "profile",
 		"default": "default",
@@ -157,6 +152,6 @@
 				"database": "postgres"
 			}
 		},
-		"dropped": []
+		"dropped": ["host", "port", "user", "password"]
 	}
 }

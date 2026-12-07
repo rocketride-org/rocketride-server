@@ -28,26 +28,42 @@ automatically selects and configures the appropriate Large Language Model (LLM)
 provider based on available API keys in environment variables.
 
 Usage:
-    from chat_pipeline import get_chat_pipeline
+    from chat_pipeline import connect_chat_llm, disconnect_chat_llm, get_chat_pipeline
 
-    # The pipeline will be created on demand with current environment variables
-    pipeline = get_chat_pipeline()
-    token = await client.use(pipeline)
+    # The LLM node runs on a keyring connection made from the env key, chosen
+    # under the run's key (a token override is the run's project id). The
+    # setup stays outside the try (it removes its own connection when it
+    # fails); everything after it is inside, so a run that fails still
+    # removes the connection from the developer's keyring
+    connection = await connect_chat_llm(client, token_override)
+    try:
+        result = await client.use(pipeline=get_chat_pipeline(), token=token_override)
+        ...
+    finally:
+        await disconnect_chat_llm(client, connection)
 """
 
 import os
-from typing import Dict, Any
+import sys
+import uuid
+from typing import Any, Dict, Optional, Tuple
 
 
-def _create_llm_component() -> Dict[str, Any]:
+def _choose_llm() -> Tuple[Dict[str, Any], Optional[Tuple[str, str]]]:
     """
-    Create a dynamically configured LLM component based on available API keys.
+    Choose the LLM node from the provider keys in the environment, and the connection it needs.
+
+    A key never goes in the node's config (the converted schemas refuse one):
+    it becomes a keyring connection (:func:`connect_chat_llm`) chosen for the node.
 
     Priority Order:
     1. OpenAI (ROCKETRIDE_OPENAI_KEY)
     2. Anthropic (ROCKETRIDE_ANTHROPIC_KEY)
     3. Gemini (ROCKETRIDE_GEMINI_KEY)
-    4. Ollama (ROCKETRIDE_OLLAMA_HOST)
+    4. Ollama (ROCKETRIDE_OLLAMA_HOST), which needs no connection
+
+    Returns:
+        ``(component, (credential type, key))``; the connection is None for Ollama.
     """
     openai_key = os.environ.get('ROCKETRIDE_OPENAI_KEY')
     anthropic_key = os.environ.get('ROCKETRIDE_ANTHROPIC_KEY')
@@ -55,33 +71,37 @@ def _create_llm_component() -> Dict[str, Any]:
     ollama_host = os.environ.get('ROCKETRIDE_OLLAMA_HOST')
 
     if openai_key:
-        return {
+        component = {
             'id': 'llm_openai_1',
             'provider': 'llm_openai',
-            'config': {'model': 'gpt-5.2', 'apikey': openai_key},
+            'config': {'model': 'gpt-5.2'},
             'input': [{'lane': 'questions', 'from': 'chat_1'}],
         }
+        return component, ('openai', openai_key)
     elif anthropic_key:
-        return {
+        component = {
             'id': 'llm_anthropic_1',
             'provider': 'llm_anthropic',
-            'config': {'model': 'claude-sonnet-4-6', 'apikey': anthropic_key},
+            'config': {'model': 'claude-sonnet-4-6'},
             'input': [{'lane': 'questions', 'from': 'chat_1'}],
         }
+        return component, ('anthropic', anthropic_key)
     elif gemini_key:
-        return {
+        component = {
             'id': 'llm_gemini_1',
             'provider': 'llm_gemini',
-            'config': {'model': 'models/gemini-3.1-pro-preview', 'apikey': gemini_key},
+            'config': {'model': 'models/gemini-3.1-pro-preview'},
             'input': [{'lane': 'questions', 'from': 'chat_1'}],
         }
+        return component, ('gemini', gemini_key)
     elif ollama_host:
-        return {
+        component = {
             'id': 'llm_ollama_1',
             'provider': 'llm_ollama',
             'config': {'model': 'llama3.3:latest', 'serverbase': ollama_host},
             'input': [{'lane': 'questions', 'from': 'chat_1'}],
         }
+        return component, None
     else:
         raise RuntimeError(
             'No LLM API key found. Please set one of the following environment variables:\n- ROCKETRIDE_OPENAI_KEY (for OpenAI GPT-4)\n- ROCKETRIDE_ANTHROPIC_KEY (for Anthropic Claude)\n- ROCKETRIDE_GEMINI_KEY (for Google Gemini)\n- ROCKETRIDE_OLLAMA_HOST (for Ollama)'
@@ -98,7 +118,7 @@ def get_chat_pipeline() -> Dict[str, Any]:
     Returns:
         Complete pipeline configuration for chat-based LLM interactions.
     """
-    llm_component = _create_llm_component()
+    llm_component, _ = _choose_llm()
 
     return {
         'components': [
@@ -122,3 +142,74 @@ def get_chat_pipeline() -> Dict[str, Any]:
         'source': 'chat_1',
         'project_id': '8b866c3b-6c76-42d7-8091-301be3dce0f2',
     }
+
+
+async def connect_chat_llm(client: Any, project_id: str) -> Optional[str]:
+    """
+    Give the chat pipeline's LLM node its connection: a keyring connection made from the env key, chosen at the person's own level.
+
+    The choice is kept under the key the run reads it under: a dev run's
+    ``dev:<project id>``, where the project id is the ``token`` override when
+    the run passes one: the server writes the token over the spec's
+    ``project_id`` before it derives the key (``TaskServer.start_task``), so
+    the pipeline's own ``project_id`` is NOT the key then. Ollama needs no
+    connection. The connection's summary
+    never carries the key, and nothing here logs it.
+
+    Args:
+        client: A connected client.
+        project_id: The run's project id: its ``token`` override, else the pipeline's ``project_id``.
+
+    Returns:
+        The connection's id, for :func:`disconnect_chat_llm`; None when none was made.
+    """
+    component, connection = _choose_llm()
+    if connection is None:
+        return None
+    credential_type, key = connection
+    created = await client.credentials.create(
+        type=credential_type,
+        scope='user',
+        name=f'chat-test-{uuid.uuid4().hex[:12]}',
+        secret_fields={'apikey': key},
+    )
+    try:
+        await client.credentials.choose(
+            f'dev:{project_id}',
+            component['id'],
+            [{'level': {'kind': 'user'}, 'connectionId': created['id']}],
+        )
+    except BaseException:
+        # The connection was made but never chosen: it goes, so a failed setup
+        # leaves nothing behind. The choose failure stays the one raised; a
+        # removal that fails too is reported by the connection's id (never
+        # the key), so it can be removed by hand
+        try:
+            await disconnect_chat_llm(client, created['id'])
+        except Exception as exc:
+            print(
+                f'[chat_pipeline] connection {created["id"]} was made but could not be removed '
+                f'({type(exc).__name__}): delete it by hand',
+                file=sys.stderr,
+            )
+        raise
+    return created['id']
+
+
+async def disconnect_chat_llm(client: Any, connection_id: Optional[str]) -> None:
+    """
+    Remove the connection :func:`connect_chat_llm` made (and with it the choice); a no-op for none.
+
+    A removal that fails is raised: a test's teardown must not leave a
+    connection behind in the developer's keyring without saying so.
+
+    Args:
+        client: The client that made it, still connected.
+        connection_id: The connection's id, or None.
+
+    Raises:
+        Exception: The keyring refused the removal.
+    """
+    if connection_id is None:
+        return
+    await client.credentials.delete(connection_id)

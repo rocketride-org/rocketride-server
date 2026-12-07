@@ -282,6 +282,90 @@ async def test_describe_component_available_catalog_node_has_credentials_with_se
     assert 'wiring' not in result['credentials']
 
 
+# --- nodes that run on a keyring connection (R276) ------------------------
+
+
+def _services_with_connection_node():
+    """The env node, a zero-config node and a converted llm_openai: a `credentials` block, no `env`."""
+    services = _services_with_catalog_node()
+    services['services']['llm_openai'] = {
+        'title': 'OpenAI',
+        'protocol': 'llm_openai',
+        'classType': ['llm'],
+        'description': 'OpenAI LLM',
+        'properties': [{'name': 'model', 'type': 'string'}],
+        # As the engine resolves it: the type's members, the auth template included
+        'credentials': {
+            'type': 'openai',
+            'label': 'OpenAI',
+            'auth': [{'type': 'header', 'name': 'authorization', 'value': 'Bearer $apikey'}],
+        },
+    }
+    return services
+
+
+def _connection_engine(records):
+    from .conftest import FakeEngineClient
+
+    return FakeEngineClient(
+        services=_services_with_connection_node(),
+        env_keys=[],
+        credential_types=[{'type': 'openai', 'label': 'OpenAI'}],
+        credential_records=records,
+    )
+
+
+_ACTIVE = {'id': 'c1', 'name': 'Mine', 'scope': 'user', 'type': 'openai', 'status': 'active', 'fields': {}}
+
+
+@pytest.mark.asyncio
+async def test_list_components_lists_a_connected_node_with_its_type_and_no_wiring():
+    engine = _connection_engine([_ACTIVE])
+    registry = ToolRegistry()
+    introspection.register(registry)
+
+    result = await registry.handler('list_components')(engine, None, {})
+
+    by_name = {c['name']: c for c in result['components']}
+    assert by_name['llm_openai']['connection'] == 'openai'
+    assert 'wiring' not in by_name['llm_openai']
+
+
+@pytest.mark.asyncio
+async def test_list_components_omits_a_connection_node_without_a_connection():
+    # Before R276 the node was listed as zero-config, and its start was then
+    # refused AUTH_REQUIRED
+    engine = _connection_engine([])
+    registry = ToolRegistry()
+    introspection.register(registry)
+
+    result = await registry.handler('list_components')(engine, None, {})
+
+    names = {c['name'] for c in result['components']}
+    assert 'llm_openai' not in names
+    assert 'ocr' in names
+    # store_qdrant (no variables set) and llm_openai
+    assert result['note'] == '2 integrations need setup - call list_integrations.'
+
+
+@pytest.mark.asyncio
+async def test_describe_component_of_a_connection_node_has_the_connection_readiness():
+    engine = _connection_engine([_ACTIVE])
+    registry = ToolRegistry()
+    introspection.register(registry)
+
+    result = await registry.handler('describe_component')(engine, None, {'name': 'llm_openai'})
+
+    assert result['ok'] is True
+    credentials = result['credentials']
+    assert credentials['status'] == 'connected'
+    assert credentials['connection'] == 'openai'
+    assert credentials['setup']['connections'] == [{'id': 'c1', 'name': 'Mine', 'level': 'user'}]
+    assert 'wiring' not in credentials
+    assert 'auth' not in credentials
+    assert engine.get_environment_keys_calls == 0
+
+
 # --- validate_pipeline -----------------------------------------------------
 
 

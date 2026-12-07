@@ -30,25 +30,46 @@ def test_range_input_forms(value):
 def test_ffmpeg_timeout_is_bounded_and_reported(monkeypatch, operation):
     """Propagate timeouts with command context, for encodes and metadata probes."""
     module = importlib.import_module(NODE + '._support.media')
-    monkeypatch.setenv('ROCKETRIDE_MEDIA_FFMPEG_TIMEOUT', '12.5')
+    # The server hands its RR_MEDIA_FFMPEG_TIMEOUT to the task as --media-ffmpeg-timeout
+    monkeypatch.setattr(module, 'media_ffmpeg_timeout', lambda: '12.5')
     monkeypatch.setattr(module, 'ffmpeg_exe', lambda: 'ffmpeg')
 
     def timeout(cmd, **kwargs):
         assert kwargs['timeout'] == 12.5
         raise subprocess.TimeoutExpired(cmd, kwargs['timeout'])
 
-    monkeypatch.setattr(module.subprocess, 'run', timeout)
+    process = SimpleNamespace(run=timeout)
     with pytest.raises(RuntimeError, match='timed out after 12.5'):
-        getattr(module, operation)([] if operation == 'run_ffmpeg' else 'input.mp4')
+        getattr(module, operation)([] if operation == 'run_ffmpeg' else 'input.mp4', process=process)
 
 
 @pytest.mark.parametrize('value', ['nan', 'inf', '-1', '0', 'bad', '86401'])
 def test_timeout_configuration_rejects_unbounded_values(monkeypatch, value):
     """Never turn an invalid timeout override into an unbounded process."""
     module = importlib.import_module(NODE + '._support.media')
-    monkeypatch.setenv('ROCKETRIDE_MEDIA_FFMPEG_TIMEOUT', value)
-    with pytest.raises(ValueError):
+    monkeypatch.setattr(module, 'media_ffmpeg_timeout', lambda: value)
+    with pytest.raises(ValueError, match='RR_MEDIA_FFMPEG_TIMEOUT'):
         module.ffmpeg_timeout()
+
+
+def test_timeout_defaults_without_the_server_setting_and_ignores_the_environment(monkeypatch):
+    """With no --media-ffmpeg-timeout the bound is 3600 seconds; the old variable in the environment is not read."""
+    module = importlib.import_module(NODE + '._support.media')
+    monkeypatch.setattr(module, 'media_ffmpeg_timeout', lambda: None)
+    monkeypatch.setenv('ROCKETRIDE_MEDIA_FFMPEG_TIMEOUT', '12.5')
+    monkeypatch.setenv('RR_MEDIA_FFMPEG_TIMEOUT', '12.5')
+    assert module.ffmpeg_timeout() == 3600
+
+
+def test_ffmpeg_exe_takes_the_server_setting_and_ignores_the_environment(monkeypatch):
+    """The executable is the server's RR_MEDIA_FFMPEG (--media-ffmpeg); MEDIA_TOOLKIT_FFMPEG is not read."""
+    module = importlib.import_module(NODE + '._support.media')
+    monkeypatch.setattr(module, 'media_ffmpeg', lambda: '/opt/ffmpeg/bin/ffmpeg')
+    assert module.ffmpeg_exe() == '/opt/ffmpeg/bin/ffmpeg'
+
+    monkeypatch.setattr(module, 'media_ffmpeg', lambda: None)
+    monkeypatch.setenv('MEDIA_TOOLKIT_FFMPEG', '/from/the/environment/ffmpeg')
+    assert module.ffmpeg_exe() != '/from/the/environment/ffmpeg'
 
 
 @pytest.mark.parametrize('quality, expected', [(-1, 2), (1, 2), (1000, 31), (0, 2)])
@@ -65,7 +86,8 @@ def test_still_quality_is_bounded(media, monkeypatch, quality, expected):
     monkeypatch.setattr(module, 'cut_still', cut)
     instance = node({'mode': 'stills', 'quality': quality, 'stills': [{'id': 'one', 't_ms': 500}]})
     feed(instance, media)
-    instance.closing()
+    instance.flush()
+    instance.close()
     assert observed == [expected]
 
 
@@ -79,7 +101,7 @@ def test_silence_floor_uses_configured_minimum(monkeypatch):
             stderr='silence_start: 0\nsilence_end: 0.15\nsilence_start: 1\nsilence_end: 1.2'
         ),
     )
-    assert module.detect_silences('audio.wav', min_silence_ms=200, keep_pause_ms=0) == [(1000, 1200)]
+    assert module.detect_silences('audio.wav', min_silence_ms=200, keep_pause_ms=0, process=None) == [(1000, 1200)]
 
 
 def test_null_request_values_use_absent_field_semantics(tmp_path):
@@ -92,7 +114,8 @@ def test_null_request_values_use_absent_field_semantics(tmp_path):
     captured = {}
     instance._process = lambda *args: captured.update(instance._ctx)
     feed(instance, source)
-    instance.closing()
+    instance.flush()
+    instance.close()
     assert 'range' not in captured and 'sample_rate' not in captured
 
 
@@ -164,10 +187,12 @@ def test_input_budget_resets_for_next_object(tmp_path):
     source = tmp_path / 'input.mp4'
     source.write_bytes(b'123456')
     feed(instance, source)
-    instance.closing()
+    instance.flush()
+    instance.close()
     instance.open(SimpleNamespace(name='source.mp4'))
     feed(instance, source)
-    instance.closing()
+    instance.flush()
+    instance.close()
 
 
 @pytest.mark.parametrize('value', ['nan', 'inf', '-inf', 'invalid', '-32.5'])

@@ -214,3 +214,42 @@ async def test_lane_in_is_checked_against_the_live_catalog(catalog_engine):
 
     assert result['ok'] is False
     assert 'lane_in' in result['message'], result
+
+
+@pytest.mark.asyncio
+async def test_an_empty_catalog_refuses_the_node_rather_than_writing_unchecked_values(fake_engine):
+    """With no components, class_type and the lanes cannot be checked, so nothing is written (R480)."""
+    for empty in ({}, {'services': {}}, {'services': {'bare': {}}}):
+        fake_engine._services = empty
+        result = await _scaffold(fake_engine, class_type='text', lane_out='text')
+        assert result['ok'] is False, empty
+        assert 'no components' in result['message']
+        assert 'files' not in result
+
+
+#: A value holding a quote, a brace and a backslash: written raw, it would end its string and open structure.
+HOSTILE = 'te"x}t\\{'
+
+
+@pytest.mark.asyncio
+async def test_a_quote_or_a_brace_in_a_field_stays_inside_its_json_string(fake_engine):
+    """Every templated value is written as a JSON literal, so the manifest parses to exactly the values given (R480)."""
+    fake_engine._services = {
+        'services': {'odd': {'classType': [HOSTILE], 'lanes': {'text': [HOSTILE]}}},
+    }
+
+    result = await _scaffold(fake_engine, name='my_node', lane_in='text', lane_out=HOSTILE, class_type=HOSTILE)
+
+    assert result['ok'] is True, result
+    manifest = json.loads(result['files']['nodes/my_node/services.json'])
+    assert manifest['classType'] == [HOSTILE]
+    assert manifest['lanes'] == {'text': [HOSTILE]}
+    assert (manifest['title'], manifest['protocol'], manifest['path']) == ('My Node', 'my_node://', 'nodes.my_node')
+
+
+@pytest.mark.asyncio
+async def test_lane_in_with_a_quote_or_a_brace_is_refused_before_any_template(catalog_engine):
+    """lane_in picks the handler template, so only a lane with a template passes, whatever the catalog holds."""
+    result = await _scaffold(catalog_engine, lane_in=HOSTILE)
+    assert result['ok'] is False
+    assert 'no handler template' in result['message']

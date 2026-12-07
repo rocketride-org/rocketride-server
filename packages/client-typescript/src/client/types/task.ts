@@ -330,6 +330,16 @@ export interface TASK_STATUS {
 	/** Cumulative token usage for CPU, memory, GPU (100 tokens = $1.00) */
 	tokens: TASK_TOKENS;
 
+	/**
+	 * Counts measured for this caller and not charged, by counter name (R520): the LLM tokens its requests'
+	 * model calls reported, `llm.<kind>:<provider>:<model>` (kind: `input`, `output`, `cache_read`,
+	 * `cache_write`; provider: the node that made the call). A caller who does not own the pipe (a shared
+	 * agent) gets `llm.<kind>:<provider>`, the model folded away. A request adds its counts when it ends;
+	 * they are kept for the run. Only the caller's own control, never an engine-wide total. Absent from an
+	 * older server.
+	 */
+	advisoryUsage?: Record<string, number>;
+
 	// Run analytics (server-accumulated from trace events while tracing is
 	// enabled; empty when pipelineTraceLevel is 'none'). Computed at the
 	// supervisor where every event is born, so status-at-position reads are
@@ -353,6 +363,17 @@ export interface TASK_STATUS {
 	/** Epoch when the longest unused stretch began (0 while none is recorded). */
 	idleLongestAt?: number;
 
+	// Restart Signal
+
+	/**
+	 * True when a restart moved this control off its engine and no request has
+	 * started or joined the engine of its new pipeline yet: the status reads
+	 * stopped (`state` CANCELLED, `completed`, `status` 'Stopped', no start
+	 * time) because nothing of the new pipeline has run, not because a run
+	 * ended. The control's next request (or Play) starts it. Absent from every
+	 * other status, so a server that predates the field never sends it.
+	 */
+	awaitingRequestAfterRestart?: boolean;
 }
 
 /**

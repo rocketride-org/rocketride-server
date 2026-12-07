@@ -40,13 +40,23 @@ from typing import TYPE_CHECKING
 from .types.billing import (
     AppPrice,
     BillingDetail,
+    BillingHistoryPage,
     CreditBalance,
     CreditPack,
+    EarningsResult,
+    Payout,
     PromoRedemption,
     PromoValidation,
+    PublicationShares,
     PublicationUsage,
+    SubscribeResult,
+    TokenLot,
     TransactionsResult,
+    UsageDayResult,
+    UsageDaysResult,
+    UsageGroupBy,
     UsageRollup,
+    UsageRow,
 )
 
 if TYPE_CHECKING:
@@ -112,7 +122,7 @@ class BillingApi:
         app_id: str,
         price_id: str,
         promotion_code: str | None = None,
-    ) -> dict:
+    ) -> SubscribeResult:
         """
         Create a Stripe subscription and return the Stripe Elements client_secret.
 
@@ -123,6 +133,12 @@ class BillingApi:
         promotion code) — the subscription is already active and no payment
         step is needed.
 
+        ``intentType`` says what the secret confirms: ``'payment'``, or
+        ``'setup'`` for a plan with a free trial, where the card is saved and
+        nothing is charged yet (``stripe.confirmSetup()``). ``trialDays`` is
+        the plan's trial length (0 for none); with a trial and a card already
+        on file ``clientSecret`` is None and the trial has started.
+
         Args:
             org_id: Organisation UUID to subscribe.
             app_id: App being subscribed (e.g. "brandi").
@@ -130,7 +146,8 @@ class BillingApi:
             promotion_code: Optional promo code to apply (validated server-side).
 
         Returns:
-            Dict with ``clientSecret`` (or None), ``subscriptionId``, and ``status``.
+            Dict with ``clientSecret`` (or None), ``subscriptionId``, ``status``,
+            ``intentType`` and ``trialDays``.
         """
         kwargs: dict = {
             'subcommand': 'subscribe',
@@ -141,6 +158,30 @@ class BillingApi:
         if promotion_code:
             kwargs['promotionCode'] = promotion_code
         return await self._client.call('rrext_account_billing', **kwargs)
+
+    async def confirm_pending(self, org_id: str, app_id: str, subscription_id: str) -> dict:
+        """
+        Tell the server the checkout was confirmed in the browser, before Stripe's webhook lands.
+
+        The app then shows as pending (or active, or trialing, when Stripe
+        already reports that) at once. The server checks with Stripe that the
+        subscription belongs to this org and app. Org admins only.
+
+        Args:
+            org_id: Organisation UUID that subscribed.
+            app_id: App that was subscribed.
+            subscription_id: The ``subscriptionId`` :meth:`create_checkout_session` returned.
+
+        Returns:
+            Dict with ``status`` as recorded: ``incomplete``, ``active``, ``trialing`` or ``past_due``.
+        """
+        return await self._client.call(
+            'rrext_account_billing',
+            subcommand='confirm_pending',
+            orgId=org_id,
+            appId=app_id,
+            subscriptionId=subscription_id,
+        )
 
     async def validate_promo_code(
         self,
@@ -459,6 +500,172 @@ class BillingApi:
             kwargs['until'] = until
         body = await self._client.call('rrext_account_billing', **kwargs)
         return body.get('usage', [])
+
+    # =========================================================================
+    # TOKEN LOTS, USAGE BY DAY AND MONTH, HISTORY
+    # =========================================================================
+
+    async def get_lots(self, org_id: str, resource: str | None = None) -> list[TokenLot]:
+        """
+        Fetch the org's token lots.
+
+        The open lots come first, in the order they are used (``order`` 1 is
+        used next), then the ones used up or expired in the last 180 days.
+        Any org member may read them.
+
+        Args:
+            org_id: Organisation UUID.
+            resource: Only this resource (e.g. "tokens"); every resource when omitted.
+
+        Returns:
+            The lots.
+        """
+        kwargs: dict = {'subcommand': 'lots', 'orgId': org_id}
+        if resource:
+            kwargs['resource'] = resource
+        body = await self._client.call('rrext_account_billing', **kwargs)
+        return body.get('lots', [])
+
+    async def get_usage_day(self, org_id: str, day: str, group_by: UsageGroupBy) -> UsageDayResult:
+        """
+        Fetch one UTC day of the org's usage, grouped, biggest token use first.
+
+        A day older than the detail window (180 days) answers no rows and
+        ``detailUntil``, the oldest day kept. Org admins only.
+
+        Args:
+            org_id: Organisation UUID.
+            day: The day, 'YYYY-MM-DD' (UTC).
+            group_by: 'user', 'team', 'subject' (the publication), 'app', or 'detail'
+                (one row per user, team, publication and app).
+
+        Returns:
+            The day, its totals and its rows.
+        """
+        return await self._client.call(
+            'rrext_account_billing', subcommand='usage_day', orgId=org_id, day=day, groupBy=group_by
+        )
+
+    async def get_usage_days(self, org_id: str, since: str, until: str) -> UsageDaysResult:
+        """
+        Fetch the org's daily usage totals over a range of UTC days, oldest first.
+
+        Days with no usage are absent. Org admins only.
+
+        Args:
+            org_id: Organisation UUID.
+            since: First day, 'YYYY-MM-DD' (inclusive).
+            until: The day after the last one, 'YYYY-MM-DD' (exclusive).
+
+        Returns:
+            The days, and ``detailUntil`` when the range starts before the detail window.
+        """
+        return await self._client.call(
+            'rrext_account_billing', subcommand='usage_days', orgId=org_id, since=since, until=until
+        )
+
+    async def get_usage_month(
+        self, org_id: str, period_from: int, period_to: int, group_by: UsageGroupBy
+    ) -> list[UsageRow]:
+        """
+        Fetch the org's usage per month and group over a range of months, newest month first.
+
+        Monthly totals are kept without limit. Org admins only.
+
+        Args:
+            org_id: Organisation UUID.
+            period_from: First month, YYYYMM (inclusive; 0 includes usage from before the
+                billing cutover). Sent as ``from``.
+            period_to: Last month, YYYYMM (inclusive). Sent as ``to``.
+            group_by: 'user', 'team', 'subject', 'app' or 'detail'.
+
+        Returns:
+            One row per month and group.
+        """
+        # ``from`` is a Python keyword, so the wire names go through a dict.
+        kwargs: dict = {
+            'subcommand': 'usage_month',
+            'orgId': org_id,
+            'from': period_from,
+            'to': period_to,
+            'groupBy': group_by,
+        }
+        body = await self._client.call('rrext_account_billing', **kwargs)
+        return body.get('rows', [])
+
+    async def get_history(self, org_id: str, cursor: str | None = None, limit: int | None = None) -> BillingHistoryPage:
+        """
+        Fetch one page of the org's billing history, newest first.
+
+        Payments, token grants and days of usage for the last 180 days, then
+        one ``rollup`` line per kind per month before that. Org admins only.
+
+        Args:
+            org_id: Organisation UUID.
+            cursor: The ``next`` of the previous page; the first page when omitted.
+            limit: Lines per page (default 50, at most 200).
+
+        Returns:
+            The page's lines, and ``next`` when there are more.
+        """
+        kwargs: dict = {'subcommand': 'history', 'orgId': org_id}
+        if cursor:
+            kwargs['cursor'] = cursor
+        if limit is not None:
+            kwargs['limit'] = limit
+        return await self._client.call('rrext_account_billing', **kwargs)
+
+    # =========================================================================
+    # PUBLISHER: EARNINGS, PAYOUTS, SHARES
+    # =========================================================================
+
+    async def get_earnings(self, org_id: str, period_from: int, period_to: int) -> EarningsResult:
+        """
+        Fetch what the org earned as a publisher over a range of months.
+
+        One row per published name, kind (usage or subscription) and month,
+        with where each stands (accruing, held, payable, paid) and its pay
+        date. Rows never name who paid. The totals are all-time for the org.
+        Org admins only.
+
+        Args:
+            org_id: The publisher's organisation UUID.
+            period_from: First month, YYYYMM (inclusive). Sent as ``from``.
+            period_to: Last month, YYYYMM (inclusive). Sent as ``to``.
+
+        Returns:
+            The rows and the totals.
+        """
+        # ``from`` is a Python keyword, so the wire names go through a dict.
+        kwargs: dict = {'subcommand': 'earnings', 'orgId': org_id, 'from': period_from, 'to': period_to}
+        return await self._client.call('rrext_account_billing', **kwargs)
+
+    async def get_payouts(self, org_id: str) -> list[Payout]:
+        """
+        Fetch the org's payouts as a publisher, newest month first. Org admins only.
+
+        Args:
+            org_id: The publisher's organisation UUID.
+
+        Returns:
+            The payouts.
+        """
+        body = await self._client.call('rrext_account_billing', subcommand='payouts', orgId=org_id)
+        return body.get('payouts', [])
+
+    async def get_shares(self, app_id: str) -> PublicationShares:
+        """
+        Fetch the revenue shares in force for a name the caller's org publishes (read-only).
+
+        Any member of the publisher org may read them.
+
+        Args:
+            app_id: Registry name (an app id, or a pipe's ``developerId.pipeId``).
+
+        Returns:
+            The usage share and the subscription share, in percent.
+        """
+        return await self._client.call('rrext_account_billing', subcommand='shares', appId=app_id)
 
     # =========================================================================
     # CREDIT PACK CHECKOUT

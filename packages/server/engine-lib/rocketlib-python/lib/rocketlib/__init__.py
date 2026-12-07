@@ -30,6 +30,7 @@ from .engine import configureLogger
 from .engine import debug
 from .engine import error
 from .engine import expand
+from .engine import getCredentialTypes
 from .engine import getServiceDefinition
 from .engine import getServiceDefinitions
 from .engine import getServiceSchema
@@ -42,8 +43,9 @@ from .engine import Lvl
 from .engine import monitorCompleted
 from .engine import monitorFailed
 from .engine import monitorMetrics
+from .engine import busyCpuMs
 from .engine import monitorOther
-from .engine import monitorSSE
+from .engine import monitorUser
 from .engine import monitorStatus
 from .engine import monitorDependencyDownload
 from .engine import outputEndpointParameters
@@ -52,6 +54,7 @@ from .engine import outputException
 from .engine import outputField
 from .engine import processArguments
 from .engine import readLine
+from .engine import releaseGlobals
 from .engine import resolveSecureParameters
 from .engine import validatePipeline
 from .engine import warning
@@ -65,6 +68,9 @@ from .doors import DoorError
 from .doors import NodeFiles
 from .doors import NodeState
 from .doors import setNodeChannel
+from .gateway import GatewayError, NoConnectionError
+from .gateway import NodeServer
+from .gateway import setNodeGateway
 from .filters import BindingLogger
 from .filters import Caller
 from .filters import freeze_caller
@@ -127,7 +133,9 @@ __all__ = [
     'Filters',
     'FLAGS',
     'freeze_caller',
+    'GatewayError',
     'getObject',
+    'getCredentialTypes',
     'getServiceDefinition',
     'getServiceDefinitions',
     'getServiceSchema',
@@ -159,13 +167,16 @@ __all__ = [
     'monitorCompleted',
     'monitorFailed',
     'monitorMetrics',
+    'busyCpuMs',
     'monitorOther',
-    'monitorSSE',
+    'monitorUser',
     'monitorStatus',
     'monitorDependencyDownload',
     'NO_CALLER',
+    'NoConnectionError',
     'NodeFiles',
     'NodeInfo',
+    'NodeServer',
     'NodeState',
     'OPEN_MODE',
     'outputEndpointParameters',
@@ -174,11 +185,13 @@ __all__ = [
     'outputField',
     'processArguments',
     'readLine',
+    'releaseGlobals',
     'resolveConfig',
     'resolveSecureParameters',
     'PROTOCOL_CAPS',
     'SERVICE_MODE',
     'setNodeChannel',
+    'setNodeGateway',
     'shorten_path_component',
     'shorten_path_components',
     'TAG',

@@ -26,6 +26,7 @@ import asyncio
 
 import pytest
 
+import rocketride
 from rocketride import RocketRideClient
 from rocketride.core.constants import WIRE_PROTOCOL
 from rocketride.core.exceptions import AuthenticationException
@@ -78,7 +79,22 @@ def test_login_arguments_carry_the_protocol():
     assert arguments['protocol'] == 2
     assert type(arguments['protocol']) is int
     assert arguments['auth'] == 'rr_key'
-    assert arguments['clientVersion']
+    # The client sends its own version when it has one; a dev build's package
+    # has none (``__version__`` is ''), and then the login leaves the field out
+    if rocketride.__version__:
+        assert arguments['clientVersion'] == rocketride.__version__
+    else:
+        assert 'clientVersion' not in arguments
+
+
+def test_a_client_without_a_version_leaves_it_out_of_the_login(monkeypatch):
+    """A dev build's package has no version (``__version__`` is ''): the login still names the protocol."""
+    monkeypatch.setattr(rocketride, '__version__', '')
+    request = _login({'type': 'response', 'command': 'auth', 'success': True, 'body': {}})
+
+    arguments = request['arguments']
+    assert arguments['protocol'] == 2 and arguments['auth'] == 'rr_key'
+    assert 'clientVersion' not in arguments
 
 
 def test_a_refused_protocol_fails_the_login():

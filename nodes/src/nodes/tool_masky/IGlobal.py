@@ -16,6 +16,8 @@ first record.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 import re
 import urllib.parse
@@ -24,7 +26,7 @@ from typing import Any, Dict, List
 
 from rocketlib import IGlobalBase, warning
 
-from .masky_client import MaskyClient
+from .masky_client import MaskyClient, normalize_base_url
 from .masky_core import LIMITS
 from .masky_driver import MaskyDriver
 
@@ -150,23 +152,34 @@ def config_warnings(cfg: Mapping) -> List[str]:
 
 
 class IGlobal(IGlobalBase):
-    """Global state for tool_masky: the account client, the run's registries and the pricing cache.
+    """Global state for tool_masky: the account client and the pricing cache.
 
     Every setting but the key, the tool namespace and the base URL is each call's:
     the instance reads them with ``read_settings`` from its settings and works
-    through a call view of the driver (``MaskyDriver.for_call``).
+    through a call view of the driver (``MaskyDriver.for_call``), which also holds
+    everything the call makes (images, jobs, conversations).
+
+    One IGlobal serves every caller whose resolved configuration is identical,
+    possibly in different organizations. That is safe because what it keeps is
+    the configuration's: the client is built from the configuration's own key and
+    base URL, and the pricing is Masky's public rates, so both are the same for
+    every caller that shares it, and no call writes anything here.
     """
 
     driver: MaskyDriver | None = None
+    # Names the Masky account in a caller's node state (a digest of the key and
+    # the base URL), so a caller's live conversation is kept per account
+    account: str = ''
 
     def beginGlobal(self) -> None:
+        """Check the key and base URL, build the account's client and driver, and read the public pricing."""
         from depends import load_depends
 
         load_depends(__file__)
 
-        # The resolved config: the key a required secret (a ${ROCKETRIDE_MASKY_KEY}
-        # reference resolved per call, no process-env fallback), the base URL an
-        # endpoint (env), the tool namespace the control's
+        # Step 1: the resolved config: the key a required secret (a
+        # ${ROCKETRIDE_MASKY_KEY} reference resolved per call, no process-env
+        # fallback), the base URL an endpoint (env), the tool namespace the control's
         cfg = self.config
 
         try:
@@ -177,6 +190,12 @@ class IGlobal(IGlobalBase):
             warning(str(e))
             raise
 
+        # Step 2: the account's name for a caller's state, hashed so the key never appears there; the
+        # base URL normalized as the client normalizes it, so two spellings of one endpoint are one account
+        endpoint = normalize_base_url(base_url)
+        self.account = hashlib.sha256(json.dumps([endpoint, api_key]).encode('utf-8')).hexdigest()[:16]
+
+        # Step 3: the client and the driver every caller of this configuration works through
         client = MaskyClient(api_key, base_url=base_url)
         import rocketlib
 

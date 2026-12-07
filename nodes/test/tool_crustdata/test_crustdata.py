@@ -10,9 +10,11 @@ Unit tests for tool_crustdata (no network, no engine runtime).
 
 Bootstrap mirrors test_pipedrive.py: inject lightweight stubs for the engine
 runtime modules ONLY if absent, import the module under test, then drop the
-stubs so they never leak into a shared pytest session. `requests` is real —
-only its `.post` call is mocked per test, so the retry/error-mapping logic
-runs against real exception types. `post_with_retry` is loaded directly from
+stubs so they never leak into a shared pytest session. The node sends
+through its control's client (``IGlobal.client``, an httpx client on its
+connection at the egress proxy): a stand-in whose ``request`` is mocked per
+test answers with real ``httpx.Response`` objects or raises real httpx
+errors, so the retry/error-mapping logic runs against real exception types. `post_with_retry` is loaded directly from
 its source file (bypassing the stubbed `ai`/`ai.common` packages) so the node
 exercises the same tenacity-based retry policy production uses, rather than a
 re-implementation of it.
@@ -29,8 +31,8 @@ from copy import deepcopy
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+import httpx
 import pytest
-import requests
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'src' / 'nodes'))
 
@@ -38,14 +40,14 @@ _REPO_ROOT = Path(__file__).resolve().parents[3]
 _HTTP_RETRY_PATH = _REPO_ROOT / 'packages' / 'ai' / 'src' / 'ai' / 'common' / 'utils' / 'http_retry.py'
 _TOOL_ARGS_PATH = _REPO_ROOT / 'packages' / 'ai' / 'src' / 'ai' / 'common' / 'utils' / 'tool_args.py'
 
-_STUB_MODULE_NAMES = ('rocketlib', 'ai', 'ai.common', 'ai.common.utils')
+_STUB_MODULE_NAMES = ('rocketlib', 'ai', 'ai.common', 'ai.common.utils', 'ai.egress', 'ai.egress.client')
 
 
 def _load_real_post_with_retry():
     """Load the real ``post_with_retry`` straight from its source file.
 
     Independent of the ``ai``/``ai.common`` package stubs below — http_retry.py
-    only imports ``requests`` and ``tenacity``, both real — so retry/backoff
+    only imports ``httpx``, ``requests`` and ``tenacity``, all real — so retry/backoff
     behavior under test is the actual production implementation.
     """
     spec = importlib.util.spec_from_file_location('_real_ai_common_utils_http_retry', _HTTP_RETRY_PATH)
@@ -101,6 +103,14 @@ def _install_stubs() -> None:
     mod_utils.post_with_retry = _load_real_post_with_retry()
     sys.modules['ai.common.utils'] = mod_utils
 
+    # IGlobal builds its client with http_client; these tests hand the instance a stand-in instead
+    sys.modules['ai.egress'] = types.ModuleType('ai.egress')
+    mod_client = types.ModuleType('ai.egress.client')
+    mod_client.http_client = Mock()
+    # No answer here is the proxy's refusal: test_crustdata_egress reads one with the real helper
+    mod_client.proxy_refusal = lambda response: None
+    sys.modules['ai.egress.client'] = mod_client
+
 
 @contextmanager
 def _scoped_stubs() -> Iterator[None]:
@@ -118,9 +128,9 @@ def _scoped_stubs() -> Iterator[None]:
 
 with _scoped_stubs():
     from tool_crustdata.IInstance import (
-        COMPANY_SEARCH_URL,
+        COMPANY_SEARCH_PATH,
         CRUSTDATA_API_VERSION,
-        PERSON_SEARCH_URL,
+        PERSON_SEARCH_PATH,
         IInstance,
         _coerce_limit,
         _crustdata_headers,
@@ -133,26 +143,42 @@ with _scoped_stubs():
 # ---------------------------------------------------------------------------
 
 
+class _StandInClient:
+    """
+    The control's client as the node sees it through ``http_retry``: a request built, then sent.
+
+    Each test patches ``request``, which receives each send exactly as
+    ``client.request(method, url, **kwargs)`` would.
+    """
+
+    def request(self, method, url, **kwargs):
+        raise AssertionError('each test patches request')
+
+    def build_request(self, method, url, **kwargs):
+        return method, url, kwargs
+
+    def send(self, built, **options):
+        method, url, kwargs = built
+        return self.request(method, url, **kwargs)
+
+
+#: The control's client as the node sees it: each test patches its ``request``.
+_CLIENT = _StandInClient()
+
+
 def _resp(status=200, *, json_data=None):
-    resp = Mock(spec=requests.Response)
-    resp.status_code = status
-    resp.ok = 200 <= status < 300
+    """A real httpx response (a body that is not JSON when ``json_data`` is None)."""
+    request = httpx.Request('POST', 'http://127.0.0.1:7480/h/crustdata/company/search')
     if json_data is None:
-        resp.json.side_effect = ValueError('no json')
-    else:
-        resp.json.return_value = json_data
-    if not resp.ok:
-        resp.raise_for_status.side_effect = requests.HTTPError(response=resp)
-    else:
-        resp.raise_for_status.side_effect = None
-    return resp
+        return httpx.Response(status, text='no json', request=request)
+    return httpx.Response(status, json=json_data, request=request)
 
 
-def _instance(apikey='test-key', default_limit=10):
-    """Build an IInstance without running the engine lifecycle."""
+def _instance(default_limit=10):
+    """Build an IInstance without running the engine lifecycle, on the stand-in client."""
     inst = IInstance.__new__(IInstance)
     glob = Mock()
-    glob.apikey = apikey
+    glob.client = _CLIENT
     # The default page size is this call's setting (the stubbed base has no settings door of its own)
     inst.settings = types.SimpleNamespace(defaultLimit=default_limit)
     inst.IGlobal = glob
@@ -231,9 +257,10 @@ class TestCoerceLimit:
 # ---------------------------------------------------------------------------
 
 
-def test_headers_carry_bearer_auth_and_the_pinned_api_version():
-    headers = _crustdata_headers('sk-live-abc123')
-    assert headers['authorization'] == 'Bearer sk-live-abc123'
+def test_headers_carry_the_pinned_api_version_and_no_key():
+    headers = _crustdata_headers()
+    # The proxy writes the connection's key: the node sends none
+    assert 'authorization' not in headers
     assert headers['x-api-version'] == CRUSTDATA_API_VERSION
     assert headers['content-type'] == 'application/json'
 
@@ -270,7 +297,7 @@ class TestSearchValidation:
     def test_invalid_fields_are_rejected_before_any_request(self, fields, method_name):
         inst = _instance()
 
-        with patch.object(requests, 'post') as mock_post:
+        with patch.object(_CLIENT, 'request') as mock_post:
             out = getattr(inst, method_name)({'filters': [_A_CONDITION], 'fields': fields})
 
         assert out['success'] is False
@@ -328,7 +355,7 @@ class TestSearchFields:
         expected_fields = fields.copy()
         inst = _instance()
 
-        with patch.object(requests, 'post') as mock_post:
+        with patch.object(_CLIENT, 'request') as mock_post:
             mock_post.return_value = _resp(200, json_data={response_key: []})
             out = getattr(inst, method_name)({'filters': [_A_CONDITION], 'fields': fields})
 
@@ -343,7 +370,7 @@ class TestSearchFields:
     def test_fields_are_omitted_when_absent_or_null(self, method_name, response_key, optional_args):
         inst = _instance()
 
-        with patch.object(requests, 'post') as mock_post:
+        with patch.object(_CLIENT, 'request') as mock_post:
             mock_post.return_value = _resp(200, json_data={response_key: []})
             out = getattr(inst, method_name)({'filters': [_A_CONDITION], **optional_args})
 
@@ -375,7 +402,7 @@ class TestSearchFields:
         expected_filters = deepcopy(filters)
         inst = _instance()
 
-        with patch.object(requests, 'post') as mock_post:
+        with patch.object(_CLIENT, 'request') as mock_post:
             mock_post.return_value = _resp(200, json_data={'profiles': []})
             out = inst.person_search({'filters': filters})
 
@@ -388,7 +415,7 @@ class TestSearchFields:
 
 
 class TestSearchRequests:
-    @patch.object(requests, 'post')
+    @patch.object(_CLIENT, 'request')
     def test_company_search_hits_the_company_endpoint_and_wraps_filters_in_the_op_group(self, mock_post):
         mock_post.return_value = _resp(200, json_data={'companies': [{'name': 'Acme'}], 'total_count': 1})
         inst = _instance()
@@ -403,14 +430,16 @@ class TestSearchRequests:
             'total_count': 1,
         }
         call_kwargs = mock_post.call_args
-        assert call_kwargs.args[0] == COMPANY_SEARCH_URL
+        assert call_kwargs.args == ('POST', COMPANY_SEARCH_PATH)
+        assert call_kwargs.kwargs['timeout'] == 30
         assert call_kwargs.kwargs['json'] == {
             'filters': {'op': 'and', 'conditions': [_A_CONDITION]},
             'limit': 10,
         }
-        assert call_kwargs.kwargs['headers']['authorization'] == 'Bearer test-key'
+        assert 'authorization' not in call_kwargs.kwargs['headers']
+        assert call_kwargs.kwargs['headers']['x-api-version'] == CRUSTDATA_API_VERSION
 
-    @patch.object(requests, 'post')
+    @patch.object(_CLIENT, 'request')
     def test_person_search_hits_the_person_endpoint(self, mock_post):
         mock_post.return_value = _resp(200, json_data={'profiles': []})
         inst = _instance()
@@ -418,9 +447,9 @@ class TestSearchRequests:
         out = inst.person_search({'filters': [_A_CONDITION]})
 
         assert out['success'] is True
-        assert mock_post.call_args.args[0] == PERSON_SEARCH_URL
+        assert mock_post.call_args.args == ('POST', PERSON_SEARCH_PATH)
 
-    @patch.object(requests, 'post')
+    @patch.object(_CLIENT, 'request')
     def test_match_selects_the_op_and_defaults_to_and(self, mock_post):
         mock_post.return_value = _resp(200, json_data={'companies': []})
         inst = _instance()
@@ -431,7 +460,7 @@ class TestSearchRequests:
         inst.company_search({'filters': [_A_CONDITION], 'match': 'not-a-real-op'})
         assert mock_post.call_args.kwargs['json']['filters']['op'] == 'and'
 
-    @patch.object(requests, 'post')
+    @patch.object(_CLIENT, 'request')
     def test_all_of_is_never_sent_as_the_top_level_op(self, mock_post):
         """all_of is a person-search-only nested-array operator (constrained to one
         employment/education field path, no negation, no further nesting) -- not a
@@ -445,7 +474,7 @@ class TestSearchRequests:
 
         assert mock_post.call_args.kwargs['json']['filters']['op'] == 'and'
 
-    @patch.object(requests, 'post')
+    @patch.object(_CLIENT, 'request')
     def test_sorts_and_cursor_are_forwarded_when_provided(self, mock_post):
         mock_post.return_value = _resp(200, json_data={'companies': []})
         inst = _instance()
@@ -462,7 +491,7 @@ class TestSearchRequests:
         assert sent['sorts'] == [{'field': 'crustdata_company_id', 'order': 'asc'}]
         assert sent['cursor'] == 'abc123'
 
-    @patch.object(requests, 'post')
+    @patch.object(_CLIENT, 'request')
     def test_cursor_and_sorts_are_omitted_when_not_provided(self, mock_post):
         mock_post.return_value = _resp(200, json_data={'companies': []})
         inst = _instance()
@@ -473,7 +502,7 @@ class TestSearchRequests:
         assert 'cursor' not in sent
         assert 'sorts' not in sent
 
-    @patch.object(requests, 'post')
+    @patch.object(_CLIENT, 'request')
     def test_next_cursor_is_surfaced_when_the_response_has_more_pages(self, mock_post):
         mock_post.return_value = _resp(200, json_data={'companies': [], 'next_cursor': 'xyz789', 'total_count': 500})
         inst = _instance()
@@ -483,7 +512,7 @@ class TestSearchRequests:
         assert out['next_cursor'] == 'xyz789'
         assert out['total_count'] == 500
 
-    @patch.object(requests, 'post')
+    @patch.object(_CLIENT, 'request')
     def test_limit_is_clamped_to_the_documented_range(self, mock_post):
         mock_post.return_value = _resp(200, json_data={'companies': []})
         inst = _instance()
@@ -494,7 +523,7 @@ class TestSearchRequests:
         inst.company_search({'filters': [_A_CONDITION], 'limit': 0})
         assert mock_post.call_args.kwargs['json']['limit'] == 1
 
-    @patch.object(requests, 'post')
+    @patch.object(_CLIENT, 'request')
     def test_bool_limit_does_not_become_1_or_0(self, mock_post):
         """Bool is a subclass of int in Python; {'limit': True} must not silently become 1."""
         mock_post.return_value = _resp(200, json_data={'companies': []})
@@ -504,7 +533,7 @@ class TestSearchRequests:
         assert mock_post.call_args.kwargs['json']['limit'] == 25
 
     @patch('tenacity.nap.time.sleep', return_value=None)
-    @patch.object(requests, 'post')
+    @patch.object(_CLIENT, 'request')
     def test_retries_on_429_then_succeeds(self, mock_post, _sleep):
         mock_post.side_effect = [_resp(429), _resp(200, json_data={'companies': [{'name': 'Acme'}]})]
         inst = _instance()
@@ -515,7 +544,7 @@ class TestSearchRequests:
         assert mock_post.call_count == 2
 
     @patch('tenacity.nap.time.sleep', return_value=None)
-    @patch.object(requests, 'post')
+    @patch.object(_CLIENT, 'request')
     def test_retries_on_5xx_then_gives_up_after_max_retries(self, mock_post, _sleep):
         mock_post.return_value = _resp(503)
         inst = _instance()
@@ -526,9 +555,9 @@ class TestSearchRequests:
         assert mock_post.call_count == 4  # initial attempt + 3 retries (post_with_retry's max_attempts=4)
 
     @patch('tenacity.nap.time.sleep', return_value=None)
-    @patch.object(requests, 'post')
+    @patch.object(_CLIENT, 'request')
     def test_timeout_is_reported_as_a_structured_error_not_raised(self, mock_post, _sleep):
-        mock_post.side_effect = requests.exceptions.Timeout('timed out')
+        mock_post.side_effect = httpx.ReadTimeout('timed out')
         inst = _instance()
 
         out = inst.company_search({'filters': [_A_CONDITION]})
@@ -538,13 +567,13 @@ class TestSearchRequests:
         assert mock_post.call_count == 4
 
     @patch('tenacity.nap.time.sleep', return_value=None)
-    @patch.object(requests, 'post')
+    @patch.object(_CLIENT, 'request')
     def test_connection_error_is_reported_as_a_structured_error(self, mock_post, _sleep):
         """A connection error is transient transport failure, not a hard fail on the
         first attempt — post_with_retry must retry it like it retries Timeout, so this
         asserts the retry actually happened rather than asserting immediate failure.
         """
-        mock_post.side_effect = requests.exceptions.ConnectionError('dns failure')
+        mock_post.side_effect = httpx.ConnectError('dns failure')
         inst = _instance()
 
         out = inst.person_search({'filters': [_A_CONDITION]})

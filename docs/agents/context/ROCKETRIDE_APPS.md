@@ -161,10 +161,16 @@ registry name is `<developerId>.<pipeId>`. Two organizations can deploy the
 same source and each gets its own rail, its own versions and its own
 publications; nothing in the file decides whose it is.
 
-Your organization claims its developer id once (self-service, on the Deploy
-tab: letters and underscores only). Until it has one, Design and Package
-work as usual and Deploy refuses with a message naming the ways to claim
-it. A manifest written under the old rule may still carry
+Your organization claims its developer id once (an org admin, self-service:
+letters and underscores only). While connected to RocketRide Cloud with no
+developer id for the organization, Rocket Builder and the VS Code
+extension's tool views (the sidebar's tools, the pipeline editor, the App
+Builder, the dev tools) show a page that asks for it in place of their
+content; a member is told an org admin must set it, with the admins' names
+when the organization's member list can be read. Settings, sign-out and
+organization switching stay available, and offline use is not gated
+(nothing runs without the server). Deploy refuses with the same message if
+it is somehow reached without one. A manifest written under the old rule may still carry
 `<prefix>.<slug>`: everything up to and including the last dot is ignored
 as if it had never been written, and it is never stored or written back.
 
@@ -181,15 +187,16 @@ never collides with a served one.
 
 Two rules before anything else:
 
-- **pnpm is required — not npm.** The entire app toolchain (the wizard's
-  dependency install, the dev loop's watch reinstalls, the workspace
-  linking of the vendored `shell` package) runs `pnpm`. Make sure it is
+- **In a local checkout, pnpm is required — not npm.** The local app
+  toolchain (the wizard's dependency install, the dev loop's watch
+  reinstalls, the workspace linking of the vendored `shell` package) runs
+  `pnpm`. Make sure it is
   installed and on PATH (`npm install -g pnpm` once) before creating or
   building an app; running `npm install` in an app folder is never
   correct and can corrupt the workspace layout.
 - **Both platform packages are server-vendored — never registry
-  versions.** The platform downloads the connected server's own `shell`
-  and `rocketride` packages into `.rocketride/shell/` and
+  versions.** In a local checkout the platform downloads the connected
+  server's own `shell` and `rocketride` packages into `.rocketride/shell/` and
   `.rocketride/client/`, and apps pin them by `file:` spec. The npm
   registry's `rocketride` can lag the server badly; never replace either
   pin with a registry install. The server build enforces the same rule on
@@ -203,13 +210,14 @@ Two rules before anything else:
   and the vendored platform-package pins.
   Hand-rolled app folders fail in ways whose symptoms (blank preview,
   frozen HMR, share-negotiation errors) appear far from the cause.
-  Two front doors render the identical templates: the App Builder's New
-  App wizard (humans), and `client.deploy.createApp` (agents and
-  scripts). A `rocketride app create` CLI form also exists for CI
-  pipelines — but as an agent, prefer the API for everything.
+  Every front door renders the identical templates: the App Builder's New
+  App wizard (humans), `client.deploy.createApp` (Node.js agents and
+  scripts), a `rocketride app create` CLI form for CI pipelines, and any
+  scaffold tool your agent host provides. As an agent, use your host's
+  scaffold tool when it has one, and the API otherwise.
 
-  **Agent bootstrap — the platform pre-stages everything you need.** In
-  any workspace the extension has opened, `.rocketride/client/
+  **Agent bootstrap in a local checkout — the platform pre-stages
+  everything you need.** In any workspace the extension has opened, `.rocketride/client/
   rocketride.tgz` and `.rocketride/shell/shell.tgz` are vendored at boot
   (server-matched when connected, packaged fallbacks offline). Install
   the client from the local tarball — never from the npm registry, which
@@ -226,7 +234,7 @@ Two rules before anything else:
   ```typescript
   import { RocketRideClient } from 'rocketride';
 
-  const client = new RocketRideClient();          // reads .env
+  const client = new RocketRideClient();          // ROCKETRIDE_URI / ROCKETRIDE_APIKEY from process.env
   const created = await client.deploy.createApp('reports', {
   	template: 'Blank',
   	displayName: 'Reports',
@@ -252,9 +260,9 @@ DocSplitLayout + DocTabs).
 
 The wizard assembles the app id from your organization's developer id plus
 the slug, validates it, and writes the app folder under `./apps` in your
-workspace. Dependencies install automatically through one shared
-`pnpm install` at the workspace root — all apps are workspace members
-sharing one `node_modules`.
+workspace. In a local checkout, dependencies install automatically through
+one shared `pnpm install` at the workspace root — all apps are workspace
+members sharing one `node_modules`.
 
 ### The scaffolded files
 
@@ -399,6 +407,29 @@ require `^[a-z][a-zA-Z0-9_-]*$` (a lowercase first letter: `s3-explorer`,
 `^[A-Za-z][A-Za-z0-9_-]*$`, so a hand-written `Reports` deploys. The store
 derives the publisher from the registry name; the manifest never names one.
 
+**Who enforces each billing mode.** The two paid modes are enforced in two
+different places, and your app must know which is which:
+
+- `subscription`: the **server** enforces it, before your app is served.
+  A user of another organization gets your app's bundle only while their
+  organization holds an active or trialing subscription to it. Without one
+  the bundle route answers as it does for any app the user cannot open (a
+  404), the shell shows the app as `unsubscribed` and opens checkout, and
+  none of your code runs. Your own organization is always served its own
+  app. There is nothing for your app to check.
+- `paywall`: **your app** enforces it. The bundle is served to everyone
+  who can open the app, as a `free` app's is, and the server never asks
+  for a subscription. Which features are paid is your decision, checked in
+  your own code: read the user's status with `useSubscriptions().getStatus(appId)`
+  and open checkout with `shell:subscribe`. Anything you ship in the
+  bundle reaches a user who has not paid, so keep a paid capability behind
+  a call the server can refuse (a published pipeline with its own paid
+  listing), never only behind a hidden button.
+- `free`: nobody checks anything.
+
+A self-hosted (OSS) server has no store billing and serves every app in
+every mode.
+
 ### Declaring settings (`contributes.configuration`)
 
 Apps declare user-editable settings exactly like a VS Code extension does —
@@ -510,6 +541,18 @@ built-in baseline (`node_modules/`, `dist/`, `.git/`): dependency trees and
 build output never ship — the server installs and builds from source. The
 zipped upload caps at 50 MB; hitting it usually means an over-broad
 `include` entry.
+
+**No `.env` files in an app.** The pack (and the server's deploy door
+again) refuses any `.env` file it would ship — `.env`, `.env.local`,
+`.env.<mode>`, `prod.env`, `.envrc`, `.flaskenv`, anything under a `.env`
+folder, and the credentials files `.dev.vars` and `.netrc` — naming the
+file: remove it or add it to `.gitignore`. The templates `.env.example`,
+`.env.sample` and `.env.template` ship fine, and so does an `.npmrc` that
+holds registry settings and no token (never put an auth token in it). The server build runs rsbuild
+with `.env` loading off, so a `PUBLIC_*` value in a `.env` file never reaches
+the bundle. Credentials live in Agent Connections; public build-time
+settings (a feature flag, a public endpoint) go in the app's own source — a
+config module such as `src/config.ts` — never in `.env` files.
 
 ---
 
@@ -1049,22 +1092,132 @@ connection manager).
 
 ## Embedding Pipelines
 
-Apps ship pipelines as data and run them through the shared client. A
-pipeline file is JSON with a `.pipe` extension; the scaffold configures your
-build to import it directly:
+Apps ship pipelines as `.pipe` files (JSON) in their source and run them
+through the shared client by reference: `use({ app: { pipe } })` names the
+file by its path from the app's folder, and the server loads it from the
+app's deployed version. The run is verifiably the app's, so it uses the
+connections chosen for the app in Agent Connections (agent key
+`app:<appId>/<project_id>`); see "Running an app's own pipe by reference" in
+`ROCKETRIDE_typescript_API.md`:
 
 ```typescript
-// The rsbuild config treats .pipe as JSON, and src/global.d.ts declares the
-// module type — both scaffolded for you.
-import summarizer from './summarizer.pipe';
+import { useEffect, useState } from 'react';
 import { useShellConnection } from 'shell';
 
-const { client } = useShellConnection();
-const { token } = await client.use({ pipeline: summarizer });
+// The app's own pipe, by its path from the app's folder.
+const SUMMARIZER = { pipe: 'pipelines/summarizer.pipe' };
+
+// Your app's client: the run carries your app's id (appId) and the version the shell
+// loaded without you passing them. The client is null while the shell is still
+// connecting, so the effect starts the run once
+// the connection is up (and again after a reconnect), and keeps the control id for the
+// calls that follow (send, pipe, terminate). Render the disconnected state meanwhile.
+// A start the server refuses lands in `error`: show it with a Retry that bumps `attempt`,
+// which runs the effect again.
+const { client, isConnected } = useShellConnection();
+const [token, setToken] = useState<string | null>(null);
+const [error, setError] = useState<string | null>(null);
+const [attempt, setAttempt] = useState(0);
+const retry = () => setAttempt((n) => n + 1);
+useEffect(() => {
+	if (!client || !isConnected) return;
+	let cancelled = false;
+	setError(null);
+	client
+		.use({ app: SUMMARIZER, useExisting: true })
+		.then((started) => {
+			if (!cancelled) setToken(started.token);
+		})
+		.catch((err: unknown) => {
+			if (!cancelled) setError(err instanceof Error ? err.message : String(err));
+		});
+	return () => {
+		cancelled = true;
+	};
+}, [client, isConnected, attempt]);
 ```
 
-The browser has no filesystem — always pass `pipeline:` (the imported
-object), never `filepath:` (Node-only). Read
+Sending the pipeline itself (`use({ pipeline })` with the `.pipe` imported
+as JSON, which the scaffold's rsbuild config and `src/global.d.ts` allow)
+still runs, as a control of its own that a by-reference run never shares,
+but it is not verifiably the app's pipe.
+
+### Your app id: `appId`
+
+Every `use()` and every spec `submit()` your app makes carries the app's own id
+as `appId`, and the shell adds it for you. The client your components get from
+`useShellConnection()` or `useClient()` is your app's: on a spec call that sets
+no `appId` it adds your app's registry name. That holds in your sidebar and
+status bar too (the nodes you hand `AppLayout`). A call's own `appId` always
+wins.
+
+- **When you pass it yourself.** A client from `getClient()` or
+  `ConnectionManager.getInstance().getClient()` is the shared client itself and
+  adds nothing: it sees no React tree, so it cannot tell which app is calling.
+  Code that starts pipelines outside React either takes the client your root
+  component got from `useShellConnection()`, or passes
+  `appId: useWorkspace().activeAppId`, read once in your root component and
+  handed down. Pass it only when it is a registry name: a `local.<slug>`
+  preview (below) has none, so leave `appId` out there, as your app's client
+  does.
+- **What the id is.** Your app's registry name, `<developerId>.<slug>`
+  (`acme.brandy`): the name the shell loaded it under. It is the deployed name,
+  so the same source deployed by two organizations runs under two ids, and a
+  dev preview runs under the id of the organization developing it. A preview by
+  an organization that has not claimed a developer id loads as `local.<slug>`,
+  which is never stamped: its runs need a developer id of the organization's
+  own, like any call made outside an app. Never hard-code the slug from
+  `AppDescriptor.ts`: a bare slug is refused (`TASK_INVALID_ARGUMENT`,
+  `field: 'appId'`).
+- **What it does.** It attributes the run's usage to your app: on RocketRide
+  Cloud that is what pays your organization its usage share. It is
+  attribution only. The server checks that the id is well formed and nothing
+  else, and the user's organization pays for the run exactly as without it;
+  your own organization's usage of your own app earns nothing.
+- **It runs in your namespace.** With `appId` the task address is
+  `<your developerId>.<pipelineId>.<source>` whoever the user is, so a user
+  whose organization has never claimed a developer id can run your app's
+  pipeline. Without `appId` that same call is refused for the missing
+  developer id, which is the usual reason a store app works for its author and
+  fails for its first customer: check that every run goes through your app's
+  client or passes the id.
+- **Named pipelines need none.** `submit({ name })`, `send()` and `pipe()` on an
+  address run a published pipeline, and its usage is attributed to that
+  publication, whoever calls it. Your app's client leaves a name call alone, and
+  an `appId` passed there is ignored (`submit` lists it in `ignored`).
+- **One control per app.** A control started for your app is your app's alone:
+  `useExisting` attaches to it only with the same `appId`, and `getTaskToken()`
+  does not find it. Recover the control id after a reload by calling
+  `use({ app: { pipe }, useExisting: true })` again through your app's client,
+  which returns the live control.
+
+### Your app's own pipe, by reference: `app`
+
+Instead of sending the imported pipeline, your app can name one of its
+deployed `.pipe` files: `use({ app: { pipe: 'pipelines/summarize.pipe' } })`
+(also `submit` and `validate`). The server loads the pipe from a deployed
+version of your app that it serves the user, so the run uses the connections
+the user's organization chose for your app. In an app loaded from a deployed
+version, your app's client fills `appId` and the version the shell loaded.
+The full rules are in `ROCKETRIDE_typescript_API.md` ("Running an app's own
+pipe by reference").
+
+- **In a dev preview, name the version yourself.** The server serves pipes
+  by reference only from deployed versions and holds no dev state. A dev
+  preview (App Builder, an `rrdev` page) runs code from no registry version,
+  so your app's client has no version to fill and refuses `app` without one,
+  before any request. To try a by-reference run from a preview, pass a
+  deployed version the server serves you:
+  `use({ app: { pipe: 'pipelines/summarize.pipe', version: 7 } })`. The pipe
+  that runs is that version's, not your workspace's edits; to run your
+  edits, send the pipeline (`use({ pipeline })`).
+- **A `local.<slug>` preview runs by body only.** A preview by an
+  organization with no developer id has no registry name, so it has no
+  deployed app to name: run its pipes with `use({ pipeline })`.
+
+The browser has no filesystem: a run that sends its pipeline's body passes
+`pipeline:` (the imported object), never `filepath:` (Node-only). A run
+by reference passes `app:` instead, as above. Read
 `ROCKETRIDE_PIPELINES.md` and `ROCKETRIDE_COMPONENT_REFERENCE.md`
 before authoring the `.pipe` content itself, and
 `ROCKETRIDE_typescript_API.md` for the full client reference.
@@ -1091,35 +1244,38 @@ scaffold a custom node for a store app.
 
 ### Secrets and configuration
 
-Pipeline configs reference secrets as `${ROCKETRIDE_*}` placeholders.
-Substitution happens server-side when you call `use()` — the values come
-from the user's stored environment keys, so no secret ever ships inside
-your app bundle or `.pipe` file.
+No key ever ships inside your app bundle or `.pipe` file. A node with a
+`credentials` block takes its key from the connection chosen for it in
+Agent Connections; your app's pipe, run by reference, uses the app's
+connection choices. Other settings may use `${ROCKETRIDE_*}` placeholders,
+filled server-side when the pipe starts from the variables stored for the
+org, team or user.
 
 ### Token management
 
 `use()` starts (or attaches to) a pipeline task and returns its `token` —
 the CONTROL ID, the handle for everything that follows. It is opaque and
 transient: valid for the life of the control, dead once the control stops,
-and re-minted by a restart. Never persist it (not in storage, not in a URL);
-recover it from `getTaskToken()` after a reload. The task address
+and kept by a restart. Never persist it (not in storage, not in a URL);
+recover it after a reload as shown below. The task address
 `developerId.pipelineId[.source]` rides beside it as `address` and is the
 stable identity. The spec's `project_id` is required.
 
 ```typescript
-// Start once, reuse: the same spec (project_id + configuration) returns the
-// same control id; useExisting attaches to the control already live for the
-// project_id whatever its configuration.
-const { token } = await client.use({ pipeline, useExisting: true, ttl: 900 });
+// Start once, reuse: your app's own pipe runs by reference, and your app's client
+// fills appId and the version the shell loaded (appId is refused beside app).
+// useExisting attaches to the by-reference control already live for the pipe.
+const app = { pipe: 'pipelines/summarizer.pipe' };
+const { token } = await client.use({ app, useExisting: true, ttl: 900 });
 
-// Recover the control id after a reload (project_id + source identify the task):
-const existing = await client.getTaskToken({ projectId, source: 'input' });
+// Recover the control id after a reload: the same call returns the live control.
+// (getTaskToken({ projectId, source }) finds a task started WITHOUT an appId only.)
+const again = await client.use({ app, useExisting: true, ttl: 900 });
 
-// Pre-flight check, restart with a new config (a NEW control id), stop:
-await client.validate({ pipeline });
-await client.restart({ token, projectId, source: 'input', pipeline });
-const fresh = await client.getTaskToken({ projectId, source: 'input' });
-await client.terminate(fresh!);
+// Pre-flight check and stop. restart() refuses a by-reference run (its pipeline is
+// the version's): terminate it and use({ app }) again.
+await client.validate({ app });
+await client.terminate(token);
 ```
 
 `use()` is expensive — start the pipeline once per session and keep the
@@ -1280,8 +1436,8 @@ useShellEvent('shell:event', ({ event }) => {
 
 **The error UI.** Use the stock components rather than inventing one, and
 keep the project identity around so recovery is one click —
-`client.restart({ token, projectId, source, pipeline })` terminates the dead task
-and starts a fresh one in a single round trip:
+`client.restart({ token, projectId, source, pipeline })` puts the pipeline back on
+the same control in a single round trip, and its next request starts a fresh engine:
 
 ```tsx
 if (error) {
@@ -1349,8 +1505,11 @@ fixed closing time because pipeline data requests extend it. The pieces:
 - **Identity without drift** — import the `.pipe` for its `project_id` (the
   scaffold's build treats `.pipe` as JSON) and address the service as
   `{ projectId, source, teamId }`. The import is identity only — the app
-  never calls `use()` on it. Listing the pipeline folder under
-  `appManifest.include` packs the definition with the app as provenance.
+  never calls `use()` on it. A Node SDK deploy (`addApp`) packs the
+  pipeline folder with the app as provenance when `appManifest.include`
+  lists it. The App Builder's deploy packs only the app folder and skips
+  `include`; there, keep the `project_id` as a constant in a `.ts` module
+  inside the app folder.
 - **Store the team NAME in settings, resolve the id at runtime** — names
   are portable across environments; a team GUID baked into a settings
   default dies on any other server. Resolve through the identity payload:
@@ -1817,8 +1976,13 @@ audiences at them.
 
 ### Register as a developer (once per organization)
 
-If your org has no developer id yet, the Deploy tab shows a registration
-banner. Claim a slug (letters and underscores, e.g. `acme_labs`); every app
+If your org has no developer id yet, Rocket Builder and the VS Code
+extension's tool views show the developer-id page in place of their content
+while connected to RocketRide Cloud (Settings, sign-out and organization
+switching stay available; offline use is not gated): an org admin claims a
+slug there (letters and underscores, e.g. `acme_labs`), and a member is
+told an org admin must, with the admins' names when the member list can be
+read. Every app
 you deploy is registered as `<developerId>.<slug>` — the namespace
 guarantee: the name comes from your organization at deploy time, so nobody
 outside your org can ever deploy into it, and nothing in a file can claim
@@ -2016,7 +2180,7 @@ configs — are also re-exported type-only from `'shell'`, so
 `useSubscriptions()`, `useWorkspace()`, `usePrefs()`, `useShellEvent()`,
 `useAppComponent()`, `usePolling()`, `useDebouncedValue()`,
 `useAnnouncements()`, `useClickOutside()`, `useFixedPopupPosition()`,
-`useSidebarCollapsed()`, `useDashboardData()`, `useIframeBridge()`
+`useSidebarCollapsed()`, `useIframeBridge()`
 
 ### Client access & events
 
@@ -2042,7 +2206,7 @@ configs — are also re-exported type-only from `'shell'`, so
 `createActionsColumn`, `autoFormatter`, `badgeEl`, `buttonEl`, `avatarEl`,
 `monoEl`, `mutedEl`, `matchesSearch`, `formatDateValue`), `ChatView`,
 `MessageList`, `MarkdownRenderer`, `useChatMessages`, `ConnectionCard`,
-`ConnectionCardAdd`, `ConnectionManagerView`, `MonitorView`, `AccountView`,
+`ConnectionCardAdd`, `ConnectionManagerView`, `AccountView`,
 `EnvironmentView`, `CheckoutModal`, `PlanPicker`, `UpgradeModal`
 
 ### Styling, formatting, icons

@@ -29,7 +29,7 @@ Asserts:
   (d) a turn that received nothing emits nothing,
   (e) a turn that raised does not leak its context into the next one,
   (f) each collector consumes its input, so the next node gets only the merged
-      question from `closing`, once, and never the raw input as well.
+      question from `flush`, once, and never the raw input as well.
 """
 
 from __future__ import annotations
@@ -246,12 +246,12 @@ def _question(*texts):
 
 
 def _turn(inst, *texts):
-    """One turn: a fresh instance (as the engine builds one per binding), open, write each text on the text lane, close."""
+    """One turn: a fresh instance (as the engine builds one per binding), open, write each text on the text lane, flush."""
     inst.__init__()
     inst.open(None)
     for text in texts:
         _write(inst, 'text', text)
-    inst.closing()
+    inst.flush()
 
 
 # ---------------------------------------------------------------------------
@@ -281,7 +281,7 @@ def test_a_second_turn_carries_only_its_own_context(build):
 
 def test_instructions_do_not_multiply_turn_over_turn(build):
     """
-    `closing` adds the configured instructions every time it runs; a fresh
+    `flush` adds the configured instructions every time it runs; a fresh
     question per turn means the system prompt appears once per turn, never
     accumulating across them.
     """
@@ -298,14 +298,14 @@ def test_instructions_do_not_multiply_turn_over_turn(build):
 
 def test_open_starts_a_turn_clean(build):
     """
-    A turn that was abandoned before `closing` donates nothing to the next one:
+    A turn that was abandoned before `flush` donates nothing to the next one:
     the next turn is a new instance, so nothing of the abandoned one is there.
     """
     inst, captured = build()
 
     inst.open(None)
     _write(inst, 'text', 'abandoned mid-turn')
-    # No closing() - the turn goes nowhere.
+    # No flush() - the turn goes nowhere.
 
     _turn(inst, 'the real question')
 
@@ -319,10 +319,10 @@ def test_two_objects_on_one_binding_do_not_share_a_question(build):
 
     inst.open(None)
     _write(inst, 'text', 'first object')
-    inst.closing()
+    inst.flush()
     inst.open(None)
     _write(inst, 'text', 'second object')
-    inst.closing()
+    inst.flush()
 
     assert len(captured.questions) == 2
     assert captured.questions[1].context == ['second object']
@@ -344,7 +344,7 @@ def test_a_turn_mode_question_keeps_its_conversation_and_tools(build):
     inst.open(None)
     _write(inst, 'questions', turn)
     _write(inst, 'text', 'The page is /home.')
-    inst.closing()
+    inst.flush()
 
     (merged,) = captured.questions
     merged.checkTurn()
@@ -363,7 +363,7 @@ def test_a_turn_that_received_nothing_emits_nothing(build):
     inst, captured = build()
 
     inst.open(None)
-    inst.closing()
+    inst.flush()
 
     assert captured.questions == [], 'a node that heard nothing still asked a question'
 
@@ -375,7 +375,7 @@ def test_an_emitted_turn_is_still_recorded_as_output(build):
     inst.open(None)
     assert inst.has_output is False
     _write(inst, 'text', 'something')
-    inst.closing()
+    inst.flush()
 
     assert len(captured.questions) == 1
     # The cleanup on the way out resets the question, not the turn's result.
@@ -383,7 +383,7 @@ def test_an_emitted_turn_is_still_recorded_as_output(build):
 
 
 def test_a_silent_turn_after_an_emitted_one_is_not_recorded_as_output(build):
-    """`has_output` answers for the latest close, not for any close so far."""
+    """`has_output` answers for the latest flush, not for any flush so far."""
     inst, captured = build()
 
     _turn(inst, 'something')
@@ -404,7 +404,7 @@ def test_the_documents_lane_also_counts_as_input(build):
 
     inst.open(None)
     _write(inst, 'documents', ['a document'])
-    inst.closing()
+    inst.flush()
 
     assert len(captured.questions) == 1
     assert captured.questions[0].documents == [['a document']]
@@ -417,7 +417,7 @@ def test_the_questions_lane_also_counts_as_input(build):
 
     inst.open(None)
     _write(inst, 'questions', _question('what is on the card?'))
-    inst.closing()
+    inst.flush()
 
     assert len(captured.questions) == 1
     assert [q.text for q in captured.questions[0].questions] == ['what is on the card?']
@@ -426,7 +426,7 @@ def test_the_questions_lane_also_counts_as_input(build):
 
 def test_a_failed_turn_does_not_leak_into_the_next(build):
     """
-    If `closing` raises on its way out, the turn emits nothing and is not recorded
+    If `flush` raises on its way out, the turn emits nothing and is not recorded
     as output; the next turn, on its own instance, is unaffected.
     """
     inst, captured = build()
@@ -436,7 +436,7 @@ def test_a_failed_turn_does_not_leak_into_the_next(build):
 
     inst.open(None)
     _write(inst, 'text', 'the turn that failed')
-    inst.closing()
+    inst.flush()
 
     assert captured.questions == []
     # Not recorded as output — a turn that emitted nothing did not emit.
@@ -464,7 +464,7 @@ def test_each_chat_turn_reaches_the_next_node_once_with_its_instructions(build):
 
     A chat turn arrives on the questions lane. `writeQuestions` collected it and
     returned normally, so the engine also forwarded the bare question: the LLM
-    answered it once without the instructions, then again when `closing` sent
+    answered it once without the instructions, then again when `flush` sent
     the merged question. Only the merged question may reach the next node.
     """
     inst, captured = build()
@@ -473,9 +473,9 @@ def test_each_chat_turn_reaches_the_next_node_once_with_its_instructions(build):
         inst.__init__()  # each turn is its own instance, as the engine builds it
         inst.open(None)
         _write(inst, 'questions', _question(text))
-        assert len(captured.questions) == n, 'the bare question reached the next node before closing'
+        assert len(captured.questions) == n, 'the bare question reached the next node before the flush'
 
-        inst.closing()
+        inst.flush()
 
         assert len(captured.questions) == n + 1, f'turn {n} reached the next node more than once'
         merged = captured.questions[n]
@@ -503,7 +503,7 @@ def test_each_collector_consumes_its_input(build, lane, payload):
 
     inst.open(None)
     _write(inst, lane, payload())
-    inst.closing()
+    inst.flush()
 
     assert (captured.documents, captured.text, captured.table) == ([], [], []), (
         f'the raw {lane} input was passed through'
@@ -522,7 +522,7 @@ def test_a_mixed_turn_emits_one_question_holding_everything(build):
     _write(inst, 'text', 'some context')
     _write(inst, 'table', '| a | table |')
     _write(inst, 'documents', ['a document'])
-    inst.closing()
+    inst.flush()
 
     assert (captured.documents, captured.text, captured.table) == ([], [], [])
     assert len(captured.questions) == 1
@@ -549,7 +549,58 @@ def test_the_merged_question_keeps_the_conversation_history(build):
         question = _question(text)
         question.history = list(history)
         _write(inst, 'questions', question)
-    inst.closing()
+    inst.flush()
 
     assert len(captured.questions) == 1
     assert captured.questions[0].history == history
+
+
+# ---------------------------------------------------------------------------
+# flush may run more than once per object
+# ---------------------------------------------------------------------------
+
+
+def test_two_flushes_in_a_row_ask_once(build):
+    """The second of two flushes in a row hears nothing new and asks nothing: no duplicate answer downstream."""
+    inst, captured = build()
+
+    # The first flush asks the merged question; the second has nothing and is silent
+    inst.open(None)
+    _write(inst, 'text', 'the card')
+    inst.flush()
+    inst.flush()
+    assert len(captured.questions) == 1
+    assert inst.has_output is False
+
+
+def test_input_after_a_flush_is_a_question_of_its_own(build):
+    """A third flush asks only what arrived after the earlier ones, with the instructions once."""
+    inst, captured = build()
+
+    # Two flushes, then more input on the same object
+    inst.open(None)
+    _write(inst, 'text', 'the first card')
+    inst.flush()
+    inst.flush()
+    _write(inst, 'text', 'the second card')
+    inst.flush()
+
+    # The later question carries only its own context, and the emitted one was not changed under it
+    assert [question.context for question in captured.questions] == [['the first card'], ['the second card']]
+    assert [len(question.instructions) for question in captured.questions] == [len(_INSTRUCTIONS)] * 2
+
+
+def test_a_failed_flush_drops_its_input(build):
+    """A flush that fails on its way out drops what it held: the next flush does not ask it again."""
+    inst, captured = build()
+    inst.IGlobal = types.SimpleNamespace(config=None)  # config.instructions raises
+    LOGGED_ERRORS.clear()
+
+    # The first flush fails and is logged; the second has nothing left to ask
+    inst.open(None)
+    _write(inst, 'text', 'the turn that failed')
+    inst.flush()
+    inst.IGlobal = types.SimpleNamespace(config=types.SimpleNamespace(instructions=_INSTRUCTIONS))
+    inst.flush()
+    assert captured.questions == []
+    assert len(LOGGED_ERRORS) == 1

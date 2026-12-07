@@ -53,7 +53,7 @@
 	// Optional:
 	//		Description to of this driver
 	//
-	"description": ["A direct Exa web search node.", "Accepts user questions and returns Exa's raw search JSON as the answer."],
+	"description": ["A direct Exa web search node.", "Accepts user questions and returns Exa's raw search JSON as the answer.", "The API key is the node's Exa connection's (Agent Connections), which the egress proxy writes into each request."],
 	//
 	// Optional:
 	//		Tile text shown in the node card UI
@@ -69,19 +69,10 @@
 	},
 	//
 	// Optional:
-	//		Local property definitions. One Exa account, stored flat; the key is
-	//		required because the node cannot run without it, and arrives through
-	//		the node config (a ${ROCKETRIDE_EXA_APIKEY} reference resolved per call).
+	//		Local property definitions: the search knobs, each call's. The key
+	//		is the node's connection's (see "credentials"), never its config's.
 	//
 	"propertyDefinitions": {
-		"search_exa.apikey": {
-			"type": "string",
-			"title": "API Key",
-			"description": "Exa API key",
-			"secret": true,
-			"env": "ROCKETRIDE_EXA_APIKEY",
-			"required": true
-		},
 		"search_exa.type": {
 			"param": true,
 			"type": "string",
@@ -123,7 +114,6 @@
 	//		search client is built on reads them, and Exa has one search model.
 	//
 	"properties": [
-		"search_exa.apikey",
 		"search_exa.type",
 		"search_exa.numResults",
 		"search_exa.includeHighlights",
@@ -131,6 +121,15 @@
 		{ "name": "model", "type": "constant", "default": "exa-search" },
 		{ "name": "modelTotalTokens", "type": "constant", "default": 16384 }
 	],
+	//
+	// Optional:
+	//		The connection this node reaches Exa with: a keyring connection of
+	//		the shared "exa" type (core/services.credentials.json), which holds
+	//		the API key. The node's config names none and holds no key: each
+	//		level (a person, a team, the workspace) chooses a connection for the
+	//		node, and the egress proxy writes its key into each request.
+	//
+	"credentials": { "type": "exa" },
 	"legacy": {
 		"selector": "profile",
 		"default": "default",
@@ -138,13 +137,12 @@
 			"default": {
 				"model": "exa-search",
 				"modelTotalTokens": 16384,
-				"apikey": "",
 				"type": "auto",
 				"numResults": 5,
 				"includeHighlights": true,
 				"highlightChars": 600
 			}
 		},
-		"dropped": []
+		"dropped": ["apikey"]
 	}
 }

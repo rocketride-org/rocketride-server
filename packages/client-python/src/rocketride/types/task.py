@@ -77,7 +77,7 @@ Usage:
 
 from typing import List, Dict, Optional, Union
 from enum import Enum
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_serializer
 
 
 class TASK_STATE(Enum):
@@ -431,6 +431,18 @@ class TASK_STATUS(BaseModel):
         default_factory=TASK_TOKENS, description='Cumulative token usage for CPU, memory, GPU (100 tokens = $1.00)'
     )
 
+    # Usage measured and not charged (R520): counts only, never tokens
+    advisoryUsage: Dict[str, int] = Field(
+        default_factory=dict,
+        description=(
+            'Counts measured for this caller and not charged, by counter name: the LLM tokens reported by '
+            'the model calls of its requests, llm.<kind>:<provider>:<model> (kind: input, output, cache_read, '
+            'cache_write; provider: the node that made the call). A caller who does not own the pipe (a '
+            'shared agent) gets llm.<kind>:<provider>, the model folded away. A request adds its counts when '
+            "it ends; they are kept for the run. Only the caller's own control, never an engine-wide total"
+        ),
+    )
+
     # Run analytics (server-accumulated from trace events while tracing is
     # enabled; empty when pipelineTraceLevel is 'none'). Computed at the
     # supervisor where every event is born, so status-at-position reads are
@@ -461,6 +473,27 @@ class TASK_STATUS(BaseModel):
     idleLongestAt: float = Field(
         default=0.0, description='Epoch when the longest unused stretch began (0 while none is recorded)'
     )
+
+    # Restart signal: true only on the status of a control a restart moved off
+    # its engine; left out of every other status (``_omit_unset_restart_signal``)
+    awaitingRequestAfterRestart: Optional[bool] = Field(
+        default=None,
+        description=(
+            'True when a restart moved this control off its engine and no request has started or joined the '
+            'engine of its new pipeline yet: the status reads stopped (state CANCELLED, completed, status '
+            '"Stopped", no start time) because nothing of the new pipeline has run, and its next request (or '
+            'Play) starts it. Absent from every other status'
+        ),
+    )
+
+    @model_serializer(mode='wrap')
+    def _omit_unset_restart_signal(self, handler):
+        """Leave the restart signal out of a status that does not carry it, so the wire stays as it was."""
+        # The fields as pydantic dumps them; the signal only rides a status that has it
+        data = handler(self)
+        if data.get('awaitingRequestAfterRestart') is None:
+            data.pop('awaitingRequestAfterRestart', None)
+        return data
 
 
 class TASK_STATUS_COMPONENT_STAT(BaseModel):

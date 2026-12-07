@@ -23,13 +23,7 @@
 
 from rocketlib import IGlobalBase
 
-from ai.common.utils import LoaderCache
-
-from .embedding import Embedding
-
-#: The image models the controls of this engine share, keyed by model name;
-#: the last control to release one frees it.
-_MODELS = LoaderCache()
+from ai.common.models import ImageEmbedding
 
 
 class IGlobal(IGlobalBase):
@@ -40,8 +34,7 @@ class IGlobal(IGlobalBase):
     global lifecycle and ensures proper cleanup when the lifecycle ends.
     """
 
-    embedding: Embedding | None = None
-    _model_id: str | None = None
+    embedding: ImageEmbedding | None = None
 
     def beginGlobal(self):
         """
@@ -53,22 +46,21 @@ class IGlobal(IGlobalBase):
         Note:
             Nothing here loads or installs torch. ai.common.models proxies to the
             model server when --modelserver is set; on the local path its loader
-            installs the model stack (transformers, torch) itself. So the node
-            declares no requirements of its own: a requirements.txt naming
-            accelerate made every cloud run download a CUDA torch it never used.
+            installs the model stack (transformers, torch) itself, and the
+            controls naming one model share one copy (ai.common.models.shared).
+            So the node declares no requirements of its own: a requirements.txt
+            naming accelerate made every cloud run download a CUDA torch it never
+            used.
         """
-        model = self.config.model
-        self.embedding = _MODELS.acquire(model, lambda: Embedding(model))
-        self._model_id = model
+        self.embedding = ImageEmbedding(self.config.model)
 
     def endGlobal(self):
         """
         Clean up resources and references when the global lifecycle ends.
 
-        Gives this control's hold on the model back to the loader cache, which
-        frees the model once no control of this engine holds it.
+        Disconnects this control's facade: its use of the shared copy is released (the copy goes once no
+        control uses it, after the registry's idle hold), or its model-server connection closes.
         """
+        if self.embedding is not None:
+            self.embedding.disconnect()
         self.embedding = None
-        if self._model_id is not None:
-            _MODELS.release(self._model_id)
-            self._model_id = None

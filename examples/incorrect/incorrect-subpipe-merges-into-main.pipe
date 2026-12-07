@@ -13,7 +13,7 @@
 		{
 			"id": "agent_1_llm",
 			"provider": "llm_openai_api",
-			"config": { "profile": "custom", "custom": { "model": "${ROCKETRIDE_OLLAMA_MODEL}", "base_url": "${ROCKETRIDE_OLLAMA_BASE_URL}", "apikey": "ollama", "modelTotalTokens": 32768 } },
+			"config": { "profile": "custom", "custom": { "model": "${ROCKETRIDE_OLLAMA_MODEL}", "modelTotalTokens": 32768 } },
 			"control": [{ "classType": "llm", "from": "agent_1" }]
 		},
 		{ "id": "agent_1_mem", "provider": "memory_internal", "config": {}, "control": [{ "classType": "memory", "from": "agent_1" }] },
@@ -39,7 +39,7 @@
 		{
 			"id": "main_llm",
 			"provider": "llm_openai_api",
-			"config": { "profile": "custom", "custom": { "model": "${ROCKETRIDE_OLLAMA_MODEL}", "base_url": "${ROCKETRIDE_OLLAMA_BASE_URL}", "apikey": "ollama", "modelTotalTokens": 32768 } },
+			"config": { "profile": "custom", "custom": { "model": "${ROCKETRIDE_OLLAMA_MODEL}", "modelTotalTokens": 32768 } },
 			"input": [{ "lane": "questions", "from": "main_node" }]
 		},
 		{ "id": "main_resp", "provider": "response_answers", "config": {}, "input": [{ "lane": "answers", "from": "main_llm" }] },

@@ -22,7 +22,7 @@
 # SOFTWARE.
 # =============================================================================
 
-"""``self.state`` and ``self.files`` from the node's side (plan 5.7): only the binding, the node's id and its key leave the engine."""
+"""``self.state`` and ``self.files`` from the node's side (plan 5.7): only the binding, the door's scope word and the key or path leave the engine."""
 
 from __future__ import annotations
 
@@ -70,7 +70,7 @@ def channel():
 # ==== self.state =================================================================
 
 
-def test_every_state_request_names_the_node(channel, monkeypatch):
+def test_every_state_request_names_the_binding_and_no_node(channel, monkeypatch):
     monkeypatch.setattr(doors.time, 'sleep', lambda seconds: None)
     recorder = channel(
         ({'found': False}, None),
@@ -82,7 +82,7 @@ def test_every_state_request_names_the_node(channel, monkeypatch):
         ({}, None),
         ({'released': True}, None),
     )
-    state = NodeState('cid', 'anomaly_1')
+    state = NodeState('cid')
     state.get('k')
     state.put('k', 1)
     state.incr('n')
@@ -99,47 +99,64 @@ def test_every_state_request_names_the_node(channel, monkeypatch):
         'state.put',
         'state.unlock',
     ]
-    assert all(r[1]['nodeId'] == 'anomaly_1' and r[1]['correlationId'] == 'cid' for r in recorder.requests)
+    # The binding names everything the server needs: no node id, no scope on the default door
+    assert all(
+        r[1]['correlationId'] == 'cid' and 'nodeId' not in r[1] and 'scope' not in r[1] for r in recorder.requests
+    )
 
 
-def test_two_doors_of_one_binding_name_their_own_nodes(channel):
-    recorder = channel()
-    NodeState('cid', 'anomaly_1').put('series:cpu', [1])
-    NodeState('cid', 'anomaly_2').put('series:cpu', [2])
-    assert [(r[1]['nodeId'], r[1]['key']) for r in recorder.requests] == [
-        ('anomaly_1', 'series:cpu'),
-        ('anomaly_2', 'series:cpu'),
+def test_a_door_takes_no_node_id():
+    # The node id left the key: a door built the old way fails where it was built
+    with pytest.raises(TypeError):
+        NodeState('cid', 'anomaly_1')
+
+
+def test_a_scoped_door_names_its_word_on_every_request(channel):
+    recorder = channel(({'found': False}, None), ({'acquired': True, 'token': 't1'}, None), ({}, None))
+    state = NodeState('cid')
+    team = state.at('@team')
+    team.get('p.k')
+    with team.lock('p.k'):
+        # The same at() inside the block is the same door, so its write is fenced by the block's lease
+        state.at('@team').put('p.k', 1)
+    assert [(r[0], r[1].get('scope'), r[1].get('token')) for r in recorder.requests] == [
+        ('state.get', '@team', None),
+        ('state.lock', '@team', None),
+        ('state.put', '@team', 't1'),
+        ('state.unlock', '@team', 't1'),
     ]
 
 
-@pytest.mark.parametrize('node_id', ['', None])
-def test_a_door_without_a_node_id_sends_nothing(channel, node_id):
+def test_at_hands_out_one_door_per_word_of_one_binding():
+    state = NodeState('cid')
+    assert state.at('@team') is state.at('@team')
+    assert state.at('@org') is state.at('@team').at('@org')
+    assert state.at('') is state and state.at(None) is state and state.at('@team').at('') is state
+    assert state.at('@Development') is not state.at('@team')
+    # Another binding's door hands out its own
+    assert NodeState('other').at('@team') is not state.at('@team')
+
+
+@pytest.mark.parametrize('word', ['team', '=team/t1', '@team/x', '@a\\b', '@', 5])
+def test_a_word_that_is_no_scope_word_is_refused_where_it_is_written(channel, word):
     recorder = channel()
-    state = NodeState('cid', node_id)
-    for request in (
-        lambda: state.get('k'),
-        lambda: state.put('k', 1),
-        lambda: state.incr('k'),
-        lambda: state.delete('k'),
-    ):
-        with pytest.raises(DoorError, match='needs the node id'):
-            request()
-    with pytest.raises(DoorError, match='needs the node id'):
-        with state.lock('k'):
-            pass
+    with pytest.raises(DoorError, match='a scope is @me, @team, @org or @<team name>'):
+        NodeState('cid').at(word)
+    with pytest.raises(DoorError, match='a scope is'):
+        NodeFiles('cid').at(word)
     assert recorder.requests == []
 
 
-def test_a_request_carries_the_binding_the_node_and_the_key_only(channel):
+def test_a_request_carries_the_binding_and_the_key_only(channel):
     recorder = channel(({'found': True, 'value': [1, 2]}, None), ({}, None))
-    state = NodeState('cid-41', 'node_1')
-    assert state.get('series:cpu') == [1, 2]
-    state.put('series:cpu', [1, 2, 3], ttl=60)
+    state = NodeState('cid-41')
+    assert state.get('anomaly_detector.cpu') == [1, 2]
+    state.put('anomaly_detector.cpu', [1, 2, 3], ttl=60)
     assert recorder.requests == [
-        ('state.get', {'correlationId': 'cid-41', 'nodeId': 'node_1', 'key': 'series:cpu'}, None),
+        ('state.get', {'correlationId': 'cid-41', 'key': 'anomaly_detector.cpu'}, None),
         (
             'state.put',
-            {'correlationId': 'cid-41', 'nodeId': 'node_1', 'key': 'series:cpu', 'value': [1, 2, 3], 'ttl': 60},
+            {'correlationId': 'cid-41', 'key': 'anomaly_detector.cpu', 'value': [1, 2, 3], 'ttl': 60},
             None,
         ),
     ]
@@ -147,19 +164,19 @@ def test_a_request_carries_the_binding_the_node_and_the_key_only(channel):
 
 def test_absent_is_the_default_and_a_stored_null_is_null(channel):
     channel(({'found': False}, None), ({'found': True, 'value': None}, None))
-    state = NodeState('cid', 'node_1')
+    state = NodeState('cid')
     assert state.get('k', 'fallback') == 'fallback'
     assert state.get('k', 'fallback') is None
 
 
 def test_incr_and_delete(channel):
     recorder = channel(({'value': 5}, None), ({'deleted': True}, None))
-    state = NodeState('cid', 'node_1')
+    state = NodeState('cid')
     assert state.incr('n', 5) == 5
     assert state.delete('n') is True
     assert recorder.requests[0] == (
         'state.incr',
-        {'correlationId': 'cid', 'nodeId': 'node_1', 'key': 'n', 'amount': 5, 'ttl': None},
+        {'correlationId': 'cid', 'key': 'n', 'amount': 5, 'ttl': None},
         None,
     )
 
@@ -172,11 +189,11 @@ def test_lock_retries_until_free_and_releases_with_its_token(channel, monkeypatc
         ({'acquired': True, 'token': 't1'}, None),
         ({'released': True}, None),
     )
-    with NodeState('cid', 'node_1').lock('k'):
+    with NodeState('cid').lock('k'):
         assert [r[0] for r in recorder.requests] == ['state.lock'] * 3
     assert recorder.requests[-1] == (
         'state.unlock',
-        {'correlationId': 'cid', 'nodeId': 'node_1', 'key': 'k', 'token': 't1'},
+        {'correlationId': 'cid', 'key': 'k', 'token': 't1'},
         None,
     )
 
@@ -190,7 +207,7 @@ def test_writes_to_a_held_key_are_fenced_by_its_lease(channel):
         ({'released': True}, None),
         ({}, None),
     )
-    state = NodeState('cid', 'node_1')
+    state = NodeState('cid')
     with state.lock('k'):
         state.put('k', 1)
         state.incr('k')
@@ -214,7 +231,7 @@ def test_a_nested_lock_on_the_same_key_gives_the_outer_block_its_token_back(chan
         ({'released': True}, None),
         ({}, None),
     )
-    state = NodeState('cid', 'node_1')
+    state = NodeState('cid')
     with state.lock('k'):
         with state.lock('k'):
             state.put('k', 1)
@@ -243,7 +260,7 @@ def test_two_threads_sharing_a_door_never_mix_lease_tokens():
                 return {'acquired': True, 'token': next(tokens)}, None
         return {}, None
 
-    state = NodeState('cid', 'node_1')
+    state = NodeState('cid')
     a_locked, b_locked, a_done = threading.Event(), threading.Event(), threading.Event()
 
     def holder_a():
@@ -280,20 +297,20 @@ def test_lock_gives_up_after_its_timeout(channel, monkeypatch):
     monkeypatch.setattr(doors.time, 'sleep', lambda seconds: now.__setitem__(0, now[0] + seconds))
     channel(*[({'acquired': False}, None)] * 100)
     with pytest.raises(DoorError, match='held by another binding'):
-        with NodeState('cid', 'node_1').lock('k', timeout=1.0):
+        with NodeState('cid').lock('k', timeout=1.0):
             pass
 
 
 def test_a_refusal_is_a_door_error_with_the_servers_reason(channel):
     channel(RuntimeError('state.get: this binding belongs to no control the server can name'))
     with pytest.raises(DoorError, match='belongs to no control'):
-        NodeState('cid', 'node_1').get('k')
+        NodeState('cid').get('k')
 
 
 def test_no_channel_outside_the_engine():
     setNodeChannel(None)
     with pytest.raises(DoorError, match='no data channel'):
-        NodeState('cid', 'node_1').get('k')
+        NodeState('cid').get('k')
 
 
 # ==== self.files =================================================================
@@ -349,10 +366,82 @@ def test_write_splits_at_the_channel_chunk(channel):
     ]
 
 
+def test_a_write_that_fails_partway_is_discarded_never_committed(channel):
+    """A chunk refused partway: write sends fs_discard for the handle, never fs_close, and raises the refusal."""
+    recorder = channel(
+        ({'handle': 'h'}, None),
+        ({'bytesWritten': 4}, None),
+        RuntimeError('fs_write: the disk is full'),
+        ({}, None),
+    )
+    with pytest.raises(DoorError, match='the disk is full'):
+        NodeFiles('cid').write('a.txt', b'abcdefghij')
+    assert [(r[0], r[2]) for r in recorder.requests] == [
+        ('fs_open', None),
+        ('fs_write', b'abcd'),
+        ('fs_write', b'efgh'),
+        ('fs_discard', None),
+    ]
+    assert recorder.requests[-1][1] == {'correlationId': 'cid', 'handle': 'h'}
+
+
+def test_a_discard_that_fails_too_leaves_the_writes_own_failure_raised(channel):
+    """The discard is best-effort (the binding's end discards as well): the node sees why its write failed."""
+    recorder = channel(({'handle': 'h'}, None), RuntimeError('fs_write: refused'), RuntimeError('channel lost'))
+    with pytest.raises(DoorError, match='fs_write: refused'):
+        NodeFiles('cid').write('a.txt', b'abcdef')
+    assert [r[0] for r in recorder.requests] == ['fs_open', 'fs_write', 'fs_discard']
+
+
+def test_discard_write_names_the_handle_and_the_doors_word(channel):
+    recorder = channel(({}, None))
+    NodeFiles('cid').at('@team').discard_write('h')
+    assert recorder.requests == [('fs_discard', {'correlationId': 'cid', 'handle': 'h', 'scope': '@team'}, None)]
+
+
+def test_create_json_is_one_request_answering_whether_it_created(channel):
+    """create_json sends one fs_create_json with the binding, the path and the value, and returns the server's created."""
+    # 1. The server created the document, then found one there
+    recorder = channel(({'created': True}, None), ({'created': False}, None))
+    files = NodeFiles('cid')
+    assert files.create_json('ns/id.json', {'id': 'a'}) is True
+    assert files.create_json('ns/id.json', {'id': 'b'}) is False
+
+    # 2. Each was one request carrying only the binding, the path and the value
+    assert recorder.requests == [
+        ('fs_create_json', {'correlationId': 'cid', 'path': 'ns/id.json', 'value': {'id': 'a'}}, None),
+        ('fs_create_json', {'correlationId': 'cid', 'path': 'ns/id.json', 'value': {'id': 'b'}}, None),
+    ]
+
+
 def test_get_url_defaults_to_a_short_expiry(channel):
     recorder = channel(({'url': 'https://x/task/fetch?t=1'}, None))
     assert NodeFiles('cid').get_url('a.txt') == 'https://x/task/fetch?t=1'
     assert recorder.requests[0][1]['expires_in'] == doors.FILES_URL_EXPIRES_IN
+
+
+def test_a_scoped_files_door_names_its_word_on_every_request_and_a_path_may_name_it_instead(channel):
+    recorder = channel(
+        ({'handle': 'h', 'size': 2}, None),
+        ({'size': 2}, b'ok'),
+        ({'size': 0}, b''),
+        ({}, None),
+        ({'bytesWritten': 1}, None),
+    )
+    files = NodeFiles('cid')
+    org = files.at('@org')
+    assert org is files.at('@org') and org.at('') is files
+    assert org.read('reports/q3.txt') == b'ok'
+    # Every frame of the read, the handle frames included, names the door's word
+    assert [(r[0], r[1].get('scope')) for r in recorder.requests] == [
+        ('fs_open', '@org'),
+        ('fs_read', '@org'),
+        ('fs_read', '@org'),
+        ('fs_close', '@org'),
+    ]
+    # The default door sends the path as written: the server reads a leading word
+    files.put_json('@team/x.json', 1)
+    assert recorder.requests[-1] == ('fs_put_json', {'correlationId': 'cid', 'path': '@team/x.json', 'value': 1}, None)
 
 
 # ==== The doors on an instance ===================================================
@@ -375,49 +464,47 @@ def _global(node_id):
     return glb
 
 
-def test_the_state_door_names_the_instances_own_node(channel):
+def test_two_nodes_of_one_binding_send_the_same_request_for_one_key(channel):
+    # No node id leaves the engine: the key alone names the value in the scope
     recorder = channel()
     caller = {'correlationId': 'cid-a', 'userId': 'alice'}
     first, second = _Instance(caller, 'anomaly_1'), _Instance(caller, 'anomaly_2')
-    first.state.put('series:cpu', [1])
-    second.state.put('series:cpu', [2])
-    first.state.incr('n')
-    assert [(r[0], r[1]['nodeId'], r[1]['correlationId']) for r in recorder.requests] == [
-        ('state.put', 'anomaly_1', 'cid-a'),
-        ('state.put', 'anomaly_2', 'cid-a'),
-        ('state.incr', 'anomaly_1', 'cid-a'),
-    ]
+    first.state.put('anomaly_detector.cpu', [1])
+    second.state.put('anomaly_detector.cpu', [1])
+    assert recorder.requests[0] == recorder.requests[1]
+    assert recorder.requests[0][1] == {
+        'correlationId': 'cid-a',
+        'key': 'anomaly_detector.cpu',
+        'value': [1],
+        'ttl': None,
+    }
 
 
-def test_an_instance_with_no_global_has_no_state(channel):
-    recorder = channel()
-
-    class _Bare(IInstanceBase):
-        def __init__(self):
-            self.instance = SimpleNamespace(traceId=5, caller=None)
-
-    with pytest.raises(DoorError, match='needs the node id'):
-        _Bare().state.get('k')
-    assert recorder.requests == []
-
-
-def test_a_state_read_before_the_global_is_assigned_does_not_stick(channel):
-    """The engine assigns IGlobal after the constructor: a door built before it names no node and is not kept."""
+def test_a_door_read_in_the_constructor_is_the_one_kept_and_names_the_binding_bound_after_it(channel):
+    """The engine binds the caller after the constructor ran: a door built there is kept and still names the binding."""
     recorder = channel()
 
     class _Early(IInstanceBase):
         def __init__(self):
-            self.instance = SimpleNamespace(traceId=5, caller=None)
-            self._caller = {'correlationId': 'cid-a', 'userId': 'alice'}
+            # The constructor runs before the engine binds anything: no caller yet
             self.early = self.state
+            self.early_files = self.files
+            self.early_team = self.state.at('@team')
 
+    # The engine's order: construct, then wire the instance and bind the caller
     instance = _Early()
-    with pytest.raises(DoorError, match='needs the node id'):
-        instance.early.get('k')
-    instance.IGlobal = _global('node_1')
-    instance.state.put('k', 1)
-    assert instance.state is instance.state, 'the door that names its node is the one kept'
-    assert [(r[0], r[1]['nodeId']) for r in recorder.requests] == [('state.put', 'node_1')]
+    instance.instance = SimpleNamespace(traceId=5, caller=None)
+    instance._caller = {'correlationId': 'cid-a', 'userId': 'alice'}
+
+    instance.early.put('k', 1)
+    instance.early_team.put('k', 2)
+    instance.early_files.put_json('x.json', 1)
+    assert instance.state is instance.early and instance.files is instance.early_files
+    assert [(r[0], r[1]['correlationId']) for r in recorder.requests] == [
+        ('state.put', 'cid-a'),
+        ('state.put', 'cid-a'),
+        ('fs_put_json', 'cid-a'),
+    ]
 
 
 def test_the_doors_name_the_binding_frozen_at_bind(channel):
@@ -444,5 +531,4 @@ def test_a_binding_without_a_caller_is_engine_level_work(channel):
             self.IGlobal = _global('node_1')
 
     _Unbound().state.get('k')
-    assert recorder.requests[0][1]['correlationId'] == ''
-    assert recorder.requests[0][1]['nodeId'] == 'node_1'
+    assert recorder.requests[0][1] == {'correlationId': '', 'key': 'k'}

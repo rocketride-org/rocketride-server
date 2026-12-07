@@ -69,10 +69,7 @@
       "provider": "qdrant",
       "ui": {},
       "config": {
-        "profile": "local",
-        "local": {
-          "collection": "denodo_collection"
-        }
+        "collection": "denodo_collection"
       },
       "input": [
         {
@@ -100,7 +97,6 @@
       "provider": "llm_openai",
       "ui": {},
       "config": {
-        "apikey": "%openai_apikey%"
       },
       "input": [
         {

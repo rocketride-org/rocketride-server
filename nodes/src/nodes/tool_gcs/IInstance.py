@@ -27,14 +27,17 @@
 Google Cloud Storage tool node instance.
 
 The bucket, the object prefix and the download cap are this call's
-(``self.settings``). A download is written to the control owner's file store
-(``self.files``), not to the engine host's disk, so whichever replica serves
-the next call, and the filesystem tool, can read it. Only the most recent
-download is kept: its path is the node's state, and a new download deletes
-it from any replica. The owner's file store is shared by every node of every
-pipeline the owner runs, so every download gets a path of its own: no download
-overwrites another's file, and a node deleting its previous download never
-reaches a file another node or another call still names.
+(``self.settings``). A download is written to the caller's ``.node-storage``
+(``self.files``, under the provider's own ``tool_gcs/`` folder), not to the
+engine host's disk, so whichever replica serves the next call, and the
+filesystem tool, can read it. Only the most recent download of a bucket and
+prefix is kept: its path is the node's state (``tool_gcs.last_download:``
+followed by the bucket and prefix), and a new download from them deletes it
+from any replica. The caller's ``.node-storage`` and state pool are shared by
+every node of every pipeline the caller runs, so every download gets a path
+of its own (no download overwrites another's file), and the record is per
+bucket and prefix: a node deleting its previous download never reaches a
+file a node reading another bucket or prefix still names.
 """
 
 from __future__ import annotations
@@ -49,11 +52,11 @@ from .IGlobal import IGlobal
 
 # ==== Constants ==================================================================
 
-#: Where downloads land in the owner's file store.
-DOWNLOAD_ROOT = 'gcs'
+#: Where downloads land in the caller's ``.node-storage``: the provider's own folder.
+DOWNLOAD_ROOT = 'tool_gcs'
 
-#: The state key holding the path of the most recent download.
-LAST_DOWNLOAD_KEY = 'last_download'
+#: The start of the state key holding the path of the most recent download of a bucket and prefix.
+LAST_DOWNLOAD_KEY = 'tool_gcs.last_download'
 
 
 def join_gcs_prefix(node_prefix: str, extra: str = '') -> str:
@@ -74,20 +77,44 @@ def _as_dict(args: Any) -> dict:
     return args if isinstance(args, dict) else {}
 
 
+def last_download_key(bucket: str, prefix: str) -> str:
+    """
+    The state key recording the most recent download from one bucket and prefix.
+
+    The caller's state pool is shared by every node of every pipeline, so
+    the record is named by what it records downloads OF: two nodes reading
+    one bucket and prefix keep one most recent download between them, and a
+    node reading another bucket or prefix never deletes theirs.
+
+    Args:
+        bucket: The call's bucket name.
+        prefix: The call's object prefix ('' for the whole bucket).
+
+    Returns:
+        ``tool_gcs.last_download:<bucket>/<prefix>/`` (``.../<bucket>/`` for no prefix).
+    """
+    # The prefix normalized as list and download join it, so 'data' and 'data/' name one record
+    return f'{LAST_DOWNLOAD_KEY}:{bucket}/{join_gcs_prefix(prefix)}'
+
+
 def download_path(object_name: str, download_id: str) -> str:
     """
-    The file-store path one download of an object lands at.
+    The ``.node-storage`` path one download of an object lands at.
 
     Args:
         object_name: The object's full name in the bucket (prefix included).
         download_id: This download's id, which leads the file name.
 
     Returns:
-        A relative path under ``gcs/`` that keeps the object's folders, its
-        file name led by the download's id (``gcs/data/<id>-a.txt``).
+        A relative path under ``tool_gcs/`` that keeps the object's folders,
+        its file name led by the download's id (``tool_gcs/data/<id>-a.txt``).
     """
+    # The object's own folders, every empty, '.' and '..' segment dropped, so
+    # the path stays under the provider's folder whatever the object is called
     parts = [part for part in object_name.replace('\\', '/').split('/') if part not in ('', '.', '..')]
     *folders, name = parts or ['object']
+
+    # The download's id leads the file name: no two downloads share a path
     return '/'.join([DOWNLOAD_ROOT, *folders, f'{download_id}-{name}'])
 
 
@@ -103,7 +130,7 @@ class IInstance(IInstanceBase):
 
     def _publish_download(self, data: bytes, object_name: str) -> str:
         """
-        Store ``data`` as the node's most recent download and delete the one it replaces.
+        Store ``data`` as the most recent download of the call's bucket and prefix, and delete the one it replaces.
 
         The path is this download's own, so the write needs no lock (a write
         of up to ``maxDownloadBytes`` would outlast the lock's lease and the
@@ -117,19 +144,25 @@ class IInstance(IInstanceBase):
             object_name: The object's full name in the bucket.
 
         Returns:
-            The download's path in the owner's file store.
+            The download's path in the caller's ``.node-storage``.
         """
+        # Step 1: the bytes at a path of their own, and the record of this bucket and prefix
         path = download_path(object_name, secrets.token_hex(8))
+        key = last_download_key(*self._bucket_settings())
         self.files.write(path, data)
+
+        # Step 2: the record now names this download; the one it named before is returned
         try:
-            with self.state.lock(LAST_DOWNLOAD_KEY):
-                previous = self.state.get(LAST_DOWNLOAD_KEY)
-                self.state.put(LAST_DOWNLOAD_KEY, path)
+            with self.state.lock(key):
+                previous = self.state.get(key)
+                self.state.put(key, path)
         except BaseException:
             # Never recorded, so nothing would ever delete it
             with contextlib.suppress(Exception):
                 self.files.delete(path)
             raise
+
+        # Step 3: the download it replaced goes; a failure leaves a stray file, never a lost one
         if previous and previous != path:
             try:
                 self.files.delete(previous)
@@ -155,10 +188,10 @@ class IInstance(IInstanceBase):
 
     @tool_function(
         description=(
-            "Download a file from Google Cloud Storage into the pipeline owner's file store. Returns a "
-            'dictionary containing the file-store path of the downloaded file (readable with the '
-            'filesystem tool). Only the most recent download is kept: a new download deletes the '
-            'previous one. Objects larger than the configured maxDownloadBytes are rejected.'
+            "Download a file from Google Cloud Storage into the caller's node storage. Returns a "
+            'dictionary containing the path of the downloaded file there (readable with the '
+            'filesystem tool). Only the most recent download from this bucket and prefix is kept: a new '
+            'download deletes the previous one. Objects larger than the configured maxDownloadBytes are rejected.'
         ),
         input_schema={
             'type': 'object',
@@ -172,21 +205,23 @@ class IInstance(IInstanceBase):
         },
     )
     def download_file(self, args: dict | None = None) -> dict[str, Any]:
+        """Download one object of the call's bucket into the caller's ``.node-storage``; a failure is ``{'error'}``."""
+        # Step 1: the object the agent names, and a connected client
         args = _as_dict(args)
         file_name = str(args.get('file_name') or '')
-
         client = self.IGlobal.gcs_client()
         if not client:
             return {'error': 'GCS client is not connected.'}
 
+        # Step 2: this call's bucket, and the object's full name under its prefix
         bucket_name, prefix = self._bucket_settings()
         if not bucket_name:
             return {'error': 'Bucket name not configured.'}
-
         file_name = join_gcs_prefix(prefix, file_name)
         max_bytes = self.settings.maxDownloadBytes
 
         try:
+            # Step 3: the object's listed size, refused before any byte is fetched when over the cap
             bucket = client.bucket(bucket_name)
             blob = bucket.blob(file_name)
             blob.reload()
@@ -199,8 +234,12 @@ class IInstance(IInstanceBase):
                     )
                 }
 
-            # Into the owner's file store; the object can change between reload() and the read
-            data = self._read_capped(blob, max_bytes)
+            # Step 4: the bytes, capped again. Read through a fresh handle of the generation
+            # just sized: the reloaded one holds Cloud Storage's own absolute mediaLink,
+            # which the session refuses to send to, while the fresh one builds its media
+            # URL on the proxy's address. The size check and the read name one version
+            current = bucket.blob(file_name, generation=blob.generation)
+            data = self._read_capped(current, max_bytes)
             if data is None:
                 return {
                     'error': (
@@ -209,6 +248,7 @@ class IInstance(IInstanceBase):
                     )
                 }
 
+            # Step 5: into the caller's .node-storage, replacing this bucket and prefix's previous download
             path = self._publish_download(data, file_name)
             return {'success': True, 'path': path, 'size': len(data)}
         except Exception as e:

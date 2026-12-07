@@ -35,9 +35,8 @@
  */
 
 import { useCallback } from 'react';
-
-import { dottedNames, flattenLeaves, setAtPath } from 'shared/components/node-config';
-import type { IConfigTree, INodeSchema } from 'shared/components/node-config';
+import { dottedNames, flattenLeaves, setAtPath } from 'shell';
+import type { IConfigTree, INodeSchema } from 'shell';
 
 import { useFlowProject } from '../../context/FlowProjectContext';
 import { getNativeQueryParam } from '../../util/query-helper';

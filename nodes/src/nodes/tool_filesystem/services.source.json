@@ -10,7 +10,7 @@
 	"prefix": "fs",
 	"icon": "file-system.svg",
 	"documentation": "https://docs.rocketride.ai/nodes/tool_filesystem",
-	"description": ["File Store source. Streams files from the account-scoped RocketRide file store into the pipeline as raw objects for downstream processing.", "Point it at a file to process just that file, or at a folder to process every file in it; enable 'Recursive' to also descend into subfolders.", "Paths are relative to the task's storage anchor, resolved automatically from the running task."],
+	"description": ["File Store source. Streams files from the node storage folder (.node-storage) into the pipeline as raw objects for downstream processing.", "Point it at a file to process just that file, or at a folder to process every file in it; enable 'Recursive' to also descend into subfolders.", "Paths are relative to the .node-storage folder of the rung the run was started from (your own files for your run, the team's for a team deployment, the organization's for an org deployment)."],
 	"tile": ["Path: ${parameters.filesystem.path}"],
 	"lanes": {
 		"_source": ["tags"]
@@ -19,7 +19,7 @@
 		"filesystem.path": {
 			"type": "string",
 			"title": "Path",
-			"description": "File or folder to process, relative to the account file store root. A folder processes every file directly inside it.",
+			"description": "File or folder to process, relative to the .node-storage folder. A folder processes every file directly inside it.",
 			"required": true
 		},
 		"filesystem.recursive": {

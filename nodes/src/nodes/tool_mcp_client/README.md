@@ -11,7 +11,7 @@ RocketRide agent.
 
 ## What it does
 
-Connects to an MCP server over one of three transports (STDIO (local subprocess), Streamable HTTP, or legacy HTTP+SSE), performs the MCP `initialize` handshake, discovers the server's tools via `tools/list` when the pipeline starts, and exposes them to agent nodes. Agents then discover and invoke these tools during their reasoning loop; each call is forwarded to the server as `tools/call` and the raw MCP result is returned.
+Connects to an MCP server over one of three transports (STDIO (local subprocess), Streamable HTTP, or legacy HTTP+SSE), performs the MCP `initialize` handshake, discovers the server's tools via `tools/list` when the pipeline starts, and exposes them to agent nodes. Agents then discover and invoke these tools during their reasoning loop; each call is forwarded to the server as `tools/call` on the caller's own MCP session (see [The caller's session](#the-callers-session)) and the raw MCP result is returned.
 
 This node has no pipeline lanes: it is a control-plane tool node, connected to agents via the `tools` invoke channel.
 
@@ -60,15 +60,26 @@ not collide.
 
 ### STDIO transport
 
-Launches a local subprocess as the MCP server and speaks JSON-RPC over its stdin/stdout. The subprocess inherits the engine's environment (with `PYTHONUNBUFFERED=1` set), plus the variables set in **Environment variables**.
+Launches a local subprocess as the MCP server and speaks JSON-RPC over its stdin/stdout. The subprocess does not inherit the engine's environment. It gets four things, with `PYTHONUNBUFFERED=1` set:
 
-Most published MCP servers start from a package runner and read their credentials from the environment. For example, the GitHub server takes the command line `npx -y @modelcontextprotocol/server-github` and the environment variable `GITHUB_PERSONAL_ACCESS_TOKEN`. A variable set here overrides the engine's variable of the same name. The STDIO transport is not available on RocketRide Cloud; use an HTTP transport there.
+- What the operating system needs to start a process: the executable search path, the home and temp directories, the locale, the Windows system folders, TLS trust and proxy settings, and the `VIRTUAL_ENV`, `LC_*` and `XDG_*` variables.
+- The `PYTHON*`, `UV_*` and `PIP_*` variables whose names do not look like secrets. `UV_PUBLISH_TOKEN` or `UV_INDEX_<NAME>_PASSWORD`, for example, does not pass.
+- The pipelines' own `ROCKETRIDE_*` variables, which any pipe can already reference as `${ROCKETRIDE_*}`. These may include keys the pipelines are given, such as `ROCKETRIDE_OPENAI_KEY`. The default server, `python -m rocketride_mcp`, reads `ROCKETRIDE_URI` and its key there. The task's database credentials, `ROCKETRIDE_DB_DSNS`, are never inherited.
+- The variables set in **Environment variables**.
+
+A self-hosted server that needs anything else from its host (`AWS_PROFILE`, say) gets it only by setting it there. The engine's own `RR_*` settings, its cloud identity and provider keys outside `ROCKETRIDE_*` (such as `OPENAI_API_KEY`) never reach it. This applies to self-hosted engines only: RocketRide Cloud refuses the STDIO transport.
+
+Most published MCP servers start from a package runner and read their credentials from the environment. For example, the GitHub server takes the command line `npx -y @modelcontextprotocol/server-github` and the environment variable `GITHUB_PERSONAL_ACCESS_TOKEN`. A variable set here overrides an operating-system variable of the same name. The STDIO transport is not available on RocketRide Cloud; use an HTTP transport there.
 
 Older configs that used separate `command` + `args` fields are still accepted for backwards compatibility.
 
 ### Streamable HTTP transport
 
-Connects to a modern Streamable HTTP MCP endpoint (spec 2025-03-26 transport). Handles both plain-JSON and SSE-streamed responses, tracks the `Mcp-Session-Id` returned by the server, and sends a best-effort `DELETE` to terminate the session when the pipeline stops.
+Connects to a modern Streamable HTTP MCP endpoint (spec 2025-03-26 transport). Handles both plain-JSON and SSE-streamed responses and tracks the `Mcp-Session-Id` returned by the server, which is kept for the caller's later requests (see **Keep session**). The protocol lets a server return no `Mcp-Session-Id`; such a server's sessions are not kept.
+
+### Keep session (minutes)
+
+Streamable HTTP only, default 30, from 0 to 10080 (seven days, the longest node state keeps a value). How long a caller's MCP session, with whatever the server keeps in it, stays theirs after the last request that used it: the node saves its `Mcp-Session-Id` in the caller's node state for that long, and each later request of the caller that sends the server anything rejoins it and starts the time again (a request that only lists the tools while the catalog is fresh sends nothing). Keeping a session needs the server to return an `Mcp-Session-Id` at `initialize`: from a server that returns none the node has no id to save, so each request starts a new session whatever this value is. The server may end a session sooner; the next call on it then gets HTTP 404, and the node makes the call again on a new session, saved in place of the old one when this value is above 0 and the new session has an id. `0` ends the session with each request (a best-effort `DELETE`).
 
 ### Legacy HTTP+SSE transport
 
@@ -94,6 +105,16 @@ The STDIO transport has no authentication fields. Pass a server's API key as an 
 
 ## Notes
 
+### The caller's session
+
+An MCP session carries whatever the server keeps for it (open browser pages, a working directory, notes in memory), so it is the caller's working area, never shared with another caller of the same pipeline. A request starts its session when it first needs the server, and holds it until it ends:
+
+- **Streamable HTTP**: the session is kept for the caller's later requests by the `Mcp-Session-Id` saved in their node state (key `mcp_client.session.<digest of the endpoint and headers>`), for **Keep session** minutes after the last request that used it. A server may return no `Mcp-Session-Id`; then there is no id to save, and each request starts a new session. Nothing tells the node that a caller has left. When the keep time runs out, the node forgets the saved id: it sends the server nothing and does not end the session there (a kept session is never deleted at a request's end either), so what the session holds on the server is cleaned up by the server's own policy. The server may also end a session sooner, also in the middle of a request; the next call on it then gets HTTP 404 and runs again on a new session, saved in its place when the keep time is above 0. Two first requests of one caller that each start a session keep one: the id saved first wins, and the other request rejoins that session and ends its own on the server, so none is left there that no request will end.
+- **STDIO**: the server is a child process of the engine that serves the request. It cannot be reached from another request or engine, so each request that calls a tool spawns its own server and terminates it when the request ends, also when the request failed or was cancelled. Whatever the server held in memory is gone with it. Spawning costs a process start and an `initialize` per request (for a `npx`-launched server, typically one to several seconds); a request that only lists the tools while the catalog is fresh spawns nothing.
+- **Legacy HTTP+SSE**: the session lives on its open stream, so, like STDIO, it lasts one request.
+
+The tool catalog is not a caller's: it is read once when the pipeline starts, on a session ended at once, and refreshed through the asking request's session.
+
 ### Butterbase preset
 
 `services.butterbase.json` in this directory defines **Butterbase MCP Client**, a branded preset that reuses this node's implementation (not a separate node). It pins the transport to `streamable-http` with endpoint `https://api.butterbase.ai/mcp`, namespaces tools as `butterbase.<tool>` (e.g. `butterbase.init_app`), and surfaces the bearer field as a Butterbase API key (`bb_sk_...`, created in the Butterbase dashboard). Prerequisite: enable Developer Mode on your Butterbase app so the agent can create and modify resources.
@@ -104,8 +125,8 @@ The STDIO transport has no authentication fields. Pass a server's API key as an 
 
 - Protocol versions advertised during `initialize`: `2024-11-05` for STDIO, `2025-11-25` for Streamable HTTP and SSE.
 - Tool calls must use the fully namespaced `server.tool` form; a call addressed to a different `serverName` than this node's is rejected.
-- The MCP server process/connection is started in `beginGlobal` and shut down in `endGlobal`; a failed handshake or tool discovery fails pipeline startup with a warning.
-- Tool discovery follows `tools/list` pagination: the client requests pages until the server stops returning `nextCursor`, forwarding each cursor unchanged. A catalog of more than 100 pages or 5000 entries, a listing still unfinished after 60 seconds, a repeated cursor, a tool name already listed on an earlier page, or a malformed page is refused with an error that names the page; a transport failure on any page (an HTTP timeout or error status, a JSON-RPC error, the stdio server exiting) is reported with the transport's own message. Either way, at startup the pipeline fails with a warning, and on a refresh the previous catalog is kept and a warning is raised. The 60-second check runs before each page request and doesn't cut short a request already in flight, which runs under the transport's own timeout.
+- At pipeline start the node starts a session of its own, reads the catalog and ends it; a failed handshake or tool discovery fails pipeline startup with a warning. Callers' sessions are started by their requests (see [The caller's session](#the-callers-session)).
+- Tool discovery follows `tools/list` pagination: the client requests pages until the server returns no `nextCursor` (missing or `null`), forwarding each cursor unchanged, `""` included (the MCP spec makes it a valid cursor); a server that answers `""` with page one again has ended its list there. A catalog of more than 100 pages or 5000 entries, a listing still unfinished after 60 seconds, a repeated cursor, a tool name already listed on an earlier page, or a malformed page is refused with an error that names the page; a transport failure on any page (an HTTP timeout or error status, a JSON-RPC error, the stdio server exiting) is reported with the transport's own message. Either way, at startup the pipeline fails with a warning, and on a refresh the previous catalog is kept and a warning is raised. The 60-second check runs before each page request and doesn't cut short a request already in flight, which runs under the transport's own timeout.
 
 ---
 
@@ -134,6 +155,7 @@ Some MCP tools take no arguments (their input schema is empty). Strict reasoning
 | `mcp_client.bearer` | `string` | **API Key**<br/>Butterbase API key (bb_sk_...). Create one in the <b>Butterbase dashboard</b>: <a href='https://dashboard.butterbase.ai' target='_blank'>dashboard.butterbase.ai</a> → API Keys. Sent as an Authorization Bearer token. | `""` |
 | `mcp_client.endpoint` | `string` | **Endpoint**<br/>Butterbase MCP Streamable HTTP endpoint. Defaults to the production server. | `"https://api.butterbase.ai/mcp"` |
 | `mcp_client.serverName` | `string` | **Server name**<br/>Namespace prefix for the discovered tools: <serverName>.<toolName> (example: butterbase.init_app). | `"butterbase"` |
+| `mcp_client.sessionKeepMinutes` | `integer` | **Keep session (minutes)**<br/>How long a caller's Butterbase MCP session stays theirs after their last request: their next request rejoins it by its Mcp-Session-Id. The server may end it sooner, and then the next request starts a new one. 0 ends the session with each request. | `30` |
 
 ### MCP Client (`services.json`)
 
@@ -146,6 +168,7 @@ Some MCP tools take no arguments (their input schema is empty). Strict reasoning
 | `mcp_client.env` | `object` | **Environment variables**<br/>Environment variables for the server process, such as the API key a server reads at startup. Example: GITHUB_PERSONAL_ACCESS_TOKEN | `{}` |
 | `mcp_client.headers` | `object` | **Headers**<br/>Extra HTTP headers for streamable-http/sse transports | `{}` |
 | `mcp_client.serverName` | `string` | **Server name**<br/>Namespace prefix for tools: <serverName>.<toolName> (example: local.echo) | `"mcp"` |
+| `mcp_client.sessionKeepMinutes` | `integer` | **Keep session (minutes)**<br/>How long a caller's MCP session, with whatever the server keeps in it, stays theirs after their last request: their next request rejoins it by its Mcp-Session-Id. The server may end it sooner, and then the next request starts a new one. 0 ends the session with each request. | `30` |
 | `mcp_client.sse_endpoint` | `string` | **SSE endpoint (legacy)**<br/>Legacy MCP SSE URL (old transport). Example: http://127.0.0.1:8000/sse | `""` |
 | `mcp_client.toolName` | `string` | **Tool name**<br/>Name of the tool as the server lists it, without the server name prefix | `""` |
 | `mcp_client.transport` | `string` | **Transport**<br/>How to connect to the MCP server | `"streamable-http"` |

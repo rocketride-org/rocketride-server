@@ -21,6 +21,11 @@ Covers:
 * ``remember`` / ``recall`` / ``improve`` / ``forget`` — input validation,
   namespace resolution (config default, override gating), verbatim payload,
   limit clamping, result shaping, and error mapping to RuntimeError.
+* the scope's namespace — the stored topic is qualified by the prefix kept in
+  the ``.node-storage`` the files door reaches, the caller's own by default
+  (created once with the store's atomic create-if-absent, one value for every
+  pipeline of the caller), never by the caller's identity; resolving it
+  spends the call's op_timeout.
 """
 
 from __future__ import annotations
@@ -172,7 +177,7 @@ try:
     from tool_laserdata_memory import IGlobal as IGlobalMod  # noqa: E402
     from tool_laserdata_memory import IInstance as IInstanceMod  # noqa: E402
     from tool_laserdata_memory.IGlobal import IGlobal  # noqa: E402
-    from tool_laserdata_memory.IInstance import IInstance, _shape_items  # noqa: E402
+    from tool_laserdata_memory.IInstance import NAMESPACE_PATH, IInstance, _shape_items  # noqa: E402
 finally:
     for _name, _mod in _saved_core.items():
         if _mod is None:
@@ -264,6 +269,97 @@ class StubGlobal:
 
 
 # ---------------------------------------------------------------------------
+# Fakes for the owner's storage doors
+# ---------------------------------------------------------------------------
+
+#: The prefix the default fake file store holds: what an earlier call of the owner minted.
+OWNER_PREFIX = 'owner-ns-1'
+
+
+class FakeFiles:
+    """The owner's file store (``self.files``): JSON documents by path, and every create asked for."""
+
+    def __init__(self, docs=None):
+        """Start with ``docs`` (path -> JSON value) and no creates."""
+        # The documents, each create asked for (path, created), and a lock making the create atomic
+        # as the store's backend does, for tests that race two threads on one store
+        self.docs = dict(docs or {})
+        self.creates = []
+        self._lock = threading.Lock()
+
+    def stat(self, path):
+        """Whether ``path`` holds a document, as the real door answers it."""
+        return {'exists': path in self.docs}
+
+    def get_json(self, path):
+        """The document at ``path``."""
+        return self.docs[path]
+
+    def create_json(self, path, value):
+        """Store ``value`` at ``path`` only when no document is there, atomically; whether this call created it."""
+        # The check and the store under one lock: of racing creates exactly one stores its value
+        with self._lock:
+            created = path not in self.docs
+            if created:
+                self.docs[path] = value
+            self.creates.append((path, created))
+        return created
+
+
+class SlowFiles(FakeFiles):
+    """An owner's file store whose every request takes ``delay`` seconds, as a loaded server's does."""
+
+    def __init__(self, docs=None, delay=0.0):
+        """Start with ``docs``; each request then waits ``delay`` before it answers."""
+        super().__init__(docs)
+        self.delay = delay
+
+    def stat(self, path):
+        """The stat, after the delay."""
+        time.sleep(self.delay)
+        return super().stat(path)
+
+    def get_json(self, path):
+        """The read, after the delay."""
+        time.sleep(self.delay)
+        return super().get_json(path)
+
+
+class RacingFiles(FakeFiles):
+    """
+    One owner's file store shared by the first calls of two pipelines, made to race.
+
+    Every stat is answered as the store holds the path at that moment, then
+    waits for the other pipeline's call to make its own stat of the same
+    step, so both calls see no prefix before either proposes one: the worst
+    interleaving two concurrent first calls can meet. ``done`` lets the
+    other call run alone once one has finished.
+    """
+
+    def __init__(self, docs=None):
+        """Start with ``docs`` and a two-party barrier the calls meet at."""
+        # The documents, then the meeting point (bounded, so a call that took another path fails
+        # the test instead of hanging it)
+        super().__init__(docs)
+        self._barrier = threading.Barrier(2, timeout=5)
+
+    def stat(self, path):
+        """The answer as of now, given only once the other call has asked too."""
+        # The answer is read before the meeting, so neither call can act on it before both have it
+        with self._lock:
+            exists = path in self.docs
+        try:
+            self._barrier.wait()
+        except threading.BrokenBarrierError:
+            pass
+        return {'exists': exists}
+
+    def done(self):
+        """One call has finished: the other no longer waits for it."""
+        self._barrier.abort()
+
+
+# ---------------------------------------------------------------------------
 # Fixtures / helpers
 # ---------------------------------------------------------------------------
 
@@ -274,11 +370,14 @@ def _pin_normalizer(monkeypatch):
     monkeypatch.setattr(IInstanceMod, 'normalize_tool_input', _passthrough)
 
 
-def _instance(state=None, **overrides):
-    """Construct an IInstance bound to a StubGlobal and the call's settings; returns (instance, call state)."""
+def _instance(state=None, files=None, **overrides):
+    """An IInstance bound to a StubGlobal, the scope's files and the call's settings: (instance, call state)."""
+    # The node over a stand-in control that records every SDK call into ``state``
     state = state if state is not None else {'calls': []}
     inst = IInstance()
     inst.IGlobal = StubGlobal(state)
+    # The scope's node storage: by default one holding the prefix an earlier call created
+    inst.files = files if files is not None else FakeFiles({NAMESPACE_PATH: {'namespace': OWNER_PREFIX}})
     if 'connection_string' in overrides:
         # The connection is the control's
         inst.IGlobal.connection_string = overrides.pop('connection_string')
@@ -639,7 +738,7 @@ def test_remember_sends_verbatim_payload_and_conversation():
     inst, state = _instance()
     out = inst.remember({'content': '  padded fact  ', 'conversation': 'conv-1'})
     op, ns, payload, kwargs = state['calls'][0]
-    assert (op, ns) == ('remember', 'ns-default')
+    assert (op, ns) == ('remember', f'{OWNER_PREFIX}:ns-default')
     assert payload == '  padded fact  '  # user-authored content is never rewritten
     assert kwargs == {'conversation': 'conv-1'}
     assert out == {'memory_id': '01MEM', 'namespace': 'ns-default', 'conversation': 'conv-1'}
@@ -648,7 +747,7 @@ def test_remember_sends_verbatim_payload_and_conversation():
 def test_remember_namespace_override():
     inst, state = _instance()
     out = inst.remember({'content': 'x', 'namespace': 'customer:42'})
-    assert state['calls'][0][1] == 'customer:42'
+    assert state['calls'][0][1] == f'{OWNER_PREFIX}:customer:42'
     assert out['namespace'] == 'customer:42'
 
 
@@ -676,7 +775,7 @@ def test_recall_defaults_and_folded_flag():
     inst, state = _instance(recall_limit=7, folded=False)
     out = inst.recall({})
     op, ns, kwargs = state['calls'][0]
-    assert (op, ns) == ('recall', 'ns-default')
+    assert (op, ns) == ('recall', f'{OWNER_PREFIX}:ns-default')
     assert kwargs == {'limit': 7, 'folded': False}
     assert out == {'results': [], 'count': 0}
 
@@ -731,7 +830,7 @@ def test_improve_records_feedback():
     inst, state = _instance()
     out = inst.improve({'memory_id': '01A', 'weight': -1, 'conversation': 'c1'})
     op, ns, memory_id, weight, kwargs = state['calls'][0]
-    assert (op, ns, memory_id) == ('improve', 'ns-default', '01A')
+    assert (op, ns, memory_id) == ('improve', f'{OWNER_PREFIX}:ns-default', '01A')
     assert weight == -1.0 and isinstance(weight, float)
     assert kwargs == {'conversation': 'c1'}
     assert out == {'feedback_id': '01FB', 'memory_id': '01A'}
@@ -746,8 +845,202 @@ def test_forget_requires_memory_id():
 def test_forget_appends_tombstone():
     inst, state = _instance()
     out = inst.forget({'memory_id': '01A'})
-    assert state['calls'][0] == ('forget', 'ns-default', '01A', {})
+    assert state['calls'][0] == ('forget', f'{OWNER_PREFIX}:ns-default', '01A', {})
     assert out == {'forgotten': True, 'memory_id': '01A'}
+
+
+# ---------------------------------------------------------------------------
+# the scope's namespace
+# ---------------------------------------------------------------------------
+
+
+def test_the_stored_namespace_is_the_scopes_whatever_the_node_believes_of_its_caller():
+    """Two bindings reaching one scope reach one topic; the caller the node sees never qualifies it."""
+    # Two bindings whose files door reaches one scope (one file store), each believing another caller
+    files = FakeFiles({NAMESPACE_PATH: {'namespace': OWNER_PREFIX}})
+    alice, state = _instance(files=files)
+    bob, _ = _instance(state, files=files)
+    alice.caller = SimpleNamespace(userId='alice')
+    bob.caller = SimpleNamespace(userId='bob')
+
+    # Both calls reach the scope's topic
+    alice.remember({'content': 'a fact'})
+    bob.recall({})
+    assert [call[1] for call in state['calls']] == [f'{OWNER_PREFIX}:ns-default'] * 2
+
+
+def test_another_scope_naming_the_same_namespace_reaches_another_topic():
+    """Each scope's node storage holds its own prefix, so one namespace name is two topics."""
+    # Two scopes (two callers), each with the prefix its own node storage holds
+    first, state = _instance(files=FakeFiles({NAMESPACE_PATH: {'namespace': 'owner-a'}}))
+    second, _ = _instance(state, files=FakeFiles({NAMESPACE_PATH: {'namespace': 'owner-b'}}))
+
+    # Both name one namespace; each lands in its own topic, and each answer carries the name as called
+    out_a = first.remember({'content': 'a fact', 'namespace': 'customer:42'})
+    out_b = second.remember({'content': 'a fact', 'namespace': 'customer:42'})
+    assert [call[1] for call in state['calls']] == ['owner-a:customer:42', 'owner-b:customer:42']
+    assert out_a['namespace'] == out_b['namespace'] == 'customer:42'
+
+
+def test_the_first_call_creates_the_prefix_once_and_later_calls_read_it():
+    """An owner with no prefix yet gets one created, with no wait; a later binding reads it and creates nothing."""
+    # 1. An owner whose file store holds no prefix yet: the call creates one, at once
+    files = FakeFiles()
+    first, state = _instance(files=files)
+    started = time.monotonic()
+    first.remember({'content': 'a fact'})
+    assert time.monotonic() - started < 1
+    prefix = files.docs[NAMESPACE_PATH]['namespace']
+    assert len(prefix) == 32 and files.creates == [(NAMESPACE_PATH, True)]
+
+    # 2. A later binding (on any replica) reads the same prefix, with no create
+    later, _ = _instance(state, files=files)
+    later.recall({})
+    assert [call[1] for call in state['calls']] == [f'{prefix}:ns-default'] * 2
+    assert files.creates == [(NAMESPACE_PATH, True)]
+
+
+def test_two_pipelines_minting_at_once_store_under_the_one_persisted_prefix():
+    """The first calls of two pipelines of one owner, racing, both use the single prefix the owner's files keep."""
+    # 1. One owner's file store with no prefix yet, and two pipelines: each its own node lock
+    files = RacingFiles()
+    state = {'calls': []}
+    pipelines = [_instance(state, files=files)[0] for _ in range(2)]
+    errors = []
+
+    def first_call(inst):
+        """One pipeline's first remember; whatever it raises is kept for the assertions."""
+        # A finished call releases the other from the meeting point, whatever path it took
+        try:
+            inst.remember({'content': 'a fact'})
+        except Exception as exc:
+            errors.append(exc)
+        finally:
+            files.done()
+
+    # 2. Both calls at once, each seeing what the other sees before it acts
+    threads = [threading.Thread(target=first_call, args=(inst,)) for inst in pipelines]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(10)
+
+    # 3. Exactly one proposal was created; both stored under it, the prefix every later call reads
+    assert errors == []
+    persisted = files.docs[NAMESPACE_PATH]['namespace']
+    assert sorted(created for _, created in files.creates) == [False, True]
+    assert sorted(call[1] for call in state['calls']) == [f'{persisted}:ns-default'] * 2
+
+
+def test_a_proposal_that_lands_after_another_is_never_stored():
+    """However late a call's create lands, a prefix already created stands: the call reads and uses that one."""
+    # 1. Another pipeline's create lands between this call's stat (no prefix) and its own create
+    files = FakeFiles()
+    original_create = files.create_json
+
+    def create_json(path, value):
+        """The other pipeline's create first, then this call's, which lands too late."""
+        # The racer's proposal is created; this call's create then finds the file there
+        original_create(path, {'namespace': 'created-elsewhere'})
+        return original_create(path, value)
+
+    files.create_json = create_json
+    inst, state = _instance(files=files)
+
+    # 2. The call stores under the prefix that was created, and its own proposal never replaced it
+    inst.remember({'content': 'a fact'})
+    assert state['calls'][0][1] == 'created-elsewhere:ns-default'
+    assert files.docs[NAMESPACE_PATH] == {'namespace': 'created-elsewhere'}
+    assert files.creates == [(NAMESPACE_PATH, True), (NAMESPACE_PATH, False)]
+
+
+def test_the_callers_namespace_against_the_real_door_and_file_store(monkeypatch):
+    """Through the real files door, handler and file store, a call that found no prefix still uses the one created."""
+    # 1. The real server side: the node-door handlers over a file store of their own; one caller's
+    #    two pipelines (two controls), each binding reaching the caller's own node storage
+    from rocketlib.doors import NodeFiles
+
+    from ..framework.replicas import Owner, ReplicaServer
+
+    chat = Owner(orgId='org-a', userId='alice', address='acme.chat.webhook')
+    support = Owner(orgId='org-a', userId='alice', address='acme.support.webhook')
+    with ReplicaServer() as server:
+        engine = server.engine()
+        with server.binding(chat, engine=engine) as one, server.binding(support, engine=engine) as two:
+            # 2. The first pipeline's call creates the caller's prefix
+            state = {'calls': []}
+            first, _ = _instance(state, files=NodeFiles(one))
+            first.remember({'content': 'a fact'})
+            prefix = NodeFiles(two).get_json(NAMESPACE_PATH)['namespace']
+
+            # 3. The second pipeline's call found no prefix before that one landed: the store refuses
+            #    its create, and it stores under the prefix created
+            second, _ = _instance(state, files=NodeFiles(two))
+            monkeypatch.setattr(second, '_stored_namespace', lambda tool_name, deadline: '')
+            second.remember({'content': 'a fact'})
+            assert [call[1] for call in state['calls']] == [f'{prefix}:ns-default'] * 2
+            assert NodeFiles(one).get_json(NAMESPACE_PATH) == {'namespace': prefix}
+
+        # 4. The file is the provider's own, inside the caller's .node-storage
+        assert (server.node_storage('user', 'alice') / NAMESPACE_PATH).is_file()
+
+
+def test_two_callers_of_one_team_deployment_get_two_namespaces():
+    """Through the real door: each caller of one control resolves the files door to their own node storage."""
+    # 1. One control (a team's deployment) called by two members of its org
+    from rocketlib.doors import NodeFiles
+
+    from ..framework.replicas import Caller, Owner, ReplicaServer
+
+    team = Owner(orgId='org-a', userId='publisher', owner_kind='team', rung='team')
+    with ReplicaServer() as server:
+        state = {'calls': []}
+        for member in ('carol', 'dave'):
+            with server.binding(team, caller=Caller(userId=member, orgId='org-a')) as binding:
+                # 2. Each member's first call creates a prefix in that member's own node storage
+                inst, _ = _instance(state, files=NodeFiles(binding))
+                inst.remember({'content': f'{member} remembers'})
+
+    # 3. Two prefixes: one namespace name is two topics, one per caller
+    topics = [call[1] for call in state['calls']]
+    assert len(set(topics)) == 2 and all(topic.endswith(':ns-default') for topic in topics)
+
+
+# ---------------------------------------------------------------------------
+# the op_timeout covers the namespace resolution
+# ---------------------------------------------------------------------------
+
+
+def test_namespace_resolution_spends_the_calls_op_timeout():
+    """A slow file store's time comes out of the op_timeout: the connect and the operation get only what is left."""
+    # Each of the two requests reading the settled prefix takes 0.3 s of a 1 s budget
+    files = SlowFiles({NAMESPACE_PATH: {'namespace': OWNER_PREFIX}}, delay=0.3)
+    inst, state = _instance(files=files, op_timeout=1)
+    inst.remember({'content': 'a fact'})
+
+    # About 0.4 s is left for the connect and the operation, never the whole second
+    assert state['connect_timeouts'][0] < 0.5
+    assert state['timeouts'][0] < 0.5
+
+
+def test_a_call_whose_op_timeout_is_spent_on_the_namespace_never_reaches_the_sdk():
+    """A budget the file store used up fails the call before it connects or writes."""
+    # A 0.3 s stat of a 0.2 s budget: the read that would follow is never sent
+    files = SlowFiles({NAMESPACE_PATH: {'namespace': OWNER_PREFIX}}, delay=0.3)
+    inst, state = _instance(files=files, op_timeout=0.2)
+    with pytest.raises(RuntimeError, match=r"laserdata\.remember: operation timed out .*scope's namespace"):
+        inst.remember({'content': 'a fact'})
+    assert state['calls'] == [] and 'connect_timeouts' not in state
+
+
+def test_a_first_use_whose_op_timeout_is_spent_proposes_nothing():
+    """A stat of an empty store that takes the whole budget: the create that would follow is never sent."""
+    # A 0.3 s stat of a 0.2 s budget, on a store with no prefix yet
+    files = SlowFiles(delay=0.3)
+    inst, state = _instance(files=files, op_timeout=0.2)
+    with pytest.raises(RuntimeError, match=r"laserdata\.remember: operation timed out .*scope's namespace"):
+        inst.remember({'content': 'a fact'})
+    assert files.creates == [] and state['calls'] == []
 
 
 # ---------------------------------------------------------------------------

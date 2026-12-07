@@ -80,8 +80,9 @@ export interface IEndpointInfo {
 	address?: string;
 	/**
 	 * Data lanes some component downstream of this source reads, as reported by
-	 * the running pipeline. Drives which Content-Type the endpoint panel
-	 * preselects. Absent on older engines or when the wiring could not be read.
+	 * the running pipeline. Narrows the lanes the endpoint panel's HTTP call
+	 * example derives its body from. Absent on older engines or when the wiring
+	 * could not be read.
 	 */
 	lanes?: string[];
 }
@@ -114,6 +115,8 @@ export interface IPipelineActionsProps {
 	onCreateEndpointKey?: EndpointKeyMinter;
 	/** The pipeline's public parameters, each with the value the modal's call examples pass (see `pipelineExampleParams`); absent = none shown. */
 	params?: ICallExampleParam[];
+	/** The lanes the source accepts (see `sourceInputLanes`), which decide the modal's HTTP example body; absent = unknown. */
+	lanes?: readonly string[];
 }
 
 // =============================================================================
@@ -141,7 +144,7 @@ function getEndpointInfo(notes?: (string | Record<string, unknown>)[], sourceId?
  * @param props - {@link IPipelineActionsProps}.
  * @returns The strip, or null when there is nothing to act on.
  */
-export default function PipelineActions({ notes, tools: toolsProp, sourceId, disabled = false, host, onOpenLink, onOpenTool, startTool, onStartTool, displayName, onCreateEndpointKey, params }: IPipelineActionsProps): ReactElement | null {
+export default function PipelineActions({ notes, tools: toolsProp, sourceId, disabled = false, host, onOpenLink, onOpenTool, startTool, onStartTool, displayName, onCreateEndpointKey, params, lanes }: IPipelineActionsProps): ReactElement | null {
 	// The source's own endpoint note, which the Endpoint Info button and its modal show
 	const endpointInfo = useMemo(() => getEndpointInfo(notes, sourceId), [notes, sourceId]);
 	// The node's own buttons: one per open-tool note the server filled. Shown
@@ -178,7 +181,7 @@ export default function PipelineActions({ notes, tools: toolsProp, sourceId, dis
 					</Button>
 				))}
 			</div>
-			{endpointInfo && <EndpointInfoModal endpointInfo={endpointInfo} isOpen={isModalOpen} onClose={() => setIsModalOpen(false)} onOpenLink={onOpenLink} tool={tools.find((t) => t.appId === endpointInfo['open-tool'])} onOpenTool={onOpenTool} displayName={displayName} host={host} onCreateEndpointKey={onCreateEndpointKey} params={params} />}
+			{endpointInfo && <EndpointInfoModal endpointInfo={endpointInfo} isOpen={isModalOpen} onClose={() => setIsModalOpen(false)} onOpenLink={onOpenLink} tool={tools.find((t) => t.appId === endpointInfo['open-tool'])} onOpenTool={onOpenTool} displayName={displayName} host={host} onCreateEndpointKey={onCreateEndpointKey} params={params} {...(lanes ? { lanes } : {})} />}
 		</>
 	);
 }

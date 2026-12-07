@@ -16,7 +16,8 @@ Asserts:
   (b) provenance is attached to every emitted fact,
   (c) the validator pass runs and reconciles a disagreement,
   (d) both the answers and documents lanes emit,
-  (e) the documents lane is skipped when no downstream listens.
+  (e) the documents lane is skipped when no downstream listens,
+  (f) a flush may run more than once: each extracts only its own context, ids run on.
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ import os
 import sys
 import types
 
+import pytest
 import rocketlib as _real_rocketlib
 
 
@@ -272,7 +274,7 @@ def test_configured_fields_drive_extraction_prompt():
     inst, captured = _build_instance(side_effect)
     inst.open(types.SimpleNamespace())
     inst.writeTable(_TABLE)
-    inst.closing()
+    inst.flush()
 
     # The first invoke is the extraction pass; its prompt must name each field.
     assert captured.asks, 'extraction pass must call instance.invoke'
@@ -309,7 +311,7 @@ def test_provenance_attached_to_each_fact():
     inst, captured = _build_instance(side_effect)
     inst.open(types.SimpleNamespace())
     inst.writeTable(_TABLE)
-    inst.closing()
+    inst.flush()
 
     assert captured.answers, 'answers lane must emit'
     emitted = captured.answers[0].getJson()
@@ -338,7 +340,7 @@ def test_validator_pass_reconciles_disagreement():
     inst, captured = _build_instance(side_effect)
     inst.open(types.SimpleNamespace())
     inst.writeTable(_TABLE)
-    inst.closing()
+    inst.flush()
 
     # Two prompt passes against the single invoke lane (extraction + validator).
     assert len(captured.asks) >= 2, 'validator pass must issue a second invoke'
@@ -355,7 +357,7 @@ def test_validator_pass_reconciles_disagreement():
 # ---------------------------------------------------------------------------
 
 
-def test_both_lanes_emit_on_closing():
+def test_both_lanes_emit_on_flush():
     fact = {
         'invoice_total': 100.0,
         'currency': 'USD',
@@ -375,7 +377,7 @@ def test_both_lanes_emit_on_closing():
     inst, captured = _build_instance(side_effect)
     inst.open(types.SimpleNamespace())
     inst.writeTable(_TABLE)
-    inst.closing()
+    inst.flush()
 
     assert len(captured.answers) == 1, 'answers lane must emit exactly once'
     assert captured.documents, 'documents lane must emit'
@@ -399,7 +401,7 @@ def test_documents_lane_skipped_when_no_listener():
     inst, captured = _build_instance(side_effect, listens=('answers',))
     inst.open(types.SimpleNamespace())
     inst.writeTable(_TABLE)
-    inst.closing()
+    inst.flush()
 
     assert captured.answers, 'answers lane should still emit'
     assert not captured.documents, 'documents lane must be skipped without a listener'
@@ -419,7 +421,7 @@ def test_page_marker_from_document_metadata_reaches_prompt():
     inst, captured = _build_instance(side_effect)
     inst.open(types.SimpleNamespace())
     inst.writeDocuments([FakeDoc(page_content='Total due: $100', metadata={'page': 7})])
-    inst.closing()
+    inst.flush()
 
     assert captured.asks, 'extraction pass must call instance.invoke'
     question = captured.asks[0].question
@@ -436,7 +438,7 @@ def test_page_marker_from_table_document_metadata_reaches_prompt():
     inst, captured = _build_instance(side_effect)
     inst.open(types.SimpleNamespace())
     inst.writeDocuments([FakeDoc(page_content=_TABLE, metadata={'isTable': True, 'tableId': None, 'page': 3})])
-    inst.closing()
+    inst.flush()
 
     assert captured.asks, 'extraction pass must call instance.invoke'
     question = captured.asks[0].question
@@ -459,7 +461,7 @@ def test_extraction_prompt_requests_one_object_per_record():
     inst, captured = _build_instance(side_effect)
     inst.open(types.SimpleNamespace())
     inst.writeTable(_TABLE)
-    inst.closing()
+    inst.flush()
 
     assert captured.asks, 'extraction pass must call instance.invoke'
     question = captured.asks[0].question
@@ -502,7 +504,7 @@ def test_validate_false_skips_validator_pass():
     inst, captured = _build_instance(side_effect, validate=False)
     inst.open(types.SimpleNamespace())
     inst.writeTable(_TABLE)
-    inst.closing()
+    inst.flush()
 
     assert len(captured.asks) == 1, 'validator pass must be skipped when validate=False'
     emitted = captured.answers[0].getJson()
@@ -519,7 +521,7 @@ def test_include_provenance_false_strips_provenance():
     inst, captured = _build_instance(side_effect, include_provenance=False)
     inst.open(types.SimpleNamespace())
     inst.writeTable(_TABLE)
-    inst.closing()
+    inst.flush()
 
     emitted = captured.answers[0].getJson()
     assert emitted, 'answers lane must emit'
@@ -536,9 +538,87 @@ def test_string_tableid_from_metadata_is_coerced():
     inst, captured = _build_instance(side_effect)
     inst.open(types.SimpleNamespace())
     inst.writeDocuments([FakeDoc(page_content=_TABLE, metadata={'isTable': True, 'tableId': '3'})])
-    inst.closing()
+    inst.flush()
 
     assert captured.asks, 'extraction pass must call instance.invoke'
     question = captured.asks[0].question
     context = '\n'.join(question.documents) + '\n'.join(question.context)
     assert '[TABLE 3]' in context, 'string tableId must be coerced to int and fenced'
+
+
+# ---------------------------------------------------------------------------
+# (h) flush may run more than once per object
+# ---------------------------------------------------------------------------
+
+
+def _context(ask) -> str:
+    """The source text one extraction pass was given: its documents and its context."""
+    return '\n'.join(ask.question.documents) + '\n'.join(ask.question.context)
+
+
+def test_each_context_is_extracted_once_however_often_the_node_is_flushed():
+    """Two flushes in a row extract and emit once; a third extracts only what arrived after them."""
+
+    def side_effect(i, ask):
+        return _make_answer([{'invoice_total': float(i)}])
+
+    inst, captured = _build_instance(side_effect, validate=False)
+    inst.open(types.SimpleNamespace())
+
+    # The first flush extracts the table; the second has no new context: no LLM call, no output
+    inst.writeTable(_TABLE)
+    inst.flush()
+    inst.flush()
+    assert len(captured.asks) == 1
+    assert len(captured.answers) == 1 and len(captured.documents) == 1
+
+    # More context: the third flush extracts it alone, never the first table again
+    inst.writeText('Total due: 250.00')
+    inst.flush()
+    assert len(captured.asks) == 2
+    assert 'Total due: 250.00' in _context(captured.asks[1])
+    assert 'Widget' not in _context(captured.asks[1])
+    assert len(captured.answers) == 2
+
+
+def test_ids_run_on_across_the_flushes_of_one_object():
+    """A later flush never reuses a chunk id or a table id an earlier flush of the object used."""
+
+    def side_effect(i, ask):
+        return _make_answer([{'invoice_total': 1.0}, {'invoice_total': 2.0}])
+
+    inst, captured = _build_instance(side_effect, validate=False)
+    inst.open(types.SimpleNamespace())
+
+    # Two flushes, each over one table
+    inst.writeTable(_TABLE)
+    inst.flush()
+    inst.writeTable(_TABLE)
+    inst.flush()
+
+    # Chunk ids 0..3 across both, and the second table is fenced as table 1
+    chunk_ids = [doc.metadata.chunkId for batch in captured.documents for doc in batch]
+    assert chunk_ids == [0, 1, 2, 3]
+    assert '[TABLE 1]' in _context(captured.asks[1])
+
+
+def test_a_failed_flush_drops_its_context():
+    """A flush whose LLM call fails takes its context with it: the next flush starts from new input only."""
+    calls = {'n': 0}
+
+    def side_effect(i, ask):
+        calls['n'] += 1
+        if calls['n'] == 1:
+            raise RuntimeError('llm down')
+        return _make_answer([])
+
+    inst, captured = _build_instance(side_effect, validate=False)
+    inst.open(types.SimpleNamespace())
+
+    # The first flush fails; the second has nothing new and makes no call
+    inst.writeTable(_TABLE)
+    with pytest.raises(RuntimeError, match='llm down'):
+        inst.flush()
+    inst.flush()
+    assert calls['n'] == 1
+    assert (inst.doc_text, inst.table_text) == ('', '')

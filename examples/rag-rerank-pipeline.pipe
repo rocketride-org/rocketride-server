@@ -86,8 +86,7 @@
 				"profile": "rerank-english-v3.0",
 				"rerank-english-v3.0": {
 					"top_n": 5,
-					"min_score": 0.0,
-					"apikey": "${ROCKETRIDE_RERANK_COHERE_KEY}"
+					"min_score": 0.0
 				},
 				"parameters": {}
 			},
@@ -112,7 +111,7 @@
 			"provider": "llm_openai",
 			"config": {
 				"profile": "openai-4o",
-				"openai-4o": { "apikey": "${ROCKETRIDE_OPENAI_KEY}" },
+				"openai-4o": {},
 				"parameters": {}
 			},
 			"input": [{ "lane": "questions", "from": "prompt_1" }],

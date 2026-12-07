@@ -24,6 +24,7 @@ import { DeployPanel } from './DeployPanel';
 import type { DeploySnapshot } from './DeployPanel';
 import type { DeployTeamRef, TeamDeployment, TeamDeploymentRow } from './types';
 import type { SchedulePreviewResult } from './DeploymentView';
+import type { SourceKind } from './sourceKind';
 
 // ── The deploy module's own surface (folded in from shared/panels/deploy,
 //    2026-10-22 — the pipeline tool owns its deployment UI) ──────────────────
@@ -116,8 +117,9 @@ export interface IDeployArtifactContext {
 export interface IDeployTabProps {
 	/** The host's deploy capability; absent = the tab is not available here. */
 	deploy?: IPipelineDeploy;
-	/** This pipeline's sources — resolves schedule records to source NAMES. */
-	sources: { id: string; name: string }[];
+	/** This pipeline's sources — resolves schedule records to source NAMES,
+	 *  and each source's kind decides its schedule controls. */
+	sources: { id: string; name: string; kind?: SourceKind }[];
 	/** Rendered on the version strip. */
 	pipelineName: string;
 	/** A readonly host removes the tab and clamps the mode. */
@@ -146,9 +148,14 @@ export interface IDeployTabProps {
  */
 export const DeployTab: React.FC<IDeployTabProps> = ({ deploy, sources, pipelineName, isReadonly, isDirty, isNew, packagePending = false, artifactContext }) => {
 	// Source lines = pipeline sources ∪ schedule records (a schedule on a
-	// renamed/removed source still shows, id-named).
+	// renamed/removed source still shows, id-named, with no kind: its
+	// controls stay as they are and the server's refusal is the authority).
 	const rows: TeamDeploymentRow[] = useMemo(() => {
+		// Step 1: the pipeline's sources by id: their names, and the kinds that decide their schedule controls
 		const names = new Map(sources.map((s) => [s.id, s.name]));
+		const kinds = new Map(sources.map((s) => [s.id, s.kind]));
+
+		// Step 2: one row per publication, one line per source it knows
 		return (deploy?.teamDeployments ?? []).map((dep) => {
 			const sourceIds = [...new Set([...names.keys(), ...Object.keys(dep.schedules)])];
 			return {
@@ -161,6 +168,7 @@ export const DeployTab: React.FC<IDeployTabProps> = ({ deploy, sources, pipeline
 				deployedAt: dep.deployedAt,
 				sources: sourceIds.map((sourceId) => {
 					const sched = dep.schedules[sourceId];
+					const kind = kinds.get(sourceId);
 					return {
 						sourceId,
 						sourceName: names.get(sourceId) ?? sourceId,
@@ -169,6 +177,7 @@ export const DeployTab: React.FC<IDeployTabProps> = ({ deploy, sources, pipeline
 						...(sched?.ttl ? { ttl: sched.ttl } : {}),
 						...(sched?.lastRunAt ? { lastRunAt: sched.lastRunAt } : {}),
 						...(dep.runningSources?.[sourceId] ? { running: true } : {}),
+						...(kind ? { kind } : {}),
 					};
 				}),
 			};

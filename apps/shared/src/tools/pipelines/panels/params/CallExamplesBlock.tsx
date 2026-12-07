@@ -12,12 +12,15 @@
 // the public parameters with a value each. The API Params page shows it under
 // the map editor; the endpoint dialog (the editors' and the Catalog's) shows
 // the same block for a source's address. Neither writes its own snippets.
+// The HTTP example's body is derived from the lanes the source accepts
+// (`callBody.ts`), never picked; a line above the code says which it is.
 
 import { CSSProperties, ReactElement, useCallback, useMemo, useState } from 'react';
 
 import { Button, commonStyles, ToggleGroup } from 'shell';
 
 import { buildCallExamples, CALL_EXAMPLE_TABS, type CallExampleTabId, type ICallExampleParam } from './callExamples';
+import { callBodyOf } from './callBody';
 
 // =============================================================================
 // Styles
@@ -37,6 +40,13 @@ const styles = {
 		display: 'flex',
 		alignItems: 'center',
 		gap: 8,
+	} as CSSProperties,
+
+	// Which HTTP body the example sends and why, above the code
+	bodyNote: {
+		fontSize: 12,
+		color: 'var(--rr-text-secondary)',
+		margin: '0 0 8px',
 	} as CSSProperties,
 
 	// A long example scrolls inside its block, so it never takes its host's room
@@ -69,6 +79,8 @@ export interface ICallExamplesProps {
 	host?: string;
 	/** A key to show in the HTTP example's Authorization header (one just minted); a placeholder when absent. */
 	apiKey?: string;
+	/** The lanes the source accepts (callBody.ts `acceptedLanes`), which decide the HTTP body; absent = unknown, raw bytes. */
+	lanes?: readonly string[];
 }
 
 // =============================================================================
@@ -81,9 +93,13 @@ export interface ICallExamplesProps {
  * @param props - {@link ICallExamplesProps}.
  * @returns The block: its heading, the language toggle, Copy and the code.
  */
-export function CallExamples({ address, params, host, apiKey }: ICallExamplesProps): ReactElement {
+export function CallExamples({ address, params, host, apiKey, lanes }: ICallExamplesProps): ReactElement {
+	// The language shown, and the HTTP body the source's lanes decide
 	const [tab, setTab] = useState<CallExampleTabId>('javascript');
-	const examples = useMemo(() => buildCallExamples({ address, params, host, apiKey }), [address, params, host, apiKey]);
+	const body = useMemo(() => callBodyOf(lanes), [lanes]);
+
+	// The four examples, and Copy for the one shown
+	const examples = useMemo(() => buildCallExamples({ address, params, host, apiKey, body }), [address, params, host, apiKey, body]);
 	const copy = useCallback(() => {
 		void navigator.clipboard?.writeText(examples[tab]);
 	}, [examples, tab]);
@@ -99,6 +115,7 @@ export function CallExamples({ address, params, host, apiKey }: ICallExamplesPro
 					</Button>
 				</div>
 			</div>
+			{tab === 'http' && <div style={styles.bodyNote}>{body.note}</div>}
 			<pre style={styles.code}>{examples[tab]}</pre>
 		</div>
 	);

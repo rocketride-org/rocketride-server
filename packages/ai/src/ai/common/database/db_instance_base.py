@@ -32,19 +32,38 @@ Derived classes must implement one method:
 All pipeline lane handlers (``writeQuestions``, ``writeTable``,
 ``writeAnswers``), query execution, and data insertion are implemented here
 using SQLAlchemy abstractions that work across dialects.
+
+The instance lives one pipe (one binding) and owns that pipe's connection to
+the database (``PipeConnection``): opened by its first database call, closed
+by ``endInstance`` when the pipe ends. A transaction is plain tool calls on an
+open pipe: ``begin``, then ``execute`` as often as needed, then ``commit`` or
+``rollback``; the tool calls that name the pipe all reach this one instance,
+so its connection and its transaction carry from one call to the next. A
+standalone tool call has a binding of its own that ends with the call, so it
+runs as one committed unit and cannot ``begin``.
+
+Nothing waits for an open transaction to end. The insert lanes run on the
+pipe's connection inside it and see its uncommitted writes, each batch in a
+savepoint released when the whole batch succeeds and rolled back to when it
+fails, which undoes that batch's writes, and only those, as far as the
+database can roll them back. A generated query, SQL the connected LLM writes
+for ``get_data``, ``get_sql`` or the questions lane, is refused while a
+transaction is open, on every database, before the LLM is asked and before
+any statement is sent: a transaction's statements have a known purpose and
+arrive already written, so they go through ``execute``.
 """
 
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from datetime import datetime, timezone
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional, Tuple
 
 import json
 import threading
 
-from rocketlib import IInstanceBase, debug, error, monitorOther, warning, tool_function
-from sqlalchemy import MetaData, Table as SQLTable, insert, text
+from rocketlib import IInstanceBase, debug, error, monitorUser, warning, tool_function
+from sqlalchemy import MetaData, Table as SQLTable, insert
 from sqlalchemy.exc import NoSuchTableError, SQLAlchemyError
 
 from ai.common.schema import Answer, Question, QuestionType
@@ -52,6 +71,12 @@ from ai.common.table import Table
 from ai.common.utils import parse_bool
 from rocketlib.types import IInvokeLLM
 
+from .db_connection import (
+    GENERATED_QUERY_IN_TRANSACTION,
+    GeneratedQueryInTransactionError,
+    PipeConnection,
+    exec_as_written,
+)
 from .db_global_base import DEFAULT_MAX_EXECUTE_ROWS, DatabaseGlobalBase
 from .sql_safety import is_sql_safe
 
@@ -77,9 +102,9 @@ def _isDbFailure(exc: BaseException) -> bool:
     ``max_execute_rows`` overflow above all: it is a bare ``RuntimeError``
     whose wording and whose rollback callers and tests depend on.
 
-    One predicate for the three sites that used to copy the same test into two
-    ``except`` arms apiece -- ``execute``'s session block, ``_executeRawQuery``
-    and ``_insertData`` (dylan-savage, review 5215826786 nit 2).
+    One predicate for every site that formats a database failure for the
+    caller -- ``_executeRawQuery``, commit and rollback, ``_explain``,
+    ``_executeSQLQuery`` and ``_insertData``.
     """
     return isinstance(exc, SQLAlchemyError) or getattr(exc, 'orig', None) is not None
 
@@ -188,8 +213,29 @@ class _QuestionFailed(RuntimeError):
     """A question failed with a message this module wrote for the caller, safe to put on the lanes."""
 
 
+class _TableNotCreated(Exception):
+    """The insert lane's CREATE TABLE created nothing; raised to undo the work it ran in."""
+
+
 # What the caller gets for a failure whose text the node did not write; the cause goes to the log only
 _QUESTION_FAILED = 'Failed to answer the question'
+
+# What begin, commit and rollback answer on a binding that ends with the call
+_NEEDS_OPEN_PIPE = (
+    '{tool} needs an open pipe: a transaction lives on the pipe it began on and ends when that pipe closes, and '
+    'this call has no pipe of its own (a standalone tool call), so the transaction would end with the call. Open a '
+    'pipe, send begin, the statements (execute) and commit or rollback as tool calls on that pipe, then close it.'
+)
+
+# What a call carrying the removed session_id argument answers, instead of ignoring it and auto-committing
+_SESSION_ID_REMOVED = (
+    '"session_id" is no longer accepted: a transaction belongs to the pipe it began on, not to a session id. Send '
+    'begin, execute and commit (or rollback) as tool calls on one open pipe; a call without a pipe runs as a unit '
+    'of its own and is committed when it succeeds.'
+)
+
+# Serialises the first touch of an instance's PipeConnection: two tool calls on one pipe can both be its first
+_PIPE_CONNECTION_CREATE = threading.Lock()
 
 
 class DatabaseInstanceBase(IInstanceBase, ABC):
@@ -200,6 +246,10 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
     """
 
     IGlobal: DatabaseGlobalBase
+
+    # This pipe's connection to the database, made by the first call that needs it (`_pipeConnection`) and closed
+    # by `endInstance`. On the instance, never on the IGlobal: the IGlobal may serve many callers' pipes at once.
+    _db: PipeConnection | None = None
 
     # ------------------------------------------------------------------
     # Abstract interface
@@ -217,31 +267,37 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
         can branch on the underlying engine (dialect-specific SQL, type coercion, etc.).
         """
 
-    def _sessionsAreTransactions(self) -> bool:
-        """Return whether a ``begin`` session is a database transaction on this node.
+    def _hasTransactions(self) -> bool:
+        """Return whether ``begin`` opens a database transaction on this node.
 
-        db_clickhouse overrides this to False: its ``commit`` and ``rollback`` are
-        no-ops and it has no savepoints, so the session tools must not promise rollback.
+        db_clickhouse overrides this to False: ClickHouse has no transactions, its
+        driver's ``commit`` and ``rollback`` are no-ops and it has no savepoints, so
+        the transaction tools must not promise rollback.
         """
         return True
 
-    def _unknownSession(self, session_id: Any) -> ValueError:
-        """Return the error for a ``session_id`` the registry does not hold."""
-        kind = 'transaction session' if self._sessionsAreTransactions() else 'session'
-        return ValueError(f'unknown or expired {kind}: {session_id}')
-
-    def _sessionRecoveryPolicy(self) -> str:
-        """Return the ``execute`` description's advice for a session after a failed statement."""
-        if not self._sessionsAreTransactions():
+    def _transactionPolicy(self) -> str:
+        """Return the ``execute`` description's account of transactions and of a failed statement inside one."""
+        name = self._db_display_name()
+        # A database without transactions: say plainly that nothing is ever undone
+        if not self._hasTransactions():
             return (
-                f'A failed statement inside a session_id leaves the session open. A session on '
-                f'{self._db_display_name()} opens no transaction, so it undoes nothing: every statement is '
-                f'executed when it is sent, rollback discards nothing, and savepoints do not exist.'
+                f'{name} has no transactions: every statement is applied when it is sent, also after begin, '
+                f'so rollback discards nothing and savepoints do not exist. A failed statement leaves the pipe '
+                f'open for the next one.'
             )
+        # A transactional one: outside a transaction each statement commits; inside, a failure leaves it open.
+        # A result over the row cap is refused after the statement ran, so on PostgreSQL it does not abort the
+        # transaction, and a commit keeps what it wrote (the rocketride_sql README says the same)
         return (
-            'A failed statement inside a session_id rolls nothing back and leaves the session open: '
-            'recover with rollback, or rollback to savepoint <name>, before sending more work on that '
-            'session. On PostgreSQL the transaction stays aborted until you do, and commit is refused.'
+            'Outside a transaction (a standalone call, or a pipe without begin) the statement is committed when it '
+            'succeeds and rolled back when it fails. After begin on an open pipe it runs in that transaction. A '
+            'failed statement inside a transaction rolls nothing back and leaves the transaction open: recover '
+            'with rollback, or rollback to savepoint <name>, before sending more work on that pipe. On PostgreSQL '
+            'a statement the database refuses leaves the transaction aborted until you do, and commit is refused. '
+            'A result over the row cap is different: it is refused after the statement ran, so the transaction is '
+            'not aborted and a commit keeps what that statement wrote; send rollback, or rollback to savepoint '
+            '<name>, before the commit to discard it. Closing the pipe without commit rolls the transaction back.'
         )
 
     # ------------------------------------------------------------------
@@ -281,11 +337,109 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
                 'nodeId': node_id,
                 'address': '{address}',
             }
-            monitorOther('usr', json.dumps([note]))
+            monitorUser([note])
         except Exception as e:
             debug(f'Could not publish the open-tool note: {e}')
             return
         glb.open_tool_announced = True
+
+    def endInstance(self) -> None:
+        """Close this pipe's database connection: the pipe has ended.
+
+        The engine runs this for every instance a binding built when the binding is put back (putPipe), and that
+        is how every pipe ends: the client's close (after a failed write or a cancel too), the idle reap of a pipe
+        whose client vanished, the connection's disconnect, a failed open, and the end of a standalone tool call's
+        own binding. A transaction still open is rolled back with the close; no explicit rollback is sent first.
+        Never raises: an error here would become the put's error.
+        """
+        # Step 1: the instance lets go of the connection first, so nothing can reach it once the close begins
+        db, self._db = self._db, None
+        # Step 2: close it; PipeConnection.close waits for a statement in flight and swallows a failing close
+        if db is not None:
+            db.close()
+        super().endInstance()
+
+    # ------------------------------------------------------------------
+    # The pipe's connection
+    # ------------------------------------------------------------------
+
+    def _pipeConnection(self) -> PipeConnection:
+        """Return this pipe's connection to the database, made by the first call that needs it.
+
+        Lazy rather than in ``beginInstance``: the engine builds an instance on any touch of the binding, which
+        includes a broadcast tool call probing every node for a tool another node owns, and ``dialect`` and
+        ``get_schema`` need no database. Connecting only when a call does means a pipe that never reaches the
+        database holds no connection, and a binding whose ``beginInstance`` failed has none to leak.
+
+        Returns:
+            The connection holder; it connects on its first use.
+        """
+        # Step 1: the common case, after the first call
+        db = self._db
+        if db is not None:
+            return db
+        # Step 2: the first call; two tool calls on one pipe may race here, and only one holder may be made. A
+        # database without transactions takes no savepoint for the work that joins a begin
+        with _PIPE_CONNECTION_CREATE:
+            if self._db is None:
+                self._db = PipeConnection(self.IGlobal.engine, transactional=self._hasTransactions())
+            return self._db
+
+    def _onOpenPipe(self) -> bool:
+        """Return whether this binding is a pipe its caller opened and will close, not one call's own binding.
+
+        A pipe the caller opened has an object open on it from its open until its close: the head of the chain
+        holds it (``pipe.currentObject``) whichever node is asked, including one that only an agent's tool lane
+        reaches. A standalone tool call borrows a pipe, invokes the tool and puts the pipe back without opening
+        any object, so the head holds none.
+
+        Returns:
+            True on a pipe that outlives this call.
+        """
+        # The engine sets `instance`; a fixture without one has no pipe at all
+        instance = self.instance
+        pipe = getattr(instance, 'pipe', None) if instance is not None else None
+        return pipe is not None and pipe.currentObject is not None
+
+    def _requireExecute(self) -> None:
+        """Refuse a raw-SQL tool call when the node's owner has not enabled ``allow_execute``.
+
+        Raises:
+            ValueError: The gate is off.
+        """
+        if not self.IGlobal.allow_execute:
+            raise ValueError('execute tool is disabled for this node (set allow_execute=true)')
+
+    @staticmethod
+    def _refuseSessionId(args: Any) -> None:
+        """Refuse the removed ``session_id`` argument rather than ignore it.
+
+        The tool dispatch passes unknown arguments through, so an ignored ``session_id`` would run the statement
+        as a committed unit of its own while its caller believed it inside a transaction.
+
+        Args:
+            args: The tool input.
+
+        Raises:
+            ValueError: The input carries ``session_id``.
+        """
+        if isinstance(args, dict) and 'session_id' in args:
+            raise ValueError(_SESSION_ID_REMOVED)
+
+    def _refuseGeneratedQueryInTransaction(self) -> None:
+        """Refuse a generated query while a transaction is open on this pipe, before the LLM is asked.
+
+        Read off the pipe's connection holder without making one: a pipe that has none has no transaction. The
+        statement paths check again under the connection's lock (``PipeConnection.generated``), so a ``begin`` that
+        lands between this check and the query still keeps the query out of the transaction.
+
+        Raises:
+            GeneratedQueryInTransactionError: A transaction begin opened is open on this pipe.
+        """
+        # A transaction's statements arrive already written, so a model writes none of them
+        db = self._db
+        if db is not None and db.in_transaction:
+            raise GeneratedQueryInTransactionError(GENERATED_QUERY_IN_TRANSACTION)
 
     # ------------------------------------------------------------------
     # Reflection lock
@@ -488,7 +642,6 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
             'required': ['sql'],
             'properties': {
                 'sql': {'type': 'string', 'description': 'Raw SQL statement to execute.'},
-                'session_id': {'type': 'string', 'description': 'Optional session id from begin.'},
                 'params': {'type': 'array', 'description': 'Optional positional bind values for $1..$n.'},
                 'row_mode': {
                     'type': 'string',
@@ -506,68 +659,29 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
         },
         description=lambda self: (
             f'Execute a raw SQL statement against this {self._db_display_name()} database. '
-            f'Bypasses LLM translation and SQL safety checks. {self._sessionRecoveryPolicy()}'
+            f'Bypasses LLM translation and SQL safety checks. {self._transactionPolicy()}'
         ),
     )
     def execute(self, args):
-        """Execute a raw SQL statement against this database."""
+        """Execute a raw SQL statement on this pipe's connection: in its open transaction, or as a unit of its own."""
+        # Step 1: the statement, and the owner's gate on raw SQL
         if not isinstance(args, dict):
             raise ValueError('Tool input must be a JSON object')
         sql = args.get('sql')
         if not sql or not isinstance(sql, str) or not sql.strip():
             raise ValueError('"sql" is required and must be a non-empty string')
+        self._requireExecute()
 
-        if not self.IGlobal.allow_execute:
-            raise ValueError('execute tool is disabled for this node (set allow_execute=true)')
-
-        session_id = args.get('session_id')
+        # Step 2: the arguments, checked before anything is sent; a removed session_id is refused, not ignored
+        self._refuseSessionId(args)
         params = args.get('params')
         self._validateExecuteParams(params)
         row_mode = args.get('row_mode', 'object')
         if row_mode not in ('object', 'array'):
             raise ValueError("\"row_mode\" must be 'object' or 'array'")
-        if session_id:
-            try:
-                result = self.IGlobal.tx_registry.execute(session_id, sql.strip(), params, row_mode)
-            except KeyError:
-                raise self._unknownSession(session_id)
-            except Exception as e:
-                # The statement itself failed. `tx_registry` has no IGlobal and
-                # is shared with other callers, so the formatting the sessionless
-                # branch gets from `_executeRawQuery` has to be applied here:
-                # otherwise the same tool, behind the same allow_execute gate,
-                # returns the raw exception -- `[SQL: ...]` / `[parameters: ...]`
-                # tail included -- purely because a session_id was passed.
-                # `_isDbFailure` covers both shapes, the dialect-wrapped one and
-                # the ClickHouse connector's unwrapped `DatabaseException`, so
-                # the session half cannot report a failure differently from the
-                # sessionless half. Anything else -- the max_rows RuntimeError
-                # above all, whose wording and rollback callers depend on -- is
-                # re-raised exactly as the registry threw it.
-                #
-                # A failed statement leaves the session OPEN: Postgres marks the
-                # transaction aborted, MySQL leaves it usable. The client owns
-                # recovery — `rollback`, or `rollback to savepoint` for nested
-                # transactions — and the idle reaper is the backstop for abandoned
-                # sessions. Committing an aborted transaction would degrade to a
-                # silent ROLLBACK, so the registry refuses it and raises instead.
-                #
-                # That policy is NOT appended to this message. The two execute
-                # paths report a driver failure with the same bytes -- the
-                # contract `test_both_execute_paths_report_a_driver_failure_identically`
-                # pins -- and a session-only suffix would break it. It is stated
-                # in the `execute` tool description above instead, which every
-                # agent reads before calling, and in the node READMEs;
-                # `test_the_execute_tool_description_states_the_session_recovery_policy`
-                # is what stops that sentence drifting from this code.
-                if not _isDbFailure(e):
-                    raise
-                error(f'Error executing raw SQL in session {session_id}: {e}')
-                # `from None` keeps the driver traceback out of the tool response.
-                raise RuntimeError(f'SQL execution failed: {self.IGlobal._format_db_error(e)}') from None
-        else:
-            result = self._executeRawQuery(sql.strip(), params, row_mode)
 
+        # Step 3: one path whether or not a transaction is open, so a failure reads the same either way
+        result = self._executeRawQuery(sql.strip(), params, row_mode)
         rows = [self._sanitize_row(row) for row in result['rows']]
         return {'rows': rows, 'affected_rows': result['affected_rows']}
 
@@ -575,20 +689,18 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
     def _validateExecuteParams(params: Any) -> None:
         """Reject a ``params`` argument that is not an array before anything is dispatched.
 
-        ``to_sqlalchemy_text`` rewrites ``$n`` into a bind by indexing
-        ``params[n - 1]``, so a JSON object raised ``KeyError: 0`` from inside
-        the rewriter -- which told the caller nothing, and on the session path
-        was indistinguishable from an unknown session id: ``execute`` reported
-        "unknown or expired transaction session" for a session that was still
-        open and still usable.
+        The binding (``db_connection._execute_bound``) reads ``$n`` as
+        ``params[n - 1]``, so a JSON object would fail from inside it with an
+        error that tells the caller nothing.
 
-        The placeholder range check is ``to_sqlalchemy_text``'s own and applies
-        when ``params`` is non-empty. It is quote-aware -- a ``$n`` inside a
-        string literal, a quoted identifier, a dollar-quoted body or a comment
-        is not a placeholder -- and an index past ``len(params)`` raises
+        The placeholder range check is the binding's own and applies when
+        ``params`` is non-empty. Only a ``$n`` that is code by the dialect's
+        lexical rules is a placeholder -- one inside a string literal, a quoted
+        identifier, a dollar-quoted body or heredoc, or a comment is not -- and
+        an index past ``len(params)`` raises
         ``ValueError('placeholder $n out of range for k param(s)')``. ``None``
-        and an empty list mean "no binds": the rewrite is skipped entirely, so a
-        literal ``$1`` reaches the driver unchanged and the driver's own
+        and an empty list mean "no binds": the statement is sent exactly as
+        written, so a literal ``$1`` reaches the database unchanged and its own
         complaint is what the caller gets back.
         """
         if params is None:
@@ -598,64 +710,100 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
 
     @tool_function(
         input_schema={'type': 'object', 'properties': {}},
-        output_schema={'type': 'object', 'properties': {'session_id': {'type': 'string'}}},
+        output_schema={
+            'type': 'object',
+            'properties': {
+                'ok': {'type': 'boolean'},
+                'nodeId': {
+                    'type': 'string',
+                    'description': 'The node holding the transaction: send its statements, commit and rollback to it.',
+                },
+            },
+        },
         description=lambda self: (
-            f'Begin a transaction on this {self._db_display_name()} database; returns a session_id.'
-            if self._sessionsAreTransactions()
-            else f'Reserve a connection on this {self._db_display_name()} database; returns a session_id. '
-            f'It opens no transaction: statements sent with the session_id are executed when they are sent.'
+            f"Begin a transaction on this pipe's connection to the {self._db_display_name()} database. Needs an "
+            f'open pipe: send begin, the statements (execute) and commit or rollback as tool calls on that pipe, '
+            f'then close it. The transaction lasts until commit or rollback; a pipe that is closed, cancelled or '
+            f'reaped idle without a commit has it rolled back. One transaction per pipe at a time. The answer '
+            f'names the node that holds it (nodeId): target every later call of the transaction at that node.'
+            if self._hasTransactions()
+            else f'{self._db_display_name()} has no transactions: begin opens none. Every statement sent with '
+            f'execute is applied when it is sent, and commit and rollback undo nothing. Needs an open pipe, as on '
+            f'a transactional database.'
         ),
     )
     def begin(self, args):
-        """Open a session and return its session_id; a transaction unless ``_sessionsAreTransactions`` is False."""
-        if not self.IGlobal.allow_execute:
-            raise ValueError('execute tool is disabled for this node (set allow_execute=true)')
-        return {'session_id': self.IGlobal.tx_registry.begin()}
+        """Begin a transaction on this pipe; refused on a binding that ends with the call.
+
+        The answer names this node (``nodeId``) when the engine gave it one, so a caller that sent ``begin`` to no
+        node in particular sends the transaction's statements here too, never to another node that also has an
+        ``execute`` tool and would run them outside the transaction.
+        """
+        # Step 1: the owner's gate, and the removed session_id refused rather than ignored
+        self._requireExecute()
+        self._refuseSessionId(args)
+        # Step 2: a standalone call's binding ends with the call, and the transaction would end with it
+        if not self._onOpenPipe():
+            raise ValueError(_NEEDS_OPEN_PIPE.format(tool='begin'))
+        # Step 3: the transaction opens on this pipe's connection and lasts until commit, rollback or the pipe's end
+        self._pipeConnection().begin()
+        # Step 4: the node's id as the engine's tool dispatch matches it, so the caller can pin the transaction here
+        node_id = getattr(getattr(self.instance, 'pipeType', None), 'id', '')
+        return {'ok': True, 'nodeId': node_id} if isinstance(node_id, str) and node_id else {'ok': True}
 
     @tool_function(
-        input_schema={
-            'type': 'object',
-            'required': ['session_id'],
-            'properties': {'session_id': {'type': 'string'}},
-        },
+        input_schema={'type': 'object', 'properties': {}},
         output_schema={'type': 'object', 'properties': {'ok': {'type': 'boolean'}}},
         description=lambda self: (
-            'Commit an open transaction session.'
-            if self._sessionsAreTransactions()
-            else 'Close a session. Its statements were already executed when they were sent.'
+            'Commit the transaction begin opened on this pipe. The pipe stays open for more work.'
+            if self._hasTransactions()
+            else f'End what begin started on this pipe. It commits nothing: {self._db_display_name()} applied '
+            f'every statement when it was sent.'
         ),
     )
     def commit(self, args):
-        """Commit and close a session; where sessions are not transactions it only closes it."""
+        """Commit this pipe's transaction; where the database has none it only ends what begin started."""
         return self._finishTx(args, commit=True)
 
     @tool_function(
-        input_schema={
-            'type': 'object',
-            'required': ['session_id'],
-            'properties': {'session_id': {'type': 'string'}},
-        },
+        input_schema={'type': 'object', 'properties': {}},
         output_schema={'type': 'object', 'properties': {'ok': {'type': 'boolean'}}},
         description=lambda self: (
-            'Roll back an open transaction session.'
-            if self._sessionsAreTransactions()
-            else 'Close a session. This undoes nothing: its statements were already executed when they were sent.'
+            'Roll back the transaction begin opened on this pipe. The pipe stays open for more work.'
+            if self._hasTransactions()
+            else f'End what begin started on this pipe. This undoes nothing: {self._db_display_name()} applied '
+            f'every statement when it was sent.'
         ),
     )
     def rollback(self, args):
-        """Roll back and close a session; where sessions are not transactions it only closes it."""
+        """Roll back this pipe's transaction; where the database has none it only ends what begin started."""
         return self._finishTx(args, commit=False)
 
     def _finishTx(self, args, *, commit: bool):
-        """Shared commit/rollback implementation enforcing the allow_execute gate."""
-        if not isinstance(args, dict) or not args.get('session_id'):
-            raise ValueError('"session_id" is required')
-        if not self.IGlobal.allow_execute:
-            raise ValueError('execute tool is disabled for this node (set allow_execute=true)')
+        """Shared commit/rollback: the gate, the pipe, then the transaction on this pipe's connection.
+
+        A commit refused before COMMIT reached the database (``PipeConnection.finish``) raises with the
+        ``TRANSACTION_NOT_COMMITTED`` code, which reaches the client: nothing was committed, for certain. The same
+        refusal of a transaction in which anything was written (a statement sent through execute, an insert lane's
+        batch) carries no code, since some of it may be in the database already, and neither does a failure of the
+        COMMIT itself, the database's own: whether it was applied is not known.
+        """
+        # Step 1: the owner's gate, and the removed session_id refused rather than ignored
+        self._requireExecute()
+        self._refuseSessionId(args)
+        # Step 2: a standalone call cannot reach a transaction: it lives on the pipe it began on
+        tool = 'commit' if commit else 'rollback'
+        if not self._onOpenPipe():
+            raise ValueError(_NEEDS_OPEN_PIPE.format(tool=tool))
+        # Step 3: finish it. A refusal before COMMIT passes through with its code, when it has one; a database
+        # failure is reported like execute's, without the statement echo, and with no code
         try:
-            (self.IGlobal.tx_registry.commit if commit else self.IGlobal.tx_registry.rollback)(args['session_id'])
-        except KeyError:
-            raise self._unknownSession(args['session_id'])
+            self._pipeConnection().finish(commit=commit)
+        except Exception as e:
+            if not _isDbFailure(e):
+                raise
+            error(f'Error during {tool} on this pipe: {e}')
+            raise RuntimeError(f'{tool} failed: {self.IGlobal._format_db_error(e)}') from None
         return {'ok': True}
 
     @tool_function(
@@ -705,13 +853,21 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
         on both paths, not just the one this tool returns, and the next insert
         does not reflect the configured table a second time.
 
-        Reflection and publication run under this node's ``reflect_lock`` so
-        concurrent callers neither repeat the full table walk nor race on the
-        cache. The lock is per-IGlobal, not process-wide: the walk is
-        unbounded network I/O (the engine sets no statement timeout), and the
-        only state it guards is this node's own two caches, so a second DB node
-        in the same pipeline process has nothing to wait for. Declares no
-        input; anything passed is ignored.
+        The schema is the database's, not a caller's, so it stays on the
+        IGlobal that every caller of this configuration shares, and the refresh
+        is made safe for them: reflection and publication run under this
+        node's ``reflect_lock``, so one refresh runs at a time and none races
+        another on the caches; the walk builds new maps and publishes each in a
+        single assignment, so a reader holds the old map or the new one, never
+        a half-built one. The walk reads through a connection the refresh opens
+        for itself and closes when it is done, never the calling pipe's, so it
+        reads committed state: DDL inside a caller's open transaction is not
+        published to the other callers before it commits. The lock is
+        per-IGlobal, not process-wide: the walk is unbounded network I/O (the
+        engine sets no statement timeout), and the only state it guards is
+        this node's own two caches, so a second DB node in the same pipeline
+        process has nothing to wait for. Declares no input; anything passed is
+        ignored.
 
         Publication is all-or-nothing. ``_getDatabaseSchema`` walks every table
         with no per-table guard, so one ``get_columns`` the database refuses --
@@ -733,7 +889,9 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
         """
         with self._reflectLock():
             try:
-                refreshed = self.IGlobal._getDatabaseSchema()
+                # The walk's own connection, closed (by NullPool, for real) the moment the walk ends
+                with self.IGlobal.engine.connect() as conn:
+                    refreshed = self.IGlobal._getDatabaseSchema(conn)
             except NoSuchTableError as e:
                 # The "dropped mid-walk" case above raises this, and it is the
                 # one reflection failure with no driver sentence behind it:
@@ -871,13 +1029,25 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
         puts in its own reply becomes ``_QUESTION_FAILED`` (its text goes to the
         log), so ``error`` in the result is always text the node wrote.
 
+        This is where every generated-query path (``get_sql``, ``get_data``
+        through it, and the questions lane) first reaches the LLM, so a
+        transaction open on the pipe refuses the question here, before the LLM
+        is asked.
+
         Args:
             question_text: The natural-language question.
             limit: The row limit the generated query must apply.
 
         Returns:
             The LLM's reply as a dict with ``isValid`` and ``query``, plus ``error`` when the question failed.
+
+        Raises:
+            GeneratedQueryInTransactionError: A transaction is open on this pipe; the LLM was not asked.
         """
+        # Step 1: no generated query inside the caller's transaction, refused before the LLM costs anything
+        self._refuseGeneratedQueryInTransaction()
+
+        # Step 2: the retry loop's memory of what the LLM wrote last and what the database said about it
         previous_sql: str | None = None
         last_error: str | None = None
         result: dict = {}
@@ -897,8 +1067,8 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
             if not is_valid or not sql_query or not is_sql_safe(sql_query):
                 return result
 
-            # Validate the generated SQL against the live database.
-            ok, explain_error = self.IGlobal._validateQuery(sql_query)
+            # Validate the generated SQL against the live database, on this pipe's connection.
+            ok, explain_error = self._explain(sql_query)
             if ok:
                 return result
 
@@ -918,6 +1088,32 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
         result['isValid'] = False
         result['error'] = last_error or 'SQL validation failed'
         return result
+
+    def _explain(self, query: str) -> tuple[bool, str]:
+        """Ask the database to plan ``query`` on this pipe's connection, read-only and outside any transaction.
+
+        Args:
+            query: The generated SQL.
+
+        Returns:
+            ``(True, '')`` when the database plans it, else ``(False, message)``.
+
+        Raises:
+            GeneratedQueryInTransactionError: A transaction opened on this pipe since the question was taken;
+                nothing is sent.
+        """
+        try:
+            # The pipe's own connection, the one its generated query will run on; refused under its lock when a
+            # transaction is open on it, so the plan never runs inside the caller's transaction
+            with self._pipeConnection().generated() as conn:
+                return self.IGlobal._validateQuery(conn, query)
+        except Exception as e:
+            # Connecting failed before EXPLAIN could run: reported like a refused plan, in the driver's own words
+            # without the statement echo, as it was when the EXPLAIN opened its own connection
+            if not _isDbFailure(e):
+                raise
+            warning(f'EXPLAIN validation could not reach the database: {e}')
+            return False, self.IGlobal._format_db_error(e)
 
     def _buildSQLQueryOnce(
         self, question_text: str, *, limit: int = 250, previous_sql: str | None = None, error: str | None = None
@@ -1035,7 +1231,10 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
         return result.answer
 
     def _executeSQLQuery(self, query: str) -> list[dict] | None:
-        """Execute a generated SELECT on a read-only, time-limited connection and return rows as a list of dicts.
+        """Execute a generated SELECT on this pipe's connection, read-only and time-limited, and return its rows.
+
+        It never runs inside the caller's transaction: with one open on the pipe it is refused before anything is
+        sent (``PipeConnection.generated``).
 
         Args:
             query: The generated SQL.
@@ -1044,12 +1243,18 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
             One dict per row, or None when the database refused or failed the query.
 
         Raises:
+            GeneratedQueryInTransactionError: A transaction is open on this pipe; nothing is sent.
             Exception: Any error that is not a database failure, such as the RuntimeError of a dialect without a
                 read-only mode.
         """
         try:
-            with self.IGlobal.read_only_connection() as conn:
-                result = conn.execute(text(query))
+            # Step 1: the pipe's connection, refused under its lock while a transaction is open on it, made
+            # read-only and time-limited for this one statement
+            with self._pipeConnection().generated() as conn, self.IGlobal.read_only_connection(conn) as read_only:
+                # Step 2: the rows are read before the block ends and the read-only session is put back
+                # Sent as written, never through text(), which reads a :name inside a literal as a bind; on
+                # ClickHouse through the path that carries the block's readonly and time-limit settings
+                result = exec_as_written(read_only, query)
                 rows = result.fetchall()
                 column_names = result.keys()
                 return [dict(zip(column_names, row)) for row in rows]
@@ -1063,36 +1268,31 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
             return None
 
     def _executeRawQuery(self, query: str, params: list | None = None, row_mode: str = 'object') -> dict:
-        """Execute a raw SQL statement (read or write) without LLM or safety gating.
+        """Execute a raw SQL statement (read or write) without LLM or safety gating, on this pipe's connection.
 
-        Uses ``engine.begin()`` so writes auto-commit. Returns
+        With no transaction open on the pipe the statement is a unit of its
+        own: committed when it succeeds, rolled back when it fails. After
+        ``begin`` it runs in that transaction, and a failure leaves the
+        transaction open for the caller to roll back. Returns
         ``{'rows': [...], 'affected_rows': N}``; there is no failure return
-        value, every failure raises. A SQLAlchemy error
+        value, every failure raises, and it reads the same inside a
+        transaction and outside one. A SQLAlchemy error
         is logged via ``error()`` and re-raised as ``RuntimeError`` carrying
         the DRIVER's own message: the caller wrote the statement, so the caller
         is who needs to read "no such column: foo" — collapsing every failure
         into one opaque string made a typo, a missing table, and a permission
         error indistinguishable. A ``max_execute_rows``
-        overflow raises ``RuntimeError`` from *inside* the transaction so
-        ``engine.begin()`` rolls back — otherwise a write (e.g. ``INSERT ...
-        RETURNING``) would commit even though ``execute()`` reports failure.
+        overflow raises ``RuntimeError`` from *inside* the unit so it rolls
+        back — otherwise a write (e.g. ``INSERT ... RETURNING``) would commit
+        even though ``execute()`` reports failure; inside the caller's
+        transaction it stays pending there until the caller rolls back.
 
         SELECT results are bounded by ``IGlobal.max_execute_rows`` to keep a
         large query from exhausting worker memory.
         """
-        from ai.common.database.tx_registry import shape_execute_result, to_sqlalchemy_text
-
         try:
-            with self.IGlobal.engine.begin() as conn:
-                clause, binds = to_sqlalchemy_text(query, params)
-                result = conn.execute(clause, binds)
-                shaped = shape_execute_result(result, self.IGlobal.max_execute_rows, row_mode)
-                if shaped is None:
-                    # Raise inside the transaction so it rolls back; returning
-                    # None here would let an overflowing write commit anyway.
-                    error(f'EXECUTE query exceeded max_execute_rows={self.IGlobal.max_execute_rows}')
-                    raise RuntimeError(f'EXECUTE query exceeded max_execute_rows={self.IGlobal.max_execute_rows}')
-                return shaped
+            # The pipe's connection decides: the open transaction, or a unit of the statement's own
+            return self._pipeConnection().execute(query, params, row_mode, self.IGlobal.max_execute_rows)
 
         except Exception as e:
             # Both driver shapes, and nothing else. `_isDbFailure` carries the
@@ -1101,8 +1301,14 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
             # raises, whose raw text (server stack trace and the statement
             # fragment at the error position included) used to go straight to
             # the caller. Anything else is re-raised untouched -- the
-            # max_execute_rows `RuntimeError` raised above most of all, whose
-            # wording and rollback callers depend on.
+            # max_execute_rows `RuntimeError` above all, whose wording and
+            # rollback callers depend on.
+            #
+            # The recovery policy after a failure inside a transaction is NOT
+            # appended to this message, so a failure reads with the same bytes
+            # inside a transaction and outside one. It is stated in the
+            # `execute` tool description instead (`_transactionPolicy`), which
+            # every agent reads before calling, and in the node READMEs.
             if not _isDbFailure(e):
                 raise
             error(f'Error executing raw SQL query: {e}')
@@ -1137,17 +1343,23 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
     # ------------------------------------------------------------------
 
     def writeQuestions(self, question: Question) -> None:
-        """Handle an incoming question: translate to SQL, execute, and emit results."""
-        question_text = question.questions[0].text if question.questions else None
+        """Handle an incoming question: translate to SQL, execute, and emit results.
 
+        Refused while a transaction is open on this pipe (``_buildSQLQuery``): the refusal reaches the text and
+        answers lanes, or fails the question when neither is wired, like any message the node writes.
+        """
+        # Step 1: a question with no text has nothing to translate
+        question_text = question.questions[0].text if question.questions else None
         if not question_text:
             warning('No question text provided.')
             return
 
+        # Step 2: the lanes decide where a result, or a failure, is written
         lanes = self.instance.getListeners()
 
         try:
-            # Ask the LLM to translate the natural-language question into SQL.
+            # Ask the LLM to translate the natural-language question into SQL; refused first while a transaction
+            # is open on this pipe
             query_json = self._buildSQLQuery(question_text)
             sql_query = query_json.get('query')
             is_valid_query = parse_bool(query_json.get('isValid', False))
@@ -1179,7 +1391,7 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
             # written here reach the caller either way; any other exception text can
             # carry the LLM's reply or a provider's internals, so it stays in the log.
             error(f'Error handling question: {e}')
-            written_here = isinstance(e, (_QuestionFailed, MissingLlmError))
+            written_here = isinstance(e, (_QuestionFailed, MissingLlmError, GeneratedQueryInTransactionError))
             if 'text' not in lanes and 'answers' not in lanes:
                 if written_here:
                     raise
@@ -1265,23 +1477,142 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
     # Data insertion
     # ------------------------------------------------------------------
 
+    def _createTableIfMissing(
+        self, db: PipeConnection, items: List[Dict[str, Any]]
+    ) -> Optional[Dict[str, Tuple[str, str]]]:
+        """Create the configured table from the batch's shape when it does not exist yet.
+
+        - Outside a transaction the check and the DDL are one unit of the pipe's own, committed before the new
+          column map is published to every caller of this configuration. It is published under the reflection
+          lock, and only over the map that was published before the DDL: when another caller published one since
+          (a ``refresh_schema``, whose walk may have read the table before the DDL or after it), the map is emptied
+          instead, and the batch rebuilds it from the table as it is.
+        - Inside the pipe's open transaction the check sees the transaction's own tables (one it created counts).
+          Where DDL is transactional (PostgreSQL, SQLite) the table is created inside the transaction, in a
+          savepoint, and its map is returned for this batch alone: the table is the transaction's until it
+          commits and goes if it is rolled back, so it is never published. Where DDL would commit the caller's
+          transaction (MySQL, MariaDB) the table is created on a connection of the node's own, committed by
+          itself, and its map is published.
+        - A CREATE TABLE that fails because the table exists by then (another pipe of this configuration created it
+          after this batch looked) is no failure: the batch inserts into that table with the columns read from it,
+          and publishes nothing, since it created nothing.
+
+        Whether a transaction is open is read inside the work, under the pipe connection's lock: a ``begin`` from
+        another thread lands either before the work (which then joins it) or after it, never between the read and
+        the DDL.
+
+        Args:
+            db: The pipe's connection.
+            items: The batch, whose rows decide the columns and their types.
+
+        Returns:
+            The column map for this batch alone: of the new table when it was created inside the caller's
+            transaction, or of the table another pipe created after this batch looked. None when the table already
+            existed or its map was published.
+
+        Raises:
+            RuntimeError: The table does not exist and could not be created.
+        """
+        table = self.IGlobal.table
+        try:
+            with db.work() as conn:
+                # Step 1: whether this work joined a transaction, read where the work runs; then a table that
+                # exists, as this pipe's work sees it, needs nothing
+                joined = db.joins_transaction
+                if self.IGlobal._tableExists(conn, table):
+                    return None
+                debug(f'Table "{table}" does not exist. Creating it from data structure...')
+
+                # Step 2: the map published before the DDL, which alone the new map may replace (step 6); then the
+                # DDL runs where it leaves the caller's transaction as it was: on a connection of the node's own
+                # where it would commit that transaction, otherwise in the work opened above
+                published = self.IGlobal.schema
+                in_transaction = joined and not self.IGlobal._ddl_ends_transaction(conn)
+                if joined and not in_transaction:
+                    with self.IGlobal.engine.connect() as own:
+                        created = self.IGlobal._createTableFromData(own, table, items)
+                        if created is not None:
+                            own.commit()
+                else:
+                    created = self.IGlobal._createTableFromData(conn, table, items)
+
+                # Step 3: a CREATE that created nothing undoes the work begun above (on PostgreSQL its failure
+                # aborted that work)
+                if created is None:
+                    raise _TableNotCreated()
+        except _TableNotCreated:
+            # Step 4: the table may exist all the same, created by another pipe after this one looked: its columns
+            # are read here, after the failed work was undone and inside the caller's transaction when one is open,
+            # and bound by this batch alone; a table that still does not exist fails the batch
+            with db.discarded() as conn:
+                columns = self.IGlobal._getTableSchema(conn, table, publish=False)
+            if not columns:
+                error(f'Failed to create table "{table}". Please create it manually before running the pipeline.')
+                raise RuntimeError(f'Table "{table}" does not exist and could not be created automatically.') from None
+            return {name: (col_type, '') for name, col_type in columns}
+
+        # Step 5: a table the caller's transaction holds keeps its map to this batch
+        if in_transaction:
+            return created
+        # Step 6: a committed one is published in one assignment, under the lock refresh_schema publishes under,
+        # unless a map was published since the DDL. Such a map may come from a walk that read the table after the
+        # DDL, or from one that read it before (the table dropped and created again meanwhile) and published after,
+        # and the two cannot be told apart; the map is emptied instead, so this batch's rebuild in _insertBatch
+        # reads the table as it is now, after the DDL and any change made since
+        with self._reflectLock():
+            self.IGlobal.schema = created if self.IGlobal.schema is published else {}
+        debug(f'Successfully created table "{table}" from data structure.')
+        return None
+
     def _insertData(self, items: List[Dict[str, Any]]) -> None:
-        """Insert rows into the database table, auto-creating it if needed."""
+        """Insert rows into the database table on this pipe's connection, auto-creating it if needed.
+
+        Outside a transaction the batch is a unit of its own, committed when every row of it is in. Inside the
+        pipe's open transaction it joins it: the rows are part of the transaction (gone if the caller rolls it
+        back), and the batch runs in a savepoint, so a row the database refuses undoes the batch alone, as far as
+        the database can roll it back (a table that does not roll back, such as MySQL's MyISAM, keeps a write). A
+        missing table is then created inside the transaction too, where DDL is transactional (PostgreSQL,
+        SQLite); where DDL would commit the caller's transaction (MySQL, MariaDB) it is created on a connection
+        of the node's own, committed by itself. The shared column map is published from committed state only:
+        never from a table or a column the caller's open transaction alone can see.
+
+        The batch holds the pipe's connection from its table check to its insert (``PipeConnection.held``): another
+        call on the pipe (a ``begin``, an ``ALTER TABLE``, a commit) lands before the batch or after it, never
+        between the column read, the reflection the statement is built from and the insert.
+
+        Raises:
+            TransactionAbortedError: The pipe's transaction was already aborted; nothing runs in it.
+        """
+        # Step 1: nothing to insert, nothing to connect
         if not items:
             debug('No items to insert.')
             return
 
-        # Auto-create the table from the incoming data shape if it doesn't exist.
-        if not self.IGlobal._tableExists(self.IGlobal.table):
-            debug(f'Table "{self.IGlobal.table}" does not exist. Creating it from data structure...')
-            if not self.IGlobal._createTableFromData(self.IGlobal.table, items):
-                error(
-                    f'Failed to create table "{self.IGlobal.table}". Please create it manually before running the pipeline.'
-                )
-                raise RuntimeError(
-                    f'Table "{self.IGlobal.table}" does not exist and could not be created automatically.'
-                )
-            debug(f'Successfully created table "{self.IGlobal.table}" from data structure.')
+        # Step 2: the pipe's connection, held across every step of the batch, so the columns the batch binds are
+        # the columns of the table its statement meets on this pipe
+        db = self._pipeConnection()
+        with db.held():
+            self._insertBatch(db, items)
+
+    def _insertBatch(self, db: PipeConnection, items: List[Dict[str, Any]]) -> None:
+        """Insert one batch of rows on the pipe's connection, which the caller holds across every step of it.
+
+        Each scope below still reads whether a transaction is open where it acts on the answer; with the pipe
+        held, only a ``begin`` that landed before the batch can be one it sees.
+
+        Args:
+            db: The pipe's connection, held by the caller (``PipeConnection.held``).
+            items: The rows, at least one.
+
+        Raises:
+            TransactionAbortedError: The pipe's transaction was already aborted; nothing runs in it.
+        """
+        # Auto-create the table from the incoming data shape if it doesn't
+        # exist. Outside a transaction the DDL is a unit of its own, committed
+        # before the column map that names the table is published to the other
+        # callers; inside one the check sees the transaction's own tables, and
+        # a table created in it keeps its map to this batch
+        batch_schema = self._createTableIfMissing(db, items)
 
         # Fetch the schema if it wasn't populated at startup (e.g. the table
         # was just created above, or beginGlobal found no table), then take a
@@ -1289,8 +1620,9 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
         #
         # The check, the rebuild and the snapshot are one critical section.
         # The map is empty at task start, after `beginGlobal` found no table,
-        # and after a `refresh_schema` whose walk did not find the configured
-        # table, so at runtime a second insert can arrive while the first is
+        # after a `refresh_schema` whose walk did not find the configured
+        # table, and after an auto-create another publish overtook (above),
+        # so at runtime a second insert can arrive while the first is
         # reflecting, and the state it would observe is wrong: a map still
         # being built silently drops the columns not yet added.
         #
@@ -1298,8 +1630,9 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
         # that matter and they are different: binding it to a local is what
         # stops a `refresh_schema` arriving mid-batch from swapping the map the
         # per-row loop below is walking (every publisher REBINDS
-        # `IGlobal.schema` -- `_getTableSchema` and `_createTableFromData` both
-        # assign a map they finished building, so nothing mutates the live one
+        # `IGlobal.schema` -- `_getTableSchema`, and the auto-create above with
+        # the map `_createTableFromData` returns, both assign a map that is
+        # already whole, so nothing mutates the live one
         # in place today), and copying it is what keeps that true if a future
         # publisher ever fills a map in place again, which is exactly the bug
         # both publishers were fixed for. The copy is a handful of tuples.
@@ -1316,32 +1649,69 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
         # process-wide: the waiting was on OTHER nodes' reflections. `reflect_lock`
         # is per-IGlobal, so the only thing this batch can queue behind is this
         # node's own refresh or rebuild, which it genuinely must not read past.
+        # It queues holding its own pipe (`_insertData` holds it across the
+        # batch), so that pipe's other calls wait with it; the lock is always
+        # taken inside a held pipe, never around one, and `refresh_schema`
+        # never waits for a pipe, so neither can wait on the other.
         #
         # The lock is released before the Table reflection and before the
         # INSERT. Neither reads `IGlobal.schema` and both are slow.
+        #
+        # A table the caller's open transaction created, or one another pipe
+        # created after this batch looked, brought its own map (`batch_schema`),
+        # never published; nothing is read for it here.
+        #
+        # Inside the caller's transaction the batch binds the columns the
+        # transaction sees, read through this pipe's connection, whatever the
+        # shared map holds: a column the transaction added (ALTER TABLE before
+        # the insert) is in no committed map, and `refresh_schema` reads
+        # through a connection of its own, so the shared map would drop the
+        # row's value for it. That read publishes nothing.
+        #
+        # Whether a transaction is open is read inside the read's own scope,
+        # under the pipe connection's lock, and that one answer decides both
+        # whether to read and whether to publish: a begin that landed before
+        # the batch (and a table change made in it) is seen here, so the
+        # transaction's uncommitted columns never reach the shared map. The
+        # pipe is held from here to the insert, so the transaction cannot
+        # begin, end or change the table between this read and the INSERT.
         with self._reflectLock():
-            if not self.IGlobal.schema:
-                # `_getTableSchema` publishes the map it builds, in one
-                # assignment once the walk is complete, and returns the same
-                # columns as pairs. Rebuilding `IGlobal.schema` from those
-                # pairs here produced the identical key set with the reflected
-                # column comment blanked to '' -- a second publisher for no
-                # gain, since this map is only ever read by key. `refresh_schema`
-                # does publish exactly that comment-less shape, out of its own
-                # walk, which is fine for a map read by key; what this block
-                # avoids is a THIRD publisher, running on every batch.
-                if not self.IGlobal._getTableSchema(self.IGlobal.table):
-                    error(f'Unable to retrieve schema for table "{self.IGlobal.table}"')
-                    raise RuntimeError(f'Table "{self.IGlobal.table}" schema could not be retrieved.')
-            schema = dict(self.IGlobal.schema)
+            if batch_schema is None:
+                with db.discarded() as conn:
+                    in_transaction = db.joins_transaction
+                    if in_transaction or not self.IGlobal.schema:
+                        # `_getTableSchema` publishes the map it builds, in one
+                        # assignment once the walk is complete, and returns the
+                        # same columns as pairs. Rebuilding `IGlobal.schema` from
+                        # those pairs here produced the identical key set with
+                        # the reflected column comment blanked to '' -- a second
+                        # publisher for no gain, since this map is only ever
+                        # read by key. `refresh_schema` does publish exactly
+                        # that comment-less shape, out of its own walk, which is
+                        # fine for a map read by key; what this block avoids is
+                        # a THIRD publisher, running on every batch. Inside a
+                        # transaction it reads what the transaction sees and
+                        # publishes nothing, so the shared map is only ever
+                        # committed state, and this batch takes the map it read.
+                        rebuilt = self.IGlobal._getTableSchema(conn, self.IGlobal.table, publish=not in_transaction)
+                        if not rebuilt:
+                            error(f'Unable to retrieve schema for table "{self.IGlobal.table}"')
+                            raise RuntimeError(f'Table "{self.IGlobal.table}" schema could not be retrieved.')
+                        if in_transaction:
+                            batch_schema = {name: (col_type, '') for name, col_type in rebuilt}
+            schema = dict(batch_schema if batch_schema is not None else self.IGlobal.schema)
 
         metadata = MetaData()
-        engine = self.IGlobal.engine
 
         # Reflect the live table definition so SQLAlchemy knows the exact
-        # column set and types when building the INSERT statement.
+        # column set and types when building the INSERT statement, through this
+        # pipe's connection (the read it begins ends with the block; inside a
+        # transaction it sees the transaction's tables and leaves it as it was).
+        # No call on the pipe runs between the column read above, this
+        # reflection and the INSERT: the batch holds the pipe across all three.
         try:
-            table = SQLTable(self.IGlobal.table, metadata, autoload_with=engine)
+            with db.discarded() as conn:
+                table = SQLTable(self.IGlobal.table, metadata, autoload_with=conn)
         except NoSuchTableError:
             error(
                 f'Table "{self.IGlobal.table}" does not exist in database "{self.IGlobal.database}". Please create it manually before running the pipeline.'
@@ -1396,9 +1766,9 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
         # Build the list of row dicts, mapping incoming keys to schema column
         # names with case-insensitive matching. Nothing here refuses a row: the
         # node decides only what it must not BIND, and the database decides
-        # what it will accept. Every run of the batch shares one
-        # `engine.begin()` below, so a row the database refuses rolls the whole
-        # batch back and leaves no row of it behind.
+        # what it will accept. Every run of the batch shares one unit of work
+        # below, so a row the database refuses rolls the whole batch back, as
+        # far as the database can (a table that does not roll back keeps a write).
         insert_values = []
         for item in items:
             if not isinstance(item, dict):
@@ -1479,8 +1849,9 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
             # group CONTIGUOUS rows that share a key set. Contiguous rather than
             # gathered: a generated id follows insertion order, and reordering
             # the batch would hand the caller ids in an order their rows never
-            # had. Every run shares one engine.begin(), so the batch stays
-            # all-or-nothing exactly as a single executemany was.
+            # had. Every run shares one piece of work on this pipe's connection
+            # (a unit of its own, or a savepoint of the open transaction), so
+            # the batch rolls back as one, as a single executemany did.
             runs: List[List[Dict[str, Any]]] = []
             previous_keys = None
             for values in insert_values:
@@ -1491,7 +1862,7 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
                 runs[-1].append(values)
 
             try:
-                with self.IGlobal.engine.begin() as conn:
+                with db.work() as conn:
                     for run in runs:
                         if run[0]:
                             conn.execute(insert(table), run)
@@ -1507,8 +1878,11 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
                             conn.execute(insert(table))
                 debug(f"Inserted {len(insert_values)} records into '{self.IGlobal.table}' in {len(runs)} run(s).")
             except Exception as e:
-                # The context manager has already rolled back every run of the
-                # batch; nothing of it is written. The full exception --
+                # The work has already rolled back every run of the batch, as
+                # far as the database can roll it back (a table that does not
+                # roll back, such as MySQL's MyISAM, keeps what was written),
+                # and inside a transaction only the batch: the caller's earlier
+                # writes stay. The full exception --
                 # statement echo and bound values included -- goes to the server
                 # log, and the caller gets the driver's own sentence through the
                 # same formatter the `execute` tool uses. That matters more now

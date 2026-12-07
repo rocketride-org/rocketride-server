@@ -28,6 +28,16 @@
 //-----------------------------------------------------------------------------
 #include "azure.hpp"
 
+// The transport a CA bundle is trusted through: the platform's own
+#if ROCKETRIDE_PLAT_WIN
+#include <azure/core/http/win_http_transport.hpp>
+#else
+#include <azure/core/http/curl_transport.hpp>
+#endif
+
+#include <fstream>
+#include <sstream>
+
 namespace engine::store::filter::azure {
 
 //-------------------------------------------------------------------------
@@ -63,36 +73,275 @@ Error IFilterEndpoint::beginEndpoint(OPEN_MODE openMode_) noexcept {
     // at all
     if (m_blobConfig.deleted) return {};
 
-    // https for ssl connection
-    auto account = _fmt("https://{}.{}", m_blobConfig.accountName,
-                        m_blobConfig.endpointSuffix);
+    // The connection, through the egress proxy: its URL, the label and the
+    // engine's token. With none there is no client: never around the proxy.
+    // A save or a pipeline validation opens the node in CONFIG mode, where
+    // the server has resolved no credential and the engine may have no
+    // proxy: it checks the settings only (validateConfig is syntax only)
+    // and builds no client, so no request can leave
+    if (openMode_ != OPEN_MODE::CONFIG) {
+        auto credential = egress::nodeCredential(config);
+        if (!credential) return credential.ccode();
 
-    std::shared_ptr<Azure::Storage::StorageSharedKeyCredential>
-        sharedKeyCredential(new Azure::Storage::StorageSharedKeyCredential(
-            m_blobConfig.accountName, m_blobConfig.accountKey));
+        auto options = clientOptions(*credential);
+        if (!options) return options.ccode();
 
-    m_client.m_blobServiceClient.reset(
-        new Azure::Storage::Blobs::BlobServiceClient(account,
-                                                     sharedKeyCredential));
+        if (ccode = callAndCatch(_location, "Creating the Blob client", [&]() {
+                m_client.m_blobServiceClient =
+                    std::make_shared<Azure::Storage::Blobs::BlobServiceClient>(
+                        credential->url, *options);
+            }))
+            return ccode;
+    }
 
-    // update the include and exclude paths
+    // Prefix the include and exclude paths with the account label, as
+    // processPath reads them: /<account>/<container>/...
     {
-        const auto applyAccountName = localfcn(TextView sectionName) {
-            LOGT("Modifying {} to include account name {}", sectionName,
-                 m_blobConfig.accountName);
+        const auto applyAccount = localfcn(TextView sectionName) {
+            LOGT("Prefixing {} with the account label {}", sectionName,
+                 m_blobConfig.account);
 
             auto &paths = config.serviceConfig[sectionName];
             for (auto &path : paths) {
-                path["path"] = _tj(m_blobConfig.accountName + "/" +
-                                   path["path"].asString());
+                // A path string (the server's form) becomes {path} in
+                // place, so every later reader sees an object
+                path = ap::file::Selections::selectionItem(path);
+                path["path"] =
+                    _tj(m_blobConfig.account + "/" + path["path"].asString());
             }
         };
 
-        applyAccountName("include"_tv);
-        applyAccountName("exclude"_tv);
+        applyAccount("include"_tv);
+        applyAccount("exclude"_tv);
     }
 
     return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Adds the label and the engine's token to every request, which go
+///		to the proxy's /h/azure_blob prefix only (the client's one base
+///		URL): the proxy writes x-ms-date and the Shared Key signature. The
+///		token is never logged: the SDK's log policy names only the
+///		headers it allows, and these are not among them
+//-------------------------------------------------------------------------
+class EgressHeaders final : public Azure::Core::Http::Policies::HttpPolicy {
+public:
+    EgressHeaders(Text label, Text token) noexcept
+        : m_label(_mv(label)), m_token(_mv(token)) {}
+
+    std::unique_ptr<Azure::Core::Http::RawResponse> Send(
+        Azure::Core::Http::Request &request,
+        Azure::Core::Http::Policies::NextHttpPolicy next,
+        const Azure::Core::Context &context) const override {
+        request.SetHeader(egress::CredentialHeader, m_label);
+        request.SetHeader(egress::EngineHeader, m_token);
+
+        // The binding the request is made for, read as it is sent (R396):
+        // the one current on this thread; NoBinding for engine-level work,
+        // so the request always names a binding part (it is hooked)
+        request.SetHeader(egress::BindingHeader, egress::sentBinding());
+        auto response = next.Send(request, context);
+
+        // A failure the SDK cannot read as a storage error must not become
+        // another exception: the proxy's refusal is JSON of its own
+        // ({error, message}, which the SDK reads as {error: {code}}), and a
+        // HEAD's failure has no body to parse at all. Read as plain text,
+        // the SDK raises a StorageException with the status and headers
+        // intact, which providerNotFound and requestError classify by the
+        // status and x-rr-proxy alone
+        if (response && static_cast<int>(response->GetStatusCode()) >= 300 &&
+            (response->GetHeaders().count(ProxyRefusalHeader) != 0 ||
+             response->GetBody().empty()))
+            response->SetHeader("Content-Type", "text/plain");
+        return response;
+    }
+
+    std::unique_ptr<Azure::Core::Http::Policies::HttpPolicy> Clone()
+        const override {
+        return std::make_unique<EgressHeaders>(*this);
+    }
+
+private:
+    Text m_label;
+    Text m_token;
+};
+
+//-------------------------------------------------------------------------
+/// @details
+///		Every certificate of a PEM bundle: the blocks as PEM text (the form
+///		libcurl's CURLOPT_CAINFO_BLOB takes) and each one's base64 body (the
+///		form WinHTTP's expected roots take). A bundle of several is normal
+///		(a chain, or more than one root), so each is trusted; one with no
+///		block, or a block with no body, is refused, since it would set no
+///		root at all and the client would trust the system's roots in place
+///		of the proxy's CA (R344 A11)
+///	@param[in]	path
+///		The CA bundle's path
+//-------------------------------------------------------------------------
+struct PemBundle {
+    std::string pem;
+    std::vector<std::string> bodies;
+};
+
+static ErrorOr<PemBundle> pemCertificates(TextView path) noexcept {
+    const std::string Begin = "-----BEGIN CERTIFICATE-----";
+    const std::string End = "-----END CERTIFICATE-----";
+
+    std::ifstream file{std::string{path.data(), path.size()}, std::ios::binary};
+    if (!file)
+        return APERR(Ec::InvalidParam,
+                     "The egress proxy's CA bundle cannot be read");
+    std::stringstream content;
+    content << file.rdbuf();
+    const auto text = content.str();
+
+    PemBundle bundle;
+    for (auto begin = text.find(Begin); begin != std::string::npos;
+         begin = text.find(Begin, begin + Begin.size())) {
+        // A block with no end is a damaged bundle, never the certificates
+        // before it alone: a trust set cut short is refused (CodeRabbit)
+        const auto end = text.find(End, begin);
+        if (end == std::string::npos)
+            return APERR(Ec::InvalidParam,
+                         "The egress proxy's CA bundle holds a certificate "
+                         "with no END CERTIFICATE line");
+
+        std::string body;
+        for (auto at = begin + Begin.size(); at < end; ++at)
+            if (!std::isspace((unsigned char)text[at])) body += text[at];
+        if (body.empty())
+            return APERR(Ec::InvalidParam,
+                         "The egress proxy's CA bundle holds no certificate");
+
+        bundle.pem += text.substr(begin, end + End.size() - begin) + "\n";
+        bundle.bodies.push_back(_mv(body));
+    }
+    if (bundle.bodies.empty())
+        return APERR(Ec::InvalidParam,
+                     "The egress proxy's CA bundle holds no certificate");
+    return bundle;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		The Blob client's options for the proxy: the egress headers on
+///		every request, every proxy off (so libcurl ignores the engine's
+///		HTTPS_PROXY: the server's own proxy, inherited, until E8 (R77)
+///		points it at the CONNECT listener), TLS
+///		verification on (the SDK's default, never turned off) with the
+///		proxy's CA under k8s, and a retry policy that never retries the
+///		proxy's 400 or 403 refusal
+///	@param[in]	credential
+///		The node's credential
+//-------------------------------------------------------------------------
+ErrorOr<Azure::Storage::Blobs::BlobClientOptions>
+IFilterEndpoint::clientOptions(
+    const egress::NodeCredential &credential) noexcept {
+    using Azure::Core::Http::HttpStatusCode;
+
+    Azure::Storage::Blobs::BlobClientOptions options;
+    options.PerOperationPolicies.emplace_back(
+        std::make_unique<EgressHeaders>(credential.label, credential.token));
+
+    // MUST (E5): an empty proxy disables every proxy, the environment's
+    // included, on libcurl and WinHTTP alike
+    options.Transport.HttpProxy = std::string{};
+
+    // The hop is TLS under k8s: trust every certificate of the proxy's CA
+    // bundle. TransportOptions.ExpectedTlsRootCertificate holds one, so the
+    // platform's own transport is built with them all, its proxy off as
+    // HttpProxy = "" sets it (libcurl: an empty proxy; WinHTTP: no system
+    // proxy and none named)
+    if (credential.ca) {
+        auto bundle = pemCertificates(credential.ca);
+        if (!bundle) return bundle.ccode();
+        // A transport of its own takes no TransportOptions beside it
+        // (azure-core aborts, transport_policy.cpp): its proxy setting is
+        // the transport's, below
+        options.Transport.HttpProxy.Reset();
+#if ROCKETRIDE_PLAT_WIN
+        Azure::Core::Http::WinHttpTransportOptions transport;
+        transport.ExpectedTlsRootCertificates = _mv(bundle->bodies);
+        options.Transport.Transport =
+            std::make_shared<Azure::Core::Http::WinHttpTransport>(transport);
+#else
+        Azure::Core::Http::CurlTransportOptions transport;
+        transport.Proxy = std::string{};
+        transport.SslOptions.PemEncodedExpectedRootCertificates =
+            _mv(bundle->pem);
+        options.Transport.Transport =
+            std::make_shared<Azure::Core::Http::CurlTransport>(transport);
+#endif
+    }
+
+    // The SDK's own retries, named here so a refusal is never among them:
+    // a 400 or 403 from the proxy is final, so it fails at once
+    options.Retry.MaxRetries = 3;
+    options.Retry.StatusCodes = {
+        HttpStatusCode::RequestTimeout,      HttpStatusCode::TooManyRequests,
+        HttpStatusCode::InternalServerError, HttpStatusCode::BadGateway,
+        HttpStatusCode::ServiceUnavailable,  HttpStatusCode::GatewayTimeout};
+    return options;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Whether a failed request says the blob itself is gone. Azure names
+///		a 404's cause in x-ms-error-code, a HEAD's included (the SDK reads
+///		it into ErrorCode): BlobNotFound is the blob gone, ContainerNotFound
+///		(or any other code) is not. A 404 with no code is decided by the
+///		container: one GetProperties per container for the endpoint's
+///		life, cached, and only a container that answered is there. Any
+///		doubt reads as not gone, so the caller reports an error
+///	@param[in]	failure
+///		The SDK's exception
+///	@param[in]	container
+///		The blob's container
+//-------------------------------------------------------------------------
+bool IFilterEndpoint::blobGone(
+    const Azure::Core::RequestFailedException &failure,
+    const Azure::Storage::Blobs::BlobContainerClient &container) noexcept {
+    // The storage account's own 404, never the proxy's
+    if (!providerNotFound(failure)) return false;
+
+    // Its code, when it gave one
+    if (failure.ErrorCode == "BlobNotFound") return true;
+    if (!failure.ErrorCode.empty()) return false;
+
+    // No code: the blob is gone only if its container is there
+    std::string key;
+    try {
+        key = container.GetUrl();
+    } catch (...) {
+        return false;
+    }
+    {
+        auto lock = m_lock.lock();
+        auto known = m_containerThere.find(key);
+        if (known != m_containerThere.end()) return known->second;
+    }
+
+    bool there = false;
+    bool decided = false;
+    try {
+        // GET /<container>?restype=container: the azure_blob type allows a
+        // listed container's GET and HEAD with restype=container
+        container.GetProperties();
+        there = decided = true;
+    } catch (const Azure::Core::RequestFailedException &probe) {
+        // Only the account's own 404 decides the container is not there; a
+        // refusal or a failure decides nothing, and is asked again
+        decided = providerNotFound(probe);
+    } catch (...) {
+    }
+
+    if (decided) {
+        auto lock = m_lock.lock();
+        m_containerThere[key] = there;
+    }
+    return there;
 }
 
 //-----------------------------------------------------------------
@@ -100,12 +349,28 @@ Error IFilterEndpoint::beginEndpoint(OPEN_MODE openMode_) noexcept {
 ///		Make static, finalized configs
 //-----------------------------------------------------------------
 Error IFilterEndpoint::getConfigSubKey(Text &key) noexcept {
-    if (config.serviceMode == SERVICE_MODE::SOURCE) {
-        key = _ts(m_blobConfig.accountName, "/", m_blobConfig.endpointSuffix);
-    } else {
-        key = _ts(m_blobConfig.accountName, "/", m_blobConfig.endpointSuffix,
-                  "/", config.storePath);
+    // A converted node keeps its old key (O14/A9), as the old node made it
+    // (blob.cpp:102-109 @ a4a7e1e2c2): the account name and endpoint suffix
+    // the server passed, and a target's store path after them. Every object
+    // URL stays what it was
+    if (m_blobConfig.stateKey) {
+        if (config.serviceMode == SERVICE_MODE::SOURCE)
+            key = m_blobConfig.stateKey;
+        else
+            key = _ts(m_blobConfig.stateKey, "/", config.storePath);
+        return {};
     }
+
+    // The account label and the node the credential names: the account
+    // and its endpoint suffix are the connection's now, which the engine
+    // never sees, so two nodes on one label still key two endpoints. Not
+    // the whole label: its control part is a new id for every control, and
+    // would re-key the endpoint on every start
+    key = m_blobConfig.account;
+    if (m_blobConfig.credentialNode)
+        key = _ts(key, "/", m_blobConfig.credentialNode);
+    if (config.serviceMode != SERVICE_MODE::SOURCE)
+        key = _ts(key, "/", config.storePath);
     return {};
 }
 
@@ -160,8 +425,31 @@ ErrorOr<Path> IFilterEndpoint::processPath(
         return APERR(Ec::InvalidParam,
                      "Expecting Azure container name in the path");
     }
+    // An object path names this node's account label first
+    if (type == PATH_PROCESSING_TYPE::ACCOUNT_AND_CONTAINER &&
+        Text(path[0]) != m_blobConfig.account) {
+        MONERR(error, Ec::InvalidParam,
+               "The path does not start with this node's account label");
+        return APERR(Ec::InvalidParam,
+                     "The path does not start with this node's account label");
+    }
+
     // container is in first/second position, everything else is a path
     auto containerName = path[_cast<uint32_t>(type) - 1];
+
+    // Only a container the node lists: a request for any other would ask
+    // the proxy for access its connection was never asked to allow, so it
+    // never leaves
+    if (!m_blobConfig.lists(Text(containerName))) {
+        MONERR(error, Ec::InvalidParam,
+               "The container is not one this node lists:", containerName);
+        return APERR(
+            Ec::InvalidParam,
+            "The container is not one this node lists:", containerName);
+    }
+
+    if (!m_client.m_blobServiceClient)
+        return APERR(Ec::InvalidParam, "The Blob client is not created");
 
     Error ccode = callAndCatch(_location, "Processing path", [&]() -> Error {
         LOGT("Checking existence of Azure object '{}'", containerName);

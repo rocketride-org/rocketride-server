@@ -26,8 +26,6 @@ Public surface:
 - ``colorize_depth``, ``decode_ndarray``, ``encode_ndarray``, ``image_to_bytes``
   — image/ndarray (de)serialization helpers.
 - ``validate_public_url`` — reject non-public/SSRF-prone URLs.
-- ``LoaderCache`` — the module-scope cache of model handles keyed by model id,
-  shared by the controls holding them and dropped by the last (plan 4.1 rule 1).
 - ``stub_matplotlib_pyplot``, ``register_debugger_thread`` — process-wide hooks
   node code may not perform itself (plan 4.3: no ``sys.modules`` of another package).
 - ``resolve_public_addresses``, ``pinned_session`` — DNS-pinned HTTP to
@@ -41,7 +39,7 @@ Public surface:
 Implementations live in submodules (``string_utils``, ``content_blocks``,
 ``tool_args``,
 ``config_utils``, ``agent_tools``, ``file_utils``, ``cuda_utils``, ``hardware``,
-``http_retry``, ``image_utils``, ``url_utils``, ``loader_cache``, ``process_hooks``,
+``http_retry``, ``image_utils``, ``url_utils``, ``process_hooks``,
 ``pinned_http``, ``url_policy``); this package re-exports them so
 the canonical import path is ``from ai.common.utils import <name>``.
 """
@@ -53,7 +51,6 @@ from .file_utils import decode_data_url, guess_filename
 from .cuda_utils import pick_torch_device, pick_torch_dtype, resolve_pipeline_device
 from .hardware import check_hardware, parse_hardware_requirement, probe_hardware
 from .http_retry import get_with_retry, post_with_retry
-from .loader_cache import LoaderCache
 from .image_utils import (
     colorize_depth,
     decode_ndarray,
@@ -86,7 +83,6 @@ __all__ = [
     'HostResolutionError',
     'canonicalize_url',
     'check_allow_pattern',
-    'LoaderCache',
     'colorize_depth',
     'check_hardware',
     'config_int',

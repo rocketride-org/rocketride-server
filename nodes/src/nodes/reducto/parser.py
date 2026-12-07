@@ -22,7 +22,44 @@
 # =============================================================================
 
 from typing import Any, Dict, Mapping, Optional, List
+
+import httpx
 from rocketlib import debug
+
+from ai.egress.client import PLACEHOLDER_KEY, proxy_refusal
+
+#: Each request's timeout: reductoai 0.27's own default (DEFAULT_TIMEOUT), one hour with five seconds to connect.
+REQUEST_TIMEOUT = httpx.Timeout(timeout=3600, connect=5.0)
+
+
+def failure_reason(error: BaseException) -> str:
+    """
+    Why a parse failed, in words a person reads: the egress proxy's own reason, Reducto's status, or the failure's kind.
+
+    Never the error's own text: an SDK error can quote the request it was
+    sent with (the proxy's address among it), and a person can act on none of that.
+
+    Args:
+        error: What the SDK (or the upload) raised. The SDK's errors carry
+            ``response`` and ``status_code`` (``reducto.APIStatusError``);
+            its timeouts and connection errors are named by their class.
+
+    Returns:
+        A short phrase.
+    """
+    response = getattr(error, 'response', None)
+    refused = proxy_refusal(response)
+    if refused:
+        return f'the egress proxy refused it: {refused}'
+    status = getattr(error, 'status_code', None) or getattr(response, 'status_code', None)
+    if isinstance(status, int):
+        return f'Reducto answered HTTP {status}'
+    name = type(error).__name__
+    if 'Timeout' in name:
+        return 'Reducto did not answer in time'
+    if 'Connection' in name:
+        return 'Reducto could not be reached'
+    return name
 
 
 class Parser:
@@ -34,24 +71,46 @@ class Parser:
     - Table detection and parsing
     """
 
-    def __init__(self, provider: str, config: Mapping, bag: Dict[str, Any]):
-        """Initialize the Reducto parser with provider, the resolved config, and bag.
+    def __init__(self, provider: str, bag: Dict[str, Any], credential: Any, http_client: Any):
+        """Initialize the Reducto parser on the control's connection at the egress proxy.
 
         The mode and its options are each call's: ``parse`` takes the call's
-        settings, so one parser (one API key) serves every call.
+        settings, so one parser (one connection) serves every call.
 
         Args:
             provider: The provider identifier
-            config: The control's resolved node config (api_key)
             bag: Shared resource bag from the endpoint
+            credential: The node's connection at the proxy (``self.server.credential()``)
+            http_client: The control's httpx client carrying the proxy's hooks
+                (``ai.egress.sdk.sdk_http_client``), shared by every parse's client
         """
         # Store the bag explicitly
         self.bag = bag
 
-        # The account key; a client is created per parse from it
-        self._api_key = config['api_key']
+        # The connection's URL at the proxy and the client the SDK sends through; no key is in either
+        self._credential = credential
+        self._http_client = http_client
 
-        debug(f'Reducto Parser initialized, api_key: {"set" if self._api_key else "not set"}')
+        debug('Reducto Parser initialized on its connection')
+
+    def _client(self) -> Any:
+        """A Reducto client on the connection: its proxy URL, a placeholder key, the proxy's httpx client.
+
+        The explicit base URL beats REDUCTO_BASE_URL in the engine's environment
+        (reducto/_client.py), and the explicit key beats REDUCTO_API_KEY and the
+        REDUCTO_IDENTITY_* variables. The timeout is the SDK's own default, one
+        hour with five seconds to connect (reducto/_constants.py DEFAULT_TIMEOUT),
+        passed explicitly; the SDK sends it with each request
+        (_base_client.py _build_request: timeout=self.timeout).
+        """
+        from reducto import Reducto
+
+        return Reducto(
+            api_key=PLACEHOLDER_KEY,
+            base_url=self._credential.url,
+            timeout=REQUEST_TIMEOUT,
+            http_client=self._http_client,
+        )
 
     def read(self, file_data: bytes, settings: Mapping) -> str:
         """Read and parse document data using Reducto.
@@ -83,18 +142,12 @@ class Parser:
         """
         debug(f'Reducto Parser: parse() called with file_size={len(file_data)} bytes, file_name={file_name}')
         try:
-            # Create a new Reducto client per parse to enable safe concurrency
-            from reducto import Reducto
-
-            if not self._api_key:
-                debug('Reducto Parser: ERROR - No API key!')
-                return '', []
-
-            reducto = Reducto(api_key=self._api_key)
+            # Create a new Reducto client per parse to enable safe concurrency (all share one httpx client)
+            reducto = self._client()
             upload = reducto.upload(file=(file_name, file_data))
             debug(f'Reducto Parser: Upload successful, upload object: {type(upload)}')
 
-            # SDK 0.13.0 API: only accepts 'input' and 'enhance' as top-level parameters.
+            # The node sends 'input' and 'enhance' only (reductoai 0.27's parse.run takes both as keywords).
             # All advanced behavior must be expressed via the 'enhance' dictionary.
             enhance_options = {}
 
@@ -144,7 +197,7 @@ class Parser:
             summarize_figures = bool(enhance_options.get('summarize_figures', False))
 
             # Build the API call parameters
-            debug('Reducto Parser: Calling reducto.parse.run() with SDK 0.13.0 API...')
+            debug('Reducto Parser: Calling reducto.parse.run()...')
 
             # Get file_id from upload object
             file_id = getattr(upload, 'file_id', upload) if hasattr(upload, 'file_id') else upload
@@ -181,11 +234,11 @@ class Parser:
             return text_content, table_content
 
         except Exception as e:
-            debug(f'Error parsing document with Reducto: {str(e)}')
-            import traceback
-
-            debug(f'Full traceback: {traceback.format_exc()}')
-            return '', []
+            # Never swallowed (R344): an empty parse used to hide a refusal, a
+            # timeout or a wrong key as a document with no text. The object
+            # fails, naming why (IInstance marks its completion code with it)
+            debug(f'Reducto Parser: the parse failed ({type(e).__name__})')
+            raise RuntimeError(f'Reducto could not parse {file_name or "the document"}: {failure_reason(e)}') from None
 
     def extract_content(self, parse_response: Any, summarize_figures: bool = False) -> tuple[str, List[str]]:
         """Extract text and table content from parse result.

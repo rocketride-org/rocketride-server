@@ -30,6 +30,7 @@ that opened a binding is delivered first.
 
 from __future__ import annotations
 
+import asyncio
 import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -250,6 +251,48 @@ async def test_every_holder_gets_its_own_projected_status(catalog, engines):
     ops.assert_not_awaited()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize('shared', [True, False], ids=['shared-engine', 'private-engine'])
+async def test_a_shared_engines_status_record_says_so_and_the_live_copies_do_not(catalog, engines, shared):
+    """The run log's one status record of a continuum carries the additive ``shared`` stamp on a shared engine only (F74); what each control is delivered is unchanged."""
+    ts = _server()
+    a, b = await _two_holders(ts, shared=shared)
+    task_events, _ = _capture(ts)
+    appended = []
+
+    class OneContinuum:
+        """Both holders' runs on one writer: the stream records the status once."""
+
+        last_offered_seq = 0
+
+        def append(self, event):
+            appended.append(event)
+
+    writer = OneContinuum()
+
+    async def run_log_for(key):
+        return writer
+
+    a.task._run_log_for = run_log_for
+    a.stats = ControlStats(totalCount=3, completedCount=2)
+    status = {'event': 'apaevt_status_update', 'body': {'completedCount': 99, 'rateCount': 7}}
+
+    await a.task._forward_task_event(EVENT_TYPE.SUMMARY, status)
+
+    live = {c.kwargs['key']: c.kwargs['event']['body'] for c in task_events.await_args_list}
+    assert set(live) == {a.key, b.key}
+    assert all('shared' not in body for body in live.values())
+    assert len(appended) == 1
+    logged = appended[0]['body']
+    if shared:
+        assert logged['shared'] is True
+    else:
+        assert 'shared' not in logged
+    # The record is the recorded control's own copy, with the stamp and nothing else added
+    recorded = {key: value for key, value in logged.items() if key != 'shared'}
+    assert recorded == live[logged['controlId']]
+
+
 def test_project_status_passes_a_private_engines_counts_through_with_the_availability():
     control = TaskControl()
     control.task = SimpleNamespace(dormant_reason=None, state=None, is_live=True)
@@ -267,6 +310,110 @@ def test_project_status_scrubs_a_shared_engines_diagnostics_metrics_and_tokens()
     body = control.project_status(status, shared=True)
     assert body['completedCount'] == 0 and body['errors'] == []
     assert body['metrics']['cpu_percent'] == 0.0 and body['tokens']['total'] == 0.0
+
+
+def test_a_shared_engines_holder_sees_its_own_tokens_never_the_engines_sum():
+    """R107: the tokens are the holder's own share, through every projection of the status."""
+    own = {
+        'cpu_utilization': 0.2,
+        'cpu_memory': 0.0,
+        'gpu_memory': 0.0,
+        'gpu_inference': 1.0,
+        'custom': {},
+        'total': 1.2,
+    }
+    control = TaskControl()
+    control.key = 'ctrl-a'
+    control.task = SimpleNamespace(
+        dormant_reason=None,
+        state=None,
+        is_live=True,
+        shared=True,
+        control_tokens=lambda key: own if key == 'ctrl-a' else None,
+        control_advisory=lambda key: None,
+        get_status=lambda: SimpleNamespace(model_dump=lambda: {'tokens': {'total': 9.0}}),
+    )
+    control.engine_starting = False
+
+    assert control.project_status({'tokens': {'total': 9.0}}, shared=True, tokens=own)['tokens'] == own
+    assert control.own_tokens() == own
+    assert control.status_view()['tokens'] == own
+    # A private engine's tokens are its owner's own work and pass through
+    control.task.shared = False
+    assert control.own_tokens() is None
+    assert control.project_status({'tokens': {'total': 9.0}}, shared=False, tokens=own)['tokens'] == {'total': 9.0}
+
+
+@pytest.mark.parametrize('shared', [True, False], ids=['shared', 'private'])
+def test_every_holder_sees_only_its_own_measured_counts_the_engines_owner_included(shared):
+    """R520: ``advisoryUsage`` is the holder's own control's counts on a shared engine and a private one alike.
+
+    There is no engine-wide map: a shared engine serves callers of other
+    orgs, and nothing crosses an org. Whatever the engine's body carries
+    under the name is replaced, and a control with nothing kept shows ``{}``.
+    On a shared engine the holder does not own the pipe: it sees its counts
+    per provider, the model ids folded away (D50); the owner of a private
+    engine sees each model.
+    """
+    counts = {
+        'ctrl-a': {'llm.input:openai:gpt-4o': 1500, 'llm.input:openai:ft:gpt-4o:acme::9abc': 500},
+        'ctrl-b': {'llm.output:deepseek:deepseek-chat': 40},
+    }
+    engine_body = {'tokens': {'total': 9.0}, 'advisoryUsage': {'llm.input:openai:gpt-4o': 999999}}
+    task = SimpleNamespace(
+        dormant_reason=None,
+        state=None,
+        is_live=True,
+        shared=shared,
+        control_tokens=lambda key: None,
+        control_advisory=lambda key: counts.get(key),
+        get_status=lambda: SimpleNamespace(model_dump=lambda: dict(engine_body)),
+    )
+    if shared:
+        expected = {
+            'ctrl-a': {'llm.input:openai': 2000},
+            'ctrl-b': {'llm.output:deepseek': 40},
+            'ctrl-c': {},
+        }
+    else:
+        expected = {'ctrl-a': counts['ctrl-a'], 'ctrl-b': counts['ctrl-b'], 'ctrl-c': {}}
+    views = {}
+    for key in ('ctrl-a', 'ctrl-b', 'ctrl-c'):
+        control = TaskControl()
+        control.key = key
+        control.task = task
+        control.engine_starting = False
+        views[key] = control.status_view()['advisoryUsage']
+        assert (
+            control.project_status(dict(engine_body), shared, advisory=counts.get(key))['advisoryUsage']
+            == expected[key]
+        )
+
+    assert views == expected
+    # No model id reaches a shared engine's holder
+    if shared:
+        assert not any(name.count(':') > 1 for view in views.values() for name in view)
+    # The body handed out is a copy: changing it changes nothing kept
+    views['ctrl-a'][next(iter(views['ctrl-a']))] = 0
+    assert counts['ctrl-a']['llm.input:openai:gpt-4o'] == 1500
+
+
+def test_a_moved_control_shows_none_of_the_engine_it_moved_off():
+    """CodeRabbit (#3781, AXx4s): a restart moved the spec; the engine it left is not its run, so no counts of it are shown."""
+    task = SimpleNamespace(
+        dormant_reason=None,
+        state=None,
+        is_live=True,
+        shared=False,
+        control_advisory=lambda key: {'llm.input:openai:gpt-4o': 1500},
+    )
+    control = TaskControl()
+    control.key = 'ctrl-a'
+    control.task = task
+    control.engine_starting = False
+    assert control.own_advisory() == {'llm.input:openai:gpt-4o': 1500}
+    control.moved_to = SimpleNamespace(key='enginehash:new')
+    assert control.own_advisory() is None
 
 
 def test_project_status_expands_the_notes_placeholders_with_the_controls_own_address():
@@ -357,6 +504,7 @@ async def test_the_opener_is_delivered_first_and_skipped_in_the_fan_out():
 @pytest.mark.asyncio
 async def test_a_direct_delivery_needs_no_subscription_but_still_the_permission():
     conn = MonitorCommands.__new__(MonitorCommands)
+    conn._task_order = asyncio.Lock()
     conn._monitors = {}
     conn._server = SimpleNamespace(control_by_key=lambda key: SimpleNamespace(id='t', address='acme.p.s'))
     conn._account_info = _caller()
@@ -384,6 +532,7 @@ async def test_a_direct_delivery_needs_no_subscription_but_still_the_permission(
 @pytest.mark.asyncio
 async def test_ops_is_masked_at_delivery_for_a_non_operator():
     conn = MonitorCommands.__new__(MonitorCommands)
+    conn._task_order = asyncio.Lock()
     conn._monitors = {'*': EVENT_TYPE.OPS | EVENT_TYPE.SUMMARY}
     conn._account_info = AccountInfo(userId='u', sysPermissions=[])
     conn.send_event = AsyncMock()

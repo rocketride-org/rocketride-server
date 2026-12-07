@@ -17,6 +17,12 @@
  * is reverse-mapped into the matching picker when it has one of the picker
  * shapes, and lands in Advanced otherwise. Choosing "On demand" clears the
  * schedule (confirmed — it stops future runs).
+ *
+ * The source's kind (sourceKind.ts) narrows what the editor offers: a
+ * listener never finishes on its own, so its schedule needs a fixed window
+ * ("until the pipeline finishes" is not offered); a request source takes no
+ * schedule, so a schedule stored on one can only be cleared, and the editor
+ * says why. No run-now is offered for a request source.
  */
 
 import React, { useEffect, useMemo, useState, CSSProperties, ReactNode } from 'react';
@@ -28,6 +34,8 @@ import { DetailPanel } from 'shell';
 import { InputField } from 'shell';
 import { formatTime } from 'shell';
 import type { SchedulePreviewResult } from './DeploymentView';
+import { scheduleEditorRulesOf, scheduleSaveProblem, takesRunNow } from './sourceKind';
+import type { SourceKind } from './sourceKind';
 
 // =============================================================================
 // PROPS
@@ -41,6 +49,8 @@ export interface ISchedulePanelProps {
 	sourceId: string;
 	/** Source display name from the artifact (falls back to the id). */
 	sourceName?: string;
+	/** How work reaches the source (narrows what the editor offers); absent = unknown, nothing narrowed. */
+	sourceKind?: SourceKind;
 	/** Context line: team display name. */
 	teamName: string;
 	/** Context line: pipeline display name. */
@@ -323,10 +333,15 @@ export function describeCron(cron: string): string {
 /**
  * The v4 schedule editor panel. See the module docstring.
  */
-export const SchedulePanel: React.FC<ISchedulePanelProps> = ({ open, sourceId, sourceName, teamName, pipelineName, initialCron, initialTtl, onSave, onClose, paused = false, onSetPaused, previewSchedule, running, onRunNow, onStopRun }) => {
-	const [picker, setPicker] = useState<PickerState>(() => fromCron(initialCron));
+export const SchedulePanel: React.FC<ISchedulePanelProps> = ({ open, sourceId, sourceName, sourceKind, teamName, pipelineName, initialCron, initialTtl, onSave, onClose, paused = false, onSetPaused, previewSchedule, running, onRunNow, onStopRun }) => {
+	// What the source's kind allows: a request source's stored schedule can
+	// only be cleared (the picker starts at On demand, which clears it, and
+	// no window applies); a listener's schedule needs a fixed window, so it
+	// starts on one
+	const rules = scheduleEditorRulesOf(sourceKind, sourceName || sourceId);
+	const [picker, setPicker] = useState<PickerState>(() => fromCron(rules.clearOnly ? '' : initialCron));
 	// RUN FOR: finish-bounded, or a fixed window (seconds on the wire).
-	const [runFor, setRunFor] = useState<'finish' | 'window'>(initialTtl ? 'window' : 'finish');
+	const [runFor, setRunFor] = useState<'finish' | 'window'>((initialTtl && !rules.clearOnly) || rules.windowRequired ? 'window' : 'finish');
 	const [windowN, setWindowN] = useState<number>(initialTtl ? (initialTtl % 3600 === 0 ? initialTtl / 3600 : Math.max(1, Math.round(initialTtl / 60))) : 30);
 	const [windowUnit, setWindowUnit] = useState<'minutes' | 'hours'>(initialTtl && initialTtl % 3600 === 0 ? 'hours' : 'minutes');
 	const [preview, setPreview] = useState<SchedulePreviewResult | null>(null);
@@ -338,15 +353,17 @@ export const SchedulePanel: React.FC<ISchedulePanelProps> = ({ open, sourceId, s
 	// Re-seed the picker whenever the panel opens on a (new) source.
 	useEffect(() => {
 		if (open) {
-			setPicker(fromCron(initialCron));
-			setRunFor(initialTtl ? 'window' : 'finish');
+			// Step 1: the stored schedule into the pickers, as the source's kind allows it
+			setPicker(fromCron(rules.clearOnly ? '' : initialCron));
+			setRunFor((initialTtl && !rules.clearOnly) || rules.windowRequired ? 'window' : 'finish');
 			setWindowN(initialTtl ? (initialTtl % 3600 === 0 ? initialTtl / 3600 : Math.max(1, Math.round(initialTtl / 60))) : 30);
 			setWindowUnit(initialTtl && initialTtl % 3600 === 0 ? 'hours' : 'minutes');
+			// Step 2: nothing of the previous source's editing carries over
 			setPreview(null);
 			setDiscardConfirm(false);
 			setError('');
 		}
-	}, [open, sourceId, initialCron, initialTtl]);
+	}, [open, sourceId, initialCron, initialTtl, rules.clearOnly, rules.windowRequired]);
 
 	const cron = useMemo(() => toCron(picker), [picker]);
 
@@ -371,6 +388,8 @@ export const SchedulePanel: React.FC<ISchedulePanelProps> = ({ open, sourceId, s
 	// panel's X / Escape discard guard.
 	const stagedTtl = cron && runFor === 'window' ? windowN * (windowUnit === 'hours' ? 3600 : 60) : null;
 	const dirty = cron !== initialCron.trim() || stagedTtl !== (initialTtl ?? null);
+	// The server's rule for this source, checked before the round trip
+	const saveProblem = scheduleSaveProblem(sourceKind, cron, stagedTtl);
 
 	/** Persist (confirming a clear — it stops future runs). */
 	const save = async (): Promise<void> => {
@@ -408,28 +427,38 @@ export const SchedulePanel: React.FC<ISchedulePanelProps> = ({ open, sourceId, s
 	    form is keyboard-completable. The keydown ignores events bubbling out
 	    of the row's embedded inputs (Space typed in the cron box must never
 	    flip the trigger). */
-	const option = (kind: TriggerKind, title: ReactNode, sub: ReactNode, dashed = false): ReactNode => (
-		<div
-			style={{ ...S.option(picker.kind === kind, !busy), ...(dashed ? S.optionDashed : {}) }}
-			role="radio"
-			aria-checked={picker.kind === kind}
-			tabIndex={busy ? -1 : 0}
-			onClick={() => !busy && setPicker((prev) => ({ ...prev, kind }))}
-			onKeyDown={(e) => {
-				if (busy || e.target !== e.currentTarget) return;
-				if (e.key === 'Enter' || e.key === ' ') {
-					e.preventDefault();
-					setPicker((prev) => ({ ...prev, kind }));
-				}
-			}}
-		>
-			<span style={S.radio(picker.kind === kind)} />
-			<div style={{ flex: 1 }}>
-				<div style={S.optionTitle}>{title}</div>
-				{sub}
+	const option = (kind: TriggerKind, title: ReactNode, sub: ReactNode, dashed = false): ReactNode => {
+		// A row is inert while saving; on a request source every trigger but On demand is (its schedule only clears)
+		const locked = busy || (rules.clearOnly && kind !== 'demand');
+		return (
+			<div
+				style={{ ...S.option(picker.kind === kind, !locked), ...(dashed ? S.optionDashed : {}) }}
+				role="radio"
+				aria-checked={picker.kind === kind}
+				aria-disabled={locked || undefined}
+				tabIndex={locked ? -1 : 0}
+				onClick={() => !locked && setPicker((prev) => ({ ...prev, kind }))}
+				onKeyDown={(e) => {
+					if (locked || e.target !== e.currentTarget) return;
+					if (e.key === 'Enter' || e.key === ' ') {
+						e.preventDefault();
+						setPicker((prev) => ({ ...prev, kind }));
+					}
+				}}
+			>
+				<span style={S.radio(picker.kind === kind)} />
+				<div style={{ flex: 1 }}>
+					<div style={S.optionTitle}>{title}</div>
+					{sub}
+				</div>
 			</div>
-		</div>
-	);
+		);
+	};
+
+	// RUN FOR's rows: a listener never runs until it finishes, and on a
+	// request source neither row applies (its schedule only clears)
+	const finishLocked = busy || rules.windowRequired || rules.clearOnly;
+	const windowLocked = busy || rules.clearOnly;
 
 	return (
 		<>
@@ -439,7 +468,7 @@ export const SchedulePanel: React.FC<ISchedulePanelProps> = ({ open, sourceId, s
 				title={`Schedule: ${pipelineName ? `${pipelineName}/` : ''}${sourceName || sourceId}`}
 				subtitle={`When this source's deployed pipeline runs on ${teamName}, and how long each run stays up.`}
 				busy={busy}
-				dirty={dirty}
+				dirty={dirty && !rules.clearOnly}
 				editing
 				onExitMode={onClose}
 				footer={
@@ -449,14 +478,16 @@ export const SchedulePanel: React.FC<ISchedulePanelProps> = ({ open, sourceId, s
 						    run verbs. [Save schedule] + [Cancel] MATERIALIZE on the
 						    first change — their presence IS the dirty indicator; a
 						    dirty Cancel routes through the discard confirm. Pristine
-						    panels close via X / Escape. */}
+						    panels close via X / Escape. A request source's stored
+						    schedule offers only [Clear schedule] + [Cancel]: no
+						    pause, no run (its callers start it), nothing to discard. */}
 						<span style={S.footerLeftVerbs}>
-							{onSetPaused && Boolean(initialCron.trim()) && (
+							{onSetPaused && Boolean(initialCron.trim()) && !rules.clearOnly && (
 								<Button variant="secondary" small disabled={busy} onClick={() => void togglePause()}>
 									{paused ? 'Resume' : 'Pause'}
 								</Button>
 							)}
-							{onRunNow && !running && (
+							{onRunNow && !running && takesRunNow(sourceKind) && (
 								<Button variant="danger" small disabled={busy} onClick={onRunNow}>
 									Run
 								</Button>
@@ -469,10 +500,10 @@ export const SchedulePanel: React.FC<ISchedulePanelProps> = ({ open, sourceId, s
 						</span>
 						{dirty && (
 							<>
-								<Button variant="primary" small disabled={busy || invalidCron || (picker.kind === 'cron' && !picker.cron.trim()) || (picker.kind === 'weekly' && picker.days.length === 0)} onClick={() => (clearing ? setClearConfirm(true) : void save())}>
-									{busy ? 'Saving…' : 'Save schedule'}
+								<Button variant="primary" small disabled={busy || invalidCron || Boolean(saveProblem) || (picker.kind === 'cron' && !picker.cron.trim()) || (picker.kind === 'weekly' && picker.days.length === 0)} onClick={() => (clearing ? setClearConfirm(true) : void save())}>
+									{busy ? 'Saving…' : rules.clearOnly ? 'Clear schedule' : 'Save schedule'}
 								</Button>
-								<Button variant="ghost" small disabled={busy} onClick={() => setDiscardConfirm(true)}>
+								<Button variant="ghost" small disabled={busy} onClick={() => (rules.clearOnly ? onClose() : setDiscardConfirm(true))}>
 									Cancel
 								</Button>
 							</>
@@ -573,14 +604,17 @@ export const SchedulePanel: React.FC<ISchedulePanelProps> = ({ open, sourceId, s
 						Run for
 					</div>
 					<div role="radiogroup" aria-labelledby="schedule-runfor-label">
+						{/* A listener never finishes on its own: this option is not
+						    offered for one, and its line says why. */}
 						<div
-							style={S.option(runFor === 'finish', !busy)}
+							style={S.option(runFor === 'finish', !finishLocked)}
 							role="radio"
 							aria-checked={runFor === 'finish'}
-							tabIndex={busy ? -1 : 0}
-							onClick={() => !busy && setRunFor('finish')}
+							aria-disabled={finishLocked || undefined}
+							tabIndex={finishLocked ? -1 : 0}
+							onClick={() => !finishLocked && setRunFor('finish')}
 							onKeyDown={(e) => {
-								if (busy || e.target !== e.currentTarget) return;
+								if (finishLocked || e.target !== e.currentTarget) return;
 								if (e.key === 'Enter' || e.key === ' ') {
 									e.preventDefault();
 									setRunFor('finish');
@@ -590,17 +624,18 @@ export const SchedulePanel: React.FC<ISchedulePanelProps> = ({ open, sourceId, s
 							<span style={S.radio(runFor === 'finish')} />
 							<div style={{ flex: 1 }}>
 								<div style={S.optionTitle}>Until the pipeline finishes</div>
-								<div style={S.optionSub}>The task ends when the source completes. Right for batch sources.</div>
+								<div style={S.optionSub}>{rules.windowRequired ? rules.note : 'The task ends when the source completes. Right for batch sources.'}</div>
 							</div>
 						</div>
 						<div
-							style={S.option(runFor === 'window', !busy)}
+							style={S.option(runFor === 'window', !windowLocked)}
 							role="radio"
 							aria-checked={runFor === 'window'}
-							tabIndex={busy ? -1 : 0}
-							onClick={() => !busy && setRunFor('window')}
+							aria-disabled={windowLocked || undefined}
+							tabIndex={windowLocked ? -1 : 0}
+							onClick={() => !windowLocked && setRunFor('window')}
 							onKeyDown={(e) => {
-								if (busy || e.target !== e.currentTarget) return;
+								if (windowLocked || e.target !== e.currentTarget) return;
 								if (e.key === 'Enter' || e.key === ' ') {
 									e.preventDefault();
 									setRunFor('window');
@@ -627,9 +662,11 @@ export const SchedulePanel: React.FC<ISchedulePanelProps> = ({ open, sourceId, s
 						</div>
 					</div>
 
-					{/* ── Summary — server-previewed ─────────────────────────── */}
+					{/* ── Summary — server-previewed; on a request source, why its schedule only clears ── */}
 					<div style={S.summary}>
-						{invalidCron ? (
+						{rules.clearOnly ? (
+							rules.note
+						) : invalidCron ? (
 							<span style={{ color: 'var(--rr-color-error)' }}>{preview?.error || 'Invalid cron expression'}</span>
 						) : (
 							<>
@@ -644,6 +681,7 @@ export const SchedulePanel: React.FC<ISchedulePanelProps> = ({ open, sourceId, s
 							</>
 						)}
 					</div>
+					{dirty && saveProblem && <div style={S.errorText}>{saveProblem}</div>}
 					{error && <div style={S.errorText}>{error}</div>}
 				</div>
 			</DetailPanel>
@@ -668,7 +706,7 @@ export const SchedulePanel: React.FC<ISchedulePanelProps> = ({ open, sourceId, s
 			{clearConfirm && (
 				<ConfirmDialog
 					title={`Stop scheduling ${sourceName || sourceId}?`}
-					message="On demand removes the schedule: the source stops firing automatically and only runs when triggered."
+					message={rules.clearOnly ? 'Clearing removes the stored schedule. Its callers still start the source, as they always have.' : 'On demand removes the schedule: the source stops firing automatically and only runs when triggered.'}
 					confirmLabel="Save"
 					cancelLabel="Cancel"
 					onConfirm={() => {

@@ -38,10 +38,16 @@ import { getLogger } from '../shared/util/output';
 // into the extension-host compile; parse.ts is pure.
 import { parsePipelineContent } from 'shared/tools/pipelines/utils/parse';
 import { mintEndpointKey } from 'shared/tools/pipelines/components/pipeline-actions/endpointKey';
-import { openToolDocKey, openToolTitle } from 'shared/tools/pipelines/components/pipeline-actions/openTool';
+import { openToolDocKey, openToolTitle, pipelineNameOfText } from 'shared/tools/pipelines/components/pipeline-actions/openTool';
+import { controlIdOfRun } from 'shared/tools/pipelines/sidebar/taskFold';
+import type { TaskRunRef } from 'shared/tools/pipelines/sidebar/types';
 import { isSubscribed } from '../shared/util/subscriptionGate';
 import { isDeployRunBody } from 'shared/tools/pipelines/runKind';
 import { handleMissingEnvVars } from '../shared/util/envVarCheck';
+import { offerRestartOnEnvChanged } from '../shared/util/envChangedRestart';
+import { offerConnectionsOnAuthRequired } from '../shared/util/authRequiredOffer';
+import { NOTHING_TO_RESTART, restartSource } from 'shared/tools/pipelines/envChanged';
+import type { IRestartClient } from 'shared/tools/pipelines/envChanged';
 import { isCloudConnectionConfigured as hasCloudConnectionConfigured } from '../shared/util/connectionModeAuth';
 import { savePipelineDocument } from '../shared/util/pipelineSave';
 import { openExternalLink } from './pipeline/externalLink';
@@ -69,7 +75,8 @@ import type { PipelineHostOpMap, PipelineLoadPayload } from 'shared/ops/pipeline
 const UNTITLED_BACKUP_PREFIX = 'rocketride.untitledBackup:';
 
 /**
- * Parses a readonly live-task doc (`task:<projectId>.<sourceId>`), else null.
+ * Parses a readonly live-task doc (`task:<projectId>.<sourceId>`, with or
+ * without the `#<controlId>` of the one run it shows), else null.
  *
  * Splits on the LAST dot: the source is one dot-free component id, so the
  * segment after the last dot is exactly the source and everything before it
@@ -77,7 +84,8 @@ const UNTITLED_BACKUP_PREFIX = 'rocketride.untitledBackup:';
  */
 function parseTaskDoc(doc: string): { projectId: string; sourceId: string } | null {
 	if (!doc.startsWith('task:')) return null;
-	const rest = doc.slice('task:'.length);
+	// A viewer opened on one control carries `#<controlId>` after its task (see openTaskStatus)
+	const rest = doc.slice('task:'.length).split('#')[0];
 	const dot = rest.lastIndexOf('.');
 	if (dot <= 0 || dot === rest.length - 1) return null;
 	return { projectId: rest.slice(0, dot), sourceId: rest.slice(dot + 1) };
@@ -151,8 +159,10 @@ export class PipelineProvider implements vscode.CustomTextEditorProvider {
 	private connectionManager = ConnectionManager.getInstance();
 	private logger = getLogger();
 	private savesForRun: Set<string> = new Set();
-	/** Readonly live-task viewer panels (doc = task:<projectId>.<sourceId>). */
+	/** Readonly live-task viewer panels (doc = task:<projectId>.<sourceId>, or task:<address> for a run its opener named by address; `#<controlId>` follows when the opener named the control, so each run has its own viewer). */
 	private taskPanels: Map<string, vscode.WebviewPanel> = new Map();
+	/** The run each readonly viewer shows, as its opener named it (same keys as taskPanels). */
+	private taskRuns: Map<string, { projectId: string; sourceId: string; run?: TaskRunRef }> = new Map();
 
 	constructor(
 		private readonly context: vscode.ExtensionContext,
@@ -446,12 +456,18 @@ export class PipelineProvider implements vscode.CustomTextEditorProvider {
 			'host.pipeline.run': (p) => this.runFromRealm(stateFor(p.doc), p.action, p.source),
 			'host.pipeline.stop': async (p) => {
 				// The readonly live-task viewer stops through the task registry
-				// (it has no document).
-				const task = parseTaskDoc(p.doc);
+				// (it has no document). It ends the run its opener named: the
+				// viewer's own source by that run's control id; another source of
+				// the same pipeline is the same address with that source, which
+				// has no control id here, so it is not looked up by project and
+				// source (that would select the caller's own run: controlIdOfRun)
+				const task = this.taskOf(p.doc);
 				if (task) {
 					const client = this.connectionManager.getClient();
 					if (!client) throw new Error('Not connected to server');
-					const token = await client.getTaskToken({ projectId: task.projectId, source: p.source });
+					const sibling = task.run?.address ? { address: task.run.address.replace(/[^.]+$/, p.source) } : undefined;
+					const run = p.source === task.sourceId ? task.run : sibling;
+					const token = await controlIdOfRun((pid, source) => client.getTaskToken({ projectId: pid, source }), task.projectId, p.source, run);
 					if (token) await client.terminate(token);
 					return;
 				}
@@ -500,7 +516,13 @@ export class PipelineProvider implements vscode.CustomTextEditorProvider {
 			// opened BESIDE the pipeline so the canvas stays in view (W2); an
 			// open panel is revealed where it is.
 			'host.pipeline.openTool': async (p) => {
-				await vscode.commands.executeCommand('rocketride.devtool.open', p.appId, openToolDocKey(p.address, p.nodeId), openToolTitle(p.address, p.nodeId), true);
+				// The tab names the pipeline by its own `name`, read from the
+				// document the button was pressed in. The address stays the
+				// title when no editor holds that document any more, or the
+				// pipeline has no name.
+				const editorState = p.doc ? this.findLiveEditorState(p.doc) : undefined;
+				const pipeName = editorState ? pipelineNameOfText(editorState.document.getText()) : undefined;
+				await vscode.commands.executeCommand('rocketride.devtool.open', p.appId, openToolDocKey(p.address, p.nodeId), openToolTitle(p.address, p.nodeId, pipeName), true);
 			},
 			// The endpoint modal's Create API key: the webview holds no client,
 			// so the extension mints on its behalf with the shared minter (one
@@ -510,19 +532,14 @@ export class PipelineProvider implements vscode.CustomTextEditorProvider {
 				if (!client) throw new Error('Not connected to server');
 				return mintEndpointKey(client, p.address);
 			},
-			// Developer-id onboarding (plan §2.1): the webview has no shell
-			// identity, so the extension answers the org's id and the claim.
+			// The org's developer id (plan §2.1): the webview has no shell
+			// identity, so the extension answers it (the claim itself is the
+			// developer-id gate's, on the shared client).
 			'host.pipeline.developerId': async () => {
 				const client = this.connectionManager.getClient();
 				if (!client) throw new Error('Not connected to server');
 				const status = await client.developerStatus();
 				return { developerId: status.developerId ?? '' };
-			},
-			'host.pipeline.registerDeveloper': async (p) => {
-				const client = this.connectionManager.getClient();
-				if (!client) throw new Error('Not connected to server');
-				const res = await client.registerDeveloper(p.developerId);
-				return { developerId: typeof res.developerId === 'string' ? res.developerId : p.developerId };
 			},
 			// The New Pipeline form (plan §2.1, §9): the untitled document asks
 			// the name (the pipeline's id); the extension scaffolds
@@ -633,19 +650,26 @@ export class PipelineProvider implements vscode.CustomTextEditorProvider {
 	 * Run/restart with the host's policy: subscription gate (pushes
 	 * checkout:required to the panel), save-first (untitled documents drive
 	 * the OS Save dialog; cancelling cancels the run), and the save-for-run
-	 * suppression window pipelineFiles.isSaveForRun reads.
+	 * suppression window pipelineFiles.isSaveForRun reads. A Run is Play
+	 * (`use()`); a Restart puts the saved pipeline on the running control in
+	 * place (`restart()`), as the sidebar's restart does.
 	 *
-	 * @returns Whether a run was started: false when the connection, the
-	 *   subscription gate, the save (cancelled or failed) or the start stopped
-	 *   it. The canvas's Open in Playground stops waiting on a false.
+	 * @returns Whether the action went through: a run started, or a restart
+	 *   reached a running control. False when the connection, the
+	 *   subscription gate, the save (cancelled or failed), the start or the
+	 *   restart stopped it. The canvas's Open in Playground stops waiting on a
+	 *   false.
 	 */
-	private async runFromRealm(editorState: EditorState, _action: 'run' | 'restart', source?: string): Promise<boolean> {
+	private async runFromRealm(editorState: EditorState, action: 'run' | 'restart', source?: string): Promise<boolean> {
+		// Step 1: the connection both a run and a restart go through
 		const { document, webviewPanel } = editorState;
 		const runClient = this.connectionManager.getClient();
 		if (!runClient) {
 			vscode.window.showErrorMessage('Not connected to server');
 			return false;
 		}
+
+		// Step 2: the subscription gate, for a run and a restart alike
 		const sub = isSubscribed(runClient, PIPE_BUILDER_APP_ID);
 		if (!sub) {
 			// A one-shot "open the Subscribe overlay" — a SIGNAL, not state:
@@ -653,6 +677,9 @@ export class PipelineProvider implements vscode.CustomTextEditorProvider {
 			this.busHost.retained.signal(`pipeline:doc:${document.uri.toString()}:checkout`, { required: true });
 			return false;
 		}
+
+		// Step 3: the save this action makes must not prompt the sidebar's
+		// restart-on-save, so the document's URI is marked for the window
 		const uriKey = document.uri.toString();
 		let savedKey: string | undefined;
 		let started = false;
@@ -681,12 +708,17 @@ export class PipelineProvider implements vscode.CustomTextEditorProvider {
 				const savedText = document.isUntitled ? Buffer.from(await vscode.workspace.fs.readFile(runTarget)).toString('utf8') : text;
 				const parsed = JSON.parse(savedText);
 				const pipeName = path.basename(runTarget.fsPath, '.pipe');
-				started = await this.runPipeline({ pipeline: { ...parsed, source: source ?? parsed.source } }, pipeName);
+				const pipeline = { ...parsed, source: source ?? parsed.source };
+				// A Restart goes on the running control (restart()); only a Run is Play (use())
+				started = action === 'restart' ? await this.restartFromRealm(runClient, pipeline) : await this.runPipeline({ pipeline }, pipeName);
 			}
 		} catch (error: unknown) {
+			// Step 4: a failed save, parse or restart is said in the action's own words
 			const message = error instanceof Error ? error.message : String(error);
-			vscode.window.showErrorMessage(`Failed to run pipeline: ${message}`);
+			vscode.window.showErrorMessage(`Failed to ${action} pipeline: ${message}`);
 		}
+
+		// Step 5: the save's file events have landed by now; the marks go
 		setTimeout(() => {
 			this.savesForRun.delete(uriKey);
 			if (savedKey) this.savesForRun.delete(savedKey);
@@ -697,16 +729,17 @@ export class PipelineProvider implements vscode.CustomTextEditorProvider {
 	/**
 	 * The document's full boot state (host.pipeline.load). Task docs
 	 * (`task:<projectId>.<sourceId>`) answer the READONLY live-task viewer:
-	 * the pipeline comes off the running task, falling back to a synthesized
-	 * single-node project so the page always renders something.
+	 * the pipeline comes off the running task (the one its opener named),
+	 * falling back to a synthesized single-node project so the page always
+	 * renders something.
 	 */
 	private async loadForRealm(doc: string): Promise<PipelineLoadPayload> {
-		const task = parseTaskDoc(doc);
+		const task = this.taskOf(doc);
 		if (task) {
 			const client = this.connectionManager.getClient();
 			let project: unknown;
 			try {
-				const token = client ? await client.getTaskToken({ projectId: task.projectId, source: task.sourceId }) : undefined;
+				const token = client ? await controlIdOfRun((pid, source) => client.getTaskToken({ projectId: pid, source }), task.projectId, task.sourceId, task.run) : undefined;
 				project = token ? await client!.getTaskPipeline(token) : undefined;
 			} catch {
 				project = undefined;
@@ -827,9 +860,22 @@ export class PipelineProvider implements vscode.CustomTextEditorProvider {
 	 * with no local .pipe file — the same pipeline page served with a
 	 * `task:` doc (the StatusProvider replacement: one panel per task,
 	 * stop-only, no persistence).
+	 *
+	 * @param projectId - The task's project id.
+	 * @param sourceId - The task's source component id.
+	 * @param run - The run the opener's row names (its control id, its address), when it knows it. Two runs of one project and source (two developers' pipelines) are then two viewers, each on its own run.
 	 */
-	public openTaskStatus(projectId: string, sourceId: string): void {
-		const doc = `task:${projectId}.${sourceId}`;
+	public openTaskStatus(projectId: string, sourceId: string, run?: TaskRunRef): void {
+		// One viewer per RUN: two controls at one address (the Builder's Play
+		// and an app's run of the same pipeline) are two viewers, each
+		// loading and stopping its own. Keyed by the address alone, the
+		// second Open would reveal the first run's panel and point its Stop
+		// at the second run. A run the opener names by no control id keeps
+		// the key of its task, and opening the same control again reveals
+		// its panel.
+		const doc = `task:${run?.address ?? `${projectId}.${sourceId}`}${run?.controlId ? `#${run.controlId}` : ''}`;
+		// The run this viewer shows, kept for its load and its Stop
+		this.taskRuns.set(doc, { projectId, sourceId, ...(run ? { run } : {}) });
 		const existing = this.taskPanels.get(doc);
 		if (existing) {
 			existing.reveal(vscode.ViewColumn.One);
@@ -846,7 +892,18 @@ export class PipelineProvider implements vscode.CustomTextEditorProvider {
 		panel.onDidDispose(() => {
 			detachRealm();
 			this.taskPanels.delete(doc);
+			this.taskRuns.delete(doc);
 		});
+	}
+
+	/**
+	 * The task a readonly viewer shows.
+	 *
+	 * @param doc - A document key.
+	 * @returns The task as its opener named it; for a viewer with no opener on record, what its `task:` key says; null for any other document.
+	 */
+	private taskOf(doc: string): { projectId: string; sourceId: string; run?: TaskRunRef } | null {
+		return this.taskRuns.get(doc) ?? parseTaskDoc(doc);
 	}
 
 	private findLiveEditorState(docKey: string): EditorState | undefined {
@@ -1071,17 +1128,21 @@ export class PipelineProvider implements vscode.CustomTextEditorProvider {
 	 * @returns Whether the server started it; a refusal is shown here and answers false.
 	 */
 	private async runPipeline(document: { pipeline: PipelineConfig }, name?: string): Promise<boolean> {
+		// Step 1: the connection; without one there is nothing to start
+		const client = this.connectionManager.getClient();
+		if (!client) {
+			vscode.window.showErrorMessage('Failed to run pipeline: Not connected to server');
+			return false;
+		}
+		const project = document.pipeline;
+
 		try {
-			const client = this.connectionManager.getClient();
-			if (!client) throw new Error('Not connected to server');
-
-			const project = document.pipeline;
-
-			// TTL, trace level, task arguments, and debug output are workspace
-			// settings; the host reads them here and passes them per task to the
-			// engine. There is no per-pipeline override.
+			// Step 2: TTL, trace level, task arguments, and debug output are
+			// workspace settings; the host reads them here and passes them per
+			// task to the engine. There is no per-pipeline override.
 			const cfg = ConfigManager.getInstance().getConfig();
 
+			// Step 3: Play
 			await client.use({
 				pipeline: project,
 				source: project.source,
@@ -1093,10 +1154,42 @@ export class PipelineProvider implements vscode.CustomTextEditorProvider {
 			});
 			return true;
 		} catch (error: unknown) {
+			// Step 4: a Play refused because the live control runs with other
+			// environment values offers the restart that applies them; it
+			// starts nothing, so the run still did not start
+			const target = { projectId: project.project_id ?? '', source: project.source ?? '', pipeline: project as unknown as Record<string, unknown>, name: name ?? '' };
+			if (await offerRestartOnEnvChanged(client, error, target)) return false;
+
+			// Step 5: nodes with no connection to use offer Settings where the
+			// connections are chosen; the run did not start
+			if (offerConnectionsOnAuthRequired(error, target.name)) return false;
+
+			// Step 6: any other refusal is reported as it always was
 			const message = error instanceof Error ? error.message : String(error);
 			vscode.window.showErrorMessage(`Failed to run pipeline: ${message}`);
 			return false;
 		}
+	}
+
+	/**
+	 * The canvas's Restart: the saved pipeline goes on the source's running
+	 * control in place (`restart()`), the same call the sidebar's restart
+	 * makes. Nothing is started: the control's next request starts its engine.
+	 *
+	 * @param client - The connection's client.
+	 * @param pipeline - The pipeline as saved, its `source` the source restarted.
+	 * @returns True when a running control took the pipeline; false when none
+	 *   runs (the user is told) or the restart was refused (shown by the caller).
+	 */
+	private async restartFromRealm(client: IRestartClient, pipeline: Record<string, unknown>): Promise<boolean> {
+		// Step 1: the control the restart goes on is the source's own
+		const projectId = typeof pipeline.project_id === 'string' ? pipeline.project_id : '';
+		const source = typeof pipeline.source === 'string' ? pipeline.source : '';
+
+		// Step 2: put the pipeline on it; with none running, Play is the way on
+		const restarted = await restartSource(client, projectId, source, pipeline);
+		if (!restarted) void vscode.window.showInformationMessage(NOTHING_TO_RESTART);
+		return restarted;
 	}
 
 	private async stopPipeline(componentId: string, document: vscode.TextDocument): Promise<void> {

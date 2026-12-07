@@ -34,6 +34,7 @@ import pytest
 import rocketlib
 from rocketlib import AVI_ACTION, APERR, Ec
 from rocketlib.config import ConfigError, resolveConfig
+from rocketlib.process import ProcessApi
 
 from media_inspect.IInstance import IInstance
 from media_inspect.IGlobal import IGlobal
@@ -41,6 +42,9 @@ from media_inspect._support.workspace import Workspace
 from media_inspect._support.media import run_ffmpeg, probe
 
 NODE = 'media_inspect'
+
+# What a node's self.process is, for the helpers the tests call directly
+PROCESS = ProcessApi()
 
 
 class Output:
@@ -168,7 +172,8 @@ def media(tmp_path_factory):
             'aac',
             '-y',
             str(path),
-        ]
+        ],
+        process=PROCESS,
     )
     return path
 
@@ -261,13 +266,17 @@ def test_rejects_truncated_or_overrun_stream(declared, actual):
     assert not root.exists()
 
 
-def test_unfinished_stream_cleans_on_closing():
-    """Verify unfinished stream cleans on closing."""
+def test_unfinished_stream_fails_the_flush_and_close_cleans():
+    """A flush with a stream still arriving fails; the scratch files stay until close releases them."""
     instance = node()
     root = instance._workspace.root
     deliver(instance, 'video', AVI_ACTION.BEGIN, b'{"size": 10, "name": "x"}')
     with pytest.raises(ValueError, match='did not finish'):
-        instance.closing()
+        instance.flush()
+
+    # The flush released nothing: close does, for a failed object too
+    assert root.exists()
+    instance.close()
     assert not root.exists()
 
 
@@ -316,7 +325,8 @@ def test_invalid_request_fails_and_cleans(media, invalid_request):
     root = instance._workspace.root
     feed(instance, media)
     with pytest.raises(ValueError):
-        instance.closing()
+        instance.flush()
+    instance.close()
     assert not root.exists()
 
 
@@ -361,7 +371,8 @@ def test_operation_outputs(media, tmp_path, monkeypatch):
         ):
             instance = node(request)
             feed(instance, media)
-            instance.closing()
+            instance.flush()
+            instance.close()
             answer = instance.instance.answers[-1]
             assert answer['mode'] == request['mode']
             if request['mode'] == 'probe':
@@ -372,17 +383,18 @@ def test_operation_outputs(media, tmp_path, monkeypatch):
     elif NODE == 'media_speech':
         instance = node({'mode': 'pieces', 'piece_seconds': '1', 'max_pieces': '2'})
         feed(instance, media)
-        instance.closing()
+        instance.flush()
+        instance.close()
         assert len(instance.instance.files) == 2
         for i, data in enumerate(instance.instance.files.values()):
             path = tmp_path / f'{i}.wav'
             path.write_bytes(data)
-            assert probe(path)['has_audio']
+            assert probe(path, process=PROCESS)['has_audio']
         module = importlib.import_module(NODE + '.IInstance')
 
         def align(path, *args, **kwargs):
             """Align."""
-            info = probe(Path(path))
+            info = probe(Path(path), process=PROCESS)
             assert info['audio_sample_rate'] == 16000
             return {
                 'words': [{'word': 'hello', 'start_ms': 0, 'end_ms': 200, 'probability': 1}],
@@ -393,7 +405,8 @@ def test_operation_outputs(media, tmp_path, monkeypatch):
         monkeypatch.setattr(module, 'align_words', align)
         instance = node({'mode': 'words', 'range': '500-1500'})
         feed(instance, media)
-        instance.closing()
+        instance.flush()
+        instance.close()
         assert instance.instance.answers[-1]['words'][0]['s'] == 500
     else:
         spec = {
@@ -417,7 +430,8 @@ def test_operation_outputs(media, tmp_path, monkeypatch):
         }
         instance = node({'mode': 'render', 'spec': spec})
         feed(instance, media)
-        instance.closing()
+        instance.flush()
+        instance.close()
         answer = instance.instance.answers[-1]
         assert answer['storage'] == 'downstream'
         assert all(not name.startswith('outputs/') for name in answer['files'].values())
@@ -425,7 +439,7 @@ def test_operation_outputs(media, tmp_path, monkeypatch):
         assert len(videos) == 1
         path = tmp_path / 'render.mp4'
         path.write_bytes(videos[0])
-        info = probe(path)
+        info = probe(path, process=PROCESS)
         assert info['has_video'] and info['has_audio'] and 1600 <= info['duration_ms'] <= 2000
 
 
@@ -447,3 +461,89 @@ def test_out_of_range_sizes_are_refused_by_the_schema(key, value):
     """The bounds the node used to clamp by hand are the schema's: a value outside them is an error."""
     with pytest.raises(ConfigError, match=key):
         resolveConfig(_schema(), {key: value})
+
+
+# ---------------------------------------------------------------------------
+# flush may run more than once per object; close releases
+# ---------------------------------------------------------------------------
+
+
+def _recording(tmp_path):
+    """An opened instance whose processing records the streams each flush took; returns it, the record and a source file."""
+    instance = node()
+    processed = []
+
+    # The processing itself is not under test: record which completed streams each flush handed it
+    instance._process = lambda *args: processed.append(sorted(instance._inputs))
+    source = tmp_path / 'input.mp4'
+    source.write_bytes(b'media bytes')
+    return instance, processed, source
+
+
+def test_each_stream_is_processed_once_however_often_the_node_is_flushed(tmp_path):
+    """Two flushes in a row process the stream once; a third processes only a stream completed after them."""
+    instance, processed, source = _recording(tmp_path)
+    try:
+        # The first flush processes the stream; the second has nothing new: no output, no error
+        feed(instance, source, name='a.mp4')
+        instance.flush()
+        instance.flush()
+        assert processed == [['a.mp4']]
+
+        # A later stream is processed alone; the first one's name stays taken while its file is on disk
+        feed(instance, source, name='b.mp4')
+        instance.flush()
+        assert processed == [['a.mp4'], ['b.mp4']]
+        with pytest.raises(ValueError, match='Duplicate'):
+            feed(instance, source, name='a.mp4')
+    finally:
+        instance.close()
+
+
+def test_flush_releases_nothing_and_close_releases_the_workspace(tmp_path):
+    """The processed stream's scratch file outlives the flush; close deletes the workspace."""
+    instance, _, source = _recording(tmp_path)
+    root = instance._workspace.root
+    feed(instance, source, name='a.mp4')
+    instance.flush()
+
+    # Nothing was released by the flush
+    assert (root / 'a.mp4').exists()
+    instance.close()
+    assert not root.exists()
+
+
+def test_close_releases_the_workspace_when_no_flush_ran(tmp_path):
+    """A cancelled request skips the flush: close still deletes the scratch files, open handles included."""
+    instance, processed, source = _recording(tmp_path)
+    root = instance._workspace.root
+
+    # One complete stream and one still arriving, then straight to close
+    feed(instance, source, name='a.mp4')
+    deliver(instance, 'audio', AVI_ACTION.BEGIN, b'{"size": 10, "name": "b.wav"}')
+    instance.close()
+    assert processed == []
+    assert not root.exists()
+
+
+def test_close_logs_a_failed_release_and_runs_the_rest(monkeypatch):
+    """A release that fails in close is logged; the others still run and close does not raise."""
+    support = importlib.import_module(f'{NODE}._support.instance')
+    warned = []
+    monkeypatch.setattr(support, 'warning', warned.append)
+    instance = node()
+    workspace = instance._workspace
+
+    class _Stuck:
+        """A scratch file whose close fails."""
+
+        def close(self):
+            """Fail."""
+            raise OSError('stuck handle')
+
+    # An open handle that will not close comes first; the workspace after it must still go
+    instance._active = {'video': {'file': _Stuck(), 'name': 'x'}}
+    instance.close()
+    assert any('stuck handle' in line for line in warned)
+    assert not workspace.root.exists()
+    assert instance._workspace is None

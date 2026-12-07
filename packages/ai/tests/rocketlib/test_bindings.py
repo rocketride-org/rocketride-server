@@ -5,7 +5,7 @@
 # bindings are taken from it exactly as data_conn and a node's sub-pipe do.
 #
 
-"""The binding seam (plan §7.4 / §14 Step 2b): ``getPipe(traceLevel, traceId)`` from Python."""
+"""The binding seam (plan §7.4 / §14 Step 2b): ``getPipe(traceLevel, parent)`` from Python."""
 
 from __future__ import annotations
 
@@ -95,10 +95,10 @@ def test_unknown_level_is_refused(endpoint):
 
 
 def test_joining_a_trace_shares_the_id_and_inherits_the_level(endpoint):
-    """A pipe taken with an existing traceId reports that id and the tree's level."""
+    """A pipe taken with a parent instance reports the parent's tree and its level."""
     first = endpoint.getPipe('full')
-    joined = endpoint.getPipe('none', first.traceId)
-    third = endpoint.getPipe('none', joined.traceId)
+    joined = endpoint.getPipe('none', parent=first)
+    third = endpoint.getPipe('none', parent=joined.next)
     try:
         assert joined.traceId == first.traceId
         assert joined.traceLevel == 'full'
@@ -113,7 +113,7 @@ def test_joining_a_trace_shares_the_id_and_inherits_the_level(endpoint):
 def test_two_pipes_with_one_trace_id_differ_only_in_slot(endpoint):
     """Pipes of one tree share the traceId; the slot tells them apart."""
     first = endpoint.getPipe('none')
-    second = endpoint.getPipe('none', traceId=first.traceId)
+    second = endpoint.getPipe('none', parent=first)
     try:
         assert second.traceId == first.traceId
         assert second.pipeId != first.pipeId
@@ -122,16 +122,26 @@ def test_two_pipes_with_one_trace_id_differ_only_in_slot(endpoint):
         endpoint.putPipe(first)
 
 
-def test_released_or_unknown_trace_id_is_refused(endpoint):
-    """A released trace id cannot be joined: nothing may attach to the next holder of its slot."""
+def test_a_released_parent_is_refused(endpoint):
+    """A parent whose binding has ended cannot be joined: nothing may attach to a finished tree."""
     pipe = endpoint.getPipe('full')
-    released = pipe.traceId
     endpoint.putPipe(pipe)
 
-    with pytest.raises(Exception, match='Trace is not live'):
-        endpoint.getPipe('none', released)
-    with pytest.raises(Exception, match='Trace is not live'):
-        endpoint.getPipe('none', 0xFFFFFFFF)
+    # The pipe handle itself acts for no caller once put back (R351, item 4a)
+    with pytest.raises(Exception, match='Trace is not live|belongs to a call that has finished'):
+        endpoint.getPipe('none', parent=pipe)
+
+
+def test_a_tree_is_never_named_by_its_id(endpoint):
+    """An int where the parent goes is refused: a node joins only a tree it holds an instance of."""
+    pipe = endpoint.getPipe('full')
+    try:
+        with pytest.raises(TypeError):
+            endpoint.getPipe('none', pipe.traceId)
+        with pytest.raises(TypeError):
+            endpoint.getPipe('none', traceId=pipe.traceId)
+    finally:
+        endpoint.putPipe(pipe)
 
 
 def test_every_instance_of_a_binding_reports_the_same_ids(endpoint):
@@ -179,14 +189,14 @@ def test_instance_getpipe_joins_its_own_trace(endpoint):
 
 
 def test_instance_getpipe_sets_the_caller_on_the_sub_pipe(endpoint):
-    """The binding's caller context, as the server set it on the pipe, rides the sub-pipe, binds its instances, and dies at putPipe."""
+    """The binding's caller context, as the opener named it to getPipe, rides the sub-pipe, binds its instances, and dies at putPipe."""
     envelope = {'userId': 'u-1', 'params': {}}
-    pipe = endpoint.getPipe('none')
-    pipe.caller = envelope
+    pipe = endpoint.getPipe('none', caller=envelope)
     node = _Node(pipe.next, endpoint)
     node._caller = envelope
     try:
         sub = node.getPipe()
+        sub_id = sub.pipeId
         try:
             assert sub.caller == envelope
             built = [n.pyInstance for n in _chain(sub) if n.pyInstance is not None]
@@ -195,45 +205,62 @@ def test_instance_getpipe_sets_the_caller_on_the_sub_pipe(endpoint):
             assert all(inst.caller.userId == 'u-1' for inst in built)
         finally:
             node.putPipe(sub)
-        assert sub.caller is None
+
+        # The caller died with the binding: the slot's next binding has none,
+        # and the kept handle reads nothing at all (R351, item 4a)
+        with pytest.raises(RuntimeError):
+            sub.caller
+        again = endpoint.getPipe('none')
+        try:
+            assert again.pipeId == sub_id
+            assert again.caller is None
+        finally:
+            endpoint.putPipe(again)
     finally:
         endpoint.putPipe(pipe)
 
 
-def test_logger_captures_the_binding(endpoint, monkeypatch):
-    """``self.logger()`` keeps the ids of the binding it was taken in, and sendSSE tags them."""
-    import rocketlib.engine as engine
+def test_logger_captures_the_binding(endpoint):
+    """``self.logger()`` keeps the ids of the binding it was taken in, after the pipe moves on.
 
-    # monitorSSE calls the engine module's function directly
-    sent = []
-    monkeypatch.setattr(engine.engLib, 'monitorOther', lambda key, payload: sent.append((key, payload)))
-
+    What its sendSSE writes is asserted on the engine's real stdout in
+    test_frame_injection.py; here, the capture itself.
+    """
     pipe = endpoint.getPipe('metadata')
     node = _Node(pipe.next, endpoint)
     try:
         log = node.logger()
         assert isinstance(log, BindingLogger)
-        assert (log.pipeId, log.traceId) == (pipe.pipeId, pipe.traceId)
+        taken = (pipe.pipeId, pipe.traceId)
+        assert (log.pipeId, log.traceId) == taken
     finally:
         endpoint.putPipe(pipe)
 
-    # The pipe has moved on; the logger still speaks for its binding
+    # The pipe has moved on (the slot now reports the next holder's tree); the logger still names its binding
     later = endpoint.getPipe('none')
     try:
         assert later.traceId != log.traceId
-        log.sendSSE('thinking', message='still mine')
+        assert (log.pipeId, log.traceId) == taken
     finally:
         endpoint.putPipe(later)
 
-    import json
 
-    key, payload = sent[-1]
-    body = json.loads(payload)
-    assert key == 'SSE'
-    assert body['pipeId'] == log.pipeId
-    assert body['traceId'] == log.traceId
-    assert body['type'] == 'thinking'
-    assert body['data'] == {'message': 'still mine'}
+def test_a_binding_stamp_is_the_engines_alone(endpoint):
+    """A node can neither make a binding stamp nor change one: its events name only a binding it was given."""
+    pipe = endpoint.getPipe('none')
+    try:
+        stamp = pipe.captureBinding()
+        trace = pipe.traceId
+    finally:
+        endpoint.putPipe(pipe)
+
+    with pytest.raises(TypeError):
+        engLib.IBindingStamp()
+    with pytest.raises(AttributeError):
+        stamp.traceId = 8
+    with pytest.raises(AttributeError):
+        stamp.pipeId = 1
+    assert stamp.traceId == trace
 
 
 def _chain(pipe):
@@ -268,6 +295,7 @@ def _response_class():
 def test_two_bindings_of_one_slot_get_distinct_instances(endpoint):
     """What binding A put on its instance is not there for binding B of the same slot."""
     first = endpoint.getPipe('none')
+    first_id = first.pipeId
     try:
         a = _node(first, 'response_1').pyInstance
         a.left_behind = 'from binding A'
@@ -277,7 +305,7 @@ def test_two_bindings_of_one_slot_get_distinct_instances(endpoint):
 
     second = endpoint.getPipe('none')
     try:
-        assert second.pipeId == first.pipeId, 'the slot is reused'
+        assert second.pipeId == first_id, 'the slot is reused'
         b = _node(second, 'response_1').pyInstance
         assert b is not a
         assert not hasattr(b, 'left_behind')
@@ -309,9 +337,11 @@ def test_components_are_constructed_on_first_touch_only(monkeypatch):
         endpoint.putPipe(pipe)
         assert built == []
 
-        # The first touch builds it, once for the whole binding
+        # The first touch builds it, once for the whole binding (the node is
+        # reached through this binding's pipe: a handle is held to its own)
         pipe = endpoint.getPipe('none')
         try:
+            node = _node(pipe, 'response_1')
             assert not node.bound
             node.pyInstance
             node.pyInstance
@@ -319,7 +349,13 @@ def test_components_are_constructed_on_first_touch_only(monkeypatch):
             assert built == [1]
         finally:
             endpoint.putPipe(pipe)
-        assert not node.bound, 'putPipe ended the binding'
+
+        # putPipe ended the binding: the slot's next binding has not built it
+        pipe = endpoint.getPipe('none')
+        try:
+            assert not _node(pipe, 'response_1').bound, 'putPipe ended the binding'
+        finally:
+            endpoint.putPipe(pipe)
     finally:
         loader.endLoad()
 
@@ -333,9 +369,8 @@ def test_the_caller_is_in_place_before_begin_instance(monkeypatch):
     loader.beginLoad(PIPELINE)
     try:
         endpoint = loader.target
-        pipe = endpoint.getPipe('none')
+        pipe = endpoint.getPipe('none', caller={'userId': 'u-1', 'params': {}})
         try:
-            pipe.caller = {'userId': 'u-1', 'params': {}}
             instance = _node(pipe, 'response_1').pyInstance
             assert instance._caller == freeze_caller({'userId': 'u-1', 'params': {}})
             assert [caller.userId for caller in seen] == ['u-1']
@@ -347,9 +382,20 @@ def test_the_caller_is_in_place_before_begin_instance(monkeypatch):
             with pytest.raises(AttributeError):
                 instance.caller.userId = 'x'
             assert instance.caller.userId == 'u-1'
+
+            # Nor set the pipe's: the engine's API has no setter for it
+            with pytest.raises(AttributeError):
+                pipe.caller = {'userId': 'u-2'}
+            assert pipe.caller == {'userId': 'u-1', 'params': {}}
         finally:
             endpoint.putPipe(pipe)
-        assert pipe.caller is None
+
+        # The slot's next binding has no caller (the kept handle reads nothing)
+        pipe = endpoint.getPipe('none')
+        try:
+            assert pipe.caller is None
+        finally:
+            endpoint.putPipe(pipe)
     finally:
         loader.endLoad()
 
@@ -433,18 +479,16 @@ def test_binding_construction_stays_cheap(endpoint):
     """Constructing a node's instance for a binding costs under 50 us on the C++ path, however busy the machine is."""
     import time
 
-    # The node whose instance a touched binding constructs
-    pipe = endpoint.getPipe('none')
-    node = _node(pipe, 'response_1')
-    endpoint.putPipe(pipe)
-
     def cycle(touch, n=20):
         """Seconds per binding over n bindings, each constructing the node's instance when ``touch`` is set."""
         # Take and give back n bindings; a touch constructs the instance and
-        # the put ends it, so a touched round pays for both and a bare one for neither
+        # the put ends it, so a touched round pays for both and a bare one for
+        # neither. The node is reached through each binding's own pipe (a
+        # handle is held to its binding, R351 item 4a), in both kinds of round
         started = time.perf_counter()
         for _ in range(n):
             pipe = endpoint.getPipe('none')
+            node = _node(pipe, 'response_1')
             if touch:
                 node.pyInstance
             endpoint.putPipe(pipe)
@@ -480,16 +524,16 @@ def test_a_failing_end_instance_is_the_puts_error_and_the_slot_is_still_free(mon
     try:
         endpoint = loader.target
         pipe = endpoint.getPipe('none')
+        pipe_id = pipe.pipeId
         node = _node(pipe, 'response_1')
         node.pyInstance
         with pytest.raises(Exception, match='cannot let go'):
             endpoint.putPipe(pipe)
-        assert not node.bound
 
         again = endpoint.getPipe('none')
         try:
-            assert again.pipeId == pipe.pipeId, 'the slot came back despite the failed teardown'
-            assert not node.bound
+            assert again.pipeId == pipe_id, 'the slot came back despite the failed teardown'
+            assert not _node(again, 'response_1').bound
         finally:
             # No touch this time: nothing to end, the put succeeds
             endpoint.putPipe(again)
@@ -529,6 +573,10 @@ def test_a_touch_from_inside_end_instance_cannot_rebind(monkeypatch):
 
         assert built == [1], 'the teardown built nothing'
         assert len(seen) == 1 and 'ending its binding' in seen[0]
-        assert not node.bound
+        pipe = endpoint.getPipe('none')
+        try:
+            assert not _node(pipe, 'response_1').bound
+        finally:
+            endpoint.putPipe(pipe)
     finally:
         loader.endLoad()

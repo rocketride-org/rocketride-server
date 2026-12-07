@@ -13,6 +13,7 @@ vendor is wired to its own synth function — is pinned without a live API call.
 from __future__ import annotations
 
 import importlib.util
+import json
 import sys
 import types
 from pathlib import Path
@@ -27,6 +28,13 @@ _DIR = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'cloud_tts'
 from ..test_contracts import parse_service_json
 
 _SERVICES = ['services.tts_openai.json', 'services.tts_elevenlabs.json']
+
+#: Each registration's service and the credential type it declares.
+_CREDENTIALS = {
+    'services.tts_openai.json': 'openai',
+    'services.tts_elevenlabs.json': 'elevenlabs',
+    'services.tts_rime.json': 'rime',
+}
 
 
 def _load_iglobal():
@@ -97,8 +105,7 @@ class TestEngineRegistry:
 class TestSharedVoiceSchema:
     """OpenAI and ElevenLabs voices are model-independent, so the voice is one
     flat property beside the model selector: every model shows it and the
-    stored value survives a model switch. The key is a required secret the
-    account variable supplies.
+    stored value survives a model switch. The key is the node's connection's.
     """
 
     @pytest.mark.parametrize('svc', _SERVICES)
@@ -117,15 +124,14 @@ class TestSharedVoiceSchema:
         field = data['propertyDefinitions'][voice]
         assert field['default'] in [row[0] for row in field['enum']]
 
-    @pytest.mark.parametrize('svc', _SERVICES)
-    def test_apikey_is_a_required_secret_from_an_account_variable(self, svc):
+    @pytest.mark.parametrize('svc, kind', sorted(_CREDENTIALS.items()))
+    def test_the_service_declares_its_vendors_credential_and_no_key(self, svc, kind):
         data = parse_service_json(_DIR / svc)
-        apikey = f'{data["prefix"]}.apikey'
-        assert apikey in data['properties']
-        field = data['propertyDefinitions'][apikey]
-        assert field['base'] == 'llm.cloud.apikey'
-        assert field['required'] is True
-        assert field['env'] == f'ROCKETRIDE_{data["prefix"].upper()}_APIKEY'
+        assert data['credentials'] == {'type': kind}
+        assert 'apikey' not in json.dumps([data['properties'], data['propertyDefinitions']])
+        # A pipe written with a key converts: the key is dropped, never refused
+        assert 'apikey' in data['legacy']['dropped']
+        assert all('apikey' not in profile for profile in data['legacy']['profiles'].values())
 
 
 # --------------------------------------------------------------------------- #
@@ -135,7 +141,8 @@ class TestSharedVoiceSchema:
 # `tts_rime.<model>.voice` enum, every one resolving to the `voice` key.
 # --------------------------------------------------------------------------- #
 
-_RIME_URL = 'https://users.rime.ai/v1/rime-tts'
+#: Rime's endpoint under the connection's URL at the proxy (the rime type has no clientBase).
+_RIME_PATH = '/v1/rime-tts'
 _RIME_MODELS = ['coda', 'arcana', 'mistv3', 'mistv2']
 
 
@@ -149,8 +156,8 @@ class _FakeResponse:
             raise self._raise
 
 
-class _FakeRequests:
-    """Captures the outgoing request and replays a configurable response."""
+class _FakeClient:
+    """The node's client on its connection: captures the outgoing request and replays a configurable response."""
 
     def __init__(self):
         self.last = None
@@ -162,73 +169,59 @@ class _FakeRequests:
 
 
 @pytest.fixture
-def fake_requests():
-    """Install a stub `requests` (lazily imported inside rime_tts.synthesize)."""
-    fake = _FakeRequests()
-    req_mod = types.ModuleType('requests')
-    req_mod.post = fake.post
-    saved = sys.modules.get('requests')
-    sys.modules['requests'] = req_mod
-    try:
-        yield fake
-    finally:
-        if saved is None:
-            sys.modules.pop('requests', None)
-        else:
-            sys.modules['requests'] = saved
+def fake_client():
+    """A stand-in for the httpx client the IGlobal builds on the node's connection."""
+    return _FakeClient()
 
 
 class TestRimeVendorContract:
     """rime_tts.synthesize — Rime's HTTP shape, discriminating an OpenAI/ElevenLabs
-    copy-paste left unadapted (Rime uses modelId/speaker + Bearer + Accept, no
-    response_format and no xi-api-key).
+    copy-paste left unadapted (Rime uses modelId/speaker + Accept, no
+    response_format). No key is sent: the proxy writes the connection's in.
     """
 
-    def test_posts_to_rime_endpoint(self, fake_requests):
+    def test_posts_to_rime_endpoint(self, fake_client):
         from cloud_tts import rime_tts
 
-        rime_tts.synthesize('Hello from RocketRide', 'coda', 'astra', 'rk_test')
-        assert fake_requests.last.url == _RIME_URL
-        assert fake_requests.last.timeout == 120
+        rime_tts.synthesize(fake_client, 'Hello from RocketRide', 'coda', 'astra')
+        assert fake_client.last.url == _RIME_PATH
+        assert fake_client.last.timeout == 120
 
-    def test_body_uses_rime_field_names(self, fake_requests):
+    def test_body_uses_rime_field_names(self, fake_client):
         from cloud_tts import rime_tts
 
-        rime_tts.synthesize('hi', 'mistv3', 'cove', 'rk_test')
-        body = fake_requests.last.json
+        rime_tts.synthesize(fake_client, 'hi', 'mistv3', 'cove')
+        body = fake_client.last.json
         assert body == {'text': 'hi', 'speaker': 'cove', 'modelId': 'mistv3'}
         assert 'response_format' not in body  # OpenAI leftover would break Rime
         assert 'model' not in body and 'model_id' not in body and 'voice' not in body
 
-    def test_bearer_auth_and_mpeg_accept(self, fake_requests):
+    def test_no_key_and_mpeg_accept(self, fake_client):
         from cloud_tts import rime_tts
 
-        rime_tts.synthesize('hi', 'coda', 'astra', 'secret-key')
-        headers = fake_requests.last.headers
-        assert headers['Authorization'] == 'Bearer secret-key'
-        assert headers['Content-Type'] == 'application/json'
-        assert headers['Accept'] == 'audio/mpeg'
-        assert 'xi-api-key' not in headers  # ElevenLabs leftover
+        rime_tts.synthesize(fake_client, 'hi', 'coda', 'astra')
+        # The only header is the format: the key is the connection's, written in by the proxy
+        assert fake_client.last.headers == {'Accept': 'audio/mpeg'}
 
-    def test_returns_response_bytes(self, fake_requests):
+    def test_returns_response_bytes(self, fake_client):
         from cloud_tts import rime_tts
 
-        fake_requests.response = _FakeResponse(content=b'REALMP3')
-        assert rime_tts.synthesize('hi', 'coda', 'astra', 'k') == b'REALMP3'
+        fake_client.response = _FakeResponse(content=b'REALMP3')
+        assert rime_tts.synthesize(fake_client, 'hi', 'coda', 'astra') == b'REALMP3'
 
-    def test_raises_on_http_error(self, fake_requests):
+    def test_raises_on_http_error(self, fake_client):
         from cloud_tts import rime_tts
 
-        fake_requests.response = _FakeResponse(raise_exc=RuntimeError('boom'))
+        fake_client.response = _FakeResponse(raise_exc=RuntimeError('boom'))
         with pytest.raises(RuntimeError):
-            rime_tts.synthesize('hi', 'coda', 'astra', 'k')
+            rime_tts.synthesize(fake_client, 'hi', 'coda', 'astra')
 
-    def test_text_passed_verbatim_as_json(self, fake_requests):
+    def test_text_passed_verbatim_as_json(self, fake_client):
         from cloud_tts import rime_tts
 
-        rime_tts.synthesize('Hello from RocketRide', 'coda', 'astra', 'k')
-        assert fake_requests.last.json['text'] == 'Hello from RocketRide'
-        assert isinstance(fake_requests.last.json, dict)  # json=, not data=
+        rime_tts.synthesize(fake_client, 'Hello from RocketRide', 'coda', 'astra')
+        assert fake_client.last.json['text'] == 'Hello from RocketRide'
+        assert isinstance(fake_client.last.json, dict)  # json=, not data=
 
 
 class TestRimeDispatch:
@@ -243,23 +236,23 @@ class TestRimeDispatch:
         assert spec['synthesize'] is rime_tts.synthesize
         assert spec['label']
 
-    def test_synthesize_dispatches_model_scoped_speaker(self, fake_requests):
+    def test_synthesize_dispatches_model_scoped_speaker(self, fake_client):
         """Shared engine → rime_tts: the model-scoped speaker (this call's `voice`)
         must reach Rime as `speaker`, and synthesize returns (mp3 bytes, audio/mpeg)
         with no temp file. Guards the old always-`astra` bug at the dispatch layer.
         """
-        fake_requests.response = _FakeResponse(content=b'AUDIO')
+        fake_client.response = _FakeResponse(content=b'AUDIO')
         g = _ig.IGlobal()
-        g._engine, g._api_key = 'rime', 'k'
+        g._engine, g._client = 'rime', fake_client
         raw, mime = g.synthesize('speak this', 'mistv3', 'cove')
         assert (raw, mime) == (b'AUDIO', 'audio/mpeg')
-        assert fake_requests.last.json == {'text': 'speak this', 'speaker': 'cove', 'modelId': 'mistv3'}
+        assert fake_client.last.json == {'text': 'speak this', 'speaker': 'cove', 'modelId': 'mistv3'}
 
-    def test_synthesize_rejects_empty_audio(self, fake_requests):
+    def test_synthesize_rejects_empty_audio(self, fake_client):
         """A 200 with an empty body must raise, not hand back a zero-byte clip."""
-        fake_requests.response = _FakeResponse(content=b'')
+        fake_client.response = _FakeResponse(content=b'')
         g = _ig.IGlobal()
-        g._engine, g._api_key = 'rime', 'k'
+        g._engine, g._client = 'rime', fake_client
         with pytest.raises(Exception, match='no audio'):
             g.synthesize('speak this', 'mistv3', 'cove')
 
@@ -313,13 +306,6 @@ class TestRimeSchema:
             values = [row[0] for row in field['enum']]
             assert field['default'] in values, f'{model} default {field["default"]} not in enum'
 
-    def test_apikey_is_shared_by_every_model(self):
-        data = self._data()
-        assert 'tts_rime.apikey' in data['properties']
-        field = data['propertyDefinitions']['tts_rime.apikey']
-        assert field['required'] is True
-        assert field['env'] == 'ROCKETRIDE_TTS_RIME_APIKEY'
-
 
 class TestInputLimit:
     """The cap is checked here because the vendor's 400 never explains itself.
@@ -330,46 +316,46 @@ class TestInputLimit:
     """
 
     @staticmethod
-    def _global(engine: str):
+    def _global(engine: str, client: _FakeClient):
         g = _ig.IGlobal()
-        g._engine, g._api_key = engine, 'k'
+        g._engine, g._client = engine, client
         return g
 
-    def test_text_at_the_cap_still_reaches_the_vendor(self, fake_requests):
-        fake_requests.response = _FakeResponse(content=b'AUDIO')
-        self._global('rime').synthesize('a' * 1000, 'coda', 'astra')
-        assert fake_requests.last is not None, 'a record at the cap must still be sent'
+    def test_text_at_the_cap_still_reaches_the_vendor(self, fake_client):
+        fake_client.response = _FakeResponse(content=b'AUDIO')
+        self._global('rime', fake_client).synthesize('a' * 1000, 'coda', 'astra')
+        assert fake_client.last is not None, 'a record at the cap must still be sent'
 
-    def test_text_over_the_cap_never_reaches_the_vendor(self, fake_requests):
-        fake_requests.response = _FakeResponse(content=b'AUDIO')
+    def test_text_over_the_cap_never_reaches_the_vendor(self, fake_client):
+        fake_client.response = _FakeResponse(content=b'AUDIO')
         with pytest.raises(Exception) as raised:
-            self._global('rime').synthesize('a' * 1001, 'coda', 'astra')
-        assert fake_requests.last is None, 'the request must not be sent'
+            self._global('rime', fake_client).synthesize('a' * 1001, 'coda', 'astra')
+        assert fake_client.last is None, 'the request must not be sent'
         assert '1000' in str(raised.value) and '1001' in str(raised.value)
 
-    def test_the_error_names_the_way_out(self, fake_requests):
+    def test_the_error_names_the_way_out(self, fake_client):
         with pytest.raises(Exception) as raised:
-            self._global('rime').synthesize('a' * 1001, 'coda', 'astra')
+            self._global('rime', fake_client).synthesize('a' * 1001, 'coda', 'astra')
         message = str(raised.value)
         assert 'chunker' in message, 'say how to split the text'
         assert 'arcana' in message, 'name the model that has no cap'
 
-    def test_arcana_is_uncapped(self, fake_requests):
-        fake_requests.response = _FakeResponse(content=b'AUDIO')
-        self._global('rime').synthesize('a' * 50000, 'arcana', 'astra')
-        assert fake_requests.last is not None, 'arcana is documented as uncapped'
+    def test_arcana_is_uncapped(self, fake_client):
+        fake_client.response = _FakeResponse(content=b'AUDIO')
+        self._global('rime', fake_client).synthesize('a' * 50000, 'arcana', 'astra')
+        assert fake_client.last is not None, 'arcana is documented as uncapped'
 
-    def test_every_other_rime_model_carries_the_cap(self, fake_requests):
+    def test_every_other_rime_model_carries_the_cap(self, fake_client):
         for model in ('mistv2', 'mistv3'):
-            fake_requests.last = None
+            fake_client.last = None
             with pytest.raises(Exception, match='1000 characters'):
-                self._global('rime').synthesize('a' * 1001, model, 'astra')
-            assert fake_requests.last is None
+                self._global('rime', fake_client).synthesize('a' * 1001, model, 'astra')
+            assert fake_client.last is None
 
-    def test_openai_keeps_its_own_cap(self, fake_requests):
+    def test_openai_keeps_its_own_cap(self, fake_client):
         with pytest.raises(Exception, match='4096 characters'):
-            self._global('openai').synthesize('a' * 4097, 'gpt-4o-mini-tts', 'alloy')
+            self._global('openai', fake_client).synthesize('a' * 4097, 'gpt-4o-mini-tts', 'alloy')
 
-    def test_elevenlabs_keeps_its_own_cap(self, fake_requests):
+    def test_elevenlabs_keeps_its_own_cap(self, fake_client):
         with pytest.raises(Exception, match='5000 characters'):
-            self._global('elevenlabs').synthesize('a' * 5001, 'eleven_multilingual_v2', 'x')
+            self._global('elevenlabs', fake_client).synthesize('a' * 5001, 'eleven_multilingual_v2', 'x')

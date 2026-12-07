@@ -39,7 +39,7 @@ ops stream, never to the next holder of the reused slot.
 
 import time
 from dataclasses import dataclass
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from ai.constants import CONST_BINDING_GRACE_SECONDS
 
@@ -55,9 +55,11 @@ class TraceOwner:
         control_key: The owning control's registry key.
         conn_id: The connection that opened the binding (delivered first).
         late: True when the tree was released and the grace has not lapsed.
-        billing: Who pays for the tree's work (plan 8.3): the CALLER of the
-            request and their home team, which on a team-owned control differ
-            from one request to the next. None for a tree nobody metered.
+        billing: Who pays for the tree's work (plan 8.3): the control's
+            caller and their home team (``TaskControl.billing``). A control
+            serves exactly one caller, so every tree of a control has the
+            same; two callers of one team publication hold two controls.
+            None for a tree nobody metered.
         address: The control's address, for the usage row's pipe segment.
         rung: The rung the control resolved on, for the row's key and context.
         team: The audience of the publication that answered (``=user/<uid>``,
@@ -65,6 +67,9 @@ class TraceOwner:
             ``audience.py``); ``''`` for a dev run. Part of the
             usage row's key, so two publications never share a row (plan 8.2).
         version: The artifact version that answered; None for a dev run.
+        app_id: The app a spec run was started for (``''`` for none): part
+            of the usage row's key, and what the account side pays the
+            app's publisher from.
     """
 
     control_key: str
@@ -75,6 +80,7 @@ class TraceOwner:
     rung: str = ''
     team: str = ''
     version: Optional[int] = None
+    app_id: str = ''
 
 
 # ==== The registry ===============================================================
@@ -106,6 +112,7 @@ class TraceOwners:
         rung: str = '',
         team: str = '',
         version: Optional[int] = None,
+        app_id: str = '',
     ) -> None:
         """
         Record that ``trace_id`` belongs to ``control_key``, opened by ``conn_id``, paid by ``billing``.
@@ -119,6 +126,7 @@ class TraceOwners:
             rung: The control's rung.
             team: The answering publication's audience slot (``''`` on a dev run).
             version: The answering artifact version (None on a dev run).
+            app_id: The app the control's spec run was started for (``''`` for none).
         """
         if not trace_id:
             return
@@ -126,7 +134,16 @@ class TraceOwners:
         # the first owner: a tree never changes hands
         self._live.setdefault(
             trace_id,
-            TraceOwner(control_key, conn_id, billing=billing, address=address, rung=rung, team=team, version=version),
+            TraceOwner(
+                control_key,
+                conn_id,
+                billing=billing,
+                address=address,
+                rung=rung,
+                team=team,
+                version=version,
+                app_id=app_id,
+            ),
         )
 
     def release(self, trace_id: str, now: Optional[float] = None) -> None:
@@ -175,6 +192,7 @@ class TraceOwners:
             rung=owner.rung,
             team=owner.team,
             version=owner.version,
+            app_id=owner.app_id,
         )
 
     def sweep(self, now: Optional[float] = None) -> None:
@@ -199,6 +217,20 @@ class TraceOwners:
             self._live.pop(trace_id, None)
         for trace_id in [t for t, (o, _at) in self._released.items() if o.control_key == control_key]:
             self._released.pop(trace_id, None)
+
+    def opened_by(self, conn_id: Any) -> List[Tuple[str, TraceOwner]]:
+        """
+        The live trees one connection opened, as a session's end closes them (R324).
+
+        A snapshot, so the caller may release trees while it walks it.
+
+        Args:
+            conn_id: The opening connection's id (``TraceOwner.conn_id``).
+
+        Returns:
+            ``[(trace_id, owner)]`` for each live tree whose owner is that connection.
+        """
+        return [(trace_id, owner) for trace_id, owner in list(self._live.items()) if owner.conn_id == conn_id]
 
     def __len__(self) -> int:
         """The number of live trees."""

@@ -1,11 +1,120 @@
 """Azure Blob Storage implementation."""
 
 import asyncio
+import functools
 import json
 from fnmatch import fnmatch
-from typing import Optional
-from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception_type
+from typing import Any, Optional
+from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception
 from ...store import IStore, StorageError, StorageNotFoundError, VersionMismatchError, STORE_MAX_RETRY_ATTEMPTS
+
+
+def _transient_errors() -> tuple:
+    """
+    The failures of a request worth another attempt: a connection or timeout one.
+
+    The built-in ConnectionError and TimeoutError, and the Azure SDK's own
+    transport errors (ServiceRequestError: the request never reached the
+    service; ServiceResponseError: no answer came back), which derive from
+    neither. The SDK is imported here, not at module load: it is optional.
+    Every retried method lets these through to its retry (an except
+    clause takes this call) and turns any other failure into the store's error.
+    """
+    try:
+        from azure.core.exceptions import ServiceRequestError, ServiceResponseError
+    except ImportError:
+        return (ConnectionError, TimeoutError)
+    return (ConnectionError, TimeoutError, ServiceRequestError, ServiceResponseError)
+
+
+def _is_transient(error: BaseException) -> bool:
+    """Whether a request's failure is a connection or timeout one, worth another attempt (_transient_errors)."""
+    return isinstance(error, _transient_errors())
+
+
+def _never_sent(error: BaseException) -> bool:
+    """
+    Whether a request's failure means it never reached the service (the SDK's ServiceRequestError).
+
+    Any other transport failure (no answer came back, a reset, a timeout) may follow a request the service
+    carried out, so a retry cannot tell its own earlier success from someone else's.
+    """
+    try:
+        from azure.core.exceptions import ServiceRequestError
+    except ImportError:
+        return False
+    return isinstance(error, ServiceRequestError)
+
+
+#: The per-request option that turns off the Azure SDK's own retries (azure-core's ``retry_total``). Every MUTATING
+#: request of a method that is not idempotent carries it: the SDK resends a request after a lost answer or a
+#: retryable 5xx, so a committed conditional upload came back 412 (a conflict for a write that happened), a
+#: committed create came back BlobAlreadyExists, a committed delete 404. Their only retry is ``_retried``'s.
+NO_SDK_RETRY = {'retry_total': 0}
+
+#: What a failure that may have followed the service carrying out the request reads as
+OUTCOME_UNKNOWN = 'the outcome is unknown'
+
+
+def _if_not_modified() -> Any:
+    """
+    The SDK's condition "only if the blob is still at this ETag" (``MatchConditions.IfNotModified``).
+
+    The SDK takes this enum and nothing else: a string such as ``'IfMatch'`` raises ``TypeError`` in its header
+    builder. Imported here, not at module load: the SDK is optional.
+    """
+    from azure.core import MatchConditions
+
+    return MatchConditions.IfNotModified
+
+
+def _retried(method=None, *, idempotent: bool = True):
+    """
+    A store method retried on a transient failure, whose last transient failure is the store's error.
+
+    An IDEMPOTENT method (a read, a list, an unconditional overwrite with the same bytes) is retried on any
+    connection or timeout error (``_transient_errors``): doing it twice is doing it once. Any other method (a
+    conditional create, a versioned write, a delete, a move) is retried only on the error that means its request
+    never reached the service (``_never_sent``). After any other transport failure the service may have carried
+    the request out, and a replay could act on what another writer put there meanwhile (delete it, overwrite it,
+    answer that this call created nothing): that failure is raised at once as ``StorageError`` naming
+    :data:`OUTCOME_UNKNOWN`.
+
+    Retries back off exponentially, up to ``STORE_MAX_RETRY_ATTEMPTS`` attempts. When the last attempt fails that
+    way too, the failure is raised as ``StorageError``, outside the retry. A caller that carries on past one
+    file's store error (``FileStore.rmdir``, a directory's ``rename``) then gets one, as for any other failure,
+    instead of an SDK or built-in transport error that stops it. The retry stays reachable as the method's
+    ``retry``.
+
+    Args:
+        method: The method (when used without arguments).
+        idempotent: Whether doing the method twice is the same as doing it once.
+    """
+    if method is None:
+        return functools.partial(_retried, idempotent=idempotent)
+    attempts = retry(
+        stop=stop_after_attempt(STORE_MAX_RETRY_ATTEMPTS),
+        wait=wait_exponential(multiplier=1, min=1),
+        retry=retry_if_exception(_is_transient if idempotent else _never_sent),
+        reraise=True,
+    )(method)
+
+    @functools.wraps(attempts)
+    async def run(*args, **kwargs):
+        try:
+            return await attempts(*args, **kwargs)
+        except _transient_errors() as e:
+            if idempotent or _never_sent(e):
+                raise StorageError(
+                    f'Azure {method.__name__} failed after {STORE_MAX_RETRY_ATTEMPTS} attempts: {e}'
+                ) from e
+            target = args[1] if len(args) > 1 else ''
+            raise StorageError(
+                f'Azure {method.__name__} of {target} failed in transit, after the service may have carried it out: '
+                f'{OUTCOME_UNKNOWN} ({e})'
+            ) from e
+
+    return run
 
 
 class AzureBlobStore(IStore):
@@ -55,12 +164,37 @@ class AzureBlobStore(IStore):
     # Public Methods (IStore Interface Implementation)
     # =========================================================================
 
-    @retry(
-        stop=stop_after_attempt(STORE_MAX_RETRY_ATTEMPTS),
-        wait=wait_exponential(multiplier=1, min=1),
-        retry=retry_if_exception_type((ConnectionError, TimeoutError)),
-        reraise=True,
-    )
+    @_retried
+    async def write_object(self, filename: str, data: bytes) -> None:
+        """
+        Upload bytes to Azure Blob unchanged, in one request, with retry logic.
+
+        ``write_bytes`` (the base class's) is left as it is: it goes through
+        ``write_file`` as Latin-1 text, which this store uploads as UTF-8, and
+        the base ``read_bytes`` undoes that. Data already stored that way (app
+        builds, seeded apps) keeps being read correctly. This method is the
+        one that stores the bytes as given, for callers that read them back
+        with the handle API, which returns the blob's raw bytes
+        (``FileStore.put_bytes``).
+
+        Retries with exponential backoff on connection or timeout errors,
+        the Azure SDK's transport errors included (``_is_transient``).
+        """
+        try:
+            client = self._get_client()
+            blob_client = client.get_blob_client(
+                container=self._container,
+                blob=self._get_blob_name(filename),
+            )
+            await asyncio.to_thread(blob_client.upload_blob, bytes(data), overwrite=True)
+
+        except Exception as e:
+            # A connection or timeout failure bubbles up for the retry; anything else is the store's error
+            if _is_transient(e):
+                raise
+            raise StorageError(f'Failed to write file {filename} to Azure: {e}') from e
+
+    @_retried
     async def write_file(self, filename: str, data: str) -> None:
         """
         Write data to Azure Blob with retry logic.
@@ -77,18 +211,13 @@ class AzureBlobStore(IStore):
             )
             await asyncio.to_thread(blob_client.upload_blob, data.encode('utf-8'), overwrite=True)
 
-        except (ConnectionError, TimeoutError):
+        except _transient_errors():
             # Let these bubble up for retry
             raise
         except Exception as e:
             raise StorageError(f'Failed to write file {filename} to Azure: {e}') from e
 
-    @retry(
-        stop=stop_after_attempt(STORE_MAX_RETRY_ATTEMPTS),
-        wait=wait_exponential(multiplier=1, min=1),
-        retry=retry_if_exception_type((ConnectionError, TimeoutError)),
-        reraise=True,
-    )
+    @_retried
     async def read_file(self, filename: str) -> str:
         """
         Read data from Azure Blob with retry logic.
@@ -106,7 +235,7 @@ class AzureBlobStore(IStore):
             data = await asyncio.to_thread(lambda: blob_client.download_blob().readall())
             return data.decode('utf-8')
 
-        except (ConnectionError, TimeoutError):
+        except _transient_errors():
             # Let these bubble up for retry
             raise
         except Exception as e:
@@ -114,12 +243,7 @@ class AzureBlobStore(IStore):
                 raise StorageNotFoundError(f'File not found: {filename}')
             raise StorageError(f'Failed to read file {filename} from Azure: {e}') from e
 
-    @retry(
-        stop=stop_after_attempt(STORE_MAX_RETRY_ATTEMPTS),
-        wait=wait_exponential(multiplier=1, min=1),
-        retry=retry_if_exception_type((ConnectionError, TimeoutError)),
-        reraise=True,
-    )
+    @_retried
     async def read_file_with_metadata(self, filename: str) -> tuple:
         """
         Read data from Azure Blob with ETag metadata.
@@ -143,19 +267,14 @@ class AzureBlobStore(IStore):
 
             return (content, etag)
 
-        except (ConnectionError, TimeoutError):
+        except _transient_errors():
             raise
         except Exception as e:
             if 'BlobNotFound' in str(e) or 'ResourceNotFound' in str(e):
                 raise StorageNotFoundError(f'File not found: {filename}')
             raise StorageError(f'Failed to read file {filename} from Azure: {e}') from e
 
-    @retry(
-        stop=stop_after_attempt(STORE_MAX_RETRY_ATTEMPTS),
-        wait=wait_exponential(multiplier=1, min=1),
-        retry=retry_if_exception_type((ConnectionError, TimeoutError)),
-        reraise=True,
-    )
+    @_retried(idempotent=False)
     async def write_file_atomic(self, filename: str, data: str, expected_version: Optional[str] = None) -> str:
         """
         Write data to Azure Blob atomically with ETag check.
@@ -188,18 +307,26 @@ class AzureBlobStore(IStore):
             # If expected version provided, use conditional upload
             if expected_version is not None:
                 upload_kwargs['etag'] = expected_version
-                upload_kwargs['match_condition'] = 'IfMatch'
+                upload_kwargs['match_condition'] = _if_not_modified()
 
-            await asyncio.to_thread(lambda: blob_client.upload_blob(**upload_kwargs))
+            # The upload's own answer carries the new ETag, so nothing that could fail and be retried follows the
+            # commit: a retry would send the old expected_version and read as a conflict
+            result = await asyncio.to_thread(lambda: blob_client.upload_blob(**upload_kwargs, **NO_SDK_RETRY))
+            etag = result.get('etag') if isinstance(result, dict) else None
+            if etag:
+                return str(etag).strip('"')
+            try:
+                properties = await asyncio.to_thread(blob_client.get_blob_properties)
+            except Exception as e:
+                # Written already: not a transient failure to retry, for the same reason
+                raise StorageError(f'Wrote {filename}, but its new version could not be read: {e}') from e
+            return properties.etag.strip('"')
 
-            # Get new ETag
-            properties = await asyncio.to_thread(blob_client.get_blob_properties)
-            new_etag = properties.etag.strip('"')
-            return new_etag
-
-        except (ConnectionError, TimeoutError):
+        except _transient_errors():
             raise
         except Exception as e:
+            # A versioned write is never replayed after a possible commit (_retried), so a refused condition is
+            # always another writer's version, even one holding the same bytes
             if 'ConditionNotMet' in str(e) or 'PreconditionFailed' in str(e):
                 raise VersionMismatchError(
                     filename=filename,
@@ -207,17 +334,57 @@ class AzureBlobStore(IStore):
                 ) from e
             raise StorageError(f'Failed to write file {filename} to Azure: {e}') from e
 
-    @retry(
-        stop=stop_after_attempt(STORE_MAX_RETRY_ATTEMPTS),
-        wait=wait_exponential(multiplier=1, min=1),
-        retry=retry_if_exception_type((ConnectionError, TimeoutError)),
-        reraise=True,
-    )
+    @_retried(idempotent=False)
+    async def write_bytes_if_absent(self, filename: str, data: bytes) -> bool:
+        """
+        Create a blob holding ``data`` only when none has the name, atomically.
+
+        ``upload_blob(overwrite=False)`` sends the upload with
+        ``If-None-Match: *`` (azure-storage-blob's ``upload_block_blob``), so
+        the service stores the blob only when none has the name and answers
+        ``BlobAlreadyExists`` (a ``ResourceExistsError``) otherwise; of racing
+        uploads exactly one is stored.
+
+        Returns:
+            True when this call created the blob; False when one was already there.
+
+        Raises:
+            StorageError: If the upload fails for any other reason, or fails in transit after the service may have
+                stored it (the outcome is unknown: neither True nor False can be answered).
+        """
+        try:
+            # 1. The conditional upload: the service decides between racing writers
+            client = self._get_client()
+            blob_client = client.get_blob_client(container=self._container, blob=self._get_blob_name(filename))
+            try:
+                await asyncio.to_thread(lambda: blob_client.upload_blob(bytes(data), overwrite=False, **NO_SDK_RETRY))
+            except Exception as e:
+                # 2. A blob with the name is left as it is
+                if getattr(e, 'error_code', None) == 'BlobAlreadyExists' or 'BlobAlreadyExists' in str(e):
+                    return False
+                # 3. Any other failure is the store's; a transport failure after which the upload may have been
+                # stored is never replayed (_retried): a replay would find this call's own blob and answer False
+                raise
+            return True
+
+        except _transient_errors():
+            raise
+        except StorageError:
+            raise
+        except Exception as e:
+            raise StorageError(f'Failed to create file {filename} in Azure: {e}') from e
+
+    @_retried(idempotent=False)
     async def delete_file(self, filename: str, expected_version: Optional[str] = None) -> None:
         """
         Delete file from Azure Blob with optional ETag check.
 
-        Uses Azure's conditional delete with if-match for atomicity.
+        Uses Azure's conditional delete with if-match for atomicity. A delete is never replayed after a failure
+        that may have followed the service deleting the blob (``_retried``): during the backoff another writer may
+        create a new blob at the path, which the replay would delete. Such a failure is settled by looking: a path
+        that is now absent is the delete done, and this returns None as any delete does; a path that holds a blob
+        is :data:`OUTCOME_UNKNOWN` (this call's delete may not have happened, or may have been followed by another
+        writer's blob), raised as ``StorageError``.
         """
         try:
             client = self._get_client()
@@ -254,11 +421,21 @@ class AzureBlobStore(IStore):
             delete_kwargs = {}
             if expected_version is not None:
                 delete_kwargs['etag'] = expected_version
-                delete_kwargs['match_condition'] = 'IfMatch'
+                delete_kwargs['match_condition'] = _if_not_modified()
 
-            await asyncio.to_thread(lambda: blob_client.delete_blob(**delete_kwargs))
+            try:
+                await asyncio.to_thread(lambda: blob_client.delete_blob(**delete_kwargs, **NO_SDK_RETRY))
+            except Exception as e:
+                if not _is_transient(e) or _never_sent(e):
+                    raise
+                # The service may have deleted it: an absent path is the delete done, anything else is unknown
+                if await self._absent(blob_client):
+                    return
+                raise StorageError(
+                    f'Azure delete_file of {filename} failed in transit and a blob is at the path: {OUTCOME_UNKNOWN}'
+                ) from e
 
-        except (ConnectionError, TimeoutError):
+        except _transient_errors():
             raise
         except StorageError:
             raise
@@ -270,17 +447,25 @@ class AzureBlobStore(IStore):
                 ) from e
             raise StorageError(f'Failed to delete file {filename} from Azure: {e}') from e
 
-    @retry(
-        stop=stop_after_attempt(STORE_MAX_RETRY_ATTEMPTS),
-        wait=wait_exponential(multiplier=1, min=1),
-        retry=retry_if_exception_type((ConnectionError, TimeoutError)),
-        reraise=True,
-    )
+    @staticmethod
+    async def _absent(blob_client) -> bool:
+        """Whether no blob is at the client's path now; False when that cannot be told (a failed look)."""
+        try:
+            return not await asyncio.to_thread(blob_client.exists)
+        except Exception:
+            return False
+
+    @_retried(idempotent=False)
     async def move_file(self, src: str, dst: str) -> None:
         """Move a blob onto ``dst``, replacing it if it exists.
 
         The copy is server-side and the destination is replaced only once it completes, so a
-        failure leaves the old blob as it was. The status is checked rather than assumed.
+        failure leaves the old blob as it was. The status is checked rather than assumed. The copy
+        takes the source exactly as it was read (its ETag), and once it has succeeded nothing runs
+        it again: ``_retried`` retries the move only up to the copy. The source's delete is retried
+        alone (``_delete_moved_source``), on the same ETag, so a source another writer replaced
+        meanwhile is neither copied nor deleted. A failure that may have followed the copy is
+        ``StorageError`` naming :data:`OUTCOME_UNKNOWN`.
 
         Args:
             src: Source path, relative to the container prefix.
@@ -295,33 +480,92 @@ class AzureBlobStore(IStore):
             dst_client = client.get_blob_client(container=self._container, blob=self._get_blob_name(dst))
 
             try:
-                await asyncio.to_thread(src_client.get_blob_properties)
+                properties = await asyncio.to_thread(src_client.get_blob_properties)
             except Exception as e:
                 if 'BlobNotFound' in str(e) or 'ResourceNotFound' in str(e):
                     raise StorageNotFoundError(f'File not found: {src}') from e
                 raise
+            source_etag = properties.etag
 
             # Without requires_sync the copy can return 'pending' having already started
-            # overwriting the destination, which this process cannot undo.
-            result = await asyncio.to_thread(dst_client.start_copy_from_url, src_client.url, requires_sync=True)
+            # overwriting the destination, which this process cannot undo. The copy takes the
+            # source only at the ETag read above.
+            result = await asyncio.to_thread(
+                lambda: dst_client.start_copy_from_url(
+                    src_client.url,
+                    requires_sync=True,
+                    source_etag=source_etag,
+                    source_match_condition=_if_not_modified(),
+                    **NO_SDK_RETRY,
+                )
+            )
             if str(result.get('copy_status', '')).lower() != 'success':
                 raise StorageError(f'Copy of {src} to {dst} did not complete: {result.get("copy_status")}')
 
-            await asyncio.to_thread(src_client.delete_blob)
-
-        except (ConnectionError, TimeoutError):
+        except _transient_errors():
             raise
         except StorageError:
             raise
         except Exception as e:
+            if 'ConditionNotMet' in str(e) or 'PreconditionFailed' in str(e):
+                raise StorageError(f'{src} changed while it was being moved to {dst}: nothing was moved') from e
             raise StorageError(f'Failed to move {src} to {dst} in Azure: {e}') from e
+
+        # The destination is written: from here nothing runs the copy again
+        await self._delete_moved_source(src_client, source_etag, src, dst)
+
+    async def _delete_moved_source(self, src_client, source_etag: str, src: str, dst: str) -> None:
+        """
+        Delete a moved blob's source, only at the ETag it was copied at; never raising a transport error.
+
+        A request that never reached the service is sent again (``_delete_source_at``); every other failure is
+        ``StorageError``, so ``move_file``'s retry never runs the copy again.
+
+        Args:
+            src_client: The source's blob client.
+            source_etag: The ETag the source was copied at.
+            src: The source path, for messages.
+            dst: The destination path, for messages.
+
+        Raises:
+            StorageError: The source was replaced meanwhile (left in place), its delete never reached the service,
+                or the delete failed in a way that may have followed it with a blob still at the path.
+        """
+        try:
+            await self._delete_source_at(src_client, source_etag)
+        except Exception as e:
+            if 'ConditionNotMet' in str(e) or 'PreconditionFailed' in str(e):
+                raise StorageError(
+                    f'Moved {src} to {dst}, but the source was replaced during the move and was left in place'
+                ) from e
+            if 'BlobNotFound' in str(e) or 'ResourceNotFound' in str(e):
+                return
+            if _never_sent(e):
+                raise StorageError(
+                    f'Moved {src} to {dst}: the destination is written and the source remains, its delete never '
+                    f'reached the service: {OUTCOME_UNKNOWN}'
+                ) from e
+            if _is_transient(e):
+                if await self._absent(src_client):
+                    return
+                raise StorageError(
+                    f'Moved {src} to {dst}: the destination is written and the source may remain: {OUTCOME_UNKNOWN}'
+                ) from e
+            raise StorageError(f'Moved {src} to {dst}, but the source could not be deleted: {e}') from e
 
     @retry(
         stop=stop_after_attempt(STORE_MAX_RETRY_ATTEMPTS),
         wait=wait_exponential(multiplier=1, min=1),
-        retry=retry_if_exception_type((ConnectionError, TimeoutError)),
+        retry=retry_if_exception(_never_sent),
         reraise=True,
     )
+    async def _delete_source_at(self, src_client, source_etag: str) -> None:
+        """Delete the source only while it is at ``source_etag``; retried alone, only when the request never left."""
+        await asyncio.to_thread(
+            lambda: src_client.delete_blob(etag=source_etag, match_condition=_if_not_modified(), **NO_SDK_RETRY)
+        )
+
+    @_retried
     async def list_files(self, prefix: str = '') -> list:
         """
         List all blobs in Azure container with given prefix.
@@ -348,17 +592,12 @@ class AzureBlobStore(IStore):
 
             return sorted(files)
 
-        except (ConnectionError, TimeoutError):
+        except _transient_errors():
             raise
         except Exception as e:
             raise StorageError(f'Failed to list files with prefix {prefix} from Azure: {e}') from e
 
-    @retry(
-        stop=stop_after_attempt(STORE_MAX_RETRY_ATTEMPTS),
-        wait=wait_exponential(multiplier=1, min=1),
-        retry=retry_if_exception_type((ConnectionError, TimeoutError)),
-        reraise=True,
-    )
+    @_retried
     async def list_entries(
         self,
         prefix: str = '',
@@ -426,7 +665,7 @@ class AzureBlobStore(IStore):
 
             return sorted(files)
 
-        except (ConnectionError, TimeoutError):
+        except _transient_errors():
             raise
         except Exception as e:
             raise StorageError(f'Failed to list files with prefix {prefix} from Azure: {e}') from e
@@ -491,6 +730,24 @@ class AzureBlobStore(IStore):
 
         except Exception as e:
             raise StorageError(f'Failed to finalize upload for {filename}: {e}') from e
+
+    async def discard_write(self, filename: str, context) -> None:
+        """
+        Drop the upload uncommitted: the blob keeps the content it had before the open.
+
+        Nothing is called on Azure. A staged block is not part of the blob
+        until a block list naming it is committed, and none will be:
+        uncommitted blocks expire on their own (Azure garbage-collects them a
+        week after the blob's last Put Block, or at its next commit, which
+        discards every uncommitted block). The buffer and the block ids are
+        dropped here.
+
+        Args:
+            filename: Relative path to the file.
+            context: The context from ``open_write``.
+        """
+        context['buffer'].clear()
+        context['block_ids'].clear()
 
     async def open_read(self, filename: str) -> dict:
         """Get blob properties for ranged reads."""

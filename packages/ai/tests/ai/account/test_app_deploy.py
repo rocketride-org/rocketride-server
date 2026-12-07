@@ -40,7 +40,9 @@ target resolution, the scope walk, the entitlement checks) runs for real.
 
 import io
 import json
+import re
 import zipfile
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -48,6 +50,9 @@ import pytest
 from ai.account import account as account_singleton
 from ai.account import manifest_push
 from ai.account.app_deploy import (
+    _APP_DONE_SESSION_CHANGED,
+    _APP_READ_SESSION_CHANGED,
+    _APP_SESSION_CHANGED,
     _REPLY_MAX_CHARS,
     _rail_entry,
     artifact_file_url,
@@ -55,6 +60,7 @@ from ai.account.app_deploy import (
     entitled_version_dirs,
     handle_app_add,
     handle_deploy_app,
+    manifest_snapshot,
     namespace_of,
     open_version_dirs,
     publish_block_of,
@@ -505,6 +511,84 @@ async def test_add_unpacks_zip_and_returns_rail_entry(registry, content_store):
     assert registry.set_calls == []
 
 
+#: Two pipes of an app source zip, one in the file's wrapper form, one flat
+_SUMMARIZE_PIPE = json.dumps({'pipeline': {'project_id': 'summarize', 'source': 'chat_1', 'components': []}})
+_SHARED_PIPE = json.dumps({'project_id': 'shared', 'source': 'webhook_1', 'components': []})
+
+
+def test_pipes_of_zip_lists_every_runnable_pipe_at_its_zip_path():
+    """Every *.pipe entry with a project id, wrapped or flat, include extras outside the app root too; nothing else."""
+    import hashlib
+
+    from ai.account.app_deploy import pipes_of_zip
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, 'w') as archive:
+        archive.writestr('app/pipelines/summarize.pipe', _SUMMARIZE_PIPE)
+        archive.writestr('shared/flat.pipe', _SHARED_PIPE)
+        archive.writestr('app/pipelines/broken.pipe', '{not json')
+        archive.writestr('app/pipelines/nameless.pipe', json.dumps({'pipeline': {'components': []}}))
+        archive.writestr('app/src/App.tsx', 'x')
+    pipes = pipes_of_zip(zipfile.ZipFile(io.BytesIO(buffer.getvalue())))
+
+    assert pipes == [
+        {
+            'path': 'app/pipelines/summarize.pipe',
+            'projectId': 'summarize',
+            'sha256': hashlib.sha256(_SUMMARIZE_PIPE.encode()).hexdigest(),
+        },
+        {
+            'path': 'shared/flat.pipe',
+            'projectId': 'shared',
+            'sha256': hashlib.sha256(_SHARED_PIPE.encode()).hexdigest(),
+        },
+    ]
+
+
+def test_pipe_record_is_the_record_pipes_of_zip_gives_each_file():
+    """ONE rule for a deploy's zip and the platform seeder's source folder (R303): the same record per file."""
+    from ai.account.app_deploy import pipe_record, pipes_of_zip
+
+    files = {
+        'app/pipelines/summarize.pipe': _SUMMARIZE_PIPE.encode(),
+        'shared/flat.pipe': _SHARED_PIPE.encode(),
+        'app/pipelines/broken.pipe': b'{not json',
+        'app/pipelines/nameless.pipe': json.dumps({'pipeline': {'components': []}}).encode(),
+        'app/pipelines/listed.pipe': json.dumps([{'project_id': 'not-an-object'}]).encode(),
+    }
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, 'w') as archive:
+        for path, raw in files.items():
+            archive.writestr(path, raw)
+
+    records = [pipe_record(path, raw) for path, raw in files.items()]
+
+    assert records[2:] == [None, None, None]
+    assert pipes_of_zip(zipfile.ZipFile(io.BytesIO(buffer.getvalue()))) == [r for r in records if r is not None]
+
+
+@pytest.mark.asyncio
+async def test_add_records_the_versions_pipes_and_a_client_sent_list_never_stands(registry, content_store):
+    """metadata.pipes is the server's, listed from the zip, written after the caller's metadata (R252)."""
+    from ai.account.app_deploy import recorded_pipes
+
+    conn = _FakeConn()
+    forged = [{'path': 'pipelines/evil.pipe', 'projectId': 'evil', 'sha256': '0' * 64}]
+    data = _app_zip(files={'pipelines/summarize.pipe': _SUMMARIZE_PIPE})
+    result = await handle_app_add(conn, _add_request(data=data, metadata={'projectId': 'wc-1', 'pipes': forged}))
+
+    assert result['success'] is True
+    metadata = registry.publish_calls[0]['metadata']
+    assert [pipe['path'] for pipe in metadata['pipes']] == ['pipelines/summarize.pipe']
+    assert metadata['projectId'] == 'wc-1'
+    # The pipe is unpacked at the path the record names, under source/
+    home = 'orgs/org1/files/.deployments/acme.brandy/v000001-shanew00'
+    assert _written(content_store)[f'{home}/source/pipelines/summarize.pipe'] == _SUMMARIZE_PIPE.encode()
+    # A version with no pipes records an empty list; one deployed before the list reads as None
+    assert recorded_pipes({'metadata': {'pipes': []}}) == []
+    assert recorded_pipes({'metadata': {'manifest': {}}}) is None
+
+
 @pytest.mark.asyncio
 async def test_add_ticks_uploaded_on_the_card(registry, content_store):
     """A successful receipt broadcasts the org-scoped 'uploaded' card tick —
@@ -541,6 +625,245 @@ async def test_add_rejects_unsafe_zip_entries(registry, content_store):
     assert result['success'] is False
     assert 'unsafe path' in result['message']
     assert _written(content_store) == {}
+
+
+#: Paths the env-file rule refuses: every spelling of a developer .env file (R456)
+_ENV_FILES = (
+    '.env',
+    '.env.local',
+    '.env.production',
+    '.ENV',
+    '.env ',
+    '.env.',
+    'prod.env',
+    '.flaskenv',
+    '.envrc',
+    '.env-production',
+    '.env_local',
+    '.env~',
+    'apps/brandy-ui/.env.local',
+    'apps\\brandy-ui\\.env',
+    'cfg/.env/x',
+    'cfg/.ENV/settings.json',
+    'cfg/.env/.env.example',
+    # The credentials files beside them (R469): exact names, any case, trailing dots/spaces trimmed
+    'apps/brandy-ui/.Dev.Vars ',
+    '.netrc.',
+)
+
+#: Paths the rule allows: the secret-free templates and names that only resemble an env file
+_NOT_ENV_FILES = (
+    # A token-free .npmrc is legitimate registry config, not refused by name (R469)
+    '.npmrc',
+    '.env.example',
+    '.env.sample',
+    '.ENV.TEMPLATE',
+    'apps/brandy-ui/.env.example',
+    '.environment',
+    '.envoy.yaml',
+    'environment.ts',
+    'src/env.ts',
+    'envs/prod.json',
+    '',
+)
+
+
+@pytest.mark.parametrize('path', _ENV_FILES)
+def test_is_env_file_names_every_spelling_of_a_env_file(path):
+    """Any case, trailing dots and spaces, either separator, and anything under a .env folder."""
+    from ai.account.file_store import is_env_file
+
+    assert is_env_file(path) is True
+
+
+@pytest.mark.parametrize('path', _NOT_ENV_FILES)
+def test_is_env_file_allows_the_templates_and_lookalikes(path):
+    """``.env.example`` and friends are secret-free; ``.environment`` and ``environment.ts`` are not env files."""
+    from ai.account.file_store import is_env_file
+
+    assert is_env_file(path) is False
+
+
+# The one table every env-file predicate is tested against (both SDK packers, the agent's predicate and this
+# door), so the copies cannot drift: NTFS stream suffixes and 8.3 short names included (R464)
+_ENV_FILE_CASES = json.loads(
+    (Path(__file__).resolve().parents[5] / 'testdata' / 'contracts' / 'env_file_cases.json').read_text(encoding='utf-8')
+)['cases']
+
+
+def test_the_shared_env_file_table_is_read():
+    """The table loads and is not trimmed to nothing."""
+    assert len(_ENV_FILE_CASES) > 50
+
+
+@pytest.mark.parametrize('case', _ENV_FILE_CASES, ids=lambda case: repr(case['path']))
+def test_is_env_file_answers_the_shared_table(case):
+    """is_env_file and is_credentials_file give the table's answer for every path (R464)."""
+    from ai.account.file_store import is_credentials_file, is_env_file
+
+    assert is_env_file(case['path']) is case['refused']
+    assert is_credentials_file(case['path']) is case['credentials']
+
+
+@pytest.mark.parametrize('entry', ['apps/brandy-ui/.Dev.Vars ', '.netrc.', '.netrc'])
+def test_a_credentials_file_is_refused_as_what_it_is(entry):
+    """``.dev.vars`` and ``.netrc`` are refused by name, but the refusal never calls them .env files (R469)."""
+    from ai.account.app_deploy import env_file_refusal
+
+    assert env_file_refusal(entry) == (
+        f'{entry} is a credentials file: uploads never include it. Remove it or add it to .gitignore. '
+        'Credentials live in Agent Connections.'
+    )
+
+
+def test_a_env_file_keeps_the_env_file_refusal():
+    """The .env family keeps its own wording (R456)."""
+    from ai.account.app_deploy import env_file_refusal
+
+    assert env_file_refusal('apps/brandy-ui/.env.local') == _env_refusal('apps/brandy-ui/.env.local')
+
+
+def _env_refusal(entry):
+    """The refusal every door and packer words for an upload carrying a .env file (R456).
+
+    A credentials file (``.dev.vars``, ``.netrc``) gets its own wording (R469).
+    """
+    if re.split(r'[\\/]', entry)[-1].rstrip('. ').lower() in ('.dev.vars', '.netrc'):
+        return (
+            f'{entry} is a credentials file: uploads never include it. Remove it or add it to .gitignore. '
+            'Credentials live in Agent Connections.'
+        )
+    return (
+        f'{entry} is a .env file: uploads never include .env files. Remove it or add it to .gitignore. '
+        'Credentials live in Agent Connections; public build-time settings do not come from .env files; '
+        "put them in the app's own source (a config module)."
+    )
+
+
+def _raw_zip(entries):
+    """An app source zip whose extra entry names are written VERBATIM.
+
+    ``zipfile`` rewrites ``os.sep`` to ``/`` when it builds a ``ZipInfo``
+    from a name (so on Windows ``writestr('a\\\\b')`` stores ``a/b``);
+    setting ``filename`` after construction keeps a backslash or a
+    trailing slash exactly as a hand-made zip would carry it. A name
+    listed twice is written twice (a duplicate entry).
+
+    Args:
+        entries: ``[(name, content)]`` in zip order.
+
+    Returns:
+        The zip bytes.
+    """
+    import warnings
+
+    buffer = io.BytesIO(_app_zip())
+    with zipfile.ZipFile(buffer, 'a') as archive, warnings.catch_warnings():
+        warnings.simplefilter('ignore')  # zipfile warns on a duplicate name
+        for name, content in entries:
+            info = zipfile.ZipInfo('placeholder')
+            info.filename = name
+            archive.writestr(info, content)
+    return buffer.getvalue()
+
+
+def _entry_as_read(data, name):
+    """The entry name as the server's ``zipfile`` reads it back (Windows turns ``\\\\`` into ``/``)."""
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        return next(n for n in archive.namelist() if n.replace('\\', '/') == name.replace('\\', '/'))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('entry', _ENV_FILES)
+async def test_add_refuses_an_upload_carrying_a_env_file(registry, content_store, entry):
+    """A zip carrying a .env file is refused whole, naming the entry, before any row or byte is stored (R456).
+
+    Backslash names are written verbatim (``_raw_zip``), so the door sees
+    them as a hand-made zip carries them on every platform.
+    """
+    conn = _FakeConn()
+    data = _raw_zip([(entry, 'OPENAI_API_KEY=sk-secret')])
+    result = await handle_app_add(conn, _add_request(data=data))
+
+    assert result['success'] is False
+    assert result['message'] == _env_refusal(_entry_as_read(data, entry))
+    assert registry.publish_calls == []
+    assert _written(content_store) == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'entries, named',
+    [
+        # A directory entry named .env (trailing slash): the folder alone is refused
+        ([('cfg/.env/', '')], 'cfg/.env/'),
+        # Backslash separators all the way down, under a .env folder
+        ([('cfg\\.env\\settings.json', '{}')], 'cfg\\.env\\settings.json'),
+        # The same .env entry twice: refused by name, not passed on the second copy
+        ([('.env.local', 'A=1'), ('.env.local', 'A=2')], '.env.local'),
+        # A benign duplicate does not hide a .env file behind it
+        ([('src/util.ts', 'x'), ('src/util.ts', 'y'), ('prod.env', 'A=1')], 'prod.env'),
+    ],
+)
+async def test_add_refuses_a_env_file_in_any_entry_shape(registry, content_store, entries, named):
+    """Directory entries, backslash names and duplicate entries are all read by the one rule (R456)."""
+    conn = _FakeConn()
+    data = _raw_zip(entries)
+    result = await handle_app_add(conn, _add_request(data=data))
+
+    assert result['success'] is False
+    assert result['message'] == _env_refusal(_entry_as_read(data, named))
+    assert registry.publish_calls == []
+    assert _written(content_store) == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('entry', ['.env::$DATA', '.env:x', 'src/a:b.ts', 'docs/README.md:Zone.Identifier'])
+async def test_add_refuses_an_entry_name_holding_a_colon_before_anything_is_stored(registry, content_store, entry):
+    """A ':' in an entry name is refused at the guard, not at the store write after a version is allocated."""
+    conn = _FakeConn()
+    result = await handle_app_add(conn, _add_request(data=_raw_zip([(entry, 'x')])))
+
+    assert result['success'] is False
+    assert result['message'] == f"{entry}: a file name may not contain ':'."
+    assert registry.publish_calls == []
+    assert _written(content_store) == {}
+
+
+@pytest.mark.parametrize(
+    'entry, message',
+    [
+        ('sample.env', _env_refusal('sample.env')),
+        ('docs/.env.local', _env_refusal('docs/.env.local')),
+        ('.env:x', ".env:x: a file name may not contain ':'."),
+    ],
+)
+def test_a_pipe_bundle_is_refused_by_the_same_guard(entry, message):
+    """The pipe-bundle door shares ``_zip_guard``: a hand-made bundle carrying a .env file or a ':' name is refused."""
+    import re
+
+    from ai.account.pipe_bundle import read_pipe_bundle
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, 'w') as archive:
+        archive.writestr('docBrain.pipe', json.dumps({'project_id': 'docBrain', 'name': 'Doc Brain', 'components': []}))
+        archive.writestr(entry, 'OPENAI_API_KEY=sk-secret')
+    with pytest.raises(ValueError, match=f'^{re.escape(message)}$'):
+        read_pipe_bundle(buffer.getvalue())
+
+
+@pytest.mark.asyncio
+async def test_add_accepts_the_env_templates(registry, content_store):
+    """The secret-free templates and lookalike names deploy and unpack like any source file."""
+    conn = _FakeConn()
+    files = {'.env.example': 'OPENAI_API_KEY=', '.environment': 'x', 'src/environment.ts': 'x', '.envoy.yaml': 'x'}
+    result = await handle_app_add(conn, _add_request(data=_app_zip(files=files)))
+
+    assert result['success'] is True, result
+    home = 'orgs/org1/files/.deployments/acme.brandy/v000001-shanew00'
+    writes = _written(content_store)
+    for name in files:
+        assert f'{home}/source/{name}' in writes
 
 
 @pytest.mark.asyncio
@@ -584,19 +907,106 @@ async def test_add_refuses_a_slug_that_breaks_the_grammar(registry, content_stor
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('field', 'value', 'named'),
+    [
+        ('shells', 'saas', 'appManifest.shells'),
+        ('categories', ['tools', 7], 'appManifest.categories.1'),
+        ('requiredPermissions', 'sys.admin', 'appManifest.requiredPermissions'),
+        ('mode', 'premium', 'appManifest.mode'),
+        ('mode', 3, 'appManifest.mode'),
+        ('authenticated', 'false', 'appManifest.authenticated'),
+        ('name', {'en': 'Brandy'}, 'appManifest.name'),
+        ('contributes', {'configuration': ['not', 'an', 'object']}, 'appManifest.contributes.configuration'),
+    ],
+)
+async def test_add_refuses_a_manifest_value_no_app_entry_can_carry(registry, content_store, field, value, named):
+    """A value the app entry type cannot carry is refused at deploy, naming the field; nothing is written."""
+    conn = _FakeConn()
+    data = _app_zip(manifest={'id': 'acme.brandy', 'name': 'Brandy', field: value})
+
+    result = await handle_app_add(conn, _add_request(data=data))
+
+    # Refused naming the field, before any version was allocated or any byte written
+    assert result['success'] is False
+    assert named in result['message'] and 'cannot be deployed' in result['message']
+    assert registry.publish_calls == [] and _written(content_store) == {}
+
+
+@pytest.mark.asyncio
+async def test_add_takes_every_entry_field_the_type_declares(registry, content_store):
+    """Lists of strings, a known mode, flags, a settings object and a null (read as left out) all deploy."""
+    conn = _FakeConn()
+    manifest = {
+        'id': 'acme.brandy',
+        'name': 'Brandy',
+        'description': 'A brand kit',
+        'icon': './icon.svg',
+        'readme': './README.md',
+        # A null reads as left out, as the publish snapshot reads it
+        'categories': None,
+        'shells': ['oss', 'saas'],
+        'mode': 'subscription',
+        'requiredPermissions': ['sys.view'],
+        'authenticated': False,
+        'public': True,
+        'contributes': {'configuration': {'title': 'Brandy', 'properties': {}}},
+        # Not an entry field: never checked
+        'billing': {'plans': 'anything'},
+    }
+
+    result = await handle_app_add(conn, _add_request(data=_app_zip(manifest=manifest)))
+
+    assert result['success'] is True, result
+    assert registry.publish_calls[0]['metadata']['manifest']['shells'] == ['oss', 'saas']
+
+
+@pytest.mark.parametrize(
+    'flags, expected',
+    [
+        ({}, (True, True)),
+        ({'authenticated': None, 'public': None}, (True, True)),
+        ({'authenticated': False, 'public': False}, (False, False)),
+        ({'authenticated': True, 'public': True}, (True, True)),
+    ],
+)
+def test_the_snapshot_reads_a_null_flag_as_left_out(flags, expected):
+    """A flag the deploy door accepted as null (read as left out) takes the default an omitted flag takes."""
+    # A stored manifest carrying the flags as given, snapshotted as the publish row reads it
+    entry = {'metadata': {'manifest': {'name': 'Brandy', **flags}}}
+    snapshot = manifest_snapshot(entry, {'appId': 'acme.brandy'})
+    assert (snapshot['authenticated'], snapshot['public']) == expected
+
+
+@pytest.mark.asyncio
+async def test_publish_refuses_a_version_whose_stored_manifest_no_entry_can_carry(registry, quiet_push):
+    """A version deployed before the deploy door checked its manifest is refused at publish, naming the field."""
+    registry.add_version(1, '1.0.0', publisher_id='u1', state='private', manifest={'name': 'Brandy', 'shells': 'saas'})
+    conn = _FakeConn(teams=_TEAMS)
+
+    result = await handle_deploy_app(conn, _request('publish', version=1, target='@Development'))
+
+    # Refused naming the field; no binding points at the version
+    assert result['success'] is False
+    assert 'appManifest.shells' in result['message'] and 'cannot be published' in result['message']
+    assert registry.set_calls == []
+
+
+@pytest.mark.asyncio
 async def test_add_requires_a_developer_id(registry):
     """An org with no developer id owns no namespace and cannot deploy apps.
 
-    The refusal names the ways a user can actually register (the Deploy tab,
-    the npm CLI verb and both SDK spellings), never ``rrext_app
-    developer_register``, a subcommand ``rrext_app`` rejects (#2471).
+    The refusal names the ways a user can actually register (Rocket Builder
+    or the VS Code extension, the npm CLI verb and both SDK spellings), never
+    ``rrext_app developer_register``, a subcommand ``rrext_app`` rejects
+    (#2471).
     """
     conn = _FakeConn(developer_id=None)
     result = await handle_app_add(conn, _add_request(data=_app_zip()))
     assert result['success'] is False
     message = result['message']
     assert 'developer id' in message
-    assert 'Deploy tab' in message
+    assert 'Rocket Builder or the VS Code extension' in message
     assert 'npm CLI' in message
     assert 'rocketride app developer register <id>' in message
     assert 'registerDeveloper(id)' in message
@@ -624,7 +1034,7 @@ async def test_add_rejects_oversized_zip_upload(registry, content_store, monkeyp
 @pytest.mark.asyncio
 async def test_add_rejects_zip_bomb_on_actual_size(registry, content_store, monkeypatch):
     """The unpacked cap is measured on REAL decompressed bytes, not the
-    attacker-controlled declared size — a highly-compressible entry over the
+    size the archive declares — a highly-compressible entry over the
     limit is refused before any registry row or file write.
     """
     # 200MB of zeros compresses to a few KB — the classic declared-size lie.
@@ -1310,11 +1720,12 @@ async def test_review_transitions_push_both_signals(registry, quiet_push, monkey
 
 @pytest.mark.asyncio
 async def test_publish_blocked_outside_developer_namespace(registry, quiet_push):
-    """THE cross-org guarantee: an org can only publish app ids inside its own
-    developer namespace — to ANY audience. An attacker who got a rival's (or a
-    forged, via the pipe path) app id onto their own rail still cannot bind it,
-    because acme.brandy is not in the 'evil' namespace. This is what makes
-    cross-org impersonation of an app id impossible.
+    """On its own developer rail, an org can only publish app ids inside its
+    own developer namespace — to ANY audience. An app id of another org's
+    namespace on an org's own developer rail cannot be bound, because
+    acme.brandy is not in the 'evil' namespace. (A user or team
+    version-selector pin of a visible app is a different path and is not what
+    this test covers.)
     """
     registry.add_version(1, '9.9.9', publisher_id='u1', state='ready')
     attacker = _FakeConn(teams=_TEAMS, developer_id='evil')
@@ -1692,6 +2103,142 @@ async def test_entitled_ungated_public_app_still_serves_anonymous(registry):
 
 
 # =============================================================================
+# SUBSCRIPTION GATE — a subscription app's bytes go to subscribers only
+# =============================================================================
+
+
+def _store_app(registry, mode):
+    """A ready public binding of org1's app whose listing mode is ``mode``."""
+    _gate_public(registry, [])
+    registry.publishes[('acme.brandy', registry._key(AUD_PUBLIC))]['snapshot']['mode'] = mode
+
+
+@pytest.fixture
+def subscriptions(monkeypatch):
+    """The account's subscription answers: {(org, app)} held, and every question asked."""
+    held: set = set()
+    asked: list = []
+
+    async def has_subscription(org_id, registry_name):
+        asked.append((org_id, registry_name))
+        return (org_id, registry_name) in held
+
+    monkeypatch.setattr(account_singleton, 'has_subscription', has_subscription, raising=False)
+    return SimpleNamespace(held=held, asked=asked)
+
+
+@pytest.mark.asyncio
+async def test_a_subscription_app_is_served_only_to_a_subscriber(registry, subscriptions):
+    """Another org's subscription app: no subscription, no bytes; an active or trialing one (the account's answer) serves."""
+    _store_app(registry, 'subscription')
+
+    assert await entitled_version_dirs(_outsider([]), 'acme.brandy') == {}
+    assert subscriptions.asked == [('org2', 'acme.brandy')]
+
+    subscriptions.held.add(('org2', 'acme.brandy'))
+    assert await entitled_version_dirs(_outsider([]), 'acme.brandy') == {1: _V1_DIST}
+
+
+@pytest.mark.asyncio
+async def test_an_anonymous_caller_is_never_served_a_subscription_app(registry, subscriptions):
+    """Anonymous is in nobody's org and holds no subscription."""
+    _store_app(registry, 'subscription')
+
+    assert await entitled_version_dirs(None, 'acme.brandy') == {}
+
+
+@pytest.mark.asyncio
+async def test_the_publishers_own_org_is_served_its_subscription_app_unasked(registry, subscriptions):
+    """Nobody subscribes to their own app: the publisher org's members are served and no question is asked."""
+    _store_app(registry, 'subscription')
+
+    assert await entitled_version_dirs(_info(), 'acme.brandy') == {1: _V1_DIST}
+    assert subscriptions.asked == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('mode', ['free', 'paywall'])
+async def test_free_and_paywall_apps_are_served_without_a_subscription(registry, subscriptions, mode):
+    """Only ``subscription`` is the server's to enforce: a paywall app opens for everyone and checks its features itself."""
+    _store_app(registry, mode)
+
+    assert await entitled_version_dirs(_outsider([]), 'acme.brandy') == {1: _V1_DIST}
+    assert await entitled_version_dirs(None, 'acme.brandy') == {1: _V1_DIST}
+    assert subscriptions.asked == []
+
+
+@pytest.mark.asyncio
+async def test_the_grant_names_the_versions_a_subscriber_alone_is_served(registry, subscriptions):
+    """The binding walk says which versions need the subscription and whose; it asks nothing itself."""
+    from ai.account.app_deploy import entitled_serving
+
+    _store_app(registry, 'subscription')
+
+    grant = await entitled_serving(_outsider([]), 'acme.brandy')
+    assert (grant.dirs, grant.subscription, grant.org_id) == ({1: _V1_DIST}, frozenset({1}), 'org2')
+    own = await entitled_serving(_info(), 'acme.brandy')
+    assert (own.dirs, own.subscription) == ({1: _V1_DIST}, frozenset())
+    assert subscriptions.asked == []
+
+
+@pytest.mark.asyncio
+async def test_a_subscription_versions_icon_and_readme_are_named_for_everyone(registry, subscriptions):
+    """The store shows a subscription app's icon and readme to the people deciding whether to subscribe: the grant names both files."""
+    from ai.account.app_deploy import entitled_serving
+
+    _store_app(registry, 'subscription')
+    snapshot = registry.publishes[('acme.brandy', registry._key(AUD_PUBLIC))]['snapshot']
+    snapshot['iconPath'] = './icon.svg'
+    snapshot['readmePath'] = '/apps/acme.brandy/docs/READ ME.md'
+
+    grant = await entitled_serving(_outsider([]), 'acme.brandy')
+    assert grant.previews == {1: frozenset({'icon.svg', 'docs/READ ME.md'})}
+    anonymous = await entitled_serving(None, 'acme.brandy')
+    assert anonymous.previews == {1: frozenset({'icon.svg', 'docs/READ ME.md'})}
+    own = await entitled_serving(_info(), 'acme.brandy')
+    assert own.previews is None, 'nothing is withheld from the publisher, so nothing needs a preview'
+
+    snapshot['iconPath'] = '../escape.svg'
+    snapshot['readmePath'] = ''
+    assert (await entitled_serving(_outsider([]), 'acme.brandy')).previews is None
+
+
+@pytest.mark.asyncio
+async def test_a_failed_subscription_lookup_serves_nothing(registry, monkeypatch):
+    """A lookup that fails is not a subscription: the bytes are withheld, never served on a guess."""
+    _store_app(registry, 'subscription')
+
+    async def has_subscription(org_id, registry_name):
+        raise RuntimeError('database unavailable')
+
+    monkeypatch.setattr(account_singleton, 'has_subscription', has_subscription, raising=False)
+    assert await entitled_version_dirs(_outsider([]), 'acme.brandy') == {}
+
+
+@pytest.mark.asyncio
+async def test_an_edition_without_store_billing_serves_a_subscription_app(registry):
+    """The base account's ``has_subscription`` is True (OSS has no store billing): the gate changes nothing there."""
+    from ai.account.base import AccountBase
+
+    _store_app(registry, 'subscription')
+
+    assert await AccountBase.has_subscription(account_singleton, 'org2', 'acme.brandy') is True
+    assert await entitled_version_dirs(_outsider([]), 'acme.brandy') == {1: _V1_DIST}
+
+
+def test_one_rule_says_which_row_needs_a_subscription():
+    """The inventory's ``unsubscribed`` and the serving gate read the same rule."""
+    from ai.account.app_rows import needs_subscription
+
+    row = {'orgId': 'org1', 'snapshot': {'mode': 'subscription'}}
+    assert needs_subscription(row, 'org2') is True and needs_subscription(row, '') is True
+    assert needs_subscription(row, 'org1') is False
+    for mode in ('free', 'paywall', None):
+        assert needs_subscription({'orgId': 'org1', 'snapshot': {'mode': mode}}, 'org2') is False
+    assert needs_subscription({'orgId': 'org1'}, 'org2') is False
+
+
+# =============================================================================
 # BUILT GATE — a version serves/submits/publishes only once its build is ok
 # =============================================================================
 
@@ -1784,7 +2331,7 @@ def _install_forged_pipe_rows(registry, monkeypatch, org_id='org-evil'):
 
 @pytest.mark.asyncio
 async def test_forged_pipe_rows_do_not_entitle_serving(registry, monkeypatch):
-    """The attacker org's pipe row (build forged 'ok') is not an app rail: it
+    """Another org's pipe row (its build marked 'ok') is not an app rail: it
     entitles nothing; the real app's public binding still serves.
     """
     registry.add_version(1, '1.0.0', publisher_id='dev1', state='ready')
@@ -2074,7 +2621,7 @@ def test_developer_id_required_names_the_ways_in():
     """One refusal for every door that needs a developer id (#3077)."""
     message = developer_id_required('Running a deployment')
     assert message.startswith('Running a deployment requires a registered developer id')
-    assert 'Deploy tab' in message
+    assert 'Rocket Builder or the VS Code extension' in message
     assert 'npm CLI' in message
     assert 'rocketride app developer register <id>' in message
     assert 'registerDeveloper(id)' in message
@@ -2215,3 +2762,147 @@ async def test_public_pages_gate_fails_closed_without_an_artifact_path(registry,
     result = await handle_deploy_app(dev, _platform_request('publish', version=1, target='@public'))
     assert result['success'] is False and 'no artifact path' in result['message']
     assert registry.set_calls == []
+
+
+# =============================================================================
+# ONE SESSION PER VERB (R324)
+# =============================================================================
+
+
+def _another_person():
+    """Another person's session in another org: what a second auth on the connection installs."""
+    return SimpleNamespace(
+        userId='u2',
+        displayName='User Two',
+        email='u2@example.com',
+        organization={'id': 'org2', 'teams': [], 'developerId': 'other'},
+    )
+
+
+def _refreshed(conn, **changes):
+    """The same person's session again (a token refresh), with ``changes`` to what it carries."""
+    fields = dict(vars(conn._account_info))
+    fields['organization'] = {**fields['organization'], **changes}
+    return SimpleNamespace(**fields)
+
+
+def _then_session(monkeypatch, name, conn, info):
+    """Once the registry call ``name`` answers, ``info`` holds the connection, as a second auth leaves it."""
+    original = getattr(account_singleton, name)
+
+    async def answered_then_replaced(*args, **kwargs):
+        result = await original(*args, **kwargs)
+        conn._account_info = info
+        return result
+
+    monkeypatch.setattr(account_singleton, name, answered_then_replaced, raising=False)
+
+
+@pytest.mark.asyncio
+async def test_a_publish_binds_nothing_once_another_person_holds_the_connection(registry, quiet_push, monkeypatch):
+    registry.add_version(1, '1.0.0', publisher_id='u1')
+    conn = _FakeConn(teams=_TEAMS)
+    # The first await (the app's home org) answers, and another person signs in on the connection
+    _then_session(monkeypatch, 'deployments_versions', conn, _another_person())
+
+    result = await handle_deploy_app(conn, _request('publish', version=1, target='@me'))
+
+    assert result == {'success': False, 'message': _APP_SESSION_CHANGED}
+    assert registry.set_calls == []
+    assert quiet_push == []
+
+
+@pytest.mark.asyncio
+async def test_a_publish_made_before_the_session_changed_names_its_own_session_and_answers_no_one(
+    registry, quiet_push, monkeypatch
+):
+    registry.add_version(1, '1.0.0', publisher_id='u1')
+    conn = _FakeConn(teams=_TEAMS)
+    _then_session(monkeypatch, 'publish_set', conn, _another_person())
+
+    result = await handle_deploy_app(conn, _request('publish', version=1, target='@me'))
+
+    # The binding stands, for the person who asked, and their manifest is refreshed, never the next person's
+    assert registry.set_calls[0]['audience'] == {'type': 'user', 'id': 'u1', 'name': 'User One'}
+    assert quiet_push == [{'user_id': 'u1', 'source': 'app-publish'}]
+    # The next person gets no row: a refusal saying the change was made
+    assert result == {'success': False, 'message': _APP_DONE_SESSION_CHANGED}
+
+
+@pytest.mark.asyncio
+async def test_a_refresh_of_the_same_persons_session_with_the_same_rights_still_publishes(
+    registry, quiet_push, monkeypatch
+):
+    registry.add_version(1, '1.0.0', publisher_id='u1')
+    conn = _FakeConn(teams=_TEAMS)
+    _then_session(monkeypatch, 'deployments_versions', conn, _refreshed(conn))
+
+    result = await handle_deploy_app(conn, _request('publish', version=1, target='@me'))
+
+    assert result['success'] is True
+    assert len(registry.set_calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_refresh_that_takes_a_team_away_is_a_change(registry, quiet_push, monkeypatch):
+    registry.add_version(1, '1.0.0', publisher_id='u1')
+    conn = _FakeConn(teams=_TEAMS)
+    _then_session(monkeypatch, 'deployments_versions', conn, _refreshed(conn, teams=[]))
+
+    result = await handle_deploy_app(conn, _request('publish', version=1, target='@me'))
+
+    assert result == {'success': False, 'message': _APP_SESSION_CHANGED}
+    assert registry.set_calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_read_goes_only_to_the_session_that_asked(registry, monkeypatch):
+    registry.add_version(1, '1.0.0', publisher_id='u1')
+    conn = _FakeConn(teams=_TEAMS)
+    _then_session(monkeypatch, 'deployments_versions', conn, _another_person())
+
+    result = await handle_deploy_app(conn, _request('versions'))
+
+    assert result == {'success': False, 'message': _APP_READ_SESSION_CHANGED}
+
+
+@pytest.mark.asyncio
+async def test_an_error_naming_the_apps_versions_goes_only_to_the_session_that_asked(registry, quiet_push, monkeypatch):
+    registry.add_version(1, '1.0.0', publisher_id='u1')
+    conn = _FakeConn(teams=_TEAMS)
+    _then_session(monkeypatch, 'deployments_versions', conn, _another_person())
+
+    # Version 9 does not exist: the asker would hear so, the next person hears only that the session changed
+    result = await handle_deploy_app(conn, _request('publish', version=9, target='@team'))
+
+    assert result == {'success': False, 'message': _APP_SESSION_CHANGED}
+
+
+@pytest.mark.asyncio
+async def test_a_deploy_writes_every_row_as_the_deploying_session_and_answers_no_one_after_it(
+    registry, content_store, monkeypatch
+):
+    from ai.modules.task.types import SessionChanged
+
+    registry.add_version(1, '1.0.0', state='submit')
+    actors = []
+    set_state = account_singleton.set_artifact_state
+
+    async def recorded(org_id, project_id, version, new_state, actor):
+        actors.append((org_id, version, actor['userId']))
+        return await set_state(org_id, project_id, version, new_state, actor)
+
+    monkeypatch.setattr(account_singleton, 'set_artifact_state', recorded, raising=False)
+    conn = _FakeConn()
+    # The version is allocated, and another person signs in before its content, review and build
+    _then_session(monkeypatch, 'deployments_publish', conn, _another_person())
+
+    with pytest.raises(SessionChanged) as refused:
+        await handle_app_add(conn, _add_request(data=_app_zip()))
+
+    assert str(refused.value) == _APP_DONE_SESSION_CHANGED
+    # The version and the withdrawn review are the deploying person's, in their org
+    assert registry.publish_calls[0]['actor']['userId'] == 'u1'
+    assert actors == [('org1', 1, 'u1')]
+    states = {int(v['version']): str(v['state']) for v in registry.versions}
+    assert states == {1: 'private', 2: 'private'}

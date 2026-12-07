@@ -8,7 +8,7 @@ Provides xAI's Grok models as an `llm` invoke connection for agents and other no
 
 Uses **langchain-xai** (`ChatXAI`) under the hood. The chat client is always initialized with `temperature=0`, and `max_tokens` is set from the selected model's output-token limit.
 
-When the node config is saved, a minimal validation probe (a single-word prompt) is sent to the xAI API to verify the API key and model. Provider and HTTP errors are parsed into a readable `Error <code>: <message>` warning instead of failing silently.
+Saving the node checks its configuration against the schema (and a custom context limit above 0) and no longer test-calls xAI: a connection's key is tested in Agent Connections.
 
 ## Lanes
 
@@ -20,7 +20,7 @@ When the node config is saved, a minimal validation probe (a single-word prompt)
 
 Choose a model from the **Model** selector to set the model id, context limit, and output limit. Listed models keep those values fixed, while **Custom model** exposes the model id, context limit and output limit for another xAI model. The default is **Grok 3** (`grok-3`).
 
-The model settings (the selector, a custom model id and its token limits) are per-call parameters: a pipeline can expose them in its `parameters` map, and each call then sends its own values to the same running node, which builds its client once from the key and binds the call's values onto each request. A caller may choose the model and its limits; an LLM may not, through a tool call.
+The model settings (the selector, a custom model id and its token limits) are per-call parameters: a pipeline can expose them in its `parameters` map, and each call then sends its own values to the same running node, which builds its client once from its connection and binds the call's values onto each request. A caller may choose the model and its limits; an LLM may not, through a tool call.
 
 ### Models
 
@@ -49,9 +49,15 @@ For **Custom model**, enter an xAI model id and a positive context limit. The in
 
 ## Authentication
 
-Provide an xAI API key in the `apikey` field. The key is validated at pipeline start: it must begin with the `xai-` prefix, otherwise the node raises `Invalid XAI API key format, please check your API key.`
-
-The key is also checked at save time with a minimal probe request, so invalid keys, unknown models, or network problems surface as warnings in the UI before the pipeline runs.
+The node has no `apikey` field and holds no key. Its service declares an `xai`
+credential, so the key is the one held by an **Agent Connections** connection of the
+xAI type: add one in Settings → Agent Connections with your xAI API key, then choose
+it for the node (for yourself, your team or the workspace). The node reaches xAI
+through the egress proxy, which writes the connection's key into each request; the
+node's client carries only a placeholder key. A pipeline started with no connection
+chosen for the node is refused with `TASK_AUTH_REQUIRED` naming the node ("no
+connection chosen"). A pipe saved before connections existed still opens: the
+`apikey` it stored is dropped when it is converted.
 
 ---
 

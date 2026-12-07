@@ -33,7 +33,7 @@ class IGlobal(IGlobalBase):
 
         # Build the recognizer on the resolved config (defaults applied, the
         # selected profile's model flat)
-        self.recognizer = GliNERRecognizer(self.config, bag)
+        self.recognizer = GliNERRecognizer(self.config, bag, self.process)
 
     def endGlobal(self):
         # Destroy the recognizer module

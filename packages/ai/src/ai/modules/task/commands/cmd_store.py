@@ -36,6 +36,35 @@ from typing import TYPE_CHECKING, Dict, Any
 from ai.account.file_store import SYSTEM_TREES, normalize_path, parse_scope
 from ai.account.roots import KIND_ME, KIND_ORG, KIND_TEAM, RootError, format_root
 from ai.common.dap import DAPConn, TransportBase
+from ..types import SessionChanged, require_session, require_standing, session_standing, standing_holds
+
+#: The store subcommands that change storage: once the session changed, what they changed stands (R324)
+_STORE_CHANGES = frozenset({'fs_write', 'fs_close', 'fs_delete', 'fs_mkdir', 'fs_rmdir', 'fs_rename', 'fs_put_json'})
+
+
+def _store_session_changed(subcommand: str, args: Dict[str, Any]) -> str:
+    """
+    The refusal of a store request whose session was replaced while it ran (R324).
+
+    A write open counts as a change: an open that spans a session change
+    closes its write handle, which can commit an empty file
+    (``_store_fs_open``).
+
+    Args:
+        subcommand: The store subcommand that ran.
+        args: Its arguments (an open's ``mode``).
+
+    Returns:
+        For a change, that it may have been made and how to see it (sending
+        it again could make it twice); for a read, that its answer was not
+        sent.
+    """
+    if subcommand in _STORE_CHANGES or (subcommand == 'fs_open' and args.get('mode', 'r') == 'w'):
+        return (
+            'The session changed while the request ran, so its answer was not sent: look at the file to see what stands'
+        )
+    return 'The session changed while the request ran, so its answer was not sent: send it again'
+
 
 if TYPE_CHECKING:
     from ..task_server import TaskServer
@@ -123,9 +152,26 @@ class StoreCommands(DAPConn):
             if not subcommand:
                 raise ValueError('Subcommand is required')
 
-            # Dispatch to appropriate handler
+            # Dispatch to appropriate handler. The store each handler takes is
+            # bound to the session as it began (_get_file_store, before the
+            # handler's first await), so what it read or wrote was that
+            # session's, and its answer (the bytes, the entries, a path in an
+            # error) goes only to that session (R324): once another principal
+            # holds the connection (session_standing: another person, org, or
+            # fewer rights; a plain token refresh is not one), it gets a
+            # refusal saying what stands
             if handler := self._store_subcommand_handlers.get(subcommand):
-                return await handler(request, args)
+                standing = session_standing(getattr(self, '_account_info', None))
+                try:
+                    response = await handler(request, args)
+                except SessionChanged:
+                    raise
+                except Exception:
+                    if not standing_holds(self, standing):
+                        raise SessionChanged(_store_session_changed(subcommand, args)) from None
+                    raise
+                require_standing(self, standing, _store_session_changed(subcommand, args))
+                return response
             else:
                 raise ValueError(f'Unknown subcommand: {subcommand}')
 
@@ -505,7 +551,14 @@ class StoreCommands(DAPConn):
         if path == '@':
             return self.build_response(request, body=self._list_scope_mount())
 
+        # The store and the filter's permissions are one session's, read
+        # before the listing awaits, and the listing goes back only to that
+        # session (R314): a second `auth` meanwhile never filters this tree by
+        # the next session's sys.admin, nor receives it
+        epoch = getattr(self, '_session_epoch', 0)
+        sys_perms = getattr(self._account_info, 'sysPermissions', None) or []
         result = await self._get_file_store().list_dir(path)
+        require_session(self, epoch, 'The session changed while the folder was listed: list it again')
 
         if self._is_scope_root(path):
             entries = result['entries']
@@ -513,7 +566,6 @@ class StoreCommands(DAPConn):
             # roots for everyone except sys.admin: they are engine-written,
             # served by their own domain APIs, and may hold data the user
             # must not see raw.
-            sys_perms = getattr(self._account_info, 'sysPermissions', None) or []
             if 'sys.admin' not in sys_perms:
                 entries = [e for e in entries if e['name'] not in SYSTEM_TREES]
             # Reserved sigils: physical '@*' / '=*' names at a scope root

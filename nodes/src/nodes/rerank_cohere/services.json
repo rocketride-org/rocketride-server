@@ -92,8 +92,8 @@
 	// Optional:
 	//		Local property definitions. The model choice is the selector: the
 	//		named entries pin their Cohere model name as a constant, Custom takes
-	//		a free-form one. The result count, the score filter and the API key
-	//		are referenced by every entry, so they are shared and stored flat.
+	//		a free-form one. The result count and the score filter are
+	//		referenced by every entry, so they are shared and stored flat.
 	//
 	"propertyDefinitions": {
 		"rerank_cohere.custom.model": {
@@ -119,12 +119,6 @@
 			"default": 0.0,
 			"minimum": 0.0,
 			"maximum": 1.0
-		},
-		"rerank_cohere.apikey": {
-			"base": "llm.cloud.apikey",
-			"description": "Cohere API key",
-			"env": "ROCKETRIDE_RERANK_COHERE_APIKEY",
-			"required": true
 		}
 	},
 	//
@@ -145,8 +139,7 @@
 					"properties": [
 						{ "name": "model", "type": "constant", "default": "rerank-english-v3.0" },
 						"rerank_cohere.top_n",
-						"rerank_cohere.min_score",
-						"rerank_cohere.apikey"
+						"rerank_cohere.min_score"
 					]
 				},
 				"rerank-v3.5": {
@@ -154,21 +147,38 @@
 					"properties": [
 						{ "name": "model", "type": "constant", "default": "rerank-v3.5" },
 						"rerank_cohere.top_n",
-						"rerank_cohere.min_score",
-						"rerank_cohere.apikey"
+						"rerank_cohere.min_score"
 					]
 				},
 				"custom": {
 					"title": "Custom",
-					"properties": ["rerank_cohere.custom.model", "rerank_cohere.top_n", "rerank_cohere.min_score", "rerank_cohere.apikey"]
+					"properties": ["rerank_cohere.custom.model", "rerank_cohere.top_n", "rerank_cohere.min_score"]
 				}
 			}
 		}
 	],
+	//
+	// Optional:
+	//		The connection this node reaches Cohere with: a keyring connection
+	//		of the shared "cohere" type (core/services.credentials.json), which
+	//		holds the API key. The node's config names none and holds no key:
+	//		each level (a person, a team, the workspace) chooses a connection
+	//		for the node, and the egress proxy writes its key into each request.
+	//
+	"credentials": { "type": "cohere" },
+	//
+	// Optional:
+	//		Test configuration for automated node testing. "profiles" lists
+	//		values of the "profile" selector. "connection" is the connection
+	//		the test adds to the keyring and chooses for the node: its secret
+	//		fields, as rrext_credentials create takes them (${NAME} reads the
+	//		environment).
+	//
 	"test": {
 		"profiles": ["rerank-english-v3.0"],
 		"outputs": ["documents"],
 		"requires": ["ROCKETRIDE_RERANK_COHERE_KEY"],
+		"connection": { "secretFields": { "apikey": "${ROCKETRIDE_RERANK_COHERE_KEY}" } },
 		"cases": [
 			{
 				"name": "Rerank returns scored documents",
@@ -216,24 +226,21 @@
 				"title": "Rerank v3.5",
 				"model": "rerank-v3.5",
 				"top_n": 5,
-				"min_score": 0.0,
-				"apikey": ""
+				"min_score": 0.0
 			},
 			"rerank-english-v3.0": {
 				"title": "Rerank v3.0",
 				"model": "rerank-english-v3.0",
 				"top_n": 5,
-				"min_score": 0.0,
-				"apikey": ""
+				"min_score": 0.0
 			},
 			"custom": {
 				"title": "Custom",
 				"model": "",
 				"top_n": 5,
-				"min_score": 0.0,
-				"apikey": ""
+				"min_score": 0.0
 			}
 		},
-		"dropped": []
+		"dropped": ["apikey"]
 	}
 }

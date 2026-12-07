@@ -25,9 +25,10 @@ The engine key: the content identity of a pipeline spec (plan section 7.2).
 
 PURE by contract (ALB seam 1): this module imports the standard library
 only. No server, no account, no asyncio, no node catalog. Anything that has
-to consult the catalog (resolving a stored config, reading a node's
-``classType``) is done by the caller and handed in, either as the resolved
-values (``engine_key``) or as a ``facts`` callable (``engine_content``). A
+to consult the catalog (resolving a stored config, reading a source's
+declared ``sourceKind``) is done by the caller and handed in, either as the
+resolved values (``engine_key``) or as a ``facts`` callable
+(``engine_content``). A
 front end that is not the task server computes the same key from the same
 inputs; ``test_engine_key_parity`` holds a server process and a bare
 ``python -c`` import of this file to the same answer.
@@ -50,10 +51,10 @@ the key is the BARE hash: every control whose spec has that shape, whoever
 owns it, holds the one engine, each with its own IGlobal set. Nothing else
 decides sharing, with one conservative exception: a shape that can serve
 only one owner keeps ``hash:ownerId`` on every rung. Its entry source driving
-itself (``EngineContent.self_driven``, read from the catalog's ``classType``)
-is decided here; anything else (the server's RocketRide cloud database
-nodes, whose DSNs ride the engine process once) the caller states through
-``private``.
+itself (``EngineContent.self_driven``, read from the source's declared
+``sourceKind``, which the caller hands in) is decided here; anything else
+(the server's RocketRide cloud database nodes, whose DSNs ride the engine
+process once) the caller states through ``private``.
 
 The STACK ORDER (C.23) is the engine's own canonical walk, read through the
 engine binding ``engLib.pipelineStack`` when the process has the engine
@@ -78,25 +79,33 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 #: rung alone. The published rungs share one engine per shape.
 OWNER_QUALIFIED_RUNGS = frozenset({'spec'})
 
-#: The ``classType`` words a source's catalog entry carries beside ``source``
-#: when it is a DOOR: its work arrives through the server, one request at a
-#: time, each stamped with the control that sent it. A source without one of
-#: them drives itself (a listener, a poller, a scan): it opens its own
-#: bindings from the IGlobal of the one control that started it, so its
-#: engine serves that control's owner only (``EngineContent.self_driven``).
-CONST_DOOR_CLASS_TYPES = frozenset({'webhook', 'chat', 'dropper', 'tools'})
+#: The declared ``sourceKind`` of a source its CALLERS drive: its work arrives
+#: through the server, one request at a time, each stamped with the control
+#: that sent it (a webhook, a chat, the Pipeline Tool). Every other kind drives
+#: itself (``listener``, ``scan``): it opens its own bindings from the IGlobal
+#: of the one control that started it, so its engine serves that control's
+#: owner only (``EngineContent.self_driven``). The kinds themselves are
+#: declared by the services and read by ``interfaces.source_kind``, the one
+#: rule for what a source is; the caller hands the kind in through ``facts``.
+CONST_REQUEST_SOURCE_KIND = 'request'
 
 #: Separates the hash from the digest of off-policy engine properties, and
 #: the owner from what precedes it, in an engine key.
 CONST_PROPERTIES_SEPARATOR = '+'
 CONST_OWNER_SEPARATOR = ':'
 
+#: Separates the hash from the control a self-driven source's engine serves
+#: (the 32 hex of its control id), before the owner separator, so
+#: ``key_owner`` still reads the owner from the right.
+CONST_CONTROL_SEPARATOR = '~'
+
 #: Hex digits of the engine-properties digest in a key.
 CONST_PROPERTIES_DIGEST_LENGTH = 12
 
 #: What the caller's catalog says about one component: its resolved config
-#: and its ``classType`` words. Called as ``facts(provider, stored_config)``.
-ComponentFacts = Callable[[str, Dict[str, Any]], Tuple[Dict[str, Any], Tuple[str, ...]]]
+#: and its declared ``sourceKind`` (``interfaces.source_kind`` of its service).
+#: Called as ``facts(provider, stored_config)``.
+ComponentFacts = Callable[[str, Dict[str, Any]], Tuple[Dict[str, Any], str]]
 
 
 # ==== The stack order ============================================================
@@ -399,18 +408,28 @@ def content_hash(
     return hashlib.sha256(content.encode('utf-8')).hexdigest()
 
 
-def properties_digest(threads: Any, args: Any) -> str:
+def properties_digest(threads: Any, args: Any, app_id: str = '') -> str:
     """
-    The digest of an engine's off-policy properties: what a ``@spec`` call's ``threads``/``args`` add to its key.
+    The digest of an engine's own properties: what a ``@spec`` call's ``threads``/``args`` and its app add to its key.
+
+    A spec run started for an app gets an engine of that app's own: a
+    private engine's remainder is debited to its owner in one row per
+    engine run, so an engine serving two apps (or an app and no app) could
+    not say which app that usage belongs to.
 
     Args:
         threads: The requested thread count.
         args: The requested engine arguments, in order (order is meaning on a command line).
+        app_id: The app the spec run was started for, or '' for none. With
+            none the digest is the one of ``threads`` and ``args`` alone.
 
     Returns:
-        A short hex digest of the pair.
+        A short hex digest of the properties.
     """
-    content = json.dumps([threads, list(args or [])], default=str)
+    properties = [threads, list(args or [])]
+    if app_id:
+        properties.append(app_id)
+    content = json.dumps(properties, default=str)
     return hashlib.sha256(content.encode('utf-8')).hexdigest()[:CONST_PROPERTIES_DIGEST_LENGTH]
 
 
@@ -421,6 +440,7 @@ def qualified_key(
     owner_id: str,
     private: bool = False,
     properties: str = '',
+    control: str = '',
 ) -> str:
     """
     The registry key of an engine: the shape hash, qualified by its owner where the engine is one owner's.
@@ -434,19 +454,68 @@ def qualified_key(
         properties: ``properties_digest`` of a ``@spec`` call's off-policy
             ``threads``/``args``, or '' at policy. Ignored outside ``@spec``,
             where both are the server's.
+        control: The 32 hex of the control id for an engine that serves one
+            control only (a self-driven source: ``EngineShape.key``), or ''.
 
     Returns:
         ``hash:ownerId`` (``hash+properties:ownerId`` off policy) on a rung in
         :data:`OWNER_QUALIFIED_RUNGS`, ``hash:ownerId`` for a private shape on
-        a published rung, and the bare ``hash`` otherwise: the key every
-        control of that shape shares.
+        a published rung, ``hash~control:ownerId`` for an engine of one
+        control, and the bare ``hash`` otherwise: the key every control of
+        that shape shares.
     """
     owned = rung in OWNER_QUALIFIED_RUNGS
     if not owner_id or not (owned or private):
         return hash_value
     if owned and properties:
         hash_value = f'{hash_value}{CONST_PROPERTIES_SEPARATOR}{properties}'
+    # Step 2: an engine of one control carries that control, before the owner
+    if control:
+        hash_value = f'{hash_value}{CONST_CONTROL_SEPARATOR}{control}'
     return f'{hash_value}{CONST_OWNER_SEPARATOR}{owner_id}'
+
+
+def key_shape(key: str) -> str:
+    """
+    An engine key without the control it names: what two controls of one spec share.
+
+    A self-driven source's engine key names its one control (``hash~control:owner``),
+    so two controls of the same spec have different keys. Whether a control runs a
+    spec compares this form instead.
+
+    Args:
+        key: An engine key.
+
+    Returns:
+        The key with its control qualifier removed; any other key unchanged.
+    """
+    head, separator, owner = str(key or '').rpartition(CONST_OWNER_SEPARATOR)
+    if not separator:
+        return str(key or '')
+    hash_part, _, _ = head.partition(CONST_CONTROL_SEPARATOR)
+    return f'{hash_part}{CONST_OWNER_SEPARATOR}{owner}'
+
+
+def key_for_control(key: str, control_id: str) -> str:
+    """
+    The same engine key qualified by ``control_id`` instead of the control it names.
+
+    A spec is checked on a control of its own before it is put on the control that
+    will run it (a restart, a submit's values): an engine key that names a control
+    must then name that one. A key that names no control is returned unchanged.
+
+    Args:
+        key: An engine key.
+        control_id: The control that will run the spec (``=control/<32 hex>``).
+
+    Returns:
+        The key naming ``control_id``'s 32 hex, or ``key`` when it names no control.
+    """
+    head, separator, owner = str(key or '').rpartition(CONST_OWNER_SEPARATOR)
+    if not separator or CONST_CONTROL_SEPARATOR not in head:
+        return str(key or '')
+    hash_part, _, _ = head.partition(CONST_CONTROL_SEPARATOR)
+    return f'{hash_part}{CONST_CONTROL_SEPARATOR}{control_id.rpartition("/")[2]}{CONST_OWNER_SEPARATOR}{owner}'
 
 
 def key_owner(key: str) -> str:
@@ -461,6 +530,53 @@ def key_owner(key: str) -> str:
     """
     _, qualified, owner = str(key or '').rpartition(CONST_OWNER_SEPARATOR)
     return owner if qualified else ''
+
+
+def key_control(key: str) -> str:
+    """
+    The control an engine key names (``hash~control:owner``), or '' for a key that names none.
+
+    Only a self-driven source's engine is keyed by its one control
+    (``EngineContent.key``); every other key names none.
+
+    Args:
+        key: An engine key.
+
+    Returns:
+        The control's 32 hex (the last part of its ``=control/<32 hex>`` id);
+        '' when the key has no owner or no control qualifier.
+    """
+    head, qualified, _ = str(key or '').rpartition(CONST_OWNER_SEPARATOR)
+    if not qualified:
+        return ''
+    _, named, control = head.partition(CONST_CONTROL_SEPARATOR)
+    return control if named else ''
+
+
+def written_config_digest(configs: Mapping[str, Any]) -> str:
+    """
+    The digest of the component configs a self-driven source's task file carries, as written (R284).
+
+    A scan or a listener runs its own work on exactly these configs, filled
+    and with each credential value, so two configs apart in any value are
+    two digests: a restart or a join compares the one the engine wrote with
+    the one its control would write now. The control a credential value
+    names is left out: it is fixed per engine by its key, and a spec checked
+    on a control of its own names that one until it is put on the control.
+
+    Args:
+        configs: ``{component id: config}``, as ``TaskControl.caller_config_by_id`` returns it.
+
+    Returns:
+        The SHA-256 of the canonical JSON (sorted keys, no whitespace), as 64 hex characters.
+    """
+    canonical = {}
+    for component_id, config in configs.items():
+        if isinstance(config, dict) and isinstance(config.get('credential'), dict):
+            config = {**config, 'credential': {k: v for k, v in config['credential'].items() if k != 'control'}}
+        canonical[str(component_id)] = config
+    content = json.dumps(canonical, sort_keys=True, separators=(',', ':'), default=str)
+    return hashlib.sha256(content.encode('utf-8')).hexdigest()
 
 
 def engine_key(
@@ -534,8 +650,9 @@ class EngineContent:
             configuration outside it; None where the process has no engine
             binding. The key's hash (``key_hash``).
         index_map: Author id <-> stack index for this spec.
-        source_classes: The entry source's ``classType`` words from the
-            catalog (``self_driven`` reads them).
+        source_kind: The entry source's declared ``sourceKind``, as the
+            caller's catalog reads it (``self_driven`` reads it); '' when the
+            spec has no such component.
         avoid_mocks: The spec's ``avoidMocks`` flag; part of the shape.
     """
 
@@ -549,7 +666,7 @@ class EngineContent:
         'content_hash',
         'shape_hash',
         'index_map',
-        'source_classes',
+        'source_kind',
         'avoid_mocks',
     )
 
@@ -561,19 +678,24 @@ class EngineContent:
         types: Dict[str, str],
         connections: Dict[str, Dict[str, List[Dict[str, str]]]],
         source: str,
-        source_classes: Tuple[str, ...] = (),
+        source_kind: str = '',
         avoid_mocks: bool = False,
         index_map: Optional[IndexMap] = None,
     ) -> None:
         """Hold the resolved parts and derive the content hash."""
+        # Step 1: the spec's parts as the caller resolved them, and the kind its
+        # entry source declares (what ``self_driven`` reads)
         self.resolved_config = resolved_config
         self.config_by_index = config_by_index
         self.stored_by_index = stored_by_index
         self.types = types
         self.connections = connections
         self.source = source
-        self.source_classes = tuple(source_classes)
+        self.source_kind = str(source_kind or '')
         self.avoid_mocks = avoid_mocks
+
+        # Step 2: the stack order, and the two hashes of the shape: the engine's
+        # when the process has its binding, the content hash always
         self.index_map = index_map if index_map is not None else IndexMap(sorted(types), 0, engine_indexes=False)
         self.shape_hash = self.index_map.shape_hash
         self.content_hash = content_hash(types, connections, source, avoid_mocks=avoid_mocks)
@@ -586,19 +708,28 @@ class EngineContent:
     @property
     def self_driven(self) -> bool:
         """
-        Whether the entry source drives itself: a listener, a poller or a scan (plan 4.4).
+        Whether the entry source drives itself: a listener or a scan (plan 4.4).
 
-        Such a source starts inside the ``beginGlobal`` of the control that
-        started it and opens its own bindings, so its engine has exactly one
-        control by nature and stays keyed by its owner on every rung. A DOOR
-        source (:data:`CONST_DOOR_CLASS_TYPES`) receives its work from the
-        server, each request stamped with its control, and shares by shape.
-        A source the catalog says nothing about is taken as self-driven: the
-        conservative reading.
+        Read from the source's declared ``sourceKind``, the same kind the
+        schedule rule reads (``interfaces.source_kind``). A ``listener`` or a
+        ``scan`` starts inside the ``beginGlobal`` of the control that started
+        it and opens its own bindings, so its engine serves exactly one
+        control: it is keyed by its owner and by that control on every rung
+        (``key``), so two of one owner's controls of the same shape never
+        share one (and the engine-level work of a scan, answered only on an
+        engine one control holds, is never refused for sharing). A ``request``
+        source (:data:`CONST_REQUEST_SOURCE_KIND`: a webhook, a chat, the
+        Pipeline Tool) receives its work from the server, each request stamped
+        with its control, and shares by shape. A service that declares no kind
+        is a ``scan`` by ``interfaces.source_kind``, and any kind but
+        ``request`` (one this module was not handed, '' for a spec without its
+        source) is taken as self-driven: the conservative reading.
         """
-        return not CONST_DOOR_CLASS_TYPES.intersection(self.source_classes)
+        return self.source_kind != CONST_REQUEST_SOURCE_KIND
 
-    def key(self, *, rung: str, owner_id: str, private: bool = False, properties: str = '') -> str:
+    def key(
+        self, *, rung: str, owner_id: str, private: bool = False, properties: str = '', control_id: str = ''
+    ) -> str:
         """
         The engine key for this shape.
 
@@ -610,16 +741,22 @@ class EngineContent:
                 private by itself.
             properties: ``properties_digest`` of a ``@spec`` call's
                 off-policy ``threads``/``args``, or ''.
+            control_id: The control the key is for (``=control/<32 hex>``).
+                A self-driven source's engine is keyed by it too (its 32 hex);
+                any other shape ignores it and shares by shape.
 
         Returns:
             The engine key.
         """
+        # A self-driven source's engine is its control's alone: the control joins the key
+        control = control_id.rpartition('/')[2] if self.self_driven and control_id else ''
         return qualified_key(
             self.key_hash,
             rung=rung,
             owner_id=owner_id,
             private=private or self.self_driven,
             properties=properties,
+            control=control,
         )
 
 
@@ -640,30 +777,37 @@ def engine_content(pipeline: Mapping[str, Any], source: str, facts: ComponentFac
     Args:
         pipeline: The spec as submitted (placeholders unexpanded).
         source: The entry component id.
-        facts: The caller's catalog: ``facts(provider, stored) -> (resolved, classType words)``.
+        facts: The caller's catalog: ``facts(provider, stored) -> (resolved, declared sourceKind)``.
 
     Returns:
-        EngineContent: the resolved parts, the content and shape hashes and the source's classes.
+        EngineContent: the resolved parts, the content and shape hashes and the source's kind.
     """
+    # The views built below, by component id or by stack index, and each
+    # component's declared kind
     resolved: Dict[str, Dict[str, Any]] = {}
     by_index: List[Dict[str, Any]] = []
     stored_by_index: List[Dict[str, Any]] = []
     types: Dict[str, str] = {}
     wiring: Dict[str, Dict[str, List[Dict[str, str]]]] = {}
-    classes: Dict[str, Tuple[str, ...]] = {}
+    kinds: Dict[str, str] = {}
     # The one stack order: the engine's walk when the process has it
     index_map = index_map_of(pipeline, source)
     for component in index_map.order(list(pipeline.get('components', []) or [])):
+        # Step 1: what the caller's catalog says of the component: its
+        # resolved config and the kind its service declares
         component_id = str(component.get('id'))
         provider = str(component.get('provider') or '')
         stored = component.get('config') or {}
-        config, class_types = facts(provider, stored)
+        config, kind = facts(provider, stored)
+
+        # Step 2: the component's place in every view, by stack index; only
+        # the entry source's kind is read later, by ``self_driven``
         resolved[component_id] = config
         by_index.append(config)
         stored_by_index.append(dict(stored))
         types[component_id] = provider
         wiring[component_id] = connections_of(component)
-        classes[component_id] = tuple(str(word) for word in class_types or ())
+        kinds[component_id] = str(kind or '')
     return EngineContent(
         resolved,
         by_index,
@@ -671,7 +815,7 @@ def engine_content(pipeline: Mapping[str, Any], source: str, facts: ComponentFac
         types,
         wiring,
         source,
-        classes.get(str(source), ()),
+        kinds.get(str(source), ''),
         avoid_mocks=bool(pipeline.get('avoidMocks')),
         index_map=index_map,
     )

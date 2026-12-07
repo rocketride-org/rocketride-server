@@ -40,11 +40,12 @@ Requires a container on the live pin (PG16 + pgvector), e.g.::
 Configuration via environment variables:
     RR_TEST_PG_DSN      — libpq URL of the test database, for example
                           postgresql://rruser:rrpass@localhost:55432/rrtenant
-    RR_REQUIRE_DB_TESTS — when set, a missing or unreachable database fails
-                          instead of skipping
+    RR_REQUIRE_DB_TESTS — when set, a missing or unreachable database, or a
+                          database without pgvector, fails instead of skipping
 
 Runs in ``nodes:test``. Skips when RR_TEST_PG_DSN is not set or the database
-is unreachable.
+is unreachable; the rocketride_vector tests also skip when the database has
+no ``vector`` extension created in it.
 """
 
 from __future__ import annotations
@@ -61,6 +62,8 @@ from ._store_base_stubs import store_base_stubs
 from pathlib import Path
 
 import pytest
+import rocketlib as _real_rocketlib
+from rocketlib.config import ConfigError, resolveConfig
 
 _REPO = Path(__file__).resolve().parents[2]
 _AI_SRC = _REPO / 'packages' / 'ai' / 'src'
@@ -140,21 +143,41 @@ def _load_from_path(name: str, path: Path, *, is_package: bool = False, register
 # ---------------------------------------------------------------------------
 
 
+class _StubInstanceBase:
+    """Stand-in for rocketlib's IInstanceBase: the lifecycle hook a database instance chains up to, and nothing else."""
+
+    def endInstance(self) -> None:
+        """End nothing: the real base's default does nothing either, and DatabaseInstanceBase.endInstance calls it."""
+
+
+def _resolved(logical_type: str, conn_config: dict):
+    """Resolve a stored node config as the node's IGlobal does: schema defaults applied, short names, unknown keys refused."""
+    # The engine's own schema for the node and the real resolver, so the view the node reads is the one it gets in a task
+    return resolveConfig(_real_rocketlib.getServiceSchema(logical_type), conn_config)
+
+
 def _build_rr_env(monkeypatch):
     """Stub the engine surface and install the fake DSN resolver."""
+    # Step 1: what the nodes write through warning(), for the tests that assert on it
     warnings: list[str] = []
 
+    # Step 2: depends() installs a node's requirements in the engine; the test environment has them already
     depends_mod = types.ModuleType('depends')
     depends_mod.depends = lambda *a, **kw: None
     monkeypatch.setitem(sys.modules, 'depends', depends_mod)
 
+    # Step 3: rocketlib. The real IGlobalBase, so a node's `config` resolves glb.connConfig through the engine's
+    # schema (defaults applied, a key the schema lacks refused) and endGlobal is the engine's own default. The rest
+    # is stubbed, with every name the loaded modules import: the database instance base imports monitorUser to
+    # announce its Explore button
     rocketlib = types.ModuleType('rocketlib')
-    rocketlib.IGlobalBase = type('IGlobalBase', (), {})
-    rocketlib.IInstanceBase = type('IInstanceBase', (), {})
+    rocketlib.IGlobalBase = _real_rocketlib.IGlobalBase
+    rocketlib.IInstanceBase = _StubInstanceBase
     rocketlib.tool_function = lambda **kwargs: lambda f: f
     rocketlib.debug = lambda *a, **kw: None
     rocketlib.error = lambda *a, **kw: None
     rocketlib.warning = warnings.append
+    rocketlib.monitorUser = lambda *a, **kw: None
     rocketlib.OPEN_MODE = types.SimpleNamespace(CONFIG=object())
     rocketlib.Entry = type('Entry', (), {})
     rocketlib_types = types.ModuleType('rocketlib.types')
@@ -163,24 +186,33 @@ def _build_rr_env(monkeypatch):
     monkeypatch.setitem(sys.modules, 'rocketlib', rocketlib)
     monkeypatch.setitem(sys.modules, 'rocketlib.types', rocketlib_types)
 
+    # Step 4: the ai packages as empty shells, so only the modules registered below load from the source tree
     ai_pkg = types.ModuleType('ai')
     ai_pkg.__path__ = []
     common_pkg = types.ModuleType('ai.common')
     common_pkg.__path__ = []
 
+    # Step 5: the schema types the vector driver builds and reads, with only the fields it touches
     schema = types.ModuleType('ai.common.schema')
 
     class _Metadata:
+        """Document metadata: keyword fields readable as attributes and dumped back as a dict."""
+
         def __init__(self, **kw):
+            """Keep the fields as given, each also as an attribute."""
             self._data = kw
             for k, v in kw.items():
                 setattr(self, k, v)
 
         def model_dump(self):
+            """Return the fields as a dict, as the pydantic model does."""
             return dict(self._data)
 
     class _Doc:
+        """A document chunk: content, metadata, embedding and search score."""
+
         def __init__(self, score=0.0, page_content='', metadata=None, embedding=None, embedding_model=''):
+            """Keep the fields; a metadata dict becomes a _Metadata, as pydantic would coerce it."""
             self.score = score
             self.page_content = page_content
             self.metadata = _Metadata(**metadata) if isinstance(metadata, dict) else metadata
@@ -188,7 +220,10 @@ def _build_rr_env(monkeypatch):
             self.embedding_model = embedding_model
 
     class _DocFilter:
+        """A search filter carrying every field the driver reads, None unless given."""
+
         def __init__(self, **kw):
+            """Set the filter fields from the keywords; paging defaults to the first ten rows."""
             for name in (
                 'nodeId',
                 'isTable',
@@ -202,11 +237,13 @@ def _build_rr_env(monkeypatch):
                 'maxChunkId',
             ):
                 setattr(self, name, kw.get(name))
-            # The drivers page with these since #2631; the stand-in must carry them too.
+            # The drivers page with these, so the stand-in must carry them too
             self.offset = kw.get('offset', 0)
             self.limit = kw.get('limit', 10)
 
     class _QuestionText(str):
+        """Question text that carries its embedding, as the real type does."""
+
         embedding = None
         embedding_model = ''
 
@@ -218,37 +255,41 @@ def _build_rr_env(monkeypatch):
     schema.Question = type('Question', (), {})
     schema.QuestionType = types.SimpleNamespace(QUESTION=1, DIALECT=2, EXECUTE=3)
 
+    # Step 6: the markdown table and node-config helpers the database instance base imports
     table = types.ModuleType('ai.common.table')
     table.Table = types.SimpleNamespace(
         generate_markdown_table=lambda data, headers=None: '\n'.join(' | '.join(map(str, r)) for r in data)
     )
-
     config = types.ModuleType('ai.common.config')
     config.Config = types.SimpleNamespace(getNodeConfig=lambda provider, connConfig: dict(connConfig))
 
+    # Step 7: the store base the vector driver extends, reduced to its first-write flow
     store_mod = types.ModuleType('ai.common.store')
 
     class _StubDocumentStoreBase:
         """Minimal stand-in for DocumentStoreBase's first-write flow."""
 
         def __init__(self, provider, connConfig, bag):
+            """Start with no vector size or model, and the default search threshold."""
             self.vectorSize = 0
             self.modelName = ''
             self.threshold_search = 0.5
 
         def createCollection(self, documents) -> bool:
+            """Create the collection on the first write, sized by the first document's embedding."""
             if not self._doesCollectionExist():
                 self._createCollection(len(documents[0].embedding))
             return True
 
-    # rocketride_vector's IGlobal / IInstance sit on the store base since #2587;
-    # these tests drive the driver Store directly, so only the names matter.
+    # rocketride_vector's IGlobal and IInstance sit on the store base; these tests
+    # drive the driver Store directly, so only the names matter
     bases = store_base_stubs()
     store_mod.DocumentStoreBase = _StubDocumentStoreBase
     store_mod.StoreGlobalBase = bases.StoreGlobalBase
     store_mod.StoreInstanceBase = bases.StoreInstanceBase
     store_mod.CONTROL_OBJECT_ID = bases.CONTROL_OBJECT_ID
 
+    # Step 8: register the stand-ins; monkeypatch gives every name back what it held before the test
     monkeypatch.setitem(sys.modules, 'ai', ai_pkg)
     monkeypatch.setitem(sys.modules, 'ai.common', common_pkg)
     monkeypatch.setitem(sys.modules, 'ai.common.schema', schema)
@@ -256,10 +297,11 @@ def _build_rr_env(monkeypatch):
     monkeypatch.setitem(sys.modules, 'ai.common.config', config)
     monkeypatch.setitem(sys.modules, 'ai.common.store', store_mod)
 
-    # The driver asks its base which objects a batch replaces: give the stub the real rule, not a copy of it
+    # Step 9: the driver asks its base which objects a batch replaces: give the stub the real rule, not a copy of it
     document_store = _load_from_path('ai.common.store.document_store', _STORE_DIR / 'document_store.py', register=False)
     _StubDocumentStoreBase.objectIdsToReplace = staticmethod(document_store.DocumentStoreBase.objectIdsToReplace)
 
+    # Step 10: the real config helper, behind a utils module that exposes only what the nodes import
     config_utils = _load_from_path(
         'ai.common.utils.config_utils',
         _UTILS_DIR / 'config_utils.py',
@@ -269,10 +311,11 @@ def _build_rr_env(monkeypatch):
     utils.parse_bool = config_utils.parse_bool
     monkeypatch.setitem(sys.modules, 'ai.common.utils', utils)
 
+    # Step 11: the real DSN lookup the nodes read their connection from
     rrdb_mod = _load_from_path('ai.common.rocketride_db', _RRDB_PATH, register=False)
     monkeypatch.setitem(sys.modules, 'ai.common.rocketride_db', rrdb_mod)
 
-    # Deliver the DSN the way the task engine does: nodes never resolve one.
+    # Step 12: deliver the DSN the way the task engine does: nodes never resolve one
     monkeypatch.setenv('ROCKETRIDE_DB_DSNS', json.dumps({'org': TEST_DSN}))
 
     return types.SimpleNamespace(schema=schema, warnings=warnings)
@@ -328,6 +371,11 @@ def test_rr_env_restores_existing_module_aliases(monkeypatch):
 
 
 def _load_sql_node(monkeypatch):
+    """Load the rocketride_sql node and the database base it stands on from the source tree, against the stubs.
+
+    Every module goes into ``sys.modules`` through ``monkeypatch``, so each name gets back what it held before.
+    """
+    # Step 1: the global base and the SQL safety check, which the instance base imports from its package
     db_global = _load_from_path(
         'ai.common.database.db_global_base',
         _DB_BASE_DIR / 'db_global_base.py',
@@ -338,12 +386,25 @@ def _load_sql_node(monkeypatch):
         _DB_BASE_DIR / 'sql_safety.py',
         register=False,
     )
+
+    # Step 2: the package shell the instance base's relative imports resolve against
     database_pkg = types.ModuleType('ai.common.database')
     database_pkg.__path__ = [str(_DB_BASE_DIR)]
     database_pkg.DatabaseGlobalBase = db_global.DatabaseGlobalBase
     monkeypatch.setitem(sys.modules, 'ai.common.database', database_pkg)
     monkeypatch.setitem(sys.modules, 'ai.common.database.db_global_base', db_global)
     monkeypatch.setitem(sys.modules, 'ai.common.database.sql_safety', sql_safety)
+
+    # Step 3: the pipe's connection, loaded here rather than by the instance base's relative import, which would
+    # leave it in sys.modules after the test, bound to this test's stubbed rocketlib
+    db_connection = _load_from_path(
+        'ai.common.database.db_connection',
+        _DB_BASE_DIR / 'db_connection.py',
+        register=False,
+    )
+    monkeypatch.setitem(sys.modules, 'ai.common.database.db_connection', db_connection)
+
+    # Step 4: the instance base, whose relative imports now find the modules above
     db_instance = _load_from_path(
         'ai.common.database.db_instance_base',
         _DB_BASE_DIR / 'db_instance_base.py',
@@ -352,6 +413,7 @@ def _load_sql_node(monkeypatch):
     database_pkg.DatabaseInstanceBase = db_instance.DatabaseInstanceBase
     monkeypatch.setitem(sys.modules, 'ai.common.database.db_instance_base', db_instance)
 
+    # Step 5: the node; IInstance imports its IGlobal relatively, so the package and IGlobal are registered first
     iglobal = _load_from_path('nodes.rocketride_sql.IGlobal', _SQL_NODE_DIR / 'IGlobal.py', register=False)
     pkg = types.ModuleType('nodes.rocketride_sql')
     pkg.__path__ = [str(_SQL_NODE_DIR)]
@@ -392,7 +454,8 @@ class TestRocketrideSqlE2E:
             assert glb.table == sql_table
             assert sql_table in glb.db_schema
             assert 'name' in glb.schema
-            ok, err = glb._validateQuery(f'SELECT * FROM {sql_table}')
+            with glb.engine.connect() as conn:
+                ok, err = glb._validateQuery(conn, f'SELECT * FROM {sql_table}')
             assert ok, err
         finally:
             glb.endGlobal()
@@ -403,6 +466,7 @@ class TestRocketrideSqlE2E:
             with pytest.raises(ValueError, match='execute tool is disabled'):
                 inst.execute({'sql': f'SELECT * FROM {sql_table}'})
         finally:
+            inst.endInstance()
             glb.endGlobal()
 
     def test_execute_runs_real_query(self, rr_env, monkeypatch, sql_table):
@@ -415,19 +479,30 @@ class TestRocketrideSqlE2E:
             back = inst.execute({'sql': f'SELECT count(*) AS n FROM {sql_table}'})
             assert back['rows'][0]['n'] == 3
         finally:
+            # The pipe's end closes its connection, as the engine's putPipe would
+            inst.endInstance()
             glb.endGlobal()
 
-    def test_config_connection_fields_ignored(self, rr_env, monkeypatch, sql_table):
-        """The defining property: config cannot redirect the connection."""
-        glb, _ = self._begin(
-            monkeypatch,
-            {'table': sql_table, 'host': 'evil.example.com', 'user': 'evil', 'password': 'evil'},
+    def test_config_connection_fields_refused(self, rr_env, monkeypatch, sql_table):
+        """The defining property: config cannot redirect the connection.
+
+        host, user and password are not settings of this node, so resolving a config that carries them fails
+        before the node builds an engine: nothing connects anywhere, and the delivered DSN stays the only target.
+        """
+        # Step 1: a node whose stored config names another server
+        iglobal_cls, _ = _load_sql_node(monkeypatch)
+        glb = iglobal_cls()
+        glb.glb = types.SimpleNamespace(
+            logicalType='rocketride_sql',
+            connConfig={'table': sql_table, 'host': 'evil.example.com', 'user': 'evil', 'password': 'evil'},
         )
-        try:
-            assert glb.database == TEST_DB_NAME
-            assert 'evil' not in str(glb.engine.url)
-        finally:
-            glb.endGlobal()
+
+        # Step 2: starting it is refused while the config is resolved, naming the first field the schema lacks
+        with pytest.raises(ConfigError, match='host'):
+            glb.beginGlobal()
+
+        # Step 3: the refusal came before any engine existed, so there was nothing to connect with
+        assert glb.engine is None
 
 
 # ---------------------------------------------------------------------------
@@ -463,6 +538,7 @@ _NODE_LOADER_ALIASES = (
             'ai.common.database',
             'ai.common.database.db_global_base',
             'ai.common.database.sql_safety',
+            'ai.common.database.db_connection',
             'ai.common.database.db_instance_base',
             'nodes.rocketride_sql',
             'nodes.rocketride_sql.IGlobal',
@@ -517,16 +593,69 @@ def _unit_vec(rng):
     return (v / np.linalg.norm(v)).tolist()
 
 
+def _pgvector_missing() -> str:
+    """Return why the test database cannot hold vectors, or '' when pgvector's ``vector`` extension is created in it.
+
+    The two missing cases are told apart because their fixes differ: software to install on the server, or one
+    ``CREATE EXTENSION`` in the database.
+    """
+    # Step 1: an unset or unreachable database is the module-level skip's to report, not this one's
+    if not TEST_DSN:
+        return ''
+    try:
+        conn = psycopg2.connect(TEST_DSN, connect_timeout=3)
+    except Exception:
+        return ''
+    try:
+        with conn.cursor() as cur:
+            # Step 2: created in this database, the driver's vector(N) columns and register_vector work
+            cur.execute("SELECT 1 FROM pg_extension WHERE extname = 'vector'")
+            if cur.fetchone() is not None:
+                return ''
+            # Step 3: not created; whether the server could create it decides what the reason asks for
+            cur.execute("SELECT 1 FROM pg_available_extensions WHERE name = 'vector'")
+            available = cur.fetchone() is not None
+    finally:
+        conn.close()
+    if available:
+        return 'the test database has no pgvector: run CREATE EXTENSION vector in the RR_TEST_PG_DSN database'
+    return 'the PostgreSQL server of RR_TEST_PG_DSN has no pgvector installed (no "vector" in pg_available_extensions)'
+
+
+# Read once at collection: every vector test needs the extension, and none of them creates it
+_PGVECTOR_MISSING = _pgvector_missing()
+
+
 class TestRocketrideVectorE2E:
+    @pytest.fixture(autouse=True)
+    def _requires_pgvector(self):
+        """Skip every test of the class on a database without pgvector, or fail it when RR_REQUIRE_DB_TESTS is set.
+
+        Autouse, so it runs before vec_store and any test that connects the driver: without the extension the
+        driver's first statement fails, which says nothing of the node.
+        """
+        # A required run treats a missing extension like a missing database: a broken container, never a skip
+        if _PGVECTOR_MISSING and _DB_TESTS_REQUIRED:
+            pytest.fail(f'RR_REQUIRE_DB_TESTS is set but {_PGVECTOR_MISSING}', pytrace=False)
+        if _PGVECTOR_MISSING:
+            pytest.skip(_PGVECTOR_MISSING)
+
     @pytest.fixture()
     def vec_store(self, rr_env, monkeypatch, raw_conn):
+        """Yield the rocketride_vector driver on an empty test table, connected through the delivered DSN."""
+        # Step 1: start from no table, so the first write takes the driver's create path
         with raw_conn.cursor() as cur:
             cur.execute(f'DROP TABLE IF EXISTS {VEC_TABLE}')
             raw_conn.commit()
+
+        # Step 2: the driver gets the resolved view the engine hands it: schema defaults applied, short names
         store_cls = _load_vector_store(monkeypatch)
-        store = store_cls('rocketride_vector', {'collection': VEC_TABLE, 'similarity': 'cosine'}, {})
+        store = store_cls(
+            'rocketride_vector', _resolved('rocketride_vector', {'collection': VEC_TABLE, 'similarity': 'cosine'}), {}
+        )
         yield store
-        # Close the driver connection before dropping, so a test that leaves
+
+        # Step 3: close the driver connection before dropping, so a test that leaves
         # it inside a transaction cannot block the DROP on its locks.
         if store.client is not None:
             store.client.close()
@@ -704,13 +833,20 @@ class TestRocketrideVectorE2E:
         assert self._session_state(raw_conn, vec_store) == 'idle', 'after a read following the failed write'
 
     def test_wide_vectors_skip_index_with_warning(self, rr_env, monkeypatch, raw_conn):
+        """A vector wider than HNSW can index gets its table without the index, and a warning saying so."""
+        # Step 1: start from no table, so the create path runs
         wide_table = 'rr_vec_wide_e2e'
         with raw_conn.cursor() as cur:
             cur.execute(f'DROP TABLE IF EXISTS {wide_table}')
             raw_conn.commit()
+
+        # Step 2: the driver on the resolved view the engine hands it
         store_cls = _load_vector_store(monkeypatch)
-        store = store_cls('rocketride_vector', {'collection': wide_table, 'similarity': 'cosine'}, {})
+        store = store_cls(
+            'rocketride_vector', _resolved('rocketride_vector', {'collection': wide_table, 'similarity': 'cosine'}), {}
+        )
         try:
+            # Step 3: one dimension past the HNSW limit: the table is made, the index is not, and the node says why
             store._createCollection(vectorSize=2001)
             with raw_conn.cursor() as cur:
                 cur.execute('SELECT indexname FROM pg_indexes WHERE tablename = %s', (wide_table,))
@@ -718,6 +854,10 @@ class TestRocketrideVectorE2E:
             assert not any('hnsw' in name for name in index_names)
             assert any('Skipping index' in w for w in rr_env.warnings)
         finally:
+            # Step 4: the driver's connection closes before the drop, so none of its locks can hold the DROP up
+            if store.client is not None:
+                store.client.close()
+                store.client = None
             with raw_conn.cursor() as cur:
                 cur.execute(f'DROP TABLE IF EXISTS {wide_table}')
                 raw_conn.commit()

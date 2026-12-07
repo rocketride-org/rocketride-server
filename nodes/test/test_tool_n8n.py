@@ -836,7 +836,7 @@ def test_build_payload_structured_preserves_docs():
 def _collect(handler, *args):
     """Call a lane handler that only buffers input; it must end in preventDefault().
 
-    The workflow's result is emitted from closing(), so a normal return would let
+    The workflow's result is emitted from flush(), so a normal return would let
     the engine forward the raw input downstream as well.
 
     Args:
@@ -1068,3 +1068,61 @@ def test_one_control_serves_two_calls_with_their_own_run_options():
         'other',
         False,
     )
+
+
+# ---------------------------------------------------------------------------
+# The pipeline face's flush may run more than once per object
+# ---------------------------------------------------------------------------
+
+
+def _flushing(**over):
+    """An instance whose workflow runs are recorded, not sent; returns it and the requests each run got."""
+    inst = _bin_inst(**over)
+    inst.instance = _FakeInstance(listeners=('text',))
+    sent = []
+
+    # The webhook call is the seam: record the request and answer like a sync workflow
+    def run(workflow, payload, *, test_mode, files=None):
+        sent.append((payload, files))
+        return {'success': True, 'started': True, 'result': f'run {len(sent)}'}
+
+    inst._run_webhook = run
+    return inst, sent
+
+
+def test_pipeline_flush_twice_triggers_the_workflow_once():
+    """Two flushes in a row run the workflow once; input after them runs it once more, over that input alone."""
+    inst, sent = _flushing(payload_mode='simple')
+
+    # The first flush runs the workflow; the second has nothing new and triggers nothing
+    _collect(inst.writeText, 'first ')
+    inst.flush()
+    inst.flush()
+    assert sent == [({'data': 'first '}, None)]
+    assert inst.instance.calls == [('text', 'run 1')]
+
+    # Later input is sent alone by the next flush
+    _collect(inst.writeText, 'second')
+    inst.flush()
+    assert sent[1] == ({'data': 'second'}, None)
+    assert inst.instance.calls == [('text', 'run 1'), ('text', 'run 2')]
+
+
+def test_pipeline_flush_keeps_a_stream_still_arriving_for_the_next_flush():
+    """A binary stream mid-way at a flush is not sent then; it completes and goes with the next flush."""
+    inst, sent = _flushing()
+
+    # Text completes, an image begins: the flush sends the text only
+    _collect(inst.writeText, 'caption')
+    _collect(inst.writeImage, A.BEGIN, 'image/png')
+    _collect(inst.writeImage, A.WRITE, 'image/png', b'ab')
+    inst.flush()
+    assert sent == [({'data': 'caption'}, None)]
+
+    # The image ends after the flush and is sent by the next one, as a file
+    _collect(inst.writeImage, A.WRITE, 'image/png', b'cd')
+    _collect(inst.writeImage, A.END, 'image/png')
+    inst.flush()
+    fields, files = sent[1]
+    assert fields == {}
+    assert files == {'image_0': ('image_0.png', b'abcd', 'image/png')}

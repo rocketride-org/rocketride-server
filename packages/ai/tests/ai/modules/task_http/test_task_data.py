@@ -171,30 +171,40 @@ class _Request:
 
 
 class _GatedEnginePipe:
-    """The engine's pipe as the binder runs it: every lane is refused once the request is cancelled, close never is.
+    """The engine's pipe as the binder runs it: every lane but close is refused once the request is cancelled.
 
     What reached a lane is recorded, so a test sees exactly what the pipeline
-    was given. ``lane_work`` and ``closing_work`` stand for a node's work on a
-    text lane call and in its closing hook (which the binder never refuses);
-    each runs on the data connection's worker thread. The close ends with a
-    node that commits the object unless it failed, as a store does in its
-    close hook, so ``committed`` says what became of the object.
+    was given. The close runs the engine's two passes: the flush pass, which a
+    cancel still stops, then the close pass, from whose start a cancel is
+    refused as too late; a cancel accepted by then fails the object as the
+    close pass begins. ``lane_work``, ``flush_work`` and ``close_work`` stand
+    for a node's work on a text lane call, in its flush hook and in its close
+    hook; each runs on the data connection's worker thread. The close pass
+    ends with a node that commits the object unless it failed, as a store
+    does in its close hook, so ``committed`` says what became of the object.
     """
 
-    def __init__(self, *, lane_work=None, closing_work=None):
+    def __init__(self, *, lane_work=None, flush_work=None, close_work=None):
         """
-        Start with nothing sent, the object open and the request not cancelled.
+        Start with nothing sent, the object open and the request neither cancelled nor closing.
 
         Args:
             lane_work: Run when text reaches the lane, before the binder's
                 check at the next node boundary.
-            closing_work: Run by ``close``, as a node's closing hook is.
+            flush_work: Run in the flush pass, as a node's flush hook is.
+            close_work: Run in the close pass, as a node's close hook is.
         """
         # What the pipeline received, and the cancel flag the binder reads
         self.lanes = []
         self.cancelled = threading.Event()
         self._lane_work = lane_work
-        self._closing_work = closing_work
+        self._flush_work = flush_work
+        self._close_work = close_work
+
+        # The engine's one state word: a cancel and the start of the close
+        # pass are decided under this lock, so each lands wholly on one side
+        self._state = threading.Lock()
+        self._closing = False
 
         # The object open on the pipe (its Entry is attached by _engine_pipe),
         # and whether its close committed it: None until it closes
@@ -203,8 +213,15 @@ class _GatedEnginePipe:
         self.committed = None
 
     def cancel(self):
-        """Flag the request, as the engine's cancel does."""
-        self.cancelled.set()
+        """Accept the cancel until the close pass begins, as the engine's does; refuse it after, changing nothing."""
+        # An earlier accepted cancel stands; once the close pass began it is too late
+        with self._state:
+            if self.cancelled.is_set():
+                return True
+            if self._closing:
+                return False
+            self.cancelled.set()
+            return True
 
     def _refuse_if_cancelled(self):
         """Refuse a lane call on a cancelled request with Ec.Cancelled, failing the object first, as the binder's gate does."""
@@ -229,16 +246,40 @@ class _GatedEnginePipe:
         self._refuse_if_cancelled()
 
     def close(self):
-        """Close the object once: the closing hooks run whether or not the request was cancelled, then the committing node."""
+        """Close the object once: the flush pass, skipped for a cancelled request, then the close pass, which always runs."""
         # An object already closed is not closed again (putPipe closes only one still open)
         if not self.object_open:
             return
         self.object_open = False
 
-        # The nodes' hooks: the closing work, then a store committing the object unless it failed
-        if self._closing_work is not None:
-            self._closing_work()
+        # The flush pass: refused at its first node for a request cancelled before it
+        if not self.cancelled.is_set() and self._flush_work is not None:
+            self._flush_work()
+
+        # The close pass begins: from here a cancel is too late, and one
+        # accepted before now fails the object before any close hook
+        with self._state:
+            self._closing = True
+        if self.cancelled.is_set():
+            self._refuse_if_cancelled_at_close()
+
+        # The close hooks always run: the close work, then a store committing
+        # the object unless it failed
+        if self._close_work is not None:
+            self._close_work()
         self.committed = not self.entry.objectFailed
+
+        # The engine answers a cancelled request's close with the request's code
+        if self.cancelled.is_set():
+            self._refuse_if_cancelled()
+
+    def _refuse_if_cancelled_at_close(self):
+        """Fail the object of a cancelled request as the close pass begins, as the engine does (the first error stands)."""
+        from rocketlib import Ec
+
+        # Only an object not already failed takes the request's code
+        if not self.entry.objectFailed:
+            self.entry.completionCode(Ec.Cancelled, 'Pipeline request cancelled')
 
 
 class _EnginePipe:
@@ -309,9 +350,18 @@ def _engine_pipe(monkeypatch, engine):
     conn.build_response = lambda request, body=None: body
 
     # One open text-lane pipe, its object answering with an empty result; a
-    # completion code fails the object, as the engine's Entry does
-    entry = SimpleNamespace(objectId='obj-1', objectFailed=False, response=SimpleNamespace(toDict=dict))
-    entry.completionCode = lambda *args: setattr(entry, 'objectFailed', True)
+    # completion code fails the object and carries its error, as the
+    # engine's Entry does
+    entry = SimpleNamespace(
+        objectId='obj-1', objectFailed=False, completionError=None, response=SimpleNamespace(toDict=dict)
+    )
+
+    def completion_code(code, message=''):
+        """Fail the object with its code and message."""
+        entry.objectFailed = True
+        entry.completionError = {'code': code, 'message': message}
+
+    entry.completionCode = completion_code
     engine.entry = entry
     conn._pipe_map = {
         1: DataConnPipe(pipe_id=1, pipe=engine, mime_type='text/plain', lane='text', is_open=True, entry=entry)
@@ -852,20 +902,19 @@ async def test_a_caller_who_leaves_while_the_text_is_worked_on_cancels_the_objec
 
 
 @pytest.mark.asyncio
-async def test_a_caller_who_leaves_once_the_object_is_closing_gets_its_result(monkeypatch):
-    """The caller left while the nodes' close hooks ran, which may commit the object: the cancel is too late, and the object completes."""
-    # The pipeline has taken the whole text; a node's closing hook runs,
-    # without a lane call, until the abort's cancel has been answered, and
-    # the close then commits the object unless it failed
+async def test_a_caller_who_leaves_while_the_nodes_flush_cancels_the_object(monkeypatch):
+    """The caller left while a node was still finishing its output: the cancel is accepted, nothing commits the object, and the close says cancelled."""
+    # The pipeline has taken the whole text; a node's flush hook runs,
+    # without a lane call, until the abort's cancel has been answered
     _stub_objects(monkeypatch)
     working = threading.Event()
 
-    def closing_work():
-        """A node's closing hook: it runs until the abort's cancel was answered, then returns."""
+    def flush_work():
+        """A node's flush hook: it runs until the abort's cancel was answered, then returns."""
         working.set()
         assert pipe.cancel_answered.wait(10), 'the abort never tried to cancel'
 
-    engine = _GatedEnginePipe(closing_work=closing_work)
+    engine = _GatedEnginePipe(flush_work=flush_work)
     pipe, completed, failed = _engine_pipe(monkeypatch, engine)
     client = _make_client()
     client.pipe = AsyncMock(return_value=_SdkPipeCM(pipe))
@@ -875,7 +924,43 @@ async def test_a_caller_who_leaves_once_the_object_is_closing_gets_its_result(mo
     request = _Request([b'summarise this'], leaves=lambda: asyncio.to_thread(working.wait, 10))
     results = await asyncio.wait_for(proc._processSingle(request), 15)
 
-    # The abort tried to cancel, and was refused: the engine pipe was never flagged
+    # The abort's cancel landed in the flush pass and was accepted
+    assert pipe.calls == ['write', 'close', 'cancel']
+    assert engine.cancelled.is_set()
+
+    # The object failed before the close hooks, so nothing committed it, and
+    # every count and the door's result say cancelled
+    assert engine.committed is False
+    assert failed == [len(b'summarise this')] and completed == []
+    assert results.objectsCompleted == 0
+    assert results.objects['body']['error']['code'] == 'TASK_CANCELLED'
+
+
+@pytest.mark.asyncio
+async def test_a_caller_who_leaves_once_the_close_pass_has_begun_gets_its_result(monkeypatch):
+    """The caller left while the nodes' close hooks ran, which may commit the object: the cancel is too late, and the object completes."""
+    # Every node has flushed; a node's close hook runs until the abort's
+    # cancel has been answered, and the close then commits the object
+    # unless it failed
+    _stub_objects(monkeypatch)
+    working = threading.Event()
+
+    def close_work():
+        """A node's close hook: it runs until the abort's cancel was answered, then returns."""
+        working.set()
+        assert pipe.cancel_answered.wait(10), 'the abort never tried to cancel'
+
+    engine = _GatedEnginePipe(close_work=close_work)
+    pipe, completed, failed = _engine_pipe(monkeypatch, engine)
+    client = _make_client()
+    client.pipe = AsyncMock(return_value=_SdkPipeCM(pipe))
+    proc = RequestProcessing(client, 'acme.docBrain.parsePDF')
+
+    # Bounded, so a close that never ends fails the test instead of hanging it
+    request = _Request([b'summarise this'], leaves=lambda: asyncio.to_thread(working.wait, 10))
+    results = await asyncio.wait_for(proc._processSingle(request), 15)
+
+    # The abort tried to cancel, and the engine refused it: never flagged
     assert pipe.calls == ['write', 'close', 'cancel']
     assert not engine.cancelled.is_set()
 
@@ -1054,3 +1139,56 @@ async def test_a_caller_who_leaves_while_a_broken_upload_is_closed_on_the_way_ou
     assert results.objectsCompleted == 0
     assert results.objects['notes']['error']['code'] == 'TASK_CANCELLED'
     assert proc._pipes == set()
+
+
+# ---------------------------------------------------------------------------
+# The caller's query-string params reach every pipe the request opens
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_raw_body_hands_its_query_params_to_the_pipe(monkeypatch):
+    """POST /webhook/<address>?laneName=x: the pipe the raw body opens carries params={'laneName': 'x'}."""
+    _stub_objects(monkeypatch)
+    pipe = _FakePipe(result={'data': b'answer'})
+    client = _make_client()
+    client.pipe = AsyncMock(return_value=_SdkPipeCM(pipe))
+    proc = RequestProcessing(client, 'ame.parser.dropper_1', params={'laneName': 'transcription'})
+
+    await asyncio.wait_for(proc._processSingle(_Request([b'hello'])), 5)
+
+    client.pipe.assert_awaited_once()
+    assert client.pipe.await_args.kwargs['params'] == {'laneName': 'transcription'}
+
+
+@pytest.mark.asyncio
+async def test_every_field_of_a_form_hands_the_query_params_to_its_pipe(monkeypatch):
+    """A multipart request opens one pipe per field, and every one of them carries the call's params."""
+    _stub_objects(monkeypatch)
+    pipes = [_FakePipe(result={'data': b'a'}), _FakePipe(result={'data': b'b'})]
+    client = _make_client()
+    client.pipe = AsyncMock(side_effect=[_SdkPipeCM(pipe) for pipe in pipes])
+    proc = RequestProcessing(client, 'ame.parser.dropper_1', params={'laneName': 'transcription'})
+    request = _Request(
+        fields=[('question', 'What is this?'), ('context', 'A contract')],
+        content_type='multipart/form-data; boundary=x',
+    )
+
+    await asyncio.wait_for(proc._processMultipart(request), 5)
+
+    assert client.pipe.await_count == 2
+    assert [call.kwargs['params'] for call in client.pipe.await_args_list] == [{'laneName': 'transcription'}] * 2
+
+
+@pytest.mark.asyncio
+async def test_a_call_with_no_query_string_hands_no_params(monkeypatch):
+    """No query string: the pipe opens with params=None, as before."""
+    _stub_objects(monkeypatch)
+    pipe = _FakePipe(result={'data': b'answer'})
+    client = _make_client()
+    client.pipe = AsyncMock(return_value=_SdkPipeCM(pipe))
+    proc = RequestProcessing(client, 'ame.parser.dropper_1')
+
+    await asyncio.wait_for(proc._processSingle(_Request([b'hello'])), 5)
+
+    assert client.pipe.await_args.kwargs['params'] is None

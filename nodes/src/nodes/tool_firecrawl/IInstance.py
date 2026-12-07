@@ -26,17 +26,19 @@
 """
 Firecrawl tool node instance.
 
-Exposes ``scrape_url`` and ``map_url`` tools for web scraping via Firecrawl.
+Exposes ``scrape_url`` and ``map_url`` tools for web scraping via Firecrawl,
+through the control's connection at the egress proxy.
 """
 
 from __future__ import annotations
 
 import json
 
-from rocketlib import IInstanceBase, tool_function, warning
+from rocketlib import IInstanceBase, tool_function
 
 from ai.common.utils import normalize_tool_input
 
+from . import firecrawl_api
 from .utils import firecrawl_wrapper
 from .IGlobal import IGlobal
 
@@ -75,22 +77,14 @@ class IInstance(IInstanceBase):
         if not url:
             raise ValueError('scrape_url requires a `url` parameter')
 
-        result = firecrawl_wrapper(lambda: self.IGlobal.app.scrape(url))
+        document = firecrawl_wrapper(lambda: firecrawl_api.scrape(self.IGlobal.client, url))
 
         fmt = args.get('format', 'markdown')
-        content = getattr(result, fmt, None) or getattr(result, 'markdown', None) or ''
+        content = document.get(fmt) or document.get('markdown') or ''
         if not isinstance(content, str):
             content = json.dumps(content)
 
-        metadata = getattr(result, 'metadata', None)
-        if metadata is not None and not isinstance(metadata, dict):
-            try:
-                metadata = metadata.model_dump(exclude_none=True) if hasattr(metadata, 'model_dump') else {}
-            except Exception as e:
-                warning(f'firecrawl: failed to dump metadata: {e}')
-                metadata = {}
-
-        return {'success': True, 'content': content, 'metadata': metadata or {}}
+        return {'success': True, 'content': content, 'metadata': document['metadata']}
 
     @tool_function(
         input_schema={
@@ -116,14 +110,6 @@ class IInstance(IInstanceBase):
         if not url:
             raise ValueError('map_url requires a `url` parameter')
 
-        result = firecrawl_wrapper(lambda: self.IGlobal.app.map(url))
-
-        links = []
-        if hasattr(result, 'links') and result.links:
-            for link in result.links:
-                if hasattr(link, 'url'):
-                    links.append(link.url)
-                elif isinstance(link, str):
-                    links.append(link)
+        links = firecrawl_wrapper(lambda: firecrawl_api.map_links(self.IGlobal.client, url))
 
         return {'success': True, 'links': links}

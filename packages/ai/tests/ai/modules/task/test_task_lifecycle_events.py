@@ -1,0 +1,1030 @@
+# MIT License
+#
+# Copyright (c) 2026 Aparavi Software AG
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in all
+# copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+
+"""The task channel tells every run of a control: a begin when it starts, an end when it ends, a restart in place.
+
+An engine tells its own holders when it starts and stops. The server speaks
+for a control wherever the engine cannot: a new control whose start attaches
+to an engine already running hears its own ``begin``; a control removed while
+its engine goes on serving others (or stops only once the control is gone)
+hears its own ``end``; a restart that keeps a running control on its engine is
+told as ``restart``. A control's lifecycle events go out one at a time, and an
+engine's ``begin`` never reaches a control a restart moved off that engine
+after the move's ``end``. A control that keeps no run log has no chapter, so
+its copy of an engine's ``begin`` names none.
+
+The fake engines here send no lifecycle events of their own: what a listener
+hears is what the server sends.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from types import MethodType
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+from rocketride import EVENT_TYPE
+
+from ai.modules.task import task_server as task_server_module
+from ai.modules.task.commands.cmd_monitor import MonitorCommands
+from ai.modules.task.task_engine import TaskEngine
+from ai.modules.task.task_server import TaskServer
+from ai.modules.task.types import EngineState
+
+from . import test_task_engine_sharing as sharing
+from .test_restart_in_place import _restart, _rewired, _task_events, _task_listener
+from .test_task_engine_sharing import _account, _copy, _pipeline, _server, _start
+
+# The runtime-model fixtures, under their own names
+catalog = sharing.catalog
+engines = sharing.engines
+clock = sharing.clock
+
+# =============================================================================
+# HELPERS
+# =============================================================================
+
+
+def _bodies(listener) -> list:
+    """Every ``apaevt_task`` body ``listener`` received, in order."""
+    return [call.kwargs['body'] for call in listener.send_event.await_args_list if call.args[0] == 'apaevt_task']
+
+
+def _second_listener(ts) -> MonitorCommands:
+    """Another connection of user-a on every run's task channel, beside the one ``_task_listener`` installed."""
+    listener = MonitorCommands.__new__(MonitorCommands)
+    listener._task_order = asyncio.Lock()
+    listener._server = ts
+    listener._monitors = {'*': EVENT_TYPE.TASK}
+    listener._account_info = _account('user-a')
+    listener.verify_permission = MagicMock()
+    listener.send_event = AsyncMock()
+    ts._connections[2] = listener
+    return listener
+
+
+async def _engine_says(engine, action: str, **fields) -> None:
+    """The engine's own lifecycle event, through the engine's real delivery to its holders."""
+    event = engine.build_event(
+        'apaevt_task', body={'action': action, 'name': 'x', 'projectId': 'docBrain', **fields}, id=engine.id
+    )
+    await engine._forward_task_event(EVENT_TYPE.TASK, event)
+
+
+class _Writer:
+    """A run-log writer of one control: its chapter and the events appended to it."""
+
+    def __init__(self, chapter: int) -> None:
+        self.last_seq = chapter
+        # What it was offered: the same as what it recorded, unless a test says otherwise
+        self.last_offered_seq = chapter
+        self.chapter_begin_seq = chapter
+        self.appended: list = []
+
+    def append(self, event) -> None:
+        self.appended.append(event)
+
+
+# =============================================================================
+# BEGIN: A NEW CONTROL ATTACHING AT ITS START
+# =============================================================================
+
+
+@pytest.mark.asyncio
+async def test_a_new_control_attaching_to_a_running_engine_is_told_begun(catalog, engines):
+    """Its engine already runs for another control, so that engine's begin never reaches it: the server tells it."""
+    # A control running, and a listener of the task channel
+    ts = _server()
+    first = await _start(ts, _pipeline())
+    listener = _task_listener(ts)
+
+    # Another control of the same shape starts: it attaches to the running engine
+    second = await _start(ts, _copy())
+
+    # The second control heard its own begin, naming the engine it joined; the barrier is down
+    assert second.task is first.task
+    assert _task_events(listener) == [('begin', second.key, first.task.engine_key)]
+    body = _bodies(listener)[0]
+    assert (body['projectId'], body['source'], body['runKind']) == ('docBrainCopy', 'webhook_1', 'dev')
+    assert second.restarting is None
+
+
+@pytest.mark.asyncio
+async def test_a_new_control_that_starts_its_engine_is_told_nothing_by_the_server(catalog, engines):
+    """The engine it built tells its holders it began: the server adds no begin of its own."""
+    ts = _server()
+    listener = _task_listener(ts)
+
+    control = await _start(ts, _pipeline())
+
+    assert control.task is not None and _task_events(listener) == []
+    assert control.restarting is None
+
+
+@pytest.mark.asyncio
+async def test_a_restart_during_a_start_attachs_begin_waits_so_its_end_comes_after(catalog, engines):
+    """The attaching start holds the control's barrier until its begin is told: a restart's end follows it."""
+    # A running engine, a listener, and the attaching start's begin held on its way
+    ts = _server()
+    await _start(ts, _pipeline())
+    listener = _task_listener(ts)
+    reached, release = asyncio.Event(), asyncio.Event()
+    announce = ts._announce_joined
+
+    async def held_begin(joined, engine):
+        """The start's begin, held until the test lets it go."""
+        reached.set()
+        await release.wait()
+        await announce(joined, engine)
+
+    ts._announce_joined = held_begin
+    calls = [asyncio.ensure_future(_start(ts, _copy()))]
+    try:
+        # The start registered its control and holds its barrier while the begin is on its way
+        await asyncio.wait_for(reached.wait(), 5)
+        second = next(control for control in ts._task_control.values() if control.project_id == 'docBrainCopy')
+        assert second.restarting is not None
+
+        # A restart that moves it arrives meanwhile and waits on the barrier
+        calls.append(asyncio.ensure_future(_restart(ts, second, dict(_rewired(), project_id='docBrainCopy'))))
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert not calls[1].done() and not second.moved
+    finally:
+        # The begin goes on, and every call made is joined
+        release.set()
+        results = await asyncio.wait_for(asyncio.gather(*calls, return_exceptions=True), 5)
+
+    # The begin first, then the move's end; the barrier is down
+    assert not [result for result in results if isinstance(result, BaseException)]
+    assert [(action, key) for action, key, _ in _task_events(listener)] == [('begin', second.key), ('end', second.key)]
+    assert second.restarting is None and second.moved
+
+
+@pytest.mark.asyncio
+async def test_a_start_whose_begin_fails_leaves_no_control_and_no_barrier(catalog, engines):
+    """The begin of an attaching start fails: the start fails as a failed start does, its control and hold gone."""
+    # A running engine, and a server whose join announcement fails
+    ts = _server()
+    first = await _start(ts, _pipeline())
+    ts._announce_joined = AsyncMock(side_effect=RuntimeError('the channel failed'))
+
+    with pytest.raises(Exception):
+        await _start(ts, _copy())
+
+    # Only the first control is left, holding its engine alone
+    assert list(ts._task_control.values()) == [first]
+    assert first.task.holds == {first.key}
+
+
+# =============================================================================
+# END: A CONTROL REMOVED WHILE ITS RUN GOES ON
+# =============================================================================
+
+
+@pytest.mark.asyncio
+async def test_a_control_terminated_while_another_holds_its_engine_is_told_ended(catalog, engines):
+    """Terminate releases its hold and the engine runs on for the other: the server tells the control's end."""
+    # Two controls of one engine, and a listener
+    ts = _server()
+    leaving = await _start(ts, _pipeline())
+    staying = await _start(ts, _copy())
+    listener = _task_listener(ts)
+
+    await ts.stop_task(leaving.key)
+
+    # The leaving control's end, with the stop's reason; the other control runs on, told nothing
+    assert _task_events(listener) == [('end', leaving.key, None)]
+    body = _bodies(listener)[0]
+    assert (body['reason'], body['projectId'], body['runKind']) == ('user', 'docBrain', 'dev')
+    assert leaving.key not in ts._task_control and staying.task.is_live and engines == []
+
+
+@pytest.mark.asyncio
+async def test_a_control_expiring_while_another_holds_its_engine_is_told_ended_with_its_reason(catalog, engines):
+    """An idle expiry of one holder ends its run alone, saying why."""
+    ts = _server()
+    leaving = await _start(ts, _pipeline())
+    await _start(ts, _copy())
+    listener = _task_listener(ts)
+
+    await ts.stop_task(leaving.key, reason='ttl')
+
+    assert [(body['action'], body['controlId'], body['reason']) for body in _bodies(listener)] == [
+        ('end', leaving.key, 'ttl')
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_control_removed_with_its_engines_last_hold_is_told_ended_before_it_goes(catalog, engines):
+    """A closed connection removes its control first, then the engine stops: the engine's end would reach nobody."""
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    engine = control.task
+    listener = _task_listener(ts)
+
+    await ts.remove_task(control.key)
+
+    # The server told the end once, and the engine stopped after
+    assert _task_events(listener) == [('end', control.key, None)]
+    assert engines == [(engine, 'user')] and control.key not in ts._task_control
+
+
+@pytest.mark.asyncio
+async def test_a_control_stopped_with_its_engine_hears_only_the_engines_end(catalog, engines, monkeypatch):
+    """The last hold's terminate stops the engine while the control is registered: the server adds no end."""
+    # The engine's stop tells its holders the run ended, as a real one does
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    engine = control.task
+    listener = _task_listener(ts)
+    stop = TaskEngine.stop_task
+
+    async def stop_telling_the_end(self, reason='user'):
+        """The stop, then the engine's end to every holder."""
+        await stop(self, reason)
+        await _engine_says(self, 'end', reason=reason)
+
+    monkeypatch.setattr(TaskEngine, 'stop_task', stop_telling_the_end)
+
+    await ts.stop_task(control.key)
+
+    # The engine's end alone, and the control is gone
+    assert _task_events(listener) == [('end', control.key, engine.engine_key)]
+    assert control.key not in ts._task_control
+
+
+@pytest.mark.asyncio
+async def test_a_control_removed_while_its_engine_tears_down_is_told_ended_once(catalog, engines):
+    """The engine is stopping and has not sent its end: the removal tells it, and the engine's later end reaches
+    nobody, so the run ends once.
+    """
+    # Two holders of an engine that has started to stop
+    ts = _server()
+    leaving = await _start(ts, _pipeline())
+    staying = await _start(ts, _copy())
+    engine = leaving.task
+    listener = _task_listener(ts)
+    engine.state = EngineState.STOPPING
+
+    await ts.remove_task(leaving.key)
+    await _engine_says(engine, 'end', reason='user')
+
+    # One end for the removed control (the server's), one for the other holder (the engine's)
+    assert _task_events(listener) == [('end', leaving.key, None), ('end', staying.key, engine.engine_key)]
+
+
+@pytest.mark.asyncio
+async def test_a_control_whose_engine_already_told_its_end_is_removed_without_a_second(catalog, engines):
+    """The engine's end reached the control's listeners first: the removal adds none, whatever the engine's state."""
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    engine = control.task
+    listener = _task_listener(ts)
+
+    await _engine_says(engine, 'end', reason='ttl')
+    await ts.remove_task(control.key)
+
+    assert _task_events(listener) == [('end', control.key, engine.engine_key)]
+
+
+@pytest.mark.asyncio
+async def test_a_moved_control_removed_is_told_nothing_more(catalog, engines):
+    """A restart already told the moved run's end: terminating the control adds no second one."""
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    await _start(ts, _copy())
+    listener = _task_listener(ts)
+    await _restart(ts, control, _rewired())
+
+    await ts.stop_task(control.key)
+
+    assert [(body['action'], body['reason']) for body in _bodies(listener)] == [('end', 'restart')]
+
+
+@pytest.mark.asyncio
+async def test_two_removals_of_one_control_tell_one_end_and_the_second_is_refused(catalog, engines):
+    """A removal finishing while another tells the end: the late one finds nothing to remove, as before."""
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    await _start(ts, _copy())
+    listener = _task_listener(ts)
+
+    results = await asyncio.gather(ts.remove_task(control.key), ts.remove_task(control.key), return_exceptions=True)
+
+    assert results[0] is control and type(results[1]).__name__ == 'TaskError'
+    assert _task_events(listener) == [('end', control.key, None)]
+
+
+# =============================================================================
+# RESTART: A RESTART THAT KEEPS THE CONTROL ON ITS ENGINE
+# =============================================================================
+
+
+@pytest.mark.asyncio
+async def test_a_restart_that_keeps_the_engine_is_told_as_a_restart(catalog, engines):
+    """Other prompt instructions run on the same engine under another global key: the run goes on, restarted."""
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    listener = _task_listener(ts)
+
+    await _restart(ts, control, _pipeline(instructions=['Be brief.']))
+
+    assert _task_events(listener) == [('restart', control.key, control.task.engine_key)]
+    body = _bodies(listener)[0]
+    assert (body['projectId'], body['source'], body['runKind']) == ('docBrain', 'webhook_1', 'dev')
+
+
+@pytest.mark.asyncio
+async def test_a_restart_that_changes_nothing_the_engine_runs_is_told_as_a_restart(catalog, engines):
+    """Both keys hold: nothing restarts on the engine, and the listeners still hear the control was restarted."""
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    listener = _task_listener(ts)
+
+    await _restart(ts, control, _pipeline(name='Renamed'))
+
+    assert _task_events(listener) == [('restart', control.key, control.task.engine_key)]
+
+
+@pytest.mark.asyncio
+async def test_a_restart_that_moves_a_control_whose_run_already_ended_tells_no_second_end(catalog, engines, clock):
+    """Its engine stopped on its timer and told the end: a restart onto the same spec moves it (the engine is not
+    running) and its status says so, but no listener hears that run end again.
+    """
+    # A control whose engine stopped on its inactivity timer, its end told by the engine
+    ts = _server()
+    control = await _start(ts, _pipeline(), ttl=3600)
+    engine = control.task
+    await sharing._idle_out(ts, clock)
+    assert control.dormant
+    await _engine_says(engine, 'end', reason='ttl')
+    listener = _task_listener(ts)
+    listener._monitors = {'*': EVENT_TYPE.TASK | EVENT_TYPE.SUMMARY}
+
+    await _restart(ts, control, _pipeline())
+
+    # The status of the moved control went out; no second end did
+    sent = [(call.args[0], call.kwargs['body']) for call in listener.send_event.await_args_list]
+    assert [name for name, _ in sent] == ['apaevt_status_update']
+    assert sent[0][1]['awaitingRequestAfterRestart'] is True
+
+
+@pytest.mark.asyncio
+async def test_a_restart_of_a_control_whose_run_ended_is_told_nothing(catalog, engines):
+    """A moved control restarted onto the spec it already waits on: its run ended, so no restart is told."""
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    await _start(ts, _copy())
+    await _restart(ts, control, _rewired())
+    listener = _task_listener(ts)
+
+    await _restart(ts, control, _rewired())
+
+    assert control.moved and _task_events(listener) == []
+
+
+# =============================================================================
+# ONE LIFECYCLE EVENT AT A TIME
+# =============================================================================
+
+
+@pytest.mark.asyncio
+async def test_a_controls_lifecycle_events_reach_every_connection_in_the_order_they_were_sent(catalog, engines):
+    """The second waits for the first's whole fan-out: no connection hears them the other way round."""
+    # A control, and two listeners; the first one's first delivery is held
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    first = _task_listener(ts)
+    second = _second_listener(ts)
+    reached, release = asyncio.Event(), asyncio.Event()
+
+    async def held_once(*args, **kwargs):
+        """The first delivery to the first listener, held until the test lets it go."""
+        if not reached.is_set():
+            reached.set()
+            await release.wait()
+
+    first.send_event = AsyncMock(side_effect=held_once)
+
+    # An end goes out and is held at the first listener; a begin is sent meanwhile
+    ended = asyncio.ensure_future(ts._task_lifecycle(control, 'end', reason='x'))
+    await asyncio.wait_for(reached.wait(), 5)
+    began = asyncio.ensure_future(ts._task_lifecycle(control, 'begin'))
+    for _ in range(5):
+        await asyncio.sleep(0)
+
+    # Nothing of the begin went out while the end was on its way
+    assert _bodies(second) == []
+    release.set()
+    await asyncio.wait_for(asyncio.gather(ended, began), 5)
+
+    # Both listeners heard the end, then the begin
+    assert [body['action'] for body in _bodies(first)] == ['end', 'begin']
+    assert [body['action'] for body in _bodies(second)] == ['end', 'begin']
+
+
+@pytest.mark.asyncio
+async def test_a_begin_waiting_behind_a_removals_end_is_dropped(catalog, engines):
+    """The control was removed while its begin waited for the end: its listeners never hear it begin again."""
+    # Two controls of one engine; the leaving one's end is held at the listener
+    ts = _server()
+    leaving = await _start(ts, _pipeline())
+    await _start(ts, _copy())
+    listener = _task_listener(ts)
+    reached, release = asyncio.Event(), asyncio.Event()
+
+    async def held_once(*args, **kwargs):
+        """The first delivery, held until the test lets it go."""
+        if not reached.is_set():
+            reached.set()
+            await release.wait()
+
+    listener.send_event = AsyncMock(side_effect=held_once)
+
+    # The removal's end is on its way when a begin of the same control is sent
+    removed = asyncio.ensure_future(ts.remove_task(leaving.key))
+    await asyncio.wait_for(reached.wait(), 5)
+    began = asyncio.ensure_future(ts._announce_joined(leaving, leaving.task))
+    for _ in range(5):
+        await asyncio.sleep(0)
+    release.set()
+    await asyncio.wait_for(asyncio.gather(removed, began), 5)
+
+    # The end alone reached the listener
+    assert [body['action'] for body in _bodies(listener)] == ['end']
+
+
+@pytest.mark.asyncio
+async def test_an_engines_begin_never_reaches_a_control_a_restart_moved_off_meanwhile(catalog, engines):
+    """The begin was routed to the control, which a restart then moved: the restart's end is the last word."""
+    # A running control on its engine, and a listener
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    engine = control.task
+    listener = _task_listener(ts)
+
+    async def moved_meanwhile(key):
+        """The run-log lookup the begin awaits after routing: a restart moves the control during it."""
+        await _restart(ts, control, _rewired())
+        return None
+
+    engine._run_log_for = moved_meanwhile
+
+    # The engine's begin goes out, routed to the control before the move
+    began = engine.build_event(
+        'apaevt_task', body={'action': 'begin', 'name': 'x', 'projectId': 'docBrain'}, id=engine.id
+    )
+    await engine._forward_task_event(EVENT_TYPE.TASK, began)
+
+    # The move's end reached the listener; the engine's begin did not follow it
+    assert control.moved
+    assert [(body['action'], body.get('reason')) for body in _bodies(listener)] == [('end', 'restart')]
+
+
+@pytest.mark.asyncio
+async def test_an_engines_begin_is_not_recorded_for_a_control_a_restart_moved_off_meanwhile(catalog, engines):
+    """The control's run log keeps the restart's order: this engine's begin is not appended after the move."""
+    # A running control with a run log, moved by a restart while the begin awaits that log
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    engine = control.task
+    writer = _Writer(41)
+
+    async def moved_meanwhile(key):
+        """The run-log lookup the begin awaits after routing: a restart moves the control during it."""
+        await _restart(ts, control, _rewired())
+        return writer
+
+    engine._run_log_for = moved_meanwhile
+
+    began = engine.build_event(
+        'apaevt_task', body={'action': 'begin', 'name': 'x', 'projectId': 'docBrain', 'beginSeq': 41}, id=engine.id
+    )
+    await engine._forward_task_event(EVENT_TYPE.TASK, began)
+
+    # Nothing of this engine's lifecycle reached the moved control's log
+    assert control.moved and writer.appended == []
+
+
+# =============================================================================
+# THE CHAPTER OF A CONTROL THAT KEEPS NO RUN LOG
+# =============================================================================
+
+
+@pytest.mark.asyncio
+async def test_an_unlogged_holders_begin_names_no_other_holders_chapter(catalog, engines):
+    """Each logged holder's begin carries its own chapter; one that keeps no run log carries none."""
+    # Two controls of one engine: the first keeps a run log, the second none
+    ts = _server()
+    logged = await _start(ts, _pipeline())
+    unlogged = await _start(ts, _copy())
+    engine = logged.task
+    writers = {logged.key: _Writer(41)}
+
+    async def run_log_for(key):
+        """The first control's writer; none for the second."""
+        return writers.get(key)
+
+    engine._run_log_for = run_log_for
+    ts.broadcast_task_event = AsyncMock()
+
+    # The engine's begin, carrying the first holder's chapter as the engine stamps it
+    began = engine.build_event(
+        'apaevt_task', body={'action': 'begin', 'name': 'x', 'projectId': 'docBrain', 'beginSeq': 41}, id=engine.id
+    )
+    await engine._forward_task_event(EVENT_TYPE.TASK, began)
+
+    # The logged holder's copy names its chapter; the unlogged one's names none
+    sent = {call.kwargs['key']: call.kwargs['event']['body'] for call in ts.broadcast_task_event.await_args_list}
+    assert sent[logged.key]['beginSeq'] == 41
+    assert 'beginSeq' not in sent[unlogged.key]
+
+
+# =============================================================================
+# A SUBSCRIBER THAT NEVER ANSWERS (R220)
+# =============================================================================
+
+
+async def _never(*args, **kwargs) -> None:
+    """A send that never completes: a client that stopped reading its socket."""
+    await asyncio.Event().wait()
+
+
+@pytest.mark.asyncio
+async def test_a_subscriber_that_never_answers_holds_back_no_removal_and_no_next_event(catalog, engines, monkeypatch):
+    """The ttl pass's stop and the next control's event go through within the deadline; the others still hear them."""
+    # Two controls of one engine; a hung subscriber of the task channel and the dashboard, and a healthy one
+    monkeypatch.setattr(task_server_module, 'CONST_EVENT_SEND_TIMEOUT', 0.05)
+    ts = _server()
+    leaving = await _start(ts, _pipeline())
+    staying = await _start(ts, _copy())
+    hung = _task_listener(ts)
+    hung._monitors = {'*': EVENT_TYPE.TASK | EVENT_TYPE.DASHBOARD}
+    hung._is_platform_operator = lambda: True  # the dashboard stream is an operator's
+    hung.send_event = AsyncMock(side_effect=_never)
+    healthy = _second_listener(ts)
+    ts.broadcast_server_event = MethodType(TaskServer.broadcast_server_event, ts)
+
+    # The idle expiry's stop (its end, then the dashboard's task_removed) and the other control's next event
+    await asyncio.wait_for(ts.stop_task(leaving.key, reason='ttl'), 2)
+    await asyncio.wait_for(ts._task_lifecycle(staying, 'restart'), 2)
+
+    # Both went out to the healthy subscriber; the hung one lost them, each named in the log
+    assert _task_events(healthy) == [('end', leaving.key, None), ('restart', staying.key, None)]
+    assert leaving.key not in ts._task_control
+    dropped = [call.args[0] for call in ts.debug_message.call_args_list if str(call.args[0]).startswith('Dropped')]
+    assert len(dropped) == 3 and all('connection 1' in line for line in dropped)
+
+
+@pytest.mark.asyncio
+async def test_a_server_event_goes_on_past_a_connection_that_never_answers(monkeypatch):
+    """The broadcast drops the event for the hung connection, logs it, and reaches the next one."""
+    monkeypatch.setattr(task_server_module, 'CONST_EVENT_SEND_TIMEOUT', 0.05)
+    ts = _server()
+    hung, healthy = MagicMock(), MagicMock()
+    hung.send_server_event = AsyncMock(side_effect=_never)
+    healthy.send_server_event = AsyncMock()
+    ts._connections = {7: hung, 8: healthy}
+    event = {'event': 'apaevt_dashboard', 'body': {}}
+
+    await asyncio.wait_for(TaskServer.broadcast_server_event(ts, EVENT_TYPE.DASHBOARD, event), 2)
+
+    healthy.send_server_event.assert_awaited_once()
+    assert any('connection 7' in str(call.args[0]) for call in ts.debug_message.call_args_list)
+
+
+# =============================================================================
+# THE RUNNING SNAPSHOT IN A CONNECTION'S LIFECYCLE ORDER (R222 d)
+# =============================================================================
+
+
+async def _subscribe_running(listener) -> None:
+    """The catch-up a client gets when it turns the task channel on: the ``running`` snapshot."""
+    await listener._send_updates(None, EVENT_TYPE(0), EVENT_TYPE.TASK)
+
+
+def _running_rows(listener) -> list:
+    """The control ids of the last ``running`` snapshot ``listener`` was sent."""
+    sent = [
+        (call.kwargs.get('event') or call.args[0], call.kwargs['body']) for call in listener.send_event.await_args_list
+    ]
+    snapshots = [body for name, body in sent if name == 'apaevt_task' and body['action'] == 'running']
+    return [row['controlId'] for row in snapshots[-1]['tasks']]
+
+
+@pytest.mark.asyncio
+async def test_a_snapshot_leaves_out_a_run_whose_end_already_went_out(catalog, engines):
+    """The control is still registered and its status still reads running, but its listeners heard it end."""
+    # Two running controls; the first is told ended (a removal that has not unregistered it yet)
+    ts = _server()
+    ended = await _start(ts, _pipeline())
+    running = await _start(ts, _copy())
+    _task_listener(ts)
+    await ts._announce_ended(ended, 'user')
+
+    # A connection subscribing now is sent the one still running
+    late = _second_listener(ts)
+    late._monitors = {}
+    await _subscribe_running(late)
+
+    assert _running_rows(late) == [running.key]
+
+
+@pytest.mark.asyncio
+async def test_an_end_sent_while_a_snapshot_goes_out_reaches_the_connection_after_it(catalog, engines):
+    """The snapshot lists the run, and the end that went out meanwhile follows it, so the client applies the end last."""
+    # A running control and a subscribing connection whose snapshot delivery is held
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    listener = _task_listener(ts)
+    delivered, reached, release = [], asyncio.Event(), asyncio.Event()
+
+    async def held_first(event, id='', body=None):
+        """Every delivery, recorded when it completes; the first (the snapshot) held until the test lets it go."""
+        if not reached.is_set():
+            reached.set()
+            await release.wait()
+        delivered.append(body['action'])
+
+    listener.send_event = AsyncMock(side_effect=held_first)
+
+    # The snapshot is being sent when the control's end goes out
+    snapshot = asyncio.ensure_future(_subscribe_running(listener))
+    await asyncio.wait_for(reached.wait(), 5)
+    ended = asyncio.ensure_future(ts._announce_ended(control, 'user'))
+    for _ in range(5):
+        await asyncio.sleep(0)
+    release.set()
+    await asyncio.wait_for(asyncio.gather(snapshot, ended), 5)
+
+    # The snapshot first, then the end
+    assert delivered == ['running', 'end']
+
+
+# =============================================================================
+# A RUN ENDS WHERE IT BEGAN (R222 c)
+# =============================================================================
+
+
+async def _dormant_after_a_run(ts, clock):
+    """A control whose engine's run its listeners heard begin, then stopped on its timer without its end told yet."""
+    control = await _start(ts, _pipeline(), ttl=3600)
+    first = control.task
+    await _engine_says(first, 'begin')
+    await sharing._idle_out(ts, clock)
+    assert control.dormant and control.run_engine is first and not control.run_ended
+    return control, first
+
+
+@pytest.mark.asyncio
+async def test_a_successors_begin_tells_the_run_before_it_ended_first(catalog, engines, clock):
+    """The control's next request started a successor before the old run's end reached it: that end goes out first."""
+    ts = _server()
+    control, first = await _dormant_after_a_run(ts, clock)
+    listener = _task_listener(ts)
+
+    second = await ts.ensure_engine(control)
+    await _engine_says(second, 'begin')
+
+    # The old run's end, then the new run's begin
+    assert second is not first
+    assert [(action, key) for action, key, _ in _task_events(listener)] == [
+        ('end', control.key),
+        ('begin', control.key),
+    ]
+    assert control.run_engine is second and not control.run_ended
+
+
+@pytest.mark.asyncio
+async def test_an_end_routed_before_the_hold_moved_still_reaches_the_control(catalog, engines, clock):
+    """The old engine routed its end while the control held it; a request moved the hold meanwhile: the end arrives."""
+    ts = _server()
+    control, first = await _dormant_after_a_run(ts, clock)
+    listener = _task_listener(ts)
+    successors = []
+
+    async def moved_meanwhile(key):
+        """The run-log lookup the end awaits after routing: the control's next request moves its hold meanwhile."""
+        successors.append(await ts.ensure_engine(control))
+        return None
+
+    first._run_log_for = moved_meanwhile
+    await _engine_says(first, 'end', reason='ttl')
+    await _engine_says(successors[0], 'begin')
+
+    # Each run told once, in order: the old one's end (the engine's own), then the new one's begin
+    assert [(action, key) for action, key, _ in _task_events(listener)] == [
+        ('end', control.key),
+        ('begin', control.key),
+    ]
+    assert _bodies(listener)[0]['reason'] == 'ttl'
+
+
+@pytest.mark.asyncio
+async def test_a_control_a_restart_moved_gets_no_end_from_the_engine_it_left(catalog, engines):
+    """The restart told the control's end; the engine it left ending later tells it nothing more."""
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    await _start(ts, _copy())
+    first = control.task
+    await _engine_says(first, 'begin')
+    listener = _task_listener(ts)
+
+    await _restart(ts, control, _rewired())
+    await _engine_says(first, 'end', reason='user')
+
+    assert [(body['action'], body['controlId'], body.get('reason')) for body in _bodies(listener)][0] == (
+        'end',
+        control.key,
+        'restart',
+    )
+    assert [body['controlId'] for body in _bodies(listener)].count(control.key) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_lifecycle_event_queued_behind_a_snapshot_is_judged_by_the_session_it_meets(catalog, engines):
+    """The connection signed in as another account while the end waited behind its snapshot: the end is not sent."""
+    # A running control, and a subscribing connection whose snapshot delivery is held
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    listener = _task_listener(ts)
+    reached, release = asyncio.Event(), asyncio.Event()
+
+    async def held_first(event, id='', body=None):
+        """Every delivery; the first (the snapshot) held until the test lets it go."""
+        if not reached.is_set():
+            reached.set()
+            await release.wait()
+
+    listener.send_event = AsyncMock(side_effect=held_first)
+
+    # The end waits behind the snapshot, and the connection's session changes meanwhile
+    snapshot = asyncio.ensure_future(_subscribe_running(listener))
+    await asyncio.wait_for(reached.wait(), 5)
+    ended = asyncio.ensure_future(ts._announce_ended(control, 'user'))
+    for _ in range(5):
+        await asyncio.sleep(0)
+    listener._account_info = _account('user-b')
+    release.set()
+    await asyncio.wait_for(asyncio.gather(snapshot, ended), 5)
+
+    # Only the snapshot reached it: user-b may not monitor user-a's run
+    sent = [
+        (call.kwargs.get('event') or call.args[0], (call.kwargs.get('body') or {}).get('action'))
+        for call in listener.send_event.await_args_list
+    ]
+    assert sent == [('apaevt_task', 'running')]
+
+
+@pytest.mark.asyncio
+async def test_a_snapshot_queued_behind_the_connections_order_is_judged_by_the_credential_it_meets(catalog, engines):
+    """The credential lost task.monitor while the snapshot waited for the connection's order: no snapshot is sent."""
+    # A running control, and a connection whose lifecycle order is held while it subscribes
+    ts = _server()
+    await _start(ts, _pipeline())
+    listener = _task_listener(ts)
+    await listener._task_order.acquire()
+    try:
+        subscribing = asyncio.ensure_future(_subscribe_running(listener))
+        for _ in range(5):
+            await asyncio.sleep(0)
+
+        # A re-authentication meanwhile: the new credential may not monitor
+        listener.verify_permission = MagicMock(side_effect=PermissionError("Permission 'task.monitor' denied"))
+    finally:
+        listener._task_order.release()
+    await asyncio.wait_for(subscribing, 5)
+
+    listener.send_event.assert_not_awaited()
+
+
+# =============================================================================
+# THE NUMBER OF AN EVENT BUILT BEFORE ITS CONTINUUM WAS OPENED
+# =============================================================================
+
+
+@pytest.mark.asyncio
+async def test_an_event_built_before_its_continuum_opened_is_numbered_after_what_it_recorded(catalog, engines):
+    """A new engine counts from 1: the first event it builds for a restored stream takes the stream's next seq."""
+    # A control whose continuum already holds 5000 events, found only when the event is forwarded
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    engine = control.task
+    writer = _Writer(5000)
+
+    async def run_log_for(key):
+        """The control's restored continuum."""
+        return writer
+
+    engine._run_log_for = run_log_for
+    ts.broadcast_task_event = AsyncMock()
+
+    # The engine builds its event (and numbers it) before the continuum is known
+    began = engine.build_event(
+        'apaevt_task', body={'action': 'begin', 'name': 'x', 'projectId': 'docBrain'}, id=engine.id
+    )
+    assert began['body']['logSeq'] <= 5000
+    await engine._forward_task_event(EVENT_TYPE.TASK, began)
+
+    # Recorded and delivered above everything the continuum holds, never inside it
+    assert [event['body']['logSeq'] for event in writer.appended] == [5001]
+    sent = [call.kwargs['event']['body']['logSeq'] for call in ts.broadcast_task_event.await_args_list]
+    assert sent == [5001]
+    # And the engine's next event follows it
+    following = engine.build_event('apaevt_task', body={'action': 'x'}, id=engine.id)
+    assert following['body']['logSeq'] == 5002
+
+
+@pytest.mark.asyncio
+async def test_an_event_numbered_above_its_continuum_keeps_its_number(catalog, engines):
+    """The stamp stays idempotent where it may: an event already above what the continuum recorded is not renumbered."""
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    engine = control.task
+    writer = _Writer(3)
+
+    async def run_log_for(key):
+        """The control's continuum, three events long."""
+        return writer
+
+    engine._run_log_for = run_log_for
+    ts.broadcast_task_event = AsyncMock()
+    engine.raise_log_seq_floor(40)
+
+    began = engine.build_event(
+        'apaevt_task', body={'action': 'begin', 'name': 'x', 'projectId': 'docBrain'}, id=engine.id
+    )
+    built_as = began['body']['logSeq']
+    await engine._forward_task_event(EVENT_TYPE.TASK, began)
+
+    assert built_as >= 40
+    assert [event['body']['logSeq'] for event in writer.appended] == [built_as]
+
+
+@pytest.mark.asyncio
+async def test_an_event_is_numbered_above_what_its_continuum_was_offered_not_only_recorded(catalog, engines):
+    """A status the writer sampled away was still delivered under its seq: the next event is numbered above it (R419)."""
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    engine = control.task
+    writer = _Writer(3)
+    writer.last_offered_seq = 9
+
+    async def run_log_for(key):
+        """The control's continuum: three events recorded, nine offered."""
+        return writer
+
+    engine._run_log_for = run_log_for
+    ts.broadcast_task_event = AsyncMock()
+
+    began = engine.build_event(
+        'apaevt_task', body={'action': 'begin', 'name': 'x', 'projectId': 'docBrain'}, id=engine.id
+    )
+    await engine._forward_task_event(EVENT_TYPE.TASK, began)
+    assert [event['body']['logSeq'] for event in writer.appended] == [10]
+
+
+@pytest.mark.asyncio
+async def test_a_traces_identity_in_the_analytics_is_the_seq_its_begin_was_delivered_under(catalog, engines):
+    """A flow begin numbered again on delivery: the analytics keep the seq that was recorded and sent, never the one it was built with."""
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    engine = control.task
+    writer = _Writer(5000)
+
+    async def run_log_for(key):
+        """The control's restored continuum."""
+        return writer
+
+    engine._run_log_for = run_log_for
+    # What the analytics hold when the flow is first broadcast: a send that
+    # stalls there must not let a status go out without this trace
+    seen_at_broadcast = []
+
+    async def broadcast(**kwargs):
+        seen_at_broadcast.append(dict(engine._an_open_by_pipe.get(7) or {}))
+
+    ts.broadcast_task_event = AsyncMock(side_effect=broadcast)
+    engine._status_updated = False
+
+    await engine.on_event(
+        {
+            'type': 'event',
+            'event': 'apaevt_trace',
+            'body': {'op': 'begin', 'pipeId': 7, 'componentId': 'parse', 'trace': {}},
+        }
+    )
+
+    flows = [event for event in writer.appended if event.get('event') == 'apaevt_flow']
+    assert [event['body']['logSeq'] for event in flows] == [5001]
+    assert engine._an_open_by_pipe[7]['beginSeq'] == 5001
+    assert seen_at_broadcast and seen_at_broadcast[0].get('beginSeq') == 5001
+    assert engine._status_updated is True
+
+
+@pytest.mark.asyncio
+async def test_a_numbered_step_that_raises_never_costs_the_event(catalog, engines):
+    """The caller's step after the numbering fails: the event is still recorded and delivered."""
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    engine = control.task
+    writer = _Writer(3)
+
+    async def run_log_for(key):
+        """The control's continuum."""
+        return writer
+
+    engine._run_log_for = run_log_for
+    ts.broadcast_task_event = AsyncMock()
+
+    def fails(body):
+        raise KeyError('the analytics fold failed')
+
+    began = engine.build_event(
+        'apaevt_task', body={'action': 'begin', 'name': 'x', 'projectId': 'docBrain'}, id=engine.id
+    )
+    await engine._forward_task_event(EVENT_TYPE.TASK, began, numbered=fails)
+    assert [event['body']['logSeq'] for event in writer.appended] == [4]
+    assert ts.broadcast_task_event.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_a_pinned_controls_copies_carry_its_version_and_pinned_and_an_unpinned_ones_do_not(catalog, engines):
+    """What keeps a pinned DVR stream from going quiet (R402): every copy of its run's events names the version, pinned."""
+    ts = _server()
+    pinned = await _start(ts, _pipeline())
+    unpinned = await _start(ts, _copy())
+    assert pinned.task is unpinned.task
+    engine = pinned.task
+    # Both serve version 3 of a team publication; only one was called as :3
+    for control, is_pinned in ((pinned, True), (unpinned, False)):
+        control.rung = 'team'
+        control.version = 3
+        control.pinned = is_pinned
+    ts.broadcast_task_event = AsyncMock()
+
+    await engine._forward_task_event(
+        EVENT_TYPE.OUTPUT, engine.build_event('output', body={'category': 'console', 'output': 'a line'})
+    )
+    await engine._forward_task_event(
+        EVENT_TYPE.SUMMARY, engine.build_event('apaevt_status_update', id=engine.id, body={'state': 2})
+    )
+
+    copies = {}
+    for call in ts.broadcast_task_event.await_args_list:
+        copies.setdefault(call.kwargs['key'], []).append(call.kwargs['event'])
+    for event in copies[pinned.key]:
+        assert (event['body']['version'], event['body'].get('pinned'), event['body']['rung']) == (3, True, 'team'), (
+            event['event']
+        )
+    for event in copies[unpinned.key]:
+        assert event['body']['version'] == 3 and 'pinned' not in event['body'], event['event']
+    assert {event['event'] for event in copies[pinned.key]} == {'output', 'apaevt_status_update'}
+
+
+# =============================================================================
+# A SERVER STOPPED PROPERLY COMPLETES ITS LIVE RUNS' RECORDINGS
+# =============================================================================
+
+
+@pytest.mark.asyncio
+async def test_a_server_stop_completes_the_live_runs_recordings_first_and_goes_on_when_that_fails(monkeypatch):
+    """shutdown() ends the live runs (run_log.end_live_runs) before it stops anything, and a failure there never stops it."""
+    ts = _server()
+    order = []
+
+    async def end_runs(**kwargs):
+        """The run-log close, failing as a store that is already gone would."""
+        order.append('runs')
+        raise RuntimeError('the store is gone')
+
+    async def stop_egress():
+        order.append('egress')
+
+    monkeypatch.setattr(task_server_module, 'end_live_runs', end_runs)
+    ts._stop_egress = stop_egress
+
+    await asyncio.wait_for(ts.shutdown(), 5)
+
+    assert order == ['runs', 'egress']

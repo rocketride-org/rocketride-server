@@ -182,3 +182,43 @@ def test_a_name_two_teams_share_ignoring_case_resolves_to_neither():
     from ai.account.models import team_id_of_name
 
     assert team_id_of_name(_named(('t-1', 'Ops'), ('t-2', 'OPS')), 'ops') == ''
+
+
+# =============================================================================
+# APP ENTRIES: ONE MALFORMED ENTRY NEVER FAILS A SIGN-IN
+# =============================================================================
+
+
+def test_a_malformed_app_entry_is_left_out_of_the_sign_in_with_a_warning(monkeypatch):
+    """A value already stored that the entry type cannot carry costs that one app, logged, never the account."""
+    from ai.account import models
+
+    # The warnings the model writes, and one good entry beside two malformed ones
+    warnings = []
+    monkeypatch.setattr(models, 'warning', warnings.append)
+    good = {'id': 'acme.good', 'name': 'Good', 'shells': ['oss'], 'categories': ['tools']}
+    bad_shells = {'id': 'acme.bad', 'name': 'Bad', 'shells': 'saas'}
+    bad_category = {'id': 'acme.worse', 'name': 'Worse', 'categories': ['tools', 7]}
+
+    info = AccountInfo(userId='u1', auth='rr_k', userToken='rr_k', apps=[good, bad_shells, bad_category])
+
+    # The sign-in stands with the good entry; each bad one is named in the log with its fields
+    assert [app['id'] for app in info.apps] == ['acme.good']
+    assert [app['id'] for app in info.to_connect_result()['apps']] == ['acme.good']
+    assert len(warnings) == 2
+    assert "'acme.bad'" in warnings[0] and 'shells' in warnings[0]
+    assert "'acme.worse'" in warnings[1] and 'categories.1' in warnings[1]
+
+
+def test_well_formed_app_entries_pass_untouched(monkeypatch):
+    """Nothing is left out, and nothing is logged, when every entry fits."""
+    from ai.account import models
+
+    # The warnings the model writes, and entries that all fit (a null shells is allowed)
+    warnings = []
+    monkeypatch.setattr(models, 'warning', warnings.append)
+    apps = [{'id': 'acme.a', 'mode': 'free', 'shells': None}, {'id': 'acme.b', 'requiredPermissions': ['x']}]
+
+    info = AccountInfo(userId='u1', auth='rr_k', userToken='rr_k', apps=apps)
+
+    assert [app['id'] for app in info.apps] == ['acme.a', 'acme.b'] and warnings == []

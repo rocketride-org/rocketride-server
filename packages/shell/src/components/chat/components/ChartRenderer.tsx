@@ -45,8 +45,8 @@ const S = {
 	} as CSSProperties,
 };
 
-/** Recursively strips stringified function values (LLMs may generate these). */
-function stripFunctionStrings(obj: unknown, visited = new Set<unknown>()): unknown {
+/** Recursively strips stringified function values (LLMs may generate these). Exported for its test. */
+export function stripFunctionStrings(obj: unknown, visited = new Set<unknown>()): unknown {
 	if (typeof obj === 'string' && /^\s*(function\s*\(|\(.*\)\s*=>|[a-zA-Z_$][\w$]*\s*=>)/.test(obj)) return undefined;
 	if (Array.isArray(obj)) return obj.map((v) => stripFunctionStrings(v, visited));
 	if (obj !== null && typeof obj === 'object') {

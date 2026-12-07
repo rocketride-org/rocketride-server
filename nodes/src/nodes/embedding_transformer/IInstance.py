@@ -69,9 +69,9 @@ class IInstance(IInstanceBase):
         """
         Flush the documents to the instance.
 
-        Callers suppress the engine's default forward, not this helper: close()
+        Callers suppress the engine's default forward, not this helper: flush()
         flushes through here too, and preventing the default there would skip
-        Parent::close().
+        the engine's own flush of the nodes after this one.
         """
         # If we have no documents, stop here
         if len(self.documents) == 0:
@@ -115,6 +115,23 @@ class IInstance(IInstanceBase):
         # Encode the question with the call's prefix and truncation
         self.IGlobal.embedding.encodeQuestion(question, self._query_prefix, self._truncate_dim)
 
-    def close(self):
-        # Flush any stragglers
+    def flush(self):
+        """
+        Encode and forward the documents buffered since the previous flush (the stragglers below a full batch).
+
+        May run more than once per object: each run takes what the buffer
+        holds and empties it, so a flush with nothing new writes nothing. It
+        never calls preventDefault(), so the engine's flush of the nodes after
+        this one still runs.
+        """
+        # The buffer's documents, encoded and forwarded once; _flushDocuments empties it
         self._flushDocuments()
+
+    def close(self):
+        """
+        Release the buffer: documents no flush took (a cancelled request skips the flush pass) are dropped.
+
+        Releases only; the output went in flush().
+        """
+        # A cancelled object's unflushed documents go nowhere: the buffer is simply let go
+        self.documents = []

@@ -66,6 +66,8 @@ def run_wave(wave, calls, call_tool, *, memory, release=None, while_held=None, *
     lets the stuck calls return, and this waits for them, so whatever a late call does
     to memory has happened before the test looks.
     """
+    from rocketlib.process import ProcessApi
+
     before, out = set(threading.enumerate()), {}
 
     def target():
@@ -74,6 +76,7 @@ def run_wave(wave, calls, call_tool, *, memory, release=None, while_held=None, *
                 calls,
                 agent_base=SimpleNamespace(call_tool=call_tool),
                 context=SimpleNamespace(memory=memory),
+                process=ProcessApi(),
                 wave_name='wave-0',
                 **kwargs,
             )
@@ -240,7 +243,7 @@ def _driver(wave):
 
     iglobal = IGlobalBase()
     iglobal.glb = SimpleNamespace(logicalType='agent_rocketride', connConfig={})
-    return wave.rocketride_agent.RocketRideDriver(iglobal)
+    return wave.rocketride_agent.RocketRideDriver(iglobal, process=iglobal.process)
 
 
 def _context(wave, memory, **config):
@@ -398,16 +401,18 @@ def test_waiting_for_a_timed_out_call_is_a_warning_not_an_error(wave, monkeypatc
     assert 'waiting for 1 timed-out tool call(s)' in logged['warning'][0]
 
 
-def test_a_wave_whose_next_worker_cannot_start_waits_for_every_call(wave, monkeypatch):
+def test_a_wave_whose_next_worker_cannot_start_waits_for_every_call(wave):
     """Starting a worker can fail (a thread that cannot start) after submit() queued the call.
 
     A worker that is free later can still pick that call up, with no future to track
     it. So the failed wave cancels what has not started and waits for the rest before
     it raises: nothing it started is still inside the engine once the run ends.
     """
+    from rocketlib.process import MeteredExecutor
+
     release, first_started, ran = threading.Event(), threading.Event(), []
 
-    class NoSecondWorker(wave.executor.ThreadPoolExecutor):
+    class NoSecondWorker(MeteredExecutor):
         def _adjust_thread_count(self):
             if self._threads:
                 # The first call is running by now, so the failure lands mid-wave.
@@ -421,7 +426,8 @@ def test_a_wave_whose_next_worker_cannot_start_waits_for_every_call(wave, monkey
         release.wait(timeout=30)
         return {'ok': True}
 
-    monkeypatch.setattr(wave.executor, 'ThreadPoolExecutor', NoSecondWorker)
+    # The wave's pool comes from the node's self.process: this one hands it NoSecondWorker
+    process = SimpleNamespace(new_executor=NoSecondWorker)
     before, out = set(threading.enumerate()), {}
 
     def target():
@@ -430,6 +436,7 @@ def test_a_wave_whose_next_worker_cannot_start_waits_for_every_call(wave, monkey
                 [call('db.query'), call('db.query', table='b')],
                 agent_base=SimpleNamespace(call_tool=call_tool),
                 context=SimpleNamespace(memory=Memory()),
+                process=process,
                 wave_name='wave-0',
                 state=wave.run_state.RunState(),
                 timeout=LIMIT,

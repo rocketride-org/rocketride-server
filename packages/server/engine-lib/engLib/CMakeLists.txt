@@ -13,6 +13,12 @@ target_link_libraries(engLib PRIVATE MINIZIP::minizip-ng)
 find_package(zstd CONFIG REQUIRED)
 target_link_libraries(engLib PRIVATE zstd::libzstd)
 
+find_package(CURL CONFIG REQUIRED)
+target_link_libraries(engLib PRIVATE CURL::libcurl)
+# The egress CONNECT client (egress/connect.cpp); its definitions (static
+# libcurl) go on engLib's interface too, so engineMod's REUSE_FROM PCH matches
+rocketride_reexport_library_defines(engLib CURL::libcurl)
+
 find_package(cpprestsdk CONFIG REQUIRED)
 target_link_libraries(engLib PRIVATE cpprestsdk::cpprest)
 rocketride_reexport_library_defines(engLib cpprestsdk::cpprest)
@@ -93,6 +99,12 @@ elseif(ROCKETRIDE_PLAT_MAC)
     # On OSX, we link to libjli.dylib instead of the JDK dylib
     target_link_libraries(engLib PUBLIC "${ROCKETRIDE_JDK_DIR}/lib/libjli.dylib")
 endif()
+
+# The content hash of the engine headers, compiled into the layout stamp node
+# modules are checked against at load (R394); every node module computes the
+# same one (rocketride_add_node)
+include(${CMAKE_CURRENT_LIST_DIR}/../../cmake/engine-abi.cmake)
+rocketride_engine_abi(engLib PUBLIC)
 
 if(NOT TARGET engLib.lib)
     # Process its precompiled headers (only if engLib is not prebuilt)

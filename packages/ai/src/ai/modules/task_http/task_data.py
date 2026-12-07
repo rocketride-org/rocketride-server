@@ -43,9 +43,12 @@ class RequestProcessing:
             address: The task target (``[<root>/]developerId.pipelineId.source``) the
                 data goes to — what the SDK sends in the token slot
             params: The caller's per-call parameters from the query string,
-                already filtered of reserved names. Held on the processor;
-                delivery into the pipe open rides the per-call allow-list in
-                ``cmd_data`` (the params work package), not the object metadata.
+                already filtered of reserved names. Every pipe the request
+                opens carries them (raw stream, multipart file and string
+                fields alike); the per-call allow-list in ``cmd_data`` checks
+                them at the open, so a name the pipe does not expose is
+                refused there (TASK_PARAM_REJECTED). They never ride the
+                object metadata.
         """
         # The connection the data goes through, the target it goes to, and the
         # caller's own parameters for the call
@@ -69,15 +72,17 @@ class RequestProcessing:
         refuses the request's next node, and the close that follows only
         releases the pipe (``DataConn._close``): the text body it still holds
         is dropped, no END framing marks a partial stream whole, the object is
-        failed, and the close answers ``TASK_CANCELLED``. A pipe that finishes
-        opening after this is cancelled as it opens (see ``_pipe``).
+        failed, and the close answers ``TASK_CANCELLED``. A cancel that lands
+        inside the close, while the text is worked on or the nodes flush their
+        output, ends it the same way. A pipe that finishes opening after this
+        is cancelled as it opens (see ``_pipe``).
         """
         # Step 1: remember that the caller has gone, so a pipe whose open is
         # still in flight is cancelled the moment it opens
         self._abandoned = True
 
         # Step 2: cancel every pipe open now. A pipe whose close finished in the
-        # meantime, or whose object is already closing (its close answers its
+        # meantime, or whose engine close pass has begun (its close answers its
         # result), refuses the cancel; that is the race ending, not an error
         for pipe in list(self._pipes):
             try:
@@ -112,7 +117,9 @@ class RequestProcessing:
         # open is in flight or if it failed
         held = None
         try:
-            async with await self._client.pipe(self._token, metadata, mime_type) as pipe:
+            # The caller's query-string parameters go to every pipe the
+            # request opens; None when the call had none
+            async with await self._client.pipe(self._token, metadata, mime_type, params=self.params or None) as pipe:
                 # Step 1: hold the pipe for the request, so an abort reaches it
                 held = pipe
                 self._pipes.add(pipe)

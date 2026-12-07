@@ -16,8 +16,8 @@ from mcp_sse_client import McpProtocolError, McpSseClient
 
 
 def _make_client(sse_endpoint: str) -> McpSseClient:
-    """Create a client without starting the SSE connection."""
-    return McpSseClient(sse_endpoint=sse_endpoint)
+    """Create a client without starting the SSE connection (so nothing is started through its ``process``)."""
+    return McpSseClient(sse_endpoint=sse_endpoint, process=None)
 
 
 class TestEndpointRedirectValidation:

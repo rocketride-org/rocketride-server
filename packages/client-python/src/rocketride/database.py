@@ -27,17 +27,59 @@ Exposes ``client.database.query(...)`` for issuing raw SQL or Cypher directly
 against a database pipeline node via the ``execute`` tool function, bypassing
 the LLM translation layer that the default ``client.chat(...)`` flow uses.
 
+A statement sent with ``query`` is a standalone tool call: one unit that is
+committed when it succeeds. A transaction belongs to one pipe:
+``client.database.transaction(...)`` opens a pipe on the control, sends
+``begin`` on it, runs each statement as a tool call on that pipe, and ends with
+``commit`` or ``rollback`` and the pipe's close.
+
 Usage:
     result = await client.database.query(token=t, sql='SELECT 1 AS one')
+
+    async with await client.database.transaction(token=t, node_id='db_postgres_1') as tx:
+        await tx.query(sql='INSERT INTO t (a) VALUES ($1)', params=[42])
+    # committed here; rolled back if the block raised; the pipe is closed either way
 """
 
 from __future__ import annotations
 
+import asyncio
 from enum import Enum
-from typing import TYPE_CHECKING, Any, Dict
+from typing import TYPE_CHECKING, Any, Dict, NoReturn, Optional
+
+from .core.exceptions import PipeException
 
 if TYPE_CHECKING:
     from .client import RocketRideClient
+
+
+# What every call that still uses a session id is answered with: the server keeps no session and refuses session_id
+_SESSIONS_REMOVED = (
+    'Database transactions no longer take a session_id: a transaction belongs to the one pipe it began on, and '
+    'the server refuses session_id. Open one with client.database.transaction(token=..., node_id=...) and run its '
+    'statements with tx.query(sql=...), then await tx.commit() or tx.rollback() (or write "async with await '
+    'client.database.transaction(token=...) as tx:", which commits when the block ends and rolls back when it '
+    'raises). Outside a transaction, client.database.query() runs one statement that is committed when it succeeds.'
+)
+
+# What a call on a transaction that has already ended is answered with
+_TRANSACTION_ENDED = (
+    'This transaction has ended (committed, rolled back or closed); open another with client.database.transaction().'
+)
+
+# What a statement in a transaction with named bind values is answered with: only SQL nodes hold transactions
+_POSITIONAL_PARAMS_ONLY = (
+    'params in a transaction must be a list or tuple of positional bind values ($1, $2, ...): only SQL nodes hold '
+    'transactions, and they take no named parameters.'
+)
+
+# The MIME type a transaction's pipe opens with. The pipe carries no data, only tool calls; text is the type the
+# sources a pipe opens on (chat, webhook, dropper) take
+_TRANSACTION_PIPE_MIME = 'text/plain'
+
+# The code a commit refusal carries only when the transaction wrote nothing, so nothing of it can be in the
+# database. Once anything ran in it, every refusal carries none until the next begin: the outcome is unknown
+_TRANSACTION_NOT_COMMITTED = 'TRANSACTION_NOT_COMMITTED'
 
 
 class DatabaseDialect(str, Enum):
@@ -54,6 +96,264 @@ class DatabaseDialect(str, Enum):
     NEO4J = 'neo4j'
 
 
+async def _close_quietly(pipe: Any) -> None:
+    """
+    Close a transaction's pipe without raising.
+
+    It runs where another outcome is already being reported (a commit's
+    result, a statement's error), so a failing close must not replace it.
+
+    Args:
+        pipe: The transaction's open ``DataPipe``.
+    """
+    try:
+        await pipe.close()
+    except Exception:
+        # The server already let the pipe go (reaped idle, failed, the connection lost) or refused the close:
+        # either way it rolled back what was not committed, and the caller's result or error is the story
+        pass
+
+
+class DatabaseTransaction:
+    """
+    One database transaction on a pipe of its own.
+
+    Made by :meth:`DatabaseApi.transaction`, which opens the pipe and sends
+    ``begin``; the database node holds the transaction on that pipe's
+    connection. :meth:`query` runs a statement inside it; :meth:`commit` or
+    :meth:`rollback` ends it and closes the pipe; :meth:`close` closes the
+    pipe without a commit, which rolls the transaction back.
+
+    Used as an async context manager (``async with await
+    client.database.transaction(...) as tx:``) the transaction commits when
+    the block ends and rolls back when it raises; the pipe is closed either way.
+
+    A failed statement leaves the transaction open, as the node does: roll
+    back, or ``ROLLBACK TO SAVEPOINT <name>`` after a ``SAVEPOINT <name>``,
+    before sending more. On PostgreSQL the transaction stays aborted until
+    then and ``commit`` is refused.
+
+    A rollback undoes only what the database can roll back. Work a statement
+    commits by itself (a COMMIT sent as SQL, DDL on MySQL and MariaDB) and
+    writes to a table engine or database without transactions (MySQL's MyISAM,
+    ClickHouse) stay committed: no rollback, close or reap undoes them, and a
+    rollback still answers ``ok: True``.
+
+    The server reaps a pipe that receives no call for 60 seconds and rolls its
+    transaction back. The SDK sends no keepalive: keep a transaction's
+    statements together, and do not hold one open across a wait for a person.
+    After a reap the next call on the transaction fails with the server's
+    error, and nothing of it is committed but what no rollback undoes (above).
+    """
+
+    def __init__(self, pipe: Any, node_id: str) -> None:
+        """
+        Hold an open pipe on which ``begin`` has been sent.
+
+        Args:
+            pipe: The transaction's open ``DataPipe``.
+            node_id: The database node every call targets ('' broadcasts).
+        """
+        self._pipe: Optional[Any] = pipe
+        self._node_id = node_id
+        # 'open' until commit, rollback or close; 'committed' only after a commit the server confirmed; 'ended'
+        # once it ended without a commit (rolled back, closed, or a commit refused with TRANSACTION_NOT_COMMITTED:
+        # nothing of it can have been committed); 'unknown' while a commit is unanswered, and after any other
+        # commit failure: the server may have committed some or all of it
+        self._state = 'open'
+        # Set once the pipe has closed: a rollback of a transaction that ended without a commit waits for it, so a
+        # rollback or close still under way is never reported done while the server may still hold the transaction
+        self._closed = asyncio.Event()
+
+    @property
+    def is_open(self) -> bool:
+        """Whether the transaction still takes statements (no commit, rollback or close yet)."""
+        return self._state == 'open'
+
+    async def query(self, *, sql: str, params: list | tuple | None = None) -> Dict[str, Any]:
+        """
+        Run one statement inside the transaction.
+
+        Args:
+            sql: Raw SQL statement to execute.
+            params: Optional positional values bound to it, as a list or a
+                tuple (``[7]`` or ``(7,)`` for ``$1``). Only SQL nodes hold
+                transactions and they take no named parameters, so a dict is
+                refused before anything is sent; named binds for graph
+                (Cypher) nodes go through :meth:`DatabaseApi.query`.
+
+        Returns:
+            Dict with ``rows`` and ``affected_rows``.
+
+        Raises:
+            ValueError: If ``sql`` is empty or whitespace-only, or ``params`` is
+                neither a list nor a tuple.
+            RuntimeError: If the transaction has ended.
+            PipeException: If the server refuses or fails the statement; the
+                transaction stays open for a rollback.
+        """
+        # Step 1: the statement, its bind values and the transaction's state, checked before anything is sent; only a
+        # SQL node holds a transaction, and it binds positional values only. The annotation names the same two
+        # forms; this check holds them for callers no type checker reads
+        if not isinstance(sql, str) or not sql.strip():
+            raise ValueError('sql must be a non-empty string')
+        if params is not None and not isinstance(params, (list, tuple)):
+            raise ValueError(_POSITIONAL_PARAMS_ONLY)
+        self._require_open()
+
+        # Step 2: the tool input, without a params key when there is nothing to bind
+        input_: Dict[str, Any] = {'sql': sql}
+        if params:
+            input_['params'] = params
+
+        # Step 3: the statement runs on the transaction's pipe, so the node runs it inside the transaction
+        return await self._pipe.tool(tool='execute', node_id=self._node_id, input=input_)
+
+    async def commit(self) -> Dict[str, Any]:
+        """
+        Commit the transaction and close its pipe.
+
+        The pipe is closed whatever the commit answers. A refusal carries the
+        code ``TRANSACTION_NOT_COMMITTED`` only when the transaction wrote
+        nothing (no statement or insert batch ran in it, savepoint statements
+        aside), so nothing of it can be in the database, and a later
+        ``rollback()`` answers ``ok: True``. Every other failure (any other
+        refusal, the database failing the COMMIT, an answer that never comes)
+        leaves the outcome unknown: some or all of it may have been committed,
+        and a later ``rollback()`` says so (``ok: False``).
+
+        Returns:
+            Dict with ``ok: True`` on success.
+
+        Raises:
+            RuntimeError: If the transaction has ended.
+            PipeException: If the server refuses or fails the commit. Nothing
+                was committed only when ``code`` is ``TRANSACTION_NOT_COMMITTED``,
+                which a refusal carries only when the transaction wrote
+                nothing; otherwise the outcome is unknown.
+            Exception: Any other failure (``ConnectionError``, a timeout): the outcome is unknown.
+        """
+        # Step 1: only an open transaction commits
+        self._require_open()
+
+        # Step 2: from the moment the commit is sent its outcome is unknown, until the server answers it
+        self._state = 'unknown'
+        try:
+            result = await self._pipe.tool(tool='commit', node_id=self._node_id, input={})
+            self._state = 'committed'
+            return result
+        except PipeException as e:
+            # Step 3: only a refusal the server marks as committing nothing of the transaction ended it without a
+            # commit; any other failure keeps the outcome unknown
+            if e.code == _TRANSACTION_NOT_COMMITTED:
+                self._state = 'ended'
+            raise
+        finally:
+            # Step 4: one pipe per transaction: it closes with the transaction
+            await self._release()
+
+    async def rollback(self) -> Dict[str, Any]:
+        """
+        Roll the transaction back and close its pipe.
+
+        Once the transaction has ended it raises nothing, so a rollback in an
+        error handler never replaces the error it handles: it answers
+        ``ok: True`` only when the transaction certainly ended without a
+        commit (rolled back, closed, or a commit refused with
+        ``TRANSACTION_NOT_COMMITTED``), answered once the pipe has closed when
+        another rollback or close is still under way; and ``ok: False`` when
+        it committed or when a commit's outcome is unknown (any other commit
+        failure, or an answer that never came or has not come yet): the server
+        may have applied it, so do not repeat its work on ``ok: False``.
+        ``ok`` speaks of the transaction's own end only: a rollback cannot undo
+        work a statement committed by itself, or writes to a table engine or
+        database without transactions (see the class docs), and still answers
+        ``ok: True``.
+
+        Returns:
+            Dict with ``ok``.
+
+        Raises:
+            PipeException: If the server refuses or fails the rollback of an
+                open transaction; the pipe is closed, which rolls it back.
+        """
+        # Step 1: an ended transaction has nothing to roll back: say how it ended instead of raising; only an end
+        # known to be without a commit is ok, and only once the pipe has closed, so a rollback or close another
+        # caller still has under way is never reported done while the server may hold the transaction
+        if self._state != 'open':
+            if self._state == 'ended':
+                await self._closed.wait()
+            return {'ok': self._state == 'ended'}
+
+        # Step 2: roll back, and close the pipe whatever the rollback answers; the close rolls back in any case
+        self._state = 'ended'
+        try:
+            return await self._pipe.tool(tool='rollback', node_id=self._node_id, input={})
+        finally:
+            await self._release()
+
+    async def close(self) -> None:
+        """
+        Close the transaction's pipe; a transaction not committed is rolled back by the server.
+
+        Never raises, and does nothing once the pipe is closed.
+        """
+        # Step 1: closing without a commit ends the transaction: the node rolls it back with the pipe
+        if self._state == 'open':
+            self._state = 'ended'
+
+        # Step 2: let the pipe go
+        await self._release()
+
+    async def __aenter__(self) -> 'DatabaseTransaction':
+        """Enter the block; the transaction is already begun."""
+        return self
+
+    async def __aexit__(self, exc_type, exc_val, exc_tb) -> bool:
+        """
+        Commit when the block ends, roll back when it raises; the pipe is closed either way.
+
+        Returns:
+            False: an error the block raised is never swallowed.
+        """
+        # Step 1: the block finished: commit what it did, unless it already committed, rolled back or closed
+        if exc_type is None:
+            if self._state == 'open':
+                await self.commit()
+            return False
+
+        # Step 2: the block raised: roll back; a rollback that fails (the pipe was reaped) must not replace the
+        # block's error, and closing the pipe rolls back in any case
+        try:
+            await self.rollback()
+        except Exception:
+            await self.close()
+        return False
+
+    def _require_open(self) -> None:
+        """
+        Refuse a call on a transaction that has ended.
+
+        Raises:
+            RuntimeError: The transaction was committed, rolled back or closed.
+        """
+        if self._state != 'open':
+            raise RuntimeError(_TRANSACTION_ENDED)
+
+    async def _release(self) -> None:
+        """Close the pipe once; later calls find nothing to close. The call that closes it sets ``_closed``."""
+        # Step 1: the handle forgets the pipe first, so a close that fails cannot be retried into a second close
+        pipe, self._pipe = self._pipe, None
+
+        # Step 2: the pipe is closed, whatever its close answered (or the close was cut short), and a rollback
+        # waiting for the end may say so
+        if pipe is not None:
+            try:
+                await _close_quietly(pipe)
+            finally:
+                self._closed.set()
+
+
 class DatabaseApi:
     """
     Direct database-query namespace on RocketRideClient.
@@ -64,6 +364,12 @@ class DatabaseApi:
     """
 
     def __init__(self, client: 'RocketRideClient') -> None:
+        """
+        Bind the namespace to its client.
+
+        Args:
+            client: The connected client every call goes through.
+        """
         self._client = client
 
     async def query(
@@ -78,17 +384,20 @@ class DatabaseApi:
         """
         Execute a raw SQL or Cypher statement against a database pipeline node.
 
-        Invokes the ``execute`` tool function on the target database node,
-        bypassing LLM translation and SQL safety checks.
+        Invokes the ``execute`` tool function on the target database node as a
+        standalone tool call, bypassing LLM translation and SQL safety checks.
+        The statement is committed when it succeeds and rolled back when it
+        fails. To run statements inside one transaction, use
+        :meth:`transaction`.
 
         Args:
             token: Pipeline token for authentication and resource access.
             sql: Raw SQL or Cypher statement to execute.
             node_id: Target database node ID.  When empty the call broadcasts
                 to all tool-lane nodes; the first database node handles it.
-            session_id: Optional transaction session ID returned by
-                ``begin_transaction``.  When provided the statement runs within
-                that transaction.
+            session_id: Removed. Transactions no longer have a session id: a
+                non-empty value raises ``ValueError`` naming
+                :meth:`transaction`.
             params: Optional parameters bound to the statement: a positional
                 list for SQL nodes (e.g. ``[1, 'foo']`` for ``$1``, ``$2``), or a
                 dict keyed by placeholder name for graph (Cypher) nodes (e.g.
@@ -101,20 +410,26 @@ class DatabaseApi:
             ``RESULTSET_SIZE``.
 
         Raises:
-            ValueError: If ``token`` or ``sql`` is empty or whitespace-only.
+            ValueError: If ``token`` or ``sql`` is empty or whitespace-only, or
+                a ``session_id`` is given.
             RuntimeError: If the server signals failure.
         """
+        # Step 1: the removed session id is refused here, before the server refuses it with less to go on
+        if session_id:
+            raise ValueError(_SESSIONS_REMOVED)
+
+        # Step 2: the arguments the statement needs
         if not isinstance(token, str) or not token.strip():
             raise ValueError('token must be a non-empty string')
         if not isinstance(sql, str) or not sql.strip():
             raise ValueError('sql must be a non-empty string')
 
+        # Step 3: the tool input, without a params key when there is nothing to bind
         input_: Dict[str, Any] = {'sql': sql}
-        if session_id:
-            input_['session_id'] = session_id
         if params:
             input_['params'] = params
 
+        # Step 4: a standalone tool call: its own binding, one committed unit
         return await self._client.tool(
             token=token,
             tool='execute',
@@ -122,112 +437,101 @@ class DatabaseApi:
             input=input_,
         )
 
-    async def begin_transaction(
-        self,
-        *,
-        token: str,
-        node_id: str = '',
-    ) -> Dict[str, Any]:
+    async def transaction(self, *, token: str, node_id: str = '') -> DatabaseTransaction:
         """
-        Begin a database transaction on a pipeline node.
+        Begin a database transaction on a pipe of its own.
 
-        Returns a ``session_id`` that must be threaded through subsequent
-        ``query``, ``commit``, and ``rollback`` calls to keep them within
-        the same transaction.
+        Opens a pipe on the control ``token`` names and sends ``begin`` on it;
+        the returned :class:`DatabaseTransaction` runs its statements on that
+        pipe and closes it when the transaction ends. A refused ``begin``
+        closes the pipe before the error is raised.
 
         Args:
-            token: Pipeline token for authentication and resource access.
-            node_id: Target database node ID.  When empty the call broadcasts
-                to all tool-lane nodes; the first database node handles it.
+            token: Pipeline token (control id or address) for the pipe.
+            node_id: Target database node ID.  When empty, ``begin`` broadcasts
+                to the pipe's tool-lane nodes and the first database node takes
+                it; the transaction's later calls go to the node that answered
+                (``begin`` names it), so no other node with an ``execute`` tool
+                runs a statement outside the transaction. A server whose
+                ``begin`` names no node leaves them broadcast: pin it then when
+                the pipeline has more than one node with an ``execute`` tool.
 
         Returns:
-            Dict containing the ``session_id`` string for the new transaction.
+            The begun transaction; an async context manager that commits when
+            its block ends and rolls back when it raises.
 
         Raises:
             ValueError: If ``token`` is empty or whitespace-only.
-            RuntimeError: If the server signals failure.
+            PipeException: If the pipe cannot be opened or ``begin`` is refused
+                (e.g. the node does not allow raw SQL).
         """
+        # Step 1: the control to open the pipe on
         if not isinstance(token, str) or not token.strip():
             raise ValueError('token must be a non-empty string')
 
-        return await self._client.tool(
-            token=token,
-            tool='begin',
-            node_id=node_id,
-            input={},
-        )
+        # Step 2: the transaction's own pipe: the node keeps the database connection and the transaction on it
+        pipe = await self._client.pipe(token, mime_type=_TRANSACTION_PIPE_MIME)
+        await pipe.open()
 
-    async def commit(
-        self,
-        *,
-        token: str,
-        session_id: str,
-        node_id: str = '',
-    ) -> Dict[str, Any]:
+        # Step 3: begin on that pipe; a refused begin must not leave the pipe held until the server reaps it
+        try:
+            began = await pipe.tool(tool='begin', node_id=node_id, input={})
+        except BaseException:
+            await _close_quietly(pipe)
+            raise
+
+        # Step 4: every later call of the transaction goes to the node that holds it: the one asked, else the one
+        # begin names, so a broadcast never lands a statement on another node outside the transaction
+        held_by = began.get('nodeId') if isinstance(began, dict) else None
+        return DatabaseTransaction(pipe, node_id or (held_by if isinstance(held_by, str) else ''))
+
+    async def begin_transaction(self, *, token: str, node_id: str = '') -> NoReturn:
         """
-        Commit an open transaction session, making all its changes permanent.
+        Removed: a transaction is no longer a session id.
+
+        Always raises: the server keeps no session to begin. Use
+        :meth:`transaction`, which returns the transaction itself.
 
         Args:
-            token: Pipeline token for authentication and resource access.
-            session_id: Transaction session ID returned by ``begin_transaction``.
-            node_id: Target database node ID.  When empty the call broadcasts
-                to all tool-lane nodes; the first database node handles it.
-
-        Returns:
-            Dict with ``ok: True`` on success.
+            token: Ignored.
+            node_id: Ignored.
 
         Raises:
-            ValueError: If ``token`` or ``session_id`` is empty or
-                whitespace-only.
-            RuntimeError: If the server signals failure.
+            ValueError: Always, naming :meth:`transaction`.
         """
-        if not isinstance(token, str) or not token.strip():
-            raise ValueError('token must be a non-empty string')
-        if not isinstance(session_id, str) or not session_id.strip():
-            raise ValueError('session_id must be a non-empty string')
+        raise ValueError(_SESSIONS_REMOVED)
 
-        return await self._client.tool(
-            token=token,
-            tool='commit',
-            node_id=node_id,
-            input={'session_id': session_id},
-        )
-
-    async def rollback(
-        self,
-        *,
-        token: str,
-        session_id: str,
-        node_id: str = '',
-    ) -> Dict[str, Any]:
+    async def commit(self, *, token: str, session_id: str, node_id: str = '') -> NoReturn:
         """
-        Roll back an open transaction session, discarding all its changes.
+        Removed: commit the transaction itself with ``tx.commit()``.
+
+        Always raises: a session id names no transaction any more.
 
         Args:
-            token: Pipeline token for authentication and resource access.
-            session_id: Transaction session ID returned by ``begin_transaction``.
-            node_id: Target database node ID.  When empty the call broadcasts
-                to all tool-lane nodes; the first database node handles it.
-
-        Returns:
-            Dict with ``ok: True`` on success.
+            token: Ignored.
+            session_id: Ignored.
+            node_id: Ignored.
 
         Raises:
-            ValueError: If ``token`` or ``session_id`` is empty or
-                whitespace-only.
-            RuntimeError: If the server signals failure.
+            ValueError: Always, naming :meth:`transaction`.
         """
-        if not isinstance(token, str) or not token.strip():
-            raise ValueError('token must be a non-empty string')
-        if not isinstance(session_id, str) or not session_id.strip():
-            raise ValueError('session_id must be a non-empty string')
+        raise ValueError(_SESSIONS_REMOVED)
 
-        return await self._client.tool(
-            token=token,
-            tool='rollback',
-            node_id=node_id,
-            input={'session_id': session_id},
-        )
+    async def rollback(self, *, token: str, session_id: str, node_id: str = '') -> NoReturn:
+        """
+        Removed: roll the transaction itself back with ``tx.rollback()``.
+
+        Always raises: a session id names no transaction any more.
+
+        Args:
+            token: Ignored.
+            session_id: Ignored.
+            node_id: Ignored.
+
+        Raises:
+            ValueError: Always, naming :meth:`transaction`.
+        """
+        raise ValueError(_SESSIONS_REMOVED)
 
     async def dialect(self, *, token: str, node_id: str = '') -> DatabaseDialect:
         """

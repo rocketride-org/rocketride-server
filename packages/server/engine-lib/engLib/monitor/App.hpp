@@ -107,11 +107,29 @@ public:
         auto mon = ccode;
         Monitor::exit(_mv(mon));
 
+        // The exit has begun, whatever this call goes on to do: a real stderr
+        // nobody reads must not hold the teardown (R352 item 9). The mark goes
+        // here, above both returns below, because neither of them reaches the
+        // one further down: a second exit() returns at once, and a hidden exit
+        // code returns before the frame is written. The engine's teardown then
+        // runs java::deinit(), python::deinit() and task::deinit() BEFORE
+        // monitor::deinit() would set the mark (core/init.cpp), and the stderr
+        // forwarder gives up only once the exit has begun — so without this,
+        // anything those three write to a full pipe with no reader blocks the
+        // shutdown for good.
+        sink::exitBegun();
+
         // If this has already been called once, bail
         if (m_exitCalled.exchange(true)) return ccode;
 
         // If we are not supposed to show it, done
         if (!engine::monitor::getShowExitCode()) return ccode;
+
+        // The node output written before the exit goes out before its frame,
+        // the C runtime's buffers included (R352), and none after it: the
+        // frame is the last line
+        sink::settle(1000);
+        sink::close();
 
         // If there is an exist code, output it else output
         // just the exit success
@@ -133,6 +151,10 @@ public:
     virtual void onCrashDumpCreated(Location location,
                                     const file::Path &path) noexcept override {
         Monitor::onCrashDumpCreated(location, path);
+
+        // What the crash wrote on its way (a traceback) goes out first;
+        // bounded, as the crashed thread may hold the console lock
+        sink::drain(500);
 
         // Only report the dump name-- the directory is configured by the app
         outputTag(DumpTag, path.fileName());

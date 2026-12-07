@@ -19,6 +19,7 @@ import type { IEndpointInfo, OpenToolHandler } from './PipelineActions';
 import type { IOpenToolNote } from './openTool';
 import { CallExamples } from '../../panels/params/CallExamplesBlock';
 import type { ICallExampleParam } from '../../panels/params/callExamples';
+import { acceptedLanes } from '../../panels/params/callBody';
 import type { EndpointKeyMinter, IMintedEndpointKey } from './endpointKey';
 import { Button, commonStyles } from 'shell';
 
@@ -235,6 +236,8 @@ interface IEndpointInfoModalProps {
 	onCreateEndpointKey?: EndpointKeyMinter;
 	/** The pipeline's public parameters, each with the value the call examples pass; absent = none shown. */
 	params?: ICallExampleParam[];
+	/** The lanes the source accepts (its service's declaration, narrowed by the pipeline's wiring), which decide the HTTP example's body; absent = unknown. */
+	lanes?: readonly string[];
 }
 
 // =============================================================================
@@ -261,7 +264,7 @@ const NO_PARAMS: ICallExampleParam[] = [];
 // Component
 // =============================================================================
 
-export default function EndpointInfoModal({ endpointInfo, isOpen, onClose, onOpenLink, tool, onOpenTool, displayName, host, onCreateEndpointKey, params }: IEndpointInfoModalProps): ReactElement | null {
+export default function EndpointInfoModal({ endpointInfo, isOpen, onClose, onOpenLink, tool, onOpenTool, displayName, host, onCreateEndpointKey, params, lanes }: IEndpointInfoModalProps): ReactElement | null {
 	// The key minted for THIS endpoint, shown once (plan §2.4): never stored,
 	// dropped when the modal shows another endpoint.
 	const [minted, setMinted] = useState<IMintedEndpointKey | null>(null);
@@ -274,7 +277,7 @@ export default function EndpointInfoModal({ endpointInfo, isOpen, onClose, onOpe
 	const onCloseRef = React.useRef(onClose);
 	onCloseRef.current = onClose;
 
-	// Drop a manual pick when the panel is showing a different endpoint.
+	// Drop the minted key when the panel is showing a different endpoint.
 	const endpointKey = endpointInfo?.['url-link'] ?? endpointInfo?.address ?? null;
 	React.useEffect(() => {
 		setMinted(null);
@@ -292,6 +295,10 @@ export default function EndpointInfoModal({ endpointInfo, isOpen, onClose, onOpe
 	const address = processed.address;
 	const isLocalEndpoint = /localhost|127\.0\.0\.1|0\.0\.0\.0/i.test(endpointUrl);
 	const isWebhookEndpoint = /web[\s-]?hook/i.test(endpointUrl) || /web[\s-]?hook/i.test(processed['url-text'] ?? '');
+	// The lanes the examples' HTTP body is derived from: the source's declared
+	// lanes narrowed by what a component reads from it, here the running
+	// endpoint's own note when it carries one; unknown when neither is known
+	const exampleLanes = lanes || endpointInfo.lanes ? acceptedLanes(lanes, endpointInfo.lanes) : undefined;
 
 	/** Create API key: task.data on this address, frozen to the home team, shown once.
 	 *  A mint is tied to the endpoint it started for: the modal stays mounted
@@ -343,7 +350,8 @@ export default function EndpointInfoModal({ endpointInfo, isOpen, onClose, onOpe
 			<div style={styles.modal}>
 				{/* Header */}
 				<div style={styles.header}>
-					<div style={styles.title}>{displayName ? `Endpoint — ${displayName}` : 'Endpoint'}{address ? ` (${address})` : ''}</div>
+					{/* The display name; the address is the Address row's, below */}
+					<div style={styles.title}>{displayName ? `Endpoint — ${displayName}` : address ? `Endpoint — ${address}` : 'Endpoint'}</div>
 					<button style={styles.closeBtn} onClick={() => onCloseRef.current()}>
 						×
 					</button>
@@ -442,7 +450,7 @@ export default function EndpointInfoModal({ endpointInfo, isOpen, onClose, onOpe
 					{/* How the source is called: the block the API Params page shows, for
 					    this address, with the pipeline's parameters and the key just
 					    minted (a placeholder before). */}
-					{address && <CallExamples address={address} params={params ?? NO_PARAMS} host={host} apiKey={minted?.key} />}
+					{address && <CallExamples address={address} params={params ?? NO_PARAMS} host={host} apiKey={minted?.key} {...(exampleLanes ? { lanes: exampleLanes } : {})} />}
 				</div>
 			</div>
 		</div>,

@@ -32,14 +32,16 @@ import shlex
 import subprocess
 from pathlib import Path
 
+from hosting import media_ffmpeg, media_ffmpeg_timeout
+
 SLICE_RATE = 48000  # a delivery slice keeps the band
 
 SAR_EPSILON = 1e-6  # below this a pixel aspect ratio is square
 
 
 def ffmpeg_exe() -> str:
-    """Return the configured or bundled FFmpeg executable."""
-    exe = os.environ.get('MEDIA_TOOLKIT_FFMPEG')
+    """Return the server's RR_MEDIA_FFMPEG (``--media-ffmpeg``) or the bundled FFmpeg executable."""
+    exe = media_ffmpeg()
     if exe:
         return exe
     try:
@@ -51,25 +53,26 @@ def ffmpeg_exe() -> str:
 
 
 def ffmpeg_timeout() -> float:
-    """Bound each encode, with a host-configurable positive finite timeout."""
+    """Bound each encode, with the server's positive finite RR_MEDIA_FFMPEG_TIMEOUT (``--media-ffmpeg-timeout``)."""
     import math
 
-    raw = os.environ.get('ROCKETRIDE_MEDIA_FFMPEG_TIMEOUT', '3600')
+    raw = media_ffmpeg_timeout() or '3600'
     try:
         timeout = float(raw)
     except (TypeError, ValueError) as exc:
-        raise ValueError('ROCKETRIDE_MEDIA_FFMPEG_TIMEOUT must be a positive finite number') from exc
+        raise ValueError('RR_MEDIA_FFMPEG_TIMEOUT must be a positive finite number') from exc
     if not math.isfinite(timeout) or timeout <= 0 or timeout > 86400:
-        raise ValueError('ROCKETRIDE_MEDIA_FFMPEG_TIMEOUT must be greater than 0 and at most 86400 seconds')
+        raise ValueError('RR_MEDIA_FFMPEG_TIMEOUT must be greater than 0 and at most 86400 seconds')
     return timeout
 
 
 def _run_process(
-    cmd: list[str], *, check: bool, text: bool = True, timeout: float | None = None
+    cmd: list[str], *, process, check: bool, text: bool = True, timeout: float | None = None
 ) -> subprocess.CompletedProcess:
+    """Run ``cmd`` through ``process`` (the calling node's ``self.process``), bounded by the FFmpeg timeout."""
     timeout = min(timeout, ffmpeg_timeout()) if timeout is not None else ffmpeg_timeout()
     try:
-        return subprocess.run(cmd, check=check, capture_output=True, text=text, timeout=timeout)
+        return process.run(cmd, check=check, capture_output=True, text=text, timeout=timeout)
     except subprocess.TimeoutExpired as exc:
         raise RuntimeError(f'ffmpeg timed out after {timeout:g} seconds\ncommand: {shlex.join(cmd)}') from exc
     except subprocess.CalledProcessError as exc:
@@ -78,9 +81,9 @@ def _run_process(
         raise RuntimeError(f'ffmpeg failed ({exc.returncode}): {" ".join(tail)}\ncommand: {shlex.join(cmd)}') from exc
 
 
-def run_ffmpeg(args: list[str]) -> subprocess.CompletedProcess:
+def run_ffmpeg(args: list[str], *, process) -> subprocess.CompletedProcess:
     """Execute FFmpeg with a bounded timeout and explicit failure reporting."""
-    return _run_process([ffmpeg_exe(), '-hide_banner', '-nostdin', *args], check=True)
+    return _run_process([ffmpeg_exe(), '-hide_banner', '-nostdin', *args], process=process, check=True)
 
 
 def stream_sar(stream) -> float:
@@ -255,14 +258,17 @@ def _colour_triple(parts: list[str]) -> list[str]:
     return ['', '', '']
 
 
-def _probe_ffmpeg(path: str | Path) -> dict:
+def _probe_ffmpeg(path: str | Path, *, process) -> dict:
     """
     The same metadata read from `ffmpeg -i` output. Only used where PyAV is not
     installed (the engine always has it — it is in requirements.txt); it keeps
     the node runnable, and testable, on a bare toolchain.
     """
     text = (
-        _run_process([ffmpeg_exe(), '-hide_banner', '-nostdin', '-i', str(path)], check=False, timeout=60).stderr or ''
+        _run_process(
+            [ffmpeg_exe(), '-hide_banner', '-nostdin', '-i', str(path)], process=process, check=False, timeout=60
+        ).stderr
+        or ''
     )
     duration_ms = 0
     match = _DURATION_RE.search(text)
@@ -320,7 +326,7 @@ def _probe_ffmpeg(path: str | Path) -> dict:
     }
 
 
-def probe(path: str | Path) -> dict:
+def probe(path: str | Path, *, process) -> dict:
     """
     Normalized media metadata via PyAV (no ffprobe in the engine).
 
@@ -333,7 +339,7 @@ def probe(path: str | Path) -> dict:
     try:
         import av
     except ImportError:
-        return _probe_ffmpeg(path)
+        return _probe_ffmpeg(path, process=process)
 
     with av.open(str(path)) as container:
         duration_ms = int(container.duration / 1000) if container.duration else 0

@@ -50,7 +50,11 @@ def _seed_row(version: int, manifest_version: str = '1.0.0', digest: Any = 'sha-
         'version': version,
         'comment': SEED_COMMENT,
         'state': 'ready',
-        'metadata': {'manifest': {'id': APP_ID, 'version': manifest_version}, 'build': build},
+        # The manifest as the seeder stores it: the apps.json entry without its entry URL
+        'metadata': {
+            'manifest': {**{k: v for k, v in ENTRY.items() if k != 'entry'}, 'version': manifest_version},
+            'build': build,
+        },
     }
 
 
@@ -100,6 +104,14 @@ def test_version_march_still_forces(monkeypatch):
 
 def test_changed_bundle_forces_even_without_a_version_bump(monkeypatch):
     assert _run_trigger(monkeypatch, [_seed_row(1)], 'sha-rebuilt') == [True]
+
+
+def test_a_manifest_change_forces_though_no_bundle_file_changed(monkeypatch):
+    # An app turned free (its billing dropped): the build rewrote apps.json, not the bundle
+    paid = {**ENTRY, 'mode': 'subscription', 'billing': {'plans': [{'nickname': 'Builder', 'amountCents': 15000}]}}
+    row = _seed_row(1)
+    row['metadata']['manifest'] = {k: v for k, v in paid.items() if k != 'entry'}
+    assert _run_trigger(monkeypatch, [row], 'sha-current', entry={**ENTRY, 'mode': 'free'}) == [True]
 
 
 def test_seed_row_without_a_digest_reads_as_changed(monkeypatch):

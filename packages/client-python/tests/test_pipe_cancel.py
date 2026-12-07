@@ -154,3 +154,30 @@ def test_a_cancelled_tool_call_carries_the_cancelled_code_too():
         assert err.value.code == 'TASK_CANCELLED'
 
     _run(run())
+
+
+def test_every_frame_after_the_open_names_the_tree_the_open_answered_with():
+    """The slot is handed out again once a pipe ends; the tree never is, so every later frame names it as well."""
+    # An open answering a slot and a tree, then one frame of each kind on the pipe
+    pipe, transport = _make_pipe(
+        [
+            ('ok', {'pipeId': 7, 'traceId': '1.2.9', 'controlId': CONTROL_ID}),
+            ('ok', {}),
+            ('ok', {'result': {'ok': True}}),
+            ('ok', {'pipeId': 7, 'cancelled': True}),
+            ('ok', {}),
+        ]
+    )
+
+    async def run():
+        await pipe.open()
+        await pipe.write(b'x')
+        await pipe.tool(tool='begin')
+        await pipe.cancel()
+        await pipe.close()
+
+    _run(run())
+    frames = [message['arguments'] for message in transport.sent[1:]]
+    assert [frame['subcommand'] for frame in frames] == ['write', 'tool', 'cancel', 'close']
+    assert all((frame['pipeId'], frame['traceId']) == (7, '1.2.9') for frame in frames)
+    assert 'traceId' not in transport.sent[0]['arguments']

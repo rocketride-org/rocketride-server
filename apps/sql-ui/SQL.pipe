@@ -29,17 +29,11 @@
       "provider": "db_mysql",
       "name": "MySQL",
       "config": {
-        "profile": "default",
-        "default": {
-          "allow_execute": true,
-          "database": "rocketride",
-          "db_description": "RocketRide DB",
-          "host": "localhost",
-          "max_attempts": 5,
-          "table": "table",
-          "user": "root",
-          "password": "root"
-        },
+        "allow_execute": true,
+        "database": "rocketride",
+        "db_description": "RocketRide DB",
+        "max_attempts": 5,
+        "table": "table",
         "name": "MySQL"
       },
       "ui": {

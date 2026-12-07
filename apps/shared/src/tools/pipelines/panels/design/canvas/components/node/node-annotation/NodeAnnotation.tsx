@@ -30,19 +30,18 @@
  * done through the standard NodePanel accessed via the gear icon.
  *
  * Supports:
- *   - Markdown rendering with GFM tables, raw HTML, and syntax-highlighted code blocks
+ *   - Markdown through the shell's MarkdownRenderer: GFM tables and
+ *     syntax-highlighted code blocks. A note may come with a pipeline someone
+ *     else wrote, so it renders untrusted: raw HTML shows as text and images
+ *     as their alt text, so opening a pipeline fetches nothing. The note's own
+ *     colors and canvas-scale sizes carry through (inheritText).
  *   - Resizable dimensions via NodeResizer (visible when selected)
  *   - Custom foreground and background colors (defaults to yellow sticky-note)
  */
 
 import { ReactElement, useMemo } from 'react';
 import { NodeResizer } from '@xyflow/react';
-import ReactMarkdown from 'react-markdown';
-import rehypeRaw from 'rehype-raw';
-import rehypeSanitize from 'rehype-sanitize';
-import remarkGfm from 'remark-gfm';
-import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter';
-import { oneDark } from 'react-syntax-highlighter/dist/esm/styles/prism';
+import { MarkdownRenderer } from 'shell';
 
 import { INodeData, INodeType } from '../../../types';
 import ConditionalRender from '../../ConditionalRender';
@@ -97,48 +96,6 @@ const styles = {
 const DEFAULT_BG_COLOR = 'var(--rr-annotation-bg-default)';
 /** Default foreground/text color for annotation nodes. */
 const DEFAULT_FG_COLOR = 'var(--rr-text-primary)';
-
-// =============================================================================
-// Markdown components
-// =============================================================================
-
-/**
- * Custom component renderers for react-markdown.
- * Provides syntax-highlighted code blocks and safe external links.
- */
-const markdownComponents = {
-	// eslint-disable-next-line @typescript-eslint/no-explicit-any
-	code: (props: any) => {
-		const { inline, className, children, ...rest } = props;
-		const match = /language-(\w+)/.exec(className || '');
-		const codeContent = String(children).replace(/\n$/, '');
-
-		return !inline && match ? (
-			<SyntaxHighlighter
-				style={oneDark}
-				language={match[1]}
-				PreTag="div"
-				customStyle={{
-					margin: 0,
-					borderRadius: '4px',
-					fontSize: '0.65rem',
-				}}
-			>
-				{codeContent}
-			</SyntaxHighlighter>
-		) : (
-			<code className={className} {...rest}>
-				{children}
-			</code>
-		);
-	},
-	// eslint-disable-next-line @typescript-eslint/no-explicit-any
-	a: (props: any) => (
-		<a href={props.href} target="_blank" rel="noopener noreferrer">
-			{props.children}
-		</a>
-	),
-};
 
 // =============================================================================
 // Props
@@ -208,9 +165,7 @@ export default function NodeAnnotation({ id, data, type, parentId, selected }: I
 				{/* Content area — rendered markdown */}
 				<div className="rr-annotation-content">
 					<ConditionalRender condition={content} fallback={<span style={styles.placeholder}>Double-click to add content...</span>}>
-						<ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeRaw, rehypeSanitize]} components={markdownComponents}>
-							{content}
-						</ReactMarkdown>
+						<MarkdownRenderer content={content} untrusted inheritText />
 					</ConditionalRender>
 				</div>
 			</div>

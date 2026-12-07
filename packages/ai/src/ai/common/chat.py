@@ -34,6 +34,7 @@ from typing import Dict, Any, Callable, Hashable, Iterator, Mapping, Optional, T
 from rocketlib import debug, warning
 from ai.common.schema import Answer, Question
 from ai.common.config import check_credential_resolved
+from ai.common.egress_chat import sanitize_provider_message
 from ai.common.util import EmptyResponseError, ThinkTruncatedError, parseJson
 from ai.common.validation import (
     validate_model_name,
@@ -42,7 +43,7 @@ from ai.common.validation import (
     validate_prompt,
 )
 from ai.common.llm_native_stream import PROMPT_CACHE_PREFIX_VAR, STOP_SEQUENCES_VAR, dispatch_native_chat_stream
-from ai.common.llm_adapter import LangChainAdapter, NativeOpenAIResponsesAdapter, drive_adapter
+from ai.common.llm_adapter import LangChainAdapter, NativeOpenAIResponsesAdapter, drive_adapter, usage_provider_name
 from ai.common.llm_tools import (
     InvalidTurn,
     ToolNames,
@@ -110,6 +111,12 @@ _CALL_KEYS = frozenset({'model', 'customModel', 'modelTotalTokens', 'modelOutput
 #: binds the call's model over it; a request that did not would be refused by
 #: the provider under this name instead of running on a default model.
 UNBOUND_MODEL = 'model-is-bound-per-call'
+
+#: The key an OpenAI-compatible client is given for a local server that takes any
+#: key (Ollama and the like). The ``openai`` SDK and LangChain read OPENAI_API_KEY
+#: when the key is None, and refuse an empty one in their own words, so a keyless
+#: endpoint gets this fixed text instead (R424).
+KEYLESS_API_KEY = 'dummy-key'
 
 #: The most handles one chat keeps in its keyed cache (plan 4.1 rule 4: a
 #: cache on the control's IGlobal is bounded). Each is rebuilt on demand.
@@ -200,6 +207,11 @@ class ChatBase:
     # when they are per-call parameters (the call then comes from LLMBase)
     _control_call: Optional[ChatCall] = None
 
+    # The node that makes this chat's calls, as its usage counters name it
+    # (R520; set from the provider name in __init__); '' names none, and the
+    # model's package names the call instead
+    usage_provider: str = ''
+
     def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any]):
         """
         Initialize the ChatBase instance with provider configuration.
@@ -219,6 +231,11 @@ class ChatBase:
         # (apikey, serverbase, region, ...) from here, never resolving again.
         config = connConfig
         self._config = config
+
+        # The node that makes this chat's calls, as its usage counters name it
+        # (R520): its provider name without the kind (llm_deepseek: deepseek),
+        # never the client library it calls through
+        self.usage_provider = usage_provider_name(provider)
 
         # The keyed cache of handles a driver builds per call value (an
         # endpoint, a model id); bounded, and shared by the control's bindings
@@ -392,10 +409,13 @@ class ChatBase:
         """
         Return the raw ``openai`` client of this call's endpoint, or None.
 
-        Built once per endpoint from the LangChain object's base URL and key
-        (the environment's), so a driver whose endpoint varies with the call
-        gets the matching client. None for a driver without a base URL (plain
-        OpenAI, Anthropic) or without the ``openai`` SDK.
+        Built once per endpoint from the LangChain object's base URL and the key
+        that object holds, so a driver whose endpoint varies with the call gets
+        the matching client. An object that holds no key belongs to a node that
+        accepted a keyless endpoint (its own base URL, a local server), and the
+        client gets ``KEYLESS_API_KEY``: never None, which the SDK would replace
+        with OPENAI_API_KEY. None for a driver without a base URL (plain OpenAI,
+        Anthropic) or without the ``openai`` SDK.
         """
         llm = self._llm_for()
         base_url = getattr(llm, 'openai_api_base', None)
@@ -403,6 +423,8 @@ class ChatBase:
             return None
         key = getattr(llm, 'openai_api_key', None)
         api_key = key.get_secret_value() if hasattr(key, 'get_secret_value') else key
+        if api_key is None or (isinstance(api_key, str) and not api_key.strip()):
+            api_key = KEYLESS_API_KEY
 
         def build() -> Any:
             try:
@@ -462,7 +484,9 @@ class ChatBase:
         """
         # Non-streaming: invoke through the adapter — same shared normalization as streaming,
         # but a genuinely different mechanism, so the streaming fallback can still recover.
-        text, _items = LangChainAdapter(self.bound_llm(), stream_kwargs=_stop_kwargs()).collect(prompt)
+        text, _items = LangChainAdapter(
+            self.bound_llm(), stream_kwargs=_stop_kwargs(), provider=self.usage_provider
+        ).collect(prompt)
         return text
 
     def getTokens(self, value: str) -> int:
@@ -646,9 +670,14 @@ class ChatBase:
                     # Non-retryable error or max retries reached
                     debug(f'Chat failed after {attempt + 1} attempts: {str(e)}')
 
-                    # Surface the raw provider message in the UI Errors tab
-                    # before map_exception() collapses it into a vaguer ValueError.
-                    warning(f'Chat failed for model={self.call.model} ({type(e).__name__}): {e}')
+                    # Surface the provider's message in the UI Errors tab before map_exception()
+                    # collapses it into a vaguer ValueError, sanitized as every sentence a caller sees
+                    # is: the raw text can name a host or echo the key (a 401 body masks the real one).
+                    # The raw error stays in the log through the debug line above.
+                    warning(
+                        f'Chat failed for model={self.call.model} ({type(e).__name__}): '
+                        f'{sanitize_provider_message(str(e))}'
+                    )
 
                     # Map to a friendlier exception if possible
                     raise self.map_exception(e)
@@ -700,7 +729,7 @@ class ChatBase:
             # Only retry non-streaming if nothing reached the UI; otherwise the full
             # fallback would arrive on top of the partial we already streamed.
             if emitted is None or not emitted['any']:
-                adapter = LangChainAdapter(self.bound_llm(), stream_kwargs=_stop_kwargs())
+                adapter = LangChainAdapter(self.bound_llm(), stream_kwargs=_stop_kwargs(), provider=self.usage_provider)
                 content_text, _items = adapter.collect(prompt)
                 # Reasoning reaches its own lane; it must never land in the visible text.
                 if adapter.reasoning and on_reasoning_chunk is not None:
@@ -796,7 +825,7 @@ class ChatBase:
             try:
                 # Stream the LangChain path through the normalized adapter; drive_adapter
                 # fans text/thinking to the callbacks and returns the joined answer.
-                adapter = LangChainAdapter(self.bound_llm(), stream_kwargs=_stop_kwargs())
+                adapter = LangChainAdapter(self.bound_llm(), stream_kwargs=_stop_kwargs(), provider=self.usage_provider)
                 answer, _items = drive_adapter(adapter, prompt, on_chunk_w, on_reasoning_chunk_w)
                 if answer:
                     result = answer
@@ -891,7 +920,9 @@ class ChatBase:
                 emitted = True
                 on_chunk(text)
 
-            adapter = LangChainAdapter(llm, history=list(history), stream_kwargs=_stop_kwargs())
+            adapter = LangChainAdapter(
+                llm, history=list(history), stream_kwargs=_stop_kwargs(), provider=self.usage_provider
+            )
             try:
                 drive_adapter(adapter, None, on_text, on_reasoning_chunk)
                 message = adapter.message
@@ -905,7 +936,9 @@ class ChatBase:
         if message is None:
 
             def invoke() -> LangChainAdapter:
-                adapter = LangChainAdapter(llm, history=list(history), stream_kwargs=_stop_kwargs())
+                adapter = LangChainAdapter(
+                    llm, history=list(history), stream_kwargs=_stop_kwargs(), provider=self.usage_provider
+                )
                 adapter.collect(None)
                 return adapter
 

@@ -1,0 +1,330 @@
+# MIT License
+#
+# Copyright (c) 2026 Aparavi Software AG
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in all
+# copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+
+"""Unit tests for CredentialsApi: the ``rrext_credentials`` subcommand each method sends and the shape it returns, as the TypeScript SDK's."""
+
+import pytest
+
+from rocketride.credentials import CredentialsApi
+from rocketride.types.credentials import CredentialRecord
+
+SUMMARY = {
+    'id': 'row-1',
+    'scope': 'user',
+    'scopeId': 'user-1',
+    'scopeName': 'Ada Lovelace',
+    'type': 'qdrant',
+    'name': 'prod-vectors',
+    'origin': 'https://q.example.com',
+    'status': 'active',
+}
+
+RECORD = {
+    **SUMMARY,
+    'fields': {'url': 'https://q.example.com'},
+    'scopes': [],
+    'createdAt': '2026-11-30T18:04:05Z',
+    'updatedAt': '2026-11-30T18:04:05Z',
+    'canEdit': True,
+}
+
+
+class FakeClient:
+    """Async fake whose ``call`` records the command and kwargs and answers a fixed body."""
+
+    def __init__(self, body):
+        self.body = body
+        self.calls = []
+
+    async def call(self, command, **kwargs):
+        """Record the call and return the body."""
+        self.calls.append((command, kwargs))
+        return self.body
+
+
+@pytest.mark.asyncio
+async def test_context_sends_the_context_subcommand_and_returns_who_the_person_is():
+    context = {
+        'user': {'id': 'user-1', 'name': 'Ada Lovelace'},
+        'homeTeam': {'id': 'team-1', 'name': 'Builders'},
+        'teamsAdministered': [],
+        'workspace': {'id': 'org-1', 'name': 'Acme'},
+        'workspaceAdmin': False,
+    }
+    fake = FakeClient(context)
+    assert await CredentialsApi(fake).context() == context
+    assert fake.calls == [('rrext_credentials', {'subcommand': 'context'})]
+
+
+@pytest.mark.asyncio
+async def test_types_sends_the_types_subcommand_and_unwraps_the_list():
+    kind = {'type': 'qdrant', 'label': 'Qdrant', 'description': 'A Qdrant cluster', 'fields': [{'name': 'apikey'}]}
+    fake = FakeClient({'types': [kind]})
+    assert await CredentialsApi(fake).types() == [kind]
+    assert fake.calls == [('rrext_credentials', {'subcommand': 'types'})]
+    assert await CredentialsApi(FakeClient({})).types() == []
+
+
+@pytest.mark.asyncio
+async def test_agents_sends_the_agents_subcommand_and_unwraps_the_list():
+    node = {
+        'nodeId': 'qdrant_1',
+        'title': 'Knowledge base',
+        'type': 'qdrant',
+        'scopes': ['invoices'],
+        'choices': {'user': 'row-1', 'teams': {}},
+    }
+    agent = {'key': 'dev:docBrain', 'name': 'Doc brain', 'nodes': [node]}
+    fake = FakeClient({'agents': [agent]})
+    assert await CredentialsApi(fake).agents() == [agent]
+    assert fake.calls == [('rrext_credentials', {'subcommand': 'agents'})]
+    assert await CredentialsApi(FakeClient({})).agents() == []
+
+
+@pytest.mark.asyncio
+async def test_choose_sends_the_agent_node_and_one_change_per_level_and_returns_the_choices():
+    choices = {'user': 'row-1', 'teams': {}}
+    fake = FakeClient({'agentKey': 'dev:docBrain', 'nodeId': 'qdrant_1', 'choices': choices})
+    changes = [
+        {'level': {'kind': 'user'}, 'connectionId': 'row-1'},
+        {'level': {'kind': 'team', 'teamId': 'team-1'}, 'connectionId': None},
+    ]
+    assert await CredentialsApi(fake).choose('dev:docBrain', 'qdrant_1', changes) == choices
+    assert fake.calls == [
+        (
+            'rrext_credentials',
+            {'subcommand': 'choose', 'agentKey': 'dev:docBrain', 'nodeId': 'qdrant_1', 'changes': changes},
+        )
+    ]
+    assert await CredentialsApi(FakeClient({})).choose('dev:docBrain', 'qdrant_1', changes) == {'teams': {}}
+
+
+@pytest.mark.asyncio
+async def test_allow_sends_the_credential_and_the_scopes_and_returns_the_record():
+    fake = FakeClient({**RECORD, 'scopes': ['invoices']})
+    allowed = await CredentialsApi(fake).allow('row-1', ['invoices'])
+    assert allowed['scopes'] == ['invoices']
+    assert fake.calls == [
+        ('rrext_credentials', {'subcommand': 'allow', 'credentialId': 'row-1', 'scopes': ['invoices']})
+    ]
+
+
+@pytest.mark.asyncio
+async def test_create_sends_fields_and_secret_fields_apart_and_returns_the_summary():
+    fake = FakeClient(SUMMARY)
+    created = await CredentialsApi(fake).create(
+        type='qdrant',
+        scope='user',
+        name='prod-vectors',
+        fields={'url': 'https://q.example.com'},
+        secret_fields={'apikey': 'k'},
+    )
+    assert created == SUMMARY
+    assert fake.calls == [
+        (
+            'rrext_credentials',
+            {
+                'subcommand': 'create',
+                'type': 'qdrant',
+                'scope': 'user',
+                'name': 'prod-vectors',
+                'fields': {'url': 'https://q.example.com'},
+                'secretFields': {'apikey': 'k'},
+            },
+        )
+    ]
+
+
+@pytest.mark.asyncio
+async def test_create_sends_empty_fields_when_none_are_given_and_takes_no_origin():
+    """A connection's origin comes from its type: create neither takes one nor sends one."""
+    fake = FakeClient(SUMMARY)
+    await CredentialsApi(fake).create(type='qdrant', scope='team', name='shared', secret_fields={'apikey': 'k'})
+    assert fake.calls[0][1] == {
+        'subcommand': 'create',
+        'type': 'qdrant',
+        'scope': 'team',
+        'name': 'shared',
+        'fields': {},
+        'secretFields': {'apikey': 'k'},
+    }
+    with pytest.raises(TypeError):
+        await CredentialsApi(fake).create(
+            type='qdrant', scope='team', name='shared', secret_fields={'apikey': 'k'}, origin='https://q.example.com'
+        )
+    assert len(fake.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_create_names_the_team_only_when_one_is_given():
+    fake = FakeClient(SUMMARY)
+    await CredentialsApi(fake).create(
+        type='qdrant', scope='team', team_id='team-2', name='shared', secret_fields={'apikey': 'k'}
+    )
+    assert fake.calls[0][1] == {
+        'subcommand': 'create',
+        'type': 'qdrant',
+        'scope': 'team',
+        'name': 'shared',
+        'fields': {},
+        'secretFields': {'apikey': 'k'},
+        'teamId': 'team-2',
+    }
+
+
+@pytest.mark.asyncio
+async def test_test_sends_the_credential_and_returns_the_result():
+    result = {'ok': False, 'available': False, 'message': 'Testing is not available for qdrant yet'}
+    fake = FakeClient(result)
+    assert await CredentialsApi(fake).test('row-1') == result
+    assert fake.calls == [('rrext_credentials', {'subcommand': 'test', 'credentialId': 'row-1'})]
+
+
+@pytest.mark.asyncio
+async def test_test_sends_the_targets_named_and_returns_each_targets_result():
+    result = {
+        'ok': False,
+        'available': True,
+        'message': 'failed: HTTP 404, NoSuchBucket',
+        'results': [
+            {'scope': 'docs', 'ok': False, 'status': 404, 'code': 'NoSuchBucket', 'message': 'HTTP 404, NoSuchBucket'}
+        ],
+    }
+    fake = FakeClient(result)
+    assert await CredentialsApi(fake).test('row-1', ('docs',)) == result
+    assert fake.calls == [('rrext_credentials', {'subcommand': 'test', 'credentialId': 'row-1', 'scopes': ['docs']})]
+
+
+@pytest.mark.asyncio
+async def test_list_sends_no_filter_by_default_and_unwraps_the_list():
+    fake = FakeClient({'credentials': [RECORD]})
+    assert await CredentialsApi(fake).list() == [RECORD]
+    assert fake.calls == [('rrext_credentials', {'subcommand': 'list'})]
+
+
+@pytest.mark.asyncio
+async def test_list_answers_why_a_credential_is_not_served_as_it_was_saved_beside_the_others():
+    problem = 'This connection was saved with its own address, which OpenAI connections no longer take: create it again'
+    unserved = {**RECORD, 'id': 'row-2', 'type': 'openai', 'problem': problem}
+    fake = FakeClient({'credentials': [RECORD, unserved]})
+
+    listed = await CredentialsApi(fake).list()
+
+    assert [row.get('problem') for row in listed] == [None, problem]
+    # Optional in the type: a credential the proxy serves as it was saved answers none
+    assert 'problem' in CredentialRecord.__optional_keys__
+
+
+@pytest.mark.asyncio
+async def test_list_sends_only_the_filters_given_and_answers_an_empty_list_when_the_server_sends_none():
+    fake = FakeClient({})
+    assert await CredentialsApi(fake).list(type='qdrant', status='disabled') == []
+    await CredentialsApi(fake).list(scope='team')
+    assert [kwargs for _, kwargs in fake.calls] == [
+        {'subcommand': 'list', 'type': 'qdrant', 'status': 'disabled'},
+        {'subcommand': 'list', 'scope': 'team'},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_update_sends_the_credential_and_only_the_changes_given_and_returns_the_record():
+    fake = FakeClient({**RECORD, 'status': 'disabled'})
+    updated = await CredentialsApi(fake).update('row-1', status='disabled')
+    assert updated['status'] == 'disabled'
+    assert fake.calls == [
+        ('rrext_credentials', {'subcommand': 'update', 'credentialId': 'row-1', 'status': 'disabled'})
+    ]
+    # A connection's origin comes from its type: update takes none
+    with pytest.raises(TypeError):
+        await CredentialsApi(fake).update('row-1', origin='')
+
+
+@pytest.mark.asyncio
+async def test_update_sends_a_rename_new_fields_and_new_secret_fields_apart_with_their_destination():
+    fake = FakeClient(RECORD)
+    await CredentialsApi(fake).update(
+        'row-1',
+        name='renamed',
+        fields={'url': 'https://q2.example.com'},
+        secret_fields={'apikey': 'k2'},
+        destination={'url': 'https://q2.example.com'},
+    )
+    assert fake.calls[0][1] == {
+        'subcommand': 'update',
+        'credentialId': 'row-1',
+        'name': 'renamed',
+        'fields': {'url': 'https://q2.example.com'},
+        'secretFields': {'apikey': 'k2'},
+        'destination': {'url': 'https://q2.example.com'},
+    }
+
+
+@pytest.mark.asyncio
+async def test_update_sends_the_scopes_a_form_loaded_beside_those_it_saves():
+    # R254: the server applies only this edit's removals and additions
+    fake = FakeClient(RECORD)
+    await CredentialsApi(fake).update(
+        'row-1', fields={'url': 'https://q2.example.com', 'scopes': ['docs', 'new']}, scopes_loaded=('docs', 'old')
+    )
+    assert fake.calls[0][1] == {
+        'subcommand': 'update',
+        'credentialId': 'row-1',
+        'fields': {'url': 'https://q2.example.com', 'scopes': ['docs', 'new']},
+        'scopesLoaded': ['docs', 'old'],
+    }
+
+
+@pytest.mark.asyncio
+async def test_delete_sends_the_credential_and_returns_none():
+    fake = FakeClient({'id': 'row-1'})
+    assert await CredentialsApi(fake).delete('row-1') is None
+    assert fake.calls == [('rrext_credentials', {'subcommand': 'delete', 'credentialId': 'row-1'})]
+
+
+def test_a_not_required_member_is_optional_on_every_supported_python():
+    """
+    A member marked NotRequired is an optional key, the rest required.
+
+    Guards Python 3.10, the client's declared minimum: there, typing's TypedDict takes typing_extensions'
+    NotRequired as a required key, so ``__optional_keys__`` came back empty. It passes on 3.11 and later
+    either way. CredentialTargetResult is checked, and CredentialRecord, which inherits CredentialSummary.
+    """
+    from rocketride.types.credentials import CredentialRecord, CredentialTargetResult
+
+    assert CredentialTargetResult.__optional_keys__ == {'scope', 'status', 'code', 'refusal', 'tier', 'pgvector'}
+    assert CredentialTargetResult.__required_keys__ == {'ok', 'message'}
+    assert CredentialRecord.__optional_keys__ == {'usedBy', 'problem', 'sendingTo'}
+    assert CredentialRecord.__required_keys__ == {
+        'id',
+        'scope',
+        'scopeId',
+        'scopeName',
+        'type',
+        'name',
+        'origin',
+        'status',
+        'fields',
+        'scopes',
+        'createdAt',
+        'updatedAt',
+        'canEdit',
+    }

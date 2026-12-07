@@ -97,6 +97,8 @@ DENIED = [
     'rrext_saas',
     'rrext_billing_rates',
     'rrext_store',
+    # The owner's keyring: a key bound to addresses never picks, adds or changes a credential
+    'rrext_credentials',
     'rrext_get_token',  # resolves by project/source without the scope
     'rrext_dashboard',  # lists the owner's connections
     'rrext_list_connections',  # lists the owner's connections
@@ -398,11 +400,12 @@ def _team_run(address, task_id):
         source=source,
         run_kind='deploy',
         rung='team',
+        # Where the run lives, as a running-snapshot row states it (TaskControl.run_identity)
+        run_identity=lambda: {'address': address, 'rung': 'team'},
         owner_kind='team',
         owner_id='team-1',
         owner='=team/team-1',
         caller_id='owner-1',
-        restarting=False,
         last_activity=0.0,
         pinned_version=None,
         userId='owner-1',
@@ -411,9 +414,14 @@ def _team_run(address, task_id):
         deployment=None,
         registered_at=0.0,
         live=True,
+        # No end told yet: a running snapshot lists it (TaskControl.run_ended)
+        run_ended=False,
         task=SimpleNamespace(get_status=lambda: status, is_task_complete=lambda: False, shared=False),
-        # A private engine's status passes through the projection unchanged
-        project_status=lambda body, shared: body,
+        # A private engine's status passes through the projection unchanged,
+        # its tokens with it: no share of its own to show (R107)
+        project_status=lambda body, shared, tokens=None, advisory=None: body,
+        own_tokens=lambda: None,
+        own_advisory=lambda: None,
         status_view=lambda: {'state': status.state, 'name': status.name},
     )
 
@@ -432,6 +440,7 @@ async def _monitor_conn(identity):
     server._launched = {}
     server._engine_restarts = {}
     server._restart_tasks = set()
+    server._release_tasks = set()
     server._control_expiry = []
     server._engine_expiry = []
     server._expiry_gen = 0
@@ -614,6 +623,7 @@ def _session_conn(identity):
     server._launched = {}
     server._engine_restarts = {}
     server._restart_tasks = set()
+    server._release_tasks = set()
     server._control_expiry = []
     server._engine_expiry = []
     server._expiry_gen = 0
@@ -897,3 +907,262 @@ async def test_an_auth_during_cleanup_waits_and_starts_on_a_clean_session(store_
     assert _open_handles() == []
     with pytest.raises(StorageError, match='Invalid handle'):
         await conn._store_fs_read({}, {'handle': handle})
+
+
+# =============================================================================
+# R324: an answer goes only to the principal that sent the request. These run
+# the REAL TaskConn._call_method under the REAL DAPConn.on_receive dispatch:
+# once ANOTHER principal holds the connection (session_standing: another
+# person, org, or fewer rights) when a handler returns, its result or its
+# failure goes to no one. A refresh of the same person's token with the same
+# rights is the same principal; auth and deauth are not checked; a handler's
+# own refusal keeps its words.
+# =============================================================================
+
+
+def _another_signs_in(conn) -> None:
+    """What a second `auth` by someone else does to the connection while a handler awaits."""
+    conn._session_epoch += 1
+    conn._account_info = _make_account_info(auth='rr_other', user_id='other-1')
+
+
+def _same_person_refreshes(conn) -> None:
+    """What a second `auth` refreshing the same person's token does: the epoch moves, the standing does not."""
+    conn._session_epoch += 1
+    conn._account_info = _make_account_info(auth='rr_refreshed', user_id='owner-1')
+
+
+def _owner_conn():
+    """An authenticated connection whose session is owner-1's."""
+    return _make_conn(authenticated=True, account_info=_make_account_info(auth=FULL_KEY, user_id='owner-1'))
+
+
+def _versions_handler(conn, change, outcome):
+    """A handler that awaits, lets ``change`` happen to the session, then answers or fails naming owner-1's rows."""
+
+    async def versions(request):
+        await asyncio.sleep(0)
+        change(conn)
+        if outcome == 'fails':
+            raise ValueError("Version 3 of owner-1's acme.proj-1 is not ready")
+        return {'type': 'response', 'command': 'rrext_get_pipeline', 'success': True, 'body': {'versions': [3]}}
+
+    return versions
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('outcome', ['answers', 'fails'])
+async def test_a_handler_finishing_after_another_principal_signed_in_answers_no_one(outcome):
+    """A result, or a failure whose text names owner-1's rows: once another person holds the connection the reply
+    is the session refusal. Before this change the result, or the failure's text, reached the other person.
+    """
+    conn = _owner_conn()
+    conn.on_rrext_get_pipeline = _versions_handler(conn, _another_signs_in, outcome)
+
+    await _dispatch(conn, 'rrext_get_pipeline', {'token': 'ctl-1'})
+
+    reply = _sent(conn)[-1]
+    assert reply['success'] is False
+    assert 'its answer was withheld' in reply['message']
+    assert 'body' not in reply and 'Version 3' not in reply['message'] and 'owner-1' not in reply['message']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('outcome', ['answers', 'fails'])
+async def test_a_handler_finishing_after_a_refresh_of_the_same_persons_token_is_answered(outcome):
+    """The same person with the same rights is the same principal: the reply goes out as the handler made it.
+    (Holds before this change too; it pins the standing rule against an epoch compare, which would refuse it.)
+    """
+    conn = _owner_conn()
+    conn.on_rrext_get_pipeline = _versions_handler(conn, _same_person_refreshes, outcome)
+
+    await _dispatch(conn, 'rrext_get_pipeline', {'token': 'ctl-1'})
+
+    reply = _sent(conn)[-1]
+    if outcome == 'answers':
+        assert reply.get('success') is True and reply['body'] == {'versions': [3]}
+    else:
+        assert reply['success'] is False and 'Version 3' in reply['message']
+
+
+@pytest.mark.asyncio
+async def test_a_handlers_own_raised_session_refusal_is_sent_as_it_said_it():
+    """A handler that refused with SessionChanged keeps its words: they say what it did and what stands.
+    (Holds before this change too; it pins that the dispatch does not overwrite a handler's own refusal.)
+    """
+    from ai.modules.task.types import SessionChanged
+
+    conn = _owner_conn()
+    said = "The session changed while the run started: it is the previous session's"
+
+    async def execute(request):
+        _another_signs_in(conn)
+        raise SessionChanged(said)
+
+    conn.on_execute = execute
+    await _dispatch(conn, 'execute')
+
+    reply = _sent(conn)[-1]
+    assert reply['success'] is False and reply['message'] == said
+
+
+@pytest.mark.asyncio
+async def test_a_handlers_own_returned_session_refusal_is_sent_as_it_said_it():
+    """The app verbs answer a session change as an error response, not a raise (the SaaS wrapper would hide a raised
+    one): that refusal keeps its words too. (Holds before this change too; it pins types.note_refusal.)
+    """
+    from ai.account.app_deploy import _APP_READ_SESSION_CHANGED, _Session
+
+    conn = _owner_conn()
+
+    async def deploy_app(request):
+        session = _Session(conn)
+        await asyncio.sleep(0)
+        _another_signs_in(conn)
+        return session.refused(request)
+
+    conn.on_rrext_deploy_app = deploy_app
+    await _dispatch(conn, 'rrext_deploy_app', {'subcommand': 'versions', 'appId': 'acme.app'})
+
+    reply = _sent(conn)[-1]
+    assert reply['success'] is False and reply['message'] == _APP_READ_SESSION_CHANGED
+
+
+@pytest.mark.asyncio
+async def test_auth_and_deauth_answer_the_session_they_leave_in_place(store_backend):
+    """The session commands change the standing themselves: the replies of auth (here another person) and deauth
+    are the session they install or end, never the refusal. (Holds before this change too; it pins the exemption.)
+    """
+    conn = _reauth_conn(_make_account_info(auth=FULL_KEY, user_id='owner-1'))
+
+    await _auth(conn, 'rr_other')
+    assert conn._account_info.userId == 'user-1'
+    reply = _sent(conn)[-1]
+    assert reply.get('success') is not False and 'withheld' not in str(reply)
+
+    await _dispatch(conn, 'deauth')
+    assert conn._authenticated is False
+    reply = _sent(conn)[-1]
+    assert reply.get('success') is not False and 'withheld' not in str(reply)
+
+
+@pytest.mark.asyncio
+async def test_a_public_probe_answered_after_the_first_auth_goes_out():
+    """A first auth ends no session (the epoch stays), so it replaces none while a public probe awaits: the probe's
+    answer goes out. (Holds before this change too; it pins that a first sign-in is not a replacement.)
+    """
+    conn = _make_conn(authenticated=False, account_info=None)
+
+    async def probe(request):
+        await asyncio.sleep(0)
+        conn._authenticated = True
+        conn._account_info = _make_account_info(auth=FULL_KEY, user_id='owner-1')
+        return {'type': 'response', 'command': 'rrext_public_probe', 'success': True, 'body': {'version': '3'}}
+
+    conn.on_rrext_public_probe = probe
+    await _dispatch(conn, 'rrext_public_probe')
+
+    reply = _sent(conn)[-1]
+    assert reply.get('success') is True and reply['body'] == {'version': '3'}
+
+
+@pytest.mark.asyncio
+async def test_a_handler_whose_own_change_refreshed_the_callers_identity_in_place_is_answered():
+    """An account verb that adds the caller to a team pushes the caller's new identity (TaskServer._refresh_identity)
+    before it answers: the standing differs, but no auth replaced the session (the epoch stays), so the verb's answer
+    goes out. (Holds before this change too; it pins that only an auth or a deauth is a replacement.)
+    """
+    conn = _owner_conn()
+    joined = [
+        {'id': 'team-1', 'name': 'Development', 'permissions': []},
+        {'id': 'team-2', 'name': 'New', 'permissions': []},
+    ]
+
+    async def create_team(request):
+        await asyncio.sleep(0)
+        conn._account_info = _make_account_info(auth=FULL_KEY, user_id='owner-1', teams=joined)
+        return {'type': 'response', 'command': 'rrext_account', 'success': True, 'body': {'teamId': 'team-2'}}
+
+    conn.on_rrext_account = create_team
+    await _dispatch(conn, 'rrext_account', {'subcommand': 'create_team', 'name': 'New'})
+
+    reply = _sent(conn)[-1]
+    assert reply.get('success') is True and reply['body'] == {'teamId': 'team-2'}
+
+
+@pytest.mark.asyncio
+async def test_a_validation_answered_after_another_principal_signed_in_is_answered_by_its_own_ruling():
+    """rrext_validate decides for itself what a changed session gets (the .pipe's own checks, never the keyring's
+    findings: ruling B), so the dispatch leaves its answer as it is. (Holds before this change too; it pins the
+    exemption.)
+    """
+    conn = _owner_conn()
+
+    async def validate(request):
+        await asyncio.sleep(0)
+        _another_signs_in(conn)
+        return {'type': 'response', 'command': 'rrext_validate', 'success': True, 'body': {'errors': []}}
+
+    conn.on_rrext_validate = validate
+    await _dispatch(conn, 'rrext_validate', {'pipeline': {}})
+
+    reply = _sent(conn)[-1]
+    assert reply.get('success') is True and reply['body'] == {'errors': []}
+
+
+@pytest.mark.asyncio
+async def test_a_handler_answering_while_a_replacing_auth_ends_the_old_session_answers_no_one(store_backend):
+    """Another person's auth is accepted, then the old session ends: the old identity stays installed across that
+    end's await (the store's handles closing). A handler of the old session that answers inside that await is
+    judged by who holds the connection once it is done, so its reply is the session refusal. Before this change
+    the standing it read (still owner-1's) matched, and its body went out on a connection already signed in as
+    someone else.
+    """
+    conn = _reauth_conn(_make_account_info(auth=FULL_KEY, user_id='owner-1'))
+
+    # The old session's end awaits here, with the old identity still installed
+    in_cleanup = asyncio.Event()
+    release = asyncio.Event()
+    close_handles = conn._server.store.close_all_handles
+
+    async def slow_close(connection_id):
+        in_cleanup.set()
+        await release.wait()
+        await close_handles(connection_id)
+
+    conn._server.store.close_all_handles = slow_close
+
+    # A handler of owner-1's session, already dispatched and awaiting
+    handler_entered = asyncio.Event()
+    handler_release = asyncio.Event()
+
+    async def versions(request):
+        handler_entered.set()
+        await handler_release.wait()
+        return {'type': 'response', 'command': 'rrext_get_pipeline', 'success': True, 'body': {'versions': [3]}}
+
+    conn.on_rrext_get_pipeline = versions
+    request = asyncio.create_task(_dispatch(conn, 'rrext_get_pipeline', {'token': 'ctl-1'}))
+    await handler_entered.wait()
+
+    auth = asyncio.create_task(_auth(conn, 'rr_other', seq=3))
+    await in_cleanup.wait()
+    # The window: user-1's auth accepted, owner-1 still installed
+    assert conn._account_info.userId == 'owner-1'
+
+    # The handler answers inside the window, yielding through the dispatch while the end still awaits
+    handler_release.set()
+    await request
+    assert not release.is_set()
+
+    replies = [message for message in _sent(conn) if message.get('command') == 'rrext_get_pipeline']
+    assert len(replies) == 1
+    reply = replies[0]
+    assert reply['success'] is False
+    assert 'its answer was withheld' in reply['message']
+    assert 'body' not in reply and 'versions' not in str(reply)
+
+    release.set()
+    await auth
+    assert conn._account_info.userId == 'user-1'
+    assert conn._session_transition is False

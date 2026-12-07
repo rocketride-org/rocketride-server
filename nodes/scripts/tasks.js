@@ -51,6 +51,7 @@ const {
 	execCommand,
 	runPytest,
 	splitPytestOpts,
+	pytestPatternArgs,
 	withoutXdistArgs,
 	hasDistMode,
 	collectPytestReport,
@@ -370,9 +371,17 @@ function makeStopTestServerAction() {
 	};
 }
 
-// Modes: 'run' (the tests), 'warmup' (download the models of the selected heavy
-// tests; options.warmup === 'plan' only lists them), 'list-skipped' (report the
-// selected tests that will be skipped). Only 'run' needs the test server.
+/**
+ * Run the node tests with pytest.
+ *
+ * Modes: 'run' (the tests), 'warmup' (download the models of the selected heavy
+ * tests; options.warmup === 'plan' only lists them), 'list-skipped' (report the
+ * selected tests that will be skipped). Only 'run' needs the test server.
+ *
+ * @param {object} [options]  Builder options: `mode`, and `pytest`, `markers`
+ *                            and `pytestPattern`, which select the tests.
+ * @returns {object} The action, its run step.
+ */
 function makeRunPytestAction(options = {}) {
 	const mode = options.mode || 'run';
 	return {
@@ -385,6 +394,7 @@ function makeRunPytestAction(options = {}) {
 				RR_MOCK: path.join(PACKAGE_DIR, 'test', 'mocks'),
 			};
 			if (mode === 'run') {
+				// The tests talk to the server the bracket started; without one there is nothing to test
 				const bracket = ctx.brackets?.['node-test-server'];
 				if (!bracket?.serverUri) throw new Error('node-test-server bracket missing — server did not start');
 				testEnv.ROCKETRIDE_URI = bracket.serverUri;
@@ -423,13 +433,10 @@ function makeRunPytestAction(options = {}) {
 
 			// Allow filtering tests by marker or pattern
 			const markers = options.markers;
-			const pattern = options.pytestPattern;
 			if (markers) {
 				extraArgs.push('-m', markers);
 			}
-			if (pattern) {
-				extraArgs.push('-k', pattern);
-			}
+			extraArgs.push(...pytestPatternArgs(options));
 
 			if (mode === 'warmup') {
 				extraArgs.push(`--warmup-models=${options.warmup === 'plan' ? 'plan' : 'download'}`);

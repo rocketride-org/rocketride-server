@@ -92,7 +92,9 @@ Error IBaseInstance::renderStandardFile(ServicePipe &target,
     const auto objectsReq =
         Aws::S3::Model::GetObjectRequest().WithBucket(bucket).WithKey(key);
 
-    // get the object from the bucket
+    // get the object from the bucket, on a client made again if an error
+    // dropped it
+    if (ccode = ensureClient()) return ccode;
     auto objectsResp = m_streamClient->GetObject(objectsReq);
     if (!objectsResp.IsSuccess()) {
         object.completionCode(

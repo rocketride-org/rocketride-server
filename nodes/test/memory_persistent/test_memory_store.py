@@ -24,9 +24,11 @@ from unittest.mock import MagicMock, patch
 from ai.constants import CONST_STATE_MAX_TTL_SECONDS
 from test.mocks.redis_fake import FakeRedis
 from nodes.memory_persistent.memory_store import (
+    _INDEX_KEY,
     StateBackend,
     PersistentMemoryStore,
     RedisBackend,
+    _session_key,
 )
 
 
@@ -181,14 +183,20 @@ def test_state_the_index_outlives_every_session_record(state):
     # No record is written to expire after the index last written before it
     index_until = 0.0
     for at, key, ttl in recording.puts:
-        if key == 'sessions':
+        if key == _INDEX_KEY:
             index_until = at + ttl
         else:
             assert at + ttl <= index_until, f'the record written at {at} outlives the index'
 
     # The index: written at creation, then again only when a record would pass
     # it (here every hour and a half of use), not on each of the ten writes
-    assert sum(1 for _, key, _ in recording.puts if key == 'sessions') == 4
+    assert sum(1 for _, key, _ in recording.puts if key == _INDEX_KEY) == 4
+
+
+def test_state_keys_are_named_by_the_provider():
+    """Every key the state backend writes starts with its provider: the scope's pool is shared by every node."""
+    assert _INDEX_KEY == 'memory_persistent.sessions'
+    assert _session_key('s1') == 'memory_persistent.session:s1'
 
 
 # ---------------------------------------------------------------------------

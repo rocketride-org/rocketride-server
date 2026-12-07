@@ -31,6 +31,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import create_engine, make_url, text
 from sqlalchemy.exc import OperationalError, ProgrammingError
+from sqlalchemy.pool import NullPool
 
 from ai.common.database.db_global_base import DatabaseGlobalBase
 from ai.common.database.sql_safety import is_sql_safe
@@ -99,6 +100,23 @@ def _global(engine):
     return glb
 
 
+@contextmanager
+def _block(glb):
+    """Run the read-only block on a connection of the global's engine, as a pipe runs it on its own.
+
+    The block takes the pipe's connection and gives it back when it ends; the connection lives on after it, so
+    what these tests assert about "after the block" is what the pipe's next statement gets.
+
+    Args:
+        glb: The global whose ``read_only_connection`` runs.
+
+    Yields:
+        The read-only connection.
+    """
+    with glb.engine.connect() as conn, glb.read_only_connection(conn) as read_only:
+        yield read_only
+
+
 # ---------------------------------------------------------------------------
 # SQLite: always run
 # ---------------------------------------------------------------------------
@@ -135,10 +153,10 @@ def test_sqlite_reads_and_refuses_writes(sqlite_global):
     Args:
         sqlite_global: A global on an in-memory SQLite database with table ``t``, from the ``sqlite_global`` fixture.
     """
-    with sqlite_global.read_only_connection() as conn:
+    with _block(sqlite_global) as conn:
         assert conn.exec_driver_sql('SELECT count(*) FROM t').scalar() == 2
     with pytest.raises(OperationalError, match='readonly'):
-        with sqlite_global.read_only_connection() as conn:
+        with _block(sqlite_global) as conn:
             conn.exec_driver_sql('DELETE FROM t')
     assert _count(sqlite_global.engine) == 2
 
@@ -151,19 +169,19 @@ def test_sqlite_refuses_a_chain(sqlite_global):
     """
     # Python 3.10 raises sqlite3.Warning, which SQLAlchemy does not wrap; 3.11 and later raise ProgrammingError
     with pytest.raises((ProgrammingError, sqlite3.Warning), match='one statement'):
-        with sqlite_global.read_only_connection() as conn:
+        with _block(sqlite_global) as conn:
             conn.exec_driver_sql('PRAGMA query_only = OFF; DELETE FROM t')
     assert _count(sqlite_global.engine) == 2
 
 
 def test_sqlite_connection_is_writable_again_after_the_block(sqlite_global):
-    """The pooled connection goes back read-write, also after a refused write.
+    """The connection is read-write again for its next statement, also after a refused write.
 
     Args:
         sqlite_global: A global on an in-memory SQLite database with table ``t``, from the ``sqlite_global`` fixture.
     """
     with pytest.raises(OperationalError):
-        with sqlite_global.read_only_connection() as conn:
+        with _block(sqlite_global) as conn:
             conn.exec_driver_sql('INSERT INTO t VALUES (3)')
     with sqlite_global.engine.begin() as conn:
         conn.exec_driver_sql('INSERT INTO t VALUES (3)')
@@ -178,7 +196,7 @@ def test_sqlite_query_only_set_before_the_block_stays_on(sqlite_global):
     """
     with sqlite_global.engine.connect() as conn:
         conn.exec_driver_sql('PRAGMA query_only = ON')
-    with sqlite_global.read_only_connection() as conn:
+    with _block(sqlite_global) as conn:
         conn.exec_driver_sql('SELECT 1')
     with sqlite_global.engine.connect() as conn:
         assert conn.exec_driver_sql('PRAGMA query_only').scalar() == 1
@@ -196,19 +214,18 @@ def test_generated_query_paths_use_the_read_only_connection(sqlite_global):
 
     assert inst._executeSQLQuery('SELECT id FROM t ORDER BY id') == [{'id': 1}, {'id': 2}]
     assert inst._executeSQLQuery('DELETE FROM t') is None
-    ok, _message = sqlite_global._validateQuery('SELECT id FROM t')
-    assert ok
+    assert inst._explain('SELECT id FROM t') == (True, '')
     assert _count(sqlite_global.engine) == 2
 
 
 def test_an_unknown_dialect_runs_nothing():
     """A dialect without a read-only mode fails closed instead of running the query unprotected."""
-    connected = []
-    engine = SimpleNamespace(dialect=SimpleNamespace(name='oracle'), connect=lambda: connected.append(True))
+    conn = _RecordingConnection()
+    conn.dialect.name = 'oracle'
     with pytest.raises(RuntimeError, match='No read-only mode for the oracle dialect'):
-        with _global(engine).read_only_connection():
+        with _global(None).read_only_connection(conn):
             pass
-    assert connected == []
+    assert conn.statements == []
 
 
 # What _RecordingConnection records for a rollback, among the statements
@@ -226,10 +243,31 @@ class _RecordingConnection:
             session: What a read of the session's settings returns before the block.
             version: The server version the dialect reports.
         """
-        self.dialect = SimpleNamespace(is_mariadb=is_mariadb, server_version_info=version)
+        self.dialect = SimpleNamespace(name='', is_mariadb=is_mariadb, server_version_info=version)
         self.session = session
         self.statements = []
         self.invalidated = False
+        self.options = {}
+
+    def get_execution_options(self):
+        """Return the connection's execution options, as SQLAlchemy's does.
+
+        Returns:
+            A copy of the options.
+        """
+        return dict(self.options)
+
+    def execution_options(self, **options):
+        """Change the options in place, as SQLAlchemy 2's ``Connection.execution_options`` does.
+
+        Args:
+            **options: The options to set.
+
+        Returns:
+            The connection.
+        """
+        self.options.update(options)
+        return self
 
     def exec_driver_sql(self, statement):
         """Record ``statement``.
@@ -256,7 +294,7 @@ def _engine_with(dialect, conn):
     """Return an engine stand-in of ``dialect`` that hands out ``conn``.
 
     Args:
-        dialect: The dialect name the engine reports.
+        dialect: The dialect name the engine and its connection report.
         conn: The one connection.
 
     Returns:
@@ -268,6 +306,8 @@ def _engine_with(dialect, conn):
         """Hand out the one connection."""
         yield conn
 
+    # The block reads the dialect off the connection it is handed
+    conn.dialect.name = dialect
     return SimpleNamespace(dialect=SimpleNamespace(name=dialect), connect=connect)
 
 
@@ -291,7 +331,7 @@ def test_a_mariadb_url_gets_the_mysql_read_only_session(dialect, is_mariadb, ver
         value: The time limit the block sets, in that variable's unit.
     """
     conn = _RecordingConnection(is_mariadb, version=version)
-    with _global(_engine_with(dialect, conn)).read_only_connection():
+    with _block(_global(_engine_with(dialect, conn))):
         pass
 
     assert conn.statements == [
@@ -333,7 +373,7 @@ def test_the_lookup_transaction_ends_before_the_read_only_statements(dialect, lo
         end: The statements that give the session back its settings.
     """
     conn = _RecordingConnection()
-    with _global(_engine_with(dialect, conn)).read_only_connection() as block:
+    with _block(_global(_engine_with(dialect, conn))) as block:
         block.exec_driver_sql('SELECT 1')
 
     assert conn.statements == [*lookup, _ROLLBACK, *begin, 'SELECT 1', _ROLLBACK, *end, _ROLLBACK]
@@ -355,7 +395,7 @@ def test_the_session_gets_back_what_it_had_not_the_defaults(dialect, session, en
         end: The statements that give the session back its settings.
     """
     conn = _RecordingConnection(session=session)
-    with _global(_engine_with(dialect, conn)).read_only_connection():
+    with _block(_global(_engine_with(dialect, conn))):
         pass
 
     assert conn.statements[-len(end) - 1 :] == [*end, _ROLLBACK]
@@ -392,7 +432,7 @@ def test_a_session_changed_half_way_gets_its_settings_back():
     """If the second read-only statement fails, the first is still undone before the connection goes back."""
     conn = _FailingConnection('SET SESSION max_execution_time = 2000')
     with pytest.raises(OperationalError, match='connection lost'):
-        with _global(_engine_with('mysql', conn)).read_only_connection():
+        with _block(_global(_engine_with('mysql', conn))):
             pass
 
     assert conn.statements == [
@@ -409,7 +449,7 @@ def test_a_session_changed_half_way_gets_its_settings_back():
 
 
 def test_a_connection_whose_reset_fails_is_discarded(monkeypatch):
-    """If the session cannot be made read-write again, it must not go back to the pool.
+    """If the session cannot be made read-write again, the pipe's next statement must not run on it.
 
     Args:
         monkeypatch: pytest's ``monkeypatch`` fixture.
@@ -417,7 +457,7 @@ def test_a_connection_whose_reset_fails_is_discarded(monkeypatch):
     conn = _FailingConnection('PRAGMA query_only = OFF')
     warnings = []
     monkeypatch.setattr('ai.common.database.db_global_base.warning', warnings.append)
-    with _global(_engine_with('sqlite', conn)).read_only_connection():
+    with _block(_global(_engine_with('sqlite', conn))):
         pass
 
     assert conn.statements == [
@@ -429,6 +469,43 @@ def test_a_connection_whose_reset_fails_is_discarded(monkeypatch):
     ]
     assert conn.invalidated
     assert 'discarding it' in warnings[0]
+
+
+def test_the_clickhouse_settings_do_not_outlive_the_block(monkeypatch):
+    """The per-query settings ClickHouse's block puts on the connection are gone when the block ends.
+
+    SQLAlchemy changes a connection's execution options in place, and the pipe runs its later statements (an
+    ``execute`` the caller wrote) on the same connection, so ``readonly=1`` must not stay behind on it.
+
+    Args:
+        monkeypatch: pytest's ``monkeypatch`` fixture.
+    """
+    conn = _RecordingConnection()
+    conn.options = {'stream_results': True}
+    glb = _global(_engine_with('clickhouse', conn))
+    monkeypatch.setattr(glb, '_clickhouse_read_settings', lambda c, timeout: {'readonly': 1, 'max_execution_time': 2})
+
+    with _block(glb) as block:
+        assert block.get_execution_options()['settings'] == {'readonly': 1, 'max_execution_time': 2}
+
+    assert conn.get_execution_options().get('settings') is None
+    assert conn.get_execution_options()['stream_results'] is True
+
+
+def test_a_block_that_changes_no_option_sets_none(monkeypatch):
+    """Only an option the block changed is set back, so a dialect that sets none is left untouched.
+
+    Args:
+        monkeypatch: pytest's ``monkeypatch`` fixture.
+    """
+    conn = _RecordingConnection()
+    calls = []
+    monkeypatch.setattr(conn, 'execution_options', lambda **options: calls.append(options))
+
+    with _block(_global(_engine_with('mysql', conn))):
+        pass
+
+    assert calls == []
 
 
 # ---------------------------------------------------------------------------
@@ -547,7 +624,7 @@ def test_live_server_reads_inside_the_block(live):
         live: ``(global, table, case)`` for one live server, from the ``live`` fixture.
     """
     glb, table, _case = live
-    with glb.read_only_connection() as conn:
+    with _block(glb) as conn:
         assert conn.execute(text(f'SELECT count(*) FROM {table}')).scalar() == 0
 
 
@@ -571,7 +648,7 @@ def test_live_server_refuses_every_write(live):
     """
     glb, table, case = live
     for statement, refusal in case['refused']:
-        with pytest.raises(Exception, match=refusal), glb.read_only_connection() as conn:
+        with pytest.raises(Exception, match=refusal), _block(glb) as conn:
             conn.execute(text(statement.format(t=table))).fetchall()
     with glb.engine.connect() as conn:
         assert conn.exec_driver_sql(f'SELECT count(*) FROM {table}').scalar() == 0
@@ -616,7 +693,7 @@ def test_live_a_lookup_that_reads_a_table_leaves_the_write_refused(live, monkeyp
     monkeypatch.setattr(glb, name, lookup_reading_a_table)
     statement, refusal = case['refused'][0]
     with pytest.raises(Exception, match=refusal):
-        with glb.read_only_connection() as conn:
+        with _block(glb) as conn:
             conn.execute(text(statement.format(t=table)))
 
 
@@ -631,7 +708,7 @@ def test_live_postgres_chain_needs_the_shape_check(live):
         pytest.skip('this driver refuses a ;-chain: see the refused statements')
     chain = f'COMMIT; INSERT INTO {table} VALUES (9)'
     assert not is_sql_safe(chain)
-    with glb.read_only_connection() as conn:
+    with _block(glb) as conn:
         conn.execute(text(chain))
     with glb.engine.connect() as conn:
         assert conn.exec_driver_sql(f'SELECT count(*) FROM {table}').scalar() == 1
@@ -666,7 +743,7 @@ def test_live_postgres_reads_a_chain_where_a_misread_quote_would_hide_it(live, c
         # The one pooled connection keeps this for the block below
         conn.exec_driver_sql(f'SET standard_conforming_strings = {conforming}')
         conn.commit()
-    with glb.read_only_connection() as conn:
+    with _block(glb) as conn:
         conn.execute(text(statement))
     with glb.engine.connect() as conn:
         assert conn.exec_driver_sql(f'SELECT count(*) FROM {table}').scalar() == 1
@@ -687,7 +764,7 @@ def test_live_postgres_fails_a_backtick_before_anything_after_it_runs(live):
     chain = f'SELECT 1 ` 2; COMMIT; INSERT INTO {table} VALUES (9); SELECT ` 3'
     assert is_sql_safe(chain)
     with pytest.raises(Exception, match='operator does not exist'):
-        with glb.read_only_connection() as conn:
+        with _block(glb) as conn:
             conn.execute(text(chain))
     with glb.engine.connect() as conn:
         assert conn.exec_driver_sql(f'SELECT count(*) FROM {table}').scalar() == 0
@@ -707,7 +784,7 @@ def test_live_postgres_chain_of_reads_lifts_the_time_limit(live):
     chain = f"SELECT 1; SELECT set_config('statement_timeout', '0', false); SELECT pg_sleep({sleep})"
     assert not is_sql_safe(chain)
     start = time.monotonic()
-    with glb.read_only_connection() as conn:
+    with _block(glb) as conn:
         conn.execute(text(chain))
     # Well past the limit, which would have stopped the sleep; not >= sleep, as the clocks tick in ~16 ms steps
     assert time.monotonic() - start > glb.READ_QUERY_TIMEOUT + 1
@@ -722,7 +799,7 @@ def test_live_server_stops_a_long_query(live):
     glb, _table, case = live
     start = time.monotonic()
     with pytest.raises(Exception, match=case['slow_error']):
-        with glb.read_only_connection() as conn:
+        with _block(glb) as conn:
             conn.execute(text(case['slow'])).fetchall()
     assert glb.READ_QUERY_TIMEOUT - 1 < time.monotonic() - start < glb.READ_QUERY_TIMEOUT + 10
 
@@ -736,7 +813,7 @@ def test_live_connection_is_ordinary_again_after_the_block(live):
     glb, table, case = live
     statement, refusal = case['refused'][0]
     with pytest.raises(Exception, match=refusal):
-        with glb.read_only_connection() as conn:
+        with _block(glb) as conn:
             conn.execute(text(statement.format(t=table)))
     with glb.engine.begin() as conn:
         conn.exec_driver_sql(f'INSERT INTO {table} VALUES (1)')
@@ -757,7 +834,8 @@ def test_live_explain_check_stops_near_the_limit(live):
     if not case['slow_explain']:
         pytest.skip('this server plans the slow query without running it')
     start = time.monotonic()
-    ok, message = glb._validateQuery(case['slow_explain'])
+    with glb.engine.connect() as conn:
+        ok, message = glb._validateQuery(conn, case['slow_explain'])
     elapsed = time.monotonic() - start
     if glb.engine.dialect.is_mariadb:
         # MariaDB plans it without running the subquery
@@ -808,7 +886,7 @@ def test_live_a_strict_session_comes_back_as_it_was(live):
     strict, read, expected, undo = _STRICT_SESSION[server]
     try:
         _run_all(glb.engine, strict)
-        with glb.read_only_connection() as conn:
+        with _block(glb) as conn:
             conn.execute(text('SELECT 1')).fetchall()
         with glb.engine.connect() as conn:
             assert tuple(conn.exec_driver_sql(read).one()) == expected
@@ -1006,12 +1084,12 @@ def test_live_clickhouse_profiles_run_read_only(monkeypatch, profile, limit, war
             pytest.skip(f'The DSN user cannot create a user and let it write: {error}')
         engine = create_engine(make_url(dsn).set(username=user, password=password))
         glb = _global(engine)
-        with glb.read_only_connection() as conn:
+        with _block(glb) as conn:
             row = conn.exec_driver_sql("SELECT getSetting('readonly'), getSetting('max_execution_time')").one()
         assert int(row[0]) >= 1
         assert float(row[1]) == limit
         assert len(warnings) == (1 if warns else 0)
-        with pytest.raises(Exception, match='readonly mode'), glb.read_only_connection() as conn:
+        with pytest.raises(Exception, match='readonly mode'), _block(glb) as conn:
             conn.exec_driver_sql(f'CREATE TABLE {user}_t (id Int32) ENGINE = Memory')
     finally:
         if engine is not None:
@@ -1045,17 +1123,24 @@ def _instance_over(exc):
     """
 
     @contextmanager
-    def read_only_connection():
-        """Yield a connection whose ``execute`` raises ``exc``."""
+    def read_only_connection(conn):
+        """Yield a connection whose ``execute`` and ``exec_driver_sql`` raise ``exc``.
+
+        Args:
+            conn: The pipe's connection; not used.
+        """
 
         def fail(*_args, **_kwargs):
             """Raise ``exc``."""
             raise exc
 
-        yield SimpleNamespace(execute=fail)
+        yield SimpleNamespace(execute=fail, exec_driver_sql=fail, dialect=SimpleNamespace(name='sqlite'))
 
+    # The pipe's own connection is real (an in-memory SQLite that pools nothing); the block handed it fails
     inst = _Instance.__new__(_Instance)
-    inst.IGlobal = SimpleNamespace(read_only_connection=read_only_connection)
+    inst.IGlobal = SimpleNamespace(
+        read_only_connection=read_only_connection, engine=create_engine('sqlite://', poolclass=NullPool)
+    )
     return inst
 
 

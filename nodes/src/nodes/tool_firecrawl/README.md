@@ -34,120 +34,68 @@ object. This lets the agent distinguish an empty successful map from a failed re
 
 ## Configuration
 
-The node has one operational setting: the API key. There are no per-call service defaults
-to tune; choose the scrape format in the individual `scrape_url` call.
-
-### API Key
-
-Provide a non-empty key before starting the pipeline. Startup fails if it is absent, and
-the configured key is the only credential source used by this node.
+The node has no settings of its own: its one requirement is a Firecrawl connection (see
+Authentication). There are no per-call service defaults to tune; choose the scrape format
+in the individual `scrape_url` call.
 
 ## Authentication
 
-Set **API Key** to a Firecrawl API key. The key is passed when the node creates its
-`FirecrawlApp` client.
+The node has no `apikey` field and holds no key. Its service declares a `firecrawl`
+credential, so the key is the one held by an **Agent Connections** connection of the
+Firecrawl type: add one in Settings → Agent Connections with your Firecrawl API key, then
+choose it for the node (for yourself, your team or the workspace). The node reaches
+Firecrawl through the egress proxy, which writes the connection's key into each request;
+the node's requests carry no key. A pipeline started with no connection chosen for the
+node is refused with `TASK_AUTH_REQUIRED` naming the node ("no connection chosen"). A pipe
+saved before connections existed still opens: the `apikey` it stored is dropped when it
+is converted.
+
+A request the egress proxy refuses itself (a path or method the connection does not allow, a private address the server does not reach) fails as `Firecrawl request refused by the egress proxy: <reason>`, the proxy's own sentence, which names the connection's type and what was refused, never the key or the proxy's address. Any other failure is the provider's.
 
 ## Notes
 
+### Requests
+
+The node sends `POST /v2/scrape` and `POST /v2/map` itself, with the body the
+firecrawl-py SDK sent for a plain `scrape(url)` and `map(url)` (the URL alone; the SDK's
+`origin` attribution is not sent); it no longer uses the SDK. Each request waits at most 10
+seconds to connect and at most 300 seconds for each read (a limit on silence, not on the
+whole answer), where the SDK set no limit. As the SDK did, the node
+tries a request up to three times on a 502 or a connection failure, and re-sends a scrape
+while Firecrawl answers that the document keeps processing (at most five times and 20
+minutes). Unlike the SDK, the node follows no redirect: a 3xx answer is raised as an error.
+
+### Metadata
+
+A scrape's `metadata` is returned as Firecrawl sends it, with its camelCase names given
+the snake_case names the SDK used and its empty values dropped. The SDK also checked it
+against its model, coercing a value of the wrong type or keeping a payload it could not
+parse unchecked; the node checks nothing, so each value is the API's own.
+
 ### Retry behavior
 
-The wrapper retries a matching rate-limit error indefinitely, waiting five seconds each
-time. Recognized 5xx errors retry at most five times with the same delay; other errors
-propagate immediately.
+A rate-limit answer (HTTP 429) is tried at most five times: before each retry the node
+waits what the answer's `Retry-After` asks, at most 60 seconds, or five seconds without
+one; the fifth 429 is raised with Firecrawl's message. Server errors (HTTP 5xx) retry at
+most five times, five seconds apart; within each of those six operations a 502 or a
+transport error is re-sent up to three times (0.5 s, then 1 s apart), so a persistent 502
+sends up to 18 requests in all. Other errors, such as 402 Payment Required, propagate
+immediately with Firecrawl's message.
 
 ## Upstream docs
 
 - [Firecrawl documentation](https://docs.firecrawl.dev)
-
-<!-- Legacy pre-schema prose retained below only while the generated documentation is preserved. -->
-
-### What it does
-
-Gives an agent the ability to scrape web pages and map website structures using the
-Firecrawl API. Useful for agents that need to read live web content or discover URLs
-across a site.
-
-Uses the **firecrawl-py** SDK (`FirecrawlApp`). The client is created once when the
-pipeline starts; a non-empty `apikey` is required or startup fails.
-
-All Firecrawl calls are wrapped with automatic retry handling: rate-limit responses
-(HTTP 429) are retried indefinitely with a 5-second sleep between attempts, and server
-errors (HTTP 5xx) are retried up to 5 times with the same delay before the error is
-raised.
-
----
-
-### Configuration
-
-
-| Field | Type | Description |
-|---|---|---|
-| `apikey` | string | Default empty. Firecrawl API key |
-
-
-The node ships a single `default` profile. It has no lanes; it registers as a tool
-provider and is invoked by an agent node, not wired into data lanes.
-
----
-
-### Available tools
-
-Tools are registered under the `firecrawl` prefix.
-
-### scrape_url
-
-Scrape a single web page and return its content.
-
-
-| Tool | Description |
-|---|---|---|
-| `scrape_url` | Scrape a single web page and return its content. |
-| `map_url` | Map a website's structure and return all discovered URLs. |
-
-
-Returns `{ success, content, metadata }`. If the requested format is unavailable in the
-Firecrawl response, the node falls back to `markdown` content; non-string content is
-JSON-encoded.
-
-### map_url
-
-Map a website's structure and return all discovered URLs.
-
-| Parameter | Required | Description       |
-|-----------|----------|-------------------|
-| `url`     | yes      | Root URL to map   |
-
-Returns `{ success, links }` where `links` is an array of discovered URL strings.
-
----
-
-### Authentication
-
-Set `apikey` to a Firecrawl API key (created at [firecrawl.dev](https://www.firecrawl.dev)).
-The key is passed directly to `FirecrawlApp`, no other credentials are needed.
-
----
-
-### Upstream docs
-
-- [Firecrawl documentation](https://docs.firecrawl.dev)
-
----
-
--->
 
 <!-- ROCKETRIDE:GENERATED:PARAMS START -->
 <!-- Generated by nodes:docs-generate. Do not edit by hand. -->
 
 ## Schema
 
-| Field | Type | Description | Default |
-|---|---|---|---|
-| `tool_firecrawl.apikey` | `string` | **API Key**<br/>Firecrawl API key | `""` |
+_No configuration fields._
 
 ## Dependencies
 
-- `firecrawl-py`
+- `httpx`
 
 ## Source
 

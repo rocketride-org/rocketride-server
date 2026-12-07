@@ -26,6 +26,11 @@ Perplexity AI node for the RocketRide Data Toolchain.
 
 This node provides access to Perplexity AI's advanced language models
 including sonar models with real-time web search capabilities.
+
+The node reaches Perplexity through the egress proxy, on the connection its
+caller's levels chose (its service declares a ``perplexity`` credential): the
+client is aimed at the connection's proxy URL with a placeholder key, and the
+proxy writes the connection's own key into each request.
 """
 
 import os
@@ -39,40 +44,50 @@ depends(requirements)
 from typing import Any, Dict
 from ai.common.schema import Answer, Question
 from ai.common.chat import ChatBase, UNBOUND_MODEL
+from ai.common.egress_chat import EgressChat
 from ai.common.llm_adapter import report_usage_metadata
 from ai.common.validation import validate_prompt
+from ai.egress.client import Credential
 from langchain_openai import ChatOpenAI
 
 
-class Chat(ChatBase):
+class Chat(EgressChat, ChatBase):
     """
     Perplexity AI chat node with search-enhanced language models.
+
+    One ``ChatOpenAI`` aimed at the egress proxy for the node's connection.
+    The chat holds no key: the proxy writes the connection's own in.
     """
 
     _llm: ChatOpenAI
 
-    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any]):
+    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any], credential: Credential):
         """
         Initialize the Perplexity AI node.
+
+        Args:
+            provider: The node's logical type.
+            connConfig: The control's resolved configuration.
+            bag: The endpoint bag.
+            credential: The node's connection at the egress proxy
+                (``self.server.credential()`` in the IGlobal); its ``url`` is
+                Perplexity's API base (the type has no clientBase).
         """
         # Init the base
         super().__init__(provider, connConfig, bag)
 
-        # Get the node configuration
-        config = self._config
+        # The client sends to the proxy's URL for the connection, through the
+        # two httpx clients EgressChat builds; the SDK requires a key, so it
+        # gets a placeholder, which the proxy replaces with the connection's own
+        self._egress_begin(credential)
 
-        # Get the API key
-        apikey = config.get('apikey')
-
-        # Initialize the language model with Perplexity API settings: one for
-        # every call, each request binds its model, max_tokens and the timeout
-        # its model needs
+        # Initialize the language model on the connection: one for every call,
+        # each request binds its model, max_tokens and the timeout its model needs
         self._llm = ChatOpenAI(
             model=UNBOUND_MODEL,
-            api_key=apikey,
-            base_url='https://api.perplexity.ai',
             temperature=0,
             max_retries=0,  # We handle retries ourselves
+            **self._chat_openai_kwargs(),
         )
 
     def call_kwargs(self) -> Dict[str, Any]:
@@ -128,7 +143,7 @@ class Chat(ChatBase):
 
         # Authentication errors
         if any(phrase in error_lower for phrase in ['unauthorized', 'invalid api key', 'authentication']):
-            return 'Authentication failed. Please check your Perplexity API key in the node settings.'
+            return "Authentication failed. Please check the API key of the node's Perplexity connection in Agent Connections."
 
         # Rate limiting
         if any(phrase in error_lower for phrase in ['rate limit', 'too many requests', '429']):
@@ -209,8 +224,8 @@ class Chat(ChatBase):
                 results = llm.invoke(prompt)
 
                 # This override bypasses LangChainAdapter.collect(), the capture point that
-                # meters every other provider, so report from here or the call bills zero.
-                report_usage_metadata(getattr(results, 'usage_metadata', None), llm)
+                # meters every other provider, so report from here or the call is not counted.
+                report_usage_metadata(getattr(results, 'usage_metadata', None), llm, provider=self.usage_provider)
 
                 # Create and return the answer
                 answer = Answer(expectJson=question.expectJson)

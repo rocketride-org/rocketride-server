@@ -42,9 +42,10 @@ import logging
 import os
 from typing import Any, Dict, List, Optional, Tuple
 
-from ai.web.metrics import metrics
+from ai.web.metrics import _metrics  # the engine's own reference, never the public name (R389)
 from ai.common.utils.image_utils import image_to_bytes
 from ..base import BaseLoader, get_model_server_address, ModelClient
+from ..shared import NO_LOCK, SharedModel, acquire
 
 logger = logging.getLogger('rocketlib.models.pose')
 
@@ -346,6 +347,10 @@ class PoseEstimatorLoader(BaseLoader):
 class PoseEstimator:
     """User-facing pose estimator. Model server when --modelserver is set, else local."""
 
+    # Its use of the shared local weights, and their inference lock (none under a model server)
+    _shared: Optional[SharedModel] = None
+    lock: Any = NO_LOCK
+
     def __init__(
         self,
         mode: str = DEFAULT_MODE,
@@ -381,9 +386,16 @@ class PoseEstimator:
             self._metadata = self._client.metadata
         else:
             self._client = None
-            self._bundle, self._metadata, _ = PoseEstimatorLoader.load(
-                model_name, mode=self.mode, device=device if device != 'server' else None, **kwargs
+            self._shared = acquire(
+                PoseEstimatorLoader,
+                model_name,
+                mode=self.mode,
+                device=device if device != 'server' else None,
+                **kwargs,
+                owner=self,
             )
+            self._bundle, self._metadata = self._shared.model, self._shared.metadata
+            self.lock = self._shared.lock
 
     def estimate(
         self, image: Any, threshold: Optional[float] = None, max_persons: Optional[int] = None
@@ -403,7 +415,7 @@ class PoseEstimator:
 
         threshold = self.threshold if threshold is None else threshold
         max_persons = self.max_persons if max_persons is None else max_persons
-        metrics.counter('gpu_inference_count', 1)
+        _metrics._count_engine('gpu_inference_count', 1)
 
         from PIL import Image
         from ai.common.image.dense_resize import resize_for_inference
@@ -480,6 +492,10 @@ class PoseEstimator:
         Returns:
             None.
         """
+        # This facade no longer uses the shared local weights
+        if self._shared is not None:
+            self._shared.release()
+            self._shared = None
         if self._client is not None:
             try:
                 self._client.disconnect()

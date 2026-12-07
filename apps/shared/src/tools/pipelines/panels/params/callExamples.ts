@@ -32,8 +32,10 @@
  */
 
 import type { ServiceParamDescriptor } from 'rocketride';
+import { getAtPath } from 'shell';
 
-import { getAtPath } from '../../../../components/node-config/model';
+import { callBodyOf } from './callBody';
+import type { ICallBody } from './callBody';
 
 // =============================================================================
 // Types
@@ -70,6 +72,8 @@ export interface IBuildCallExamplesParams {
 	host?: string;
 	/** The account key the HTTP example's Authorization header shows; `rr_...` when absent. */
 	apiKey?: string;
+	/** The HTTP example's body, derived from the lanes the source accepts (callBody.ts); raw bytes when absent. */
+	body?: ICallBody;
 }
 
 // =============================================================================
@@ -143,6 +147,28 @@ export function pipelineExampleParams(parameters: Record<string, string> | undef
 		out.push({ name, value: descriptor ? exampleValue(descriptor, getAtPath(component?.config ?? {}, descriptor.field)) : 'value' });
 	}
 	return out;
+}
+
+/**
+ * The providers whose parameter descriptors the examples need: those of the
+ * components a pipeline's `parameters` map targets, each once, in map order.
+ * A host that holds only the summary catalog reads these in full.
+ *
+ * @param parameters - The pipeline's `parameters` map.
+ * @param components - The pipeline's components (id, provider).
+ * @returns The providers; a target naming no component contributes none.
+ */
+export function paramTargetProviders(parameters: Record<string, string> | undefined, components: ReadonlyArray<IExampleComponent | null | undefined>): string[] {
+	// Step 1: each target's node id is the part before its first dot
+	const providers: string[] = [];
+	for (const target of Object.values(parameters ?? {})) {
+		const nodeId = target.split('.')[0];
+
+		// Step 2: that node's provider, once
+		const provider = components.find((c) => c?.id === nodeId)?.provider;
+		if (provider && !providers.includes(provider)) providers.push(provider);
+	}
+	return providers;
 }
 
 /**
@@ -226,7 +252,9 @@ function pyParams(params: ICallExampleParam[]): string {
  * @param input - {@link IBuildCallExamplesParams}.
  * @returns One code block per tab.
  */
-export function buildCallExamples({ address, params, host, apiKey }: IBuildCallExamplesParams): Record<CallExampleTabId, string> {
+export function buildCallExamples({ address, params, host, apiKey, body }: IBuildCallExamplesParams): Record<CallExampleTabId, string> {
+	// The SDK calls, one per language: submit() names the address, passes the
+	// params and sends the input as bytes
 	const js = [
 		`const { RocketRideClient } = require('rocketride');`,
 		`const client = new RocketRideClient({ uri, apiKey });`,
@@ -254,14 +282,17 @@ export function buildCallExamples({ address, params, host, apiKey }: IBuildCallE
 		`    data=input_bytes,`,
 		`)`,
 	].join('\n');
+	// The HTTP door: params on the query string, and the body the source
+	// accepts (its Content-Type picks the lane it is delivered on)
 	const query = params.map((p) => `${encodeURIComponent(p.name)}=${encodeURIComponent(String(p.value))}`).join('&');
+	const request = body ?? callBodyOf(undefined);
 	const http = [
 		`# The HTTP door: the dotted address in one path segment, params on the query string (plan 3.5)`,
 		`POST ${(host || HOST_PLACEHOLDER).replace(/\/+$/, '')}/webhook/${address}${query ? `?${query}` : ''}`,
 		`Authorization: Bearer ${apiKey || 'rr_...'}`,
-		`Content-Type: application/octet-stream`,
+		`Content-Type: ${request.contentType}`,
 		``,
-		`<binary request body>`,
+		request.body,
 	].join('\n');
 	return { javascript: js, typescript: ts, python: py, http };
 }

@@ -125,7 +125,140 @@ Error IFilterInstance::open(Entry &entry) noexcept {
 
 //-------------------------------------------------------------------------
 /// @details
-///		This function close the object if it is open.
+///		Ask to cancel the request. A compare-and-swap on the one state
+///		word: it sets REQUEST_CANCELLED only while REQUEST_CLOSING is
+///		clear, so it can never interleave with beginClosePass()
+///	@returns
+///		true when the request is cancelled, false when the close pass
+///		has begun and the cancel is too late
+//-------------------------------------------------------------------------
+bool IFilterInstance::requestCancel() noexcept {
+    // Read the word once; a failed exchange below reloads it
+    auto state = requestState.load(std::memory_order_acquire);
+    for (;;) {
+        // An earlier cancel was accepted: the request stands cancelled,
+        // so this one is answered the same way
+        if (state & REQUEST_CANCELLED) return true;
+
+        // The close pass has begun: the command is complete and its real
+        // result will be returned, so the cancel is refused
+        if (state & REQUEST_CLOSING) return false;
+
+        // Neither: set the bit, unless the close pass began since the read
+        // (the exchange then fails, reloads the word and the loop decides
+        // again on what it now holds)
+        if (requestState.compare_exchange_weak(state, state | REQUEST_CANCELLED,
+                                               std::memory_order_acq_rel,
+                                               std::memory_order_acquire))
+            return true;
+    }
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Whether a cancel was accepted. Read at every node boundary by
+///		Binder::callMethods: a relaxed load, as the boundary is the only
+///		place it is acted on
+//-------------------------------------------------------------------------
+bool IFilterInstance::isCancelled() const noexcept {
+    return requestState.load(std::memory_order_relaxed) & REQUEST_CANCELLED;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Mark the close pass begun. One fetch_or on the state word: every
+///		requestCancel() is ordered against it, so a cancel accepted before
+///		it is reported here and one after it sees REQUEST_CLOSING
+///	@returns
+///		true when a cancel was accepted before the close pass began
+//-------------------------------------------------------------------------
+bool IFilterInstance::beginClosePass() noexcept {
+    return requestState.fetch_or(REQUEST_CLOSING, std::memory_order_acq_rel) &
+           REQUEST_CANCELLED;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Clear the cancel state: a cancel belongs to the request that asked
+///		for it, never to the next holder of the slot
+//-------------------------------------------------------------------------
+void IFilterInstance::resetRequestState() noexcept {
+    requestState.store(0, std::memory_order_release);
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Record a binding putPipe()'s pass could not end, and whether any is
+///		recorded (third round, item 2)
+//-------------------------------------------------------------------------
+void IFilterInstance::deferEnd(const ServiceInstance &heldInstance,
+                               uint64_t heldGeneration,
+                               std::shared_ptr<const Text> heldBinding) noexcept {
+    std::lock_guard guard(unendedLock);
+    unended.push_back(Unended{heldInstance, heldGeneration, _mv(heldBinding)});
+}
+
+bool IFilterInstance::hasUnended() noexcept {
+    std::lock_guard guard(unendedLock);
+    return !unended.empty();
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		End the bindings putPipe()'s pass could not (third round, item 2),
+///		each only if the instance still holds that generation: the build
+///		that held it has ended by now (the pipe's last call counted out),
+///		and a binding of a later generation is never ended by a stale
+///		record. Taken out under the lock, ended outside it, each inside the
+///		request's binding it was recorded with (R396): on the count-out's
+///		thread or after the pipe's binding is cleared, its endInstance's
+///		egress is still that request's, never engine-level work. A record
+///		with no binding (a pipe no caller bound) ends as engine-level work:
+///		the scope makes none current, explicitly, never whatever binding
+///		the counting-out thread holds
+///	@returns
+///		The first error
+//-------------------------------------------------------------------------
+Error IFilterInstance::endUnended() noexcept {
+    std::vector<Unended> taken;
+    _block() {
+        std::lock_guard guard(unendedLock);
+        taken.swap(unended);
+    }
+    Error ccode;
+    for (auto &held : taken) {
+        egress::BindingScope scope{held.binding};
+        if (auto rc = held.instance->releaseBindingOf(held.generation);
+            rc && !ccode)
+            ccode = rc;
+    }
+    return ccode;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Take the quarantine mark (R351 items 3 and 8). The mark is read
+///		first and the count after it: a count-out that saw the count reach
+///		zero, then stalled past the pipe's release, its next binding and
+///		that binding's own quarantine, reads that binding's mark and its
+///		late call still counted, and takes nothing. The exchange is of the
+///		generation read, so a mark taken and set again for a later binding
+///		in between is never taken for this one
+//-------------------------------------------------------------------------
+bool IFilterInstance::takeQuarantine() noexcept {
+    uint64_t mark = quarantinedGeneration.load();
+    if (!mark || inflight.load() > 0) return false;
+    if (takeQuarantineBeforeExchange) takeQuarantineBeforeExchange(*this);
+    return quarantinedGeneration.compare_exchange_strong(mark, 0);
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		This function close the object if it is open. Two passes over
+///		every node: the flush pass (closing), where a node finishes
+///		producing its output, then the close pass, where every node
+///		releases what it holds. A cancel still takes effect during the
+///		flush pass; once the close pass begins the command is complete
 //-------------------------------------------------------------------------
 Error IFilterInstance::close() noexcept {
     // If we do not have an object open, error
@@ -140,12 +273,29 @@ Error IFilterInstance::close() noexcept {
     // Call down
     Error ccode;
 
-    // Closing the object
+    // The flush pass: each node finishes producing its output. A cancel
+    // that lands before or during it stops it at the next node boundary,
+    // skipping the flushes still to come and failing the object with
+    // Ec::Cancelled (Binder::callMethods)
     ccode = Parent::closing();
 
     Entry *object = currentEntry;
 
-    // Close the object
+    // The close pass begins and the command is complete: a cancel from
+    // here on is refused as too late. A cancel accepted before now fails
+    // the object before any node's close hook runs, so none commits it;
+    // that matters when it landed in the last flush, past every node
+    // boundary that would have refused it. An error the object already
+    // carries is kept (the first error stands)
+    if (beginClosePass()) {
+        auto cancelled =
+            APERR(Ec::Cancelled, "Pipeline request cancelled", "close");
+        if (!object->objectFailed()) object->completionCode(cancelled);
+        ccode |= cancelled;
+    }
+
+    // The close pass: every node releases what it holds, cancelled or not
+    // (close is the one lane the binder never refuses)
     ccode = Parent::close() || ccode;
 
     if (m_openMode == OPEN_MODE::PIPELINE) {

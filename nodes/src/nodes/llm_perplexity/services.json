@@ -79,16 +79,10 @@
 	//		Local property definitions. The model is the selector (one branch per
 	//		model, the branch value is the model id); each branch pins its context
 	//		window and capabilities as constants, and the leaves every model shares
-	//		(credentials, generation settings) sit at the root and are stored flat.
+	//		(the generation settings) sit at the root and are stored flat.
 	//		The "custom" branch takes a model id the catalog does not list.
 	//
 	"propertyDefinitions": {
-		"llm_perplexity.apikey": {
-			"base": "llm.cloud.apikey",
-			"description": "Perplexity API key",
-			"env": "ROCKETRIDE_LLM_PERPLEXITY_APIKEY",
-			"required": true
-		},
 		"llm_perplexity.customModel": {
 			"param": true,
 			"tool": false,
@@ -184,17 +178,29 @@
 					]
 				}
 			}
-		},
-		"llm_perplexity.apikey"
+		}
 	],
+	//
+	// Optional:
+	//		The connection this node reaches Perplexity with: a keyring connection
+	//		of the shared "perplexity" type (core/services.credentials.json), which
+	//		holds the API key. The node's config names none and holds no key:
+	//		each level (a person, a team, the workspace) chooses a connection
+	//		for the node, and the egress proxy writes its key into each request.
+	//
+	"credentials": { "type": "perplexity" },
 	//
 	// Optional:
 	//		Test configuration for automated node testing. "profiles" lists
 	//		values of the "model" selector; the framework writes the selected one
-	//		at "model" and the mock credentials at their paths.
+	//		at "model". "connection" is the connection the test adds to the
+	//		keyring and chooses for the node: its secret fields, as
+	//		rrext_credentials create takes them (${NAME} reads the environment).
 	//
 	"test": {
 		"profiles": ["sonar"],
+		// A dummy key: the mocked SDK sends nothing
+		"connection": { "secretFields": { "apikey": "pplx-mock-placeholder-for-tests" } }, // gitleaks:allow
 		"outputs": ["answers"],
 		"cases": [
 			{
@@ -215,16 +221,14 @@
 				"model": "sonar-pro",
 				"modelSource": "manual",
 				"modelTotalTokens": 200000,
-				"modelOutputTokens": 8000,
-				"apikey": ""
+				"modelOutputTokens": 8000
 			},
 			"sonar": {
 				"title": "Sonar",
 				"model": "sonar",
 				"modelSource": "manual",
 				"modelTotalTokens": 127072,
-				"modelOutputTokens": 114364,
-				"apikey": ""
+				"modelOutputTokens": 114364
 			},
 			"sonar-reasoning-pro": {
 				"title": "Sonar Reasoning Pro",
@@ -232,7 +236,6 @@
 				"modelSource": "manual",
 				"modelTotalTokens": 128000,
 				"modelOutputTokens": 115200,
-				"apikey": "",
 				"capabilities": {
 					"reasoning": true
 				}
@@ -242,8 +245,7 @@
 				"model": "sonar-reasoning",
 				"modelSource": "manual",
 				"modelTotalTokens": 128000,
-				"modelOutputTokens": 4096,
-				"apikey": ""
+				"modelOutputTokens": 4096
 			},
 			"sonar-deep-research": {
 				"title": "Sonar Deep Research",
@@ -251,7 +253,6 @@
 				"modelSource": "manual",
 				"modelTotalTokens": 128000,
 				"modelOutputTokens": 115200,
-				"apikey": "",
 				"capabilities": {
 					"reasoning": true
 				}
@@ -262,13 +263,13 @@
 				"modelSource": "openrouter",
 				"modelTotalTokens": 200000,
 				"modelOutputTokens": 8000,
-				"apikey": "",
 				"capabilities": {
 					"reasoning": true
 				}
 			}
 		},
 		"dropped": [
+			"apikey",
 			"capabilities",
 			"modelSource"
 		]

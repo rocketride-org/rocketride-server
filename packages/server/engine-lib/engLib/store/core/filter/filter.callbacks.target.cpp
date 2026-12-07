@@ -69,9 +69,11 @@ std::vector<std::string> IServiceFilterInstance::cb_getControllerNodeIds(
     auto it = this->controller.find(classType);
     if (it != this->controller.end()) {
         for (auto idx : it->second) {
-            auto &filter =
-                this->endpoint->m_instanceStacks[this->pipeId][idx];
-            result.push_back(filter->pipeType.id);
+            // Copied out under the stack lock: a getPipe() on another
+            // thread may push a stack and move the stacks meanwhile
+            // (review of 262, item 1)
+            auto filter = this->endpoint->stackFilter(this->pipeId, idx);
+            if (filter) result.push_back(filter->pipeType.id);
         }
     }
     return result;
@@ -81,6 +83,13 @@ void IServiceFilterInstance::cb_control(std::string &classType,
                                         py::object &control,
                                         std::string nodeId) noexcept(false) {
     Error ccode;
+
+    // A control calls the pipe's nodes directly, not through callMethods:
+    // the thread is inside the pipe's chain while they run (R392). Through
+    // a node's handle the call is counted in flight already (BoundCall) and
+    // this mark counts nothing more; through a raw instance it is the only
+    // count putPipe can see
+    InChain inChain{pipe, InChain::Kind::Driver};
 
     // Check to make sure target mode
     if (endpoint->config.endpointMode != ENDPOINT_MODE::TARGET)
@@ -101,10 +110,11 @@ void IServiceFilterInstance::cb_control(std::string &classType,
     // ---- Targeted dispatch: if nodeId is provided, call that node directly
     if (!nodeId.empty()) {
         for (auto filterId : controls->second) {
+            // Copied out under the stack lock (see getControllerNodeIds)
             ServiceInstance filter =
-                this->endpoint->m_instanceStacks[this->pipeId][filterId];
+                this->endpoint->stackFilter(this->pipeId, filterId);
 
-            if (filter->pipeType.id != nodeId) continue;
+            if (!filter || filter->pipeType.id != nodeId) continue;
 
             // Build enter trace
             json::Value enterTrace;
@@ -148,9 +158,11 @@ void IServiceFilterInstance::cb_control(std::string &classType,
 
     // ---- Chain dispatch: walk all filters until one succeeds
     for (auto filterId : controls->second) {
-        // Get a ptr to the specified filter
+        // Get the specified filter, copied out under the stack lock (see
+        // getControllerNodeIds)
         ServiceInstance filter =
-            this->endpoint->m_instanceStacks[this->pipeId][filterId];
+            this->endpoint->stackFilter(this->pipeId, filterId);
+        if (!filter) continue;
 
         // Build enter trace if tracing is enabled
         json::Value enterTrace;
@@ -673,7 +685,19 @@ void IServiceFilterInstance::cb_writeTagEndObject() noexcept(false) {
     }
 };
 
-void IServiceFilterInstance::cb_cancel() noexcept(false) {
+//-------------------------------------------------------------------------
+/// @details
+///		Cancel the request this pipe serves, from whichever thread asks.
+///		Accepted until the pipe's close pass begins: the write in flight
+///		fails at its next node boundary with Ec::Cancelled, the flush pass
+///		stops at the next node, and the object fails before any node's
+///		close hook. Refused once the close pass has begun: the command is
+///		complete and its real result is returned
+///	@returns
+///		true when the request is cancelled, false when the cancel is too
+///		late
+//-------------------------------------------------------------------------
+bool IServiceFilterInstance::cb_cancel() noexcept(false) {
     // Check to make sure target mode
     if (endpoint->config.endpointMode != ENDPOINT_MODE::TARGET)
         throw APERR(Ec::InvalidParam,
@@ -683,10 +707,10 @@ void IServiceFilterInstance::cb_cancel() noexcept(false) {
     if (!pipe)
         throw APERR(Ec::NotOpen, "The pipe is not bound; nothing to cancel");
 
-    // One atomic store, from whichever thread asks: the write that is in
-    // flight on this pipe sees it at its next node boundary and fails with
-    // Ec::Cancelled (Binder::callMethods); close still runs afterwards
-    pipe->cancelled.store(true, std::memory_order_relaxed);
+    // One atomic exchange on the pipe's state word, ordered against the
+    // start of the close pass, so the answer is the truth: accepted means
+    // the object will not complete, refused means it closes as it would
+    return pipe->requestCancel();
 }
 
 void IServiceFilterInstance::cb_close() noexcept(false) {

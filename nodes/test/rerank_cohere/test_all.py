@@ -33,7 +33,6 @@ from __future__ import annotations
 
 import importlib
 import importlib.util
-import os
 import sys
 import types
 from contextlib import contextmanager
@@ -43,6 +42,12 @@ from unittest.mock import Mock, patch
 
 import pytest
 
+from ai.egress.client import PLACEHOLDER_KEY
+
+from test._egress import egress_credential
+
+#: The node's connection at the egress proxy, as ``self.server.credential()`` returns it.
+_CREDENTIAL = egress_credential('http://127.0.0.1:7480/h/cohere')
 
 # ---------------------------------------------------------------------------
 # Module loading helpers
@@ -159,8 +164,7 @@ _CALL = {'top_n': 3, 'model': 'rerank-english-v3.0'}
 
 
 class TestRerankClient:
-    def _make_client(self, config=None, mock_response=None):
-        config = config or {'apikey': 'test-api-key'}
+    def _make_client(self, mock_response=None):
         response = mock_response or _make_mock_rerank_response(
             [
                 {'index': 2, 'relevance_score': 0.95},
@@ -170,7 +174,7 @@ class TestRerankClient:
         )
         mock_cohere_client = _make_cohere_client_mock(response)
         with patch.object(_rerank_client_mod, 'CohereClient', return_value=mock_cohere_client):
-            client = RerankClient('rerank_cohere', config, {})
+            client = RerankClient('rerank_cohere', {}, _CREDENTIAL)
         client._client = mock_cohere_client
         return client
 
@@ -243,7 +247,7 @@ class TestRerankClient:
     def test_rerank_invalid_api_key(self):
         client = self._make_client()
         client._client.rerank.side_effect = _rerank_client_mod.UnauthorizedError('invalid key')
-        with pytest.raises(RerankAuthenticationError, match='Invalid Cohere API key'):
+        with pytest.raises(RerankAuthenticationError, match="API key of the node's Cohere connection"):
             client.rerank(query='q', documents=['d'], top_n=3, model='rerank-english-v3.0')
 
     def test_rerank_rate_limit(self):
@@ -298,23 +302,18 @@ class TestRerankClient:
         )
         assert len(results) == 0
 
-    def test_missing_api_key_raises(self):
-        config = {'apikey': ''}
-        with pytest.raises(ValueError, match='Cohere API key is required'):
-            with patch.object(_rerank_client_mod, 'CohereClient'):
-                RerankClient('rerank_cohere', config, {})
-
-    def test_whitespace_api_key_raises(self):
-        config = {'apikey': '   '}
-        with pytest.raises(ValueError, match='Cohere API key is required'):
-            with patch.object(_rerank_client_mod, 'CohereClient'):
-                RerankClient('rerank_cohere', config, {})
-
-    def test_api_key_is_stripped_before_client_creation(self):
-        config = {'apikey': ' test-api-key '}
+    def test_the_sdk_is_built_on_the_connection_with_a_placeholder_key(self):
+        """No key of the node's: the SDK gets the connection's URL, the placeholder and the proxy's client."""
         with patch.object(_rerank_client_mod, 'CohereClient') as mock_client_cls:
-            RerankClient('rerank_cohere', config, {})
-        mock_client_cls.assert_called_once_with(api_key='test-api-key')
+            client = RerankClient('rerank_cohere', {}, _CREDENTIAL)
+        mock_client_cls.assert_called_once_with(
+            api_key=PLACEHOLDER_KEY,
+            base_url=_CREDENTIAL.url,
+            httpx_client=client._http_client,
+            timeout=_rerank_client_mod.REQUEST_TIMEOUT,
+        )
+        client.close()
+        assert client._http_client.is_closed
 
     @pytest.mark.parametrize('top_n', ['three', 2.5, True])
     def test_an_unusable_top_n_fails_the_call(self, top_n):
@@ -392,7 +391,22 @@ def rerank_pkg():
             sys.modules.pop(cached, None)
 
 
+@pytest.fixture
+def connected(rerank_pkg, monkeypatch):
+    """The node's ``self.server`` hands its IGlobal the connection at the proxy (the harness runs no proxy)."""
+    iglobal_mod, _ = rerank_pkg
+    # ``server`` is a property of the engine's base class: the node's own class shadows it
+    monkeypatch.setattr(iglobal_mod.IGlobal, 'server', types.SimpleNamespace(credential=lambda: _CREDENTIAL))
+
+
 class TestIGlobal:
+    @pytest.fixture(autouse=True)
+    def _no_installer(self, monkeypatch):
+        """``beginGlobal`` declares its requirements; a stand-in ``depends`` keeps the real installer from running."""
+        stub = types.ModuleType('depends')
+        stub.depends = lambda requirements: None
+        monkeypatch.setitem(sys.modules, 'depends', stub)
+
     def _make_iglobal(self, iglobal_mod, config=None):
         """An IGlobal on the stored config ``config`` (the resolver supplies the rest)."""
         iglobal = iglobal_mod.IGlobal()
@@ -406,27 +420,38 @@ class TestIGlobal:
         # for config.node, so an auto-created attribute would masquerade as one
         iglobal.glb = types.SimpleNamespace(
             logicalType='rerank_cohere',
-            connConfig={'apikey': 'test-key'} if config is None else config,
+            connConfig={} if config is None else config,
         )
         return iglobal
 
-    def test_begin_global_creates_one_reranker_from_the_key(self, rerank_pkg):
+    def test_begin_global_creates_one_reranker_on_the_connection(self, rerank_pkg, connected):
         iglobal_mod, _ = rerank_pkg
         iglobal = self._make_iglobal(iglobal_mod)
 
         iglobal.beginGlobal()
-        # One client, holding only the key: the model and the numbers are each call's
+        # One client, on the connection: the model and the numbers are each call's
         assert iglobal._reranker is not None
         assert iglobal._reranker._client is not None
+        assert iglobal._reranker._client.api_key == PLACEHOLDER_KEY
         assert not hasattr(iglobal._reranker, '_model')
+
+    def test_a_node_with_no_connection_is_refused(self, rerank_pkg):
+        """No credential in the node's config: ``self.server`` has nothing to build the client from."""
+        from rocketlib import GatewayError
+
+        iglobal_mod, _ = rerank_pkg
+        iglobal = self._make_iglobal(iglobal_mod)
+        with pytest.raises(GatewayError):
+            iglobal.beginGlobal()
+        assert iglobal._reranker is None
 
     @pytest.mark.parametrize(
         'stored, expected',
         [
-            ({'apikey': 'test-key'}, ('rerank-english-v3.0', 5, 0.0)),
-            ({'profile': 'rerank-v3.5', 'apikey': 'test-key', 'top_n': 2}, ('rerank-v3.5', 2, 0.0)),
+            ({}, ('rerank-english-v3.0', 5, 0.0)),
+            ({'profile': 'rerank-v3.5', 'top_n': 2}, ('rerank-v3.5', 2, 0.0)),
             (
-                {'profile': 'custom', 'custom': {'model': 'my-reranker'}, 'apikey': 'test-key', 'min_score': 0.4},
+                {'profile': 'custom', 'custom': {'model': 'my-reranker'}, 'min_score': 0.4},
                 ('my-reranker', 5, 0.4),
             ),
         ],
@@ -439,42 +464,41 @@ class TestIGlobal:
         settings = iglobal._resolved()
         assert (settings.model, settings.top_n, settings.min_score) == expected
 
-    def test_mock_mode_skips_dependency_install(self, rerank_pkg):
+    def test_the_requirements_are_declared_whatever_the_environment_says(self, rerank_pkg, monkeypatch):
+        """R427: the node reads no environment variable, so RR_MOCK no longer skips ``depends``."""
         iglobal_mod, _ = rerank_pkg
         iglobal = self._make_iglobal(iglobal_mod)
+        declared = []
+        stub = types.ModuleType('depends')
+        stub.depends = declared.append
+        monkeypatch.setitem(sys.modules, 'depends', stub)
+        monkeypatch.setenv('RR_MOCK', 'nodes/test/mocks')
 
-        # _ensure_dependencies imports ``depends`` lazily. Confirm that
-        # RR_MOCK short-circuits before that import even runs.
-        with patch.dict(os.environ, {'RR_MOCK': 'nodes/test/mocks'}, clear=False):
-            # Hide depends from sys.modules so an attempted import would fail.
-            saved_depends = sys.modules.pop('depends', None)
-            try:
-                iglobal._ensure_dependencies()  # should not raise
-            finally:
-                if saved_depends is not None:
-                    sys.modules['depends'] = saved_depends
+        iglobal._ensure_dependencies()
 
-    def test_end_global_clears_reranker(self, rerank_pkg):
+        assert len(declared) == 1 and declared[0].replace('\\', '/').endswith('rerank_cohere/requirements.txt')
+
+    def test_end_global_closes_and_clears_reranker(self, rerank_pkg):
         iglobal_mod, _ = rerank_pkg
         iglobal = self._make_iglobal(iglobal_mod)
-        iglobal._reranker = Mock()
+        reranker = iglobal._reranker = Mock()
         iglobal.endGlobal()
         assert iglobal._reranker is None
+        reranker.close.assert_called_once_with()
 
     @pytest.mark.parametrize(
         'config, fragment',
         [
-            ({}, 'apikey'),
-            ({'apikey': ''}, 'apikey'),
-            ({'profile': 'custom', 'apikey': 'test-key'}, 'model'),
-            ({'profile': 'custom', 'custom': {'model': 42}, 'apikey': 'test-key'}, 'model'),
-            ({'apikey': 'test-key', 'top_n': 0}, 'top_n'),
-            ({'apikey': 'test-key', 'min_score': 1.5}, 'min_score'),
+            ({'apikey': 'test-key'}, 'apikey'),
+            ({'profile': 'custom'}, 'model'),
+            ({'profile': 'custom', 'custom': {'model': 42}}, 'model'),
+            ({'top_n': 0}, 'top_n'),
+            ({'min_score': 1.5}, 'min_score'),
         ],
-        ids=['no-key', 'empty-key', 'custom-without-model', 'custom-non-string-model', 'top_n', 'min_score'],
+        ids=['a-stored-key', 'custom-without-model', 'custom-non-string-model', 'top_n', 'min_score'],
     )
-    def test_the_schema_refuses_an_unusable_config(self, rerank_pkg, config, fragment):
-        """The key and the custom model are required, and the numbers are bounded: resolving names the key."""
+    def test_the_schema_refuses_an_unusable_config(self, rerank_pkg, connected, config, fragment):
+        """The node holds no key, the custom model is required, and the numbers are bounded: resolving names the key."""
         from rocketlib.config import ConfigError
 
         iglobal_mod, _ = rerank_pkg
@@ -708,10 +732,9 @@ class TestRerankExceptions:
         assert 'BadRequest' in RerankBadRequestError.__name__
 
     def test_exception_preserves_original_cause(self):
-        config = {'apikey': 'test-api-key'}
         mock_cohere_client = _make_cohere_client_mock(_make_mock_rerank_response([]))
         with patch.object(_rerank_client_mod, 'CohereClient', return_value=mock_cohere_client):
-            client = RerankClient('rerank_cohere', config, {})
+            client = RerankClient('rerank_cohere', {}, _CREDENTIAL)
 
         original = _rerank_client_mod.UnauthorizedError('original error')
         client._client.rerank.side_effect = original

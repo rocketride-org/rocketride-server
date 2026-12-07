@@ -109,17 +109,28 @@ Error IPythonInstanceBase::writeTag(const TAG *pTag) noexcept {
 
 //-------------------------------------------------------------------------
 /// @details
-///		Notify the filter the current document are read to close
+///		The flush pass on this node: the node finishes producing its
+///		output for the current object. Calls the node's `flush`, or
+///		`closing` (its older name) when it defines no `flush`; the
+///		constructor leaves at most one of the two bound
 //-------------------------------------------------------------------------
 Error IPythonInstanceBase::closing() noexcept {
     Error ccode;
 
     LOGPIPE();
 
-    if (!(m_pyMethods & PythonMethod::Closing)) return Parent::closing();
+    // The hook the node defines: flush first, closing as the fallback
+    const char *hook = nullptr;
+    if (m_pyMethods & PythonMethod::Flush)
+        hook = "flush";
+    else if (m_pyMethods & PythonMethod::Closing)
+        hook = "closing";
+
+    // A node with neither passes the flush pass on down the chain
+    if (!hook) return Parent::closing();
 
     auto python = localfcn()->Error {
-        boundInstance().attr("closing")();
+        boundInstance().attr(hook)();
         return {};
     };
 
@@ -152,8 +163,16 @@ Error IPythonInstanceBase::close() noexcept {
     m_targetObjectUrl = {};
     m_targetObjectPath.clear();
 
+    // A node that took the close over (PreventDefault) skips the nodes
+    // below; checkCallParent answers it as success
+    const bool prevented = ccode.code() == Ec::PreventDefault;
     if (checkCallParent(ccode)) return Parent::close();
+    if (prevented) return ccode;
 
+    // A close that failed still lets the nodes below close, so each
+    // releases what it holds (R223); this node's error, the first, is the
+    // answer
+    (void)Parent::close();
     return ccode;
 }
 }  // namespace engine::store::pythonBase

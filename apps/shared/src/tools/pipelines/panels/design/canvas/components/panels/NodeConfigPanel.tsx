@@ -45,14 +45,21 @@
  *   2. The config is written to the node and validated server-side
  *      (single-component payload).
  *   3. On success, the host is notified and the panel closes.
+ * A value still stored under a credential's field (a config from before the
+ * field moved to the connection) fails neither check: the node keeps it for
+ * automatic conversion, and its red gear stays until that runs.
  *
  * OAuth grants arrive out-of-band (page URL on the web, `pendingOAuthTokens`
  * in VS Code) and are written to the node's `oauth2` leaf by PATH.
+ *
+ * A node that declares a `credentials` block shows none of the connection's
+ * fields here: the connection it uses is chosen in Settings › Agent
+ * Connections, per person, team and workspace.
  */
 
 import { ReactElement, useRef, useState, useEffect, useMemo, useCallback, CSSProperties } from 'react';
 
-import { IService, IServiceCatalog, IValidatePipelinePayload, PIPELINE_SCHEMA_VERSION } from '../../types';
+import { IService, IServiceCatalog, IValidatePipelinePayload } from '../../types';
 import { Icon } from '../../util/Icon';
 
 import { useFlowGraph } from '../../context/FlowGraphContext';
@@ -62,9 +69,8 @@ import { useFlowPreferences } from '../../context/FlowPreferencesContext';
 import { getComponentFromNode } from '../../util/graph';
 
 import { applyGrantToConfig, buildGoogleGrant, nodeIdFromState, useOAuthCallbacks } from './useOAuthCallbacks';
-import NodeConfigForm, { OAuthEnvProvider, constantMarkers, hasConfigurableSchema, validateConfig, validationProblemFromResponse } from 'shared/components/node-config';
-import type { IConfigProblem, IConfigTree, INodeConfigExposure, INodeConfigFormHandle, INodeSchema } from 'shared/components/node-config';
-import { Banner, Button, ConfirmDialog, DetailPanel, commonStyles } from 'shell';
+import { Banner, Button, ConfirmDialog, DetailPanel, NodeConfigForm, OAuthEnvProvider, PIPELINE_SCHEMA_VERSION, commonStyles, constantMarkers, credentialsDeclOf, hasConfigurableSchema, validateConfig, withoutCredentialFields, withoutStaleCredentialValues, validationProblemFromResponse } from 'shell';
+import type { IConfigProblem, IConfigTree, INodeConfigExposure, INodeConfigFormHandle, INodeSchema } from 'shell';
 
 // =============================================================================
 // Constants
@@ -175,6 +181,7 @@ export default function NodeConfigPanel({ node, onClose }: INodeConfigPanelProps
 	// The OAuth environment the form's consent-flow widgets consume — the
 	// canvas bridges its project context into the form's minimal contract.
 	const oauthEnv = useMemo(() => ({ oauth2RootUrl: oauth2RootUrl ?? '', oauthReturnUrl: oauthReturnUrl ?? '', ...(onOpenExternal ? { onOpenExternal } : {}), ...(onOpenLink ? { onOpenLink } : {}) }), [oauth2RootUrl, oauthReturnUrl, onOpenExternal, onOpenLink]);
+
 	// The drawer width rides the shared PrefsContext (provided by the canvas) via
 	// DetailPanel's persistKey — the same workspace store, no per-panel adapter.
 	const { isLocked } = useFlowPreferences();
@@ -191,11 +198,14 @@ export default function NodeConfigPanel({ node, onClose }: INodeConfigPanelProps
 	// --- Schema from the service catalog ------------------------------------
 	// The bulk catalog is summary-only: request the full definition and render
 	// the form once `properties` lands. A definition with nothing to edit
-	// renders no form at all.
+	// renders no form at all; a connection's own fields (a `credentials`
+	// block's) are not the node's to edit, so they do not count.
 	const schema = useMemo((): INodeSchema | undefined => {
 		if (isAnnotation || !service?.properties) return undefined;
-		if (!hasConfigurableSchema(service)) return undefined;
-		return { properties: service.properties, params: service.params };
+		const credentials = credentialsDeclOf(service);
+		const declared: INodeSchema = { properties: service.properties, params: service.params, ...(credentials ? { credentials } : {}) };
+		if (!hasConfigurableSchema(withoutCredentialFields(declared))) return undefined;
+		return declared;
 	}, [service, isAnnotation]);
 	const schemaPending = !isAnnotation && Boolean(service) && !service?.properties;
 	useEffect(() => {
@@ -392,21 +402,26 @@ export default function NodeConfigPanel({ node, onClose }: INodeConfigPanelProps
 				// arrived started from a config without them
 				const next = schema ? { ...constantMarkers(schema), ...submitted } : submitted;
 
-				// Write to node
+				// Write to node. The flags take the canvas's own verdict: a value
+				// left under a credential's field passed the form but still
+				// waits for conversion, so its red gear stays
+				const problems = schema ? validateConfig(schema, next) : [];
 				const updatedNode = updateNode(node.id, {
 					config: next,
-					formDataErrors: undefined,
-					formDataValid: true,
+					formDataErrors: problems.length > 0 ? problems : undefined,
+					formDataValid: problems.length === 0,
 					name: name || undefined,
 				});
 
 				// Server-side validation — a single-component payload (the
-				// validate endpoint accepts it alongside a full pipeline).
+				// validate endpoint accepts it alongside a full pipeline). The
+				// server checks the config without the values left under a
+				// credential's fields, which it would refuse as unknown keys
 				if (handleValidatePipeline && updatedNode) {
 					const component = getComponentFromNode(updatedNode);
 					const payload: IValidatePipelinePayload = {
 						version: PIPELINE_SCHEMA_VERSION,
-						component,
+						component: { ...component, config: withoutStaleCredentialValues(schema, component.config) },
 					};
 
 					const resp = await handleValidatePipeline(payload);
@@ -564,10 +579,9 @@ export default function NodeConfigPanel({ node, onClose }: INodeConfigPanelProps
 				{schemaPending && <div style={styles.loading}>Loading configuration…</div>}
 
 				{/* Configuration form — the context-free core (also embeddable by
-				    other apps, e.g. sql-ui's connection editor). The OAuth env
-				    provider is the form's ONE host coupling: this panel feeds it
-				    from the flow project context so the consent-flow widgets
-				    work on the canvas. */}
+				    other apps, e.g. sql-ui's connection editor). Its one host
+				    coupling is fed here: the OAuth env from the flow project
+				    context so the consent-flow widgets work on the canvas. */}
 				{schema && (
 					<OAuthEnvProvider value={oauthEnv}>
 						<NodeConfigForm

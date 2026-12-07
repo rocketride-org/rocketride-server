@@ -54,7 +54,7 @@ import asyncio
 import hashlib
 import json
 import time
-from typing import Any, AsyncGenerator, Dict, List, Optional
+from typing import Any, AsyncGenerator, Dict, List, Optional, Sequence, Tuple
 
 from rocketlib import error
 
@@ -332,8 +332,8 @@ def artifact_content_dir(artifact_path: str) -> str:
     deploys keep ``bundle/`` (the retained transport zip), ``source/`` (what
     the developer shipped) and ``dist/`` (the server build's servable
     output, entry minting points there) under it; platform seeds write the
-    SAME ``dist/`` layout. Derived by convention — never stored in the
-    artifact JSON.
+    SAME ``dist/`` layout, and ``source/`` with the app's pipes (R303).
+    Derived by convention — never stored in the artifact JSON.
     """
     return artifact_path[:-5] if artifact_path.endswith('.json') else artifact_path
 
@@ -1034,6 +1034,44 @@ class FileDeploymentBackend:
             row['deletable'] = not delete_block_of(entry, self._pins_of(meta, int(entry.get('version', 0))))
             rows.append(row)
         return rows
+
+    async def version_entries(
+        self, wanted: Sequence[Tuple[str, str, int]]
+    ) -> Dict[Tuple[str, str, int], Dict[str, Any]]:
+        """The registry entries of many versions in one read: the Catalog's listing (R16).
+
+        Each named project's meta is read once, however many of its versions
+        are asked for.
+
+        Args:
+            wanted: ``(org_id, project_id, version)`` triples.
+
+        Returns:
+            ``{(org_id, project_id, version): entry}`` for the versions the
+            registry holds; one it does not hold (or a project with no meta)
+            is absent.
+
+        Raises:
+            Exception: A storage failure, as :meth:`versions` raises it.
+        """
+        found: Dict[Tuple[str, str, int], Dict[str, Any]] = {}
+        metas: Dict[Tuple[str, str], Optional[Dict[str, Any]]] = {}
+        for org_id, project_id, version in wanted:
+            # Step 1: each project's meta once
+            _safe_id(org_id, 'org_id')
+            _safe_id(project_id, 'project_id')
+            if (org_id, project_id) not in metas:
+                metas[(org_id, project_id)] = await self._read_meta(org_id, project_id)
+            meta = metas[(org_id, project_id)]
+            if meta is None:
+                continue
+
+            # Step 2: the asked version's entry, when the registry holds it
+            for entry in meta['versions']:
+                if entry.get('version') == version:
+                    found[(org_id, project_id, version)] = dict(entry)
+                    break
+        return found
 
     async def kinds_of(self, org_id: str, project_ids: List[str]) -> Dict[str, str]:
         """The registry kind of each name that has a name row (plan 9.1, G2).

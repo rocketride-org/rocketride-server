@@ -21,7 +21,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from ._stubs import NODE_DIR, make_depends, make_requests, scoped_stubs
+from ._stubs import NODE_DIR, make_depends, make_requests, rocketlib_package, scoped_stubs
 
 with scoped_stubs():
     from tool_masky import IGlobal as IGlobalMod  # noqa: E402
@@ -111,7 +111,7 @@ def stubs(monkeypatch):
     monkeypatch.setitem(sys.modules, 'depends', dep)
     monkeypatch.setitem(sys.modules, 'requests', req)
     # IGlobal.beginGlobal imports rocketlib lazily (for isCancelled).
-    monkeypatch.setitem(sys.modules, 'rocketlib', types.ModuleType('rocketlib'))
+    monkeypatch.setitem(sys.modules, 'rocketlib', rocketlib_package())
     return types.SimpleNamespace(depends=dep, requests=req)
 
 
@@ -814,6 +814,19 @@ def test_begin_global_rejects_a_value_outside_the_schema(stubs):
 
     with pytest.raises(ConfigError, match='"fps"'):
         _iglobal({'apikey': KEY, 'fps': 30}).beginGlobal()
+
+
+def test_a_trailing_slash_names_the_same_masky_account(stubs, http):
+    """Two spellings of one endpoint name one account, so a caller keeps one saved conversation for both."""
+    # Step 1: one key, the base URL written with and without its trailing slash
+    plain = _iglobal({'apikey': KEY, 'baseUrl': 'https://masky.example/api'})
+    slashed = _iglobal({'apikey': KEY, 'baseUrl': 'https://masky.example/api/'})
+    plain.beginGlobal()
+    slashed.beginGlobal()
+
+    # Step 2: the client calls one endpoint for both, and the account digest is one
+    assert plain.driver._client._base_url == slashed.driver._client._base_url
+    assert plain.account == slashed.account
 
 
 def test_end_global_clears_client_key_and_driver(stubs):

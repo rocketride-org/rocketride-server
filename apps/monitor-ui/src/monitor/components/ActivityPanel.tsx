@@ -113,6 +113,36 @@ function formatClient(clientName?: string, clientVersion?: string, connectionId?
 }
 
 /**
+ * Describe a task `end` by the reason the server gives for it.
+ *
+ * A restart that moves a control off its engine ends its run with
+ * `reason: 'restart'`; that run is not stopped, its next request starts it
+ * again, so it reads as a restart rather than as a warning. `'ttl'` is a run
+ * whose run window elapsed, a successful end (the engine records it as ok);
+ * `'user'` is an explicit stop. Any other reason is shown as sent, and an end
+ * with no reason is a run that ended on its own.
+ *
+ * @param name - Display name of the task.
+ * @param reason - The end's `reason`, when the server sent one.
+ * @returns The display fields for the event.
+ */
+function getTaskEndDisplay(name: string, reason?: string): { tone: EventTone; label: string; message: string } {
+	switch (reason) {
+		case 'restart':
+			return { tone: 'task', label: 'task', message: `Task ${name} ended for a restart` };
+		case 'user':
+			return { tone: 'warning', label: 'task', message: `Task ${name} stopped by a user` };
+		case 'ttl':
+			return { tone: 'task', label: 'task', message: `Task ${name} ended: its run window elapsed` };
+		case undefined:
+		case '':
+			return { tone: 'warning', label: 'task', message: `Task ${name} stopped` };
+		default:
+			return { tone: 'warning', label: 'task', message: `Task ${name} stopped (${reason})` };
+	}
+}
+
+/**
  * Describe an apaevt_task event body: tone, category label, and message.
  *
  * @param body - Task event body (discriminated on `action`).
@@ -125,7 +155,7 @@ function getTaskEventDisplay(body: TaskEvent): { tone: EventTone; label: string;
 		case 'begin':
 			return { tone: 'task', label: 'task', message: `Task ${body.name} started` };
 		case 'end':
-			return { tone: 'warning', label: 'task', message: `Task ${body.name} stopped` };
+			return getTaskEndDisplay(body.name, body.reason);
 		case 'restart':
 			return { tone: 'task', label: 'task', message: `Task ${body.name} restarted` };
 	}

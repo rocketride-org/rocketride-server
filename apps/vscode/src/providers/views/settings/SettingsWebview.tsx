@@ -34,7 +34,7 @@ import { commonStyles } from 'shell';
 import type { CheckoutPlan } from 'shell';
 import type { ServiceStatus, DockerStatus, VersionOption } from '../components/panels/shared';
 import { PIPE_BUILDER_APP_ID } from '../../../shared/types';
-import { TOOL_SETTINGS_CONTRIBUTIONS } from 'shared/tools/toolSettings';
+import { TOOL_SETTINGS_CONTRIBUTIONS } from 'shared/tools/toolSettingsContributions';
 import { INTEGRATIONS_SETTINGS, INTEGRATIONS_APP_ID } from '../../../shared/integrationsSettings';
 import { useMirroredWorkspaceSettings } from './settingsMirror';
 import { EnvironmentSection } from './EnvironmentSection';
@@ -81,6 +81,7 @@ registerSettings({
 	name: 'Integrations',
 	shells: ['vscode'],
 	// Nav order (product rule): Account 10, Environment Variables 20,
+	// Agent Connections 25 (built into the shell's Settings),
 	// Integrations 30, Connections 40, every other category 100.
 	order: 30,
 	configuration: INTEGRATIONS_SETTINGS,
@@ -480,7 +481,10 @@ export const Settings: React.FC = () => {
 		// Focus ids are the LEGACY tab names (the open command's public
 		// vocabulary — commands and the auth-failure flow still speak them);
 		// they map onto the unified page's section ids.
-		const section = typeof args.focus === 'string' ? FOCUS_TO_SECTION[args.focus] : undefined;
+		// Any other focus is a section id itself (a rich section's, such as
+		// Agent Connections' `agent-connections:agent:<key>`), taken as given.
+		const focus = typeof args.focus === 'string' ? args.focus : undefined;
+		const section = focus && Object.prototype.hasOwnProperty.call(FOCUS_TO_SECTION, focus) ? FOCUS_TO_SECTION[focus] : focus;
 		if (section) setInitialSection(section);
 		if (args.authError) setAuthError(args.authError);
 		// The env gate's keys REPLACE on every open — an argless open clears

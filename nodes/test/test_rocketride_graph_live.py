@@ -671,9 +671,16 @@ class TestAgeDataGaps:
         )
         assert count == [('2',)]
 
-    def test_canary_age_matches_every_row_on_empty_in(self, rr_env, age_graph):
+    def test_canary_empty_list_in_filter(self, rr_env, age_graph):
+        """An empty-list ``IN`` filter: AGE 1.5.0 and 1.6.0 match every row, AGE 1.8.0 matches none.
+
+        The node rewrites ``x IN []`` to ``false``, its openCypher value, on every version, so the
+        rewrite stays correct on an AGE that evaluates the filter correctly itself.
+        """
+        # Run the filter on AGE directly, past the node's rewrite, so the rows are AGE's own answer
         rows = _raw_cypher(age_graph, 'MATCH (p:Person) WHERE p.name IN [] RETURN p.name', 'name agtype')
-        assert len(rows) == 3
+        # The fixture holds three people: an affected version returns all of them, a fixed one none
+        assert len(rows) == _by_version({'1.5.0': 3, '1.6.0': 3, '1.8.0': 0})
 
     @pytest.mark.parametrize(
         ('query', 'read_back', 'stored_on_1_6_0'),

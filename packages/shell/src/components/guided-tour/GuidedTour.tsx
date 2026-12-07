@@ -1,0 +1,511 @@
+// MIT License
+//
+// Copyright (c) 2026 Aparavi Software AG
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+
+// =============================================================================
+// GUIDED TOUR — a first-run walk through the elements of a screen
+// =============================================================================
+//
+// The one tour every app uses. An app hands it an ordered list of STOPS, each
+// a CSS selector plus a title and a sentence or two. The tour dims the page,
+// puts a spotlight on the stop's element and shows a card that points at it,
+// with Back, Next and Skip. An optional WELCOME card opens the tour and an
+// optional FINISH card closes it.
+//
+// The tour knows nothing about the screen it explains:
+//
+//   - A stop whose element is not on the page (a tile the user removed, a
+//     control a narrow layout hides) is passed over in the direction of
+//     travel, so one list of stops serves every state of the screen.
+//   - A stop that needs the screen prepared (a hover card opened, a menu
+//     unfolded) is announced through `onStop`; the host reacts and the tour
+//     follows the element wherever it then appears.
+//
+// Whether to show a tour at all is the app's decision: see `useFirstUse`
+// (components/workspace/firstUse), which remembers per app that its
+// introduction has been seen.
+
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
+import { Button } from '../button/Button';
+
+// =============================================================================
+// CONSTANTS
+// =============================================================================
+
+/** Space kept between the spotlight's edge and the element it frames. */
+const SPOT_PAD = 8;
+/** Space between the spotlight and the card that points at it. */
+const TIP_GAP = 20;
+/** Closest the card may come to a viewport edge. */
+const EDGE = 12;
+/** How long a stop waits for its element before the tour passes it over. */
+const MISSING_MS = 600;
+/** Above every host's sticky chrome and the shell's own overlays. */
+const Z = 10000;
+
+/** Motion for the spotlight and the card as they travel between stops. */
+const GLIDE = '0.32s cubic-bezier(.2,.8,.2,1)';
+
+const KEYFRAMES = `
+@keyframes rr-tour-pulse { 0% { opacity: 0.9; transform: scale(1); } 100% { opacity: 0; transform: scale(1.06); } }
+@keyframes rr-tour-fade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes rr-tour-slide { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+@keyframes rr-tour-pop { from { opacity: 0; transform: translate(-50%, -46%) scale(0.94); } to { opacity: 1; transform: translate(-50%, -50%) scale(1); } }
+@media (prefers-reduced-motion: reduce) {
+	.rr-tour-spot, .rr-tour-tip { transition: none !important; }
+	.rr-tour-ring, .rr-tour-body, .rr-tour-card, .rr-tour-dim { animation: none !important; }
+}
+`;
+
+// =============================================================================
+// TYPES
+// =============================================================================
+
+/** One stop of a tour: an element of the screen and what to say about it. */
+export interface IGuidedTourStop {
+	/** Stable id, reported through `onStop` while this stop is shown. */
+	id: string;
+	/** CSS selector of the element; when several match, one spotlight frames them all. */
+	selector: string;
+	/** The card's heading. */
+	title: string;
+	/** One or two sentences about the element. */
+	text: string;
+	/** A small icon beside the heading. */
+	icon?: ReactNode;
+}
+
+/** The card that opens or closes a tour. */
+export interface IGuidedTourCard {
+	/** The card's heading. */
+	title: string;
+	/** One or two sentences under it. */
+	text: string;
+	/** A large icon above the heading. */
+	icon?: ReactNode;
+	/** Short labels naming what the tour covers. */
+	chips?: readonly string[];
+	/** Label of the card's one button. */
+	action: string;
+	/** Label of the quiet "not now" link; omitted, the card has none. */
+	dismiss?: string;
+}
+
+/** Props for {@link GuidedTour}. */
+export interface IGuidedTourProps {
+	/** The stops, in order. */
+	stops: readonly IGuidedTourStop[];
+	/** Opening card; omitted, the tour starts on its first stop. */
+	welcome?: IGuidedTourCard;
+	/** Closing card; omitted, the last stop's button ends the tour. */
+	finish?: IGuidedTourCard;
+	/**
+	 * Called with the id of the stop being shown, and with null on the
+	 * welcome and finish cards. A host uses it to prepare the screen for a
+	 * stop, such as opening the hover card the stop points at.
+	 */
+	onStop?: (stopId: string | null) => void;
+	/**
+	 * Called once when the tour ends.
+	 *
+	 * @param completed - True when the user went through to the end, false when they skipped.
+	 */
+	onClose: (completed: boolean) => void;
+}
+
+/** Where the tour is: its opening card, a stop by index, or its closing card. */
+type Phase = 'welcome' | 'finish' | number;
+
+/** A viewport rectangle. */
+interface IRect {
+	left: number;
+	top: number;
+	width: number;
+	height: number;
+}
+
+/** Where the card sits and where its arrow points from. */
+interface ITipPlace {
+	left: number;
+	top: number;
+	/** The card edge the arrow sits on (the edge facing the element). */
+	arrow: 'top' | 'bottom' | 'left';
+	/** The arrow's offset along that edge. */
+	offset: number;
+}
+
+// =============================================================================
+// STYLES
+// =============================================================================
+
+const S = {
+	/** Swallows every click on the page while the tour is open. */
+	block: { position: 'fixed', inset: 0, zIndex: Z } as CSSProperties,
+	/** The same, dimmed: behind the welcome and finish cards, which have no spotlight. */
+	dim: { position: 'fixed', inset: 0, zIndex: Z, backgroundColor: 'rgba(14,13,24,0.58)', backdropFilter: 'blur(2px)', animation: 'rr-tour-fade 0.25s ease' } as CSSProperties,
+	/** The lit window: its huge shadow is what dims the rest of the page. */
+	spot: {
+		position: 'fixed',
+		zIndex: Z + 1,
+		borderRadius: 16,
+		pointerEvents: 'none',
+		boxShadow: '0 0 0 9999px rgba(14,13,24,0.58), 0 0 0 2px rgba(255,255,255,0.95), 0 0 26px 6px color-mix(in srgb, var(--rr-brand) 55%, transparent)',
+		transition: `left ${GLIDE}, top ${GLIDE}, width ${GLIDE}, height ${GLIDE}`,
+	} as CSSProperties,
+	/** The slow ring that breathes around the spotlight. */
+	ring: { position: 'absolute', inset: -5, border: '2px solid var(--rr-brand)', borderRadius: 20, animation: 'rr-tour-pulse 1.8s ease-out infinite' } as CSSProperties,
+	/** The card that explains the lit element. */
+	tip: {
+		position: 'fixed',
+		zIndex: Z + 2,
+		width: 368,
+		maxWidth: `calc(100vw - ${EDGE * 2}px)`,
+		boxSizing: 'border-box',
+		padding: '18px 20px 16px',
+		borderRadius: 16,
+		backgroundColor: 'var(--rr-bg-paper)',
+		color: 'var(--rr-text-primary)',
+		fontFamily: 'var(--rr-font-family)',
+		boxShadow: '0 24px 60px rgba(14,13,24,0.38), 0 2px 6px rgba(14,13,24,0.12)',
+		transition: `left ${GLIDE}, top ${GLIDE}`,
+	} as CSSProperties,
+	arrow: { position: 'absolute', width: 16, height: 16, borderRadius: 3, backgroundColor: 'var(--rr-bg-paper)', transform: 'rotate(45deg)' } as CSSProperties,
+	body: { animation: 'rr-tour-slide 0.28s ease' } as CSSProperties,
+	head: { display: 'flex', alignItems: 'center', gap: 12, marginBottom: 8 } as CSSProperties,
+	icon: {
+		width: 40,
+		height: 40,
+		flexShrink: 0,
+		borderRadius: 11,
+		display: 'flex',
+		alignItems: 'center',
+		justifyContent: 'center',
+		color: 'var(--rr-brand)',
+		backgroundColor: 'color-mix(in srgb, var(--rr-brand) 14%, transparent)',
+	} as CSSProperties,
+	step: { fontSize: 11, fontWeight: 700, letterSpacing: '0.09em', textTransform: 'uppercase', color: 'var(--rr-brand)' } as CSSProperties,
+	title: { margin: 0, fontSize: 18, fontWeight: 700, lineHeight: 1.25, letterSpacing: -0.2 } as CSSProperties,
+	text: { margin: '0 0 16px', fontSize: 14.5, lineHeight: 1.55, color: 'var(--rr-text-secondary)' } as CSSProperties,
+	foot: { display: 'flex', alignItems: 'center', gap: 8 } as CSSProperties,
+	dots: { display: 'flex', alignItems: 'center', gap: 5, marginRight: 'auto' } as CSSProperties,
+	dot: { width: 6, height: 6, borderRadius: 3, backgroundColor: 'var(--rr-border)', transition: 'all 0.25s ease' } as CSSProperties,
+	dotDone: { backgroundColor: 'color-mix(in srgb, var(--rr-brand) 45%, transparent)' } as CSSProperties,
+	dotOn: { width: 20, backgroundColor: 'var(--rr-brand)' } as CSSProperties,
+	skipWrap: { marginLeft: 'auto', alignSelf: 'flex-start' } as CSSProperties,
+	/** The welcome and finish cards. */
+	card: {
+		position: 'fixed',
+		zIndex: Z + 2,
+		left: '50%',
+		top: '50%',
+		transform: 'translate(-50%, -50%)',
+		width: 460,
+		maxWidth: '92vw',
+		boxSizing: 'border-box',
+		padding: '38px 36px 30px',
+		borderRadius: 22,
+		textAlign: 'center',
+		backgroundColor: 'var(--rr-bg-paper)',
+		color: 'var(--rr-text-primary)',
+		fontFamily: 'var(--rr-font-family)',
+		boxShadow: '0 30px 80px rgba(14,13,24,0.45)',
+		animation: 'rr-tour-pop 0.32s cubic-bezier(.2,.9,.3,1.2)',
+	} as CSSProperties,
+	hero: {
+		width: 84,
+		height: 84,
+		margin: '0 auto 20px',
+		borderRadius: 26,
+		display: 'flex',
+		alignItems: 'center',
+		justifyContent: 'center',
+		// Neutral, so an app's own mark keeps its colours on it.
+		color: 'var(--rr-text-primary)',
+		backgroundColor: 'var(--rr-bg-surface-alt)',
+		boxShadow: '0 12px 28px rgba(14,13,24,0.14)',
+	} as CSSProperties,
+	cardTitle: { margin: '0 0 8px', fontSize: 26, fontWeight: 800, letterSpacing: -0.5 } as CSSProperties,
+	cardText: { margin: '0 auto 24px', maxWidth: 340, fontSize: 15, lineHeight: 1.55, color: 'var(--rr-text-secondary)' } as CSSProperties,
+	chips: { display: 'flex', justifyContent: 'center', flexWrap: 'wrap', gap: 8, margin: '-8px 0 24px' } as CSSProperties,
+	chip: {
+		padding: '4px 11px',
+		borderRadius: 999,
+		fontSize: 12.5,
+		fontWeight: 600,
+		color: 'var(--rr-text-primary)',
+		backgroundColor: 'color-mix(in srgb, var(--rr-brand) 14%, transparent)',
+	} as CSSProperties,
+	cardActions: { display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10 } as CSSProperties,
+};
+
+// =============================================================================
+// HELPERS
+// =============================================================================
+
+/**
+ * The viewport box around every element a selector matches.
+ *
+ * @param selector - The stop's CSS selector.
+ * @returns The box, or null when nothing matches or the match takes no space.
+ */
+function rectOf(selector: string): IRect | null {
+	const rects = [...document.querySelectorAll(selector)].map((el) => el.getBoundingClientRect()).filter((r) => r.width > 0 && r.height > 0);
+	if (!rects.length) return null;
+	const left = Math.min(...rects.map((r) => r.left));
+	const top = Math.min(...rects.map((r) => r.top));
+	const right = Math.max(...rects.map((r) => r.right));
+	const bottom = Math.max(...rects.map((r) => r.bottom));
+	return { left, top, width: right - left, height: bottom - top };
+}
+
+/** True when two boxes are the same to the pixel. */
+function sameRect(a: IRect | null, b: IRect): boolean {
+	return !!a && Math.round(a.left) === Math.round(b.left) && Math.round(a.top) === Math.round(b.top) && Math.round(a.width) === Math.round(b.width) && Math.round(a.height) === Math.round(b.height);
+}
+
+/**
+ * Where the card goes: under the element when there is room, over it
+ * otherwise, beside it as a last resort.
+ *
+ * @param rect - The lit element.
+ * @param width - The card's measured width.
+ * @param height - The card's measured height.
+ * @returns The card's position and its arrow.
+ */
+function placeTip(rect: IRect, width: number, height: number): ITipPlace {
+	const below = rect.top + rect.height + SPOT_PAD + TIP_GAP;
+	const above = rect.top - SPOT_PAD - TIP_GAP - height;
+	const fitsBelow = below + height < window.innerHeight - EDGE;
+	const fitsAbove = above >= EDGE;
+	if (fitsBelow || fitsAbove) {
+		// Left edges line up, unless the element is narrower than the card: then they share a centre.
+		const left = Math.max(EDGE, Math.min(window.innerWidth - width - EDGE, rect.left + Math.min(0, (rect.width - width) / 2)));
+		const offset = Math.max(22, Math.min(width - 38, rect.left + rect.width / 2 - left - 8));
+		return { left, top: fitsBelow ? below : above, arrow: fitsBelow ? 'top' : 'bottom', offset };
+	}
+	const top = Math.max(EDGE, Math.min(window.innerHeight - height - EDGE, rect.top));
+	const left = Math.min(window.innerWidth - width - EDGE, rect.left + rect.width + SPOT_PAD + TIP_GAP);
+	return { left, top, arrow: 'left', offset: Math.max(22, Math.min(height - 38, rect.top + rect.height / 2 - top - 8)) };
+}
+
+// =============================================================================
+// COMPONENT
+// =============================================================================
+
+/**
+ * A guided tour over the current screen. Mount it to start the tour; it calls
+ * `onClose` when the user finishes or skips, and the host unmounts it.
+ *
+ * @param props - {@link IGuidedTourProps}.
+ * @returns The tour, drawn over the whole page.
+ */
+export function GuidedTour({ stops, welcome, finish, onStop, onClose }: IGuidedTourProps): React.ReactElement | null {
+	const [phase, setPhase] = useState<Phase>(welcome ? 'welcome' : 0);
+	const [rect, setRect] = useState<IRect | null>(null);
+	const [place, setPlace] = useState<ITipPlace | null>(null);
+	const tipRef = useRef<HTMLDivElement>(null);
+	// The way the user is travelling: a stop with no element is passed over that way.
+	const dirRef = useRef<1 | -1>(1);
+	// Latest callbacks, so the effects below do not restart when a host passes new closures.
+	const onStopRef = useRef(onStop);
+	onStopRef.current = onStop;
+	const onCloseRef = useRef(onClose);
+	onCloseRef.current = onClose;
+
+	/** Go to stop `index`, or off either end of the list. */
+	const go = useCallback(
+		(index: number, dir: 1 | -1) => {
+			dirRef.current = dir;
+			if (index < 0) setPhase(welcome ? 'welcome' : 0);
+			else if (index >= stops.length) {
+				if (finish) setPhase('finish');
+				else onCloseRef.current(true);
+			} else setPhase(index);
+		},
+		[stops.length, welcome, finish],
+	);
+
+	// Tell the host which stop is up, so it can prepare the screen for it.
+	useEffect(() => {
+		onStopRef.current?.(typeof phase === 'number' ? (stops[phase]?.id ?? null) : null);
+	}, [phase, stops]);
+	useEffect(() => () => onStopRef.current?.(null), []);
+
+	// Follow the stop's element every frame: it may appear a moment after the
+	// host prepares the screen, and it moves when the page scrolls or resizes.
+	useEffect(() => {
+		if (typeof phase !== 'number') {
+			setRect(null);
+			return;
+		}
+		const stop = stops[phase];
+		if (!stop) return;
+		const started = performance.now();
+		let seen = false;
+		let frame = 0;
+		const tick = (): void => {
+			const next = rectOf(stop.selector);
+			if (next) {
+				if (!seen) {
+					seen = true;
+					document.querySelector(stop.selector)?.scrollIntoView({ block: 'nearest' });
+				}
+				setRect((prev) => (sameRect(prev, next) ? prev : next));
+			} else if (!seen && performance.now() - started > MISSING_MS) {
+				// Not on this screen: pass it over the way the user is travelling.
+				go(phase + dirRef.current, dirRef.current);
+				return;
+			}
+			frame = requestAnimationFrame(tick);
+		};
+		frame = requestAnimationFrame(tick);
+		return () => cancelAnimationFrame(frame);
+	}, [phase, stops, go]);
+
+	// The card is placed once it has been measured with this stop's text in it.
+	useLayoutEffect(() => {
+		const tip = tipRef.current;
+		if (!rect || !tip) return;
+		setPlace(placeTip(rect, tip.offsetWidth, tip.offsetHeight));
+	}, [rect, phase]);
+
+	// Escape skips; the arrow keys travel.
+	useEffect(() => {
+		const onKey = (e: KeyboardEvent): void => {
+			if (e.key === 'Escape') onCloseRef.current(false);
+			else if (typeof phase === 'number' && e.key === 'ArrowRight') go(phase + 1, 1);
+			else if (typeof phase === 'number' && e.key === 'ArrowLeft') go(phase - 1, -1);
+		};
+		window.addEventListener('keydown', onKey);
+		return () => window.removeEventListener('keydown', onKey);
+	}, [phase, go]);
+
+	if (typeof document === 'undefined') return null;
+
+	// --- Welcome and finish cards ------------------------------------------------
+	if (typeof phase !== 'number') {
+		const card = phase === 'welcome' ? welcome : finish;
+		if (!card) return null;
+		const act = phase === 'welcome' ? () => go(0, 1) : () => onClose(true);
+		return createPortal(
+			<>
+				<style>{KEYFRAMES}</style>
+				<div className="rr-tour-dim" style={S.dim} />
+				{/* Raw dialog element: the shell's Modal has a title bar and a footer row, and this card is neither (a hero icon, chips, one action). */}
+				<div className="rr-tour-card" style={S.card} role="dialog" aria-modal="true" aria-label={card.title}>
+					{card.icon && <div style={S.hero}>{card.icon}</div>}
+					<h2 style={S.cardTitle}>{card.title}</h2>
+					<p style={S.cardText}>{card.text}</p>
+					{card.chips && card.chips.length > 0 && (
+						<div style={S.chips}>
+							{card.chips.map((chip) => (
+								<span key={chip} style={S.chip}>
+									{chip}
+								</span>
+							))}
+						</div>
+					)}
+					<div style={S.cardActions}>
+						<Button onClick={act}>{card.action}</Button>
+						{card.dismiss && (
+							<Button variant="ghost" small onClick={() => onClose(false)}>
+								{card.dismiss}
+							</Button>
+						)}
+					</div>
+				</div>
+			</>,
+			document.body,
+		);
+	}
+
+	// --- A stop ------------------------------------------------------------------
+	const stop = stops[phase];
+	if (!stop) return null;
+	const last = phase === stops.length - 1;
+	// Until the element is found there is nothing to point at: only the click blocker shows.
+	const arrowStyle: CSSProperties | null = place
+		? place.arrow === 'top'
+			? { top: -7, left: place.offset }
+			: place.arrow === 'bottom'
+				? { bottom: -7, left: place.offset }
+				: { left: -7, top: place.offset }
+		: null;
+	return createPortal(
+		<>
+			<style>{KEYFRAMES}</style>
+			<div style={S.block} />
+			{rect && (
+				<div className="rr-tour-spot" style={{ ...S.spot, left: rect.left - SPOT_PAD, top: rect.top - SPOT_PAD, width: rect.width + SPOT_PAD * 2, height: rect.height + SPOT_PAD * 2 }}>
+					<div className="rr-tour-ring" style={S.ring} />
+				</div>
+			)}
+			{rect && (
+				// Raw dialog element: the shell has no anchored coach-mark or spotlight control (Modal is centred; AnchoredPopup has no arrow and no page dimming).
+				<div
+					ref={tipRef}
+					className="rr-tour-tip"
+					role="dialog"
+					aria-modal="true"
+					aria-label={stop.title}
+					// Measured off-screen first, then placed: the card never shows at a stale position.
+					style={{ ...S.tip, ...(place ? { left: place.left, top: place.top } : { left: -9999, top: -9999 }) }}
+				>
+					{arrowStyle && <span style={{ ...S.arrow, ...arrowStyle }} />}
+					<div key={stop.id} className="rr-tour-body" style={S.body}>
+						<div style={S.head}>
+							{stop.icon && <span style={S.icon}>{stop.icon}</span>}
+							<div>
+								<div style={S.step}>
+									Step {phase + 1} of {stops.length}
+								</div>
+								<h3 style={S.title}>{stop.title}</h3>
+							</div>
+							<span style={S.skipWrap}>
+								<Button variant="ghost" small onClick={() => onClose(false)}>
+									Skip tour
+								</Button>
+							</span>
+						</div>
+						<p style={S.text} aria-live="polite">
+							{stop.text}
+						</p>
+						<div style={S.foot}>
+							<span style={S.dots} aria-hidden="true">
+								{stops.map((s, i) => (
+									<span key={s.id} style={{ ...S.dot, ...(i < phase ? S.dotDone : null), ...(i === phase ? S.dotOn : null) }} />
+								))}
+							</span>
+							{phase > 0 && (
+								<Button variant="secondary" onClick={() => go(phase - 1, -1)}>
+									Back
+								</Button>
+							)}
+							<Button onClick={() => go(phase + 1, 1)}>{last ? 'Finish' : 'Next'}</Button>
+						</div>
+					</div>
+				</div>
+			)}
+		</>,
+		document.body,
+	);
+}

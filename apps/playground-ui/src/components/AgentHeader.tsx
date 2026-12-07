@@ -201,7 +201,7 @@ export const AgentHeader: React.FC<IAgentHeaderProps> = ({ agent, simple, onTogg
 			</div>
 			{aboutOpen && (
 				<Modal title={listing.name} onClose={() => setAboutOpen(false)} width={640}>
-					<div style={styles.readme}>{listing.readme === undefined ? <div style={styles.readmeEmpty}>{listing.tagline ?? `${listing.name} has no README.`}</div> : readme === null ? <div style={styles.readmeEmpty}>Loading…</div> : <MarkdownRenderer content={readme || `${listing.name} has no README.`} />}</div>
+					<div style={styles.readme}>{listing.readme === undefined ? <div style={styles.readmeEmpty}>{listing.tagline ?? `${listing.name} has no README.`}</div> : readme === null ? <div style={styles.readmeEmpty}>Loading…</div> : <MarkdownRenderer content={readme || `${listing.name} has no README.`} baseUrl={listing.readme} readme />}</div>
 				</Modal>
 			)}
 		</div>

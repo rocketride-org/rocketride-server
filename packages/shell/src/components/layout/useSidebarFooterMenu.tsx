@@ -26,20 +26,21 @@
 //
 // Extracted from Sidebar so the classic column and the workbench frames
 // (vscode/cursor modes) assemble the SAME footer menu — Home, Account,
-// Variables, Settings, Theme, Switch App, Log out — instead of each frame
+// Variables, Settings, Tour, Theme, Switch App, Log out — instead of each frame
 // growing its own copy that drifts. The items are platform chrome, not app
 // content: whatever frame hosts the SidebarFooter, the menu is this one.
 // =============================================================================
 
 import React, { useCallback, useMemo } from 'react';
 import {
-	BxCog, BxPalette, BxExport, BxGridAlt, BxHome, BxUser,
+	BxCog, BxPalette, BxExport, BxGridAlt, BxHome, BxPointer, BxUser,
 } from '../BoxIcon';
 import { ConnectionManager } from '../../connection/connection';
 import { useAuthUser } from '../../hooks/useAuthUser';
 import { tabSession } from '../../util/devGate';
 import { getHomeAppId } from '../../constants';
 import { useWorkspace } from '../workspace/WorkspaceContext';
+import { useTourMenu } from '../workspace/firstUse';
 import type { ShellAccountConfig } from '../workspace/types';
 import type { SidebarFooterMenuItem } from '../sidebar-footer/SidebarFooter';
 import { useSubscriptions } from '../../hooks/useSubscriptions';
@@ -135,6 +136,8 @@ export function useSidebarFooterMenu({ account, hideAppSwitcher, onOverlay, isSa
 	const { prefs, setTheme, themeOptions, activeAppId, appManifest } = useWorkspace();
 	const { isOnDesktop } = useSubscriptions();
 	const authUser = useAuthUser();
+	// The app on screen has a guided tour: the menu offers it again.
+	const tour = useTourMenu();
 
 	/** Apply a theme — delegates to the context's setTheme which handles both prefs and CSS. */
 	const handleThemeSelect = useCallback((themeId: string) => {
@@ -160,6 +163,8 @@ export function useSidebarFooterMenu({ account, hideAppSwitcher, onOverlay, isSa
 			// entries of their own since 2026-10-26; the legacy 'account' /
 			// 'environment' overlay ids deep-link into the Settings overlay).
 			{ id: 'settings', label: 'Settings', icon: BxCog, dividerBefore: !hideAppSwitcher, onClick: () => onOverlay('settings') },
+			// Every app that has a guided tour gets this entry, with no code of its own (useAppTour).
+			...(tour.available ? [{ id: 'tour', label: 'Tour', icon: BxPointer, onClick: tour.replay } as SidebarFooterMenuItem] : []),
 			{
 				id: 'theme', label: 'Theme', icon: BxPalette, dividerBefore: true,
 				submenu: themeOptions.map((t) => ({
@@ -212,7 +217,7 @@ export function useSidebarFooterMenu({ account, hideAppSwitcher, onOverlay, isSa
 		}
 
 		return items;
-	}, [themeOptions, prefs.theme, showAppSwitcher, hideAppSwitcher, appManifest, activeAppId, isOnDesktop, account, authUser, handleThemeSelect, onOverlay, isSaas, homeAppId]);
+	}, [themeOptions, prefs.theme, showAppSwitcher, hideAppSwitcher, appManifest, activeAppId, isOnDesktop, account, authUser, handleThemeSelect, onOverlay, isSaas, homeAppId, tour.available, tour.replay]);
 
 	return { footerMenuItems, homeAppId };
 }

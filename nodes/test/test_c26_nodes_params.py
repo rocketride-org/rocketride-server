@@ -47,6 +47,7 @@ from types import ModuleType, SimpleNamespace
 import pytest
 from ai.common.schema import Question
 
+from ._egress import egress_credential
 from .framework.controls import bind_call, control_config, resolved_config
 
 # ==== Helpers ====================================================================
@@ -136,7 +137,7 @@ def test_normalize_facts_applies_each_calls_rules():
         instance.preventDefault = lambda: None
         instance.open(None)
         instance.writeAnswers(_JsonAnswer(dict(fact)))
-        instance.closing()
+        instance.flush()
 
     first, second = (answer.getJson()['normalized'] for answer in emitted)
     assert (first['currency'], first['metric']) == ('', 'weird line xyz')
@@ -158,7 +159,7 @@ def test_schema_validate_checks_each_call_by_its_own_rules():
         instance.preventDefault = lambda: None
         instance.open(None)
         instance.writeAnswers(_JsonAnswer(dict(fact)))
-        instance.closing()
+        instance.flush()
         flagged.append({flag['code'] for flag in emitted[0].getJson()['validation']['flags']})
 
     assert {'missing_amount', 'missing_provenance'} <= flagged[0]
@@ -287,7 +288,7 @@ def test_anonymize_redacts_each_call_by_its_own_settings():
         instance.preventDefault = lambda: None
         instance.open(None)
         instance.writeText('Mail ann@example.com')
-        instance.closing()
+        instance.flush()
 
     (default_labels, default_style, default_char), second = recognizer.calls
     assert (default_style, default_char) == ('mask', '\u2588')
@@ -319,6 +320,8 @@ class _RecordingWhisper:
     """Stands in for ai.common.models.Whisper: counts loads, records each request's decode values."""
 
     built = 0
+    # The real facade's inference lock (the shared copy's lock locally, ai.common.models.shared)
+    lock = threading.Lock()
 
     def __init__(self, model_name, output_fields=None, compute_type=None, **kwargs):
         type(self).built += 1
@@ -361,9 +364,10 @@ class _RecordingModelClient:
 
     def __init__(self, address):
         self.voices = []
+        self.metadata = {}
 
-    def load_model(self, repo, loader, options):
-        type(self).loaded.append(options['lang_code'])
+    def load_model(self, model_name, model_type, loader_options):
+        type(self).loaded.append(loader_options['lang_code'])
 
     def send_command(self, command, arguments):
         self.voices.append(arguments['inputs'][0]['voice'])
@@ -376,8 +380,11 @@ class _RecordingModelClient:
 def test_audio_tts_keeps_one_engine_per_language(monkeypatch, tmp_path):
     import os
 
-    module = importlib.import_module('nodes.audio_tts.IGlobal')
+    module = importlib.import_module('ai.common.models.audio.kokoro_loader')
     monkeypatch.setattr(module, 'get_model_server_address', lambda: 'ms:5590')
+    monkeypatch.setattr(
+        importlib.import_module('nodes.audio_tts.IGlobal'), 'get_model_server_address', lambda: 'ms:5590'
+    )
     monkeypatch.setattr(module, 'ModelClient', _RecordingModelClient)
     _RecordingModelClient.loaded = []
     glb = _control('nodes.audio_tts', 'audio_tts')
@@ -387,8 +394,8 @@ def test_audio_tts_keeps_one_engine_per_language(monkeypatch, tmp_path):
 
     # Two languages, two loaders; the second American voice reuses the first loader
     assert _RecordingModelClient.loaded == ['a', 'b']
-    assert glb._clients['a'].voices == ['af_heart', 'af_bella']
-    assert glb._clients['b'].voices == ['bf_emma']
+    assert glb._engines['a']._client.voices == ['af_heart', 'af_bella']
+    assert glb._engines['b']._client.voices == ['bf_emma']
     glb.endGlobal()
 
 
@@ -401,7 +408,7 @@ class _UnloadableModelClient:
         self.disconnected = False
         type(self).built.append(self)
 
-    def load_model(self, repo, loader, options):
+    def load_model(self, model_name, model_type, loader_options):
         raise ConnectionError('Model load failed: no kokoro loader')
 
     def disconnect(self):
@@ -410,8 +417,11 @@ class _UnloadableModelClient:
 
 
 def test_audio_tts_closes_a_client_whose_model_fails_to_load(monkeypatch):
-    module = importlib.import_module('nodes.audio_tts.IGlobal')
+    module = importlib.import_module('ai.common.models.audio.kokoro_loader')
     monkeypatch.setattr(module, 'get_model_server_address', lambda: 'ms:5590')
+    monkeypatch.setattr(
+        importlib.import_module('nodes.audio_tts.IGlobal'), 'get_model_server_address', lambda: 'ms:5590'
+    )
     monkeypatch.setattr(module, 'ModelClient', _UnloadableModelClient)
     _UnloadableModelClient.built = []
     glb = _control('nodes.audio_tts', 'audio_tts')
@@ -421,7 +431,7 @@ def test_audio_tts_closes_a_client_whose_model_fails_to_load(monkeypatch):
 
     # Each failed load closed its own connection, a failing close did not mask the load error, nothing was cached
     assert [client.disconnected for client in _UnloadableModelClient.built] == [True, True]
-    assert glb._clients == {}
+    assert glb._engines == {}
     glb.endGlobal()
 
 
@@ -431,19 +441,22 @@ class _SlowBritishModelClient(_RecordingModelClient):
     release = None
     entered = None
 
-    def load_model(self, repo, loader, options):
-        if options['lang_code'] == 'b':
+    def load_model(self, model_name, model_type, loader_options):
+        if loader_options['lang_code'] == 'b':
             type(self).entered.set()
             type(self).release.wait(5)
-        super().load_model(repo, loader, options)
+        super().load_model(model_name, model_type, loader_options)
 
 
 def test_audio_tts_a_slow_language_load_never_blocks_a_loaded_language(monkeypatch, tmp_path):
     import os
     from concurrent.futures import ThreadPoolExecutor
 
-    module = importlib.import_module('nodes.audio_tts.IGlobal')
+    module = importlib.import_module('ai.common.models.audio.kokoro_loader')
     monkeypatch.setattr(module, 'get_model_server_address', lambda: 'ms:5590')
+    monkeypatch.setattr(
+        importlib.import_module('nodes.audio_tts.IGlobal'), 'get_model_server_address', lambda: 'ms:5590'
+    )
     monkeypatch.setattr(module, 'ModelClient', _SlowBritishModelClient)
     _SlowBritishModelClient.loaded = []
     _SlowBritishModelClient.release = threading.Event()
@@ -475,7 +488,8 @@ class _RecordingEmbeddings:
 
     built = []
 
-    def __init__(self, openai_api_key, model):
+    def __init__(self, model, **connection):
+        # The connection's arguments (the proxy URL, the placeholder key, the egress clients)
         type(self).built.append(model)
         self.model = model
         self.embedding_ctx_length = 8191
@@ -493,8 +507,9 @@ def test_embedding_openai_embeds_each_call_with_its_own_model(monkeypatch):
     module = importlib.import_module('nodes.embedding_openai.OpenAIEmbeddingWrapper')
     monkeypatch.setattr(module, 'OpenAIEmbeddings', _RecordingEmbeddings)
     _RecordingEmbeddings.built = []
-    config = control_config('embedding_openai', {'apikey': 'k1'})
-    glb = SimpleNamespace(config=config, embedding=module.OpenAIEmbeddingWrapper('embedding_openai', config, {}))
+    config = control_config('embedding_openai', {})
+    embedding = module.OpenAIEmbeddingWrapper('embedding_openai', config, {}, egress_credential())
+    glb = SimpleNamespace(config=config, embedding=embedding)
     models = []
     for params in ({}, {'model': 'text-embedding-3-large'}, {}):
         question = Question()
@@ -527,7 +542,7 @@ def test_embedding_openai_probes_a_cold_model_without_holding_up_a_built_one(mon
     module = importlib.import_module('nodes.embedding_openai.OpenAIEmbeddingWrapper')
     monkeypatch.setattr(module, 'OpenAIEmbeddings', _GatedEmbeddings)
     _GatedEmbeddings.built, _GatedEmbeddings.probing, _GatedEmbeddings.gate = [], threading.Event(), threading.Event()
-    wrapper = module.OpenAIEmbeddingWrapper('embedding_openai', {'apikey': 'k1'}, {})
+    wrapper = module.OpenAIEmbeddingWrapper('embedding_openai', {}, {}, egress_credential())
     wrapper.getVectorSize('text-embedding-3-small')
 
     # Two first calls of the large model; the first one's probe is held at the gate.
@@ -600,7 +615,7 @@ def test_rerank_cohere_reranks_each_call_with_its_own_model_and_bounds():
 
     calls = []
     reranker = SimpleNamespace(rerank_with_threshold=lambda **kwargs: calls.append(kwargs) or [])
-    glb = SimpleNamespace(config=control_config('rerank_cohere', {'apikey': 'k1'}), _reranker=reranker)
+    glb = SimpleNamespace(config=control_config('rerank_cohere', {}), _reranker=reranker)
     custom = {'profile': 'custom', 'custom.model': 'my-reranker', 'top_n': 2, 'min_score': 0.4}
     for params in ({}, custom):
         instance = _call('nodes.rerank_cohere', glb, params)
@@ -629,7 +644,7 @@ def test_accessibility_describe_prompts_each_call_by_its_own_settings():
             or SimpleNamespace(getText=lambda: 'a description')
         )
     )
-    glb = SimpleNamespace(config=control_config('accessibility_describe', {'apikey': 'k1'}), chat=chat)
+    glb = SimpleNamespace(config=control_config('accessibility_describe', {}), chat=chat)
     for params in ({}, {'prompt': 'Read the sign.', 'spatialFormat': 'relative', 'prioritizeHazards': 'low'}):
         instance = _call('nodes.accessibility_describe', glb, params)
         instance.instance = SimpleNamespace(writeText=lambda text: None)
@@ -651,13 +666,15 @@ def test_search_exa_sends_each_call_its_own_search_knobs(monkeypatch):
     module = importlib.import_module('nodes.search_exa.exa_search')
     sent = []
 
-    def post(url, headers, json, timeout):
+    def post(path, json, timeout):
         sent.append(json)
         return SimpleNamespace(status_code=200, json=lambda: {'results': []})
 
-    monkeypatch.setattr(module.requests, 'post', post)
-    config = control_config('search_exa', {'apikey': 'k1'})
-    glb = SimpleNamespace(config=config, search=module.ExaSearch('search_exa', config, {}))
+    config = control_config('search_exa', {})
+    search = module.ExaSearch('search_exa', config, {}, egress_credential('http://127.0.0.1:7480/h/exa'))
+    search._client.close()
+    search._client = SimpleNamespace(post=post)
+    glb = SimpleNamespace(config=config, search=search)
     for params in ({}, {'type': 'neural', 'numResults': 2, 'includeHighlights': False}):
         instance = _call('nodes.search_exa', glb, params)
         instance.instance = SimpleNamespace(hasListener=lambda lane: lane == 'answers', writeAnswers=lambda a: None)
@@ -703,9 +720,16 @@ def llamaparse_node(monkeypatch):
     for name in ('nodes.llamaparse.IGlobal', 'nodes.llamaparse.parser'):
         monkeypatch.delitem(sys.modules, name, raising=False)
     _RecordingLlamaParse.built = []
-    glb = _control('nodes.llamaparse', 'llamaparse', {'api_key': 'k1'})
+    # The node's connection at the proxy: it holds no key of its own
+    iglobal_class = importlib.import_module('nodes.llamaparse.IGlobal').IGlobal
+    monkeypatch.setattr(iglobal_class, 'server', SimpleNamespace(credential=lambda: egress_credential(_LLAMAPARSE_URL)))
+    glb = _control('nodes.llamaparse', 'llamaparse')
     yield glb
     glb.endGlobal()
+
+
+#: The llamaparse connection's URL at the stand-in proxy.
+_LLAMAPARSE_URL = 'http://127.0.0.1:7480/h/llamaparse'
 
 
 def test_llamaparse_builds_one_client_per_parse_configuration(llamaparse_node):
@@ -715,8 +739,19 @@ def test_llamaparse_builds_one_client_per_parse_configuration(llamaparse_node):
 
     assert parsers[0] is parsers[2] and parsers[0] is not parsers[1]
     first, second = _RecordingLlamaParse.built
-    assert (first['parse_mode'], first['page_error_tolerance'], first['api_key']) == ('parse_page_with_lvm', 0.05, 'k1')
-    assert second == {'verbose': False, 'api_key': 'k1', 'parse_mode': 'parse_page_with_llm'}
+    assert (first['parse_mode'], first['page_error_tolerance'], first['api_key']) == (
+        'parse_page_with_lvm',
+        0.05,
+        'rr-egress',
+    )
+    # check_for_updates off: the SDK would call PyPI around the node's connection
+    assert second == {
+        'verbose': False,
+        'api_key': 'rr-egress',
+        'base_url': _LLAMAPARSE_URL,
+        'check_for_updates': False,
+        'parse_mode': 'parse_page_with_llm',
+    }
 
 
 def test_llamaparse_refuses_a_call_whose_advanced_block_is_not_an_object(llamaparse_node):
@@ -789,7 +824,7 @@ class _RecordingReducto:
 
     runs = []
 
-    def __init__(self, api_key):
+    def __init__(self, **kwargs):
         self.parse = SimpleNamespace(run=lambda **kwargs: type(self).runs.append(kwargs) or SimpleNamespace())
 
     def upload(self, file):
@@ -799,8 +834,8 @@ class _RecordingReducto:
 def test_reducto_parses_each_call_by_its_own_mode(monkeypatch):
     monkeypatch.setitem(sys.modules, 'reducto', _stub_module('reducto', Reducto=_RecordingReducto))
     _RecordingReducto.runs = []
-    config = control_config('reducto', {'api_key': 'k1'})
-    parser = importlib.import_module('nodes.reducto.parser').Parser('reducto', config, {})
+    config = control_config('reducto', {})
+    parser = importlib.import_module('nodes.reducto.parser').Parser('reducto', {}, egress_credential(), None)
     glb = SimpleNamespace(config=config, parser=parser)
     calls = (
         {},
@@ -820,7 +855,7 @@ def test_reducto_parses_each_call_by_its_own_mode(monkeypatch):
 
 
 def test_reducto_refuses_a_call_whose_option_is_not_a_dictionary():
-    glb = SimpleNamespace(config=control_config('reducto', {'api_key': 'k1'}))
+    glb = SimpleNamespace(config=control_config('reducto', {}))
     instance = _call('nodes.reducto', glb, {'parse_mode': True, 'options': '[1]'})
     with pytest.raises(ValueError, match='options must be a Python dictionary'):
         instance.beginInstance()
@@ -832,8 +867,8 @@ def test_reducto_refuses_a_call_whose_option_is_not_a_dictionary():
 def test_bland_ai_places_each_call_with_its_own_defaults(monkeypatch):
     placed = []
     client = importlib.import_module('nodes.tool_bland_ai.bland_client')
-    monkeypatch.setattr(client, 'make_call', lambda api_key, **kwargs: placed.append(kwargs) or {'call_id': 'c1'})
-    glb = SimpleNamespace(config=control_config('tool_bland_ai', {'apikey': 'k1'}), api_key='k1', server_name='bland')
+    monkeypatch.setattr(client, 'make_call', lambda http, **kwargs: placed.append(kwargs) or {'call_id': 'c1'})
+    glb = SimpleNamespace(config=control_config('tool_bland_ai', {}), client=object(), server_name='bland')
     for params in ({}, {'voice': 'Josh', 'maxDuration': 2, 'record': False, 'language': 'de'}):
         driver = _call('nodes.tool_bland_ai', glb, params)._driver()
         driver._tool_invoke(tool_name='make_call', input_obj={'phone_number': '+15550001', 'task': 'say hi'})

@@ -34,6 +34,8 @@ class Memory:
 
 def run_wave(wave, args, memory):
     """Run one wave of a single workspace.write call; return its result and what the tool received."""
+    from rocketlib.process import ProcessApi
+
     received = []
 
     def call_tool(context, tool, args):
@@ -44,6 +46,7 @@ def run_wave(wave, args, memory):
         [{'tool': 'workspace.write', 'args': args}],
         agent_base=SimpleNamespace(call_tool=call_tool),
         context=SimpleNamespace(memory=memory),
+        process=ProcessApi(),
         wave_name='wave-1',
     )
     return results[0], received

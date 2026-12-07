@@ -7,21 +7,24 @@
 // DESKTOP APP CARD — one launchable app tile on the shared desktop
 // =============================================================================
 //
-// Port of home-ui's DesktopAppCard onto shell CSS variables: 52px icon chip
-// with name + category in a top row, description below, version chip bottom-
-// left, hover X with a remove/unsubscribe confirm popover, past_due badge,
-// dev-served accent tint, staggered-entrance support.
+// The tile says what the app is and nothing else: a 52px icon chip beside the
+// name, then one line of description. Everything a user does TO a tile
+// (switch its version, remove it, cancel its subscription) lives in a small
+// card that opens under the tile on hover or keyboard focus, so the grid
+// stays quiet until a tile is pointed at. Past_due badge, dev-served accent
+// tint and staggered-entrance support are unchanged.
 //
 // Accessibility: the CARD is not the control — a role="button" card would
 // make the version chip an interactive descendant of a button, which
 // assistive technologies expose incorrectly. A transparent launch-overlay
-// BUTTON covers the card instead (hello-ui's proven pattern); the chip and X
-// stay SIBLING controls raised above it.
+// BUTTON covers the card instead (hello-ui's proven pattern); the hover
+// card's controls stay SIBLING controls raised above it.
 
 import React, { useState, useRef, useEffect, type CSSProperties } from 'react';
-import { X } from 'lucide-react';
+import { Button } from '../../components/button/Button';
 import { AGENT_LABEL, isAgent } from './launch';
 import { formatCategory } from './formatCategory';
+import { tileActions } from './tileActions';
 import type { DesktopApp, DesktopAdapter, DesktopVersionRow, DesktopVersionOverride } from './types';
 
 // =============================================================================
@@ -81,8 +84,8 @@ function measureVersionList(chip: HTMLElement | null, boundarySelector?: string)
 
 /** Props for one desktop app card. */
 export interface DesktopAppCardProps {
-	/** App facts to render. */
-	app: DesktopApp;
+	/** App facts to render; `public` is the manifest entry's audience flag (false on a tile listed by pin). */
+	app: DesktopApp & { public?: boolean };
 	/** Called when the user activates the card. */
 	onLaunch: (appId: string) => void;
 	/** Server adapter (the view always supplies one). */
@@ -97,22 +100,60 @@ export interface DesktopAppCardProps {
 	popoverBoundarySelector?: string;
 	/** Staggered entrance style from useStaggerReveal — spread onto the root. */
 	animStyle?: CSSProperties;
+	/** Hold the hover card open (the guided tour points at it). */
+	menuOpen?: boolean;
 }
+
+// =============================================================================
+// STYLES
+// =============================================================================
+
+const S = {
+	/** One line, however long the description: the full text is the element's title. */
+	description: {
+		fontSize: 14,
+		lineHeight: 1.45,
+		color: 'var(--rr-text-secondary)',
+		whiteSpace: 'nowrap',
+		overflow: 'hidden',
+		textOverflow: 'ellipsis',
+	} as CSSProperties,
+	/**
+	 * The hover card's slot: under the tile, a step to the right of its left
+	 * edge. Its top padding is the gap the pointer crosses on the way down,
+	 * so the card does not close under it.
+	 */
+	menuSlot: { position: 'absolute', top: '100%', left: 25, width: '100%', paddingTop: 8, zIndex: 2, boxSizing: 'border-box' } as CSSProperties,
+	menu: {
+		position: 'relative',
+		padding: '8px 10px 8px 14px',
+		borderRadius: 10,
+		backgroundColor: 'var(--rr-bg-paper)',
+		border: '1px solid var(--rr-border)',
+		boxShadow: '0 10px 28px rgba(0,0,0,0.16)',
+	} as CSSProperties,
+	menuRow: { display: 'flex', alignItems: 'center', gap: 8, minHeight: 26 } as CSSProperties,
+	menuLabel: { fontSize: 11, fontWeight: 500, color: 'var(--rr-text-secondary)', whiteSpace: 'nowrap' } as CSSProperties,
+	menuRemove: { marginLeft: 'auto' } as CSSProperties,
+};
 
 // =============================================================================
 // COMPONENT
 // =============================================================================
 
 /**
- * One desktop app card: click to launch; version chip bottom-left (BUTTON-
- * shaped for the app's developer org — the chip is their rail door); hover X
- * opens the remove/unsubscribe confirmation.
+ * One desktop app card: click to launch; hover (or focus) for the card that
+ * holds its version chip (BUTTON-shaped for the app's developer org — the
+ * chip is their rail door) and Remove, which opens the remove/unsubscribe
+ * confirmation.
  */
 export const DesktopAppCard: React.FC<DesktopAppCardProps> = ({
-	app, onLaunch, adapter, status, allowRemove, resolveIcon, popoverBoundarySelector, animStyle,
+	app, onLaunch, adapter, status, allowRemove, resolveIcon, popoverBoundarySelector, animStyle, menuOpen,
 }) => {
 	const icon = resolveIcon ? resolveIcon(app) : app.icon;
 	const [hover, setHover] = useState(false);
+	// Keyboard users reach the hover card too: it opens while focus is inside the tile.
+	const [focusWithin, setFocusWithin] = useState(false);
 	const [confirmOpen, setConfirmOpen] = useState(false);
 	const [iconLoaded, setIconLoaded] = useState(false);
 	// Version drop list — rows load lazily on first open
@@ -196,8 +237,15 @@ export const DesktopAppCard: React.FC<DesktopAppCardProps> = ({
 	// Subscription state
 	const blocked = status === 'past_due';
 	const isPastDue = status === 'past_due';
-	const isSubscribed = status === 'subscribed' || status === 'trialing';
-	const canRemove = allowRemove && (typeof adapter.removeApp === 'function' || typeof adapter.unsubscribeApp === 'function');
+	// What the ✕ offers: Remove only where the desktop row governs the tile (not a tile listed by pin, an
+	// @me/@team deploy or a local dev registration), Cancel on a held subscription; the ✕ shows while one remains
+	const actions = tileActions(
+		app,
+		status,
+		{ remove: typeof adapter.removeApp === 'function', unsubscribe: typeof adapter.unsubscribeApp === 'function' },
+		allowRemove,
+	);
+	const canRemove = actions.any;
 
 	// An agent (a published pipeline) reads as one, whatever its categories
 	// say: the external naming rule (plan 9.1).
@@ -295,11 +343,6 @@ export const DesktopAppCard: React.FC<DesktopAppCardProps> = ({
 		if (result === 'reload-required') window.location.reload();
 	};
 
-	const clamp2: CSSProperties = {
-		display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical',
-		overflow: 'hidden',
-	};
-
 	// Surface colors — dev-SERVED tiles (live editor registration, no
 	// override) wear an accent tint so local-dev cards are unmistakable at a
 	// glance; overridden/published tiles keep the plain surface.
@@ -309,10 +352,18 @@ export const DesktopAppCard: React.FC<DesktopAppCardProps> = ({
 		? `color-mix(in srgb, var(--rr-brand) ${hover ? 12 : 8}%, ${hover ? hoverSurface : restSurface})`
 		: (hover ? hoverSurface : restSurface);
 
+	// The hover card: open while the tile is pointed at or focused, kept open
+	// by its own popups and by the tour. A tile with nothing to put in it has none.
+	const hasMenu = !!category || !!versionLabel || canRemove;
+	const showMenu = hasMenu && (hover || focusWithin || versionsOpen || confirmOpen || !!menuOpen);
+
 	return (
 		<div
+			data-rr-desktop-tile={app.id}
 			onMouseEnter={() => setHover(true)}
 			onMouseLeave={() => setHover(false)}
+			onFocus={() => setFocusWithin(true)}
+			onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setFocusWithin(false); }}
 			style={{
 				position: 'relative',
 				display: 'flex', flexDirection: 'column', gap: 14,
@@ -325,10 +376,9 @@ export const DesktopAppCard: React.FC<DesktopAppCardProps> = ({
 					: 'transform 0.12s ease, background-color 0.12s ease',
 				...animStyle,
 				// The hover transform makes the card a stacking context, so the
-				// open version list's own zIndex cannot clear the cards in the
-				// next grid row when it hangs below the chip. Lift the card
-				// itself while the list is open.
-				zIndex: versionsOpen ? 20 : undefined,
+				// hover card's own zIndex cannot clear the cards in the next
+				// grid row. Lift the card itself while it is open.
+				zIndex: showMenu ? 20 : undefined,
 			}}
 		>
 			{/* Launch control — a sibling of the chip/X, not their ancestor: the
@@ -347,7 +397,7 @@ export const DesktopAppCard: React.FC<DesktopAppCardProps> = ({
 				}}
 			/>
 
-			{/* Top row — icon chip + name/category. Borderless icon chip — the
+			{/* Top row — icon chip + name. Borderless icon chip — the
 			    surface tint alone frames the icon. */}
 			<div style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', gap: 14 }}>
 				<div style={{
@@ -374,7 +424,7 @@ export const DesktopAppCard: React.FC<DesktopAppCardProps> = ({
 						: app.name[0]}
 				</div>
 
-				{/* Name + category sublabel */}
+				{/* Name */}
 				<div style={{ flex: 1, minWidth: 0 }}>
 					<div style={{
 						fontSize: 16, fontWeight: 700, color: 'var(--rr-text-primary)',
@@ -382,14 +432,6 @@ export const DesktopAppCard: React.FC<DesktopAppCardProps> = ({
 					}}>
 						{app.name}
 					</div>
-					{category && (
-						<div style={{
-							fontSize: 13, color: 'var(--rr-text-secondary)', marginTop: 2,
-							whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
-						}}>
-							{category}
-						</div>
-					)}
 				</div>
 
 				{/* Payment blocked badge */}
@@ -405,216 +447,212 @@ export const DesktopAppCard: React.FC<DesktopAppCardProps> = ({
 				)}
 			</div>
 
-			{/* Description — full width below; a blank one shows nothing */}
+			{/* Description — one full-width line; a blank one shows nothing */}
 			{app.description?.trim() && (
-				<div style={{ fontSize: 14, lineHeight: 1.45, color: 'var(--rr-text-secondary)', ...clamp2 }}>
+				<div style={S.description} title={app.description}>
 					{app.description}
 				</div>
 			)}
 
-			{/* Version chip — bottom-left, faint; opens the drop list. Raised
-			    above the launch overlay so the chip takes its own clicks. */}
-			{versionLabel && (
-				<div style={{ display: 'flex', alignItems: 'center', marginTop: 'auto', position: 'relative', zIndex: 1 }}>
-					{!versionOverridesSupported ? (
-						// No override API: the version is a plain label, and the
-						// drop list it would open cannot do anything.
-						<span style={{
-							fontSize: 11, fontWeight: 500,
-							color: 'var(--rr-text-secondary)', opacity: 0.65,
-						}}>
-							{versionLabel}
-						</span>
-					) : (
-						<button
-							type="button"
-							ref={versionTriggerRef}
-							title="Switch version"
-							aria-haspopup="listbox"
-							aria-expanded={versionsOpen}
-							style={{
-								display: 'inline-flex', alignItems: 'center', gap: 4,
-								fontSize: 11, fontWeight: 500, fontFamily: 'inherit', cursor: 'pointer',
-								// Developers get a BUTTON-shaped chip: the version line is
-								// their rail door, not just a label.
-								...(isDeveloper
-									? {
-										padding: '3px 9px', borderRadius: 6,
-										border: '1px solid var(--rr-border)',
-										backgroundColor: 'transparent', color: 'var(--rr-text-secondary)', opacity: 1,
-									}
-									: {
-										padding: 0, border: 'none',
-										backgroundColor: 'transparent', color: 'var(--rr-text-secondary)', opacity: 0.65,
-									}),
-							}}
-							onClick={toggleVersions}
-							onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') e.stopPropagation(); }}
-						>
-							{versionLabel}
-						</button>
-					)}
-				</div>
-			)}
-
-			{/* Version drop list */}
-			{versionsOpen && (
-				<div
-					ref={versionPopoverRef}
-					role="listbox"
-					style={{
-						position: 'absolute', left: 16, zIndex: 10,
-						// Above the chip by default; under it when the card sits
-						// right below the host's header. 16px from the card's bottom
-						// edge is just under the chip (20px padding minus a 4px gap).
-						...(versionList.side === 'above' ? { bottom: 44 } : { top: 'calc(100% - 16px)' }),
-						minWidth: 230, padding: '6px 0', borderRadius: 10,
-						// Long rails scroll inside the box instead of climbing
-						// under the header; see measureVersionList. Reaching the end
-						// of the list must not scroll the page out from under it.
-						maxHeight: versionList.maxHeight, overflowY: 'auto', overscrollBehavior: 'contain',
-						backgroundColor: 'var(--rr-bg-paper)',
-						border: '1px solid var(--rr-border)',
-						boxShadow: '0 8px 24px rgba(0,0,0,0.18)',
-					}}
-					onClick={(e) => e.stopPropagation()}
-				>
-					{versionError && (
-						<div style={{ padding: '7px 14px 4px', fontSize: 11, color: 'var(--rr-color-error)' }}>{versionError}</div>
-					)}
-					{versionRows === null && (
-						<div style={{ padding: '7px 14px 4px', fontSize: 11, color: 'var(--rr-text-secondary)' }}>Loading versions…</div>
-					)}
-					{versionRows !== null && versionRows.length === 0 && (
-						<div style={{ padding: '7px 14px 4px', fontSize: 11, color: 'var(--rr-text-secondary)' }}>No other versions available</div>
-					)}
-					{versionRows !== null && versionRows.map((row) => {
-						// Match on the registry version (the wire identity), never
-						// the display semver — two registry records can share one
-						// appVersion, which would light both rows as current. The
-						// manifest carries the resolved default's registry number,
-						// so the current row is knowable with or without an override.
-						const isCurrent = row.registryVersion === (override?.version ?? app.registryVersion);
-						return (
-							<button
-								key={row.registryVersion}
-								type="button"
-								role="option"
-								aria-selected={isCurrent}
-								style={{
-									display: 'flex', alignItems: 'baseline', gap: 8, width: '100%',
-									padding: '7px 14px', border: 'none', backgroundColor: 'transparent',
-									color: 'var(--rr-text-primary)', fontSize: 12.5, fontWeight: 600, fontFamily: 'inherit',
-									textAlign: 'left', cursor: 'pointer', boxSizing: 'border-box',
-								}}
-								onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = 'var(--rr-bg-list-hover, var(--rr-bg-surface-alt))'; }}
-								onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent'; }}
-								onClick={(e) => selectVersion(e, row)}
-							>
-								{row.appVersion ? `${row.appVersion} ` : ''}v{row.registryVersion}
-								<span style={{ fontSize: 11, fontWeight: 400, color: 'var(--rr-text-secondary)' }}>{row.handles.join(' · ')}</span>
-								{isCurrent && (
-									<span style={{ marginLeft: 'auto', fontSize: 10, fontWeight: 600, textTransform: 'uppercase', letterSpacing: 0.5, color: 'var(--rr-brand)' }}>
-										current
-									</span>
-								)}
-							</button>
-						);
-					})}
-					{override && (
-						<button
-							type="button"
-							style={{
-								display: 'flex', width: '100%', padding: '7px 14px', border: 'none',
-								backgroundColor: 'transparent', color: 'var(--rr-text-primary)', fontSize: 12.5,
-								fontWeight: 600, fontFamily: 'inherit', textAlign: 'left', cursor: 'pointer',
-								boxSizing: 'border-box',
-							}}
-							onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = 'var(--rr-bg-list-hover, var(--rr-bg-surface-alt))'; }}
-							onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent'; }}
-							onClick={resetVersion}
-						>
-							Reset to default
-						</button>
-					)}
-					{versionRows !== null && versionRows.length > 0 && (
-						<div style={{ padding: '7px 14px 4px', fontSize: 11, color: 'var(--rr-text-secondary)' }}>
-							Session only — clears when this tab closes
+			{/* Hover card — what a user does TO the tile. Raised above the launch
+			    overlay so its controls take their own clicks. */}
+			{showMenu && (
+				<div style={S.menuSlot}>
+					<div data-rr-desktop-tile-menu="" style={S.menu}>
+						<div style={S.menuRow}>
+							{category && <span style={S.menuLabel}>{category}</span>}
+							{category && versionLabel && <span style={S.menuLabel} aria-hidden="true">&middot;</span>}
+							{versionLabel && (
+								<>
+									{!versionOverridesSupported ? (
+										// No override API: the version is a plain label, and the
+										// drop list it would open cannot do anything.
+										<span style={{
+											fontSize: 11, fontWeight: 500,
+											color: 'var(--rr-text-secondary)', opacity: 0.65,
+										}}>
+											{versionLabel}
+										</span>
+									) : (
+										<button
+											type="button"
+											ref={versionTriggerRef}
+											title="Switch version"
+											aria-haspopup="listbox"
+											aria-expanded={versionsOpen}
+											style={{
+												display: 'inline-flex', alignItems: 'center', gap: 4,
+												fontSize: 11, fontWeight: 500, fontFamily: 'inherit', cursor: 'pointer',
+												// Developers get a BUTTON-shaped chip: the version line is
+												// their rail door, not just a label.
+												...(isDeveloper
+													? {
+														padding: '3px 9px', borderRadius: 6,
+														border: '1px solid var(--rr-border)',
+														backgroundColor: 'transparent', color: 'var(--rr-text-secondary)', opacity: 1,
+													}
+													: {
+														padding: 0, border: 'none',
+														backgroundColor: 'transparent', color: 'var(--rr-text-secondary)', opacity: 0.65,
+													}),
+											}}
+											onClick={toggleVersions}
+											onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') e.stopPropagation(); }}
+										>
+											{versionLabel}
+										</button>
+									)}
+								</>
+							)}
+							{canRemove && (
+								<span style={S.menuRemove}>
+									<Button variant="ghost" small onClick={() => setConfirmOpen(true)} title="Remove from desktop">
+										Remove
+									</Button>
+								</span>
+							)}
 						</div>
-					)}
-				</div>
-			)}
 
-			{/* X button — visible on hover (needs a remove/unsubscribe action) */}
-			{canRemove && hover && !confirmOpen && (
-				<button
-					style={{
-						position: 'absolute', top: 8, right: 8, zIndex: 1,
-						width: 24, height: 24, borderRadius: '50%',
-						border: 'none', backgroundColor: 'var(--rr-bg-surface-alt)',
-						color: 'var(--rr-text-secondary)', cursor: 'pointer',
-						display: 'flex', alignItems: 'center', justifyContent: 'center',
-						padding: 0, transition: 'color 0.1s ease',
-					}}
-					onMouseEnter={(e) => { e.currentTarget.style.color = '#ef4444'; }}
-					onMouseLeave={(e) => { e.currentTarget.style.color = 'var(--rr-text-secondary)'; }}
-					onClick={(e) => { e.stopPropagation(); setConfirmOpen(true); }}
-					title="Remove from desktop"
-				>
-					<X size={13} />
-				</button>
-			)}
+						{/* Version drop list */}
+						{versionsOpen && (
+							<div
+								ref={versionPopoverRef}
+								role="listbox"
+								style={{
+									position: 'absolute', left: 0, zIndex: 10,
+									// Over the hover card by default; under it when the card sits
+									// right below the host's header.
+									...(versionList.side === 'above' ? { bottom: 'calc(100% + 4px)' } : { top: 'calc(100% + 4px)' }),
+									minWidth: 230, padding: '6px 0', borderRadius: 10,
+									// Long rails scroll inside the box instead of climbing
+									// under the header; see measureVersionList. Reaching the end
+									// of the list must not scroll the page out from under it.
+									maxHeight: versionList.maxHeight, overflowY: 'auto', overscrollBehavior: 'contain',
+									backgroundColor: 'var(--rr-bg-paper)',
+									border: '1px solid var(--rr-border)',
+									boxShadow: '0 8px 24px rgba(0,0,0,0.18)',
+								}}
+								onClick={(e) => e.stopPropagation()}
+							>
+								{versionError && (
+									<div style={{ padding: '7px 14px 4px', fontSize: 11, color: 'var(--rr-color-error)' }}>{versionError}</div>
+								)}
+								{versionRows === null && (
+									<div style={{ padding: '7px 14px 4px', fontSize: 11, color: 'var(--rr-text-secondary)' }}>Loading versions…</div>
+								)}
+								{versionRows !== null && versionRows.length === 0 && (
+									<div style={{ padding: '7px 14px 4px', fontSize: 11, color: 'var(--rr-text-secondary)' }}>No other versions available</div>
+								)}
+								{versionRows !== null && versionRows.map((row) => {
+									// Match on the registry version (the wire identity), never
+									// the display semver — two registry records can share one
+									// appVersion, which would light both rows as current. The
+									// manifest carries the resolved default's registry number,
+									// so the current row is knowable with or without an override.
+									const isCurrent = row.registryVersion === (override?.version ?? app.registryVersion);
+									return (
+										<button
+											key={row.registryVersion}
+											type="button"
+											role="option"
+											aria-selected={isCurrent}
+											style={{
+												display: 'flex', alignItems: 'baseline', gap: 8, width: '100%',
+												padding: '7px 14px', border: 'none', backgroundColor: 'transparent',
+												color: 'var(--rr-text-primary)', fontSize: 12.5, fontWeight: 600, fontFamily: 'inherit',
+												textAlign: 'left', cursor: 'pointer', boxSizing: 'border-box',
+											}}
+											onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = 'var(--rr-bg-list-hover, var(--rr-bg-surface-alt))'; }}
+											onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent'; }}
+											onClick={(e) => selectVersion(e, row)}
+										>
+											{row.appVersion ? `${row.appVersion} ` : ''}v{row.registryVersion}
+											<span style={{ fontSize: 11, fontWeight: 400, color: 'var(--rr-text-secondary)' }}>{row.handles.join(' · ')}</span>
+											{isCurrent && (
+												<span style={{ marginLeft: 'auto', fontSize: 10, fontWeight: 600, textTransform: 'uppercase', letterSpacing: 0.5, color: 'var(--rr-brand)' }}>
+													current
+												</span>
+											)}
+										</button>
+									);
+								})}
+								{override && (
+									<button
+										type="button"
+										style={{
+											display: 'flex', width: '100%', padding: '7px 14px', border: 'none',
+											backgroundColor: 'transparent', color: 'var(--rr-text-primary)', fontSize: 12.5,
+											fontWeight: 600, fontFamily: 'inherit', textAlign: 'left', cursor: 'pointer',
+											boxSizing: 'border-box',
+										}}
+										onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = 'var(--rr-bg-list-hover, var(--rr-bg-surface-alt))'; }}
+										onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent'; }}
+										onClick={resetVersion}
+									>
+										Reset to default
+									</button>
+								)}
+								{versionRows !== null && versionRows.length > 0 && (
+									<div style={{ padding: '7px 14px 4px', fontSize: 11, color: 'var(--rr-text-secondary)' }}>
+										Session only — clears when this tab closes
+									</div>
+								)}
+							</div>
+						)}
 
-			{/* Confirmation popover */}
-			{confirmOpen && (
-				<div
-					ref={popoverRef}
-					style={{
-						position: 'absolute', top: -4, right: -4,
-						zIndex: 10,
-						backgroundColor: 'var(--rr-bg-paper)',
-						border: '1px solid var(--rr-border)',
-						borderRadius: 8,
-						boxShadow: '0 8px 24px rgba(0,0,0,0.18)',
-						padding: '10px 4px',
-						display: 'flex', flexDirection: 'column', gap: 2,
-						minWidth: 170,
-					}}
-					onClick={(e) => e.stopPropagation()}
-				>
-					{/* Remove from desktop — hidden for past_due (must cancel instead) */}
-					{!isPastDue && typeof adapter.removeApp === 'function' && (
-						<button
-							style={{
-								display: 'block', width: '100%', textAlign: 'left',
-								padding: '7px 14px', border: 'none', borderRadius: 4,
-								backgroundColor: 'transparent', color: 'var(--rr-text-primary)',
-								fontSize: 13, fontWeight: 500, cursor: 'pointer', fontFamily: 'inherit',
-							}}
-							onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = 'var(--rr-bg-list-hover, var(--rr-bg-surface-alt))'; }}
-							onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent'; }}
-							onClick={() => { setConfirmOpen(false); adapter.removeApp!(app.id); }}
-						>
-							Remove from Desktop
-						</button>
-					)}
+						{/* Confirmation popover */}
+						{confirmOpen && (
+							<div
+								ref={popoverRef}
+								style={{
+									position: 'absolute', top: 'calc(100% + 4px)', right: 0,
+									zIndex: 10,
+									backgroundColor: 'var(--rr-bg-paper)',
+									border: '1px solid var(--rr-border)',
+									borderRadius: 8,
+									boxShadow: '0 8px 24px rgba(0,0,0,0.18)',
+									padding: '10px 4px',
+									display: 'flex', flexDirection: 'column', gap: 2,
+									minWidth: 170,
+								}}
+								onClick={(e) => e.stopPropagation()}
+							>
+								{/* Remove from desktop — hidden for past_due (must cancel instead) */}
+								{actions.remove && (
+									<button
+										style={{
+											display: 'block', width: '100%', textAlign: 'left',
+											padding: '7px 14px', border: 'none', borderRadius: 4,
+											backgroundColor: 'transparent', color: 'var(--rr-text-primary)',
+											fontSize: 13, fontWeight: 500, cursor: 'pointer', fontFamily: 'inherit',
+										}}
+										onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = 'var(--rr-bg-list-hover, var(--rr-bg-surface-alt))'; }}
+										onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent'; }}
+										onClick={() => { setConfirmOpen(false); adapter.removeApp!(app.id); }}
+									>
+										Remove from Desktop
+									</button>
+								)}
 
-					{/* Cancel subscription — for subscribed, trialing, or past_due */}
-					{(isSubscribed || isPastDue) && typeof adapter.unsubscribeApp === 'function' && (
-						<button
-							style={{
-								display: 'block', width: '100%', textAlign: 'left',
-								padding: '7px 14px', border: 'none', borderRadius: 4,
-								backgroundColor: 'transparent', color: '#ef4444',
-								fontSize: 13, fontWeight: 500, cursor: 'pointer', fontFamily: 'inherit',
-							}}
-							onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = 'rgba(239,68,68,0.08)'; }}
-							onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent'; }}
-							onClick={() => { setConfirmOpen(false); adapter.unsubscribeApp!(app.id); }}
-						>
-							Cancel Subscription
-						</button>
-					)}
+								{/* Cancel subscription — for subscribed, trialing, or past_due */}
+								{actions.unsubscribe && (
+									<button
+										style={{
+											display: 'block', width: '100%', textAlign: 'left',
+											padding: '7px 14px', border: 'none', borderRadius: 4,
+											backgroundColor: 'transparent', color: '#ef4444',
+											fontSize: 13, fontWeight: 500, cursor: 'pointer', fontFamily: 'inherit',
+										}}
+										onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = 'rgba(239,68,68,0.08)'; }}
+										onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent'; }}
+										onClick={() => { setConfirmOpen(false); adapter.unsubscribeApp!(app.id); }}
+									>
+										Cancel Subscription
+									</button>
+								)}
+							</div>
+						)}
+					</div>
 				</div>
 			)}
 		</div>

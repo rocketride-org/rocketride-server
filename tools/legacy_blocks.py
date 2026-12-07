@@ -51,7 +51,7 @@ Steps per file:
        (``core/services.common*.json``), by their short name.
     4. ``dropped`` = old keys the new schema does not declare and no hand
        entry maps. Hand entries (``HAND``) are the verified exceptions from
-       ``C:\\tmp\\named-pipes-legacy-map\\SUMMARY.md``; the LLM
+       the legacy-map summary (kept outside the repository); the LLM
        ``custom.model -> customModel`` rename is detected generically.
     5. Insert or replace the block as the LAST member of the file, keeping
        the file's tabs, comments and trailing newline. ``--write`` is

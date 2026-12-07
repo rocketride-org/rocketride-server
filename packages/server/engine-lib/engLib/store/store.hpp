@@ -58,6 +58,7 @@
 #include "./headers/memory.hpp"
 #include "./headers/binder.hpp"
 #include "./core/stream_descriptor.hpp"
+#include "./headers/busy.hpp"
 #include "./headers/endpoint.hpp"
 #include "./headers/filter.hpp"
 #include "./headers/iBuffer.hpp"

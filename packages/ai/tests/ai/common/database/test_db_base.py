@@ -36,6 +36,7 @@ from sqlalchemy import (
 )
 
 from sqlalchemy.exc import DBAPIError
+from sqlalchemy.pool import NullPool
 
 from ai.common.database.db_global_base import DatabaseGlobalBase
 from ai.common.database.db_instance_base import DatabaseInstanceBase, MissingLlmError
@@ -692,13 +693,20 @@ class _TestableInstance(DatabaseInstanceBase):
 
 
 class _FakeGlobal:
-    """Stub IGlobal: every EXPLAIN attempt rejects the query."""
+    """Stub IGlobal: every EXPLAIN attempt rejects the query.
+
+    The EXPLAIN runs on the pipe's connection, so the stub carries a real
+    engine: an in-memory SQLite that pools nothing, as the node's does.
+    """
+
+    engine = create_engine('sqlite://', poolclass=NullPool)
 
     def __init__(self, max_attempts=2, explain_error='syntax error near FROM'):
         self.max_validation_attempts = max_attempts
         self._explain_error = explain_error
 
-    def _validateQuery(self, sql):
+    def _validateQuery(self, conn, sql):
+        """Refuse every plan with the configured error."""
         return False, self._explain_error
 
 
@@ -722,25 +730,20 @@ def test_begin_instance_publishes_the_open_tool_note_once_per_control(monkeypatc
     """The first binding of a control publishes rocketride.sql for this node;
     later bindings of the same control (new instances, same IGlobal) stay quiet.
     """
-    import json
-
     from ai.common.database import db_instance_base
 
     sent = []
-    monkeypatch.setattr(db_instance_base, 'monitorOther', lambda key, payload: sent.append((key, json.loads(payload))))
+    monkeypatch.setattr(db_instance_base, 'monitorUser', lambda notes: sent.append(notes))
     glb = _open_tool_global('postgres_1')
     _sql_instance(glb).beginInstance()
     _sql_instance(glb).beginInstance()
     assert sent == [
-        (
-            'usr',
-            [{'button-text': 'Explore', 'open-tool': 'rocketride.sql', 'nodeId': 'postgres_1', 'address': '{address}'}],
-        )
+        [{'button-text': 'Explore', 'open-tool': 'rocketride.sql', 'nodeId': 'postgres_1', 'address': '{address}'}],
     ]
     # Another control (its own IGlobal) announces its own node
     other = _open_tool_global('mysql_1')
     _sql_instance(other).beginInstance()
-    assert sent[1][1][0]['nodeId'] == 'mysql_1'
+    assert sent[1][0]['nodeId'] == 'mysql_1'
 
 
 def test_begin_instance_without_an_identity_publishes_nothing(monkeypatch):
@@ -748,7 +751,7 @@ def test_begin_instance_without_an_identity_publishes_nothing(monkeypatch):
     from ai.common.database import db_instance_base
 
     sent = []
-    monkeypatch.setattr(db_instance_base, 'monitorOther', lambda *a: sent.append(a))
+    monkeypatch.setattr(db_instance_base, 'monitorUser', lambda *a: sent.append(a))
     _sql_instance(_FakeGlobal()).beginInstance()
     _sql_instance(_open_tool_global('')).beginInstance()
     assert sent == []
@@ -762,7 +765,7 @@ def test_begin_instance_marks_the_control_announced_only_after_the_note_went_out
     from ai.common.database import db_instance_base
 
     sent = []
-    monkeypatch.setattr(db_instance_base, 'monitorOther', lambda *a: sent.append(a))
+    monkeypatch.setattr(db_instance_base, 'monitorUser', lambda *a: sent.append(a))
     # No identity: nothing sent, nothing marked
     bare = _FakeGlobal()
     _sql_instance(bare).beginInstance()
@@ -773,11 +776,11 @@ def test_begin_instance_marks_the_control_announced_only_after_the_note_went_out
     def refuse(*a):
         raise RuntimeError('no monitor')
 
-    monkeypatch.setattr(db_instance_base, 'monitorOther', refuse)
+    monkeypatch.setattr(db_instance_base, 'monitorUser', refuse)
     _sql_instance(glb).beginInstance()
     assert not getattr(glb, 'open_tool_announced', False)
     # The next binding publishes and marks; the one after is a duplicate and stays quiet
-    monkeypatch.setattr(db_instance_base, 'monitorOther', lambda *a: sent.append(a))
+    monkeypatch.setattr(db_instance_base, 'monitorUser', lambda *a: sent.append(a))
     _sql_instance(glb).beginInstance()
     _sql_instance(glb).beginInstance()
     assert len(sent) == 1 and glb.open_tool_announced is True
@@ -809,7 +812,7 @@ def test_build_sql_query_accepts_real_json_bool_isvalid():
     the moment the LLM returned a real bool instead of the string 'true'.
     """
     fake_global = _FakeGlobal()
-    fake_global._validateQuery = lambda sql: (True, None)
+    fake_global._validateQuery = lambda conn, sql: (True, None)
     inst = _sql_instance(fake_global)
     inst._buildSQLQueryOnce = lambda question_text, *, limit, previous_sql, error: {
         'isValid': True,  # real bool, not the string 'true'
@@ -903,7 +906,7 @@ def test_write_questions_executes_query_when_valid(is_valid_value):
     the LLM's isValid value passes through _buildSQLQuery unchanged.
     """
     fake_global = _FakeGlobal()
-    fake_global._validateQuery = lambda sql: (True, None)  # EXPLAIN accepts it first try
+    fake_global._validateQuery = lambda conn, sql: (True, None)  # EXPLAIN accepts it first try
     inst = _sql_instance(fake_global)
     inst._buildSQLQueryOnce = lambda question_text, *, limit, previous_sql, error: {
         'isValid': is_valid_value,
@@ -964,7 +967,7 @@ def _executing_instance(rows, lanes):
         The instance and its lane recorder.
     """
     fake_global = _FakeGlobal()
-    fake_global._validateQuery = lambda sql: (True, None)
+    fake_global._validateQuery = lambda conn, sql: (True, None)
     inst = _sql_instance(fake_global)
     inst._buildSQLQueryOnce = lambda question_text, *, limit, previous_sql, error: {
         'isValid': True,
@@ -1031,7 +1034,7 @@ def _question_instance(reply, lanes, *, explain_ok=True, rows=None):
     """
     fake_global = _FakeGlobal()
     if explain_ok:
-        fake_global._validateQuery = lambda sql: (True, None)
+        fake_global._validateQuery = lambda conn, sql: (True, None)
     inst = _sql_instance(fake_global)
 
     def build(question_text, *, limit, previous_sql, error):
@@ -1173,7 +1176,13 @@ def test_a_failing_lane_write_while_reporting_a_failure_passes_the_downstream_er
 
 
 class _RaisingDatabase:
-    """A database whose every statement fails with one exception."""
+    """A database whose every statement fails with one exception.
+
+    The pipe's connection is a real one (an in-memory SQLite that pools
+    nothing); the read-only block it is handed to is what fails.
+    """
+
+    engine = create_engine('sqlite://', poolclass=NullPool)
 
     def __init__(self, exc):
         """Fail every statement with ``exc``.
@@ -1184,13 +1193,16 @@ class _RaisingDatabase:
         self.exc = exc
 
     @contextmanager
-    def read_only_connection(self):
+    def read_only_connection(self, conn):
         """Stand in for ``DatabaseGlobalBase.read_only_connection``, where generated SQL runs.
 
+        Args:
+            conn: The pipe's connection; not used.
+
         Yields:
-            A connection whose ``execute`` raises.
+            A connection whose ``execute`` and ``exec_driver_sql`` raise (generated SQL is sent as written).
         """
-        yield SimpleNamespace(execute=self._fail)
+        yield SimpleNamespace(execute=self._fail, exec_driver_sql=self._fail, dialect=SimpleNamespace(name='sqlite'))
 
     def _fail(self, *_args, **_kwargs):
         """Raise the configured exception."""
@@ -1221,7 +1233,7 @@ def test_execute_sql_query_lets_a_non_database_error_through():
 def test_write_questions_reports_a_clickhouse_failure_on_the_lanes():
     """Through the real _executeSQLQuery, a ClickHouse runtime failure reaches the lanes as the failure message."""
     fake_global = _FakeGlobal()
-    fake_global._validateQuery = lambda sql: (True, None)
+    fake_global._validateQuery = lambda conn, sql: (True, None)
     fake_global.read_only_connection = _RaisingDatabase(
         _StandInClickHouseDatabaseException(
             _StandInClickHouseServerException(60, "Table default.widgets doesn't exist")
@@ -1255,7 +1267,9 @@ def _empty_widgets_global(base):
     with base.engine.begin() as conn:
         conn.exec_driver_sql('CREATE TABLE widgets (id INTEGER)')
     fake_global = _FakeGlobal()
-    fake_global._validateQuery = lambda sql: (True, None)
+    # The pipe connects through base's engine, whose one in-memory database holds widgets
+    fake_global.engine = base.engine
+    fake_global._validateQuery = lambda conn, sql: (True, None)
     fake_global.read_only_connection = base.read_only_connection
     return fake_global
 
@@ -1301,7 +1315,7 @@ def test_get_data_returns_no_rows_as_a_valid_result(base):
 def test_write_questions_reports_a_reply_without_query_or_answer(reply):
     """An LLM reply with neither SQL nor a prose answer is reported, not written as the text 'None'."""
     fake_global = _FakeGlobal()
-    fake_global._validateQuery = lambda sql: (True, None)
+    fake_global._validateQuery = lambda conn, sql: (True, None)
     inst = _sql_instance(fake_global)
     inst._buildSQLQueryOnce = lambda question_text, *, limit, previous_sql, error: dict(reply)
     fake_instance = _FakeInstance(lanes=['text', 'answers'])
@@ -1327,19 +1341,20 @@ def test_table_exists_returns_true_when_table_present(base):
     with base.engine.connect() as conn:
         conn.execute(text('CREATE TABLE my_table (id INTEGER PRIMARY KEY)'))
         conn.commit()
-    assert base._tableExists('my_table') is True
+        assert base._tableExists(conn, 'my_table') is True
 
 
 def test_table_exists_returns_false_for_missing_table(base):
     """An unknown table name yields False."""
-    assert base._tableExists('does_not_exist') is False
+    with base.engine.connect() as conn:
+        assert base._tableExists(conn, 'does_not_exist') is False
 
 
-def test_table_exists_returns_false_when_no_engine():
-    """_tableExists is defensive — returns False when no engine is attached."""
-    instance = _TestableGlobal.__new__(_TestableGlobal)
-    instance.engine = None
-    assert instance._tableExists('any_table') is False
+def test_table_exists_returns_false_when_the_lookup_fails(base):
+    """_tableExists is defensive — a connection that cannot answer yields False, not an exception."""
+    conn = base.engine.connect()
+    conn.close()
+    assert base._tableExists(conn, 'any_table') is False
 
 
 # ---------------------------------------------------------------------------
@@ -1353,13 +1368,14 @@ def test_create_table_from_data_infers_types_and_creates_table(base):
         {'name': 'alice', 'age': 30, 'score': 95.5, 'tags': ['a', 'b']},
         {'name': 'bob', 'age': 25, 'score': 88.0, 'tags': []},
     ]
-    ok = base._createTableFromData('users', sample)
-    assert ok is True
-    assert base._tableExists('users') is True
+    with base.engine.begin() as conn:
+        created = base._createTableFromData(conn, 'users', sample)
+        assert created is not None
+        assert base._tableExists(conn, 'users') is True
 
-    # Inspect the created columns
-    inspector = inspect(base.engine)
-    cols = {c['name']: c for c in inspector.get_columns('users')}
+        # Inspect the created columns
+        inspector = inspect(conn)
+        cols = {c['name']: c for c in inspector.get_columns('users')}
     assert 'id' in cols  # PK was auto-prepended
     assert 'name' in cols
     assert 'age' in cols
@@ -1373,44 +1389,63 @@ def test_create_table_from_data_handles_widening_int_to_float(base):
         {'value': 10},
         {'value': 3.14},
     ]
-    base._createTableFromData('numbers', sample)
-    # The schema map was populated.
-    assert 'value' in base.schema
+    with base.engine.begin() as conn:
+        created = base._createTableFromData(conn, 'numbers', sample)
+    # The returned column map carries it.
+    assert 'value' in created
 
 
-def test_create_table_from_data_empty_input_returns_false(base):
-    """An empty sample list yields False (no table created)."""
-    assert base._createTableFromData('empty', []) is False
+def test_create_table_from_data_empty_input_returns_none(base):
+    """An empty sample list yields None (no table created)."""
+    with base.engine.begin() as conn:
+        assert base._createTableFromData(conn, 'empty', []) is None
 
 
-def test_create_table_from_data_non_dict_first_row_returns_false(base):
-    """If the first row is not a dict, the function returns False."""
-    assert base._createTableFromData('badshape', [['a', 'b']]) is False
+def test_create_table_from_data_non_dict_first_row_returns_none(base):
+    """If the first row is not a dict, the function returns None."""
+    with base.engine.begin() as conn:
+        assert base._createTableFromData(conn, 'badshape', [['a', 'b']]) is None
 
 
-def test_create_table_from_data_no_engine_returns_false():
-    """Without an engine, the function returns False before touching SQL."""
-    instance = _TestableGlobal.__new__(_TestableGlobal)
-    instance.engine = None
-    assert instance._createTableFromData('x', [{'a': 1}]) is False
+def test_create_table_from_data_returns_none_when_the_ddl_fails(base, monkeypatch):
+    """A connection that cannot run the DDL yields None and a warning with its reason, not an exception.
+
+    A warning, not an error (R97): the insert lane looks again, and a table another pipe created meanwhile
+    serves the batch; one that still does not exist fails it with its own error.
+    """
+    import ai.common.database.db_global_base as db_global_base
+
+    warned = []
+    monkeypatch.setattr(db_global_base, 'warning', warned.append)
+    conn = base.engine.connect()
+    conn.close()
+    assert base._createTableFromData(conn, 'x', [{'a': 1}]) is None
+    assert len(warned) == 1 and warned[0].startswith('Could not create table "x" (')
+    assert 'checking whether another pipe created it' in warned[0]
 
 
-def test_create_table_from_data_populates_schema_cache(base):
-    """After creating a table, base.schema is filled with column name → (type_str, '') tuples."""
+def test_create_table_from_data_returns_the_column_map_and_publishes_nothing(base):
+    """The created columns come back as name → (type_str, '') tuples; base.schema is left for the caller to publish.
+
+    ``IGlobal.schema`` is shared by every caller of the configuration, so it may only name the table once the unit
+    that created it has committed; ``_insertData`` publishes the returned map then.
+    """
     sample = [{'col_a': 1, 'col_b': 'text'}]
-    base._createTableFromData('cache_check', sample)
+    with base.engine.begin() as conn:
+        created = base._createTableFromData(conn, 'cache_check', sample)
+    assert base.schema == {}
 
     # Keys: data columns are present, the auto-PK 'id' is not.
-    assert 'col_a' in base.schema
-    assert 'col_b' in base.schema
-    assert 'id' not in base.schema
+    assert 'col_a' in created
+    assert 'col_b' in created
+    assert 'id' not in created
 
     # Values: each entry is (type_str, comment). Verify both the shape and
     # that the inferred SQL type matches the Python type of the sample.
     # Note: the source picks String(255) (rendered VARCHAR(255) on SQLite)
     # for short strings, and only falls back to TEXT for values > 255 chars.
-    type_a, comment_a = base.schema['col_a']
-    type_b, comment_b = base.schema['col_b']
+    type_a, comment_a = created['col_a']
+    type_b, comment_b = created['col_b']
     assert 'INTEGER' in type_a.upper()  # int → Integer → 'INTEGER'
     assert 'VARCHAR' in type_b.upper() or 'TEXT' in type_b.upper()  # short str → VARCHAR(255)
     assert comment_a == ''

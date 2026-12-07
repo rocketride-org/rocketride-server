@@ -37,14 +37,17 @@ Transport is line-delimited JSON-RPC over stdin/stdout of a child process.
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 import threading
 import time
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
+from ai.common.child_environment import child_environment
 from hosting import is_shared_host
+
+if TYPE_CHECKING:
+    from rocketlib.process import ProcessApi
 
 try:
     from .mcp_schema import input_schema_needs_noop_placeholder, normalize_tool_input_schema
@@ -70,6 +73,7 @@ class McpStdioClient:
     def __init__(
         self,
         *,
+        process: ProcessApi,
         command: str,
         args: List[str],
         env: Optional[Dict[str, str]] = None,
@@ -79,7 +83,8 @@ class McpStdioClient:
         client_version: str = '0.1.0',
         timeout_s: float = 20.0,
     ) -> None:
-        """Create an MCP stdio client."""
+        """Create an MCP stdio client; ``process`` is the node's ``self.process``, which starts the server."""
+        self._process = process
         self._command = command
         self._args = list(args)
         self._env = env
@@ -88,7 +93,7 @@ class McpStdioClient:
         self._protocol_version = protocol_version
         self._client_info = {'name': client_name, 'version': client_version}
 
-        self._proc: subprocess.Popen[str] | None = None
+        self._proc: subprocess.Popen[str] | None = None  # noqa: TID251 - annotation only; started by self._process.popen
         self._next_id = 1
         # One request in flight at a time: responses are matched by id but read
         # line-by-line by whichever thread is receiving, and a foreign id is
@@ -108,12 +113,13 @@ class McpStdioClient:
                 'The stdio MCP transport is not available on RocketRide Cloud. Use streamable-http or sse.'
             )
 
-        env = dict(os.environ)
-        env['PYTHONUNBUFFERED'] = '1'
-        if self._env:
-            env.update({k: str(v) for k, v in self._env.items()})
+        # The server inherits nothing else from the engine: the OS basics it needs to
+        # start and the pipelines' ROCKETRIDE_* namespace (child_environment), then the
+        # node's own env setting, which wins (a variable the server needs, AWS_PROFILE
+        # say, goes in that setting)
+        env = child_environment(self._env)
 
-        self._proc = subprocess.Popen(
+        self._proc = self._process.popen(
             [self._command, *self._args],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,

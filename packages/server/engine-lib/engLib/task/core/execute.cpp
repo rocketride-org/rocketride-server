@@ -42,6 +42,13 @@ static application::Opt OutputArgs{"--args"};
 ///		Complete json task configuration
 //-------------------------------------------------------------------------
 Error executeTask(const file::Path &path, json::Value &value) noexcept {
+    // The launch's secrets (R293, R294): a task that says a launch line is
+    // due gets the line's egress section and env, in memory, before anything
+    // reads them (egress::install below, the pipeline's config.env), and
+    // before the macros are expanded, as when they were in the file. Without
+    // its line it does not run; the cause is the task's error
+    if (auto ccode = launch::merge(value)) return ccode;
+
     // Expand any macros
     value.expandTree(config::vars());
 
@@ -104,6 +111,13 @@ Error executeTask(const file::Path &path, json::Value &value) noexcept {
     // Register the global nodeid variable too if set
     if (config::nodeId(false)) config::vars().add("NodeId", config::nodeId());
 
+    // This engine's egress proxy, read once, here, for the C++ nodes. A
+    // section this engine cannot use installs none, so a node fails closed;
+    // the error names a field, never the token
+    if (auto ccode = egress::install(value))
+        LOG(Always, "The task file names an egress proxy this engine cannot use",
+            ccode);
+
     // Exeute it
     auto executeJob = [&](const auto &jobObj) -> Error {
         // Construct the job
@@ -156,9 +170,9 @@ Error executeTaskString(TextView config) noexcept {
     const file::Path path;
 
     auto taskObject = json::parse(config);
+    // Not the text itself: it may hold the engine's token (egress.token)
     if (!taskObject)
-        return APERRL(Job, taskObject.ccode(), "Failed to parse job config",
-                      config);
+        return APERRL(Job, taskObject.ccode(), "Failed to parse job config");
 
     // Execute the task - no task file
     return executeTask(path, *taskObject);
@@ -176,13 +190,16 @@ Error executeTaskManifestFile(const file::Path &path) noexcept {
     auto contents = file::fetchString(path);
     if (!contents)
         return APERRL(Job, contents.ccode(), "Failed to load job file", path);
-    LOG(Job, "Task manifest:\n", contents);
 
     // Parse it into json
     auto manifestObject = json::parse(*contents);
     if (!manifestObject)
         return APERRL(Job, manifestObject.ccode(), "Failed to load job file",
                       path);
+
+    // Logged parsed, every egress secret redacted: never the raw text
+    LOG(Job, "Task manifest:\n",
+        egress::redacted(*manifestObject).stringify(true));
 
     // Grab the task options from the manifest
     auto taskOptions = (*manifestObject)["taskOptions"];
@@ -196,6 +213,16 @@ Error executeTaskManifestFile(const file::Path &path) noexcept {
     taskObject["nodeId"] = taskOptions["targetNodeId"];
     taskObject["type"] = taskOptions["taskType"];
     taskObject["config"] = taskConfig;
+
+    // The engine's egress proxy rides through, so executeTask installs it
+    if (manifestObject->isMember("egress"))
+        taskObject["egress"] = (*manifestObject)["egress"];
+
+    // So does the launch line it expects (R293, R294): executeTask's
+    // launch::merge takes the line, or refuses the manifest without one,
+    // as it does a .json task
+    if (manifestObject->isMember("launchLine"))
+        taskObject["launchLine"] = (*manifestObject)["launchLine"];
 
     // The app may put the traces flags in the taskOptions section.
     // Copy the traces flags from the taskOptions to the task section in this
@@ -220,12 +247,15 @@ Error executeTaskConfigFile(const file::Path &path) noexcept {
     auto contents = file::fetchString(path);
     if (!contents)
         return APERRL(Job, contents.ccode(), "Failed to load job file", path);
-    LOG(Job, "Job config:\n", contents);
 
     // Parse it into json
     auto taskObject = json::parse(*contents);
     if (!taskObject)
         return APERRL(Job, taskObject.ccode(), "Failed to load job file", path);
+
+    // Logged parsed, every egress secret redacted: the task file holds the
+    // engine's token (egress.token), which no log line may carry
+    LOG(Job, "Job config:\n", egress::redacted(*taskObject).stringify(true));
 
     // Execute the job
     return executeTask(path, *taskObject);

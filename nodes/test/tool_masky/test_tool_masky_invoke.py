@@ -116,18 +116,23 @@ def test_iinstance_invoke_goes_through_handle_invoke_and_refuses():
 
 
 def test_one_driver_serves_two_calls_through_their_own_views():
-    """A call's view shares the control's client and registries and carries the call's settings."""
+    """A call's view shares the IGlobal's client and carries the call's settings and registries of its own."""
+    # Step 1: two calls' views of one driver, with different settings
     d, client = _driver()
     read_only = d.for_call({'read_only': True, 'include_media_urls': False})
     writable = d.for_call({'read_only': False, 'include_media_urls': True})
 
+    # Step 2: the read-only call's switch refuses its render before any request
     with pytest.raises(ValueError, match=READ_ONLY_TEXT):
         _invoke(read_only, 'masky.speak', {'text': 'hi', 'avatar_id': 'A'})
     assert client.calls == []
 
+    # Step 3: the client is the configuration's and shared; every registry and its lock is the call's own,
+    # distinct from the other call's and from the driver's, which stays untouched
     assert read_only._client is writable._client is d._client
-    assert read_only._images is writable._images is d._images
-    assert read_only._jobs is d._jobs and read_only._conversations is d._conversations
+    for name in ('_images', '_jobs', '_conversations', '_owners', '_lock'):
+        assert getattr(read_only, name) is not getattr(writable, name), name
+        assert getattr(read_only, name) is not getattr(d, name), name
     assert (read_only._include_media_urls, writable._include_media_urls) == (False, True)
     assert d._settings == {}
 

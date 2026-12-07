@@ -137,7 +137,8 @@ START_CONFIGS = [
     {'credentialMap': {'acme/*': '<REDACTED>'}},
     {'credentialMap': '${ROCKETRIDE_MAP}'},
     {'credentialMap': '{"acme/*": '},
-    {'token': 'a*b c'},
+    # The node's token is read beside a map only
+    {'token': 'a*b c', 'credentialMap': {'acme/api': 'tok'}},
 ]
 
 

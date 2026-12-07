@@ -57,8 +57,7 @@ Save this as `extract.pipe`:
       "id": "llm_1",
       "provider": "llm_openai",
       "config": {
-        "profile": "openai-4o-mini",
-        "apikey": "${ROCKETRIDE_OPENAI_API_KEY}"
+        "profile": "openai-4o-mini"
       },
       "control": [
         { "classType": "llm", "from": "extract_1" }
@@ -88,13 +87,14 @@ Save this as `extract.pipe`:
 
 ## Start the pipeline
 
-Put some PDF invoices in `/data/invoices`, then:
+The OpenAI key is a connection, not part of the pipeline: add an OpenAI
+connection in Settings > Agent Connections and choose it for the `llm_openai`
+node. Put some PDF invoices in `/data/invoices`, then:
 
 ```bash
 # The key the CLI sends. Replace rr_local with the key your engine requires (its
 # RR_APIKEY). A local engine started without a key accepts any non-empty value.
 export ROCKETRIDE_APIKEY=rr_local
-export ROCKETRIDE_OPENAI_API_KEY=sk-...
 
 rocketride start --pipeline ./extract.pipe
 ```

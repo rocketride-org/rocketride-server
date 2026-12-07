@@ -29,12 +29,21 @@ class IGlobal(IGlobalBase):
     """Global handler for the Accessibility Describe node.
 
     Manages the singleton lifecycle of the Gemini Vision chat instance
-    used for accessibility-optimized scene descriptions.
+    used for accessibility-optimized scene descriptions. The node holds no
+    key: its service declares a ``gemini`` credential, so the server
+    resolves the connection its caller's levels chose, and the chat reaches
+    Gemini through the egress proxy, which writes the connection's key into
+    each request.
     """
 
     chat = None
 
     def beginGlobal(self):
+        """Build the chat on the node's connection at the egress proxy.
+
+        Raises:
+            GatewayError: This engine has no egress proxy, or the node has no connection.
+        """
         from depends import depends  # type: ignore
 
         requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt'
@@ -43,8 +52,15 @@ class IGlobal(IGlobalBase):
 
         # Shared runtime state
         bag = self.IEndpoint.endpoint.bag
+
+        # The connection's URL and label at the proxy; no key is in either
+        credential = self.server.credential()
+
         # Create the chat interface on the resolved config (defaults applied, flat)
-        self.chat = Chat(self.config.node.provider, self.config, bag)
+        self.chat = Chat(self.config.node.provider, self.config, bag, credential)
 
     def endGlobal(self):
-        self.chat = None
+        """Close the client the chat's SDK sends through and drop the chat."""
+        chat, self.chat = self.chat, None
+        if chat is not None:
+            chat.close()

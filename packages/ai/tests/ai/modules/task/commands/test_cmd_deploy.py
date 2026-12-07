@@ -484,6 +484,42 @@ class TestPublish:
             await conn._deploy_add_pipe({}, {'pipeline': PIPE, 'deployTo': '@me'})
         account_stub.deployments_publish.assert_not_awaited()
 
+    @pytest.mark.asyncio
+    async def test_a_session_replaced_while_the_content_is_stored_is_refused_the_deploy_and_the_reply(
+        self, account_stub, monkeypatch
+    ):
+        """R314: a second auth during the content write. Every write names the session that deployed, the
+        one-step deploy is not made and no reply goes to the next session.
+        """
+        from ai.modules.task.commands import cmd_deploy
+        from ai.modules.task.types import SessionChanged
+
+        account_stub.review_ladder = False
+        conn = _make_conn(_account_info())
+        conn._session_epoch = 0
+        writers = []
+
+        async def written_then_replaced(org_id, user_id, entry, bundle, store_block):
+            writers.append((org_id, user_id))
+            # What TaskConn._end_session and on_auth do to the connection
+            conn._session_epoch += 1
+            conn._account_info = _account_info(user_id='user-2')
+            return []
+
+        monkeypatch.setattr(cmd_deploy, 'write_pipe_content', written_then_replaced)
+        with pytest.raises(SessionChanged, match='session changed after the version was added, so it was not deployed'):
+            await conn._deploy_add_pipe({}, {'pipeline': PIPE, 'deployTo': '=team/team-1'})
+
+        # The version, its 'ready' state and its audit row are the deploying session's alone
+        assert writers == [('org-1', 'user-1')]
+        assert account_stub.deployments_publish.await_args.args[3]['userId'] == 'user-1'
+        assert [c.args[4]['userId'] for c in account_stub.set_artifact_state.await_args_list] == ['user-1']
+        assert account_stub.audit.await_args.args[0] == 'user-1'
+        # The one-step deploy and the reply never happen
+        account_stub.deployments_deploy.assert_not_awaited()
+        conn._test_scheduler.sync.assert_not_called()
+        conn.build_response.assert_not_called()
+
 
 class TestPipeDoorKeepsToPipes:
     """develop #2989 (rocketride-ai/rocketride-saas#1011): the pipe door mints pipes, never app ids or app-owned metadata.
@@ -1403,6 +1439,132 @@ class TestStateAndSchedules:
 
 
 # ============================================================================
+# what takes a schedule — the source's kind
+# ============================================================================
+
+#: The services' declared ``sourceKind``, as the catalog serves them
+SOURCE_KINDS = {'webhook': 'request', 'chat': 'request', 'filesys': 'scan', 'telegram': 'listener'}
+
+#: A deployed version with one source of each kind, and a custom node the catalog does not know
+KINDS_ARTIFACT = {
+    'project_id': 'proj-1',
+    'components': [
+        {'id': 'webhook_1', 'provider': 'webhook', 'name': 'Inbox hook'},
+        {'id': 'files_1', 'provider': 'filesys'},
+        {'id': 'telegram_1', 'provider': 'telegram'},
+        {'id': 'custom_1', 'provider': 'my_custom_source'},
+    ],
+}
+
+
+@pytest.fixture
+def kinds(monkeypatch, account_stub):
+    """The deployed version holds one source of each kind; the catalog answers their declared kinds."""
+    import ai.modules.task.services_catalog as services_catalog
+
+    async def get_service(name):
+        """The catalog entry of ``name``: its declared kind, or nothing for a provider it does not know."""
+        # A provider the catalog does not know answers None
+        return {'sourceKind': SOURCE_KINDS[name]} if name in SOURCE_KINDS else None
+
+    account_stub.deployments_artifact.return_value = KINDS_ARTIFACT
+    monkeypatch.setattr(services_catalog, 'get_service', get_service)
+    return SOURCE_KINDS
+
+
+def _schedule(source, schedule='0 2 * * *', **extra):
+    """The schedule_set arguments for ``source`` on the team's deployment."""
+    return {'projectId': 'proj-1', 'teamId': '=team/team-1', 'sourceId': source, 'schedule': schedule, **extra}
+
+
+class TestWhatTakesASchedule:
+    @pytest.mark.asyncio
+    async def test_a_request_source_takes_no_schedule_naming_it(self, account_stub, kinds):
+        conn = _make_conn(_account_info())
+        with pytest.raises(ValueError) as err:
+            await conn._deploy_schedule_set({}, _schedule('webhook_1'))
+        assert str(err.value) == (
+            '"Inbox hook" is a request source: its callers start it, so it takes no schedule or run-now'
+        )
+        account_stub.deployments_schedule_set.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_scan_source_and_a_listener_with_a_window_take_one(self, account_stub, kinds):
+        conn = _make_conn(_account_info())
+        await conn._deploy_schedule_set({}, _schedule('files_1'))
+        await conn._deploy_schedule_set({}, _schedule('telegram_1', ttl=9 * 3600))
+        sources = [call.args[3] for call in account_stub.deployments_schedule_set.await_args_list]
+        assert sources == ['files_1', 'telegram_1']
+
+    @pytest.mark.asyncio
+    async def test_a_listener_without_a_window_is_refused(self, account_stub, kinds):
+        conn = _make_conn(_account_info())
+        with pytest.raises(ValueError, match='"telegram_1" is a listener source: .*needs a run window'):
+            await conn._deploy_schedule_set({}, _schedule('telegram_1'))
+        account_stub.deployments_schedule_set.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_provider_the_catalog_does_not_know_is_schedulable(self, account_stub, kinds):
+        conn = _make_conn(_account_info())
+        await conn._deploy_schedule_set({}, _schedule('custom_1'))
+        account_stub.deployments_schedule_set.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_clearing_and_pausing_a_request_sources_schedule_are_always_allowed(self, account_stub, kinds):
+        # A stored schedule that no longer fits can always be removed or stopped
+        conn = _make_conn(_account_info())
+        await conn._deploy_schedule_set({}, _schedule('webhook_1', schedule='manual'))
+        assert account_stub.deployments_schedule_set.await_args.args[3:5] == ('webhook_1', None)
+        await conn._deploy_schedule_pause(
+            {}, {'projectId': 'proj-1', 'teamId': '=team/team-1', 'sourceId': 'webhook_1'}
+        )
+        assert account_stub.deployments_schedule_set_paused.await_args.args[3:5] == ('webhook_1', True)
+
+    @pytest.mark.asyncio
+    async def test_run_now_is_refused_on_a_request_source_and_taken_by_a_listener(
+        self, account_stub, kinds, monkeypatch
+    ):
+        conn = _make_conn(_account_info())
+        dispatched = AsyncMock(return_value='=control/' + 'b' * 32)
+        monkeypatch.setattr('ai.modules.task.task_server_facade.start_server_task_as_team', dispatched)
+        with pytest.raises(ValueError, match='is a request source'):
+            await conn._deploy_run({}, {'projectId': 'proj-1', 'sourceId': 'webhook_1', 'teamId': '=team/team-1'})
+        dispatched.assert_not_awaited()
+        conn._test_scheduler.try_reserve_run.assert_not_called()
+
+        # A listener's run-now runs until it is stopped: no window needed
+        conn._server.control_by_key = MagicMock(
+            return_value=SimpleNamespace(address='acme.proj-1.telegram_1', control_id='=control/' + 'b' * 32)
+        )
+        await conn._deploy_run({}, {'projectId': 'proj-1', 'sourceId': 'telegram_1', 'teamId': '=team/team-1'})
+        dispatched.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_resume_meets_the_same_rule_as_a_set(self, account_stub, kinds):
+        conn = _make_conn(_account_info())
+        resume = {'projectId': 'proj-1', 'teamId': '=team/team-1'}
+
+        # A request source's stored schedule stays paused
+        with pytest.raises(ValueError, match='is a request source'):
+            await conn._deploy_schedule_resume({}, {**resume, 'sourceId': 'webhook_1'})
+
+        # A listener's resumes only with the window it was stored with
+        account_stub.deployments_get.return_value = {
+            **account_stub.deployments_get.return_value,
+            'schedules': {'telegram_1': {'cron': '0 8 * * *', 'paused': True}},
+        }
+        with pytest.raises(ValueError, match='needs a run window'):
+            await conn._deploy_schedule_resume({}, {**resume, 'sourceId': 'telegram_1'})
+        account_stub.deployments_schedule_set_paused.assert_not_awaited()
+        account_stub.deployments_get.return_value = {
+            **account_stub.deployments_get.return_value,
+            'schedules': {'telegram_1': {'cron': '0 8 * * *', 'paused': True, 'ttl': 9 * 3600}},
+        }
+        await conn._deploy_schedule_resume({}, {**resume, 'sourceId': 'telegram_1'})
+        assert account_stub.deployments_schedule_set_paused.await_args.args[3:5] == ('telegram_1', False)
+
+
+# ============================================================================
 # delete — one version's storage goes, apps and pipes through the one door
 # ============================================================================
 
@@ -1759,3 +1921,376 @@ class TestRegistryId:
         assert args[1] == 'acme.proj-1'
         assert args[2]['project_id'] == 'proj-1'
         assert resp['body']['fullName'] == 'acme.proj-1'
+
+
+# ============================================================================
+# R314: a session replaced while a deploy handler awaits
+# ============================================================================
+
+
+def _replace_session(conn) -> None:
+    """What a second `auth` on the connection does: TaskConn._end_session bumps the epoch, on_auth installs the next identity."""
+    conn._session_epoch += 1
+    conn._account_info = _account_info(user_id='user-2', dev_team='team-9')
+
+
+def _session_conn(account=None):
+    """A deploy connection at session epoch 0."""
+    conn = _make_conn(account or _account_info())
+    conn._session_epoch = 0
+    return conn
+
+
+def _replacing(conn, value=None):
+    """An awaited step that replaces the session, then answers ``value``."""
+
+    async def step(*args, **kwargs):
+        _replace_session(conn)
+        return value
+
+    return step
+
+
+class TestSessionReplacedMidHandler:
+    """Every mutating rail handler takes ONE snapshot (org, actor) before its first await and refuses once the
+    session moved: nothing is written with the next session's actor, and no reply goes to it.
+    """
+
+    @pytest.mark.asyncio
+    async def test_deploy_to_the_store_points_nothing_when_the_gate_awaits_a_replacement(self, account_stub):
+        from ai.modules.task.types import SessionChanged
+
+        conn = _session_conn()
+        conn._require_store_publishable = _replacing(conn)
+        with pytest.raises(SessionChanged, match='session changed'):
+            await conn._deploy_deploy({}, {'projectId': 'proj-1', 'version': 3, 'teamId': '@public'})
+        account_stub.deployments_deploy.assert_not_awaited()
+        account_stub.audit.assert_not_awaited()
+        conn.build_response.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ('handler', 'args', 'guard', 'write'),
+        [
+            (
+                '_deploy_schedule_set',
+                {'projectId': 'proj-1', 'sourceId': 's1', 'teamId': '=team/team-1', 'schedule': '0 2 * * *'},
+                '_require_source_in_artifact',
+                'deployments_schedule_set',
+            ),
+            (
+                '_deploy_schedule_resume',
+                {'projectId': 'proj-1', 'sourceId': 's1', 'teamId': '=team/team-1'},
+                '_require_resumable',
+                'deployments_schedule_set_paused',
+            ),
+            (
+                '_deploy_source_config',
+                {'projectId': 'proj-1', 'sourceId': 's1', 'teamId': '=team/team-1', 'traceLevel': 'full'},
+                '_require_source_in_artifact',
+                'deployments_source_config_set',
+            ),
+        ],
+    )
+    async def test_a_schedule_or_source_change_writes_nothing_when_its_check_awaits_a_replacement(
+        self, account_stub, handler, args, guard, write
+    ):
+        from ai.modules.task.types import SessionChanged
+
+        conn = _session_conn()
+        setattr(conn, guard, _replacing(conn))
+        with pytest.raises(SessionChanged, match='session changed'):
+            await getattr(conn, handler)({}, args)
+        getattr(account_stub, write).assert_not_awaited()
+        account_stub.audit.assert_not_awaited()
+        conn._test_scheduler.sync.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_a_run_now_starts_nothing_when_its_checks_await_a_replacement(self, account_stub, monkeypatch):
+        from ai.modules.task.types import SessionChanged
+
+        started = []
+
+        async def dispatch(*args, **kwargs):
+            started.append(kwargs)
+            return '=control/c0ffee00c0ffee00c0ffee00c0ffee00'
+
+        monkeypatch.setattr('ai.modules.task.task_server_facade.start_server_task_as_team', dispatch)
+        conn = _session_conn()
+        conn._require_source_in_artifact = _replacing(conn, {'state': 'enabled', 'version': 1, 'schedules': {}})
+        with pytest.raises(SessionChanged, match='session changed'):
+            await conn._deploy_run({}, {'projectId': 'proj-1', 'sourceId': 's1', 'teamId': '=team/team-1'})
+        assert started == []
+        # The overlap reservation is released, as for any start that never completed
+        conn._test_scheduler.release_run.assert_called_once()
+        conn._test_scheduler.register_manual_run.assert_not_called()
+        account_stub.audit.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ('handler', 'args', 'write'),
+        [
+            ('_deploy_disable', {'projectId': 'proj-1', 'teamId': '=team/team-1'}, 'deployments_set_state'),
+            ('_deploy_delete', {'projectId': 'proj-1', 'version': 2}, 'deployments_delete_version'),
+        ],
+    )
+    async def test_a_write_awaiting_a_replacement_is_audited_for_who_made_it_and_answers_no_one(
+        self, account_stub, handler, args, write
+    ):
+        from ai.modules.task.types import SessionChanged
+
+        conn = _session_conn()
+        setattr(account_stub, write, AsyncMock(side_effect=_replacing(conn, {'teamId': '=team/team-1', 'version': 2})))
+        with pytest.raises(SessionChanged, match='session changed'):
+            await getattr(conn, handler)({}, args)
+        # The write was the snapshot's (its actor), and so is the audit row: never the next session's user
+        assert getattr(account_stub, write).await_args.args[-1]['userId'] == 'user-1'
+        assert account_stub.audit.await_args.args[0] == 'user-1'
+        conn.build_response.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_the_org_wide_list_goes_to_no_one_when_its_query_awaits_a_replacement(self, account_stub):
+        from ai.modules.task.types import SessionChanged
+
+        conn = _session_conn()
+        account_stub.deployments_list = AsyncMock(side_effect=_replacing(conn, [{'teamId': '@public'}]))
+        with pytest.raises(SessionChanged, match='session changed'):
+            await conn._deploy_list({}, {})
+        conn.build_response.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_the_interface_map_goes_to_no_one_when_its_resolution_awaits_a_replacement(
+        self, account_stub, interfaces_stub
+    ):
+        from ai.modules.task.types import SessionChanged
+
+        conn = _session_conn(_data_account())
+        decide = _answers(conn, _pin())
+        answered = decide.return_value
+        conn._server.resolve_target = AsyncMock(side_effect=_replacing(conn, answered))
+        with pytest.raises(SessionChanged, match='session changed'):
+            await conn.on_rrext_deploy_pipe(
+                {'arguments': {'subcommand': 'interfaces', 'address': 'acme.docBrain.chat'}}
+            )
+        conn.build_response.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_a_content_write_failing_after_a_replacement_tells_the_next_session_only_that_it_changed(
+        self, account_stub, monkeypatch
+    ):
+        """The write's error names the previous session's version and storage: the replacing session gets the
+        session refusal instead, and the version is still marked failed by the session that stored it.
+        """
+        from ai.modules.task.commands import cmd_deploy
+        from ai.modules.task.types import SessionChanged
+
+        conn = _session_conn()
+
+        async def replaced_then_failed(*args, **kwargs):
+            _replace_session(conn)
+            raise RuntimeError('store down at /orgs/org-1/acme.proj-1/3')
+
+        monkeypatch.setattr(cmd_deploy, 'write_pipe_content', replaced_then_failed)
+        with pytest.raises(SessionChanged) as err:
+            await conn.on_rrext_deploy({'arguments': {'subcommand': 'add', 'pipeline': PIPE}})
+        assert 'store down' not in str(err.value) and 'version' not in str(err.value)
+        assert err.value.__cause__ is None and err.value.__suppress_context__
+        # The version was stored before the write failed: never "nothing was changed", never a plain resend
+        assert 'nothing was changed' not in str(err.value)
+        assert 'read the deployment to see what stands' in str(err.value)
+        # The failed-state flip still ran, as the session that stored the version
+        assert [(c.args[3], c.args[4]['userId']) for c in account_stub.set_artifact_state.await_args_list] == [
+            ('failed', 'user-1')
+        ]
+
+    @pytest.mark.asyncio
+    async def test_a_store_gate_refusing_after_a_replacement_tells_the_next_session_only_that_it_changed(
+        self, account_stub, monkeypatch
+    ):
+        """The one-step deploy's store gate names the version's review state: after a replacement its refusal
+        is the session refusal, and nothing is pointed.
+        """
+        from ai.modules.task.commands import cmd_deploy
+        from ai.modules.task.types import SessionChanged
+
+        monkeypatch.setattr(cmd_deploy, 'write_pipe_content', AsyncMock(return_value=[]))
+        conn = _session_conn()
+
+        async def replaced_then_refused(*args, **kwargs):
+            _replace_session(conn)
+            raise ValueError("Version 3 of acme.proj-1 is not ready for the store (state 'private')")
+
+        conn._require_store_publishable = replaced_then_refused
+        with pytest.raises(SessionChanged) as err:
+            await conn.on_rrext_deploy({'arguments': {'subcommand': 'add', 'pipeline': PIPE, 'deployTo': '@public'}})
+        assert 'Version 3' not in str(err.value)
+        account_stub.deployments_deploy.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_handler_that_may_write_and_answers_after_a_replacement_never_says_to_send_it_again(
+        self, account_stub
+    ):
+        """A writing subcommand's answer after another principal took the connection is refused, pointing at what
+        stands: it may have written before it answered (an error it returned included), so a resend could write twice.
+        A read's refusal still says to send it again.
+        """
+        from ai.modules.task.types import SessionChanged
+
+        conn = _session_conn()
+
+        async def wrote_then_answered(request, args):
+            _replace_session(conn)
+            return {'ok': False, 'error': 'the audit write failed after the version was stored'}
+
+        conn._deploy_subcommand_handlers['add'] = wrote_then_answered
+        with pytest.raises(SessionChanged) as err:
+            await conn.on_rrext_deploy({'arguments': {'subcommand': 'add', 'pipeline': PIPE}})
+        assert 'read the deployment to see what stands' in str(err.value)
+        assert 'send it again' not in str(err.value).replace('before sending it again', '')
+
+        conn = _session_conn()
+        conn._deploy_subcommand_handlers['versions'] = _replacing(conn, {'versions': []})
+        with pytest.raises(SessionChanged, match='its answer was not sent: send it again'):
+            await conn.on_rrext_deploy({'arguments': {'subcommand': 'versions', 'projectId': 'proj-1'}})
+
+    @pytest.mark.asyncio
+    async def test_a_failure_in_an_unchanged_session_is_still_its_own_error(self, account_stub, monkeypatch):
+        """The dispatcher swaps nothing while the session is the one that asked: the detailed error stands."""
+        from ai.modules.task.commands import cmd_deploy
+
+        monkeypatch.setattr(cmd_deploy, 'write_pipe_content', AsyncMock(side_effect=RuntimeError('store down')))
+        conn = _session_conn()
+        with pytest.raises(ValueError, match='store down'):
+            await conn.on_rrext_deploy({'arguments': {'subcommand': 'add', 'pipeline': PIPE}})
+
+
+def _refresh_session(conn) -> None:
+    """A second `auth` that refreshes the same person's token: the epoch moves, the person and their rights do not."""
+    conn._session_epoch += 1
+    conn._account_info = _account_info()
+
+
+class TestAnswersGoOnlyToTheSessionThatAsked:
+    """R324: a rail read awaits the registry, then describes its rows with the connection's identity. Its answer
+    goes back only while the same principal holds the connection (a refresh of the same person with the same
+    rights does), and a refusal after a change was made says what stands instead of "send it again".
+    """
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ('door', 'subcommand', 'args', 'read'),
+        [
+            ('on_rrext_deploy', 'versions', {'projectId': 'proj-1'}, 'deployments_versions'),
+            ('on_rrext_deploy', 'history', {'projectId': 'proj-1', 'teamId': '=team/team-1'}, 'deployments_history'),
+            ('on_rrext_deploy_pipe', 'get', {'projectId': 'proj-1', 'teamId': '=team/team-1'}, 'deployments_get'),
+        ],
+    )
+    async def test_a_read_answers_no_one_once_another_person_holds_the_connection(
+        self, account_stub, door, subcommand, args, read
+    ):
+        from ai.modules.task.types import SessionChanged
+
+        conn = _session_conn()
+        answer = getattr(account_stub, read).return_value
+        setattr(account_stub, read, _replacing(conn, answer))
+
+        with pytest.raises(SessionChanged, match='its answer was not sent: send it again'):
+            await getattr(conn, door)({'arguments': {'subcommand': subcommand, **args}})
+
+    @pytest.mark.asyncio
+    async def test_a_read_spanning_a_refresh_of_the_same_persons_session_is_answered(self, account_stub):
+        conn = _session_conn()
+        answer = account_stub.deployments_get.return_value
+
+        async def refreshed(*args, **kwargs):
+            _refresh_session(conn)
+            return answer
+
+        account_stub.deployments_get = refreshed
+        result = await conn.on_rrext_deploy_pipe(
+            {'arguments': {'subcommand': 'get', 'projectId': 'proj-1', 'teamId': '=team/team-1'}}
+        )
+        assert result['body']['projectId'] == 'proj-1'
+
+    @pytest.mark.asyncio
+    async def test_a_deploy_spanning_a_refresh_of_the_same_persons_session_is_made_and_answered(
+        self, account_stub, monkeypatch
+    ):
+        """A refresh of the same person's token during the add is no change: the one-step deploy is made and answered."""
+        from ai.modules.task.commands import cmd_deploy
+
+        account_stub.review_ladder = False
+        conn = _make_conn(_account_info())
+        conn._session_epoch = 0
+
+        async def written_then_refreshed(org_id, user_id, entry, bundle, store_block):
+            _refresh_session(conn)
+            return []
+
+        monkeypatch.setattr(cmd_deploy, 'write_pipe_content', written_then_refreshed)
+        await conn._deploy_add_pipe({}, {'pipeline': PIPE, 'deployTo': '=team/team-1'})
+
+        account_stub.deployments_deploy.assert_awaited_once()
+        conn.build_response.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_a_failure_spanning_a_refresh_of_the_same_persons_session_is_still_its_own_error(
+        self, account_stub, monkeypatch
+    ):
+        """The dispatcher swaps a failure for "the session changed" only when another principal holds the connection."""
+        from ai.modules.task.commands import cmd_deploy
+
+        conn = _session_conn()
+
+        async def refreshed_then_failed(*args, **kwargs):
+            _refresh_session(conn)
+            raise RuntimeError('store down')
+
+        monkeypatch.setattr(cmd_deploy, 'write_pipe_content', refreshed_then_failed)
+        with pytest.raises(ValueError, match='store down'):
+            await conn.on_rrext_deploy({'arguments': {'subcommand': 'add', 'pipeline': PIPE}})
+
+    @pytest.mark.asyncio
+    async def test_a_refresh_that_takes_a_teams_permission_away_is_a_change(self, account_stub):
+        from ai.modules.task.types import SessionChanged
+
+        conn = _session_conn()
+        answer = account_stub.deployments_get.return_value
+
+        async def demoted(*args, **kwargs):
+            conn._session_epoch += 1
+            conn._account_info = _account_info(teams=[{'id': 'team-1', 'name': 'Development', 'permissions': []}])
+            return answer
+
+        account_stub.deployments_get = demoted
+        with pytest.raises(SessionChanged):
+            await conn.on_rrext_deploy_pipe(
+                {'arguments': {'subcommand': 'get', 'projectId': 'proj-1', 'teamId': '=team/team-1'}}
+            )
+
+    @pytest.mark.asyncio
+    async def test_a_delete_made_before_the_session_changed_says_it_was_made(self, account_stub):
+        from ai.modules.task.types import SessionChanged
+
+        conn = _session_conn()
+        account_stub.deployments_delete_version = _replacing(conn, {'deleted': True})
+        with pytest.raises(SessionChanged) as refused:
+            await conn._deploy_delete({}, {'projectId': 'proj-1', 'version': 2})
+        assert 'after the change was made' in str(refused.value)
+        assert 'send it again' not in str(refused.value)
+
+    @pytest.mark.asyncio
+    async def test_a_run_started_before_the_session_changed_says_it_is_the_previous_sessions(
+        self, account_stub, monkeypatch
+    ):
+        from ai.modules.task.types import SessionChanged
+
+        conn = _session_conn()
+        conn._server.control_by_key = MagicMock(return_value=SimpleNamespace(control_id='c1', address='acme.proj-1'))
+        monkeypatch.setattr(
+            'ai.modules.task.task_server_facade.start_server_task_as_team', AsyncMock(return_value='key-1')
+        )
+        monkeypatch.setattr(pipe_mod, 'listing_of', AsyncMock(return_value=None))
+        account_stub.deployments_mark_run = _replacing(conn)
+        with pytest.raises(SessionChanged, match="it is the previous session's"):
+            await conn._deploy_run({}, {'projectId': 'proj-1', 'teamId': '=team/team-1', 'sourceId': 's1'})

@@ -79,34 +79,11 @@
 	// Optional:
 	//		Local property definitions. The model is the selector (one branch per
 	//		model, the branch value is the model id); each branch pins its context
-	//		window and capabilities as constants, and the leaves every model shares
-	//		(credentials, generation settings) sit at the root and are stored flat.
-	//		The "custom" branch takes a model id the catalog does not list.
+	//		window and capabilities as constants. The "custom" branch takes a
+	//		model id the catalog does not list. The key and the region's host are
+	//		the connection's (see "credentials"), not the node's.
 	//
 	"propertyDefinitions": {
-		"llm_qwen.apikey": {
-			"base": "llm.cloud.apikey",
-			"description": "Alibaba Cloud Model Studio (DashScope) API key",
-			"env": "ROCKETRIDE_LLM_QWEN_APIKEY",
-			"required": true
-		},
-		"llm_qwen.region": {
-			"type": "string",
-			"title": "Region",
-			"description": "DashScope regional endpoint. API keys are not interchangeable between regions.",
-			"default": "us",
-			"enum": [
-				["us", "US (Virginia)"],
-				["intl", "Singapore"],
-				["cn", "China (Beijing)"]
-			]
-		},
-		"llm_qwen.base_url": {
-			"type": "string",
-			"title": "Base URL override",
-			"description": "Optional. Overrides the endpoint selected by Region. Leave empty to use the regional endpoint. Set this to reach a DashScope host other than the three listed above, for example another Alibaba Cloud region.",
-			"default": ""
-		},
 		"llm_qwen.customModel": {
 			"param": true,
 			"tool": false,
@@ -494,19 +471,31 @@
 					"properties": ["llm_qwen.customModel", "llm_qwen.custom.modelTotalTokens", "llm_qwen.custom.modelOutputTokens"]
 				}
 			}
-		},
-		"llm_qwen.apikey",
-		"llm_qwen.region",
-		"llm_qwen.base_url"
+		}
 	],
+	//
+	// Optional:
+	//		The connection this node reaches DashScope with: a keyring connection
+	//		of the shared "dashscope" type (core/services.credentials.json), which
+	//		holds the API key and the URL of the region that issued it (such as
+	//		https://dashscope-intl.aliyuncs.com). The node's config names none
+	//		and holds no key: each level (a person, a team, the workspace)
+	//		chooses a connection for the node, and the egress proxy writes its
+	//		key into each request it sends to that region.
+	//
+	"credentials": { "type": "dashscope" },
 	//
 	// Optional:
 	//		Test configuration for automated node testing. "profiles" lists
 	//		values of the "model" selector; the framework writes the selected one
-	//		at "model" and the mock credentials at their paths.
+	//		at "model". "connection" is the connection the test adds to the
+	//		keyring and chooses for the node: its fields and secret fields, as
+	//		rrext_credentials create takes them.
 	//
 	"test": {
 		"profiles": ["qwen-flash"],
+		// A dummy key: the mocked SDK sends nothing
+		"connection": { "fields": { "url": "https://dashscope-us.aliyuncs.com" }, "secretFields": { "apikey": "sk-mock-placeholder-for-tests" } }, // gitleaks:allow
 		"outputs": ["answers"],
 		"cases": [
 			{
@@ -528,9 +517,6 @@
 				"modelSource": "manual",
 				"modelTotalTokens": 1000000,
 				"modelOutputTokens": 131072,
-				"region": "us",
-				"base_url": "",
-				"apikey": "",
 				"capabilities": {
 					"reasoning": true
 				}
@@ -541,9 +527,6 @@
 				"modelSource": "manual",
 				"modelTotalTokens": 1000000,
 				"modelOutputTokens": 131072,
-				"region": "us",
-				"base_url": "",
-				"apikey": "",
 				"capabilities": {
 					"reasoning": true
 				}
@@ -554,9 +537,6 @@
 				"modelSource": "manual",
 				"modelTotalTokens": 1000000,
 				"modelOutputTokens": 65536,
-				"region": "us",
-				"base_url": "",
-				"apikey": "",
 				"capabilities": {
 					"reasoning": true
 				}
@@ -566,10 +546,7 @@
 				"model": "qwen-max",
 				"modelSource": "manual",
 				"modelTotalTokens": 32768,
-				"modelOutputTokens": 8192,
-				"region": "us",
-				"base_url": "",
-				"apikey": ""
+				"modelOutputTokens": 8192
 			},
 			"qwen-plus": {
 				"title": "Qwen Plus (latest)",
@@ -577,9 +554,6 @@
 				"modelSource": "manual",
 				"modelTotalTokens": 1000000,
 				"modelOutputTokens": 32768,
-				"region": "us",
-				"base_url": "",
-				"apikey": "",
 				"capabilities": {
 					"reasoning": true
 				}
@@ -589,20 +563,14 @@
 				"model": "qwen-flash",
 				"modelSource": "manual",
 				"modelTotalTokens": 131072,
-				"modelOutputTokens": 4096,
-				"region": "us",
-				"base_url": "",
-				"apikey": ""
+				"modelOutputTokens": 4096
 			},
 			"qwen-turbo": {
 				"title": "Qwen Turbo (latest)",
 				"model": "qwen-turbo",
 				"modelSource": "manual",
 				"modelTotalTokens": 131072,
-				"modelOutputTokens": 8192,
-				"region": "us",
-				"base_url": "",
-				"apikey": ""
+				"modelOutputTokens": 8192
 			},
 			"qwen-plus-2025-07-28": {
 				"title": "Qwen Plus 0728",
@@ -610,9 +578,6 @@
 				"modelSource": "manual",
 				"modelTotalTokens": 1000000,
 				"modelOutputTokens": 32768,
-				"region": "us",
-				"base_url": "",
-				"apikey": "",
 				"capabilities": {
 					"reasoning": true
 				}
@@ -624,8 +589,7 @@
 				"modelTotalTokens": 32768,
 				"modelOutputTokens": 16384,
 				"deprecated": true,
-				"migration": "Not a valid DashScope model ID (this is an OpenRouter alias; DashScope uses qwen2.5-72b-instruct). Select Qwen Plus or a qwen3.x profile.",
-				"apikey": ""
+				"migration": "Not a valid DashScope model ID (this is an OpenRouter alias; DashScope uses qwen2.5-72b-instruct). Select Qwen Plus or a qwen3.x profile."
 			},
 			"qwen-2-5-7b-instruct": {
 				"title": "Qwen2.5 7B Instruct",
@@ -634,8 +598,7 @@
 				"modelTotalTokens": 32768,
 				"modelOutputTokens": 29491,
 				"deprecated": true,
-				"migration": "Not a valid DashScope model ID (this is an OpenRouter alias; DashScope uses qwen2.5-7b-instruct). Select Qwen Flash or a qwen3.x profile.",
-				"apikey": ""
+				"migration": "Not a valid DashScope model ID (this is an OpenRouter alias; DashScope uses qwen2.5-7b-instruct). Select Qwen Flash or a qwen3.x profile."
 			},
 			"qwen-2-5-coder-32b-instruct": {
 				"title": "Qwen2.5 Coder 32B Instruct",
@@ -644,8 +607,7 @@
 				"modelTotalTokens": 32768,
 				"modelOutputTokens": 29491,
 				"deprecated": true,
-				"migration": "Not a valid DashScope model ID (this is an OpenRouter alias; DashScope uses qwen2.5-coder-32b-instruct). Select a qwen3.x profile.",
-				"apikey": ""
+				"migration": "Not a valid DashScope model ID (this is an OpenRouter alias; DashScope uses qwen2.5-coder-32b-instruct). Select a qwen3.x profile."
 			},
 			"qwen-plus-2025-07-28-thinking": {
 				"title": "Qwen Plus 0728 (thinking)",
@@ -655,7 +617,6 @@
 				"modelOutputTokens": 32768,
 				"deprecated": true,
 				"migration": "The ':thinking' suffix is OpenRouter variant syntax and is rejected by DashScope, which controls reasoning with the enable_thinking parameter. Select Qwen Plus 0728 or a qwen3.x profile.",
-				"apikey": "",
 				"capabilities": {
 					"reasoning": true
 				}
@@ -668,8 +629,7 @@
 				"modelOutputTokens": 16384,
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"qwen3-235b-a22b": {
 				"title": "Qwen: Qwen3 235B A22B",
@@ -679,8 +639,7 @@
 				"modelOutputTokens": 8192,
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"qwen3-235b-a22b-2507": {
 				"title": "Qwen: Qwen3 235B A22B Instruct 2507",
@@ -690,8 +649,7 @@
 				"modelOutputTokens": 16384,
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"qwen3-235b-a22b-thinking-2507": {
 				"title": "Qwen: Qwen3 235B A22B Thinking 2507",
@@ -701,8 +659,7 @@
 				"modelOutputTokens": 117964,
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"qwen3-30b-a3b": {
 				"title": "Qwen: Qwen3 30B A3B",
@@ -712,8 +669,7 @@
 				"modelOutputTokens": 16384,
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"qwen3-30b-a3b-instruct-2507": {
 				"title": "Qwen: Qwen3 30B A3B Instruct 2507",
@@ -723,8 +679,7 @@
 				"modelOutputTokens": 32000,
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"qwen3-30b-a3b-thinking-2507": {
 				"title": "Qwen: Qwen3 30B A3B Thinking 2507",
@@ -734,8 +689,7 @@
 				"modelOutputTokens": 32768,
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"qwen3-32b": {
 				"title": "Qwen: Qwen3 32B",
@@ -745,8 +699,7 @@
 				"modelOutputTokens": 16384,
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"qwen3-5-122b-a10b": {
 				"title": "Qwen: Qwen3.5-122B-A10B",
@@ -756,8 +709,7 @@
 				"modelOutputTokens": 81920,
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"qwen3-5-27b": {
 				"title": "Qwen: Qwen3.5-27B",
@@ -767,8 +719,7 @@
 				"modelOutputTokens": 65536,
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"qwen3-5-35b-a3b": {
 				"title": "Qwen: Qwen3.5-35B-A3B",
@@ -778,8 +729,7 @@
 				"modelOutputTokens": 16384,
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"qwen3-5-397b-a17b": {
 				"title": "Qwen: Qwen3.5 397B A17B",
@@ -789,8 +739,7 @@
 				"modelOutputTokens": 65536,
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"qwen3-5-9b": {
 				"title": "Qwen: Qwen3.5-9B",
@@ -800,8 +749,7 @@
 				"modelOutputTokens": 235929,
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"qwen3-5-9b-batch": {
 				"title": "Qwen: Qwen3.5-9B (batch)",
@@ -813,8 +761,7 @@
 				"migration": "OpenRouter batch routing alias — the DashScope API serves no model with this ID. Please use 'qwen3.5-9b' instead.",
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"qwen3-5-flash-02-23": {
 				"title": "Qwen: Qwen3.5-Flash",
@@ -824,8 +771,7 @@
 				"modelOutputTokens": 65536,
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"qwen3-5-plus-02-15": {
 				"title": "Qwen: Qwen3.5 Plus 2026-02-15",
@@ -835,8 +781,7 @@
 				"modelOutputTokens": 65536,
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"qwen3-5-plus-20260420": {
 				"title": "Qwen: Qwen3.5 Plus 2026-04-20",
@@ -846,8 +791,7 @@
 				"modelOutputTokens": 65536,
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"qwen3-6-27b": {
 				"title": "Qwen: Qwen3.6 27B",
@@ -857,8 +801,7 @@
 				"modelOutputTokens": 65536,
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"qwen3-6-35b-a3b": {
 				"title": "Qwen: Qwen3.6 35B A3B",
@@ -868,8 +811,7 @@
 				"modelOutputTokens": 235929,
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"qwen3-6-max-preview": {
 				"title": "Qwen: Qwen3.6 Max Preview",
@@ -879,8 +821,7 @@
 				"modelOutputTokens": 65536,
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"qwen3-6-plus": {
 				"title": "Qwen: Qwen3.6 Plus",
@@ -890,8 +831,7 @@
 				"modelOutputTokens": 65536,
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"qwen3-7-flash": {
 				"title": "Qwen: Qwen3.7 Flash",
@@ -901,8 +841,7 @@
 				"modelOutputTokens": 65536,
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"qwen3-8-2-4t-a95b": {
 				"title": "Qwen: Qwen3.8 2.4T A95B",
@@ -912,8 +851,7 @@
 				"modelOutputTokens": 262144,
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"qwen3-8-2-4t-a95b-batch": {
 				"title": "Qwen: Qwen3.8 2.4T A95B (batch)",
@@ -925,8 +863,7 @@
 				"migration": "OpenRouter batch routing alias — the DashScope API serves no model with this ID. Please use 'qwen3.8-2.4t-a95b' instead.",
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"qwen3-8-27b": {
 				"title": "Qwen: Qwen3.8 27B",
@@ -936,8 +873,7 @@
 				"modelOutputTokens": 131072,
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"qwen3-8-flash": {
 				"title": "Qwen: Qwen3.8 Flash",
@@ -947,8 +883,7 @@
 				"modelOutputTokens": 131072,
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"qwen3-8-max-0902": {
 				"title": "Qwen: Qwen3.8 Max (0902)",
@@ -958,8 +893,7 @@
 				"modelOutputTokens": 131072,
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"qwen3-8b": {
 				"title": "Qwen: Qwen3 8B",
@@ -969,8 +903,7 @@
 				"modelOutputTokens": 8192,
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"qwen3-coder": {
 				"title": "Qwen: Qwen3 Coder 480B A35B",
@@ -980,8 +913,7 @@
 				"modelOutputTokens": 65536,
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"qwen3-coder-30b-a3b-instruct": {
 				"title": "Qwen: Qwen3 Coder 30B A3B Instruct",
@@ -991,8 +923,7 @@
 				"modelOutputTokens": 235929,
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"qwen3-coder-flash": {
 				"title": "Qwen: Qwen3 Coder Flash",
@@ -1002,8 +933,7 @@
 				"modelOutputTokens": 65536,
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"qwen3-coder-next": {
 				"title": "Qwen: Qwen3 Coder Next",
@@ -1013,8 +943,7 @@
 				"modelOutputTokens": 235929,
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"qwen3-coder-plus": {
 				"title": "Qwen: Qwen3 Coder Plus",
@@ -1024,8 +953,7 @@
 				"modelOutputTokens": 65536,
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"qwen3-max": {
 				"title": "Qwen: Qwen3 Max",
@@ -1035,8 +963,7 @@
 				"modelOutputTokens": 65536,
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"qwen3-max-thinking": {
 				"title": "Qwen: Qwen3 Max Thinking",
@@ -1046,8 +973,7 @@
 				"modelOutputTokens": 65536,
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"qwen3-next-80b-a3b-instruct": {
 				"title": "Qwen: Qwen3 Next 80B A3B Instruct",
@@ -1057,8 +983,7 @@
 				"modelOutputTokens": 235929,
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"qwen3-next-80b-a3b-thinking": {
 				"title": "Qwen: Qwen3 Next 80B A3B Thinking",
@@ -1068,15 +993,44 @@
 				"modelOutputTokens": 235929,
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			}
 		},
 		"dropped": [
+			"apikey",
+			"base_url",
 			"capabilities",
 			"deprecated",
 			"migration",
-			"modelSource"
+			"modelSource",
+			"region"
+		],
+		// A base URL off DashScope's three compatible-mode endpoints was a server of the
+		// user's own: refused, never re-aimed at DashScope
+		"refuse": [
+			{
+				"key": "base_url",
+				"notIn": [
+					"https://dashscope-us.aliyuncs.com/compatible-mode/v1",
+					"https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+					"https://dashscope.aliyuncs.com/compatible-mode/v1",
+					"https://dashscope-us.aliyuncs.com:443/compatible-mode/v1",
+					"https://dashscope-intl.aliyuncs.com:443/compatible-mode/v1",
+					"https://dashscope.aliyuncs.com:443/compatible-mode/v1"
+				],
+				"message": "this node now reaches only DashScope's API; for your own server use the OpenAI-compatible node with an OpenAI-compatible connection"
+			}
+		],
+		// The region (or DashScope endpoint) a pipe used is named, so its connection is picked for it
+		"warn": [
+			{
+				"key": "region",
+				"message": "this pipe used DashScope region {value} (us: Virginia, intl: Singapore, cn: Beijing): choose a DashScope connection for that region in Settings > Agent Connections"
+			},
+			{
+				"key": "base_url",
+				"message": "this pipe used the DashScope endpoint {value}: choose a DashScope connection for that endpoint's region in Settings > Agent Connections"
+			}
 		]
 	}
 }

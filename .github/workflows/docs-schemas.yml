@@ -29,6 +29,7 @@ on:
       - 'packages/client-common/**'
       - 'tests/test_validate_node_readme.py'
       - 'tests/test_validate_cli_docs.py'
+      - 'tests/test_mcp_install_links.py'
       - 'pnpm-lock.yaml'
       - '.github/workflows/docs-schemas.yml'
   push:
@@ -46,6 +47,7 @@ on:
       - 'packages/client-common/**'
       - 'tests/test_validate_node_readme.py'
       - 'tests/test_validate_cli_docs.py'
+      - 'tests/test_mcp_install_links.py'
       - 'pnpm-lock.yaml'
       - '.github/workflows/docs-schemas.yml'
 

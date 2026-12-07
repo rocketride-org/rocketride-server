@@ -40,7 +40,8 @@ Usage:
 from typing import Dict, Any, Optional
 
 from ..core import CommandException, DAPClient
-from ..types.pipeline import PipelineConfig
+from ..types.pipeline import AppPipeRef, PipelineConfig
+from .execution import _app_argument
 from ..types.service import CONVERT_RESULT, SERVICES_RESPONSE, SERVICE_DEFINITION, VALIDATION_RESULT
 
 
@@ -145,9 +146,10 @@ class ServicesMixin(DAPClient):
 
     async def validate(
         self,
-        pipeline: PipelineConfig,
+        pipeline: Optional[PipelineConfig] = None,
         *,
         source: Optional[str] = None,
+        app: Optional[AppPipeRef] = None,
     ) -> VALIDATION_RESULT:
         """
         Validate a pipeline configuration.
@@ -165,16 +167,27 @@ class ServicesMixin(DAPClient):
         2. ``source`` field inside the pipeline config
         3. Implied source: the single component whose config.mode is 'Source'
 
+        An app's own pipe validates by reference too (``app`` in place of
+        ``pipeline``, as on ``use()``): the server loads it from the app's
+        version exactly as a run does, and checks its connections, and
+        records what its nodes need, under the app's agent key
+        (``app:<appId>/<project_id>``).
+
         Args:
-            pipeline: Pipeline configuration to validate.
+            pipeline: Pipeline configuration to validate (XOR with ``app``).
             source: Optional override for the source component ID.
+            app: An app's own pipe, by reference: ``{'appId', 'pipe', 'version'}``.
 
         Returns:
             Validation result containing errors and warnings. Both keys
             are ALWAYS lists — a clean pipeline returns them empty, never
-            absent.
+            absent. ``credentials`` (when any node needs a credential) says,
+            per node, whether one is bound for the caller, and if not why
+            (a ``CREDENTIAL_BINDING`` each: a keyring lookup, no secret opened).
 
         Raises:
+            ValueError: Not exactly one of ``pipeline`` or ``app``, or an
+                ``app`` that lacks a member.
             CommandException: If the server refuses the command (``code`` says why, when it
                 sends one); a pipeline that fails validation returns, with its problems in
                 ``errors``.
@@ -185,8 +198,10 @@ class ServicesMixin(DAPClient):
                 source='webhook_1',
             )
         """
+        if (pipeline is None) == (app is None):
+            raise ValueError('Pass exactly one of pipeline or app')
+        kwargs: Dict[str, Any] = {'app': _app_argument(app)} if app is not None else {'pipeline': pipeline}
         try:
-            kwargs: Dict[str, Any] = {'pipeline': pipeline}
             if source is not None:
                 kwargs['source'] = source
 

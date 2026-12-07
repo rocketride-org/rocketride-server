@@ -232,4 +232,76 @@ TEST_CASE("file::Selections") {
         REQUIRE(paths[0] == "C:");
         REQUIRE(paths[1] == "D:");
     }
+
+    SECTION("Items as a path string or a {path} object") {
+        // The server stores an include or exclude item as its path string;
+        // older pipelines store {path, flags...}. Both read the same.
+        // Relative paths, as the engine asks: a selection reads every item
+        // without its leading separator (addPattern), and the scan asks with
+        // its entry stack's relative path (Url::toPath on a pipe). An
+        // absolute testPath() matched only on Windows, whose "C:" has no
+        // leading separator to strip; on Linux its "/" never matched (R358)
+        const file::Path base{"selections"};
+        json::Value service;
+        service["include"][0] = (Text)(base / "strings/*");
+        service["include"][1]["path"] = (Text)(base / "objects/*");
+        service["include"][1]["index"] = true;
+        service["exclude"][0] = (Text)(base / "strings/skip.txt");
+        service["exclude"][1]["path"] = (Text)(base / "objects/skip.txt");
+
+        file::Selections matcher;
+        REQUIRE(!matcher.addIncludes(service));
+        REQUIRE(!matcher.addExcludes(service));
+
+        // A string item is a plain include, an object keeps its flags
+        uint32_t flags = 0;
+        REQUIRE(matcher.isIncluded(base / "strings/a.txt", flags));
+        REQUIRE(flags == 0);
+        flags = 0;
+        REQUIRE(matcher.isIncluded(base / "objects/a.txt", flags));
+        REQUIRE((flags & ap::flags::ENTRY_FLAGS::INDEX) != 0);
+
+        // Both forms of exclude take their file out; nothing else is in
+        REQUIRE(!matcher.isIncluded(base / "strings/skip.txt"));
+        REQUIRE(!matcher.isIncluded(base / "objects/skip.txt"));
+        REQUIRE(!matcher.isIncluded(base / "elsewhere/a.txt"));
+
+        // Both include paths are scanned
+        auto scanPaths = matcher.resolve(false);
+        REQUIRE(scanPaths);
+        REQUIRE(scanPaths->size() == 2);
+    }
+
+    SECTION("SMB share expansion takes a path string or a {path} object") {
+        // The share rewrite reads the items before addIncludes does: a string
+        // item (the server's form) gave an empty path there and was refused
+        file::smb::Share share;
+        share.server = "srv";
+        share.names = {"docs", "other"};
+
+        json::Value service;
+        service["include"][0] = "//srv/docs/sub";
+        service["include"][1]["path"] = "//srv/oth*";
+        service["include"][1]["index"] = true;
+        service["exclude"][0] = "//srv/docs/sub/skip.txt";
+        service["exclude"][1]["path"] = "//srv/other/skip.txt";
+        REQUIRE(!file::Selections::modifyIncludeAndExclude(share, service));
+
+        // Each item expanded to the shares it names, every one an object
+        const auto &includes = service["include"];
+        const auto &excludes = service["exclude"];
+        REQUIRE(includes.size() == 2);
+        REQUIRE(excludes.size() == 2);
+        const Text first = includes[0]["path"].asString();
+        const Text second = includes[1]["path"].asString();
+        REQUIRE(first.find("docs") != Text::npos);
+        REQUIRE(first.find("sub") != Text::npos);
+        REQUIRE(!includes[0]["index"].asBool());
+        REQUIRE(second.find("other") != Text::npos);
+        REQUIRE(includes[1]["index"].asBool());
+        REQUIRE(Text{excludes[0]["path"].asString()}.find("skip.txt") !=
+                Text::npos);
+        REQUIRE(Text{excludes[1]["path"].asString()}.find("other") !=
+                Text::npos);
+    }
 }

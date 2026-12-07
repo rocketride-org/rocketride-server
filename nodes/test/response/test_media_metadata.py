@@ -29,7 +29,7 @@ from response.IInstance import IInstance  # noqa: E402
 
 
 class _Obj:
-    """Minimal engine currentObject: a response dict plus the flags close() reads."""
+    """Minimal engine currentObject: a response dict plus the flags flush() reads."""
 
     def __init__(self):
         self.response = {}

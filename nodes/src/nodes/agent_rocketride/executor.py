@@ -32,7 +32,7 @@ import math
 import re
 import threading
 import time
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from concurrent.futures import FIRST_COMPLETED, wait
 from contextvars import copy_context
 from typing import AbstractSet, Any, Dict, List, Optional, Tuple
 
@@ -1277,6 +1277,7 @@ def _execute_wave_calls(
     *,
     agent_base: AgentBase,
     context: AgentContext,
+    process: Any,
     wave_name: str = 'wave-0',
     state: Optional[RunState] = None,
     timeout: Optional[float] = None,
@@ -1550,7 +1551,7 @@ def _execute_wave_calls(
         return [_gave_up(idx, why) for idx in range(len(tagged))]
 
     # Not a `with` block: its exit waits for every thread, including a stuck one.
-    pool = ThreadPoolExecutor(max_workers=n)
+    pool = process.new_executor(max_workers=n)
     abandoned = []  # futures given up on; a running one still holds its worker
     future_to_idx = {}
     finished = False
@@ -1644,6 +1645,7 @@ def execute_wave(
     *,
     agent_base: AgentBase,
     context: AgentContext,
+    process: Any,
     wave_name: str = 'wave-0',
     state: Optional[RunState] = None,
     timeout: Optional[float] = None,
@@ -1661,6 +1663,7 @@ def execute_wave(
         agent_base: The driver instance — used to call ``call_tool`` for
             tool invocation through the AgentBase host adapter.
         context: The current agent run context (carries the host channels).
+        process: The node global's ``self.process``, which makes the wave's thread pool.
         wave_name: Name prefix for generated memory keys (e.g. ``"wave-0"``).
         state: This run's state, for duplicate-result and repeated-call notes.
         timeout: Seconds each call may take; None for the default, 0 for no limit.
@@ -1674,6 +1677,7 @@ def execute_wave(
         wave,
         agent_base=agent_base,
         context=context,
+        process=process,
         wave_name=wave_name,
         state=state,
         timeout=timeout,

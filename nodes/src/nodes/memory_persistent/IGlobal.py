@@ -7,9 +7,9 @@
 Persistent Memory node — global (per-control) state.
 
 The backend is the control's: on the ``redis`` branch the IGlobal holds the
-connection pool to the owner's Redis; on the ``memory`` branch it holds
+connection pool to the configured Redis; on the ``memory`` branch it holds
 nothing, because the sessions live in each binding's ``self.state``, which
-the server keeps per owner so any replica serves the next call. The history
+the server keeps in the caller's scope so any replica serves the next call. The history
 cap, the summarization and the session time to live are per-call parameters
 the instance reads from its settings.
 """
@@ -29,7 +29,8 @@ class IGlobal(IGlobalBase):
     redis = None
 
     def beginGlobal(self) -> None:
-        """Connect to the owner's Redis when the control's backend is ``redis``."""
+        """Connect to the configured Redis when the control's backend is ``redis``."""
+        # The memory branch keeps its sessions in each binding's self.state: nothing to hold here
         config = self.config
         if config.backend != 'redis':
             return

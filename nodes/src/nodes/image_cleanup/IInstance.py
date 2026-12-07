@@ -61,7 +61,7 @@ class IInstance(IInstanceBase):
         # Handle AVI_END action (finalizing the image processing)
         elif action == AVI_ACTION.END:
             # Preprocess it
-            mimeType, image = self.IGlobal.process(mimeType, bytes(self.image_data))
+            mimeType, image = self.IGlobal.cleanup(mimeType, bytes(self.image_data))
 
             # Release the orginal image
             self.image_data = None

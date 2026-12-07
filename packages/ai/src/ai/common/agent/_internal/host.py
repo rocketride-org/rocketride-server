@@ -327,6 +327,8 @@ class AgentContext:
             Sub-agent drivers that build their own ``AgentContext`` (crewai
             manager, deepagent) pass the parent's list here so delegated tool
             calls count toward the parent run's guard.
+        binding: The invoker's binding, captured inside the call
+            (:func:`binding_of`), for events delivered after it returned.
     """
 
     invoker: Any
@@ -347,3 +349,32 @@ class AgentContext:
     # compare=False keeps it out of the generated __eq__/__hash__ so the frozen
     # context stays hashable (a mutable list would otherwise make __hash__ raise).
     invoked_tools: List[str] = field(default_factory=list, compare=False)
+
+    # The invoker's binding, captured inside the call (``invoker.logger()``;
+    # None when the invoker has none): an event a library delivers after the
+    # call returned (CrewAI's bus handlers run on its own executor) is sent
+    # through it, to this run's caller. ``invoker.instance`` refuses any use
+    # once the call's pipe is put back (R325)
+    binding: Optional[Any] = field(default=None, compare=False)
+
+
+def binding_of(invoker: Any) -> Optional[Any]:
+    """
+    The invoker's binding, captured now: call it inside the call that runs the agent.
+
+    ``invoker.logger()`` (rocketlib's ``BindingLogger``) names the binding the
+    invoker's instance serves at this moment, and keeps naming it after the
+    call returns, when ``invoker.instance`` refuses any use (R325).
+
+    Args:
+        invoker: The engine IInstance running the agent, or a test's stand-in.
+
+    Returns:
+        The captured binding; None for anything but a node IInstance the
+        engine bound (a stand-in keeps receiving its events itself).
+    """
+    from rocketlib import IInstanceBase
+
+    if not isinstance(invoker, IInstanceBase) or getattr(invoker, 'instance', None) is None:
+        return None
+    return invoker.logger()

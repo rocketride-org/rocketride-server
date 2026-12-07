@@ -51,16 +51,18 @@
 // =============================================================================
 
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
-import { ConnectionManager, realmPrefsHub, registerSettings, useWorkspace } from 'shell';
+import { ConnectionManager, applyContainerOrder, appPartition, containerIdOf, readDevToolPins, readDevToolPinsOrDefault, realmPrefsHub, registerSettings, storeToolIds, useWorkspace, DEV_TOOL_PINS_KEY } from 'shell';
 import { TOOL_SETTINGS_GROUP } from 'shared/tools/toolSettings';
 import type { AppManifestEntry, PrefsStore } from 'shell';
-import { applyContainerOrder, containerIdOf, readDevToolPins, readDevToolPinsOrDefault, storeToolIds, DEV_TOOL_PINS_KEY } from 'shell/src/workspace/devToolPins';
 import { builtinServesHost, getBuiltinTools } from 'shared/tools/core';
-import { appPartition } from 'shell/src/workspace/workspaceStore';
 import { fetchDevToolCatalog } from 'shared/tools/core/devToolCatalog';
 import type { ToolTab } from 'shared/tools/core/chrome/types';
-import { applyPinsEdit, pinEdit, unpinEdit } from './pinEdits';
-import type { PinsBag } from './pinEdits';
+import { applyPinsEdit, pinEdit, restorePinOnce, unpinEdit } from 'shared/tools/core/chrome/pinEdits';
+import type { PinsBag } from 'shared/tools/core/chrome/pinEdits';
+import { AGENT_PIN_ID } from 'shared/tools/builtinIds';
+
+/** The bag key that records the Agent's one-time restore (see restorePinOnce). */
+const AGENT_PIN_RESTORED = 'agentPinRestored';
 
 
 /** A manifest entry's dev-tool membership (`categories` contains 'devTool'). */
@@ -82,10 +84,16 @@ export function toToolTab(entry: Pick<AppManifestEntry, 'id' | 'name' | 'icon' |
 }
 
 // ── The strip's prefs ───────────────────────────────────────────────────────
-// The REALM's hub owns one mirrored store per partition; this is the ACTIVE
-// APP's — the toolbar is app state, kept in that app's workspace file, not
-// in global.json (which is for what the shell itself is).
-function appPrefsStore(appId: string): PrefsStore {
+
+/**
+ * The ACTIVE APP's prefs store. The REALM's hub owns one mirrored store per
+ * partition; the toolbar is app state, kept in that app's workspace file, not
+ * in global.json (which is for what the shell itself is).
+ *
+ * @param appId - The active app's id.
+ * @returns The app partition's mirrored prefs store.
+ */
+export function appPrefsStore(appId: string): PrefsStore {
 	return realmPrefsHub(ConnectionManager.getInstance()).partition(appPartition(appId));
 }
 
@@ -194,6 +202,13 @@ export function useDevToolPins(): DevToolPins {
 			current = false;
 		};
 	}, [store]);
+
+	// step: once the stored list has loaded, and while this build ships the Agent, a list stored without it gets it back once
+	useEffect(() => {
+		if (readyStore !== store || !builtinPins().includes(AGENT_PIN_ID)) return;
+		const writes = restorePinOnce(store.snapshot(), AGENT_PIN_ID, AGENT_PIN_RESTORED);
+		for (const [key, value] of Object.entries(writes ?? {})) store.set(key, value);
+	}, [readyStore, store]);
 
 	// ONE list: the toolbar order AND the tool set (workspace/devToolPins),
 	// today's default with the Playground while the workspace has none.

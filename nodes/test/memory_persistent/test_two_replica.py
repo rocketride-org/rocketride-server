@@ -23,7 +23,7 @@ import pytest
 
 from test.mocks.redis_fake import FakeRedis
 
-from ..framework.replicas import NODES_DIR, Call, Owner, run_alternating_and_alone
+from ..framework.replicas import NODES_DIR, Call, Caller, Owner, run_alternating_and_alone
 
 NODE_DIR = NODES_DIR / 'memory_persistent'
 NODE_ID = 'memory_1'
@@ -54,16 +54,16 @@ def _text(value):
     return lambda: value
 
 
-def _answer(owner, session, text, **params):
-    """One call carrying an answer for a session."""
+def _answer(owner, session, text, caller=None, **params):
+    """One call carrying an answer for a session (from ``caller``, else the control's own user)."""
     answer = SimpleNamespace(metadata={'session_id': session}, getText=_text(text))
-    return Call(owner=owner, params=params, invoke=lambda instance: instance.writeAnswers(answer))
+    return Call(owner=owner, params=params, caller=caller, invoke=lambda instance: instance.writeAnswers(answer))
 
 
-def _question(owner, session, **params):
-    """One call carrying a question for a session."""
+def _question(owner, session, caller=None, **params):
+    """One call carrying a question for a session (from ``caller``, else the control's own user)."""
     question = SimpleNamespace(metadata={'session_id': session})
-    return Call(owner=owner, params=params, invoke=lambda instance: instance.writeQuestions(question))
+    return Call(owner=owner, params=params, caller=caller, invoke=lambda instance: instance.writeQuestions(question))
 
 
 def _history(owner, session):
@@ -130,6 +130,34 @@ def test_another_owner_naming_the_same_session_never_sees_it():
     contexts = _contexts(together)
     # Bob's first question finds nothing, Alice's finds only her own answer, Bob's last only his
     assert contexts == [None, {'last_answer': 'secret', 'answer_count': 1}, {'last_answer': 'mine', 'answer_count': 1}]
+
+
+def test_two_callers_of_one_team_deployment_keep_their_own_sessions():
+    """Two members calling one team deployment with one session id never see each other's."""
+    # One control (a team's deployment), two members calling it with one session id:
+    # a session is its caller's conversation, so neither sees the other's
+    team_deployment = Owner(orgId='org-a', userId='publisher', owner_kind='team', rung='team')
+    carol, dave = Caller(userId='carol', orgId='org-a'), Caller(userId='dave', orgId='org-a')
+    calls = [
+        _answer(team_deployment, 'shared', 'carol says', caller=carol),
+        _question(team_deployment, 'shared', caller=dave),
+        _answer(team_deployment, 'shared', 'dave says', caller=dave),
+        _question(team_deployment, 'shared', caller=carol),
+    ]
+    alternating, reference = _run(calls)
+    assert alternating == reference
+    assert _contexts(reference) == [None, {'last_answer': 'carol says', 'answer_count': 1}]
+
+
+def test_one_callers_two_pipelines_continue_one_session():
+    """One caller's session id continues one conversation in every pipeline of theirs."""
+    # The state keys carry no pipeline address: the caller's session id names one
+    # conversation in every pipeline of theirs
+    chat = Owner(orgId='org-a', userId='alice', address='acme.chat.webhook')
+    support = Owner(orgId='org-a', userId='alice', address='acme.support.webhook')
+    alternating, reference = _run([_answer(chat, 's1', 'from chat'), _question(support, 's1')])
+    assert alternating == reference
+    assert _contexts(reference) == [{'last_answer': 'from chat', 'answer_count': 1}]
 
 
 def test_on_one_redis_another_owner_naming_the_same_session_never_sees_it(one_redis):

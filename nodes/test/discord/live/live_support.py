@@ -27,6 +27,7 @@ to discord.py.
 """
 
 import asyncio
+import concurrent.futures
 import importlib.util
 import json
 import os
@@ -189,6 +190,23 @@ class Entry:
         return f'Entry(name={self.name!r}, url={self.url!r})'
 
 
+class _StdlibProcess:
+    """``IEndpointBase.process`` for the live layer: the calls the node makes, from the stdlib.
+
+    The live layer runs without the engine, and ``rocketlib.process`` cannot
+    be imported without it (the ``rocketlib`` package needs ``engLib``). The
+    threads are real; nothing is charged, as with no meter registered.
+    """
+
+    def new_executor(self, max_workers=None, thread_name_prefix='rr-process'):
+        return concurrent.futures.ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix=thread_name_prefix)
+
+    def thread(self, fn, *args, name=None, daemon=True, **kwargs):
+        started = threading.Thread(target=fn, args=args, kwargs=kwargs, name=name, daemon=daemon)
+        started.start()
+        return started
+
+
 def _load_node(real_discord: bool = True):
     """Load ``IEndpoint`` + ``text_utils`` with only the engine stubbed.
 
@@ -200,11 +218,11 @@ def _load_node(real_discord: bool = True):
     rocketlib = types.ModuleType('rocketlib')
 
     class _IEndpointBase:
-        pass
+        process = _StdlibProcess()
 
     rocketlib.IEndpointBase = _IEndpointBase
     # ``warning`` too: ai.common.utils (parse_bool) imports it from rocketlib.
-    for _name in ('monitorOther', 'monitorStatus', 'monitorCompleted', 'monitorFailed', 'debug', 'warning'):
+    for _name in ('monitorUser', 'monitorStatus', 'monitorCompleted', 'monitorFailed', 'debug', 'warning'):
         setattr(rocketlib, _name, mock.Mock(name=_name))
 
     def _get_object(obj):

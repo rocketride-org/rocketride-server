@@ -9,7 +9,7 @@
 	"prefix": "skills",
 	"icon": "skills.svg",
 	"documentation": "https://docs.rocketride.ai/nodes/tool_skills",
-	"description": ["Gives agents custom skills: instructions for one kind of task, in the SKILL.md format.", "Enter skills in the node, or point it at a folder of skills in your RocketRide files.", "The agent sees each skill's name and description, and loads the full instructions only for the skill it needs."],
+	"description": ["Gives agents custom skills: instructions for one kind of task, in the SKILL.md format.", "Enter skills in the node, or point it at a folder of skills in the node storage folder (.node-storage) of your RocketRide files.", "The agent sees each skill's name and description, and loads the full instructions only for the skill it needs."],
 	"lanes": {},
 	//
 	// Optional:
@@ -21,7 +21,7 @@
 		"tool_skills.folder": {
 			"type": "string",
 			"title": "Skills folder",
-			"description": "Folder in your RocketRide files that holds skills: one subfolder per skill, each with a SKILL.md. Example: skills. Leave empty to use only the skills entered below.",
+			"description": "Folder inside the node storage folder (.node-storage) of your RocketRide files that holds skills: one subfolder per skill, each with a SKILL.md. Example: skills, for .node-storage/skills; @team/skills reads your default team's. Leave empty to use only the skills entered below.",
 			"param": true,
 			"tool": false,
 			"default": ""

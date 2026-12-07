@@ -126,8 +126,9 @@ def _load_submission_file(name: str, cache: dict[tuple[str, str], object] | None
     """Load current report dates from one SEC historical-submissions shard.
 
     The SEC can update a same-named shard as filings roll out of the recent
-    index, so this response is cached only when the caller provides a task-local
-    cache, never for the process lifetime.
+    index, so this response is cached only in a cache the caller provides and
+    bounds in time (the node's IGlobal replaces a company's cache after
+    ``MAX_AGE_SECONDS``), never for the process lifetime.
     """
     cache_key = ('file', name)
     if cache is not None and cache_key in cache:

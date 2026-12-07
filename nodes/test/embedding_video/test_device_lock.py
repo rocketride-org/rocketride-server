@@ -14,11 +14,13 @@ queueing here one frame at a time. (A single video's frames are embedded in orde
 either way.)
 
 ``IGlobal.py`` and ``IInstance.py`` are loaded by file path under a synthetic
-package. The embedding model is stubbed: ``nodes.embedding_image.embedding`` is
-replaced while ``IGlobal.py`` imports it; the config resolves through the real
-resolver against the engine's schema; OpenCV, the document schema and
-``ai.common.models.base.make_device_lock`` are the real ones, and every test video
-is written with OpenCV itself.
+package. The embedding model is stubbed: the loaded ``IGlobal`` module's
+``ImageEmbedding`` is replaced; the config resolves through the real
+resolver against the engine's schema; OpenCV and the document schema are the real
+ones, and every test video is written with OpenCV itself. The guard is the image
+model facade's own lock (R27: the shared copy's lock in-process, a no-op with
+``--modelserver``; ai.common.models.shared and its tests), which the stub
+carries for the run mode.
 
 Usage:
     ./builder.cmd nodes:test --pytest-pattern=embedding_video --verbose
@@ -39,7 +41,7 @@ _SRC = Path(__file__).parent.parent.parent / 'src' / 'nodes' / 'embedding_video'
 
 
 class _StubEmbedding:
-    """Stand-in for ``nodes.embedding_image.embedding.Embedding``; ``on_embed`` runs inside every call."""
+    """Stand-in for ``ai.common.models.ImageEmbedding``; ``on_embed`` runs inside every call."""
 
     on_embed = staticmethod(lambda: None)
     model_name = 'stub/clip'
@@ -51,27 +53,15 @@ class _StubEmbedding:
         type(self).on_embed()
         return [0.0, 1.0]
 
-
-def _mk(name: str, **attrs: object) -> types.ModuleType:
-    m = types.ModuleType(name)
-    for k, v in attrs.items():
-        setattr(m, k, v)
-    return m
+    def disconnect(self) -> None:
+        pass
 
 
 def _load_node_modules() -> tuple:
     pkg = types.ModuleType(_PKG)
     pkg.__path__ = [str(_SRC)]
     sys.modules[_PKG] = pkg
-    # IGlobal.py imports the adapter from the sibling node at module scope; serve
-    # the stub while it binds, then put whatever was there back.
-    adapters = {
-        'nodes': _mk('nodes', __path__=[]),
-        'nodes.embedding_image': _mk('nodes.embedding_image', __path__=[]),
-        'nodes.embedding_image.embedding': _mk('nodes.embedding_image.embedding', Embedding=_StubEmbedding),
-    }
-    saved = {name: sys.modules.get(name) for name in adapters}
-    sys.modules.update(adapters)
+    # The embedding model is the stub, set on the loaded IGlobal module by the fixture
     try:
         mods = []
         for name in ('IGlobal', 'IInstance'):
@@ -85,11 +75,6 @@ def _load_node_modules() -> tuple:
     finally:
         for name in [n for n in sys.modules if n == _PKG or n.startswith(f'{_PKG}.')]:
             sys.modules.pop(name, None)
-        for name, module in saved.items():
-            if module is None:
-                sys.modules.pop(name, None)
-            else:
-                sys.modules[name] = module
 
 
 _iglobal_mod, _iinstance_mod = _load_node_modules()
@@ -121,6 +106,10 @@ def make_global(monkeypatch):
     def _make(model_server: bool) -> IGlobal:
         argv = ['node.py'] + (['--modelserver=5590'] if model_server else [])
         monkeypatch.setattr(sys, 'argv', argv)
+        monkeypatch.setattr(_iglobal_mod, 'ImageEmbedding', _StubEmbedding)
+        monkeypatch.setattr(
+            _StubEmbedding, 'lock', contextlib.nullcontext() if model_server else threading.Lock(), raising=False
+        )
 
         glb = IGlobal.__new__(IGlobal)
         glb.glb = types.SimpleNamespace(logicalType='embedding_video', connConfig=_CONN_CONFIG)
@@ -184,11 +173,13 @@ def _run_threads(n: int, glb: IGlobal, data: bytes) -> list:
 
 def test_local_guard_is_a_lock(make_global) -> None:
     glb = make_global(model_server=False)
+    assert glb.device_lock is glb.embedding.lock
     assert isinstance(glb.device_lock, type(threading.Lock()))
 
 
 def test_model_server_guard_is_a_no_op(make_global) -> None:
     glb = make_global(model_server=True)
+    assert glb.device_lock is glb.embedding.lock
     assert isinstance(glb.device_lock, contextlib.nullcontext)
 
 

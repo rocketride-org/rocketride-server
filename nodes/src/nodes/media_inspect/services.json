@@ -36,6 +36,7 @@
 			"title": "Name of the progress event this pipeline emits",
 			"param": true,
 			"default": "media_inspect",
+			"pattern": "^[A-Za-z0-9_.:-]{1,64}$",
 			"minLength": 1
 		},
 		"media_inspect.chunk_kb": { "param": true, "tool": false, "type": "integer", "title": "Stream chunk size (KB)", "default": 1024, "minimum": 64, "maximum": 8192 },

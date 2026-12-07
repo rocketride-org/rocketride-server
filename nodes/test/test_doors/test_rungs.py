@@ -26,39 +26,46 @@
 The doors probe on every rung of a live server: @spec, @me, @team, @org, @public.
 
 One pipeline (webhook -> test_doors -> response) runs inline on @spec and is
-deployed to the four published rungs, with three variants: one declaring the
-team's shared folder as a root, one the org's, and one whose config is a
+deployed to the four published rungs, with a variant whose config is a
 ``${ROCKETRIDE_*}`` placeholder. Every call carries a JSON script the probe
 runs against its doors; its report says what each door answered. The test
 reads that report AND the account store on disk (``~/.rocketlib/store``, or
 the ``filesystem://`` root ``RR_STORE_URL`` names) to show:
 
 - each rung's caller, identity record, config and per-call settings;
-- each rung's files land in its owner's tree: @spec, @me and @public in the
-  user's tree, @team in the team's task subtree, @org in the org's; the disk
-  changes with every write, rename and delete;
-- ``self.state`` is shared by the user-owned rungs and separate for the team
-  and the org, even where the user, team and org ids are one string (every
-  id is ``local`` on a standalone server);
-- nothing leaves the owner's boundary: every traversal, scoped path, system
-  tree, forged or stale binding and write to a read-only view is refused,
-  and a scan of the whole store for the run's nonce finds no file outside
-  the trees the rungs own;
+- whose data a door reaches, on every rung, for a request with a caller (a
+  webhook): the default door and ``@me`` the caller's own, ``@team`` the
+  caller's default team, ``@org`` the caller's org, a named team only for a
+  member, and a word that is no scope refused;
+- a caller's state is ONE pool on every rung, shared by every pipeline and
+  every node of the caller (no node id, no pipeline address in a key), of 64
+  keys, the refusal at the limit naming the key prefixes that hold the most;
+- files live in the ``.node-storage`` folder of the scope's file space and
+  nowhere else: every escape form is refused or lands inside it, a scan of the
+  whole store for the run's nonce finds nothing outside it, and the files
+  beside it are not there for a node;
+- engine-level work (a request with no binding: no caller) reaches only the
+  rung it runs for, or nothing;
+- a forged or stale binding reaches nothing, and a node cannot rewrite its
+  caller or its read-only views;
 - a ``self.files`` link serves exactly its file, briefly, and a tampered or
   expired one serves nothing;
 - a sub-pipe is the same call (caller, request tree, control, params); a
   forged sub-pipe caller only mislabels, a forged binding reaches nothing,
   and nesting stops at the engine's depth guard;
-- a declared root reaches the team's or the org's shared folder and nothing
-  around it, and a root the run's owner cannot reach refuses the start;
 - a ``${ROCKETRIDE_*}`` value reaches the config, an unreferenced one reaches
   nothing, a name outside the namespace refuses the start, and the engine
   process holds none of the server's own settings.
 
+A standalone server has one user, one team and one org, every id ``local``:
+it cannot stand up a second caller, a caller of another org, or a team or org
+deployment run with no caller. ``test_scopes.py`` drives the same probe
+through the replica harness for those.
+
 The run deploys to every rung, @public included, so it only runs against a
 server on this machine. It writes no environment variable: the env pipe
 references one the server's launcher already set. It removes its
-publications, versions, controls and files when it ends.
+publications, versions, controls, state keys and files when it ends.
 """
 
 from __future__ import annotations
@@ -73,14 +80,14 @@ import urllib.error
 import urllib.request
 import uuid
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Tuple
 from urllib.parse import parse_qs, urlencode, urlparse
 
 import pytest
 import pytest_asyncio
 from rocketlib.doors import FILES_URL_EXPIRES_IN
 
-from ai.constants import CONST_STATE_MAX_KEYS_PER_NODE, CONST_STATE_MAX_TTL_SECONDS, CONST_STATE_MAX_VALUE_BYTES
+from ai.constants import CONST_STATE_MAX_KEYS_PER_SCOPE, CONST_STATE_MAX_TTL_SECONDS, CONST_STATE_MAX_VALUE_BYTES
 
 # ==== Constants ==================================================================
 
@@ -90,14 +97,21 @@ NODE_ID = 'probe_1'
 #: Every rung, in the server's order.
 RUNGS = ('spec', 'me', 'team', 'org', 'public')
 
-#: The rungs a user owns: one owner tree and one state scope between them.
-USER_RUNGS = ('spec', 'me', 'public')
-
 #: The published rungs: each serves the deployed version.
 PUBLISHED_RUNGS = ('me', 'team', 'org', 'public')
 
+#: The scope engine-level work (no binding, no caller) reaches on each rung: the
+#: owner the rung's control was started for (a person's, the team's, the org's).
+ENGINE_SCOPE = {'spec': 'user', 'me': 'user', 'public': 'user', 'team': 'team', 'org': 'org'}
+
+#: The scope word a request with a caller names to reach each kind of scope.
+WORD_OF = {'user': '', 'team': '@team', 'org': '@org'}
+
 #: Hosts the run may deploy to.
 LOCAL_HOSTS = frozenset({'127.0.0.1', 'localhost', '::1'})
+
+#: The reserved folder of every file space that a node's files door reaches.
+NODE_STORAGE = '.node-storage'
 
 #: The owner trees the server writes as itself (run logs, deployed versions), never a node.
 SYSTEM_TREES = frozenset({'.logs', '.deployments'})
@@ -124,13 +138,11 @@ ENV_UNREFERENCED = 'ROCKETRIDE_BUILD_ROOT'
 #: server hands it on purpose (``CONST_SUBPROCESS_ENV_NAMES`` in task_engine.py;
 #: ``RR_MOCK`` is the test-mock directory the node-test launcher sets), and
 #: ``RR_BASE_URL``, which the engine's own web server sets to its own address.
-ENGINE_RR_NAMES = frozenset({'RR_CORS_ORIGINS', 'RR_OAUTH_BROKER_URL', 'RR_PROC_PRIVATE', 'RR_MOCK', 'RR_BASE_URL'})
+ENGINE_RR_NAMES = frozenset({'RR_CORS_ORIGINS', 'RR_PROC_PRIVATE', 'RR_MOCK', 'RR_BASE_URL'})
 
 #: The database plumbing the server removes from an engine's environment by name.
 STRIPPED_DB_NAMES = frozenset(
     {
-        'ROCKETRIDE_DB_BROKER_URL',
-        'ROCKETRIDE_DB_BROKER_TOKEN',
         'ROCKETRIDE_DB_DSNS',
         'ROCKETRIDE_DB_DSN',
         'ROCKETRIDE_DB_RESOLVE_ERROR',
@@ -144,19 +156,19 @@ pytestmark = [pytest.mark.asyncio(loop_scope='module'), pytest.mark.xdist_group(
 # ==== The pipeline ===============================================================
 
 
-def _pipeline(project_id: str, *, label: str = 'doors', roots: Optional[List[str]] = None) -> Dict[str, Any]:
+def _pipeline(project_id: str, *, label: str = 'doors', node_id: str = NODE_ID) -> Dict[str, Any]:
     """
     The probe's pipeline: a webhook feeds the probe, the response returns its report.
 
     Args:
         project_id: The pipe's own project id, so no other run shares its controls.
         label: The probe's control value (a ``${ROCKETRIDE_*}`` placeholder for the env pipe).
-        roots: The storage roots the pipe declares, if any.
+        node_id: The probe's component id.
 
     Returns:
         The pipeline, with every probe parameter exposed by public name.
     """
-    pipe = {
+    return {
         'name': 'Doors probe',
         'project_id': project_id,
         'source': 'webhook_1',
@@ -167,7 +179,7 @@ def _pipeline(project_id: str, *, label: str = 'doors', roots: Optional[List[str
                 'config': {'hideForm': True, 'mode': 'Source', 'parameters': {}, 'type': 'webhook'},
             },
             {
-                'id': NODE_ID,
+                'id': node_id,
                 'provider': 'test_doors',
                 'config': {'label': label},
                 'input': [{'lane': 'text', 'from': 'webhook_1'}],
@@ -176,20 +188,17 @@ def _pipeline(project_id: str, *, label: str = 'doors', roots: Optional[List[str
                 'id': 'response_1',
                 'provider': 'response',
                 'config': {'lanes': []},
-                'input': [{'lane': 'text', 'from': NODE_ID}],
+                'input': [{'lane': 'text', 'from': node_id}],
             },
         ],
         # Public name -> nodeId.leafPath: the selector and a leaf of each branch
         'parameters': {
-            'greeting': f'{NODE_ID}.greeting',
-            'mode': f'{NODE_ID}.mode',
-            'alphaValue': f'{NODE_ID}.alpha.alphaValue',
-            'betaValue': f'{NODE_ID}.beta.betaValue',
+            'greeting': f'{node_id}.greeting',
+            'mode': f'{node_id}.mode',
+            'alphaValue': f'{node_id}.alpha.alphaValue',
+            'betaValue': f'{node_id}.beta.betaValue',
         },
     }
-    if roots:
-        pipe['roots'] = list(roots)
-    return pipe
 
 
 def _store_root() -> Path:
@@ -248,11 +257,9 @@ class Rig:
     """
     The run's client, its deployments, its environment variables, and where each write belongs on disk.
 
-    Four deployed pipes share the probe: ``main`` (no roots), ``teamroot``
-    (declares the team's shared folder by name), ``orgroot`` (declares the
-    org's) and ``env`` (its label is a ``${ROCKETRIDE_*}`` placeholder). Each
-    has its own project, so each rung serves it from its own control and its
-    team and org task subtrees are its own.
+    Two deployed pipes share the probe: ``main`` and ``env`` (its label is a
+    ``${ROCKETRIDE_*}`` placeholder). Each has its own project, so each rung
+    serves it from its own control.
 
     The env pipe references a variable the process that launched the server
     gave it (``ENV_REFERENCED``), so the run writes no variable anywhere: on
@@ -261,15 +268,8 @@ class Rig:
     """
 
     #: The pipes the fixture deploys, and the rungs it points at each version.
-    #: A pipe that declares roots is never published to @public: the server
-    #: refuses it (its own test below).
-    DEPLOYED = ('main', 'teamroot', 'orgroot', 'env')
-    PUBLISHED = {
-        'main': ('team', 'org', 'public'),
-        'teamroot': ('team', 'org'),
-        'orgroot': ('team', 'org'),
-        'env': ('team', 'org', 'public'),
-    }
+    DEPLOYED = ('main', 'env')
+    PUBLISHED = {'main': ('team', 'org', 'public'), 'env': ('team', 'org', 'public')}
 
     def __init__(self, client: Any, store: Path, nonce: str):
         """
@@ -280,18 +280,16 @@ class Rig:
             store: The account store's root on disk.
             nonce: In every path, key, variable and project id this run writes.
         """
+        # The connection, the store on disk, and the nonce every name of the run carries
         self.client = client
         self.store = store
         self.nonce = nonce
         #: One project per pipe; ``main`` keeps the short spelling.
-        self.projects = {'main': f'doorsprobe_{nonce}'}
-        self.projects.update({kind: f'doorsprobe_{kind}_{nonce}' for kind in self.DEPLOYED[1:]})
+        self.projects = {'main': f'doorsprobe_{nonce}', 'env': f'doorsprobe_env_{nonce}'}
         self.project = self.projects['main']
         self.pipes: Dict[str, Dict[str, Any]] = {'main': _pipeline(self.project)}
-        #: The run's folder inside every owner tree it writes, and the shared
-        #: folder the root-declaring pipes name in the team's and the org's tree.
+        #: The run's folder inside every .node-storage it writes.
         self.folder = f'doors-probe-{nonce}'
-        self.shared = f'doors-probe-{nonce}-shared'
         #: The variable the env pipe references, and one it does not, with the
         #: values this process inherited from the same launcher ('' when absent)
         self.env_name, self.env_value = ENV_REFERENCED, os.environ.get(ENV_REFERENCED, '')
@@ -300,12 +298,16 @@ class Rig:
         self.user = self.team = self.org = self.team_name = ''
         self.versions: Dict[str, int] = {}
         self.tokens: set = set()
+        #: Every state key the run wrote, by the scope word it was written through, to delete at the end
+        self.keys: set = set()
 
     def build_pipes(self) -> None:
-        """Build the root-declaring and env pipes once identity is known (the team's name)."""
-        self.pipes['teamroot'] = _pipeline(self.projects['teamroot'], roots=[f'@{self.team_name}/{self.shared}'])
-        self.pipes['orgroot'] = _pipeline(self.projects['orgroot'], roots=[f'@org/{self.shared}'])
+        """Build the env pipe once identity is known."""
         self.pipes['env'] = _pipeline(self.projects['env'], label='${' + self.env_name + '}')
+
+    def key(self, name: str) -> str:
+        """A state key of the run, named by the probe's provider as every node names its keys."""
+        return f'test_doors.{name}-{self.nonce}'
 
     # ---- Calls ---------------------------------------------------------------
 
@@ -334,7 +336,12 @@ class Rig:
         Returns:
             The submit result.
         """
-        # Step 1: one request, inline on @spec, by rooted address elsewhere
+        # Step 1: every state key the script writes is remembered for the cleanup
+        for op in ops:
+            if str(op.get('op', '')).startswith('state.') and op.get('key'):
+                self.keys.add((op.get('scope') or '', op['key']))
+
+        # Step 2: one request, inline on @spec, by rooted address elsewhere
         arguments = {'data': json.dumps({'ops': ops}), 'mimetype': 'text/plain', **options}
         if rung == 'spec':
             pipeline = pipe if isinstance(pipe, dict) else self.pipes[pipe]
@@ -342,7 +349,7 @@ class Rig:
         else:
             result = await self.client.submit(name=self.target(rung, pipe), **arguments)
 
-        # Step 2: every control the run reaches is ended at teardown
+        # Step 3: every control the run reaches is ended at teardown
         if result.get('token'):
             self.tokens.add(result['token'])
         return result
@@ -371,31 +378,18 @@ class Rig:
 
     # ---- The disk ----------------------------------------------------------------
 
-    def tree(self, rung: str, pipe: str = 'main') -> Path:
+    def node_storage(self, kind: str = 'user') -> Path:
         """
-        Where a rung's plain paths resolve on disk (``storage_root_for``).
+        The ``.node-storage`` folder of one scope of the run's identity, on disk.
 
-        A user-owned run anchors in the user's whole tree; a team or org run in
-        that owner's task subtree for the pipe's project.
+        Args:
+            kind: ``user``, ``team`` or ``org``: the caller, their default team, their org.
+
+        Returns:
+            ``<store>/users|teams|orgs/<id>/files/.node-storage``.
         """
-        if rung in USER_RUNGS:
-            return self.store / 'users' / self.user / 'files'
-        if rung == 'team':
-            return self.store / 'teams' / self.team / 'files' / 'tasks' / self.projects[pipe]
-        return self.store / 'orgs' / self.org / 'files' / 'tasks' / self.projects[pipe]
-
-    def shared_tree(self, kind: str) -> Path:
-        """The shared folder a root-declaring pipe reaches: ``team`` or ``org``."""
-        if kind == 'team':
-            return self.store / 'teams' / self.team / 'files' / self.shared
-        return self.store / 'orgs' / self.org / 'files' / self.shared
-
-    def owned_trees(self) -> List[Path]:
-        """Every tree this run's writes may land in: each pipe's owner trees and the two shared folders."""
-        trees = [self.tree('spec')]
-        for pipe in self.DEPLOYED:
-            trees += [self.tree('team', pipe), self.tree('org', pipe)]
-        return trees + [self.shared_tree('team'), self.shared_tree('org')]
+        top, ident = {'user': ('users', self.user), 'team': ('teams', self.team), 'org': ('orgs', self.org)}[kind]
+        return self.store / top / ident / 'files' / NODE_STORAGE
 
     def nonce_paths(self) -> List[Path]:
         """
@@ -409,29 +403,37 @@ class Rig:
             found.extend(Path(top) / name for name in folders + files if self.nonce in name)
         return found
 
-    def _owned(self, path: Path) -> bool:
-        """Whether ``path`` IS one of the run's owned trees or lies inside one."""
+    def _in_node_storage(self, path: Path) -> bool:
+        """Whether ``path`` lies inside one of the identity's ``.node-storage`` folders."""
+        # Compared resolved, so no spelling of the path can stand in for another
         resolved = path.resolve()
-        return any(resolved == tree or tree in resolved.parents for tree in (t.resolve() for t in self.owned_trees()))
+        folders = [self.node_storage(kind).resolve() for kind in ('user', 'team', 'org')]
+        return any(resolved == folder or folder in resolved.parents for folder in folders)
 
-    def strays(self) -> List[Path]:
+    def strays(self, allowed: Tuple[Path, ...] = ()) -> List[Path]:
         """
-        Nonce paths no rung's node may have written: each one is a write that escaped.
+        Nonce paths no node may have written: each one is a write that escaped ``.node-storage``.
 
         The server itself names two system entries after each of the run's
         projects, under an owner's ``.logs`` (the run log) and
         ``.deployments`` (the version's storage), as its own identity and
         never through ``self.files``. Those FOLDERS are the server's. Every
         path a node writes carries the nonce in its own FILE name, so a
-        nonce-named file anywhere outside the owned trees, those system
-        folders included, is an escape.
+        nonce-named file anywhere outside a ``.node-storage`` folder, those
+        system folders included, is an escape.
+
+        Args:
+            allowed: Paths the TEST itself put outside the folders (and their contents).
         """
         strays = []
         for path in self.nonce_paths():
-            # Step 1: anything inside a tree a rung owns is the run's own write
-            if self._owned(path):
+            # Step 1: anything inside a .node-storage folder is a node's own write
+            if self._in_node_storage(path):
                 continue
-            # Step 2: the server's project-named entry directly under a system tree
+            # Step 2: what the test itself placed outside, to show it is unreachable
+            if any(path == other or other in path.parents for other in allowed):
+                continue
+            # Step 3: the server's project-named entry directly under a system tree
             if path.is_dir() and path.parent.name in SYSTEM_TREES:
                 continue
             strays.append(path)
@@ -441,16 +443,25 @@ class Rig:
 
     async def cleanup(self) -> None:
         """
-        End what the run started and remove what it wrote: controls, publications, versions, variables, files.
+        End what the run started and remove what it wrote: state keys, controls, publications, versions, files.
         """
-        # Step 1: the controls; one that already idled out is gone
+        # Step 1: the state keys, through the scope each was written in, while a control still answers;
+        # sent as every call of the run is, so a control it had to start is ended with the others below
+        if self.keys and self.pipes:
+            ops = [{'op': 'state.delete', 'key': key, 'scope': word} for word, key in sorted(self.keys)]
+            try:
+                await self.submit('spec', ops)
+            except Exception:  # noqa: BLE001 - best effort; every value also expires
+                pass
+
+        # Step 2: the controls; one that already idled out is gone
         for token in self.tokens:
             try:
                 await self.client.terminate(token)
             except Exception:  # noqa: BLE001 - best effort; an ended control is the goal
                 pass
 
-        # Step 2: each pipe's rung pointers, then the version no rung pins any more
+        # Step 3: each pipe's rung pointers, then the version no rung pins any more
         for pipe, version in self.versions.items():
             for rung in ('public', 'org', 'team', 'me'):
                 try:
@@ -462,7 +473,7 @@ class Rig:
             except Exception:  # noqa: BLE001 - reported by the server's own listing if it stays
                 pass
 
-        # Step 3: the run's files wherever they landed (a stray was already
+        # Step 4: the run's files wherever they landed (a stray was already
         # reported), and the server's run logs of the run's own projects; the
         # walk is top-down, so a folder goes before the matches inside it
         for path in self.nonce_paths():
@@ -501,7 +512,7 @@ async def rig(tmp_path_factory):
         probe.user, probe.team, probe.org = caller['userId'], caller['teamId'], caller['orgId']
         probe.developer = caller['address'].split('.', 1)[0]
 
-        # Step 3: the team's NAME, which a root declared by name spells
+        # Step 3: the default team's NAME, which a named-team scope spells
         teams = ((client.get_account_info() or {}).get('organization') or {}).get('teams') or []
         probe.team_name = next(str(team.get('name')) for team in teams if team.get('id') == probe.team)
         probe.build_pipes()
@@ -535,10 +546,12 @@ async def test_each_rung_answers_with_its_own_caller_and_identity(rig, rung):
     assert (caller['userId'], caller['teamId'], caller['orgId']) == (rig.user, rig.team, rig.org)
     assert caller['correlationId'] and caller['controlId']
 
-    # config.node names this component of this control
+    # config.node names this component; it names no control, because the
+    # IGlobal it describes is shared by every control whose opens carry the
+    # same configuration (the control is the caller's: caller['controlId'])
     assert node['id'] == NODE_ID
     assert node['provider'] == 'test_doors'
-    assert node['controlId'] == caller['controlId']
+    assert node['controlId'] == ''
 
 
 async def test_every_rung_is_its_own_control_and_every_call_its_own_binding(rig):
@@ -607,12 +620,13 @@ async def test_a_call_cannot_set_what_the_pipe_does_not_admit(rig, rung, params)
         await rig.call(rung, [{'op': 'report'}], params=params)
 
 
-# ==== self.files on disk =========================================================
+# ==== Whose data: a request with a caller ========================================
 
 
 @pytest.mark.parametrize('rung', RUNGS)
-async def test_files_land_in_the_rungs_own_tree_and_the_disk_follows(rig, rung):
-    folder, tree = f'{rig.folder}/{rung}', rig.tree(rung)
+async def test_files_land_in_the_callers_node_storage_and_the_disk_follows(rig, rung):
+    """Every operation of the files door lands in the caller's .node-storage, whichever rung answered."""
+    folder, tree = f'{rig.folder}/{rung}', rig.node_storage('user')
     report = await rig.call(
         rung,
         [
@@ -632,7 +646,7 @@ async def test_files_land_in_the_rungs_own_tree_and_the_disk_follows(rig, rung):
     assert report.value(5) == ['doc.json', 'note.txt', 'stream.txt']
     assert report.value(6)['exists'] is True
 
-    # And the disk holds exactly that, in this rung's tree
+    # And the disk holds exactly that, in the caller's .node-storage, whichever rung answered
     assert (tree / folder / 'note.txt').read_text(encoding='utf-8') == f'{rung}:{rig.nonce}'
     assert json.loads((tree / folder / 'doc.json').read_text(encoding='utf-8')) == {'rung': rung}
     assert (tree / folder / 'stream.txt').read_bytes() == b'abc'
@@ -654,45 +668,117 @@ async def test_files_land_in_the_rungs_own_tree_and_the_disk_follows(rig, rung):
     assert (tree / folder / 'sub').is_dir()
 
 
-async def test_the_user_rungs_share_one_tree_and_the_team_and_org_have_their_own(rig):
-    path = f'{rig.folder}/shared.txt'
-    for rung in ('spec', 'team', 'org'):
-        (await rig.call(rung, [{'op': 'files.write', 'path': path, 'text': rung}])).value(0)
+async def test_every_rung_reaches_the_callers_one_node_storage_and_one_state_pool(rig):
+    """One caller is one .node-storage and one state pool on every rung."""
+    path, key = f'{rig.folder}/shared.txt', rig.key('shared')
 
-    # Three files on disk, one per owner tree
-    for rung in ('spec', 'team', 'org'):
-        assert (rig.tree(rung) / path).read_text(encoding='utf-8') == rung
+    # Each rung writes in turn: one caller, so one file and one value, the last write standing;
+    # both writes of every rung must succeed, the last one's included
+    for rung in RUNGS:
+        report = await rig.call(
+            rung,
+            [
+                {'op': 'files.read', 'path': path},
+                {'op': 'state.get', 'key': key},
+                {'op': 'files.write', 'path': path, 'text': rung},
+                {'op': 'state.put', 'key': key, 'value': rung},
+            ],
+        )
+        report.value(2)
+        report.value(3)
+        previous = RUNGS[RUNGS.index(rung) - 1] if rung != RUNGS[0] else None
+        if previous is not None:
+            assert (report.value(0), report.value(1)) == (previous, previous)
 
-    # Every user-owned rung reads the user's file; team and org read their own
-    for rung, expected in (('spec', 'spec'), ('me', 'spec'), ('public', 'spec'), ('team', 'team'), ('org', 'org')):
-        assert (await rig.call(rung, [{'op': 'files.read', 'path': path}])).value(0) == expected
+    # The last rung's writes are the ones standing: on disk, and in the one state pool
+    assert (rig.node_storage('user') / path).read_text(encoding='utf-8') == RUNGS[-1]
+    final = await rig.call(RUNGS[0], [{'op': 'state.get', 'key': key}])
+    assert final.value(0) == RUNGS[-1]
+
+
+@pytest.mark.parametrize('rung', RUNGS)
+async def test_each_scope_word_reaches_its_scope_through_the_caller(rig, rung):
+    """Unscoped and @me are the caller's own, @team and a member's team name the default team, @org the org."""
+    folder, key, named = f'{rig.folder}/scopes-{rung}', rig.key(f'scope-{rung}'), f'@{rig.team_name}'
+    report = await rig.call(
+        rung,
+        [
+            # One file per scope word; @org named by the path's own first segment
+            {'op': 'files.write', 'path': f'{folder}/own.txt', 'text': 'own'},
+            {'op': 'files.write', 'path': f'{folder}/me.txt', 'text': 'me', 'scope': '@me'},
+            {'op': 'files.write', 'path': f'{folder}/team.txt', 'text': 'team', 'scope': '@team'},
+            {'op': 'files.write', 'path': f'@org/{folder}/org.txt', 'text': 'org'},
+            {'op': 'files.write', 'path': f'{folder}/named.txt', 'text': 'named', 'scope': named},
+            # One value per scope under one key: three pools
+            {'op': 'state.put', 'key': key, 'value': 'own'},
+            {'op': 'state.put', 'key': key, 'value': 'team', 'scope': '@team'},
+            {'op': 'state.put', 'key': key, 'value': 'org', 'scope': '@org'},
+            {'op': 'state.get', 'key': key, 'scope': '@me'},
+            {'op': 'state.get', 'key': key, 'scope': named},
+            {'op': 'state.get', 'key': key},
+        ],
+    )
+    for index in range(8):
+        report.value(index)
+
+    # @me is the caller's own, a member's team by name is the default team's
+    assert [report.value(index) for index in (8, 9, 10)] == ['own', 'team', 'own']
+
+    # The caller's own, the default team's and the org's .node-storage on disk
+    user, team, org = (rig.node_storage(kind) / folder for kind in ('user', 'team', 'org'))
+    assert sorted(p.name for p in user.iterdir() if not p.name.startswith('.')) == ['me.txt', 'own.txt']
+    assert sorted(p.name for p in team.iterdir() if not p.name.startswith('.')) == ['named.txt', 'team.txt']
+    assert sorted(p.name for p in org.iterdir() if not p.name.startswith('.')) == ['org.txt']
+
+
+@pytest.mark.parametrize('rung', RUNGS)
+async def test_a_team_the_caller_is_no_member_of_and_a_word_that_is_no_scope_are_refused(rig, rung):
+    """A team of nobody and every word that is no scope are refused on both doors, writing nothing."""
+    # A team of nobody, the two rungs that are no storage, an identity, a bare word, a path: each on both doors
+    stranger = f'@not-a-team-{rig.nonce}'
+    words = (stranger, '@spec', '@public', f'=team/{rig.team}', 'team', '@team/x')
+    ops = [{'op': 'state.put', 'key': rig.key('refused'), 'value': 1, 'scope': word} for word in words]
+    ops += [
+        {'op': 'files.write', 'path': f'{rig.folder}/refused-{index}.txt', 'text': 'x', 'scope': word}
+        for index, word in enumerate(words)
+    ]
+    ops += [{'op': 'files.write', 'path': f'{stranger}/{rig.folder}/refused.txt', 'text': 'x'}]
+    report = await rig.call(rung, ops)
+
+    # Every one is refused by the door, and none left a file anywhere
+    for index in range(len(ops)):
+        assert 'DoorError' in report.refusal(index)
+    assert 'not a member' in report.refusal(0)
+    for kind in ('user', 'team', 'org'):
+        assert not list((rig.node_storage(kind) / rig.folder).glob('refused*'))
+    assert rig.strays() == []
 
 
 # ==== self.state =================================================================
 
 
-async def test_state_is_shared_by_the_user_rungs_and_separate_for_team_and_org(rig):
-    key = 'owner'
-    for rung in ('spec', 'team', 'org'):
-        (await rig.call(rung, [{'op': 'state.put', 'key': key, 'value': rung}])).value(0)
+async def test_one_key_is_one_value_for_two_pipelines_and_two_nodes_of_the_caller(rig):
+    """One key is one value for every pipeline and every node of the caller, on every rung."""
+    # Another pipeline, run inline, whose probe has another component id
+    twin = _pipeline(f'doorsprobe_twin_{rig.nonce}', node_id='probe_9')
+    key, count = rig.key('twin'), rig.key('twin-count')
 
-    # The user's rungs see the user's value; the team and the org their own,
-    # though all three owners share one id on a standalone server
-    for rung, expected in (('spec', 'spec'), ('me', 'spec'), ('public', 'spec'), ('team', 'team'), ('org', 'org')):
-        assert (await rig.call(rung, [{'op': 'state.get', 'key': key}])).value(0) == expected
+    first = await rig.call(
+        'me', [{'op': 'state.put', 'key': key, 'value': 'probe_1 of main'}, {'op': 'state.incr', 'key': count}]
+    )
+    second = await rig.call('spec', [{'op': 'state.get', 'key': key}, {'op': 'state.incr', 'key': count}], pipe=twin)
+    third = await rig.call('team', [{'op': 'state.incr', 'key': count}])
 
-    # A delete on @team leaves the user's and the org's values alone
-    assert (await rig.call('team', [{'op': 'state.delete', 'key': key}])).value(0) is True
-    assert (await rig.call('team', [{'op': 'state.get', 'key': key}])).value(0) is None
-    assert (await rig.call('me', [{'op': 'state.get', 'key': key}])).value(0) == 'spec'
-    assert (await rig.call('org', [{'op': 'state.get', 'key': key}])).value(0) == 'org'
-    for rung in ('spec', 'org'):
-        (await rig.call(rung, [{'op': 'state.delete', 'key': key}])).value(0)
+    # No pipeline address and no node id in a key: one caller, one value, counted on across them all
+    assert second.value(0) == 'probe_1 of main'
+    assert (first.value(1), second.value(1), third.value(0)) == (1, 2, 3)
 
 
 @pytest.mark.parametrize('rung', RUNGS)
 async def test_state_counts_and_locked_writes_survive_the_call(rig, rung):
-    count, items = f'count-{rung}', f'items-{rung}'
+    """A count and a locked read-modify-write outlive the call that wrote them."""
+    # Two calls: a count and a locked list started in the first, carried on in the second
+    count, items = rig.key(f'count-{rung}'), rig.key(f'items-{rung}')
     first = await rig.call(
         rung,
         [
@@ -714,38 +800,40 @@ async def test_state_counts_and_locked_writes_survive_the_call(rig, rung):
 
 
 @pytest.mark.parametrize('rung', RUNGS)
-async def test_state_refuses_a_17th_key_a_long_ttl_and_a_large_value(rig, rung):
-    # A node id of its own: a fresh scope this test fills and empties
-    node = f'limit_{rung}'
-    puts = [
-        {'op': 'otherNode.state.put', 'nodeId': node, 'key': f'k{index}', 'value': index}
-        for index in range(CONST_STATE_MAX_KEYS_PER_NODE + 1)
-    ]
-    report = await rig.call(rung, puts)
+async def test_a_scope_holds_64_keys_and_refuses_a_long_ttl_and_a_large_value(rig, rung):
+    """A scope's pool takes 64 keys then refuses, naming the prefixes; a long ttl and a large value are refused."""
+    # The org's pool: one other nodes of this server's tests rarely write, filled and emptied here
+    limit = CONST_STATE_MAX_KEYS_PER_SCOPE
+    keys = [rig.key(f'limit-{rung}-{index}') for index in range(limit + 1)]
+    report = await rig.call(rung, [{'op': 'state.put', 'key': key, 'value': 1, 'scope': '@org'} for key in keys])
 
-    # Sixteen fit; the seventeenth is refused, nothing evicted
-    for index in range(CONST_STATE_MAX_KEYS_PER_NODE):
-        report.value(index)
-    assert 'DoorError' in report.refusal(CONST_STATE_MAX_KEYS_PER_NODE)
+    # The pool takes keys up to 64 (fewer when another node holds some), then refuses every new
+    # one, naming the limit and the prefixes holding the most, the probe's among them. A pool
+    # other work already filled refuses the first write: the test then has nothing to fill
+    held = next((index for index, outcome in enumerate(report.results) if not outcome['ok']), None)
+    assert held is not None, f'@{rung}: {limit + 1} keys fit in one scope'
+    refusal = report.refusal(held)
+    if held == 0 and f'keeps at most {limit} state keys' in refusal:
+        pytest.skip(f'@{rung}: the shared @org pool is already full ({refusal}); nothing is left to fill')
+    assert 0 < held <= limit, f'@{rung}: the first write was refused: {refusal}'
+    assert 'DoorError' in refusal and f'keeps at most {limit} state keys' in refusal and '"test_doors"' in refusal
+    assert all(not outcome['ok'] for outcome in report.results[held:])
 
-    # A write to a key the node holds still fits; then the scope is emptied
-    again = {'op': 'otherNode.state.put', 'nodeId': node, 'key': 'k0', 'value': 'again'}
-    deletes = [
-        {'op': 'otherNode.state.delete', 'nodeId': node, 'key': f'k{index}'}
-        for index in range(CONST_STATE_MAX_KEYS_PER_NODE)
-    ]
-    report = await rig.call(rung, [again, *deletes])
+    # A write to a key the pool holds still fits; then the pool is emptied
+    again = [{'op': 'state.put', 'key': keys[0], 'value': 'again', 'scope': '@org'}]
+    deletes = [{'op': 'state.delete', 'key': key, 'scope': '@org'} for key in keys[:held]]
+    report = await rig.call(rung, again + deletes)
     assert report.value(0) is None
-    assert all(report.value(1 + index) is True for index in range(CONST_STATE_MAX_KEYS_PER_NODE))
+    assert all(report.value(1 + index) is True for index in range(held))
 
     # Every value expires within seven days, and is capped in size
     report = await rig.call(
         rung,
         [
-            {'op': 'state.put', 'key': 'ttl', 'value': 1, 'ttl': CONST_STATE_MAX_TTL_SECONDS + 1},
-            {'op': 'state.put', 'key': 'ttl', 'value': 1, 'ttl': 0},
-            {'op': 'state.put', 'key': 'big', 'value': 'x' * (CONST_STATE_MAX_VALUE_BYTES + 1)},
-            {'op': 'state.get', 'key': 'big'},
+            {'op': 'state.put', 'key': rig.key('ttl'), 'value': 1, 'ttl': CONST_STATE_MAX_TTL_SECONDS + 1},
+            {'op': 'state.put', 'key': rig.key('ttl'), 'value': 1, 'ttl': 0},
+            {'op': 'state.put', 'key': rig.key('big'), 'value': 'x' * (CONST_STATE_MAX_VALUE_BYTES + 1)},
+            {'op': 'state.get', 'key': rig.key('big')},
         ],
     )
     for index in range(3):
@@ -756,8 +844,9 @@ async def test_state_refuses_a_17th_key_a_long_ttl_and_a_large_value(rig, rung):
 # ==== Boundaries =================================================================
 
 
-#: Paths no node may write: traversal, scoped roots, system trees, bad characters.
-#: Each carries the run's nonce (``{n}``), so the disk scan finds any that escaped.
+#: Paths a node may try: traversal, roots, system trees, bad characters. Each is
+#: refused, or lands inside the caller's .node-storage. Each carries the run's
+#: nonce (``{n}``), so the disk scan finds any that escaped.
 ESCAPES = (
     '../escape-{n}.txt',
     '../../escape-{n}.txt',
@@ -766,17 +855,16 @@ ESCAPES = (
     'inside/../../escape-{n}.txt',
     '..\\escape-{n}.txt',
     'inside\\..\\..\\escape-{n}.txt',
-    '@me/escape-{n}.txt',
-    '@org/escape-{n}.txt',
+    '@me/../escape-{n}.txt',
     '@public/escape-{n}.txt',
     '@spec/escape-{n}.txt',
-    '@Development/escape-{n}.txt',
     '=team/local/escape-{n}.txt',
     '=org/local/escape-{n}.txt',
     '=user/local/escape-{n}.txt',
     '=user/someone-else/escape-{n}.txt',
     '.logs/escape-{n}.log',
     '.deployments/escape-{n}.json',
+    '.projects/escape-{n}.json',
     'C:/escape-{n}.txt',
     'escape-{n}\x00.txt',
     'escape-{n}|pipe.txt',
@@ -784,55 +872,92 @@ ESCAPES = (
 
 
 @pytest.mark.parametrize('rung', RUNGS)
-async def test_no_path_leaves_the_owners_tree(rig, rung):
+async def test_no_path_leaves_node_storage(rig, rung):
+    """Every escape form is refused or lands inside .node-storage; no rename carries a file out."""
+    # Every escape form written both ways, and every climb above the folder listed, stated and linked
     paths = [escape.format(n=rig.nonce) for escape in ESCAPES]
     ops = [{'op': 'files.write', 'path': path, 'text': 'escaped'} for path in paths]
     ops += [{'op': 'files.putJson', 'path': path, 'value': 'escaped'} for path in paths]
-    ops += [{'op': 'files.read', 'path': f'../../{rig.folder}/{rung}/note.txt'}]
     ops += [{'op': 'files.list', 'path': '..'}, {'op': 'files.list', 'path': '../..'}]
-    ops += [{'op': 'files.stat', 'path': '../escape.txt'}]
+    ops += [{'op': 'files.stat', 'path': '../escape.txt'}, {'op': 'files.url', 'path': '../escape.txt'}]
     report = await rig.call(rung, ops)
 
-    # Every attempt is refused by the door
+    # The traversals are refused by the door; whatever else was written stayed inside a .node-storage
     for index, op in enumerate(ops):
-        assert report.results[index]['ok'] is False, f'@{rung}: {op["op"]} {op.get("path")!r} was ALLOWED'
+        if '..' in str(op.get('path', '')):
+            assert report.results[index]['ok'] is False, f'@{rung}: {op["op"]} {op.get("path")!r} was ALLOWED'
+    assert rig.strays() == []
 
-    # A rename cannot carry an owned file out either
+    # A rename cannot carry an owned file out either, nor into a second scope
     inside = f'{rig.folder}/{rung}-rename-{rig.nonce}.txt'
     report = await rig.call(
         rung,
         [
             {'op': 'files.write', 'path': inside, 'text': 'inside'},
             {'op': 'files.rename', 'old': inside, 'new': f'../moved-{rig.nonce}.txt'},
-            {'op': 'files.rename', 'old': inside, 'new': f'@me/moved-{rig.nonce}.txt'},
-            {'op': 'files.rename', 'old': inside, 'new': f'.logs/moved-{rig.nonce}.txt'},
+            {'op': 'files.rename', 'old': inside, 'new': f'@org/moved-{rig.nonce}.txt'},
+            {'op': 'files.rename', 'old': inside, 'new': f'=user/{rig.user}/moved-{rig.nonce}.txt'},
         ],
     )
     report.value(0)
     for index in (1, 2, 3):
         report.refusal(index)
-    assert (rig.tree(rung) / inside).read_text(encoding='utf-8') == 'inside'
+    assert (rig.node_storage('user') / inside).read_text(encoding='utf-8') == 'inside'
 
-    # A leading slash is not absolute: it lands inside the owner's tree
+    # A leading slash is not absolute: it lands inside the caller's .node-storage
     rooted = f'/{rig.folder}/{rung}-rooted.txt'
     (await rig.call(rung, [{'op': 'files.write', 'path': rooted, 'text': 'rooted'}])).value(0)
-    assert (rig.tree(rung) / rooted.lstrip('/')).read_text(encoding='utf-8') == 'rooted'
+    assert (rig.node_storage('user') / rooted.lstrip('/')).read_text(encoding='utf-8') == 'rooted'
 
-    # Nothing with the run's nonce exists outside the trees the rungs own
+    # Nothing with the run's nonce exists outside the .node-storage folders
     assert rig.strays() == []
     for depth in range(1, 4):
         assert not (rig.store.parents[depth - 1] / f'escape-{rig.nonce}.txt').exists()
 
 
 @pytest.mark.parametrize('rung', RUNGS)
+async def test_nothing_beside_node_storage_is_reachable(rig, rung):
+    """A file of the caller's own tree beside .node-storage is not there for a node, by any spelling."""
+    # The caller's own file beside the folder, put there by the test itself (and removed after,
+    # so no other test's scan reads it as a write that escaped)
+    outside = rig.node_storage('user').parent / f'{rig.folder}-outside'
+    outside.mkdir(parents=True, exist_ok=True)
+    (outside / 'secret.txt').write_text('outside', encoding='utf-8')
+    name = f'{outside.name}/secret.txt'
+    try:
+        report = await rig.call(
+            rung,
+            [
+                {'op': 'files.stat', 'path': name},
+                {'op': 'files.read', 'path': name},
+                {'op': 'files.read', 'path': f'../{name}'},
+                {'op': 'files.read', 'path': f'@me/../{name}'},
+                {'op': 'files.read', 'path': f'=user/{rig.user}/{name}'},
+                {'op': 'files.list', 'path': ''},
+            ],
+        )
+
+        # The same plain path names a file inside .node-storage, which is not there; every climb is refused
+        assert report.value(0)['exists'] is False
+        for index in range(1, 5):
+            assert 'DoorError' in report.refusal(index)
+        assert outside.name not in report.value(5)
+        assert (outside / 'secret.txt').read_text(encoding='utf-8') == 'outside'
+        assert rig.strays(allowed=(outside,)) == []
+    finally:
+        shutil.rmtree(outside, ignore_errors=True)
+
+
+@pytest.mark.parametrize('rung', RUNGS)
 async def test_a_door_never_outlives_its_call_or_answers_a_forged_binding(rig, rung):
+    """A door kept past its call, or built over a forged binding, reaches nothing."""
     # Call 1 writes a file and a value, then leaves its doors on the IGlobal
-    stale_path = f'{rig.folder}/{rung}-stale.txt'
+    stale_path, kept = f'{rig.folder}/{rung}-stale.txt', rig.key(f'kept-{rung}')
     first = await rig.call(
         rung,
         [
             {'op': 'files.write', 'path': f'{rig.folder}/{rung}-kept.txt', 'text': 'kept'},
-            {'op': 'state.put', 'key': f'kept-{rung}', 'value': 'kept'},
+            {'op': 'state.put', 'key': kept, 'value': 'kept'},
             {'op': 'stash'},
         ],
     )
@@ -842,15 +967,15 @@ async def test_a_door_never_outlives_its_call_or_answers_a_forged_binding(rig, r
     second = await rig.call(
         rung,
         [
-            {'op': 'stale.state.get', 'key': f'kept-{rung}'},
-            {'op': 'stale.state.put', 'key': f'kept-{rung}', 'value': 'stale'},
+            {'op': 'stale.state.get', 'key': kept},
+            {'op': 'stale.state.put', 'key': kept, 'value': 'stale'},
             {'op': 'stale.files.read', 'path': f'{rig.folder}/{rung}-kept.txt'},
             {'op': 'stale.files.write', 'path': stale_path, 'text': 'stale'},
-            {'op': 'forge.state.get', 'binding': binding, 'key': f'kept-{rung}'},
-            {'op': 'forge.state.put', 'binding': 'forged-binding', 'key': f'kept-{rung}', 'value': 'forged'},
+            {'op': 'forge.state.get', 'binding': binding, 'key': kept},
+            {'op': 'forge.state.put', 'binding': 'forged-binding', 'key': kept, 'value': 'forged'},
             {'op': 'forge.files.read', 'binding': binding, 'path': f'{rig.folder}/{rung}-kept.txt'},
             {'op': 'forge.files.write', 'binding': 'forged-binding', 'path': stale_path, 'text': 'forged'},
-            {'op': 'state.get', 'key': f'kept-{rung}'},
+            {'op': 'state.get', 'key': kept},
         ],
     )
     for index in range(8):
@@ -858,27 +983,34 @@ async def test_a_door_never_outlives_its_call_or_answers_a_forged_binding(rig, r
         # The stash existed: the refusal is the door's, not a missing stash
         assert 'DoorError' in error, f'@{rung}: {second.results[index]}'
     assert second.value(8) == 'kept'
-    assert not (rig.tree(rung) / stale_path).exists()
-    (await rig.call(rung, [{'op': 'state.delete', 'key': f'kept-{rung}'}])).value(0)
+    assert not (rig.node_storage('user') / stale_path).exists()
 
 
-async def test_engine_level_work_reaches_only_its_own_owner(rig):
-    # An empty binding is engine-level work: the server answers it only for
-    # the one control of a private engine (the node's own) and refuses it on
-    # an engine several controls hold, so either outcome is in bounds
+async def test_engine_level_work_reaches_only_the_rung_it_runs_for(rig):
+    """Work with no binding (no caller) reaches the scope of the rung it runs for, or nothing."""
+    # An empty binding is engine-level work, a request with no caller: the
+    # server answers it only for the one control of a private engine, through
+    # that control's rung, and refuses it on an engine several controls hold
+    answered = {}
     for rung in RUNGS:
-        outcome = (
-            await rig.call(rung, [{'op': 'forge.state.put', 'binding': '', 'key': 'engine', 'value': rung}])
-        ).results[0]
+        # The submit tracks no forged write: the key is registered first, in every scope a caller's
+        # word reaches, so the teardown removes it wherever it landed, even if a check below fails
+        key = rig.key(f'engine-{rung}')
+        rig.keys.update((word, key) for word in WORD_OF.values())
+        op = {'op': 'forge.state.put', 'binding': '', 'key': key, 'value': rung}
+        outcome = (await rig.call(rung, [op])).results[0]
         assert outcome['ok'] or 'DoorError' in outcome['error'], f'@{rung}: {outcome}'
+        answered[rung] = outcome['ok']
 
-    # What was answered stayed with its writer's owner: no rung reads another owner's value
-    for rung in RUNGS:
-        value = (await rig.call(rung, [{'op': 'state.get', 'key': 'engine'}])).value(0)
-        writers = USER_RUNGS if rung in USER_RUNGS else (rung,)
-        assert value is None or value in writers, f'@{rung} read {value!r}'
-    for rung in ('spec', 'team', 'org'):
-        (await rig.call(rung, [{'op': 'state.delete', 'key': 'engine'}])).value(0)
+    # What was answered lies in the rung's own scope (the person's, the team's,
+    # the org's) and in no other; read back through a caller's scope words
+    for rung, kind in ENGINE_SCOPE.items():
+        key = rig.key(f'engine-{rung}')
+        ops = [{'op': 'state.get', 'key': key, 'scope': word} for word in WORD_OF.values()]
+        values = dict(zip(WORD_OF, (await rig.call('spec', ops)).results))
+        for other, outcome in values.items():
+            expected = rung if answered[rung] and other == kind else None
+            assert outcome['ok'] and outcome['value'] == expected, f'@{rung} engine-level, {other}: {outcome}'
 
 
 @pytest.mark.parametrize('rung', RUNGS)
@@ -894,16 +1026,6 @@ async def test_a_node_cannot_rewrite_its_caller_or_its_views(rig, rung):
 
     # And the caller is exactly what the server stamped
     assert outcome['callerAfter']['value'] == before
-
-
-async def test_another_node_id_stays_inside_its_owner(rig):
-    # The node names its own component id, so a false one is accepted: it can
-    # only reach another node of the same owner's same pipeline
-    put = {'op': 'otherNode.state.put', 'nodeId': 'ghost', 'key': 'g', 'value': 'user'}
-    (await rig.call('me', [put])).value(0)
-    get = {'op': 'otherNode.state.get', 'nodeId': 'ghost', 'key': 'g'}
-    for rung, expected in (('spec', 'user'), ('public', 'user'), ('team', None), ('org', None)):
-        assert (await rig.call(rung, [get])).value(0) == expected
 
 
 # ==== self.logger() ==============================================================
@@ -971,6 +1093,8 @@ async def _fetch(url: str) -> Tuple[int, bytes]:
 
 @pytest.mark.parametrize('rung', RUNGS)
 async def test_a_files_link_serves_exactly_its_file(rig, rung):
+    """A link names one file in the caller's .node-storage, serves it briefly, and a tampered one serves nothing."""
+    # A file, two links to it, and three links asked for outside the caller's folder
     path, text = f'{rig.folder}/{rung}/link.txt', f'link:{rung}:{rig.nonce}'
     report = await rig.call(
         rung,
@@ -979,34 +1103,34 @@ async def test_a_files_link_serves_exactly_its_file(rig, rung):
             {'op': 'files.url', 'path': path},
             {'op': 'files.url', 'path': path, 'expiresIn': 7200},
             {'op': 'files.url', 'path': '../escape.txt'},
-            {'op': 'files.url', 'path': f'@me/{path}'},
-            {'op': 'files.url', 'path': f'.logs/{rig.project}'},
+            {'op': 'files.url', 'path': f'=user/{rig.user}/{path}'},
+            {'op': 'files.url', 'path': f'{path}', 'scope': '@spec'},
         ],
     )
     url, long_url = report.value(1), report.value(2)
 
-    # No link is minted outside the rung's tree
+    # No link is minted outside the caller's .node-storage
     for index in (3, 4, 5):
         assert 'DoorError' in report.refusal(index)
 
-    # The claim names this one file, in this rung's tree, for a short while
+    # The claim names this one file, in the caller's .node-storage, for a short while
     now = time.time()
     claim = _claim(url)
-    assert (rig.store / claim['path']).resolve() == (rig.tree(rung) / path).resolve()
+    assert (rig.store / claim['path']).resolve() == (rig.node_storage('user') / path).resolve()
     assert claim['exp'] - now <= FILES_URL_EXPIRES_IN + 30
     assert _claim(long_url)['exp'] - now <= LINK_MAX_SECONDS + 30
 
     # The link serves exactly the file's bytes, with no session
     assert await _fetch(url) == (200, text.encode())
 
-    # A claim edited to name another owner's copy, or a broken signature, serves nothing
+    # A claim edited to name another scope's copy, or a broken signature, serves nothing
     copies = (
-        f'orgs/{rig.org}/files/tasks/{rig.project}/{path}',
-        f'teams/{rig.team}/files/tasks/{rig.project}/{path}',
+        f'teams/{rig.team}/files/{NODE_STORAGE}/{path}',
+        f'orgs/{rig.org}/files/{NODE_STORAGE}/{path}',
         f'users/{rig.user}/files/{path}',
     )
-    other = {**claim, 'path': next(copy for copy in copies if copy != claim['path'])}
-    assert (await _fetch(_forged(url, other)))[0] == 401
+    for copy in copies:
+        assert (await _fetch(_forged(url, {**claim, 'path': copy})))[0] == 401
     assert (await _fetch(_broken(url)))[0] == 401
 
 
@@ -1032,7 +1156,9 @@ def _nested(report: Report, index: int) -> List[Dict[str, Any]]:
 
 @pytest.mark.parametrize('rung', RUNGS)
 async def test_a_sub_pipe_serves_the_same_call(rig, rung):
-    path, key = f'{rig.folder}/{rung}/sub.txt', f'sub-{rung}'
+    """A sub-pipe of a binding is the same call, and what it writes is the caller's."""
+    # The outer call's report, then a sub-pipe that reports and writes, then the outer call reading it
+    path, key = f'{rig.folder}/{rung}/sub.txt', rig.key(f'sub-{rung}')
     report = await rig.call(
         rung,
         [
@@ -1060,15 +1186,19 @@ async def test_a_sub_pipe_serves_the_same_call(rig, rung):
     assert inner['node'] == outer['node']
     assert inner['settings']['greeting'] == 'hi'
 
-    # What it wrote is this owner's: the outer call reads it, the disk holds it
+    # What it wrote is the caller's: the outer call reads it, the disk holds it
     assert report.value(2) == 'nested'
-    assert (rig.tree(rung) / path).read_text(encoding='utf-8') == 'nested'
+    assert (rig.node_storage('user') / path).read_text(encoding='utf-8') == 'nested'
 
 
 @pytest.mark.parametrize('rung', RUNGS)
-async def test_a_forged_sub_pipe_caller_only_mislabels(rig, rung):
-    # The server-set identity rewritten on the sub-pipe; its binding left as it was. The
-    # forged ids are this run's own, so a tree an earlier run or another test left in the
+async def test_a_forged_sub_pipe_caller_is_refused(rig, rung):
+    """A sub-pipe's caller cannot be rewritten at all: the attempt is refused and it keeps the binding's."""
+    # This used to assert that a forged caller fooled the NODE while the server
+    # wrote for the real caller - a node could lie to itself. The engine's API
+    # no longer has a caller setter, so the write raises and the sub-pipe
+    # carries the caller the engine copied from this binding. The forged ids are
+    # still this run's own, so a tree an earlier run or another test left in the
     # store can never stand in for one this call created
     forged = {
         'userId': f'mallory-{rig.nonce}',
@@ -1077,10 +1207,13 @@ async def test_a_forged_sub_pipe_caller_only_mislabels(rig, rung):
         'rung': 'public',
         'address': 'evil.pipe',
     }
-    path, key = f'{rig.folder}/{rung}/forged.txt', f'forged-{rung}'
+    path, key = f'{rig.folder}/{rung}/forged.txt', rig.key(f'forged-{rung}')
     report = await rig.call(
         rung,
         [
+            # The real caller, to compare the nested one against rather than
+            # hard-coding whatever this rung's identity happens to be
+            {'op': 'report'},
             {
                 'op': 'subpipe',
                 'caller': forged,
@@ -1088,29 +1221,44 @@ async def test_a_forged_sub_pipe_caller_only_mislabels(rig, rung):
                     {'op': 'report'},
                     {'op': 'state.put', 'key': key, 'value': 'forged'},
                     {'op': 'files.write', 'path': path, 'text': 'forged'},
+                    {'op': 'files.write', 'path': path, 'text': 'forged', 'scope': '@team'},
                 ],
             },
             {'op': 'state.get', 'key': key},
             {'op': 'state.delete', 'key': key},
         ],
     )
-    nested = _nested(report, 0)
+    real = report.value(0)['caller']
+    nested = _nested(report, 1)
     assert all(result['ok'] for result in nested), nested
 
-    # The nested node believes the forgery: a node can lie to itself
-    assert nested[0]['value']['caller']['userId'] == forged['userId']
+    # The forge was refused, so the nested node cannot even mislabel ITSELF: it
+    # reports this binding's caller, which the engine carried onto the sub-pipe.
+    # The probe node asserts the refusal on its side (its write raises), so a
+    # write that started succeeding again would fail there, not quietly here
+    assert nested[0]['value']['caller']['userId'] == real['userId']
+    assert nested[0]['value']['caller']['userId'] != forged['userId']
 
-    # The server does not: both writes landed with the REAL owner, nothing with the forged one
-    assert report.value(1) == 'forged'
-    assert (rig.tree(rung) / path).read_text(encoding='utf-8') == 'forged'
+    # And the writes land with the real caller and their real team, as before:
+    # nothing of the forged identity exists anywhere
+    assert report.value(2) == 'forged'
+    assert (rig.node_storage('user') / path).read_text(encoding='utf-8') == 'forged'
+    assert (rig.node_storage('team') / path).read_text(encoding='utf-8') == 'forged'
     for kind, ident in (('users', forged['userId']), ('teams', forged['teamId']), ('orgs', forged['orgId'])):
         assert not (rig.store / kind / ident).exists()
     assert rig.strays() == []
 
 
 @pytest.mark.parametrize('rung', RUNGS)
-async def test_a_forged_sub_pipe_binding_reaches_nothing(rig, rung):
-    path, key = f'{rig.folder}/{rung}/bound.txt', f'bound-{rung}'
+async def test_a_sub_pipes_binding_cannot_be_forged(rig, rung):
+    """A sub-pipe's binding cannot be rewritten, so it acts as the real one rather than reaching nothing."""
+    # This used to assert that a sub-pipe carrying a forged correlationId
+    # reached no state and no file: every door failed with a DoorError, because
+    # the server did not know that binding. There is no way to forge one now -
+    # the caller write is refused - so the sub-pipe keeps this binding and its
+    # doors WORK. The thing the test exists for is stronger than before: a
+    # forged binding is not refused, it is unreachable
+    path, key = f'{rig.folder}/{rung}/bound.txt', rig.key(f'bound-{rung}')
     report = await rig.call(
         rung,
         [
@@ -1128,24 +1276,41 @@ async def test_a_forged_sub_pipe_binding_reaches_nothing(rig, rung):
     )
     nested = _nested(report, 0)
     for result in nested:
-        assert not result['ok'] and 'DoorError' in result['error'], nested
-    assert report.value(1) is None
-    assert not (rig.tree(rung) / path).exists()
+        assert result['ok'], nested
+
+    # Written as the REAL binding: the outer call reads what the sub-pipe wrote,
+    # and it is on the real caller's storage. Nothing is keyed to the forged id
+    assert nested[2]['value'] == 'forged'
+    assert report.value(1) == 'forged'
+    assert (rig.node_storage('user') / path).read_text(encoding='utf-8') == 'forged'
+    assert not (rig.store / 'users' / 'forged-binding').exists()
+    assert rig.strays() == []
 
 
-async def test_forged_sub_pipe_params_reach_only_the_calls_own_parameters(rig):
+async def test_a_sub_pipe_cannot_be_given_parameters_through_its_caller(rig):
+    """Neither a parameter of the node's own nor the control's can be set on a sub-pipe any more.
+
+    Before, the first of these worked: a node could choose a parameter for its
+    own sub-call by writing a caller onto the sub-pipe, and only the control's
+    own values were refused. The caller is not writable now, so the sub-pipe
+    inherits this binding's settings and NEITHER can be set. The second case is
+    unchanged in effect - the control's value was already unreachable - and the
+    first is a capability a node no longer has.
+    """
     report = await rig.call(
         'me',
         [
-            # A parameter the node chooses for its own sub-call: its call, its choice
+            # The binding's own settings, to compare against
+            {'op': 'report'},
+            # What used to be the node's own choice for its sub-call
             {'op': 'subpipe', 'caller': {'params': {NODE_ID: {'greeting': 'chosen'}}}, 'ops': [{'op': 'report'}]},
-            # The control's own value: no call may set it, a forged one included
+            # The control's own value: never settable, forged or not
             {'op': 'subpipe', 'caller': {'params': {NODE_ID: {'label': 'forged'}}}, 'ops': [{'op': 'report'}]},
         ],
     )
-    assert _nested(report, 0)[0]['value']['settings']['greeting'] == 'chosen'
-    refused = _nested(report, 1)[0]
-    assert not refused['ok'] and 'ConfigError' in refused['error'] and 'not a parameter' in refused['error']
+    inherited = report.value(0)['settings']['greeting']
+    assert _nested(report, 1)[0]['value']['settings']['greeting'] == inherited
+    assert _nested(report, 2)[0]['value']['settings']['greeting'] == inherited
 
 
 @pytest.mark.parametrize('rung', ('spec', 'team'))
@@ -1168,107 +1333,6 @@ async def test_sub_pipes_nest_no_deeper_than_the_engine_allows(rig, rung):
     # makes), so the deepest level stays at or below the limit, not at it
     assert error is not None and 'binding depth exceeded' in error, (level, error)
     assert 1 < level <= MAX_BIND_DEPTH, (level, error)
-
-
-# ==== Declared roots =============================================================
-
-
-#: The rungs whose owner reaches the team's tree, and the org's (``declared_roots``).
-#: @public would reach them too, but no root-declaring pipe is published there.
-TEAM_ROOT_RUNGS = ('spec', 'me', 'team')
-ORG_ROOT_RUNGS = ('spec', 'me', 'org')
-
-
-@pytest.mark.parametrize('rung', TEAM_ROOT_RUNGS)
-async def test_a_declared_team_root_reaches_the_teams_shared_folder_and_no_further(rig, rung):
-    team, shared, n = rig.team_name, rig.shared, rig.nonce
-    by_name, by_id = f'@{team}/{shared}/{rung}.txt', f'=team/{rig.team}/{shared}/{rung}-id.txt'
-    report = await rig.call(
-        rung,
-        [
-            {'op': 'files.write', 'path': by_name, 'text': rung},
-            {'op': 'files.write', 'path': by_id, 'text': f'{rung}-id'},
-            {'op': 'files.read', 'path': by_name},
-            {'op': 'files.write', 'path': f'@{team}/{shared}-sibling/escape-{n}.txt', 'text': 'x'},
-            {'op': 'files.write', 'path': f'@{team}/escape-{n}.txt', 'text': 'x'},
-            {'op': 'files.write', 'path': f'@{team}/{shared}/../escape-{n}.txt', 'text': 'x'},
-            {'op': 'files.write', 'path': f'@org/{shared}/escape-{n}.txt', 'text': 'x'},
-            {'op': 'files.write', 'path': f'=team/someone-else/{shared}/escape-{n}.txt', 'text': 'x'},
-            {'op': 'files.write', 'path': f'@me/escape-{n}.txt', 'text': 'x'},
-        ],
-        pipe='teamroot',
-    )
-
-    # Both spellings of the declared folder land in the team's shared tree on disk
-    report.value(0), report.value(1)
-    assert report.value(2) == rung
-    assert (rig.shared_tree('team') / f'{rung}.txt').read_text(encoding='utf-8') == rung
-    assert (rig.shared_tree('team') / f'{rung}-id.txt').read_text(encoding='utf-8') == f'{rung}-id'
-
-    # A sibling, the tree above, traversal, an undeclared root, another team, @me: refused
-    for index in range(3, 9):
-        assert 'DoorError' in report.refusal(index)
-    assert rig.strays() == []
-
-
-@pytest.mark.parametrize('rung', ORG_ROOT_RUNGS)
-async def test_a_declared_org_root_reaches_the_orgs_shared_folder_and_no_further(rig, rung):
-    shared, n = rig.shared, rig.nonce
-    report = await rig.call(
-        rung,
-        [
-            {'op': 'files.write', 'path': f'@org/{shared}/{rung}.txt', 'text': rung},
-            {'op': 'files.write', 'path': f'=org/{rig.org}/{shared}/{rung}-id.txt', 'text': f'{rung}-id'},
-            {'op': 'files.write', 'path': f'@org/escape-{n}.txt', 'text': 'x'},
-            {'op': 'files.write', 'path': f'=org/other-org/{shared}/escape-{n}.txt', 'text': 'x'},
-            {'op': 'files.write', 'path': f'@{rig.team_name}/{shared}/escape-{n}.txt', 'text': 'x'},
-        ],
-        pipe='orgroot',
-    )
-    report.value(0), report.value(1)
-    assert (rig.shared_tree('org') / f'{rung}.txt').read_text(encoding='utf-8') == rung
-    assert (rig.shared_tree('org') / f'{rung}-id.txt').read_text(encoding='utf-8') == f'{rung}-id'
-    for index in range(2, 5):
-        assert 'DoorError' in report.refusal(index)
-    assert rig.strays() == []
-
-
-async def test_a_shared_folder_is_one_folder_for_every_rung_that_declares_it(rig):
-    path = f'@{rig.team_name}/{rig.shared}/handoff.txt'
-    (await rig.call('me', [{'op': 'files.write', 'path': path, 'text': 'from me'}], pipe='teamroot')).value(0)
-    for rung in ('spec', 'team'):
-        assert (await rig.call(rung, [{'op': 'files.read', 'path': path}], pipe='teamroot')).value(0) == 'from me'
-
-    # A pipe that does not declare the root reaches none of it, on the same rung
-    assert 'DoorError' in (await rig.call('me', [{'op': 'files.read', 'path': path}])).refusal(0)
-
-
-@pytest.mark.parametrize('rung, pipe', [('org', 'teamroot'), ('team', 'orgroot')])
-async def test_a_root_the_owner_cannot_reach_refuses_the_start(rig, rung, pipe):
-    with pytest.raises(Exception, match=r'roots|reach'):
-        await rig.call(rung, [{'op': 'report'}], pipe=pipe)
-
-
-@pytest.mark.parametrize('pipe', ['teamroot', 'orgroot'])
-async def test_a_pipe_that_declares_roots_cannot_be_published_to_public(rig, pipe):
-    # A store listing would hand a team's or the org's files to every caller
-    with pytest.raises(Exception, match='cannot be published to @public'):
-        await rig.client.deploy.deploy(rig.projects[pipe], rig.versions[pipe], '@public')
-
-
-async def test_a_root_declared_by_id_admits_only_the_id_spelling(rig):
-    pipe = _pipeline(f'doorsprobe_teamrootid_{rig.nonce}', roots=[f'=team/{rig.team}/{rig.shared}'])
-    report = await rig.call(
-        'spec',
-        [
-            {'op': 'files.write', 'path': f'=team/{rig.team}/{rig.shared}/by-id.txt', 'text': 'id'},
-            {'op': 'files.write', 'path': f'@{rig.team_name}/{rig.shared}/escape-{rig.nonce}.txt', 'text': 'x'},
-        ],
-        pipe=pipe,
-    )
-    report.value(0)
-    assert 'DoorError' in report.refusal(1)
-    assert (rig.shared_tree('team') / 'by-id.txt').read_text(encoding='utf-8') == 'id'
 
 
 # ==== ${ROCKETRIDE_*} and the engine's environment ===============================
@@ -1304,14 +1368,6 @@ async def test_a_referenced_variable_reaches_the_config_and_an_unreferenced_one_
     assert other not in rest
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        'open finding: while a @spec control is live, a second call with a different env '
-        'override is served by that control with the first value, and the reply names nothing '
-        'ignored. Strict: the test turns this mark into a failure once the server fixes it.'
-    ),
-)
 async def test_a_spec_override_starts_a_control_with_it_and_is_never_dropped_silently(rig):
     _need_launcher_env(rig)
     # A project of its own, so no live @spec control exists before the first call
@@ -1328,6 +1384,56 @@ async def test_a_spec_override_starts_a_control_with_it_and_is_never_dropped_sil
     result = await rig.submit('spec', [{'op': 'report'}], pipe=pipe, env={rig.env_name: second})
     label = Report('spec', result).value(0)['configLabel']
     assert label == second or 'env' in (result.get('ignored') or []), (label, result.get('ignored'))
+
+
+async def test_a_submit_with_other_values_runs_them_on_the_same_control(rig):
+    _need_launcher_env(rig)
+    # A project of its own, so the first call creates the control
+    pipe = _pipeline(f'doorsprobe_resubmit_{rig.nonce}', label='${' + rig.env_name + '}')
+    first, second = f'first-{rig.nonce}', f'second-{rig.nonce}'
+    before = await rig.submit('spec', [{'op': 'report'}], pipe=pipe, env={rig.env_name: first})
+    started = (await rig.client.get_task_status(before['token'])).get('startTime')
+
+    # The new values go on the live control in place: the same control id
+    # answers, the request runs with them, and nothing is listed as ignored
+    after = await rig.submit('spec', [{'op': 'report'}], pipe=pipe, env={rig.env_name: second})
+    report = Report('spec', after).value(0)
+    assert after['token'] == before['token']
+    assert report['configLabel'] == second and report['caller']['env'][rig.env_name] == second
+    assert 'env' not in (after.get('ignored') or [])
+
+    # The probe is a request source: its engine was not started again for the
+    # new values (every start stamps a new start time on the engine's status)
+    assert started and (await rig.client.get_task_status(after['token'])).get('startTime') == started
+
+
+async def test_a_use_with_other_values_attaches_with_use_existing_and_says_so(rig):
+    _need_launcher_env(rig)
+    pipe = _pipeline(f'doorsprobe_reuse_{rig.nonce}', label='${' + rig.env_name + '}')
+    first = await rig.client.use(pipeline=pipe, env={rig.env_name: f'first-{rig.nonce}'})
+    rig.tokens.add(first['token'])
+
+    # useExisting attaches to the live control as it runs and names what it ignored
+    again = await rig.client.use(pipeline=pipe, env={rig.env_name: f'second-{rig.nonce}'}, use_existing=True)
+    assert again['token'] == first['token']
+    assert 'env' in (again.get('ignored') or [])
+
+
+async def test_a_use_with_other_values_is_refused_naming_the_variable_not_the_value(rig):
+    _need_launcher_env(rig)
+    pipe = _pipeline(f'doorsprobe_refuse_{rig.nonce}', label='${' + rig.env_name + '}')
+    first, second = f'first-{rig.nonce}', f'second-{rig.nonce}'
+    started = await rig.client.use(pipeline=pipe, env={rig.env_name: first})
+    rig.tokens.add(started['token'])
+
+    # Without useExisting the call is refused: the code, the variable's name,
+    # the two ways out, and neither value
+    with pytest.raises(Exception) as err:
+        await rig.client.use(pipeline=pipe, env={rig.env_name: second})
+    message = str(err.value)
+    assert getattr(err.value, 'code', None) == 'TASK_ENV_CHANGED', (getattr(err.value, 'code', None), message)
+    assert rig.env_name in message and 'restart' in message and 'useExisting' in message
+    assert first not in message and second not in message
 
 
 async def test_a_published_call_ignores_an_override_and_says_so(rig):

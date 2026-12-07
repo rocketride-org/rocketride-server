@@ -81,7 +81,6 @@
       "id": "qdrant_1",
       "provider": "qdrant",
       "ui": {},
-      "profile": "local",
       "config": {
         "collection": "denodo_collection"
       },
@@ -113,7 +112,6 @@
       "provider": "llm_openai",
       "ui": {},
       "config": {
-        "apikey": "%openai_apikey%"
       },
       "input": [
         {
@@ -179,7 +177,6 @@
       "id": "qdrant_2",
       "provider": "qdrant",
       "ui": {},
-      "profile": "local",
       "config": {
         "collection": "denodo_dictionary"
       },

@@ -50,7 +50,7 @@ import { createContext, ReactElement, ReactNode, useCallback, useContext, useEff
 
 import { Connection, Edge, EdgeChange, Node, NodeChange, useEdgesState, useNodesState, useReactFlow, getConnectedEdges, useUpdateNodeInternals } from '@xyflow/react';
 
-import { INode, INodeData, IProject, IProjectLayout, INodeType, PIPELINE_SCHEMA_VERSION } from '../types';
+import { INode, INodeData, IProject, IProjectLayout, INodeType } from '../types';
 
 /** ReactFlow Node with strongly-typed data. Used throughout the canvas. */
 export type FlowNode = Node<INodeData>;
@@ -59,8 +59,8 @@ import { getNodesFromProject, getEdgesFromNodes, getProjectComponents, generateN
 import { useFlowPreferences } from './FlowPreferencesContext';
 import { useFlowProject } from './FlowProjectContext';
 import { deepEquals, hasConfigurableSchema } from '../util/helpers';
-import { constantMarkers, validateConfig } from 'shared/components/node-config';
-import type { INodeSchema } from 'shared/components/node-config';
+import { PIPELINE_SCHEMA_VERSION, constantMarkers, validateConfig } from 'shell';
+import type { INodeSchema } from 'shell';
 import { unknownConfigKeyNodes } from 'shared/tools/pipelines/convertOnOpen';
 
 // =============================================================================
@@ -1026,12 +1026,14 @@ export function FlowGraphProvider({ children }: IFlowGraphProviderProps): ReactE
 
 	const incomingVersion = currentProject?.docRevision ?? 0;
 	const incomingProjectId = currentProject?.project_id;
+	// A stored pipeline changed under the canvas (the agent's write) keeps its docRevision, so the content triggers a reload too.
+	const incomingComponents = currentProject?.components;
+	const incomingSig = useMemo(() => projectContentSig({ components: incomingComponents }), [incomingComponents]);
 
 	useEffect(() => {
 		if (!currentProject) return;
 
 		const projectChanged = incomingProjectId !== lastLoadedProjectId.current;
-		const incomingSig = projectContentSig(currentProject);
 
 		// Skip echoes of our own content. We compare component CONTENT rather than
 		// docRevision: rapid edits produce several in-flight versions whose echoes
@@ -1078,7 +1080,7 @@ export function FlowGraphProvider({ children }: IFlowGraphProviderProps): ReactE
 		guard.n += 1;
 		if (guard.n > 30) {
 			// eslint-disable-next-line no-console
-			console.warn('[FlowGraph] Suppressed runaway canvas reload — project content is not converging on load. Canvas left in its last-loaded state.');
+			console.log('[FlowGraph] Suppressed runaway canvas reload — project content is not converging on load. Canvas left in its last-loaded state.');
 			return;
 		}
 
@@ -1092,7 +1094,7 @@ export function FlowGraphProvider({ children }: IFlowGraphProviderProps): ReactE
 				: `${unconfigured} nodes need configuration. Look for the red gear`);
 		}
 		// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, [incomingVersion, incomingProjectId]);
+	}, [incomingVersion, incomingProjectId, incomingSig]);
 
 	// --- Re-validate nodes when servicesJson arrives (may be empty on first load) ---
 	useEffect(() => {

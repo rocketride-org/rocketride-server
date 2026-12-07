@@ -35,6 +35,7 @@ server adds no deadline; the probe advertises ``submit``.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import time
 from typing import Any, Dict, List
 from unittest.mock import AsyncMock
@@ -54,6 +55,7 @@ from ..test_task_engine_sharing import ADDRESS, _attach, _caller, _pipeline, _se
 
 # The runtime-model fixtures, shared with the engine-sharing tests
 catalog = sharing.catalog
+clock = sharing.clock
 deployments = sharing.deployments
 engines = sharing.engines
 serving = sharing.serving
@@ -206,6 +208,57 @@ async def test_a_close_that_carries_the_objects_error_counts_the_binding_failed(
     control = await _attach(ts, ADDRESS, _caller(), 'task.data')
     assert (control.stats.totalCount, control.stats.completedCount, control.stats.failedCount) == (1, 0, 1)
     assert control.stats.failedSize == 5
+
+
+@pytest.mark.asyncio
+async def test_a_submits_round_trip_is_in_flight_from_its_open_to_its_close(catalog, engines, deployments, monkeypatch):
+    """R190: billing's busy is a request in flight: an inline submit is in flight on its engine from its open to its close.
+
+    On the code before, nothing bracketed it (busy meant a binding open).
+    """
+    in_flight: List[str] = []
+    sent: List[tuple] = []
+
+    @contextlib.contextmanager
+    def bracket(self, control_key):
+        in_flight.append(control_key)
+        try:
+            yield
+        finally:
+            in_flight.remove(control_key)
+
+    async def send(self, request):
+        sent.append((request['arguments']['subcommand'], list(in_flight)))
+        if request['arguments']['subcommand'] == 'open':
+            return {'body': {'pipeId': 1, 'traceId': 99}}
+        return {'body': {}}
+
+    monkeypatch.setattr(TaskEngine, 'request_in_flight', bracket)
+    monkeypatch.setattr(TaskEngine, '_send_data', send)
+    ts = _server()
+    deployments.deploy('=team/team-1')
+    await _submit(_conn(ts, _caller()), name=ADDRESS, data=b'hello')
+    control = await _attach(ts, ADDRESS, _caller(), 'task.data')
+
+    assert sent == [(subcommand, [control.key]) for subcommand in ('open', 'write', 'close')]
+    assert in_flight == []
+
+
+@pytest.mark.asyncio
+async def test_a_submits_tree_is_bound_to_its_binding(catalog, engines, deployments, data_path, monkeypatch):
+    """R327: the round trip's tree is its binding's on the engine, so the binding's end makes it final.
+
+    On the code before, the server kept no binding-to-tree map.
+    """
+    bound: List[tuple] = []
+    monkeypatch.setattr(
+        TaskEngine, 'bind_tree', lambda self, correlation_id, trace_ref: bound.append((correlation_id, trace_ref))
+    )
+    ts = _server()
+    deployments.deploy('=team/team-1')
+    await _submit(_conn(ts, _caller()), name=ADDRESS, data=b'hello')
+
+    assert bound == [(data_path[0][2]['correlationId'], '99')]
 
 
 @pytest.mark.asyncio
@@ -400,6 +453,32 @@ async def test_a_start_that_never_confirms_running_is_engine_start_failed(
     assert ts._task_control == {} and ts._engines == {}
 
 
+@pytest.mark.asyncio
+async def test_a_failed_wait_for_running_ends_its_request_and_the_control_still_expires(
+    catalog, engines, deployments, data_path, clock, monkeypatch
+):
+    """The request a failed wait began is ended with it: the in-flight count goes back and the idle ttl still runs."""
+    # A @spec control with a 60 s idle ttl, after one request that ran
+    ts = _server()
+    conn = _conn(ts, _caller())
+    first = await _submit(conn, pipeline=_pipeline(), data=b'a', ttl=60)
+    control = ts._task_control[first['token']]
+    assert control.inflight == 0
+
+    # The next request's wait fails: the request is refused, and it is no longer in flight
+    monkeypatch.setattr(
+        cmd_submit, 'wait_running', AsyncMock(side_effect=TaskError(TaskError.COMPLETED, 'Task has already completed'))
+    )
+    with pytest.raises(TaskError) as err:
+        await _submit(conn, pipeline=_pipeline(), data=b'b')
+    assert err.value.code == TaskError.COMPLETED and control.inflight == 0
+
+    # Nothing holds its idle clock: the control expires at its ttl
+    clock.advance(60)
+    await ts._ttl_cycle()
+    assert control.key not in ts._task_control
+
+
 # =============================================================================
 # SPEC CALLS
 # =============================================================================
@@ -564,13 +643,15 @@ async def test_a_cleanup_close_the_wait_gave_up_on_keeps_its_binding_until_it_fi
         if sub == 'close':
             seen['engine'], seen['cid'] = self, arguments['_caller']['correlationId']
             await release.wait()
-            # The node's closing() runs here: its self.files still name the owner
+            # The node's flush runs here: its doors still name the control and the caller
             seen['during'] = self.binding_control(seen['cid'])
+            seen['caller'] = self.binding_caller(seen['cid'])
         return {'body': {'pipeId': 1}}
 
     monkeypatch.setattr(TaskEngine, '_send_data', send)
+    conn = _conn(ts, _caller())
     with pytest.raises(TaskError):
-        await _submit(_conn(ts, _caller()), name=ADDRESS, data=b'x')
+        await _submit(conn, name=ADDRESS, data=b'x')
     # The request returned; the close still runs and its binding is still admitted
     assert seen['engine'].binding_control(seen['cid']) is not None
     release.set()
@@ -579,4 +660,93 @@ async def test_a_cleanup_close_the_wait_gave_up_on_keeps_its_binding_until_it_fi
             break
         await asyncio.sleep(0.01)
     assert seen['during'] is not None
+    assert seen['caller'] is conn._account_info
     assert seen['engine'].binding_control(seen['cid']) is None
+
+
+# =============================================================================
+# R314: A SESSION REPLACED WHILE THE SUBMIT AWAITS
+# =============================================================================
+
+
+def _replace_session(conn) -> None:
+    """What a second `auth` on the connection does: TaskConn._end_session bumps the epoch, on_auth installs the next identity."""
+    conn._session_epoch += 1
+    conn._account_info = _caller('user-b', dev_team='team-9', teams=('team-9',), org='org-2', developer_id='other')
+
+
+@pytest.mark.asyncio
+async def test_a_session_replaced_while_the_name_resolves_reaches_no_engine_under_the_next_session(
+    catalog, engines, deployments, data_path, monkeypatch
+):
+    """The control was resolved for the first session: neither the team re-check nor ensure_engine (which starts a
+    dormant engine and authorizes its databases with the connection's credential) runs under the next one, and no
+    frame is sent. The dormant start itself is pinned by test_cmd_data's open test.
+    """
+    from ai.modules.task.types import SessionChanged
+
+    ts = _server()
+    deployments.deploy('=team/team-1')
+    conn = _conn(ts, _caller())
+    await _submit(conn, name=ADDRESS)
+    control = await _attach(ts, ADDRESS, _caller(), 'task.data')
+    approved = dict(control.db_approved)
+
+    after = {'checked': [], 'started': []}
+    replaced = {'done': False}
+    real_resolve, real_ensure, real_verify = ts.resolve_target, ts.ensure_engine, conn.verify_team_permission
+
+    async def resolved_then_replaced(*args, **kwargs):
+        resolution = await real_resolve(*args, **kwargs)
+        _replace_session(conn)
+        replaced['done'] = True
+        return resolution
+
+    async def ensure(c, credential=None):
+        if replaced['done']:
+            after['started'].append(credential)
+        return await real_ensure(c, credential=credential)
+
+    def verify(team_id, perm):
+        if replaced['done']:
+            after['checked'].append(conn._account_info)
+        return real_verify(team_id, perm)
+
+    ts.resolve_target, ts.ensure_engine, conn.verify_team_permission = resolved_then_replaced, ensure, verify
+    with pytest.raises(SessionChanged, match='session changed.*submit it again'):
+        await _submit(conn, name=ADDRESS, data=b'hello')
+    assert after == {'checked': [], 'started': []}
+    assert control.db_approved == approved
+    assert data_path == []
+
+
+@pytest.mark.asyncio
+async def test_a_session_replaced_between_frames_keeps_one_caller_and_gets_no_answer(
+    catalog, engines, deployments, monkeypatch
+):
+    """Every frame of the round trip carries the snapshot's caller; the answer is not returned to the next session."""
+    from ai.modules.task.types import SessionChanged
+
+    ts = _server()
+    deployments.deploy('=team/team-1')
+    first = _caller()
+    conn = _conn(ts, first)
+    callers: List[tuple] = []
+
+    async def send(self, request):
+        arguments = request['arguments']
+        sub = arguments['subcommand']
+        callers.append(
+            (sub, arguments['_caller']['userId'], self.binding_caller(arguments['_caller']['correlationId']))
+        )
+        if sub == 'open':
+            return {'body': {'pipeId': 1, 'traceId': 99}}
+        if sub == 'write':
+            _replace_session(conn)
+        return {'body': {'objects': 1}}
+
+    monkeypatch.setattr(TaskEngine, '_send_data', send)
+    with pytest.raises(SessionChanged, match='session changed'):
+        await _submit(conn, name=ADDRESS, data=b'hello')
+    assert [(sub, user) for sub, user, _ in callers] == [('open', 'user-a'), ('write', 'user-a'), ('close', 'user-a')]
+    assert all(binding is first for _, _, binding in callers)

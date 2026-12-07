@@ -10,6 +10,19 @@ import pytest
 if len(sys.path) >= 2 and Path(sys.path[0]) == Path(__file__).parent.parent and sys.path[1] == '':
     del sys.path[0:2]
 
+# The sys.modules guard (F82): a test, or a test module's import, that leaves a watched module changed fails
+from ._sys_modules_guard import (  # noqa: E402,F401
+    pytest_addoption,
+    pytest_collectreport,
+    pytest_collectstart,
+    pytest_configure,
+    pytest_fixture_post_finalizer,
+    pytest_fixture_setup,
+    pytest_runtest_setup,
+    pytest_runtest_teardown,
+    pytest_sessionfinish,
+)
+
 
 @pytest.fixture(autouse=True)
 def _reset_store_singleton():
@@ -37,3 +50,56 @@ def _reset_store_singleton():
     Store.reset()
     yield
     Store.reset()
+
+
+@pytest.fixture(autouse=True)
+def _reset_keyring_backend():
+    """Clear the process's keyring registry around every test (R250).
+
+    ``ai.egress.keyring`` holds one registered backend for the whole process,
+    and ``TaskServer.start_egress`` keeps a registered one rather than its
+    own (an extension's keyring wins). So a test that left a backend
+    registered handed it to every later test in the same process: under
+    xdist, ``test_egress_wiring``'s check that the server registers its own
+    file keyring then saw the leaked one (a real ``FileKeyringBackend`` on
+    ``dirname(sys.executable)``) whenever the worker had not run a test that
+    clears it in between. Cleared, not saved and restored: restoring would
+    hand a leaked backend back. A test registers what it needs itself.
+    """
+    try:
+        from ai.egress.keyring import set_keyring_backend
+    except ImportError as exc:
+        # As for the Store: outside the engine environment nothing could have
+        # registered a keyring; any other import failure is a real breakage
+        if (exc.name or '').split('.')[0] != 'rocketlib':
+            raise
+        yield
+        return
+
+    set_keyring_backend(None)
+    yield
+    set_keyring_backend(None)
+
+
+@pytest.fixture(autouse=True)
+def _reset_egress_gateway():
+    """Start every test with no egress gateway installed (R389).
+
+    ``setNodeGateway`` is the engine's one call: the first in a process is
+    the only one, and every later call is refused. Each test is a fresh
+    start, so its own first call (a data server starting, a fixture
+    installing a gateway) is the one taken. Through the tests' way in,
+    which the node engine closes at its start (``ai.node``).
+    """
+    try:
+        from rocketlib.gateway import _test_gateway
+    except ImportError as exc:
+        # As for the Store: outside the engine environment there is no gateway
+        if (exc.name or '').split('.')[0] != 'rocketlib':
+            raise
+        yield
+        return
+
+    _test_gateway(None, unset=True)
+    yield
+    _test_gateway(None, unset=True)

@@ -29,6 +29,8 @@ import pytest
 import rocketlib
 from rocketlib.config import ConfigError, resolveConfig
 
+from test._egress import egress_credential
+
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _MOD_PATH = os.path.join(_HERE, '..', '..', 'src', 'nodes', 'llm_anthropic', 'anthropic.py')
 
@@ -58,7 +60,13 @@ def _view(config):
     """The config as the node reads it: resolved through the engine's schema."""
     schema = rocketlib.getServiceSchema('llm_anthropic')
     assert schema is not None, 'llm_anthropic is not registered with the engine'
-    return resolveConfig(schema, {'model': _MODEL, 'apikey': 'sk-ant-test', **config})
+    return resolveConfig(schema, {'model': _MODEL, **config})
+
+
+def _new_chat(view):
+    """The chat as the IGlobal builds it: the control's view and the node's connection at the proxy."""
+    credential = egress_credential('http://127.0.0.1:7480/h/anthropic')
+    return _load_node_module().Chat('llm_anthropic', view.restricted(refuse_params=True), {}, credential)
 
 
 def _thinking(*, reasoning: bool, toggle=None):
@@ -69,7 +77,7 @@ def _thinking(*, reasoning: bool, toggle=None):
     if toggle is not None:
         config['extendedThinking'] = toggle
     view = _view(config)
-    chat = _load_node_module().Chat('llm_anthropic', view.restricted(refuse_params=True), {})
+    chat = _new_chat(view)
     with chat.calling(chat.resolve_call(view)):
         return chat.thinking_kwargs(), chat.native_stream_key()
 
@@ -105,7 +113,7 @@ def test_toggle_off_stays_off():
 def test_one_chat_thinks_for_one_call_and_not_the_next():
     """The toggle is the call's: the control's chat is not rebuilt between them."""
     view = _view({})
-    chat = _load_node_module().Chat('llm_anthropic', view.restricted(refuse_params=True), {})
+    chat = _new_chat(view)
 
     handlers = []
     for params in ({'extendedThinking': True}, {}, {'extendedThinking': True, 'model': _PLAIN_MODEL}):

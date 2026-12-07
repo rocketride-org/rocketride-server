@@ -17,6 +17,8 @@
 
 **Full documentation: [docs.rocketride.ai/clients/typescript](https://docs.rocketride.ai/clients/typescript)** — guides, the complete API reference, and worked examples.
 
+**Using a coding agent?** Start at the [coding-agents start page](https://docs.rocketride.ai/quickstart/coding-agents/): the MCP connect command, the API key and the address your agent needs.
+
 ## Quick Start
 
 ```bash

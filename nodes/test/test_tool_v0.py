@@ -49,8 +49,8 @@ def _reset_post() -> None:
     _POST.side_effect = None
 
 
-def _stub_post_with_retry(url, *, headers=None, json=None, timeout=None, **_kw):
-    _POST.calls.append({'url': url, 'headers': headers, 'json': json, 'timeout': timeout})
+def _stub_post_with_retry(url, *, headers=None, json=None, timeout=None, client=None, **_kw):
+    _POST.calls.append({'url': url, 'headers': headers, 'json': json, 'timeout': timeout, 'client': client})
     if _POST.side_effect is not None:
         raise _POST.side_effect
     resp = MagicMock()
@@ -179,9 +179,13 @@ _shape_chat = _mod._shape_chat
 IInstance = _mod.IInstance
 
 
-def _make_instance() -> IInstance:
+#: The control's client (the egress proxy's), as the node hands it to post_with_retry.
+_CLIENT = object()
+
+
+def _make_instance(client=_CLIENT) -> IInstance:
     inst = IInstance.__new__(IInstance)
-    inst.IGlobal = SimpleNamespace(apikey='test-key')
+    inst.IGlobal = SimpleNamespace(client=client)
     return inst
 
 
@@ -268,12 +272,14 @@ class TestGenerateUi:
         assert out['success'] is True
         assert out['chat_id'] == 'chat-abc'
         assert out['code'] == 'export default function App() {}'
-        # POSTs to /v1/chats with {message: prompt}.
+        # POSTs to /chats under the connection's URL (which ends in /v1) with
+        # {message: prompt}, through the control's client, with no key
         call = _POST.calls[0]
-        assert call['url'].endswith('/v1/chats')
+        assert call['url'] == '/chats'
         assert call['json'] == {'message': 'make a button'}
         assert call['timeout'] == 120
-        assert call['headers']['Authorization'] == 'Bearer test-key'
+        assert call['client'] is _CLIENT
+        assert 'Authorization' not in call['headers']
 
     def test_api_error_shape_raises(self):
         inst = _make_instance()
@@ -371,8 +377,10 @@ class TestRefineUi:
         assert out['success'] is True
         assert out['chat_id'] == 'chat-abc'
         call = _POST.calls[0]
-        assert call['url'].endswith('/v1/chats/chat-abc/messages')
+        assert call['url'] == '/chats/chat-abc/messages'
         assert call['json'] == {'message': 'make it blue'}
+        assert call['timeout'] == 120
+        assert call['client'] is _CLIENT
 
     def test_url_uses_input_chat_id_even_when_response_id_differs(self):
         # The request URL must be built from the caller-supplied chat_id, not
@@ -380,9 +388,26 @@ class TestRefineUi:
         inst = _make_instance()
         _POST.return_body = _chat_body(chat_id='server-side-other-id')
         out = inst.refine_ui({'prompt': 'make it blue', 'chat_id': 'input-chat-id'})
-        assert _POST.calls[0]['url'].endswith('/v1/chats/input-chat-id/messages')
+        assert _POST.calls[0]['url'] == '/chats/input-chat-id/messages'
         # The response's own id is still surfaced as the chat_id to reuse.
         assert out['chat_id'] == 'server-side-other-id'
+
+    @pytest.mark.parametrize(
+        ('chat_id', 'segment'),
+        [('a/b', 'a%2Fb'), ('../../user', '..%2F..%2Fuser'), ('x?y=1#z', 'x%3Fy%3D1%23z'), ('a b', 'a%20b')],
+    )
+    def test_the_chat_id_is_escaped_as_one_path_segment(self, chat_id, segment):
+        # A slash, a dot segment, a query or a fragment in the chat id cannot reach another endpoint
+        inst = _make_instance()
+        _POST.return_body = _chat_body()
+        inst.refine_ui({'prompt': 'tweak', 'chat_id': chat_id})
+        assert _POST.calls[0]['url'] == f'/chats/{segment}/messages'
+
+    def test_a_control_with_no_client_raises_before_any_request(self):
+        inst = _make_instance(client=None)
+        with pytest.raises(RuntimeError, match='not initialized'):
+            inst.refine_ui({'prompt': 'tweak', 'chat_id': 'chat-abc'})
+        assert _POST.calls == []
 
     def test_chat_id_falls_back_when_response_omits_id(self):
         inst = _make_instance()

@@ -59,22 +59,27 @@ Error IBaseInstance::checkChanged(Entry &object) noexcept {
     const auto objectReq =
         Aws::S3::Model::HeadObjectRequest().WithBucket(bucket).WithKey(key);
 
-    // get the object header from the bucket
+    // get the object header from the bucket, on a client made again if an
+    // error dropped it. A failure is mapped as every other call's is: the
+    // proxy's refusal named as the proxy's, and the client dropped, so the
+    // next call makes it again (R333)
+    if (ccode = ensureClient()) return ccode;
     auto objectResp = m_streamClient->HeadObject(objectReq);
     if (!objectResp.IsSuccess())
-        return APERR(Ec::Error,
-                     objectResp.GetError().GetExceptionName().c_str(),
-                     objectResp.GetError().GetMessage().c_str());
+        return errorFromS3Error(m_streamClient, _location,
+                                objectResp.GetError(), bucket);
 
-    Qword size = objectResp.GetResultWithOwnership().GetContentLength();
+    // The result taken once: a second GetResultWithOwnership reads what the
+    // first moved out
+    const auto head = objectResp.GetResultWithOwnership();
+    Qword size = head.GetContentLength();
     if (object.size() != size) {
         object.markChanged(LogLevel, "Size is different");
         object.size(size);
     }
 
-    auto modifyTime = time::toTimeT(objectResp.GetResultWithOwnership()
-                                        .GetLastModified()
-                                        .UnderlyingTimestamp());
+    auto modifyTime =
+        time::toTimeT(head.GetLastModified().UnderlyingTimestamp());
     if (object.modifyTime() != modifyTime) {
         object.markChanged(LogLevel, "Modification time is different");
         object.modifyTime(modifyTime);

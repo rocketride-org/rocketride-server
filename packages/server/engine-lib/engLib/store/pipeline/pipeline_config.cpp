@@ -341,11 +341,25 @@ Error PipelineConfig::upgradeComponent(json::Value &component,
     const auto *params =
         config.isMember("parameters") ? &config["parameters"] : nullptr;
 
+    // The two test-only Outlook services were removed (and "outlook", the
+    // provider a version 0 pipeline upgraded to one of them): a pipeline that
+    // still names one is refused here, in words that say so, rather than
+    // as a provider this engine never had. A service type is found without
+    // regard to case, so the refusal is too ("Outlook-Enterprise")
+    if (provider == iTextView("outlook") ||
+        provider == iTextView("outlook-enterprise") ||
+        provider == iTextView("outlook-personal"))
+        return APERR(Ec::InvalidParam,
+                     _ts("Component ", id, " names provider ", provider,
+                         ": the Outlook Enterprise and Outlook Personal "
+                         "sources were removed; remove the component "
+                         "from the pipeline"));
+
     // Upgrade the component configuration based on its version
     if (version < 1) {
         if (params &&
             (provider == "gmail" || provider == "google-drive" ||
-             provider == "ms-onedrive" || provider == "outlook" ||
+             provider == "ms-onedrive" ||
              provider == "slack" || provider == "llm_vertex") &&
             params->isMember("authType")) {
             auto authType = params->lookup<Text>("authType");
@@ -432,7 +446,24 @@ Error PipelineConfig::decryptSection(json::Value &section,
                                      bool overwrite) noexcept {
     if (!section.isMember("secureParameters")) return {};
 
+    // The block's shape is checked before anything indexes it. json::Value's
+    // operator[] THROWS on a non-object, this function is noexcept, and a
+    // throw out of a noexcept function is std::terminate - so a config whose
+    // block is a string or an array ended the process that read it, rather
+    // than failing the config. validateSecureParameters checks the same shape
+    // (and is the reason this went unnoticed), but validatePipeline collects
+    // that error and calls decrypt() anyway (validate_pipeline.cpp:279-285),
+    // so the check has to be here too, where the indexing happens
     const auto &secureParams = section["secureParameters"];
+    if (!secureParams.isObject())
+        return APERR(Ec::InvalidParam, "'secureParameters' must be an object");
+    if (!secureParams["secure"].isArray())
+        return APERR(Ec::InvalidParam,
+                     "'secureParameters.secure' must be an array");
+    if (!secureParams["token"].isString())
+        return APERR(Ec::InvalidParam,
+                     "'secureParameters.token' must be a string");
+
     const auto &secureNames = secureParams["secure"];
     Text token = secureParams["token"].asString();
 
@@ -443,8 +474,18 @@ Error PipelineConfig::decryptSection(json::Value &section,
     auto decryptedValues = crypto::paramTokenDecrypt(*encryptedValues);
     if (!decryptedValues) return decryptedValues.ccode();
 
-    auto secureValues = json::parse(decryptedValues->toTextView());
+    // Plain DATA, never the vars subsystem: a secure value is returned exactly
+    // as stored. Parsed with the vars-bootstrapping parse(), the decrypted
+    // content's %name% / $ENV[...] was expanded against this process's own
+    // environment, which parameter content must never reach. A secret that
+    // literally contains those sequences now comes back byte for byte.
+    auto secureValues = json::parseData(decryptedValues->toTextView());
     if (!secureValues) return secureValues.ccode();
+
+    // The decoded content is read by member name, so it must be an object
+    if (!secureValues->isObject())
+        return APERR(Ec::InvalidParam,
+                     "'secureParameters.token' must hold an object");
 
     // Restore secure parameters into the config parameters
     for (const auto &jname : secureNames) {
@@ -573,6 +614,9 @@ Error PipelineConfig::encryptSection(IServices::ServiceDefinitionPtr def,
         if (type != PARAM_TYPE::SECURE) continue;
         const auto *value = findNested(section, name);
         if (!value) continue;
+        // An empty secret stays in the tree as stored: listed, the server
+        // (which never decrypts) would read the setting as holding a value
+        if (isEmptyValue(*value)) continue;
 
         // Store the secure parameter name and value (flat, by path)
         secureNames.append(name);
@@ -582,7 +626,7 @@ Error PipelineConfig::encryptSection(IServices::ServiceDefinitionPtr def,
     }
 
     // If we have secure parameters, encrypt them and add to the config
-    if (secureNames) {
+    if (!secureNames.empty()) {
         // Encrypt the secure values
         auto encryptedValues =
             crypto::paramTokenEncrypt(secureValues.stringify());
@@ -598,6 +642,23 @@ Error PipelineConfig::encryptSection(IServices::ServiceDefinitionPtr def,
 
         // Add the secure section at the root of the config tree
         section["secureParameters"] = secureSection;
+    } else if (section.isMember("secureParameters")) {
+        // Nothing to protect. A block from an earlier save goes once every
+        // path it lists is back in the tree, which the decrypt that runs
+        // first does: so a pipe saved with an empty secret listed is
+        // unlisted by a save. A block the decrypt could not open (its paths
+        // absent) is kept as it is, never dropped with the secrets in it
+        const auto *listed = findNested(section, "secureParameters.secure");
+        bool restored = listed && listed->isArray();
+        if (restored) {
+            for (const auto &name : *listed) {
+                if (!name.isString() || !findNested(section, name.asString())) {
+                    restored = false;
+                    break;
+                }
+            }
+        }
+        if (restored) section.removeMember("secureParameters");
     }
 
     return {};

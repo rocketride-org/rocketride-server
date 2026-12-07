@@ -91,6 +91,7 @@ def _server(*controls) -> TaskServer:
     server._launched = {}
     server._engine_restarts = {}
     server._restart_tasks = set()
+    server._release_tasks = set()
     server._control_expiry = []
     server._engine_expiry = []
     server._expiry_gen = 0

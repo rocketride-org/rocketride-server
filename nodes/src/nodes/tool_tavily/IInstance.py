@@ -33,15 +33,21 @@ from __future__ import annotations
 
 from typing import Any, Dict
 
-import requests
+import httpx
 
 from rocketlib import IInstanceBase, tool_function
 
 from ai.common.utils import normalize_tool_input, post_with_retry, validate_public_url
+from ai.egress.client import proxy_refusal
 
 from .IGlobal import IGlobal
 
-TAVILY_API_URL = 'https://api.tavily.com/search'
+#: The search endpoint under the connection's URL (the tavily type has no clientBase).
+TAVILY_SEARCH_PATH = '/search'
+
+#: Each attempt's timeout, in seconds: post_with_retry's default, as before the proxy.
+TAVILY_REQUEST_TIMEOUT = 30
+
 VALID_SEARCH_DEPTHS = {'basic', 'advanced'}
 VALID_TOPICS = {'general', 'news', 'finance'}
 VALID_TIME_RANGES = {'day', 'week', 'month', 'year'}
@@ -118,7 +124,6 @@ class IInstance(IInstanceBase):
                 'error': 'query is required and must be a non-empty string',
             }
 
-        cfg = self.IGlobal
         settings = self.settings  # this call's search defaults
 
         max_results = args.get('max_results', settings.maxResults)
@@ -147,18 +152,28 @@ class IInstance(IInstanceBase):
         if exclude_domains and isinstance(exclude_domains, list):
             payload['exclude_domains'] = exclude_domains
 
-        headers = {
-            'accept': 'application/json',
-            'content-type': 'application/json',
-            'authorization': f'Bearer {cfg.apikey}',
-        }
+        client = self.IGlobal.client
+        if client is None:
+            return {
+                'success': False,
+                'query': query,
+                'num_results': 0,
+                'results': [],
+                'error': 'Tavily client is not initialized',
+            }
+
+        # No key goes with the request: the proxy writes the connection's
+        # into the authorization header
+        headers = {'accept': 'application/json'}
 
         try:
-            resp = post_with_retry(TAVILY_API_URL, headers=headers, json=payload)
+            resp = post_with_retry(
+                TAVILY_SEARCH_PATH, headers=headers, json=payload, timeout=TAVILY_REQUEST_TIMEOUT, client=client
+            )
             body = resp.json()
-        except requests.exceptions.InvalidJSONError:
-            # resp.json() raises JSONDecodeError (subclass of InvalidJSONError
-            # AND RequestException) — catch it first to avoid the generic handler.
+        except ValueError:
+            # resp.json() raises json.JSONDecodeError (a ValueError) on a body
+            # that is not JSON
             return {
                 'success': False,
                 'query': query,
@@ -166,15 +181,19 @@ class IInstance(IInstanceBase):
                 'results': [],
                 'error': 'Tavily returned a non-JSON response body',
             }
-        except requests.RequestException as exc:
-            status = getattr(getattr(exc, 'response', None), 'status_code', None)
+        except httpx.HTTPError as exc:
+            status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
             detail = f' (HTTP {status})' if status else ''
+            # The egress proxy's own refusal names why (R344 L2); Tavily's own answer names its status
+            refused = proxy_refusal(exc.response) if isinstance(exc, httpx.HTTPStatusError) else None
             return {
                 'success': False,
                 'query': query,
                 'num_results': 0,
                 'results': [],
-                'error': f'Tavily request failed{detail}: {type(exc).__name__}',
+                'error': f'Tavily request refused by the egress proxy: {refused}'
+                if refused
+                else f'Tavily request failed{detail}: {_error_name(exc)}',
             }
         if not isinstance(body, dict):
             return {
@@ -191,6 +210,11 @@ class IInstance(IInstanceBase):
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+
+def _error_name(exc: httpx.HTTPError) -> str:
+    """The failure's name in the tool's error: ``HTTPError`` for a refused status, as it read with requests."""
+    return 'HTTPError' if isinstance(exc, httpx.HTTPStatusError) else type(exc).__name__
 
 
 def _shape_results(query: str, body: Dict[str, Any]) -> Dict[str, Any]:

@@ -34,11 +34,12 @@ from .process import process_image
 
 
 class IGlobal(IGlobalBase):
-    process: Callable[[str, bytes], tuple[str, bytes]]
+    # The cleanup function (not ``process``: that is the node global's self.process)
+    cleanup: Callable[[str, bytes], tuple[str, bytes]]
 
     def beginGlobal(self) -> None:
         """Bind the pure cleanup function; the node has no configuration."""
-        self.process = process_image
+        self.cleanup = process_image
 
     def endGlobal(self) -> None:
         pass

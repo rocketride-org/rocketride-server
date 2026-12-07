@@ -28,7 +28,6 @@
 import React, { useState, useCallback, useRef, useMemo, useEffect, CSSProperties, ReactNode } from 'react';
 import type { EndpointKeyMinter } from 'shared/tools/pipelines/components/pipeline-actions/endpointKey';
 import type { OpenToolHandler } from 'shared/tools/pipelines/components/pipeline-actions/PipelineActions';
-import { DeveloperIdBanner } from './components/DeveloperIdBanner';
 import { ConversionBanner } from './components/ConversionBanner';
 import type { IConversionBanner } from './convertOnOpen';
 import type { ICatalogGate } from './catalogGate';
@@ -50,6 +49,8 @@ import { SourcePanel } from './panels/development/SourcePanel';
 // DeploymentView, which imports SourcePanel back from this module — file
 // paths keep the cross-module reference cycle-free.
 import type { TaskEventMessage, TaskEventSession, TaskTimeline } from './panels/development/hooks/useTaskEvents';
+import { isSourceRunning } from './runningControls';
+import type { RunningBySource } from './runningControls';
 import { createLiveEventStore, type LiveEventStore } from './panels/development/hooks/liveEventSession';
 import type { ProjectViewMode, ViewState, TaskStatus } from './types';
 import { DeployTab } from './panels/deploy';
@@ -58,6 +59,11 @@ import type { IAssetsHost } from '../../components/assets';
 import type { IPipelineDeploy } from './panels/deploy';
 import type { IReviewHost } from '../appdev/views/builder/panels/review/ReviewView';
 import { TASK_STATE } from './types';
+import { sourceKindOf } from './panels/deploy/sourceKind';
+import type { SourceKind } from './panels/deploy/sourceKind';
+import { sourceInputLanes } from './panels/params/callBody';
+import { paramTargetProviders, pipelineExampleParams } from './panels/params/callExamples';
+import type { ServiceParamDescriptor } from 'rocketride';
 
 
 // =============================================================================
@@ -99,12 +105,6 @@ export interface IProjectViewProps {
 	onCreateEndpointKey?: EndpointKeyMinter;
 	/** Opens a node's front end for its `open-tool` note: the host op `openTool(appId, address, nodeId)` (plan 3.6). */
 	onOpenTool?: OpenToolHandler;
-	/** The org's developer id as KNOWN: '' = none claimed yet (the onboarding banner shows), undefined = unknown (no banner). */
-	knownDeveloperId?: string;
-	/** Claims the org's developer id (org admins); absent = this host cannot claim. */
-	onRegisterDeveloper?: (developerId: string) => Promise<string>;
-	/** Whether the viewer may claim (org admin): false shows the member guidance, undefined = unknown (the form shows, the server decides). */
-	canRegisterDeveloper?: boolean;
 	/** The canvas found nodes with keys their schema does not declare (plan §5.6.8); the frame converts through the server. */
 	onUnknownConfigKeys?: (nodeIds: string[]) => void;
 	/** The red gear's hover text per node id: the converter's refusal, or "connect to convert". */
@@ -190,6 +190,13 @@ export interface IProjectViewProps {
 	 */
 	liveLogEvents?: TaskEventMessage[];
 	/**
+	 * The lifecycle channel beside that feed (R222): the project's running
+	 * dev controls by source, from every lifecycle event the server sent,
+	 * its own unstamped ones included. Each source panel reads its run switch
+	 * from it once its source was told anything.
+	 */
+	runningBySource?: RunningBySource;
+	/**
 	 * Stream-bound DVR session factory (wraps `client.log.openEventStream`
 	 * for this project). Null/omitted disables replay (live-only host).
 	 */
@@ -264,9 +271,14 @@ const styles = {
 // TYPES
 // =============================================================================
 
+/** One source of the pipeline, as the Development and Deploy pages show it. */
 interface SourceInfo {
 	id: string;
 	name: string;
+	/** How work reaches it, from its service's declared `sourceKind` (a scan when none): decides its schedule controls. */
+	kind: SourceKind;
+	/** The lanes it accepts (declared, narrowed by the wiring): decide the endpoint dialog's HTTP example body. */
+	lanes: string[];
 }
 
 // =============================================================================
@@ -306,7 +318,7 @@ function migrateViewMode(mode: string | undefined): ProjectViewMode {
 /** The prefs key behind the Cloud prompt's "Don't show again". */
 const CLOUD_CANVAS_PROMPT_DISMISSED_KEY = 'cloudCanvasPromptDismissed';
 
-const ProjectView: React.FC<IProjectViewProps> = ({ project, documentTitle, servicesJson, canvasGate = null, isConnected, cloudConnectionConfigured, isSubscribed = true, statusMap, serverHost = '', onCreateEndpointKey, onOpenTool, knownDeveloperId, onRegisterDeveloper, canRegisterDeveloper, onUnknownConfigKeys, configMessages, conversion = null, assetsHost, isDirty = false, isNew = false, initialViewState, prefs, onContentChanged, onValidate, getNodeSchema, developerId, onPipelineAction, onViewStateChange, onOpenLink, onOpenCloudSetup, oauth2RootUrl = OAUTH_ROOT_URL, oauthReturnUrl, onOpenExternal, pendingOAuthTokens, clearPendingOAuthTokens, onSave, onRevert, onExport, isReadonly = false, envKeys, onMissingEnvVars, liveLogEvents = [], openEventStream, fetchTimeline, deploy, review }) => {
+const ProjectView: React.FC<IProjectViewProps> = ({ project, documentTitle, servicesJson, canvasGate = null, isConnected, cloudConnectionConfigured, isSubscribed = true, statusMap, serverHost = '', onCreateEndpointKey, onOpenTool, onUnknownConfigKeys, configMessages, conversion = null, assetsHost, isDirty = false, isNew = false, initialViewState, prefs, onContentChanged, onValidate, getNodeSchema, developerId, onPipelineAction, onViewStateChange, onOpenLink, onOpenCloudSetup, oauth2RootUrl = OAUTH_ROOT_URL, oauthReturnUrl, onOpenExternal, pendingOAuthTokens, clearPendingOAuthTokens, onSave, onRevert, onExport, isReadonly = false, envKeys, onMissingEnvVars, liveLogEvents = [], runningBySource, openEventStream, fetchTimeline, deploy, review }) => {
 	// --- Local view state (initialized from props, managed locally) -----------
 
 	const [viewState, setViewState] = useState<ViewState>(() => ({
@@ -326,16 +338,22 @@ const ProjectView: React.FC<IProjectViewProps> = ({ project, documentTitle, serv
 	// --- Extract source components from project ------------------------------
 
 	const components = useMemo(() => {
-		return (project?.components ?? []) as Array<{ provider: string; name?: string; id?: string; config?: Record<string, any> }>;
+		return (project?.components ?? []) as Array<{ provider: string; name?: string; id?: string; config?: Record<string, any>; input?: Array<{ lane: string; from: string }> }>;
 	}, [project]);
 
 	const sources: SourceInfo[] = useMemo(() => {
 		if (!components.length) return [];
 		return components
 			.filter((c) => c.config?.mode === 'Source')
-			.map((c) => ({ id: c.id || c.name || c.provider, name: c.name || c.id || c.provider }))
+			.map((c) => {
+				// The source's service, from the catalog held, says how work
+				// reaches it and which lanes it accepts
+				const id = c.id || c.name || c.provider;
+				const service = servicesJson?.[c.provider];
+				return { id, name: c.name || c.id || c.provider, kind: sourceKindOf(service), lanes: sourceInputLanes(service, id, components) };
+			})
 			.sort((a, b) => a.name.localeCompare(b.name));
-	}, [components]);
+	}, [components, servicesJson]);
 
 	// --- Where-live rows for the DEPLOY page ---------------------------------
 	// The host feeds raw deployment facts; THIS view resolves source names
@@ -439,6 +457,43 @@ const ProjectView: React.FC<IProjectViewProps> = ({ project, documentTitle, serv
 		if (!getNodeSchemaRef.current) return undefined;
 		return await getNodeSchemaRef.current(provider);
 	}, []);
+
+	// --- The Development page's endpoint dialog: the pipeline's parameters ----
+	// The summary catalog carries no parameter descriptors, so the providers
+	// the `parameters` map targets are read in full through getNodeSchema, once
+	// each (a failure is asked again when the catalog or the map changes). The
+	// values are the API Params page's own rule (pipelineExampleParams).
+
+	const [fetchedParams, setFetchedParams] = useState<Record<string, ServiceParamDescriptor[]>>({});
+	const askedParamsRef = useRef(new Set<string>());
+	// A definition that lands after the view is gone is dropped
+	const mountedRef = useRef(true);
+	useEffect(() => {
+		mountedRef.current = true;
+		return () => {
+			mountedRef.current = false;
+		};
+	}, []);
+	const targetedProviders = useMemo(() => paramTargetProviders(project?.parameters, components), [project?.parameters, components]);
+	useEffect(() => {
+		// Step 1: the targeted providers the summary does not describe and nobody asked for yet
+		if (!getNodeSchema) return;
+		const missing = targetedProviders.filter((provider) => !servicesJson?.[provider]?.params && !askedParamsRef.current.has(provider));
+
+		// Step 2: each one's full definition; its descriptors are kept, a failure is forgotten so it is asked again
+		for (const provider of missing) {
+			askedParamsRef.current.add(provider);
+			handleGetNodeSchema(provider).then(
+				(definition) => {
+					if (mountedRef.current) setFetchedParams((prev) => ({ ...prev, [provider]: (definition?.params as ServiceParamDescriptor[] | undefined) ?? [] }));
+				},
+				() => {
+					askedParamsRef.current.delete(provider);
+				}
+			);
+		}
+	}, [targetedProviders, servicesJson, getNodeSchema, handleGetNodeSchema]);
+	const exampleParams = useMemo(() => pipelineExampleParams(project?.parameters, components, (provider) => servicesJson?.[provider]?.params ?? fetchedParams[provider]), [project?.parameters, components, servicesJson, fetchedParams]);
 
 	// --- Mode switch ---------------------------------------------------------
 
@@ -613,8 +668,19 @@ const ProjectView: React.FC<IProjectViewProps> = ({ project, documentTitle, serv
 		return store;
 	}, []);
 
-	/** Render the stacked SourcePanels for one continuum. */
-	const renderSections = (runKind: 'dev' | 'deploy'): ReactNode => (sources.length > 0 ? sources.map((src) => <SourcePanel key={`${projectId}.${src.id}.${runKind}`} source={src} runKind={runKind} projectId={projectId} liveEvents={runKind === 'dev' ? (liveBySource.get(src.id) ?? []) : []} openSession={openEventStream ? () => openEventStream({ source: src.id, runKind }) : () => liveStore(`${src.id}.${runKind}.${projectId}`).open()} fetchTimeline={fetchTimeline ? () => fetchTimeline({ source: src.id, runKind }) : null} liveTaskStatus={runKind === 'dev' ? statusMap[src.id] : undefined} componentNames={componentNames} isSubscribed={isSubscribed} isReadonly={isReadonly} serverHost={serverHost} onCreateEndpointKey={onCreateEndpointKey} onOpenTool={onOpenTool} onPipelineAction={isReadonly ? undefined : handlePipelineAction} onOpenLink={handleOpenLink} />) : <div style={commonStyles.empty}>No source components found</div>);
+	/**
+	 * Render the stacked SourcePanels for one continuum.
+	 *
+	 * The key carries the KIND of session the panel is bound to. A panel opens
+	 * its session once, and the editor's first render always reads
+	 * disconnected (no `openEventStream` yet), so a panel mounted then opens
+	 * the live-only store, which holds no recorded history. Without the kind
+	 * in the key it kept that store for good: the Log, the report card and
+	 * every seek saw only what arrived after the mount. With it, the panel is
+	 * rebuilt on the real DVR stream the moment the host provides one (and
+	 * on the live store again if the connection drops).
+	 */
+	const renderSections = (runKind: 'dev' | 'deploy'): ReactNode => (sources.length > 0 ? sources.map((src) => <SourcePanel key={`${projectId}.${src.id}.${runKind}.${openEventStream ? 'stream' : 'live'}`} source={src} runKind={runKind} projectId={projectId} liveEvents={runKind === 'dev' ? (liveBySource.get(src.id) ?? []) : []} openSession={openEventStream ? () => openEventStream({ source: src.id, runKind }) : () => liveStore(`${src.id}.${runKind}.${projectId}`).open()} fetchTimeline={fetchTimeline ? () => fetchTimeline({ source: src.id, runKind }) : null} liveTaskStatus={runKind === 'dev' ? statusMap[src.id] : undefined} liveRunActive={runKind === 'dev' && runningBySource ? isSourceRunning(runningBySource, src.id) : undefined} componentNames={componentNames} isSubscribed={isSubscribed} isReadonly={isReadonly} serverHost={serverHost} onCreateEndpointKey={onCreateEndpointKey} onOpenTool={onOpenTool} onPipelineAction={isReadonly ? undefined : handlePipelineAction} onOpenLink={handleOpenLink} params={exampleParams} lanes={src.lanes} />) : <div style={commonStyles.empty}>No source components found</div>);
 
 	const panels = {
 		design: {
@@ -734,9 +800,6 @@ const ProjectView: React.FC<IProjectViewProps> = ({ project, documentTitle, serv
 			{/* Page strip — the view renders its own tabs at the very top, above
 			    any ContentHeader (the title lives inside each page, below it). */}
 			<TabControl menu={viewMenu} activeId={activeMode} onSelect={handleModeChange} />
-			{/* Developer-id onboarding (plan §2.1): while the org has no id the
-			    server refuses every run, deploy and publish; claim it here. */}
-			{!isReadonly && <DeveloperIdBanner developerId={knownDeveloperId} onRegister={onRegisterDeveloper} canRegister={canRegisterDeveloper} />}
 			{/* Convert-on-open (plan §5.6.8): what the server's converter changed
 			    or refused in a pre-format-switch pipeline; the next save keeps it. */}
 			{!isReadonly && <ConversionBanner conversion={conversion} />}

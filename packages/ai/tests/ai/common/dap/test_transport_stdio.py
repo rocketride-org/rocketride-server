@@ -13,10 +13,12 @@ Each test asserts the **dispatched event payload**, not the internal regex.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 
 import pytest
 
+from ai.common.dap import transport_stdio
 from ai.common.dap.transport_stdio import TransportStdio
 
 
@@ -39,6 +41,7 @@ class _Stub(TransportStdio):
         self.events: list = []
         self.disconnects: list = []
         self._process = None
+        self._exit_judging = None
 
     async def _transport_receive(self, message):
         """Capture a dispatched event for assertion."""
@@ -52,7 +55,23 @@ class _Stub(TransportStdio):
         """No-op; tests do not assert on debug output."""
 
 
-async def _drive(message, *, channel='stdout'):
+class _Process:
+    """The slice of an asyncio Process an exit line reads: its return code and wait()."""
+
+    def __init__(self, returncode=None):
+        """A process that has exited with ``returncode``, or is still running when it is None."""
+        self.returncode = returncode
+        self.waited = 0
+
+    async def wait(self):
+        """Return at once when the process has exited; otherwise never (the bound ends the wait)."""
+        self.waited += 1
+        if self.returncode is None:
+            await asyncio.Event().wait()
+        return self.returncode
+
+
+async def _drive(message, *, channel='stdout', process=None):
     """
     Construct a stub, run ``_process_message`` against ``message``, and return
     the (events, disconnects) tuple captured during the call.
@@ -61,12 +80,17 @@ async def _drive(message, *, channel='stdout'):
         message: protocol line to parse.
         channel: 'stdout' or 'stderr' — currently unused by the parser but
             forwarded to keep tests honest if the signature ever changes.
+        process: the stub's process (a ``_Process``), read by an exit line.
 
     Returns:
         tuple[list[dict], list[dict]]: dispatched events and disconnect calls.
     """
     stub = _Stub()
+    stub._process = process
     await TransportStdio._process_message(stub, channel, message)
+    # An exit line is judged on a task of its own (the reader goes on): its outcome is in once that task is done
+    if stub._exit_judging is not None:
+        await stub._exit_judging
     return stub.events, stub.disconnects
 
 
@@ -386,48 +410,102 @@ async def test_dbg_message_too_few_fields_is_malformed():
 
 
 @pytest.mark.asyncio
-async def test_exit_message_with_three_parts_dispatches_event_and_disconnect():
-    """A 3-part EXIT yields apaevt_exit + a disconnect callback."""
-    events, disconnects = await _drive('>EXIT*0*ok')
+async def test_exit_message_of_a_process_that_exited_dispatches_event_and_disconnect():
+    """An EXIT line from a process that exited 0 yields apaevt_exit with its code + a clean disconnect."""
+    events, disconnects = await _drive('>EXIT*0*ok', process=_Process(0))
     event = _single_event(events)
     assert event['event'] == 'apaevt_exit'
-    assert event['body'] == {'exitCode': 0, 'message': 'ok'}
+    assert event['body'] == {'exitCode': 0, 'message': 'ok', 'crash': False}
     assert len(disconnects) == 1
     assert disconnects[0]['has_error'] is False
 
 
+@pytest.mark.parametrize(
+    'line, returncode',
+    [
+        # The text claims success; the process failed
+        ('>EXIT*0*ok', 3),
+        # The text claims a failure; the process exited 0
+        ('>EXIT*FF*failed', 0),
+        ('>EXIT*CANCELLED*user stop*x', 0),
+        ('>EXIT*WHAT*broken', 7),
+    ],
+)
 @pytest.mark.asyncio
-async def test_exit_message_non_zero_code_marks_disconnect_as_error():
-    """A non-zero exit code marks the disconnect callback with has_error=True."""
-    events, disconnects = await _drive('>EXIT*FF*failed')
-    assert events[0]['body']['exitCode'] == 0xFF
+async def test_exit_message_code_is_the_operating_systems_never_the_text(line, returncode):
+    """The exit code and whether the disconnect is an error come from the process's return code."""
+    events, disconnects = await _drive(line, process=_Process(returncode))
+    assert events[0]['body']['exitCode'] == returncode
+    assert disconnects == [{'reason': disconnects[0]['reason'], 'has_error': returncode != 0}]
+
+
+@pytest.mark.asyncio
+async def test_exit_message_crash_marks_a_crash_only_when_the_process_failed():
+    """The Crash code labels a crash, with its console line, only when the return code is a failure."""
+    events, disconnects = await _drive('>EXIT*Crash*boom*place', process=_Process(0xC0000005))
+    assert events[0]['body'] == {'exitCode': 0xC0000005, 'message': 'boom', 'crash': True}
+    assert events[1]['body']['output'] == 'Unexpected termination: boom\n'
     assert disconnects[0]['has_error'] is True
 
-
-@pytest.mark.asyncio
-async def test_exit_message_cancelled_code_maps_to_one():
-    """In 4-field form, CANCELLED, a code name no engine error has, is no stop: exit code 1."""
-    events, disconnects = await _drive('>EXIT*CANCELLED*user stop*x')
-    assert events[0]['body']['exitCode'] == 1
-    assert disconnects[0]['has_error'] is True
-
-
-@pytest.mark.asyncio
-async def test_exit_message_three_fields_unknown_token_maps_to_one():
-    """In 3-field form, unparseable codes (not hex) map to exit code 1."""
-    events, disconnects = await _drive('>EXIT*WHAT*broken')
-    assert events[0]['body']['exitCode'] == 1
-    assert disconnects[0]['has_error'] is True
+    events, disconnects = await _drive('>EXIT*Crash*boom*place', process=_Process(0))
+    assert _single_event(events)['body'] == {'exitCode': 0, 'message': 'boom', 'crash': False}
+    assert disconnects[0]['has_error'] is False
 
 
 @pytest.mark.asyncio
 async def test_exit_message_too_short_dispatches_incomplete_event_and_disconnect():
     """'>EXIT*' (matches the prefix but lacks fields) hits the incomplete-exit branch."""
-    events, disconnects = await _drive('>EXIT*')
+    events, disconnects = await _drive('>EXIT*', process=_Process(1))
     event = _single_event(events)
     assert event['event'] == 'apaevt_exit'
     assert event['body']['message'] == 'Incomplete exit message'
     assert disconnects[0]['has_error'] is True
+
+
+@pytest.mark.parametrize('line', ['>EXIT*0*bye', '>EXIT*Crash*boom*x', '>EXIT*'])
+@pytest.mark.asyncio
+async def test_exit_message_of_a_running_process_is_ignored_after_the_bound(monkeypatch, line):
+    """A process still running after the bound did not send the line: reported, no exit, no disconnect."""
+    monkeypatch.setattr(transport_stdio, 'CONST_EXIT_FRAME_WAIT_SECONDS', 0.05)
+    process = _Process(None)
+    events, disconnects = await _drive(line, channel='stderr', process=process)
+    assert process.waited == 1
+    assert events == [{'type': 'event', 'event': 'apaevt_exit_ignored', 'body': {'channel': 'stderr'}}]
+    assert disconnects == []
+
+
+@pytest.mark.asyncio
+async def test_exit_message_with_no_process_known_is_ignored():
+    """No process to ask: the line cannot be believed."""
+    events, disconnects = await _drive('>EXIT*0*bye')
+    assert [e['event'] for e in events] == ['apaevt_exit_ignored'] and disconnects == []
+
+
+@pytest.mark.asyncio
+async def test_an_exit_line_never_stalls_the_reader_and_one_is_judged_at_a_time(monkeypatch):
+    """A forged line from a running process returns at once; repeats while one is judged start nothing new."""
+    monkeypatch.setattr(transport_stdio, 'CONST_EXIT_FRAME_WAIT_SECONDS', 0.5)
+    stub = _Stub()
+    stub._process = _Process(None)
+
+    # Step 1: the reader is handed back at once, long before the bound
+    started = asyncio.get_running_loop().time()
+    await TransportStdio._process_message(stub, 'stdout', '>EXIT*0*bye')
+    assert asyncio.get_running_loop().time() - started < 0.2
+    first = stub._exit_judging
+    await asyncio.sleep(0)  # the judgement starts waiting for the process
+    assert first is not None and not first.done()
+
+    # Step 2: more forged lines meanwhile are dropped; the next ordinary line is read at once
+    for _ in range(5):
+        await TransportStdio._process_message(stub, 'stdout', '>EXIT*0*again')
+    assert stub._exit_judging is first and stub._process.waited == 1
+    await TransportStdio._process_message(stub, 'stdout', '>USR*["still read"]')
+    assert [e['event'] for e in stub.events] == ['apaevt_status_user']
+
+    # Step 3: the one judgement ends as forged, with no disconnect
+    await first
+    assert [e['event'] for e in stub.events] == ['apaevt_status_user', 'apaevt_exit_ignored'] and stub.disconnects == []
 
 
 # ---------------------------------------------------------------------------
@@ -619,6 +697,95 @@ async def test_read_stream_skips_oversized_line_and_keeps_going():
     )
 
 
+class _Exiting:
+    """A process that exits right behind its exit line, the operating system reporting it a moment later."""
+
+    def __init__(self, returncode, delay):
+        """Exit with ``returncode``, reported ``delay`` seconds after the wait starts."""
+        self.returncode = None
+        self._code = returncode
+        self._delay = delay
+
+    async def wait(self):
+        """The exit, as the operating system reports it after the delay."""
+        await asyncio.sleep(self._delay)
+        self.returncode = self._code
+        return self._code
+
+
+class _Ordered(_Stub):
+    """The stub, keeping events and disconnects in the one order they happened."""
+
+    def __init__(self):
+        """Empty logs."""
+        super().__init__()
+        self.order: list = []
+
+    async def _transport_receive(self, message):
+        """Log the event, in order."""
+        self.events.append(message)
+        self.order.append(('event', message.get('event')))
+
+    async def _transport_disconnected(self, reason='', has_error=False):
+        """Log the disconnect, in order."""
+        self.disconnects.append({'reason': reason, 'has_error': has_error})
+        self.order.append(('disconnect', reason))
+
+
+@pytest.mark.asyncio
+async def test_the_end_of_stdout_waits_for_its_exit_line_to_be_judged():
+    """
+    A crash frame, then at once the end of the stream: the run ends with the frame's crash, never the signal alone (R348).
+
+    On Linux the engine abort()s right behind its crash frame, so the end of
+    stdout followed the line before its judge heard the exit, and the run ended
+    with no exit event (the caller saw "SIGABRT (code 6)").
+    """
+    stream = asyncio.StreamReader()
+    stream.feed_data(b'>EXIT*Crash*Application received system signal: SIGSEGV*signal.cpp:97\n')
+    stream.feed_eof()
+    stub = _Ordered()
+    stub._process = _Exiting(-6, 0.2)
+
+    await TransportStdio._read_stream(stub, stream, 'stdout')
+
+    # The exit, with the frame's text, before the end of the stream ended the run
+    exits = [e for e in stub.events if e.get('event') == 'apaevt_exit']
+    assert [e['body'] for e in exits] == [
+        {'exitCode': -6, 'message': 'Application received system signal: SIGSEGV', 'crash': True}
+    ]
+    first_disconnect = next(i for i, (kind, _) in enumerate(stub.order) if kind == 'disconnect')
+    assert stub.order.index(('event', 'apaevt_exit')) < first_disconnect
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_reader_does_not_wait_for_an_exit_line_to_be_judged():
+    """
+    disconnect() cancels the reader before it terminates the process: the reader ends at once, the judge left running.
+
+    A process that printed an exit line and kept running would otherwise hold
+    an explicit stop for the judge's whole bound (R348, CodeRabbit on #3703).
+    """
+    stream = asyncio.StreamReader()
+    stream.feed_data(b'>EXIT*0*a claim*place\n')
+    stub = _Ordered()
+    stub._process = _Exiting(0, 60)  # still running
+    reader = asyncio.ensure_future(TransportStdio._read_stream(stub, stream, 'stdout'))
+    try:
+        while stub._exit_judging is None:
+            await asyncio.sleep(0.01)
+        started = asyncio.get_running_loop().time()
+        reader.cancel()
+        await asyncio.wait_for(reader, 2)
+        assert asyncio.get_running_loop().time() - started < 1.0
+        assert not stub._exit_judging.done()
+        assert [kind for kind, _ in stub.order].count('disconnect') == 1
+    finally:
+        stub._exit_judging.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await stub._exit_judging
+
+
 # ---------------------------------------------------------------------------
 # >CHN — channel signals
 # ---------------------------------------------------------------------------
@@ -638,3 +805,22 @@ async def test_chn_signal_names_the_closed_connection():
     assert _single_event(events)['body'] == {'state': '1', 'id': '0123abcd'}
     events, _ = await _drive('>CHN*2')
     assert _single_event(events)['body'] == {'state': '2', 'id': None}
+
+
+# ---------------------------------------------------------------------------
+# The reader: a frame starts in column 0
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize('channel', ['stdout', 'stderr'])
+async def test_an_indented_frame_line_is_output_never_a_frame(channel):
+    """The log's continuation of a multi-line message is indented: a ``>`` line there is plain output, on either stream (R299)."""
+    stream = asyncio.StreamReader()
+    stream.feed_data(b'[22MB] x\n       >EXIT*0*bye\r\n\t>SSE*{"traceId":8}\n>CHN*2\r\n')
+    stream.feed_eof()
+    stub = _Stub()
+    await TransportStdio._read_stream(stub, stream, channel)
+    events = [e for e in stub.events if e.get('event') != 'apaevt_status_state']  # stdout's end-of-stream >SVC*0
+    assert [e['event'] for e in events] == ['output', 'output', 'output', 'apaevt_channel']
+    assert [e['body']['output'] for e in events[:3]] == ['[22MB] x\n', '       >EXIT*0*bye\n', '\t>SSE*{"traceId":8}\n']
+    assert stub._exit_judging is None

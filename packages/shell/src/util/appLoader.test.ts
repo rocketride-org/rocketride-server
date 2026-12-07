@@ -28,7 +28,8 @@
 import assert from 'node:assert/strict';
 import test, { afterEach, mock } from 'node:test';
 import { init } from '@module-federation/runtime';
-import { devPreviewHoldRemainingMs, isDevPreviewPending, isDevRemote, isRemoteLoaded, isRemotePending, loadAppModule, registerAndMapApps, registerDevRemote, registerLocalApp, resolveServerEntry, setDescriptorInvalidator } from './appLoader';
+import { devPreviewHoldRemainingMs, isDevPreviewPending, isDevRemote, isRemoteLoaded, isRemotePending, loadAppModule, loadedRegistryVersion, registerAndMapApps, registerDevRemote, registerLocalApp, repointRemote, resolveServerEntry, setDescriptorInvalidator } from './appLoader';
+import { versionedEntryUrl } from './versionOverride';
 import { resetDevGateForTests } from './devGate';
 import type { AppDescriptor } from '../components/workspace/types';
 
@@ -267,6 +268,46 @@ test('the registered entry is the canonical URL that was vetted, not the raw inp
 	assert.equal(isDevRemote('org_canon'), true);
 	assert.equal(registerRemotes.mock.callCount(), 1, 'the module federation runtime was handed the remote');
 	assert.deepEqual(registerRemotes.mock.calls[0].arguments[0], [{ name: 'org_canon', entry: 'http://localhost:3001/remoteEntry.js?t=1' }]);
+});
+
+// =============================================================================
+// THE VERSION A LOADED DESCRIPTOR CAME FROM (R252)
+// =============================================================================
+
+test("the loaded version is the entry the load ran against, not the manifest entry's registryVersion", async () => {
+	stubPage('', false);
+	stubLoader(async (id: string) => ({ default: { id } }));
+	mock.method(federation, 'registerRemotes', () => {});
+	const [entry] = registerAndMapApps([{ id: 'org.loaded', moduleId: 'loaded_mod', name: 'Loaded', registryVersion: 3 }]);
+	assert.equal(loadedRegistryVersion('org.loaded'), undefined, 'nothing loaded yet');
+
+	// An override of the still-unloaded app repoints its container to v5: the
+	// manifest entry mapped before it still says v3, the code that loads is v5's
+	assert.equal(repointRemote('loaded_mod', versionedEntryUrl('org.loaded', 5)), true);
+	await entry.load();
+	assert.equal(entry.registryVersion, 3);
+	assert.equal(loadedRegistryVersion('org.loaded'), 5);
+
+	// A later resolution (v7) is refused for the loaded container: it keeps running v5
+	assert.equal(repointRemote('loaded_mod', versionedEntryUrl('org.loaded', 7)), false);
+	const [remapped] = registerAndMapApps([{ id: 'org.loaded', moduleId: 'loaded_mod', name: 'Loaded', registryVersion: 7 }]);
+	assert.equal(remapped.registryVersion, 7);
+	assert.equal(loadedRegistryVersion('org.loaded'), 5);
+	// Loading the descriptor again (an eviction) still runs the committed v5 container
+	await remapped.load();
+	assert.equal(loadedRegistryVersion('org.loaded'), 5);
+});
+
+test('a descriptor loaded from no versioned entry (a local override) has no loaded version', async () => {
+	stubPage('', false);
+	stubLoader(async (id: string) => ({ default: { id } }));
+	mock.method(federation, 'registerRemotes', () => {});
+	const [entry] = registerAndMapApps([{ id: 'org.localv', moduleId: 'localv_mod', name: 'Local', registryVersion: 2 }]);
+	await entry.load();
+	assert.equal(loadedRegistryVersion('org.localv'), 2);
+	registerLocalApp('org.localv', async () => ({ id: 'org.localv' }) as unknown as AppDescriptor);
+	await entry.load();
+	assert.equal(loadedRegistryVersion('org.localv'), undefined);
 });
 
 test('a production build never holds for a dev preview, whatever the URL and tab session say', () => {

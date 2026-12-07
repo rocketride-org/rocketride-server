@@ -32,7 +32,7 @@ GLiNER match supplies a more specific label.
 
 | Lane in | Lane out | Description |
 | --- | --- | --- |
-| `text` | `text` | Collect text for an object, redact detected spans at closing, and emit it. |
+| `text` | `text` | Collect text for an object, redact detected spans when the node is flushed, and emit it. |
 
 ## Profiles
 

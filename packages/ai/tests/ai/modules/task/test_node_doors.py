@@ -21,69 +21,123 @@
 # SOFTWARE.
 
 """
-The server side of ``self.state`` / ``self.files`` (plan 5.7): identity is decided here.
+The server side of ``self.state`` / ``self.files`` (plan 5.7): the scope is decided here.
 
-Every request carries only the binding (``correlationId``), the node's id and its own key or
-path. These tests drive the registered channel commands through the real
-channel dispatch with an engine double whose ``binding_control`` names the
-owning control, and ``TaskEngine.binding_control`` itself on its records.
+Every request carries only the binding (``correlationId``), the door's scope
+word and the node's own key or path. These tests drive the registered channel
+commands through the real channel dispatch with an engine double whose
+``binding_control`` and ``binding_caller`` name the binding's control and
+caller, and ``TaskEngine``'s own binding records.
 """
 
+import asyncio
 import shutil
 import tempfile
 import time
 import uuid
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from ai.account.audience import compose_owner
-from ai.account.state_store import MemoryStateStore, install_state_store, state_key, state_scope
+from ai.account.models import AccountInfo
+from ai.account.state_store import MemoryStateStore, install_state_store, state_key
 from ai.account.store import Store
 from ai.account.store_providers.filesystem import FilesystemStore
-from ai.constants import CONST_STATE_MAX_KEYS_PER_NODE, CONST_STATE_MAX_TTL_SECONDS
-from ai.modules.task import node_doors
+from ai.account.store_providers.memory import MemoryStore
+from ai.constants import CONST_STATE_MAX_KEYS_PER_SCOPE, CONST_STATE_MAX_TTL_SECONDS
+from ai.modules.task import node_doors, task_channel
 from ai.modules.task.task_channel import ChannelStreams, handle
+from ai.modules.task.task_control import TaskControl
 from ai.modules.task.task_engine import TaskEngine
 from ai.modules.task.types import TaskError
+from rocketlib.doors import DoorError, NodeFiles, setNodeChannel
 
-# ==== Fixtures ===================================================================
+# ==== Who calls, through what ====================================================
+
+
+def _account(user, org, teams, order=()):
+    """A caller's account: its org and its teams as ``(id, name)``, its default team first when ``order`` names it."""
+    return AccountInfo(
+        userId=user,
+        organization={
+            'id': org,
+            'name': org,
+            'permissions': [],
+            'teams': [{'id': tid, 'name': name, 'permissions': ['task.data']} for tid, name in teams],
+        },
+        teamOrder=list(order),
+    )
+
+
+#: Alice of org-1, in Development and Ops; Ops is her default team.
+ALICE = _account('alice', 'org-1', [('team-dev', 'Development'), ('team-ops', 'Ops')], order=['team-ops'])
+
+#: Carol of org-1, in Development only (her default team).
+CAROL = _account('carol', 'org-1', [('team-dev', 'Development')])
+
+#: Bob of org-2.
+BOB = _account('bob', 'org-2', [('team-sales', 'Sales')])
 
 
 def _control(**overrides):
-    """A control's record as the server holds it."""
+    """A control as the server records one; each its own key, as the registry mints one per control."""
     fields = {
-        'orgId': 'org-1',
-        'userId': 'user-1',
-        'teamId': 'team-1',
+        'key': '=control/' + uuid.uuid4().hex,
         'address': 'acme.monitor.webhook',
         'project_id': 'monitor',
+        'rung': 'spec',
+        'owner_kind': 'user',
+        'userId': 'alice',
+        'teamId': 'team-ops',
+        'orgId': 'org-1',
+        'env_team': 'team-ops',
+        'caller_id': 'alice',
         'ttl': 0,
-        'owner_type': 'user',
-        'roots': (),
-        # Each control its own key, as the registry mints one per control
-        'key': '=control/' + uuid.uuid4().hex,
     }
     fields.update(overrides)
-    control = SimpleNamespace(**fields)
-    # The owner as TaskControl derives it: the id of the owning kind, and that
-    # id qualified by its kind (the state doors key by the qualified form)
-    owner_ids = {'team': control.teamId, 'org': control.orgId}
-    control.owner_id = owner_ids.get(control.owner_type, control.userId)
-    control.owner = compose_owner(control.owner_type, control.owner_id) if control.owner_id else ''
-    return control
+    return TaskControl(**fields)
+
+
+#: Alice's Play of one pipeline, and of another.
+PLAY = _control()
+OTHER_PIPE = _control(address='acme.digest.webhook', project_id='digest')
+
+#: Org-1's Development team publication, as a caller reaches it (one control per caller), and as a
+#: team deployment's listener runs it (no caller).
+TEAM_PUB = _control(rung='team', owner_kind='team', teamId='team-dev', run_kind='deploy')
+TEAM_RUN = _control(rung='team', owner_kind='team', teamId='team-dev', userId='', caller_id='', env_team='team-dev')
+
+#: Org-1's org deployment run with no caller.
+ORG_RUN = _control(rung='org', owner_kind='org', teamId='', userId='', caller_id='', env_team='')
 
 
 class _Engine:
     """The engine a request came from: its id, its streams, and the server's record of its bindings."""
 
-    def __init__(self, bindings, engine_id=7):
+    def __init__(self, bindings, engine_id=7, self_driven=None):
+        """
+        Record the bindings.
+
+        Args:
+            bindings: ``{correlationId: (control, caller)}``; ``''`` is engine-level work.
+            engine_id: This launch's id.
+            self_driven: Whether the engine drives itself (a listener, a scan); by default, whether
+                ``bindings`` names engine-level work.
+        """
         self.engine_id = engine_id
+        self.id = f'task-{engine_id}'
         self.streams = ChannelStreams()
         self._bindings = bindings
+        self.self_driven = ('' in bindings) if self_driven is None else self_driven
 
     def binding_control(self, correlation_id):
-        return self._bindings.get(correlation_id)
+        """The binding's control, or None."""
+        return self._bindings.get(correlation_id or '', (None, None))[0]
+
+    def binding_caller(self, correlation_id):
+        """The binding's caller, or None."""
+        return self._bindings.get(correlation_id or '', (None, None))[1]
 
 
 class _Client:
@@ -118,99 +172,158 @@ def state():
 
 @pytest.fixture
 def files(monkeypatch):
-    """The server's file store over a throwaway directory."""
+    """The server's file store over a throwaway directory; ``files.disk`` is that directory."""
     root = tempfile.mkdtemp()
     store = Store(FilesystemStore(f'filesystem://{root}'))
+    store.disk = Path(root)
     monkeypatch.setattr(Store, 'instance', classmethod(lambda cls: store))
     yield store
     shutil.rmtree(root, ignore_errors=True)
 
 
-ALICE = _control()
-BOB = _control(orgId='org-2', userId='user-2', teamId='team-2')
-
-#: The component id the state requests below name unless a test is about it.
-NODE = 'node_1'
-
-# ==== state.* ====================================================================
+def _on_disk(files):
+    """Every file under the store's directory, as store paths."""
+    return sorted(p.relative_to(files.disk).as_posix() for p in files.disk.rglob('*') if p.is_file())
 
 
-async def test_the_key_is_built_from_the_control_never_from_the_request(state):
-    engine = _Engine({'c1': ALICE})
-    # Identity fields smuggled into the request change nothing
+def _key(owner, key, org='org-1'):
+    """The physical key of a node's key in a scope."""
+    return state_key(org, owner, key)
+
+
+# ==== state.*: whose key =========================================================
+
+
+async def test_the_key_is_the_callers_scope_and_the_nodes_key_never_the_requests(state):
+    engine = _Engine({'c1': (PLAY, ALICE)})
+    # Identity fields, a node id and an address smuggled into the request change nothing
     await _ask(
         engine,
         'state.put',
         correlationId='c1',
-        nodeId=NODE,
-        key='series:cpu',
+        key='anomaly_detector.cpu',
         value=[1, 2],
-        userId='user-2',
+        userId='bob',
         orgId='org-2',
+        nodeId='anomaly_detector_7',
+        address='acme.other.webhook',
     )
-    assert await state.get(state_key('org-1', '=user/user-1', 'acme.monitor.webhook', NODE, 'series:cpu')) == '[1,2]'
-    assert await state.get(state_key('org-2', '=user/user-2', 'acme.monitor.webhook', NODE, 'series:cpu')) is None
+    assert await state.get(_key('=user/alice', 'anomaly_detector.cpu')) == '[1,2]'
+    assert list(state._values) == [_key('=user/alice', 'anomaly_detector.cpu')]
 
 
-async def test_two_owners_naming_one_key_never_meet(state):
-    engine = _Engine({'c1': ALICE, 'c2': BOB})
-    await _ask(engine, 'state.put', correlationId='c1', nodeId=NODE, key='k', value='alice')
-    await _ask(engine, 'state.put', correlationId='c2', nodeId=NODE, key='k', value='bob')
-    assert (await _ask(engine, 'state.get', correlationId='c1', nodeId=NODE, key='k'))[0] == {
+async def test_two_nodes_and_two_pipelines_of_one_caller_share_a_key(state):
+    # No address and no node id in the key: Alice's two pipelines name one value
+    engine = _Engine({'c1': (PLAY, ALICE), 'c2': (OTHER_PIPE, ALICE)})
+    await _ask(engine, 'state.put', correlationId='c1', nodeId='mem_1', key='memory_persistent.sessions', value=['a'])
+    body, _ = await _ask(engine, 'state.get', correlationId='c2', nodeId='mem_5', key='memory_persistent.sessions')
+    assert body == {'found': True, 'value': ['a']}
+    assert (await _ask(engine, 'state.incr', correlationId='c1', key='x.n'))[0] == {'value': 1}
+    assert (await _ask(engine, 'state.incr', correlationId='c2', key='x.n'))[0] == {'value': 2}
+
+
+async def test_two_callers_of_one_team_publication_never_share_an_unscoped_key(state):
+    # The publication is the team's, but a request's unscoped key is its caller's
+    engine = _Engine({'c1': (TEAM_PUB, ALICE), 'c2': (TEAM_PUB, CAROL)})
+    await _ask(engine, 'state.put', correlationId='c1', key='p.k', value='alice')
+    await _ask(engine, 'state.put', correlationId='c2', key='p.k', value='carol')
+    assert (await _ask(engine, 'state.get', correlationId='c1', key='p.k'))[0]['value'] == 'alice'
+    assert (await _ask(engine, 'state.get', correlationId='c2', key='p.k'))[0]['value'] == 'carol'
+    # Nothing lands in the team's own pool unless a node names it
+    assert await state.get(_key('=team/team-dev', 'p.k')) is None
+
+
+async def test_a_named_team_is_shared_by_its_members(state):
+    engine = _Engine({'c1': (TEAM_PUB, ALICE), 'c2': (TEAM_PUB, CAROL), 'c3': (PLAY, BOB)})
+    await _ask(engine, 'state.put', correlationId='c1', scope='@Development', key='p.k', value='shared')
+    assert (await _ask(engine, 'state.get', correlationId='c2', scope='@Development', key='p.k'))[0] == {
         'found': True,
-        'value': 'alice',
+        'value': 'shared',
     }
-    assert (await _ask(engine, 'state.get', correlationId='c2', nodeId=NODE, key='k'))[0] == {
-        'found': True,
-        'value': 'bob',
-    }
+    # Carol's default team is Development, Alice's is Ops
+    assert (await _ask(engine, 'state.get', correlationId='c2', scope='@team', key='p.k'))[0]['found'] is True
+    assert (await _ask(engine, 'state.get', correlationId='c1', scope='@team', key='p.k'))[0]['found'] is False
+    # Another org's caller names no team of org-1
+    with pytest.raises(RuntimeError, match='state.get: @Development: .*not a member'):
+        await _ask(engine, 'state.get', correlationId='c3', scope='@Development', key='p.k')
 
 
-async def test_a_team_owned_control_keys_by_its_team(state):
-    engine = _Engine({'c1': _control(owner_type='team')})
-    await _ask(engine, 'state.put', correlationId='c1', nodeId=NODE, key='k', value=1)
-    assert await state.get(state_key('org-1', '=team/team-1', 'acme.monitor.webhook', NODE, 'k')) == '1'
+async def test_each_scope_word_reaches_its_pool(state):
+    engine = _Engine({'c1': (PLAY, ALICE)})
+    for word, owner in (('@me', '=user/alice'), ('@team', '=team/team-ops'), ('@org', '=org/org-1')):
+        await _ask(engine, 'state.put', correlationId='c1', scope=word, key='w.k', value=word)
+        assert await state.get(_key(owner, 'w.k')) == f'"{word}"'
+    for word in ('=team/team-dev', '@spec', '@public', 'team', '@Sales'):
+        with pytest.raises(RuntimeError, match='state.put: '):
+            await _ask(engine, 'state.put', correlationId='c1', scope=word, key='w.k', value=1)
 
 
-async def test_a_user_a_team_and_an_org_of_one_id_keep_their_own_values(state):
-    # A standalone server names its one user, team and org 'local'; the @me,
-    # @team and @org controls of one address differ only in the owner's kind
-    engine = _Engine(
-        {
-            kind: _control(owner_type=kind, orgId='local', userId='local', teamId='local')
-            for kind in ('user', 'team', 'org')
-        }
-    )
-    for kind in ('user', 'team', 'org'):
-        await _ask(engine, 'state.put', correlationId=kind, nodeId=NODE, key='k', value=kind)
-    for kind in ('user', 'team', 'org'):
-        assert (await _ask(engine, 'state.get', correlationId=kind, nodeId=NODE, key='k'))[0] == {
-            'found': True,
-            'value': kind,
-        }
-    assert len(state._scopes) == 3
+async def test_engine_level_work_reaches_its_rung(state):
+    # A team deployment's listener and an org deployment's scan: no caller, the rung's pool
+    team = _Engine({'': (TEAM_RUN, None)})
+    org = _Engine({'': (ORG_RUN, None)})
+    await _ask(team, 'state.put', key='t.k', value='team')
+    await _ask(org, 'state.put', key='t.k', value='org')
+    assert await state.get(_key('=team/team-dev', 't.k')) == '"team"'
+    assert await state.get(_key('=org/org-1', 't.k')) == '"org"'
+    with pytest.raises(RuntimeError, match='state.get: @me: a team deployment run with no caller has no user'):
+        await _ask(team, 'state.get', scope='@me', key='t.k')
+    with pytest.raises(RuntimeError, match='state.get: @team: an org deployment run with no caller has no team'):
+        await _ask(org, 'state.get', scope='@team', key='t.k')
+
+
+async def test_a_caller_from_another_org_reaches_their_own_org(state):
+    engine = _Engine({'c1': (_control(rung='public', owner_kind='org', userId='', caller_id='bob'), BOB)})
+    await _ask(engine, 'state.put', correlationId='c1', key='p.k', value=1)
+    await _ask(engine, 'state.put', correlationId='c1', scope='@org', key='p.k', value=2)
+    assert await state.get(_key('=user/bob', 'p.k', org='org-2')) == '1'
+    assert await state.get(_key('=org/org-2', 'p.k', org='org-2')) == '2'
 
 
 async def test_an_unowned_binding_is_refused(state):
-    engine = _Engine({'c1': ALICE})
+    engine = _Engine({'c1': (PLAY, ALICE)})
     with pytest.raises(RuntimeError, match='belongs to no control'):
-        await _ask(engine, 'state.get', correlationId='c2', nodeId=NODE, key='k')
+        await _ask(engine, 'state.get', correlationId='c2', key='k')
+    # A self-driven engine whose engine-level work has no one holder to name
+    engine = _Engine({'c1': (PLAY, ALICE)}, self_driven=True)
     with pytest.raises(RuntimeError, match='belongs to no control'):
-        await _ask(engine, 'state.get', nodeId=NODE, key='k')
+        await _ask(engine, 'state.get', key='k')
+
+
+@pytest.mark.parametrize('cid', [None, '', 0])
+async def test_engine_level_work_on_an_engine_that_does_not_drive_itself_is_refused(state, files, cid):
+    # R7 review A2 in self.state and self.files (failing first; on the v3 tip too): on a private engine one
+    # control holds, binding_control('') names that control and binding_caller('') is None, so a request with
+    # no correlationId reached the holder's scope with no caller, through its rung. test_engine_level_work_
+    # reaches_its_rung is the pair: a self-driven engine's engine-level work is served
+    engine = _Engine({'': (PLAY, None), 'c1': (PLAY, ALICE)}, self_driven=False)
+    arguments = {} if cid is None else {'correlationId': cid}
+    for command, extra in (
+        ('state.put', {'key': 'k', 'value': 1}),
+        ('state.get', {'key': 'k'}),
+        ('fs_put_json', {'path': 'x.json', 'value': 1}),
+        ('fs_open', {'path': 'x.txt', 'mode': 'w'}),
+    ):
+        with pytest.raises(RuntimeError, match=f'{command}: this request names no binding'):
+            await _ask(engine, command, **arguments, **extra)
+    assert list(state._values) == [] and _on_disk(files) == []
+    # The same engine serves its bindings
+    await _ask(engine, 'state.put', correlationId='c1', key='k', value=1)
+    assert await state.get(_key('=user/alice', 'k')) == '1'
 
 
 async def test_get_delete_incr_and_absent_values(state):
-    engine = _Engine({'c1': ALICE})
-    assert (await _ask(engine, 'state.get', correlationId='c1', nodeId=NODE, key='k'))[0] == {'found': False}
-    await _ask(engine, 'state.put', correlationId='c1', nodeId=NODE, key='k', value=None)
-    assert (await _ask(engine, 'state.get', correlationId='c1', nodeId=NODE, key='k'))[0] == {
-        'found': True,
-        'value': None,
-    }
-    assert (await _ask(engine, 'state.delete', correlationId='c1', nodeId=NODE, key='k'))[0] == {'deleted': True}
-    assert (await _ask(engine, 'state.incr', correlationId='c1', nodeId=NODE, key='n', amount=3))[0] == {'value': 3}
+    engine = _Engine({'c1': (PLAY, ALICE)})
+    assert (await _ask(engine, 'state.get', correlationId='c1', key='k'))[0] == {'found': False}
+    await _ask(engine, 'state.put', correlationId='c1', key='k', value=None)
+    assert (await _ask(engine, 'state.get', correlationId='c1', key='k'))[0] == {'found': True, 'value': None}
+    assert (await _ask(engine, 'state.delete', correlationId='c1', key='k'))[0] == {'deleted': True}
+    assert (await _ask(engine, 'state.incr', correlationId='c1', key='n', amount=3))[0] == {'value': 3}
     with pytest.raises(RuntimeError, match='amount is an integer'):
-        await _ask(engine, 'state.incr', correlationId='c1', nodeId=NODE, key='n', amount=1.5)
+        await _ask(engine, 'state.incr', correlationId='c1', key='n', amount=1.5)
+
+
+# ==== state.*: expiry ============================================================
 
 
 @pytest.fixture
@@ -233,186 +346,201 @@ def writes(state, monkeypatch):
 
 
 async def test_the_ttl_defaults_to_the_controls_idle_policy(writes):
-    await _ask(_Engine({'c1': _control(ttl=900)}), 'state.put', correlationId='c1', nodeId=NODE, key='k', value=1)
-    await _ask(
-        _Engine({'c1': _control(ttl=900)}), 'state.put', correlationId='c1', nodeId=NODE, key='k', value=1, ttl=5
-    )
-    await _ask(_Engine({'c1': _control(ttl=900)}), 'state.incr', correlationId='c1', nodeId=NODE, key='n')
+    engine = _Engine({'c1': (_control(ttl=900), ALICE)})
+    await _ask(engine, 'state.put', correlationId='c1', key='k', value=1)
+    await _ask(engine, 'state.put', correlationId='c1', key='k', value=1, ttl=5)
+    await _ask(engine, 'state.incr', correlationId='c1', key='n')
     assert [ttl for ttl, _ in writes] == [900.0, 5.0, 900.0]
     with pytest.raises(RuntimeError, match='ttl'):
-        await _ask(_Engine({'c1': ALICE}), 'state.put', correlationId='c1', nodeId=NODE, key='k', value=1, ttl=-1)
+        await _ask(engine, 'state.put', correlationId='c1', key='k', value=1, ttl=-1)
 
 
 @pytest.mark.parametrize('policy', [0, None])
 async def test_a_control_with_no_idle_policy_gives_the_longest_ttl(writes, policy):
-    engine = _Engine({'c1': _control(ttl=policy)})
-    await _ask(engine, 'state.put', correlationId='c1', nodeId=NODE, key='k', value=1)
-    await _ask(engine, 'state.incr', correlationId='c1', nodeId=NODE, key='n')
+    engine = _Engine({'c1': (_control(ttl=policy), ALICE)})
+    await _ask(engine, 'state.put', correlationId='c1', key='k', value=1)
+    await _ask(engine, 'state.incr', correlationId='c1', key='n')
     assert [ttl for ttl, _ in writes] == [float(CONST_STATE_MAX_TTL_SECONDS)] * 2
 
 
 async def test_an_idle_policy_above_the_longest_ttl_is_capped(writes):
-    engine = _Engine({'c1': _control(ttl=CONST_STATE_MAX_TTL_SECONDS * 4)})
-    await _ask(engine, 'state.put', correlationId='c1', nodeId=NODE, key='k', value=1)
-    await _ask(engine, 'state.incr', correlationId='c1', nodeId=NODE, key='n')
+    engine = _Engine({'c1': (_control(ttl=CONST_STATE_MAX_TTL_SECONDS * 4), ALICE)})
+    await _ask(engine, 'state.put', correlationId='c1', key='k', value=1)
+    await _ask(engine, 'state.incr', correlationId='c1', key='n')
     assert [ttl for ttl, _ in writes] == [float(CONST_STATE_MAX_TTL_SECONDS)] * 2
 
 
 async def test_a_node_ttl_above_the_longest_is_refused(writes):
     assert CONST_STATE_MAX_TTL_SECONDS == 7 * 24 * 3600
-    engine = _Engine({'c1': _control(ttl=900)})
+    engine = _Engine({'c1': (_control(ttl=900), ALICE)})
     longest = CONST_STATE_MAX_TTL_SECONDS
-    await _ask(engine, 'state.put', correlationId='c1', nodeId=NODE, key='k', value=1, ttl=longest)
+    await _ask(engine, 'state.put', correlationId='c1', key='k', value=1, ttl=longest)
     for command, extra in (('state.put', {'value': 1}), ('state.incr', {})):
         for ttl in (longest + 1, 0, True, 'soon'):
             with pytest.raises(RuntimeError, match=f'{command}: ttl is a number of seconds'):
-                await _ask(engine, command, correlationId='c1', nodeId=NODE, key='k', ttl=ttl, **extra)
-    assert writes == [(float(longest), CONST_STATE_MAX_KEYS_PER_NODE)]
+                await _ask(engine, command, correlationId='c1', key='k', ttl=ttl, **extra)
+    assert writes == [(float(longest), CONST_STATE_MAX_KEYS_PER_SCOPE)]
 
 
 async def test_every_stored_value_has_an_expiry(state):
     # Whatever the control's policy and whether or not the node names a ttl
     for index, policy in enumerate((0, 900, CONST_STATE_MAX_TTL_SECONDS * 4)):
-        engine = _Engine({'c1': _control(ttl=policy, address=f'acme.monitor.source{index}')})
-        await _ask(engine, 'state.put', correlationId='c1', nodeId=NODE, key='k', value=1)
-        await _ask(engine, 'state.incr', correlationId='c1', nodeId=NODE, key='n')
+        engine = _Engine({'c1': (_control(ttl=policy), ALICE)})
+        await _ask(engine, 'state.put', correlationId='c1', key=f'k{index}', value=1)
+        await _ask(engine, 'state.incr', correlationId='c1', key=f'n{index}')
     now = time.monotonic()
     assert len(state._values) == 6
     assert all(now < deadline <= now + CONST_STATE_MAX_TTL_SECONDS for _, deadline, _ in state._values.values())
 
 
-# ==== state.*: one node's keys ====================================================
+# ==== state.*: one pool per scope ================================================
 
 
-async def test_two_nodes_of_one_control_naming_one_key_never_meet(state):
-    engine = _Engine({'c1': ALICE})
-    await _ask(engine, 'state.put', correlationId='c1', nodeId='anomaly_1', key='series:cpu', value=[1])
-    await _ask(engine, 'state.put', correlationId='c1', nodeId='anomaly_2', key='series:cpu', value=[2])
-    first = (await _ask(engine, 'state.get', correlationId='c1', nodeId='anomaly_1', key='series:cpu'))[0]
-    second = (await _ask(engine, 'state.get', correlationId='c1', nodeId='anomaly_2', key='series:cpu'))[0]
-    assert (first, second) == ({'found': True, 'value': [1]}, {'found': True, 'value': [2]})
-    # Counters, deletes and locks are per node too
-    assert (await _ask(engine, 'state.incr', correlationId='c1', nodeId='anomaly_1', key='n'))[0] == {'value': 1}
-    assert (await _ask(engine, 'state.incr', correlationId='c1', nodeId='anomaly_2', key='n'))[0] == {'value': 1}
-    assert (await _ask(engine, 'state.delete', correlationId='c1', nodeId='anomaly_1', key='series:cpu'))[0] == {
-        'deleted': True
-    }
-    assert (await _ask(engine, 'state.get', correlationId='c1', nodeId='anomaly_2', key='series:cpu'))[0] == second
-    assert (await _ask(engine, 'state.lock', correlationId='c1', nodeId='anomaly_1', key='k'))[0]['acquired'] is True
-    assert (await _ask(engine, 'state.lock', correlationId='c1', nodeId='anomaly_2', key='k'))[0]['acquired'] is True
+async def test_a_scope_holds_sixty_four_keys_and_the_refusal_names_what_fills_it(state, writes):
+    assert CONST_STATE_MAX_KEYS_PER_SCOPE == 64
+    engine = _Engine({'c1': (PLAY, ALICE), 'c2': (OTHER_PIPE, ALICE), 'c3': (PLAY, CAROL)})
+    # Two pipelines of one caller fill one pool between them
+    for index in range(50):
+        await _ask(engine, 'state.put', correlationId='c1', key=f'anomaly_detector.s{index}', value=index)
+    for index in range(14):
+        await _ask(engine, 'state.put', correlationId='c2', key=f'memory_persistent.s{index}', value=index)
+    assert {max_keys for _, max_keys in writes} == {64}
+    for command, extra in (('state.put', {'value': 1}), ('state.incr', {})):
+        with pytest.raises(RuntimeError) as refused:
+            await _ask(engine, command, correlationId='c2', key='tool_gcs.last_download', **extra)
+        assert f'{command}: this scope keeps at most 64 state keys' in str(refused.value)
+        assert '"anomaly_detector" (50), "memory_persistent" (14)' in str(refused.value)
 
+    # A key the scope holds is still written; nothing was evicted
+    await _ask(engine, 'state.put', correlationId='c2', key='anomaly_detector.s0', value='again')
+    assert (await _ask(engine, 'state.get', correlationId='c1', key='anomaly_detector.s0'))[0]['value'] == 'again'
 
-async def test_the_node_id_joins_the_key_after_the_address(state):
-    engine = _Engine({'c1': ALICE})
-    await _ask(engine, 'state.put', correlationId='c1', nodeId='anomaly/1', key='k', value=1)
-    assert await state.get(state_key('org-1', '=user/user-1', 'acme.monitor.webhook', 'anomaly/1', 'k')) == '1'
-    assert list(state._scopes) == [state_scope('org-1', '=user/user-1', 'acme.monitor.webhook', 'anomaly/1')]
+    # Another caller and the caller's team have pools of their own
+    await _ask(engine, 'state.put', correlationId='c3', key='tool_gcs.last_download', value=1)
+    await _ask(engine, 'state.put', correlationId='c1', scope='@team', key='tool_gcs.last_download', value=1)
 
-
-async def test_a_node_id_never_reaches_another_owner(state):
-    engine = _Engine({'c1': ALICE, 'c2': BOB})
-    await _ask(engine, 'state.put', correlationId='c2', nodeId=NODE, key='k', value='bob')
-    # The node id is one escaped segment under the caller's own owner and address
-    forged = '../../../org-2/user-2/acme.monitor.webhook/' + NODE
-    assert (await _ask(engine, 'state.get', correlationId='c1', nodeId=forged, key='k'))[0] == {'found': False}
-    assert (await _ask(engine, 'state.get', correlationId='c1', nodeId=NODE, key='k'))[0] == {'found': False}
-
-
-@pytest.mark.parametrize(
-    'command', ['state.get', 'state.put', 'state.delete', 'state.incr', 'state.lock', 'state.unlock']
-)
-@pytest.mark.parametrize('node_id', [None, '', 7, ['n']])
-async def test_a_request_without_a_node_id_is_refused(state, command, node_id):
-    engine = _Engine({'c1': ALICE})
-    arguments = {'correlationId': 'c1', 'key': 'k', 'value': 1, 'token': 't'}
-    if node_id is not None:
-        arguments['nodeId'] = node_id
-    with pytest.raises(RuntimeError, match=f'{command}: "nodeId" is a non-empty string'):
-        await _ask(engine, command, **arguments)
-    assert not state._values and not state._locks
-
-
-async def test_a_node_holds_sixteen_keys_and_the_next_is_refused(state, writes):
-    assert CONST_STATE_MAX_KEYS_PER_NODE == 16
-    engine = _Engine({'c1': ALICE})
-    for index in range(16):
-        await _ask(engine, 'state.put', correlationId='c1', nodeId=NODE, key=f'k{index}', value=index)
-    assert {max_keys for _, max_keys in writes} == {16}
-    with pytest.raises(RuntimeError, match='state.put: a node keeps at most 16 state keys'):
-        await _ask(engine, 'state.put', correlationId='c1', nodeId=NODE, key='k16', value=16)
-    with pytest.raises(RuntimeError, match='state.incr: a node keeps at most 16 state keys'):
-        await _ask(engine, 'state.incr', correlationId='c1', nodeId=NODE, key='n')
-    # A key the node holds is still written; nothing was evicted
-    await _ask(engine, 'state.put', correlationId='c1', nodeId=NODE, key='k0', value='again')
-    values = [(await _ask(engine, 'state.get', correlationId='c1', nodeId=NODE, key=f'k{i}'))[0] for i in range(16)]
-    assert [v['value'] for v in values] == ['again', *range(1, 16)]
-    # Another node of the pipeline, and the same node for another owner, have their own sixteen
-    await _ask(engine, 'state.put', correlationId='c1', nodeId='node_2', key='k16', value=1)
-    await _ask(_Engine({'c2': BOB}), 'state.put', correlationId='c2', nodeId=NODE, key='k16', value=1)
     # A deleted key frees its slot
-    await _ask(engine, 'state.delete', correlationId='c1', nodeId=NODE, key='k5')
-    assert (await _ask(engine, 'state.incr', correlationId='c1', nodeId=NODE, key='n'))[0] == {'value': 1}
+    await _ask(engine, 'state.delete', correlationId='c1', key='anomaly_detector.s5')
+    assert (await _ask(engine, 'state.incr', correlationId='c2', key='tool_gcs.n'))[0] == {'value': 1}
 
 
 async def test_values_are_capped_and_keys_validated(state):
-    engine = _Engine({'c1': ALICE})
+    engine = _Engine({'c1': (PLAY, ALICE)})
     with pytest.raises(RuntimeError, match='at most'):
-        await _ask(engine, 'state.put', correlationId='c1', nodeId=NODE, key='k', value='x' * (1024 * 1024))
+        await _ask(engine, 'state.put', correlationId='c1', key='k', value='x' * (1024 * 1024))
     with pytest.raises(RuntimeError, match='non-empty string'):
-        await _ask(engine, 'state.get', correlationId='c1', nodeId=NODE, key='')
+        await _ask(engine, 'state.get', correlationId='c1', key='')
 
 
-async def test_a_lock_never_waits_here_and_only_its_token_releases_it(state):
-    engine = _Engine({'c1': ALICE, 'c2': ALICE})
-    first = (await _ask(engine, 'state.lock', correlationId='c1', nodeId=NODE, key='k'))[0]
+async def test_a_lock_is_one_per_key_of_a_scope_never_waits_and_only_its_token_releases_it(state):
+    # Two pipelines of Alice contend for one key; Carol's same key is her own
+    engine = _Engine({'c1': (PLAY, ALICE), 'c2': (OTHER_PIPE, ALICE), 'c3': (PLAY, CAROL)})
+    first = (await _ask(engine, 'state.lock', correlationId='c1', key='k'))[0]
     assert first['acquired'] and first['token']
-    assert (await _ask(engine, 'state.lock', correlationId='c2', nodeId=NODE, key='k'))[0] == {
-        'acquired': False,
-        'token': None,
-    }
-    assert (await _ask(engine, 'state.unlock', correlationId='c2', nodeId=NODE, key='k', token='guess'))[0] == {
-        'released': False
-    }
-    assert (await _ask(engine, 'state.unlock', correlationId='c1', nodeId=NODE, key='k', token=first['token']))[0] == {
+    assert (await _ask(engine, 'state.lock', correlationId='c2', key='k'))[0] == {'acquired': False, 'token': None}
+    assert (await _ask(engine, 'state.lock', correlationId='c3', key='k'))[0]['acquired'] is True
+    # A scoped lock is the scope's key's: Alice's @team and her own are two locks
+    assert (await _ask(engine, 'state.lock', correlationId='c2', scope='@team', key='k'))[0]['acquired'] is True
+    assert (await _ask(engine, 'state.unlock', correlationId='c2', key='k', token='guess'))[0] == {'released': False}
+    assert (await _ask(engine, 'state.unlock', correlationId='c1', key='k', token=first['token']))[0] == {
         'released': True
     }
-    assert (await _ask(engine, 'state.lock', correlationId='c2', nodeId=NODE, key='k'))[0]['acquired'] is True
+    assert (await _ask(engine, 'state.lock', correlationId='c2', key='k'))[0]['acquired'] is True
 
 
 async def test_a_write_naming_a_lost_lease_is_refused(state):
-    engine = _Engine({'c1': ALICE, 'c2': ALICE})
-    first = (await _ask(engine, 'state.lock', correlationId='c1', nodeId=NODE, key='k'))[0]
-    await _ask(engine, 'state.put', correlationId='c1', nodeId=NODE, key='k', value=1, token=first['token'])
-    await _ask(engine, 'state.unlock', correlationId='c1', nodeId=NODE, key='k', token=first['token'])
-    second = (await _ask(engine, 'state.lock', correlationId='c2', nodeId=NODE, key='k'))[0]
-    await _ask(engine, 'state.put', correlationId='c2', nodeId=NODE, key='k', value=2, token=second['token'])
+    engine = _Engine({'c1': (PLAY, ALICE), 'c2': (OTHER_PIPE, ALICE)})
+    first = (await _ask(engine, 'state.lock', correlationId='c1', key='k'))[0]
+    await _ask(engine, 'state.put', correlationId='c1', key='k', value=1, token=first['token'])
+    await _ask(engine, 'state.unlock', correlationId='c1', key='k', token=first['token'])
+    second = (await _ask(engine, 'state.lock', correlationId='c2', key='k'))[0]
+    await _ask(engine, 'state.put', correlationId='c2', key='k', value=2, token=second['token'])
     with pytest.raises(RuntimeError, match='lock on this key was lost'):
-        await _ask(engine, 'state.put', correlationId='c1', nodeId=NODE, key='k', value=9, token=first['token'])
+        await _ask(engine, 'state.put', correlationId='c1', key='k', value=9, token=first['token'])
     with pytest.raises(RuntimeError, match='token is the string'):
-        await _ask(engine, 'state.incr', correlationId='c1', nodeId=NODE, key='k', token=7)
-    assert (await _ask(engine, 'state.get', correlationId='c2', nodeId=NODE, key='k'))[0] == {'found': True, 'value': 2}
+        await _ask(engine, 'state.incr', correlationId='c1', key='k', token=7)
+    assert (await _ask(engine, 'state.get', correlationId='c2', key='k'))[0] == {'found': True, 'value': 2}
 
 
-# ==== fs_* =======================================================================
+# ==== fs_*: the root =============================================================
 
 
-async def test_files_are_rooted_at_the_owners_tree(files):
-    engine = _Engine({'c1': ALICE, 'c2': _control(owner_type='team')})
-    handle_id = (await _ask(engine, 'fs_open', correlationId='c1', path='out/a.txt', mode='w'))[0]['handle']
-    await _ask(engine, 'fs_write', b'hello', correlationId='c1', handle=handle_id)
-    await _ask(engine, 'fs_close', correlationId='c1', handle=handle_id, mode='w')
-    assert await files._file_store(_engine_ctx(), client_id='user-1').read('out/a.txt') == b'hello'
+async def _write(engine, cid, path, data=b'x', **extra):
+    """Write a whole file through the handle protocol."""
+    handle_id = (await _ask(engine, 'fs_open', correlationId=cid, path=path, mode='w', **extra))[0]['handle']
+    await _ask(engine, 'fs_write', data, correlationId=cid, handle=handle_id, **extra)
+    await _ask(engine, 'fs_close', correlationId=cid, handle=handle_id, mode='w', **extra)
 
-    await _ask(engine, 'fs_put_json', correlationId='c2', path='run.json', value={'n': 1})
-    team = files._file_store(_engine_ctx(), client_id='user-1', root='teams/team-1/files/tasks/monitor')
-    assert await team.get_json('run.json') == {'n': 1}
+
+async def test_files_land_in_the_callers_node_storage(files):
+    # Alice's call of a team publication: her own folder, not the team's tree
+    engine = _Engine({'c1': (TEAM_PUB, ALICE)})
+    await _write(engine, 'c1', 'out/a.txt', b'hello')
+    await _ask(engine, 'fs_put_json', correlationId='c1', path='run.json', value={'n': 1})
+    assert _on_disk(files) == ['users/alice/files/.node-storage/out/a.txt', 'users/alice/files/.node-storage/run.json']
+    assert (await _ask(engine, 'fs_get_json', correlationId='c1', path='run.json'))[0] == {'value': {'n': 1}}
+
+
+async def test_each_scope_has_its_own_node_storage(files):
+    engine = _Engine({'c1': (PLAY, ALICE), '': (TEAM_RUN, None)})
+    await _write(engine, 'c1', '@me/a.txt')
+    await _write(engine, 'c1', '@team/b.txt')
+    await _write(engine, 'c1', '@org/c.txt')
+    await _write(engine, 'c1', '@Development/d.txt')
+    await _write(engine, 'c1', 'e.txt', scope='@org')
+    await _write(engine, '', 'f.txt')
+    assert _on_disk(files) == [
+        'orgs/org-1/files/.node-storage/c.txt',
+        'orgs/org-1/files/.node-storage/e.txt',
+        'teams/team-dev/files/.node-storage/d.txt',
+        'teams/team-dev/files/.node-storage/f.txt',
+        'teams/team-ops/files/.node-storage/b.txt',
+        'users/alice/files/.node-storage/a.txt',
+    ]
+
+
+async def test_engine_level_work_of_an_org_deployment_reaches_the_orgs_folder(files):
+    engine = _Engine({'': (ORG_RUN, None)})
+    await _ask(engine, 'fs_put_json', path='scan.json', value=[1])
+    assert _on_disk(files) == ['orgs/org-1/files/.node-storage/scan.json']
+    with pytest.raises(RuntimeError, match='fs_put_json: @team: an org deployment run with no caller has no team'):
+        await _ask(engine, 'fs_put_json', path='@team/scan.json', value=[1])
+
+
+async def test_the_folder_is_created_by_the_first_write(files):
+    engine = _Engine({'c1': (PLAY, ALICE)})
+    assert (await _ask(engine, 'fs_list_dir', correlationId='c1', path=''))[0] == {'entries': [], 'count': 0}
+    assert (await _ask(engine, 'fs_stat', correlationId='c1', path=''))[0] == {'exists': False}
+    await _ask(engine, 'fs_mkdir', correlationId='c1', path='kept')
+    await _write(engine, 'c1', '.logs/mine.txt')
+    names = [e['name'] for e in (await _ask(engine, 'fs_list_dir', correlationId='c1'))[0]['entries']]
+    # Inside the folder every name is the nodes' own, a dot-name included
+    assert names == ['.logs', 'kept']
+    assert (await _ask(engine, 'fs_stat', correlationId='c1', path='@me'))[0] == {'exists': True, 'type': 'dir'}
+
+
+async def test_create_json_creates_once_across_the_scopes_bindings(files):
+    """fs_create_json: the first request creates the document; another pipeline of the caller leaves it."""
+    # 1. Two pipelines of one caller, so one folder: the first create stores its value
+    engine = _Engine({'c1': (PLAY, ALICE), 'c2': (OTHER_PIPE, ALICE)})
+    body, _ = await _ask(engine, 'fs_create_json', correlationId='c1', path='ns/id.json', value={'id': 'first'})
+    assert body == {'created': True}
+
+    # 2. The other pipeline's create finds the document and changes nothing
+    body, _ = await _ask(engine, 'fs_create_json', correlationId='c2', path='ns/id.json', value={'id': 'second'})
+    assert body == {'created': False}
+    assert (await _ask(engine, 'fs_get_json', correlationId='c2', path='ns/id.json'))[0]['value'] == {'id': 'first'}
+
+    # 3. A request without a value, or for a path outside the folder, is refused
+    with pytest.raises(RuntimeError, match='requires a "value"'):
+        await _ask(engine, 'fs_create_json', correlationId='c1', path='ns/other.json')
+    with pytest.raises(RuntimeError, match='fs_create_json: .*not a path inside .node-storage'):
+        await _ask(engine, 'fs_create_json', correlationId='c1', path='../ns/x.json', value=1)
 
 
 async def test_reads_come_back_in_chunks_with_the_handle_protocol(files):
-    engine = _Engine({'c1': ALICE})
-    written = (await _ask(engine, 'fs_open', correlationId='c1', path='doc.bin', mode='w'))[0]['handle']
-    await _ask(engine, 'fs_write', b'abcdefgh', correlationId='c1', handle=written)
-    await _ask(engine, 'fs_close', correlationId='c1', handle=written, mode='w')
+    engine = _Engine({'c1': (PLAY, ALICE)})
+    await _write(engine, 'c1', 'doc.bin', b'abcdefgh')
     opened = (await _ask(engine, 'fs_open', correlationId='c1', path='doc.bin', mode='r'))[0]
     assert opened['size'] == 8
     body, chunk = await _ask(engine, 'fs_read', correlationId='c1', handle=opened['handle'], offset=2, length=3)
@@ -420,165 +548,521 @@ async def test_reads_come_back_in_chunks_with_the_handle_protocol(files):
     await _ask(engine, 'fs_close', correlationId='c1', handle=opened['handle'], mode='r')
 
 
-async def test_scoped_paths_and_system_trees_are_refused(files):
-    engine = _Engine({'c1': ALICE})
-    for rooted in ('=team/team-1/x.json', '@Development/x.json', '@me/x.json', '=user/user-1/x.json'):
-        with pytest.raises(RuntimeError, match='not a root this pipeline declares'):
-            await _ask(engine, 'fs_get_json', correlationId='c1', path=rooted)
-    with pytest.raises(RuntimeError, match='engine context'):
-        await _ask(engine, 'fs_put_json', correlationId='c1', path='.logs/x.json', value=1)
+async def test_a_handle_opened_through_a_path_word_is_read_through_the_door(files):
+    # The path names the scope at the open; the handle frames name none
+    engine = _Engine({'c1': (PLAY, ALICE)})
+    await _write(engine, 'c1', '@team/doc.txt', b'team')
+    opened = (await _ask(engine, 'fs_open', correlationId='c1', path='@team/doc.txt', mode='r'))[0]
+    _, chunk = await _ask(engine, 'fs_read', correlationId='c1', handle=opened['handle'])
+    assert chunk == b'team'
+    await _ask(engine, 'fs_close', correlationId='c1', handle=opened['handle'], mode='r')
 
 
-def _declaring(*roots, owner_kind='user', owner_id='user-1', account=None):
-    """ALICE's control with the roots its pipeline declares, resolved through its owner as start_task does."""
-    from ai.account.file_store import declared_roots
+# ==== fs_*: nothing outside the folder ===========================================
 
-    member = account or SimpleNamespace(
-        userId='user-1',
-        sysPermissions=[],
-        organization={
-            'id': 'org-1',
-            'permissions': [],
-            'teams': [{'id': 'team-1', 'name': 'Development', 'permissions': ['task.store']}],
-        },
-    )
-    resolved = declared_roots(
-        list(roots), owner_kind=owner_kind, owner_id=owner_id, org_id='org-1', account_info=member
-    )
-    return _control(roots=resolved)
-
-
-async def test_a_declared_root_is_reached_and_an_undeclared_one_refused(files):
-    """Plan 2.5: self.files reaches a path under a declared root, as it was declared, and nothing else."""
-    engine = _Engine({'c1': _declaring('@Development/kb')})
-
-    # Under the declared root: by its name in any case, and its own subtree
-    await _ask(engine, 'fs_put_json', correlationId='c1', path='@Development/kb/doc.json', value={'a': 1})
-    body, _ = await _ask(engine, 'fs_get_json', correlationId='c1', path='@development/kb/doc.json')
-    assert body['value'] == {'a': 1}
-    internal = files._file_store(_internal_ctx(), client_id='user-1')
-    assert await internal.get_json('=team/team-1/kb/doc.json') == {'a': 1}
-
-    # The same root by the team's id is the same tree; outside it: another
-    # path of the same team, the org, a user root
-    body, _ = await _ask(engine, 'fs_get_json', correlationId='c1', path='=team/team-1/kb/doc.json')
-    assert body['value'] == {'a': 1}
-    for rooted in ('@Development/other.json', '=team/team-1/other.json', '@org/x.json', '@me/x.json'):
-        with pytest.raises(RuntimeError, match='not a root this pipeline declares'):
-            await _ask(engine, 'fs_get_json', correlationId='c1', path=rooted)
-    # A system tree under a declared team stays refused
-    with pytest.raises(RuntimeError, match='engine context'):
-        await _ask(engine, 'fs_get_json', correlationId='c1', path='@Development/.logs/x.json')
+#: Paths that would leave .node-storage, each refused before anything is written.
+ESCAPES = [
+    '../x.txt',
+    '../../x.txt',
+    'a/../../x.txt',
+    '..\\x.txt',
+    'a\\..\\..\\x.txt',
+    '@team/../x.txt',
+    '@team/@org/x.txt',
+    '@team/=org/org-1/x.txt',
+    '@team/@team/x.txt',
+    '=team/team-dev/x.txt',
+    '=user/bob/x.txt',
+    '=org/org-1/x.txt',
+    '@spec/x.txt',
+    '@public/x.txt',
+    '@user/x.txt',
+    '@Sales/x.txt',
+    'C:/x.txt',
+    'x\x00.txt',
+]
 
 
-def test_a_root_outside_the_owners_reach_refuses_the_start():
-    """The owner must reach every declared root in a session (plan 2.5); otherwise the control never starts."""
-    from ai.account.file_store import declared_roots
-
-    no_store = SimpleNamespace(
-        userId='user-1',
-        sysPermissions=[],
-        organization={
-            'id': 'org-1',
-            'permissions': [],
-            'teams': [{'id': 'team-1', 'name': 'Development', 'permissions': ['task.data']}],
-        },
-    )
-    # A user owner without task.store on the team, or without org.admin on the org
-    with pytest.raises(PermissionError, match='outside'):
-        declared_roots(['@Development/kb'], owner_kind='user', owner_id='user-1', org_id='org-1', account_info=no_store)
-    with pytest.raises(PermissionError, match='outside'):
-        declared_roots(['@org/shared'], owner_kind='user', owner_id='user-1', org_id='org-1', account_info=no_store)
-    # A team owner reaches its own tree only; the org owner the org tree only
-    with pytest.raises(PermissionError, match='outside'):
-        declared_roots(['=team/team-2/kb'], owner_kind='team', owner_id='team-1', org_id='org-1')
-    assert declared_roots(['=team/team-1/kb'], owner_kind='team', owner_id='team-1', org_id='org-1')[0].physical == (
-        'teams/team-1/files'
-    )
-    assert declared_roots(['@org/shared'], owner_kind='org', owner_id='org-1', org_id='org-1')[0].rest == 'shared'
-    with pytest.raises(PermissionError, match='outside'):
-        declared_roots(['=org/org-2/x'], owner_kind='org', owner_id='org-1', org_id='org-1')
-    # A name with no session to resolve it, and the roots no pipeline may declare
-    with pytest.raises(PermissionError, match='outside'):
-        declared_roots(['@Development/kb'], owner_kind='team', owner_id='team-1', org_id='org-1')
-    for bad in (['@me/x'], ['=user/user-1/x'], ['plain/path'], ['@public/x'], 'not-a-list', [3]):
-        with pytest.raises(ValueError):
-            declared_roots(bad, owner_kind='user', owner_id='user-1', org_id='org-1', account_info=no_store)
-    assert declared_roots(None, owner_kind='user', owner_id='user-1', org_id='org-1') == ()
+@pytest.mark.parametrize('path', ESCAPES)
+async def test_no_path_leaves_the_node_storage_folder(files, path):
+    engine = _Engine({'c1': (PLAY, ALICE)})
+    calls = [
+        ('fs_open', {'path': path, 'mode': 'w'}),
+        ('fs_open', {'path': path, 'mode': 'r'}),
+        ('fs_put_json', {'path': path, 'value': 1}),
+        ('fs_create_json', {'path': path, 'value': 1}),
+        ('fs_get_json', {'path': path}),
+        ('fs_delete', {'path': path}),
+        ('fs_mkdir', {'path': path}),
+        ('fs_stat', {'path': path}),
+        ('fs_list_dir', {'path': path}),
+        ('fs_geturl', {'path': path, 'expires_in': 60}),
+        ('fs_rename', {'old_path': 'inside.txt', 'new_path': path}),
+        ('fs_rename', {'old_path': path, 'new_path': 'inside.txt'}),
+    ]
+    await _write(engine, 'c1', 'inside.txt')
+    for command, arguments in calls:
+        with pytest.raises(RuntimeError, match=f'{command}: '):
+            await _ask(engine, command, correlationId='c1', **arguments)
+    assert _on_disk(files) == ['users/alice/files/.node-storage/inside.txt']
 
 
-async def test_the_root_listing_hides_the_system_trees(files):
-    engine = _Engine({'c1': ALICE})
-    await _ask(engine, 'fs_put_json', correlationId='c1', path='a.json', value=1)
-    internal = files._file_store(_internal_ctx(), client_id='user-1')
-    await internal.write('.logs/x', b'log')
-    names = [e['name'] for e in (await _ask(engine, 'fs_list_dir', correlationId='c1', path=''))[0]['entries']]
-    assert names == ['a.json']
+async def test_a_leading_separator_stays_inside_the_folder(files):
+    # A path written absolute names a path inside the folder, never the store's root
+    engine = _Engine({'c1': (PLAY, ALICE)})
+    await _write(engine, 'c1', '/etc/passwd')
+    await _write(engine, 'c1', '\\@team\\x.txt')
+    assert _on_disk(files) == ['teams/team-ops/files/.node-storage/x.txt', 'users/alice/files/.node-storage/etc/passwd']
 
 
-async def test_another_owners_handle_cannot_be_used(files):
-    engine = _Engine({'c1': ALICE, 'c2': BOB})
+async def test_a_scope_is_named_once_and_a_rename_stays_in_one_scope(files):
+    engine = _Engine({'c1': (PLAY, ALICE)})
+    await _write(engine, 'c1', 'a.txt')
+    with pytest.raises(RuntimeError, match='fs_open: this door is bound to @team and "path" names @org'):
+        await _ask(engine, 'fs_open', correlationId='c1', path='@org/x.txt', mode='w', scope='@team')
+    with pytest.raises(RuntimeError, match='fs_rename: both paths stay inside one scope'):
+        await _ask(engine, 'fs_rename', correlationId='c1', old_path='a.txt', new_path='@team/a.txt')
+    # Within one scope, the word on both paths or on the door
+    await _ask(engine, 'fs_rename', correlationId='c1', old_path='@me/a.txt', new_path='b.txt')
+    await _write(engine, 'c1', 'c.txt', scope='@team')
+    await _ask(engine, 'fs_rename', correlationId='c1', old_path='c.txt', new_path='d.txt', scope='@team')
+    assert _on_disk(files) == ['teams/team-ops/files/.node-storage/d.txt', 'users/alice/files/.node-storage/b.txt']
+
+
+@pytest.mark.parametrize('scope', [False, 0, [], 5, {'word': '@team'}])
+async def test_a_scope_that_is_not_a_word_is_refused_by_the_file_commands_as_by_the_state_ones(files, state, scope):
+    """A falsy non-string scope is refused, never read as the unscoped door; the refusal is the state commands' own."""
+    # The same value on a state command, on a file command, and on one whose path names a word of its own
+    engine = _Engine({'c1': (PLAY, ALICE)})
+    with pytest.raises(RuntimeError, match='state.get: a scope is a word'):
+        await _ask(engine, 'state.get', correlationId='c1', key='k', scope=scope)
+    with pytest.raises(RuntimeError, match='fs_put_json: a scope is a word'):
+        await _ask(engine, 'fs_put_json', correlationId='c1', path='x.json', value=1, scope=scope)
+    with pytest.raises(RuntimeError, match='fs_put_json: a scope is a word'):
+        await _ask(engine, 'fs_put_json', correlationId='c1', path='@team/x.json', value=1, scope=scope)
+    assert _on_disk(files) == []
+
+
+@pytest.mark.parametrize('command', ['fs_open', 'fs_delete', 'fs_put_json', 'fs_mkdir', 'fs_get_json', 'fs_geturl'])
+async def test_the_folder_itself_is_no_file(files, command):
+    engine = _Engine({'c1': (PLAY, ALICE)})
+    for path in ('', '@team', '.'):
+        with pytest.raises(RuntimeError, match=f'{command}: "path" names a file or folder inside .node-storage'):
+            await _ask(engine, command, correlationId='c1', path=path, value=1, mode='w', expires_in=60)
+
+
+# ==== fs_*: handles ==============================================================
+
+
+async def test_another_controls_handle_cannot_be_used(files):
+    engine = _Engine({'c1': (PLAY, ALICE), 'c2': (OTHER_PIPE, ALICE)})
     handle_id = (await _ask(engine, 'fs_open', correlationId='c1', path='a.txt', mode='w'))[0]['handle']
-    with pytest.raises(RuntimeError, match='another connection'):
-        await _ask(engine, 'fs_write', b'x', correlationId='c2', handle=handle_id)
-    await _ask(engine, 'fs_close', correlationId='c1', handle=handle_id, mode='w')
-
-
-async def test_one_teams_projects_never_share_a_handle(files):
-    # One team, one engine, two projects: two roots, so two handle owners
-    alpha = _control(owner_type='team', project_id='alpha')
-    beta = _control(owner_type='team', project_id='beta')
-    engine = _Engine({'c1': alpha, 'c2': beta})
-    handle_id = (await _ask(engine, 'fs_open', correlationId='c1', path='a.txt', mode='w'))[0]['handle']
-    with pytest.raises(RuntimeError, match='another connection'):
-        await _ask(engine, 'fs_write', b'x', correlationId='c2', handle=handle_id)
-    await _ask(engine, 'fs_close', correlationId='c1', handle=handle_id, mode='w')
-
-
-async def test_two_controls_of_one_project_never_share_a_handle(files):
-    # One owner, one project, one engine, one storage root: two controls (two
-    # configurations, which may declare different roots) own their handles apart
-    first = _control(owner_type='team', project_id='alpha')
-    second = _control(owner_type='team', project_id='alpha')
-    engine = _Engine({'c1': first, 'c2': second})
-    handle_id = (await _ask(engine, 'fs_open', correlationId='c1', path='a.txt', mode='w'))[0]['handle']
-    with pytest.raises(RuntimeError, match='another connection'):
+    with pytest.raises(RuntimeError, match=f'fs_write: {NOT_THIS_CALLS}'):
         await _ask(engine, 'fs_write', b'x', correlationId='c2', handle=handle_id)
     await _ask(engine, 'fs_close', correlationId='c1', handle=handle_id, mode='w')
 
 
 async def test_handles_close_with_the_engine(files):
-    engine = _Engine({'c1': ALICE})
+    engine = _Engine({'c1': (PLAY, ALICE)})
     await _ask(engine, 'fs_open', correlationId='c1', path='left-open.txt', mode='w')
     assert files._shared_write_locks
     await node_doors.release_engine(engine)
     assert not files._shared_write_locks and not files._shared_handles
 
 
-async def test_an_owner_with_no_tree_is_refused(files):
-    engine = _Engine({'c1': _control(userId='')})
-    with pytest.raises(RuntimeError, match='no owner'):
-        await _ask(engine, 'fs_stat', correlationId='c1', path='x')
+#: One public control that every caller of the publication shares, of any org (DA-6's setting)
+PUBLIC = _control(rung='public', owner_kind='org', userId='', caller_id='')
+
+#: The words a handle another call opened is refused with
+NOT_THIS_CALLS = 'this handle was not opened by this call'
 
 
-def _engine_ctx():
-    from ai.account.models import RequestContext
+async def test_a_handle_answers_only_the_binding_that_opened_it_on_one_shared_control(files):
+    # Doors Audit DA-6: Alice (org-1) and Bob (org-2) call one public
+    # publication on one engine and one control; neither another org's call
+    # nor Alice's own next call may read, write or close her call's handles
+    engine = _Engine({'c-alice': (PUBLIC, ALICE), 'c-bob': (PUBLIC, BOB), 'c-alice-2': (PUBLIC, ALICE)})
+    await _write(engine, 'c-alice', 'secret.txt', b'alice only')
+    read = (await _ask(engine, 'fs_open', correlationId='c-alice', path='secret.txt', mode='r'))[0]['handle']
+    write = (await _ask(engine, 'fs_open', correlationId='c-alice', path='draft.txt', mode='w'))[0]['handle']
+    for cid in ('c-bob', 'c-alice-2'):
+        with pytest.raises(RuntimeError, match=f'fs_read: {NOT_THIS_CALLS}'):
+            await _ask(engine, 'fs_read', correlationId=cid, handle=read)
+        with pytest.raises(RuntimeError, match=f'fs_write: {NOT_THIS_CALLS}'):
+            await _ask(engine, 'fs_write', b'not alice', correlationId=cid, handle=write)
+        with pytest.raises(RuntimeError, match=f'fs_close: {NOT_THIS_CALLS}'):
+            await _ask(engine, 'fs_close', correlationId=cid, handle=write, mode='w')
+        with pytest.raises(RuntimeError, match=f'fs_close: {NOT_THIS_CALLS}'):
+            await _ask(engine, 'fs_close', correlationId=cid, handle=read, mode='r')
 
-    return RequestContext.engine('user-1')
+    # Alice's call itself still reads, writes and closes through them
+    assert (await _ask(engine, 'fs_read', correlationId='c-alice', handle=read))[1] == b'alice only'
+    await _ask(engine, 'fs_write', b'mine', correlationId='c-alice', handle=write)
+    await _ask(engine, 'fs_close', correlationId='c-alice', handle=write, mode='w')
+    await _ask(engine, 'fs_close', correlationId='c-alice', handle=read, mode='r')
+    assert (files.disk / 'users/alice/files/.node-storage/draft.txt').read_bytes() == b'mine'
+    assert not files._shared_handles
 
 
-def _internal_ctx():
-    from ai.account.models import RequestContext
+async def test_a_bindings_handles_close_when_it_ends_and_no_other_bindings_do(files):
+    engine = _Engine({'c-alice': (PUBLIC, ALICE), 'c-bob': (PUBLIC, BOB)}, engine_id=11)
+    alice = (await _ask(engine, 'fs_open', correlationId='c-alice', path='a.txt', mode='w'))[0]['handle']
+    await _ask(engine, 'fs_write', b'kept', correlationId='c-alice', handle=alice)
+    bob = (await _ask(engine, 'fs_open', correlationId='c-bob', path='b.txt', mode='w'))[0]['handle']
 
-    return RequestContext.internal('test')
+    # Alice's call ends before its fs_close: her handle closes and what she wrote is discarded (a.txt was never
+    # there, and is not now), Bob's stays open
+    await node_doors.release_binding(engine, 'c-alice')
+    assert set(files._shared_handles) == {bob}
+    assert not (files.disk / 'users/alice/files/.node-storage/a.txt').exists()
+    with pytest.raises(RuntimeError, match='fs_write: Invalid handle'):
+        await _ask(engine, 'fs_write', b'x', correlationId='c-alice', handle=alice)
+
+    # A binding that opened nothing, or ended twice, is nothing to close; the engine's end closes the rest
+    await node_doors.release_binding(engine, 'c-alice')
+    await node_doors.release_binding(engine, 'never-opened')
+    await node_doors.release_engine(engine)
+    assert not files._shared_handles and not files._shared_write_locks
 
 
-# ==== TaskEngine.binding_control ==================================================
+async def test_an_open_still_waiting_on_the_backend_when_its_binding_ends_leaves_no_handle_open(files, monkeypatch):
+    # CodeRabbit on #3754: the handle is registered only after the backend's open returns, so a binding that ends
+    # while the open waits found nothing to close; the open now closes its own handle and says the call has ended
+    engine = _Engine({'c-alice': (PUBLIC, ALICE)}, engine_id=12)
+    parked, go = asyncio.Event(), asyncio.Event()
+    backend = files._store
+    original = backend.open_write
+
+    async def open_write(*args, **kwargs):
+        parked.set()
+        await go.wait()
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(backend, 'open_write', open_write)
+    opening = asyncio.ensure_future(_ask(engine, 'fs_open', correlationId='c-alice', path='late.txt', mode='w'))
+    await parked.wait()
+    await node_doors.release_binding(engine, 'c-alice')
+    go.set()
+    with pytest.raises(RuntimeError, match='fs_open: the call this open belongs to has ended'):
+        await opening
+    assert not files._shared_handles and not files._shared_write_locks
+
+    # The engine still knows the owner: its end is the backstop for anything a binding's end missed
+    assert any(conn.endswith(':c-alice') for conn in node_doors._engine_conns[12])
+    await node_doors.release_engine(engine)
+    assert 12 not in node_doors._engine_conns
+
+
+#: Where Alice's node storage is on disk, and the file the abandoned writes below aim at
+ALICE_DOC = 'users/alice/files/.node-storage/doc.txt'
+
+
+async def test_a_write_abandoned_when_its_binding_ends_leaves_the_files_old_content(files):
+    # A call that opened a file for write and ended (an exception, a cancel, a timeout) before its own fs_close:
+    # the binding's end discards the write, never commits it, so the user's file is not replaced by half of one
+    engine = _Engine({'c-alice': (PUBLIC, ALICE)}, engine_id=13)
+    await _write(engine, 'c-alice', 'doc.txt', b'the old content, whole')
+    handle_id = (await _ask(engine, 'fs_open', correlationId='c-alice', path='doc.txt', mode='w'))[0]['handle']
+    await _ask(engine, 'fs_write', b'half of the n', correlationId='c-alice', handle=handle_id)
+
+    await node_doors.release_binding(engine, 'c-alice')
+    assert (files.disk / ALICE_DOC).read_bytes() == b'the old content, whole'
+    assert _on_disk(files) == [ALICE_DOC]
+    assert not files._shared_handles and not files._shared_write_locks
+    await node_doors.release_engine(engine)
+
+
+async def test_a_write_abandoned_when_its_engine_ends_leaves_the_files_old_content(files):
+    # The same at the engine's end (a node that died mid-write, its binding never ended on its own)
+    engine = _Engine({'c-alice': (PUBLIC, ALICE)}, engine_id=14)
+    await _write(engine, 'c-alice', 'doc.txt', b'the old content, whole')
+    handle_id = (await _ask(engine, 'fs_open', correlationId='c-alice', path='doc.txt', mode='w'))[0]['handle']
+    await _ask(engine, 'fs_write', b'half of the n', correlationId='c-alice', handle=handle_id)
+
+    await node_doors.release_engine(engine)
+    assert (files.disk / ALICE_DOC).read_bytes() == b'the old content, whole'
+    assert _on_disk(files) == [ALICE_DOC]
+    assert not files._shared_handles and not files._shared_write_locks
+
+
+async def test_a_late_open_for_write_no_longer_truncates_the_existing_file(files, monkeypatch):
+    # The late open of test_an_open_still_waiting_on_the_backend_when_its_binding_ends_leaves_no_handle_open, on a
+    # file that exists: the open closes its own handle, discarded, so the file keeps its content
+    engine = _Engine({'c-alice': (PUBLIC, ALICE)}, engine_id=15)
+    await _write(engine, 'c-alice', 'doc.txt', b'the old content, whole')
+    parked, go = asyncio.Event(), asyncio.Event()
+    backend = files._store
+    original = backend.open_write
+
+    async def open_write(*args, **kwargs):
+        parked.set()
+        await go.wait()
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(backend, 'open_write', open_write)
+    opening = asyncio.ensure_future(_ask(engine, 'fs_open', correlationId='c-alice', path='doc.txt', mode='w'))
+    await parked.wait()
+    await node_doors.release_binding(engine, 'c-alice')
+    go.set()
+    with pytest.raises(RuntimeError, match='fs_open: the call this open belongs to has ended'):
+        await opening
+    assert (files.disk / ALICE_DOC).read_bytes() == b'the old content, whole'
+    assert _on_disk(files) == [ALICE_DOC]
+    assert not files._shared_handles and not files._shared_write_locks
+    await node_doors.release_engine(engine)
+
+
+# ==== fs_discard: a write the node gives up on ===================================
+
+
+@pytest.fixture(params=['filesystem', 'memory'])
+def any_files(request, monkeypatch):
+    """The server's file store over each backend a node's write lands on: a filesystem directory, and memory."""
+    if request.param == 'filesystem':
+        yield request.getfixturevalue('files')
+        return
+    store = Store(MemoryStore())
+    monkeypatch.setattr(Store, 'instance', classmethod(lambda cls: store))
+    yield store
+
+
+async def _node_write(engine, cid, path, data, fail_at_write=None):
+    """
+    ``self.files.write`` run as a node runs it: rocketlib's door on a worker thread, each request answered by the
+    server's real dispatch on this loop, four bytes a chunk.
+
+    Args:
+        engine: The engine the node runs in.
+        cid: The node's binding.
+        path: The file.
+        data: Its bytes.
+        fail_at_write: The fs_write (counted from 1) the channel loses before it reaches the server; None for none.
+    """
+    loop = asyncio.get_running_loop()
+    writes = []
+
+    def send(command, arguments, payload):
+        """The data channel: one request through the server's dispatch, answered back on the node's thread."""
+        if command == 'fs_write':
+            writes.append(payload)
+            if len(writes) == fail_at_write:
+                raise ConnectionError('the data channel was lost')
+        return asyncio.run_coroutine_threadsafe(_ask(engine, command, payload, **arguments), loop).result()
+
+    setNodeChannel(send, chunk=4)
+    try:
+        await asyncio.to_thread(NodeFiles(cid).write, path, data)
+    finally:
+        setNodeChannel(None)
+
+
+async def test_fs_discard_leaves_the_files_old_content(any_files):
+    engine = _Engine({'c-alice': (PUBLIC, ALICE)}, engine_id=16)
+    await _write(engine, 'c-alice', 'doc.txt', b'the old content, whole')
+    handle_id = (await _ask(engine, 'fs_open', correlationId='c-alice', path='doc.txt', mode='w'))[0]['handle']
+    await _ask(engine, 'fs_write', b'half of the n', correlationId='c-alice', handle=handle_id)
+
+    # Discarded: the old content stands, the handle and its write lock are gone
+    assert (await _ask(engine, 'fs_discard', correlationId='c-alice', handle=handle_id))[0] == {}
+    assert await any_files._store.read_bytes(ALICE_DOC) == b'the old content, whole'
+    assert not any_files._shared_handles and not any_files._shared_write_locks
+    with pytest.raises(RuntimeError, match='fs_discard: Invalid handle'):
+        await _ask(engine, 'fs_discard', correlationId='c-alice', handle=handle_id)
+    await node_doors.release_engine(engine)
+
+
+async def test_only_the_binding_that_opened_a_write_handle_may_discard_it(files):
+    # DA-6 for fs_discard: Bob's call (another org) and Alice's own next call are refused, and Alice's write survives
+    engine = _Engine({'c-alice': (PUBLIC, ALICE), 'c-bob': (PUBLIC, BOB), 'c-alice-2': (PUBLIC, ALICE)}, engine_id=17)
+    await _write(engine, 'c-alice', 'doc.txt', b'the old content, whole')
+    handle_id = (await _ask(engine, 'fs_open', correlationId='c-alice', path='doc.txt', mode='w'))[0]['handle']
+    await _ask(engine, 'fs_write', b'the new one', correlationId='c-alice', handle=handle_id)
+    for cid in ('c-bob', 'c-alice-2'):
+        with pytest.raises(RuntimeError, match=f'fs_discard: {NOT_THIS_CALLS}'):
+            await _ask(engine, 'fs_discard', correlationId=cid, handle=handle_id)
+
+    # The handle is still Alice's, and her close commits it
+    await _ask(engine, 'fs_close', correlationId='c-alice', handle=handle_id, mode='w')
+    assert (files.disk / ALICE_DOC).read_bytes() == b'the new one'
+    await node_doors.release_engine(engine)
+
+
+async def test_fs_discard_of_a_read_handle_is_refused_and_leaves_it_open(files):
+    # A read handle has nothing to discard: the refusal names the mode, and the handle still reads and closes
+    engine = _Engine({'c-alice': (PUBLIC, ALICE)}, engine_id=18)
+    await _write(engine, 'c-alice', 'doc.txt', b'abc')
+    opened = (await _ask(engine, 'fs_open', correlationId='c-alice', path='doc.txt', mode='r'))[0]
+    with pytest.raises(RuntimeError, match='fs_discard: Wrong handle mode: expected w, got r'):
+        await _ask(engine, 'fs_discard', correlationId='c-alice', handle=opened['handle'])
+    assert (await _ask(engine, 'fs_read', correlationId='c-alice', handle=opened['handle']))[1] == b'abc'
+    await _ask(engine, 'fs_close', correlationId='c-alice', handle=opened['handle'], mode='r')
+    assert not files._shared_handles
+    await node_doors.release_engine(engine)
+
+
+async def test_a_node_write_that_fails_partway_keeps_the_files_old_content(any_files):
+    # End to end: rocketlib's self.files.write loses its channel at the second chunk; it discards the handle, never
+    # commits it, and the node sees its own failure
+    engine = _Engine({'c-alice': (PUBLIC, ALICE)}, engine_id=19)
+    await _write(engine, 'c-alice', 'doc.txt', b'the old content, whole')
+    with pytest.raises(DoorError, match='the data channel was lost'):
+        await _node_write(engine, 'c-alice', 'doc.txt', b'0123456789abcdef', fail_at_write=2)
+    assert await any_files._store.read_bytes(ALICE_DOC) == b'the old content, whole'
+    assert not any_files._shared_handles and not any_files._shared_write_locks
+    await node_doors.release_engine(engine)
+
+
+async def test_a_node_write_that_completes_still_commits(any_files):
+    engine = _Engine({'c-alice': (PUBLIC, ALICE)}, engine_id=20)
+    await _write(engine, 'c-alice', 'doc.txt', b'the old content, whole')
+    await _node_write(engine, 'c-alice', 'doc.txt', b'0123456789abcdef')
+    assert await any_files._store.read_bytes(ALICE_DOC) == b'0123456789abcdef'
+    assert not any_files._shared_handles and not any_files._shared_write_locks
+    await node_doors.release_engine(engine)
+
+
+async def test_a_close_answered_timeout_while_its_commit_runs_keeps_the_handle_until_the_commit_ends(monkeypatch):
+    # fs_close outlives its deadline (node_doors._OUTLIVES_DEADLINE): the node is told timeout while the commit runs
+    # on; its next request on the handle waits for the commit (FileHandle.lock) and then finds the handle closed
+    store = Store(MemoryStore())
+    monkeypatch.setattr(Store, 'instance', classmethod(lambda cls: store))
+    engine = _Engine({'c-alice': (PUBLIC, ALICE)}, engine_id=21)
+    await _write(engine, 'c-alice', 'doc.txt', b'the old content, whole')
+    handle_id = (await _ask(engine, 'fs_open', correlationId='c-alice', path='doc.txt', mode='w'))[0]['handle']
+    await _ask(engine, 'fs_write', b'the new content', correlationId='c-alice', handle=handle_id)
+
+    # The backend's commit stalls past the deadline
+    entered, release = asyncio.Event(), asyncio.Event()
+    real_close = store._store.close_write
+
+    async def stalled(*args):
+        entered.set()
+        await release.wait()
+        return await real_close(*args)
+
+    monkeypatch.setattr(store._store, 'close_write', stalled)
+    monkeypatch.setattr(task_channel, 'CONST_CHANNEL_HANDLER_TIMEOUT', 0.2)
+
+    # 1. Answered timeout at the deadline; the commit runs on, holding the handle and its path
+    with pytest.raises(RuntimeError, match='^timeout$'):
+        await _ask(engine, 'fs_close', correlationId='c-alice', handle=handle_id, mode='w')
+    assert entered.is_set() and handle_id in store._shared_handles and store._shared_write_locks
+    assert len(task_channel._outliving[engine]) == 1
+    with pytest.raises(RuntimeError, match='already open for writing'):
+        await _ask(engine, 'fs_open', correlationId='c-alice', path='doc.txt', mode='w')
+
+    # 2. A write on the same handle waits for the commit, then is refused: the handle is closed
+    writing = asyncio.ensure_future(_ask(engine, 'fs_write', b' and more', correlationId='c-alice', handle=handle_id))
+    await asyncio.sleep(0.05)
+    assert not writing.done()
+    release.set()
+    with pytest.raises(RuntimeError, match='fs_write: Handle already closed'):
+        await writing
+
+    # 3. The commit landed whole and nothing after it; the handle, its path and the outliving count are free
+    assert await store._store.read_bytes(ALICE_DOC) == b'the new content'
+    assert not store._shared_handles and not store._shared_write_locks
+    assert not task_channel._outliving[engine]
+    await node_doors.release_engine(engine)
+
+
+def test_only_the_handle_commands_that_run_to_their_end_outlive_their_deadline():
+    # Every other channel command keeps the default: answered once its handler has ended
+    outliving = {name for name, command in task_channel._commands.items() if command.outlives_deadline}
+    assert outliving == {'fs_write', 'fs_close', 'fs_discard'}
+
+
+async def test_a_lock_token_of_one_binding_is_nothing_to_another_orgs_binding_on_one_control(state):
+    # The lease is the physical key's, and each org's call resolves its own
+    # key: Alice's token neither releases nor writes under Bob's lock, nor his hers
+    engine = _Engine({'c-alice': (PUBLIC, ALICE), 'c-bob': (PUBLIC, BOB)})
+    alice = (await _ask(engine, 'state.lock', correlationId='c-alice', key='k'))[0]
+    assert alice['acquired']
+    assert (await _ask(engine, 'state.unlock', correlationId='c-bob', key='k', token=alice['token']))[0] == {
+        'released': False
+    }
+    bob = (await _ask(engine, 'state.lock', correlationId='c-bob', key='k'))[0]
+    assert bob['acquired']
+    with pytest.raises(RuntimeError, match='lock on this key was lost'):
+        await _ask(engine, 'state.put', correlationId='c-bob', key='k', value='not bob', token=alice['token'])
+    assert (await _ask(engine, 'state.unlock', correlationId='c-alice', key='k', token=bob['token']))[0] == {
+        'released': False
+    }
+    assert (await _ask(engine, 'state.lock', correlationId='c-alice', key='k'))[0]['acquired'] is False
+    assert (await _ask(engine, 'state.unlock', correlationId='c-alice', key='k', token=alice['token']))[0] == {
+        'released': True
+    }
+    assert (await _ask(engine, 'state.get', correlationId='c-bob', key='k'))[0] == {'found': False}
+
+
+async def test_a_link_is_a_bearer_link_to_one_file_of_the_calling_bindings_scope_for_an_hour_at_most(
+    files, monkeypatch
+):
+    # fs_geturl's link is a BEARER link: whoever holds it fetches the one file
+    # it names until it expires, with no session. What bounds it: it names
+    # exactly one file, resolved in the scope of the binding that asked (a
+    # binding never mints a link into another caller's folder), and it lives
+    # at most an hour whatever the node asks. A node that keeps a link minted
+    # in Alice's call holds no more than the bytes it could already read in
+    # that call; no door can take back what a node has read.
+    import jwt
+
+    monkeypatch.setenv('RR_BASE_URL', 'https://rr.example')
+    monkeypatch.setenv('RR_SIGNING_KEY', 'test-signing-key-of-thirty-two-bytes')
+    engine = _Engine({'c-alice': (PUBLIC, ALICE), 'c-bob': (PUBLIC, BOB)})
+    await _write(engine, 'c-alice', 'report.txt', b'alice')
+
+    def claim_of(url):
+        assert url.startswith('https://rr.example/task/fetch?token=')
+        return jwt.decode(url.split('token=', 1)[1], 'test-signing-key-of-thirty-two-bytes', algorithms=['HS256'])
+
+    before = int(time.time())
+    alice = claim_of(
+        (await _ask(engine, 'fs_geturl', correlationId='c-alice', path='report.txt', expires_in=86400))[0]['url']
+    )
+    assert alice['path'].replace('\\', '/').endswith('users/alice/files/.node-storage/report.txt')
+    assert before + 3600 <= alice['exp'] <= int(time.time()) + 3600
+
+    # Bob's call naming the same path is linked to his own folder, never Alice's file
+    bob = claim_of((await _ask(engine, 'fs_geturl', correlationId='c-bob', path='report.txt', expires_in=60))[0]['url'])
+    assert bob['path'].replace('\\', '/').endswith('users/bob/files/.node-storage/report.txt')
+    assert bob['exp'] <= int(time.time()) + 60
+
+
+async def test_an_ended_binding_closes_its_handles_through_the_engine(monkeypatch):
+    # TaskEngine.end_binding hands the binding to node_doors.release_binding on the running loop
+    released = []
+
+    async def release_binding(task, correlation_id):
+        released.append((task, correlation_id))
+
+    monkeypatch.setattr(node_doors, 'release_binding', release_binding)
+    engine = _task_engine(['c-play'])
+    engine.admit_binding('cid-alice', 'c-play', ALICE)
+    engine.end_binding('cid-alice')
+    await asyncio.sleep(0)
+    assert released == [(engine, 'cid-alice')]
+
+
+def test_a_binding_ended_with_no_loop_running_leaves_its_handles_to_the_engines_end():
+    engine = _task_engine(['c-play'])
+    engine.admit_binding('cid-alice', 'c-play', ALICE)
+    engine.end_binding('cid-alice')
+    assert engine.binding_control('cid-alice') is None
+
+
+async def test_a_run_with_no_owner_is_refused(files):
+    engine = _Engine({'': (_control(userId='', caller_id='', env_team=''), None)})
+    with pytest.raises(RuntimeError, match='fs_stat: the unscoped door: no user'):
+        await _ask(engine, 'fs_stat', path='x')
+
+
+# ==== TaskEngine: the binding's control and caller ===============================
 
 
 def _task_engine(holds, shared=False):
-    """A TaskEngine with only what binding_control reads, ``__init__`` bypassed."""
-    controls = {'c-alice': ALICE, 'c-bob': BOB}
+    """A TaskEngine with only what binding_control and binding_caller read, ``__init__`` bypassed."""
+    controls = {'c-play': PLAY, 'c-team': TEAM_PUB}
 
     def control_by_key(key):
         if key not in controls:
@@ -591,38 +1075,41 @@ def _task_engine(holds, shared=False):
     engine.shared = shared
     engine._holds = {key: 0 for key in holds}
     engine._bindings = {}
+    engine._task_metrics = None
     return engine
 
 
-def test_an_admitted_binding_is_its_controls_from_before_its_first_frame():
-    # Recorded before the open is forwarded: nothing about the engine's own
-    # answer is needed, so an open's callbacks and a standalone tool call reach
-    # their owner on a shared engine with several holders
-    engine = _task_engine(['c-alice', 'c-bob'], shared=True)
-    engine.admit_binding('cid-bob', 'c-bob')
-    assert engine.binding_control('cid-bob') is BOB
+def test_an_admitted_binding_is_its_controls_and_its_callers_from_before_its_first_frame():
+    # Recorded before the open is forwarded: a shared engine with several
+    # holders names each binding's control and caller
+    engine = _task_engine(['c-play', 'c-team'], shared=True)
+    engine.admit_binding('cid-carol', 'c-team', CAROL)
+    engine.admit_binding('cid-alice', 'c-team', ALICE)
+    assert engine.binding_control('cid-carol') is TEAM_PUB and engine.binding_caller('cid-carol') is CAROL
+    assert engine.binding_caller('cid-alice') is ALICE
+    assert engine.bindings_of('c-team') == 2
 
 
 def test_an_ended_or_unknown_binding_is_nobodys():
     # Even on a private engine one control holds: a named binding the server
     # never admitted, or one that ended, never falls back to the holder
-    engine = _task_engine(['c-alice'])
-    engine.admit_binding('cid-alice', 'c-alice')
+    engine = _task_engine(['c-play'])
+    engine.admit_binding('cid-alice', 'c-play', ALICE)
     engine.end_binding('cid-alice')
-    assert engine.binding_control('cid-alice') is None
-    assert engine.binding_control('guessed') is None
-    assert engine.binding_control(5) is None
+    for cid in ('cid-alice', 'guessed', 5):
+        assert engine.binding_control(cid) is None and engine.binding_caller(cid) is None
 
 
-def test_engine_level_work_is_the_one_holders_on_a_private_engine_only():
-    assert _task_engine(['c-alice']).binding_control('') is ALICE
-    assert _task_engine(['c-alice']).binding_control(None) is ALICE
-    assert _task_engine(['c-alice', 'c-bob']).binding_control('') is None
-    assert _task_engine(['c-alice'], shared=True).binding_control('') is None
+def test_engine_level_work_is_the_one_holders_and_has_no_caller():
+    assert _task_engine(['c-play']).binding_control('') is PLAY
+    assert _task_engine(['c-play']).binding_control(None) is PLAY
+    assert _task_engine(['c-play']).binding_caller('') is None
+    assert _task_engine(['c-play', 'c-team']).binding_control('') is None
+    assert _task_engine(['c-play'], shared=True).binding_control('') is None
     assert _task_engine([]).binding_control('') is None
 
 
 def test_a_binding_whose_control_is_gone_has_no_owner():
-    engine = _task_engine(['c-alice'], shared=True)
-    engine.admit_binding('cid', 'c-gone')
+    engine = _task_engine(['c-play'], shared=True)
+    engine.admit_binding('cid', 'c-gone', ALICE)
     assert engine.binding_control('cid') is None

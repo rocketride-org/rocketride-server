@@ -82,6 +82,11 @@ class IInstance(IInstanceBase):
     # This call's run options, read from its settings on first use (see _run_options)
     _call_options: SimpleNamespace | None = None
 
+    # True while the object holds lane input no flush has sent. open() sets it, so an
+    # object's first flush triggers the workflow even when no input arrived, as the
+    # node always did
+    _unflushed: bool = True
+
     def beginInstance(self) -> None:
         """Reset the preflight flag and create the lane input buffers."""
         self._preflight_done = False
@@ -454,10 +459,14 @@ class IInstance(IInstanceBase):
 
     def open(self, object: Entry):
         """Reset the per-object input accumulators."""
+        # Nothing collected or in flight yet for the new object
         self._text_parts = []
         self._documents = []
         self._binary = []
         self._avi_buffers = {}
+
+        # The object's first flush is owed, even if no input arrives
+        self._unflushed = True
 
     # The engine forwards a handler's raw input unless preventDefault() raises, so each handler ends with it.
 
@@ -467,8 +476,10 @@ class IInstance(IInstanceBase):
         Args:
             text: A chunk of text from the text lane.
         """
+        # Keep non-empty text for the next flush, which owes the workflow a run for it
         if text:
             self._text_parts.append(text)
+            self._unflushed = True
         return self.preventDefault()
 
     def writeDocuments(self, documents):
@@ -477,8 +488,10 @@ class IInstance(IInstanceBase):
         Args:
             documents: The documents from the documents lane.
         """
+        # Every document is input, and owes a flush
         for doc in documents or []:
             self._documents.append({'content': getattr(doc, 'page_content', '') or '', 'metadata': _doc_metadata(doc)})
+            self._unflushed = True
         return self.preventDefault()
 
     def writeQuestions(self, question):
@@ -487,10 +500,12 @@ class IInstance(IInstanceBase):
         Args:
             question: The question from the questions lane.
         """
+        # The question's prompt text is the input; non-empty text owes a flush
         getter = getattr(question, 'getPrompt', None)
         value = (getter() if callable(getter) else str(question)) or ''
         if value:
             self._text_parts.append(value)
+            self._unflushed = True
         return self.preventDefault()
 
     def writeImage(self, action, mimeType, buffer=b''):
@@ -529,8 +544,10 @@ class IInstance(IInstanceBase):
     def _avi(self, kind: str, action, mimeType: str, buffer: bytes) -> None:
         """Reassemble a chunked binary lane into one complete (mime, bytes) item."""
         if action == AVI_ACTION.BEGIN:
+            # A new stream on the lane starts an empty buffer
             self._avi_buffers[kind] = {'mime': mimeType or 'application/octet-stream', 'buf': bytearray()}
         elif action == AVI_ACTION.WRITE:
+            # Append the chunk, refusing a stream n8n would refuse for its size
             slot = self._avi_buffers.setdefault(
                 kind, {'mime': mimeType or 'application/octet-stream', 'buf': bytearray()}
             )
@@ -544,7 +561,9 @@ class IInstance(IInstanceBase):
         elif action == AVI_ACTION.END:
             slot = self._avi_buffers.pop(kind, None)
             if slot is not None:
+                # A completed stream is input, and owes a flush
                 self._binary.append({'kind': kind, 'mime': slot['mime'], 'data': bytes(slot['buf'])})
+                self._unflushed = True
 
     def _build_payload(self) -> Dict[str, Any]:
         """Assemble the n8n request body from accumulated lane input.
@@ -591,17 +610,36 @@ class IInstance(IInstanceBase):
         elif self.instance.hasListener('text'):
             self.instance.writeText(f'[binary {mime or "application/octet-stream"}, {len(data)} bytes]')
 
-    def closing(self):
-        """Trigger the configured workflow with the accumulated input and emit the result."""
+    def flush(self):
+        """Trigger the configured workflow with the input accumulated since the last flush and emit the result.
+
+        A flush may run more than once per object: each one sends only what
+        arrived after the previous one, and one with nothing new triggers
+        nothing and emits nothing. A binary stream still arriving is not part of
+        a flush: it completes into the next one.
+        """
+        # Nothing arrived since the last flush: the workflow already ran on it
+        if not self._unflushed:
+            return
+
+        # Build the request from what was gathered, then start the next batch
+        # empty, so the same input never triggers the workflow twice
+        binary = bool(self._binary)
+        request = self._build_multipart() if binary else self._build_payload()
+        self._text_parts, self._documents, self._binary = [], [], []
+        self._unflushed = False
+
+        # A pipeline step without a workflow is misconfigured, input or not
         workflow = self._run_options().default_workflow
         if not workflow:
             raise ValueError('tool_n8n pipeline step: no workflow configured — set the Workflow (webhook path) field.')
 
-        if self._binary:
-            fields, files = self._build_multipart()
+        # Binary input goes as a multipart upload, everything else as one JSON body
+        if binary:
+            fields, files = request
             result = self._run_webhook(workflow, fields, test_mode=False, files=files)
         else:
-            result = self._run_webhook(workflow, self._build_payload(), test_mode=False)
+            result = self._run_webhook(workflow, request, test_mode=False)
 
         # `result['result']` is the workflow's response (sync) or the polled
         # execution (async); None when n8n only acked (no Respond-to-Webhook node).
@@ -615,6 +653,7 @@ class IInstance(IInstanceBase):
             value if isinstance(value, str) else json.dumps(value if value is not None else result, ensure_ascii=False)
         )
 
+        # The result goes to each connected lane, in its shape
         if self.instance.hasListener('text'):
             self.instance.writeText(text)
         if self.instance.hasListener('answers'):

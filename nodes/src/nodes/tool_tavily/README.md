@@ -22,7 +22,7 @@ Optional arguments are `max_results` (1–20), `search_depth` (`basic` or `advan
 
 ## Configuration
 
-Set the API key, then use the defaults as a sensible baseline. Call-level arguments override the configured result count, depth, and topic when a specific question needs a different search.
+Choose a Tavily connection for the node, then use the defaults as a sensible baseline. Call-level arguments override the configured result count, depth, and topic when a specific question needs a different search.
 
 ### Max Results
 
@@ -34,7 +34,22 @@ The configured count must be 1–20 and defaults to 5. Increase it when the agen
 
 ## Authentication
 
-Set `apikey` to a Tavily API key. An empty key prevents the node from performing a search.
+The node has no `apikey` field and holds no key. Its service declares a `tavily`
+credential, so the key is the one held by an **Agent Connections** connection of the
+Tavily type: add one in Settings → Agent Connections with your Tavily API key, then
+choose it for the node (for yourself, your team or the workspace). The node reaches
+Tavily through the egress proxy, which writes the connection's key into the
+`authorization` header (`Bearer <key>`) of each search; the node's requests carry no
+key, and `ROCKETRIDE_TAVILY_KEY` is not read. A pipeline started with no connection
+chosen for the node is refused with `TASK_AUTH_REQUIRED` naming the node ("no
+connection chosen"). A pipe saved before connections existed still opens: the `apikey`
+it stored is dropped when it is converted.
+
+Each search attempt has a 30-second timeout; timeouts, connection errors, 429 and 5xx
+responses are retried (four attempts in all, with exponential waits). A redirect is not
+followed: a 3xx from Tavily comes back as a failed search.
+
+A request the egress proxy refuses itself (a path or method the connection does not allow, a private address the server does not reach) fails as `Tavily request refused by the egress proxy: <reason>`, the proxy's own sentence, which names the connection's type and what was refused, never the key or the proxy's address. Any other failure is the provider's.
 
 ## Upstream docs
 
@@ -47,14 +62,13 @@ Set `apikey` to a Tavily API key. An empty key prevents the node from performing
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `tool_tavily.apikey` | `string` | **API Key**<br/>Tavily API key (from https://tavily.com) | `""` |
-| `tool_tavily.maxResults` | `integer` | **Max Results**<br/>Maximum number of search results to return (1-20) | `5` |
-| `tool_tavily.searchDepth` | `string` | **Search Depth**<br/>Tavily search depth | `"advanced"` |
-| `tool_tavily.topic` | `string` | **Topic**<br/>Search topic category | `"general"` |
+| `maxResults` | `integer` | **Max Results**<br/>Maximum number of search results to return (1-20) | `5` |
+| `searchDepth` | `string` | **Search Depth**<br/>Tavily search depth | `"advanced"` |
+| `topic` | `string` | **Topic**<br/>Search topic category | `"general"` |
 
 ## Dependencies
 
-- `requests`
+- `httpx`
 
 ## Source
 

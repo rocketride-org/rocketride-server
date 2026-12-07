@@ -135,6 +135,9 @@ class Fetcher:
     # allow-list is matched against that form and that same string is sent,
     # because ``requests`` removes ``.`` / ``..`` before sending.
     canonicalize: Optional[Callable[[str], str]] = None
+    # The node's ``self.process``: starts the DNS-lookup and watchdog threads,
+    # so their CPU is charged to the request that fetches.
+    process: Any = None
 
     def __post_init__(self) -> None:
         self._lock = threading.Lock()
@@ -162,7 +165,7 @@ class Fetcher:
         try:
             if deadline is None:
                 return self.resolve_url(url)
-            return _call_within(self.resolve_url, url, self._remaining(deadline, url))
+            return _call_within(self.resolve_url, url, self._remaining(deadline, url), process=self.process)
         except TimeoutError as e:
             raise self._timeout_error(url) from e
         except ValueError as e:
@@ -272,12 +275,12 @@ class Fetcher:
         """
         session = self.open_session(addresses)
         timed_out = threading.Event()
-        watchdog = _arm_watchdog(session, timeout, timed_out)
+        cancel_watchdog = _arm_watchdog(session, timeout, timed_out, process=self.process)
         try:
             yield session, timed_out
         finally:
-            if watchdog is not None:
-                watchdog.cancel()
+            if cancel_watchdog is not None:
+                cancel_watchdog.set()
             session.close()
 
     def _send(
@@ -378,7 +381,7 @@ def _redirect_step(
     return target, method, json_body, headers
 
 
-def _call_within(function: Callable[[str], Any], argument: str, seconds: float) -> Any:
+def _call_within(function: Callable[[str], Any], argument: str, seconds: float, *, process: Any) -> Any:
     """Run ``function(argument)`` on a daemon thread; raise ``TimeoutError`` if it takes longer than ``seconds``."""
     outcome: Dict[str, Any] = {}
 
@@ -388,8 +391,7 @@ def _call_within(function: Callable[[str], Any], argument: str, seconds: float) 
         except BaseException as e:  # re-raised on the calling thread
             outcome['error'] = e
 
-    worker = threading.Thread(target=run, daemon=True)
-    worker.start()
+    worker = process.thread(run, daemon=True)
     worker.join(seconds)
     if worker.is_alive():
         raise TimeoutError
@@ -398,7 +400,9 @@ def _call_within(function: Callable[[str], Any], argument: str, seconds: float) 
     return outcome['value']
 
 
-def _arm_watchdog(session: Any, seconds: float, timed_out: threading.Event) -> Optional[threading.Timer]:
+def _arm_watchdog(
+    session: Any, seconds: float, timed_out: threading.Event, *, process: Any
+) -> Optional[threading.Event]:
     """Abort the hop when its share of the deadline runs out.
 
     A per-socket timeout restarts with every byte, so a server sending its
@@ -406,20 +410,22 @@ def _arm_watchdog(session: Any, seconds: float, timed_out: threading.Event) -> O
     open indefinitely. The timer covers the whole hop instead: when it fires
     it sets ``timed_out`` and calls ``session.abort()`` (``pinned_session``
     provides it), which shuts the sockets down and ends the blocked read.
-    A session without ``abort`` gets no watchdog.
+    A session without ``abort`` gets no watchdog. Returns the event that
+    cancels the watchdog when set.
     """
     abort = getattr(session, 'abort', None)
     if abort is None:
         return None
+    cancelled = threading.Event()
 
     def fire() -> None:
-        timed_out.set()
-        abort()
+        # A timer's wait: a cancel before ``seconds`` have passed ends it without firing
+        if not cancelled.wait(seconds):
+            timed_out.set()
+            abort()
 
-    watchdog = threading.Timer(seconds, fire)
-    watchdog.daemon = True
-    watchdog.start()
-    return watchdog
+    process.thread(fire, daemon=True)
+    return cancelled
 
 
 def compile_patterns(raw: Any) -> List[re.Pattern]:

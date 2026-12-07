@@ -41,9 +41,12 @@ class Chat(ChatBase):
     _llm: ChatOpenAI
     _serverbase: str = ''
 
-    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any]):
+    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any], process: Any):
         """Initialize the Ollama Vision chat instance."""
         super().__init__(provider, connConfig, bag)
+
+        # The IGlobal's self.process: each request's inference thread is started through it
+        self._process = process
 
         config = self._config
 
@@ -148,10 +151,7 @@ class Chat(ChatBase):
                     except Exception as e:
                         exc[0] = e
 
-                import threading
-
-                t = threading.Thread(target=_invoke, daemon=True)
-                t.start()
+                t = self._process.thread(_invoke, daemon=True)
                 t.join(timeout=hard_timeout)
                 if t.is_alive():
                     warning(

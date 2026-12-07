@@ -92,7 +92,9 @@ def _client(monkeypatch, apps=(HOME,), servable=(7,), pin=PIN, pipe_servable=(4,
             capture.append(token)
         return list(apps)
 
-    async def fake_version_dirs_for(token: str, kind: str, artifact_id: str, want: int | None = None) -> dict:
+    async def fake_version_dirs_for(
+        token: str, kind: str, artifact_id: str, want: int | None = None, path: str | None = None
+    ) -> dict:
         versions = servable if kind == 'app' else pipe_servable
         return {version: f'{kind}/{artifact_id}/v{version}/dir' for version in versions}
 
@@ -302,3 +304,86 @@ def test_apps_session_is_gone(monkeypatch):
     assert client.post('/apps/session', headers={'Authorization': 'Bearer tok'}).status_code == 405
     assert client.get('/apps/session').status_code == 404
     assert not hasattr(shell_mod, 'apps_session') and not hasattr(shell_mod, 'apps_static')
+
+
+# =============================================================================
+# R303 — an app's pipes folder, beside its bundle on disk, is never served
+# =============================================================================
+
+#: A platform app's pipe: on disk in static/apps/<id>.source/, and in a seeded version's source/ tree
+SOURCE_PIPE = b'{"pipeline": {"project_id": "home-pipe", "components": []}}'
+
+#: What the fake shell build's SPA document holds
+SHELL_INDEX = b'<html>shell</html>'
+
+
+def _source_folder_client(tmp_path, monkeypatch):
+    """The artifact routes plus the shell route over an engine whose static tree holds the app's .source folder.
+
+    The store holds the seeded version's dist/ and, beside it, the source/
+    tree the seed writes the pipe into; only ``rocketride.home`` has a
+    registry version, as on a real engine (no row is named ``*.source``).
+    """
+    static = tmp_path / 'static'
+    (static / 'shell').mkdir(parents=True)
+    (static / 'shell' / 'index.html').write_bytes(SHELL_INDEX)
+    (static / 'apps' / 'rocketride.home').mkdir(parents=True)
+    (static / 'apps' / 'rocketride.home' / 'remoteEntry.js').write_bytes(b'export {}')
+    (static / 'apps' / 'rocketride.home.source').mkdir(parents=True)
+    (static / 'apps' / 'rocketride.home.source' / 'SQL.pipe').write_bytes(SOURCE_PIPE)
+    monkeypatch.setattr(shell_mod, '_root_dir', str(tmp_path))
+    monkeypatch.setattr(shell_mod, '_shell_root', str(static / 'shell'))
+
+    client = _client(
+        monkeypatch,
+        files={
+            'app/rocketride.home/v7/dir/remoteEntry.js': b'export {}',
+            'app/rocketride.home/v7/source/SQL.pipe': SOURCE_PIPE,
+        },
+    )
+
+    async def registered_only(token, kind, artifact_id, want=None, path=None):
+        return {7: f'app/{artifact_id}/v7/dir'} if (kind, artifact_id) == ('app', 'rocketride.home') else {}
+
+    monkeypatch.setattr(shell_mod, '_version_dirs_for', registered_only)
+    client.app.add_api_route('/shell/{file_path:path}', shell_mod.shell_static, methods=['GET'])
+    return client
+
+
+@pytest.mark.parametrize(
+    'url',
+    [
+        # The folder named as if it were an app, versioned, unversioned and bare
+        '/apps/rocketride.home.source/SQL.pipe',
+        '/apps/rocketride.home.source/v7/SQL.pipe',
+        '/apps/rocketride.home.source',
+        # Walking out of the version's dist/ into its source/ tree, or to the folder on disk
+        '/apps/rocketride.home/v7/%2e%2e/source/SQL.pipe',
+        '/apps/rocketride.home/v7/..%2Fsource%2FSQL.pipe',
+        '/apps/rocketride.home/v7/%2e%2e/%2e%2e/rocketride.home.source/SQL.pipe',
+        '/apps/rocketride.home/%2e%2e/rocketride.home.source/SQL.pipe',
+        '/apps/%2e%2e/rocketride.home.source/SQL.pipe',
+    ],
+)
+def test_the_apps_route_never_serves_an_apps_pipes(tmp_path, monkeypatch, url):
+    """The pipes folder beside the bundle (and a version's source/ tree) is the one 404, whatever the spelling."""
+    client = _source_folder_client(tmp_path, monkeypatch)
+
+    resp = client.get(url, follow_redirects=False)
+
+    assert resp.status_code == 404
+    assert SOURCE_PIPE not in resp.content
+
+
+@pytest.mark.parametrize(
+    'url',
+    ['/shell/%2e%2e/apps/rocketride.home.source/SQL.pipe', '/shell/..%2Fapps%2Frocketride.home.source%2FSQL.pipe'],
+)
+def test_the_shell_route_never_walks_out_to_an_apps_pipes(tmp_path, monkeypatch, url):
+    """The one route that reads the static tree on disk keeps a walk out of shell/ to the SPA document."""
+    client = _source_folder_client(tmp_path, monkeypatch)
+
+    resp = client.get(url, follow_redirects=False)
+
+    assert resp.content == SHELL_INDEX
+    assert SOURCE_PIPE not in resp.content

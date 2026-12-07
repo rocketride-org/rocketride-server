@@ -113,7 +113,7 @@ non-loopback host; and a dev server reached by LAN IP or a forwarded hostname
 unsupported: dev remotes, token seeding and the relay are bound to loopback so
 that a dev flavor served from a real origin (the production origin included)
 cannot be steered by a link, and the loopback predicate (`isLoopbackHostname`,
-devGate.ts) cannot tell a LAN dev server from an attacker's host. Only the
+devGate.ts) does not take a LAN dev server, which it cannot tell from any other host on the network. Only the
 embedder cases (`*.vscode-cdn.net`, code-server) are governed by the allow-list
 `isAllowedEmbedderOrigin`; supporting one of them is a deliberate change there,
 with its own review.
@@ -173,8 +173,6 @@ missing/non-numeric version is rejected, not sent as `null`).
 | `withdraw`        | `[registryVersion]`           | cancels a pending review (`submit → private`) |
 | `unpublish`       | `[target]`                    | removes an audience binding (soft — republishing revives) |
 | `teams`           | —                             | the caller's org teams `[{ id, name }]` |
-| `developerStatus` | —                             | the org's developer-namespace registration status |
-| `registerDeveloper` | `[developerId]`             | claims the org's developer-id slug |
 | `loadListing` / `saveListing` | `[listing?]`      | read/write the app's store listing metadata |
 | `preflight`       | —                             | tiered readiness rows `{ id, state, label, note?, tier }` from the SDK's `preflightApp`: the `package` tier is the personal-publish bar, the `store` tier adds the public-submission bar |
 | `history`         | —                             | the app's full `deployment_history` stream, **oldest-first** — audit rows plus the review thread (`reply` rows); the host walks the server's 100-row pages. Rows are self-describing: audience rows carry the dereferenced `name`/`handle` (plus `previousVersion` on a repoint), deploy rows the deploy `comment`, review rows their `from`/`to` states — the view never needs a second lookup |

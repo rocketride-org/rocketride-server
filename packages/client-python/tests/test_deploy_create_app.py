@@ -21,14 +21,17 @@
 # SOFTWARE.
 # =============================================================================
 
-"""deploy.create_app defaults the developer id from the account; deploy.add_app forwards the working copy's projectId without stamping it (TS twin parity)."""
+"""deploy.create_app defaults the developer id from the account; deploy.add_app forwards the working copy's projectId without stamping it and refuses a .env file (TS twin parity)."""
 
+import io
 import json
 import os
+import zipfile
+from pathlib import Path
 
 import pytest
 
-from rocketride import _app_scaffold
+from rocketride import _app_pack, _app_scaffold
 from rocketride.deploy import DeployApi
 
 
@@ -139,3 +142,143 @@ async def test_add_app_caller_project_id_wins(sent, tmp_path):
     )
 
     assert sent['metadata']['projectId'] == 'caller-guid'
+
+
+# The .env refusal (R456): the TS twin's isEnvFile / packAppSource cases, mirrored
+
+
+def _env_refusal(path):
+    """The refusal the packer and the server's deploy door both word."""
+    return (
+        f'{path} is a .env file: uploads never include .env files. Remove it or add it to .gitignore. '
+        'Credentials live in Agent Connections; public build-time settings do not come from .env files; '
+        "put them in the app's own source (a config module)."
+    )
+
+
+@pytest.mark.parametrize(
+    'path',
+    [
+        '.env',
+        '.env.local',
+        '.env.production',
+        '.ENV',
+        '.env ',
+        '.env.',
+        'prod.env',
+        '.flaskenv',
+        '.envrc',
+        '.env-production',
+        '.env_local',
+        '.env~',
+        'apps/clock/.env.local',
+        'apps\\clock\\.env',
+        'cfg/.env/x',
+        'cfg/.env/.env.example',
+        # The credentials files beside them (R469): exact names, any case, trailing dots/spaces trimmed
+        'apps/clock/.Dev.Vars ',
+        '.netrc.',
+    ],
+)
+def test_is_env_file_names_every_spelling_of_a_env_file(path):
+    assert _app_pack.is_env_file(path) is True
+
+
+@pytest.mark.parametrize(
+    'path',
+    [
+        # A token-free .npmrc is legitimate registry config, not refused by name (R469)
+        '.npmrc',
+        '.env.example',
+        '.env.sample',
+        '.ENV.TEMPLATE',
+        'apps/clock/.env.example',
+        '.environment',
+        '.envoy.yaml',
+        'environment.ts',
+        'src/env.ts',
+        '',
+    ],
+)
+def test_is_env_file_allows_the_templates_and_lookalikes(path):
+    assert _app_pack.is_env_file(path) is False
+
+
+# The one table every env-file predicate is tested against (the TS packer, the agent's predicate and the
+# server's deploy door too), so the copies cannot drift: NTFS stream suffixes and 8.3 short names (R464)
+_ENV_FILE_CASES = json.loads(
+    (Path(__file__).resolve().parents[3] / 'testdata' / 'contracts' / 'env_file_cases.json').read_text(encoding='utf-8')
+)['cases']
+
+
+def test_the_shared_env_file_table_is_read():
+    """The table loads and is not trimmed to nothing."""
+    assert len(_ENV_FILE_CASES) > 50
+
+
+@pytest.mark.parametrize('case', _ENV_FILE_CASES, ids=lambda case: repr(case['path']))
+def test_is_env_file_answers_the_shared_table(case):
+    """is_env_file and is_credentials_file give the table's answer for every path (R464)."""
+    assert _app_pack.is_env_file(case['path']) is case['refused']
+    assert _app_pack.is_credentials_file(case['path']) is case['credentials']
+
+
+@pytest.mark.parametrize('path', ['apps/clock/.Dev.Vars ', '.netrc.', '.netrc'])
+def test_a_credentials_file_is_refused_as_what_it_is(path):
+    """``.dev.vars`` and ``.netrc`` are refused by name, but the refusal never calls them .env files (R469)."""
+    assert _app_pack.env_file_refusal(path) == (
+        f'{path} is a credentials file: uploads never include it. Remove it or add it to .gitignore. '
+        'Credentials live in Agent Connections.'
+    )
+    assert _app_pack.env_file_refusal('.env.local') == _env_refusal('.env.local')
+
+
+@pytest.mark.parametrize('name', ['.env', '.env.local', '.env.production', 'prod.env', '.flaskenv', 'cfg/.env/x'])
+async def test_add_app_refuses_a_env_file_before_anything_is_sent(sent, tmp_path, name):
+    """The pack refuses naming the file, add never runs, and verify reports the same refusal."""
+    folder = _write_app(str(tmp_path), {'id': 'clock', 'name': 'Clock'})
+    target = os.path.join(folder, *name.split('/'))
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    with open(target, 'w', encoding='utf-8') as f:
+        f.write('OPENAI_API_KEY=sk-secret\n')
+
+    with pytest.raises(ValueError) as refused:
+        await DeployApi(_FakeClient({})).add_app('apps/clock', workspace_root=str(tmp_path))
+
+    assert str(refused.value) == _env_refusal(f'apps/clock/{name}')
+    assert sent == {}
+    report = _app_pack.verify_app_source(str(tmp_path), 'apps/clock')
+    assert report.ok is False
+    assert any(c.id == 'env-files' and not c.ok and c.note == _env_refusal(f'apps/clock/{name}') for c in report.checks)
+
+
+def test_pack_refuses_a_env_file_an_include_entry_carries(tmp_path):
+    """An env file pulled in by an ``appManifest.include`` entry is refused like one under the app root."""
+    _write_app(str(tmp_path), {'id': 'clock', 'name': 'Clock', 'include': ['shared']})
+    os.makedirs(os.path.join(str(tmp_path), 'shared'))
+    with open(os.path.join(str(tmp_path), 'shared', '.ENV'), 'w', encoding='utf-8') as f:
+        f.write('SECRET=1\n')
+
+    with pytest.raises(ValueError) as refused:
+        _app_pack.pack_app_source(str(tmp_path), 'apps/clock')
+
+    assert str(refused.value) == _env_refusal('shared/.ENV')
+    report = _app_pack.verify_app_source(str(tmp_path), 'apps/clock')
+    assert any(c.id == 'env-files' and not c.ok and c.note == _env_refusal('shared/.ENV') for c in report.checks)
+
+
+def test_pack_carries_the_template_and_a_gitignored_env_stays_out(tmp_path):
+    """A .env file the .gitignore drops never reaches the pack, so nothing is refused; .env.example packs."""
+    folder = _write_app(str(tmp_path), {'id': 'clock', 'name': 'Clock'})
+    with open(os.path.join(str(tmp_path), '.gitignore'), 'w', encoding='utf-8') as f:
+        f.write('.env\n.env.*\n!.env.example\n')
+    for name, content in (('.env.local', 'OPENAI_API_KEY=sk-secret'), ('.env.example', 'OPENAI_API_KEY=')):
+        with open(os.path.join(folder, name), 'w', encoding='utf-8') as f:
+            f.write(content)
+
+    packed = _app_pack.pack_app_source(str(tmp_path), 'apps/clock')
+
+    with zipfile.ZipFile(io.BytesIO(packed.data)) as archive:
+        names = archive.namelist()
+    assert 'apps/clock/.env.example' in names
+    assert 'apps/clock/.env.local' not in names

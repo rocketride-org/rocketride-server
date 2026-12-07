@@ -89,23 +89,6 @@ export async function loadTree(): Promise<ConnectionNode[]> {
 	return out.sort((a, b) => b.activity - a.activity);
 }
 
-/**
- * Whether the store holds any conversation under a connection. The store
- * reads its whole catalog and filters it by the connection before it pages,
- * so this sees every row a removal would delete, not only the tree's newest
- * {@link TREE_LIMIT}. A failed read rejects; only a catalog that does not
- * exist yet reads as empty.
- *
- * @param id - The connection's id (the agent's address).
- * @returns True when at least one conversation is stored under it.
- */
-export async function hasConversations(id: string): Promise<boolean> {
-	// step: the store's namespace first, as every read here
-	configureHistory();
-	// step: one row of the connection is enough to know it is not empty
-	const rows = await AgentSession.getSessions(0, 1, id);
-	return rows.length > 0;
-}
 
 // =============================================================================
 // WRITES (the catalog's one writer: the app, or the dev tool's sidebar)
@@ -119,6 +102,19 @@ export async function hasConversations(id: string): Promise<boolean> {
 export async function saveConnection(group: AgentSessionGroup): Promise<void> {
 	configureHistory();
 	await AgentSession.saveGroup(group);
+}
+
+/**
+ * Removes a connection's row only when no conversation is kept under it,
+ * decided inside the catalog's queue: a conversation committed while the
+ * caller decided keeps the row, and nothing of it is deleted.
+ *
+ * @param id - The connection's id (the agent's address).
+ * @returns True when the row was removed.
+ */
+export async function removeEmptyConnection(id: string): Promise<boolean> {
+	configureHistory();
+	return AgentSession.deleteGroupIfEmpty(id);
 }
 
 /**

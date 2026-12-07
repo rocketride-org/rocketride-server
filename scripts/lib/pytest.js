@@ -94,6 +94,23 @@ function splitPytestOpts(opts) {
 	return values.flatMap((value) => String(value).split(/\s+/).filter(Boolean));
 }
 
+/**
+ * The pytest arguments of `--pytest-pattern`: its expression as one `-k`, or none.
+ *
+ * Every pytest target appends these after its own `--pytest` arguments, so the
+ * pattern selects tests the same way on each target and wins over a `-k` given
+ * through `--pytest` (pytest keeps the last `-k`).
+ *
+ * @param {{ pytestPattern?: string }} [options]  Builder options.
+ * @returns {string[]}
+ */
+function pytestPatternArgs(options = {}) {
+	// No pattern given: the target runs its whole selection
+	if (!options.pytestPattern) return [];
+	// The expression stays one argument, so `a and not b` reaches pytest whole
+	return ['-k', options.pytestPattern];
+}
+
 // xdist options that take a separate value when not written as `--opt=value`.
 const XDIST_VALUE_OPTS = new Set(['-n', '--numprocesses', '--maxprocesses', '--dist', '--tx']);
 
@@ -177,6 +194,7 @@ async function collectPytestReport(ctx, run) {
 module.exports = {
 	runPytest,
 	splitPytestOpts,
+	pytestPatternArgs,
 	withoutXdistArgs,
 	requestsXdistWorkers,
 	hasDistMode,

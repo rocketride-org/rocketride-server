@@ -38,7 +38,7 @@ from __future__ import annotations
 
 import importlib
 import sys
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
@@ -167,16 +167,21 @@ def test_one_graph_auth_serves_calls_at_their_own_tier(monkeypatch):
         'nodes.tool_microsoft_365.onedrive.IGlobal',
         'nodes.tool_microsoft_365.onedrive.IInstance',
     )
+    # The app mode holds no credential: its auth is built once on the node's connection
     auths = []
-    monkeypatch.setattr(base_global, 'build_auth', lambda service, auth_type, cfg: auths.append(auth_type) or object())
-    stored = {'service': {'tenantId': 't', 'clientId': 'c', 'clientSecret': 's', 'userPrincipalName': 'u@x.y'}}
+    connection = object()
+    monkeypatch.setattr(onedrive_global.IGlobal, 'server', SimpleNamespace(credential=lambda: connection))
+    monkeypatch.setattr(
+        base_global, 'connection_auth', lambda service, credential: auths.append(credential) or object()
+    )
+    stored = {'service': {'userPrincipalName': 'u@x.y'}}
     glb = _begin(onedrive_global.IGlobal, 'tool_onedrive', stored, monkeypatch)
 
     reader = bind_call(onedrive_instance.IInstance(), glb, {'access': 'readonly'})
     writer = bind_call(onedrive_instance.IInstance(), glb, {'access': 'write', 'allowHardDelete': True})
 
     assert reader._auth() is writer._auth() is glb.auth
-    assert auths == ['service']
+    assert auths == [connection]
     with pytest.raises(PermissionError):
         reader._access().require_write('drive_upload')
     writer._access().require_write('drive_upload')

@@ -23,46 +23,69 @@
 
 import os
 import time
-import threading
 from depends import depends  # type: ignore
 from typing import Any, Dict
 from ai.common.schema import Answer, Question
 from ai.common.chat import ChatBase
+from ai.common.egress_chat import EgressChat
+from ai.egress.client import PLACEHOLDER_KEY, Credential
+from ai.egress.sdk import sdk_http_client
 from rocketlib import warning
 
 # Load requirements
 requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt'
 depends(requirements)
 
+import httpx
 import openai as openai_sdk
 
 
-class Chat(ChatBase):
+class Chat(EgressChat, ChatBase):
     """
     OpenAI Vision chat for general-purpose image analysis.
 
     The model and its context window are the call's (``self.call``, which
     ``ChatBase.calling`` publishes for the request): one chat serves every
-    call of its control.
+    call of its control. The chat holds no key: every request goes to the
+    egress proxy for the node's connection with a placeholder key, and the
+    proxy writes the connection's own key in.
     """
 
-    _api_key: str = ''
+    def __init__(
+        self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any], credential: Credential, process: Any
+    ):
+        """
+        Initialize the OpenAI Vision chat instance.
 
-    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any]):
-        """Initialize the OpenAI Vision chat instance."""
+        Args:
+            provider: The node's logical type.
+            connConfig: The control's resolved configuration.
+            bag: The endpoint bag.
+            credential: The node's connection at the egress proxy
+                (``self.server.credential()`` in the IGlobal); its ``url``
+                already ends in the type's ``/v1``.
+            process: The IGlobal's ``self.process``.
+        """
         super().__init__(provider, connConfig, bag)
-        config = self._config
 
-        api_key = config.get('apikey')
+        # The IGlobal's self.process: each request's inference thread is started through it
+        self._process = process
 
-        if not api_key:
-            raise ValueError('Missing OpenAI API key. Get one at https://platform.openai.com/api-keys')
-        if not api_key.startswith('sk-'):
-            raise ValueError(
-                'Invalid OpenAI API key format. Keys should start with "sk-". Please check your key at https://platform.openai.com/api-keys'
-            )
+        # The connection at the proxy. Each attempt builds its own egress
+        # clients on it (see chat), so the chat keeps no client of its own
+        self._credential = credential
 
-        self._api_key = api_key
+    def _attempt_client(self) -> httpx.Client:
+        """
+        The egress client one attempt sends through: the sync client alone.
+
+        The node calls the SDK synchronously on its worker thread, so an async
+        client would only be built to be thrown away unclosed.
+
+        Returns:
+            A client with the proxy's hooks, which the attempt's thread closes.
+        """
+        return sdk_http_client(self._credential)
 
     def getTokens(self, value: str) -> int:
         """Approximate token count (4 chars per token heuristic)."""
@@ -118,7 +141,7 @@ class Chat(ChatBase):
         # ``writeQuestions``) runs under ``calling``, so the call carries it
         system_prompt = self.call.settings.get('systemPrompt') or ''
 
-        # The call's model, read on this thread: the request thread below does not see the call
+        # The call's model, read once here before the inference thread starts
         model = self.call.model
         # and its output cap, sent as max_completion_tokens (reasoning models refuse max_tokens)
         max_tokens = self.call.output_tokens
@@ -152,10 +175,17 @@ class Chat(ChatBase):
                 exc = [None]
 
                 def _invoke():
+                    # Fresh client per attempt, on an egress client of its own — avoids exhausting
+                    # a shared HTTP connection pool when daemon threads from prior timed-out
+                    # attempts are still running; the thread closes it when its request ends
+                    http_client = self._attempt_client()
                     try:
-                        # Fresh client per attempt — avoids exhausting the shared HTTP connection
-                        # pool when daemon threads from prior timed-out attempts are still running
-                        client = openai_sdk.OpenAI(api_key=self._api_key, max_retries=0)
+                        client = openai_sdk.OpenAI(
+                            base_url=self._credential.url,
+                            api_key=PLACEHOLDER_KEY,
+                            http_client=http_client,
+                            max_retries=0,
+                        )
 
                         content = [
                             {
@@ -180,9 +210,10 @@ class Chat(ChatBase):
                         )
                     except Exception as e:
                         exc[0] = e
+                    finally:
+                        http_client.close()
 
-                t = threading.Thread(target=_invoke, daemon=True)
-                t.start()
+                t = self._process.thread(_invoke, daemon=True)
                 t.join(timeout=hard_timeout)
                 if t.is_alive():
                     warning(

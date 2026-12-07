@@ -34,28 +34,29 @@
 //                             persistence, commits every mutation); document
 //                             realms apply the snapshot as a read-only
 //                             replica and never touch the server file.
-//   EVENT  'saveConnection'   editor document → controller: a full record
-//                             (id minted by the editor) to insert/replace.
 //   EVENT  'openError'        document → controller: an open/resolve failure.
 //   EVENT  'active'           document → controller: this document's
 //                             endpoint key came to front — the fallback
 //                             selection signal for hosts without
 //                             DevToolProps.activeDocKey.
 //   OPS    sql.*              document → controller → document: ENDPOINT
-//                             LIFECYCLE only (resolve/release/discover) —
-//                             refcounted direct-mode temp pipelines must be
-//                             managed in ONE realm. Statement traffic runs on
-//                             each frame's own realm client (sqlEnv.ts).
+//                             LIFECYCLE (resolve/release) — refcounted
+//                             direct-mode temp pipelines must be managed in
+//                             ONE realm — and SAVES (sql.saveConnection: a
+//                             full record, id minted by the editor, answered
+//                             once its write landed). Statement traffic runs
+//                             on each frame's own realm client (sqlEnv.ts).
 // =============================================================================
 
 import { typedToolChannel } from 'shell';
 import { ConnectionManager } from 'shell';
 import type { RocketRideClient } from 'rocketride';
 import type { DevToolProps, ToolChannel, TypedToolChannel } from 'shell';
-import { applySavedConnections, getSavedConnections, getSavedConnectionsStatus, resolveEndpoint, subscribeSavedConnections, upsertSavedConnection } from './connect';
+import { applySavedConnections, getSavedConnections, getSavedConnectionsStatus, resolveEndpoint, subscribeSavedConnections } from './connect';
 import type { SavedSqlConnection } from './connect';
-import { serveSqlOps } from './ops';
+import { createSqlOpsClient, serveSqlOps } from './ops';
 import type { SqlStateMap, SqlEventMap } from './ops';
+import { isAuthRequiredRefusal } from 'shared/tools/pipelines/authRequired';
 import { getActiveConnection, subscribeActiveConnection } from './navigation';
 import { connectionEditorDocKey, connectionEditorUri, connectionUri, getDocs } from './docs';
 
@@ -71,6 +72,19 @@ import { connectionEditorDocKey, connectionEditorUri, connectionUri, getDocs } f
 // TYPES
 // =============================================================================
 
+/** An open that failed, as the sidebar shows it. */
+export interface SqlOpenFailure {
+	/** What went wrong, in the failure's own words. */
+	message: string;
+	/** The saved connection that failed to open, when known. */
+	connId: string | null;
+	/**
+	 * True when the run was refused because its node has no connection it
+	 * may use (`TASK_AUTH_REQUIRED`): the sidebar offers "Choose connections".
+	 */
+	chooseConnections: boolean;
+}
+
 /** The sidebar's frame-facing actions plus the frame's state feeds. */
 export interface SqlSidebarBridge {
 	/** Open (or focus) a saved connection's workbench document. */
@@ -80,7 +94,7 @@ export interface SqlSidebarBridge {
 	/** Subscribe to the active connection key (replays current). Returns unsubscribe. */
 	subscribeActive(cb: (key: string | null) => void): () => void;
 	/** Subscribe to open failures (direct resolves can fail). Returns unsubscribe. */
-	subscribeError(cb: (message: string) => void): () => void;
+	subscribeError(cb: (failure: SqlOpenFailure) => void): () => void;
 }
 
 /** What a mount hands the bridge builders — straight from DevToolProps. */
@@ -126,14 +140,20 @@ function needRealmClient(): RocketRideClient {
 // =============================================================================
 
 // Open-failure emitter for the in-document path.
-const localErrorSubs = new Set<(message: string) => void>();
+const localErrorSubs = new Set<(failure: SqlOpenFailure) => void>();
 
 /** The in-document bridge — straight calls into the shared singletons. */
 export const localSidebarBridge: SqlSidebarBridge = {
 	openConnection(conn) {
 		openSavedConnection(conn).catch((err: unknown) => {
-			const message = err instanceof Error ? err.message : String(err);
-			localErrorSubs.forEach((fn) => fn(message));
+			// The refusal's code, not its words, decides whether the sidebar
+			// offers "Choose connections"
+			const failure: SqlOpenFailure = {
+				message: err instanceof Error ? err.message : String(err),
+				connId: conn.id,
+				chooseConnections: isAuthRequiredRefusal(err),
+			};
+			localErrorSubs.forEach((fn) => fn(failure));
 		});
 	},
 
@@ -167,21 +187,17 @@ export const localSidebarBridge: SqlSidebarBridge = {
 export function createSidebarToolBridge(ctx: SqlToolMountContext): SqlSidebarBridge {
 	const channel = channelOf(ctx);
 	const activeSubs = new Set<(key: string | null) => void>();
-	const errorSubs = new Set<(message: string) => void>();
+	const errorSubs = new Set<(failure: SqlOpenFailure) => void>();
 	let activeKey: string | null = null;
 
 	// ── Channel duties of the OWNER realm ────────────────────────────────────
 
-	// Editor saves commit here (upsert queues internally until the owner
-	// load installs the writer, so a racing save defers instead of dying).
-	channel.onEvent('saveConnection', (payload) => {
-		upsertSavedConnection(payload);
-	});
-
 	// ENDPOINT LIFECYCLE, served in this one realm — direct-mode temp
-	// pipelines are refcounted, and the refcount must have a single owner.
-	// Statement traffic never arrives here: frames run it on their own
-	// realm client. (Implementations: ops/server.ts.)
+	// pipelines are refcounted, and the refcount must have a single owner —
+	// and editor SAVES, committed here and answered once the write landed
+	// (upsert queues internally until the owner load installs the writer, so
+	// a racing save defers instead of dying). Statement traffic never arrives
+	// here: frames run it on their own realm client. (ops/server.ts.)
 	serveSqlOps(ctx.channel);
 
 	// The list rides to every document as retained state — now, whenever the
@@ -200,7 +216,9 @@ export function createSidebarToolBridge(ctx: SqlToolMountContext): SqlSidebarBri
 		activeSubs.forEach((fn) => fn(activeKey));
 	});
 	channel.onEvent('openError', (payload) => {
-		errorSubs.forEach((fn) => fn(String(payload)));
+		// A frame's report carries words only; its document shows any offer itself
+		const failure: SqlOpenFailure = { message: String(payload), connId: null, chooseConnections: false };
+		errorSubs.forEach((fn) => fn(failure));
 	});
 
 	// ── The sidebar's actions ────────────────────────────────────────────────
@@ -259,13 +277,17 @@ export function attachSqlDocumentHost(ctx: SqlToolMountContext): () => void {
 }
 
 /**
- * Posts an editor document's save to the controller realm for commit.
+ * Commits an editor document's save in the controller realm, and waits for
+ * it: the reply comes once the store write landed, and a failed write is a
+ * rejection carrying its message, so the editor reports a save only once it
+ * is durable (R313).
  *
  * @param ctx - The mount's peer/channel.
  * @param conn - The full record (id minted by the editor).
+ * @returns Resolves once the write landed; rejects when it failed or the controller did not answer.
  */
-export function sendConnectionSave(ctx: SqlToolMountContext, conn: SavedSqlConnection): void {
-	channelOf(ctx).sendEvent('saveConnection', conn);
+export function sendConnectionSave(ctx: SqlToolMountContext, conn: SavedSqlConnection): Promise<void> {
+	return createSqlOpsClient(ctx.channel).saveConnection(conn);
 }
 
 /** The actual one-per-realm wiring behind {@link attachSqlDocumentHost}. */

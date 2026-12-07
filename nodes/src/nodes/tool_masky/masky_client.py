@@ -40,12 +40,22 @@ from typing import Any, Dict, List, Optional
 from .masky_core import MASKY_BASE_URL, MAX_DOWNLOAD_BYTES, MaskyError, error_for_status, with_retries
 
 
+def normalize_base_url(base_url: str) -> str:
+    """The base URL every request is built on: the default when blank, without a trailing slash.
+
+    Spellings that reach the same endpoint (``.../api`` and ``.../api/``)
+    normalize to one value, so whatever is keyed by the base URL is keyed
+    by the endpoint the client actually calls.
+    """
+    return (base_url or MASKY_BASE_URL).rstrip('/')
+
+
 class MaskyClient:
     """Thin wrapper over the Masky REST API."""
 
     def __init__(self, api_key: str, *, base_url: str = MASKY_BASE_URL, timeout: float = 30) -> None:  # noqa: D107
         self._api_key = api_key
-        self._base_url = (base_url or MASKY_BASE_URL).rstrip('/')
+        self._base_url = normalize_base_url(base_url)
         self._timeout = timeout
 
     def close(self) -> None:

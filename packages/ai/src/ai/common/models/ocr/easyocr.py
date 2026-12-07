@@ -37,9 +37,10 @@ import os
 import time
 from typing import Any, Dict, List, Optional, Tuple, Union
 
-from ai.web.metrics import metrics
+from ai.web.metrics import _metrics  # the engine's own reference, never the public name (R389)
 from ai.common.utils.cuda_utils import model_gpu_gb
 from ..base import BaseLoader, get_model_server_address, ModelClient
+from ..shared import NO_LOCK, SharedModel, acquire
 from ..device_budget import device_budget
 from .utils import preprocess_image_transparency, group_words_into_lines, raise_on_error, with_error_field
 
@@ -421,6 +422,10 @@ class EasyOCR:
         **kwargs: Additional EasyOCR arguments
     """
 
+    # Its use of the shared local weights, and their inference lock (none under a model server)
+    _shared: Optional[SharedModel] = None
+    lock: Any = NO_LOCK
+
     def __init__(
         self,
         languages: Optional[List[str]] = None,
@@ -444,10 +449,14 @@ class EasyOCR:
 
     def _init_local(self) -> None:
         """Initialize local EasyOCR model."""
-        self._model, self._metadata, _ = EasyOCRLoader.load(
+        self._shared = acquire(
+            EasyOCRLoader,
             languages=self.languages,
             **self._kwargs,
+            owner=self,
         )
+        self._model, self._metadata = self._shared.model, self._shared.metadata
+        self.lock = self._shared.lock
 
     def _init_proxy(self, server_addr: str) -> None:
         """Initialize proxy to model server."""
@@ -477,7 +486,7 @@ class EasyOCR:
             images = [images]
 
         # Count inference call — perf timing handled per-mode below
-        metrics.counter('gpu_inference_count', 1)
+        _metrics._count_engine('gpu_inference_count', 1)
 
         if self._proxy_mode:
             # Model server mode — ModelClient.send_command handles perf timing
@@ -504,7 +513,9 @@ class EasyOCR:
 
         # GPU inference phase — wait for room on the device, then run OCR detection and recognition
         t0 = time.perf_counter()
-        with device_budget(self._model['device']).reserve(EasyOCRLoader.inference_cost_mb(preprocessed)):
+        # One forward pass at a time on the shared copy (R27): the model's lock first, so a call never holds room
+        # on the device while it waits for the model, then room on its device
+        with self.lock, device_budget(self._model['device']).reserve(EasyOCRLoader.inference_cost_mb(preprocessed)):
             t_wait = (time.perf_counter() - t0) * 1000
             t0 = time.perf_counter()
             raw_output = EasyOCRLoader.inference(self._model, preprocessed, self._metadata)
@@ -517,7 +528,7 @@ class EasyOCR:
 
         # Report all perf counters — same keys as model server response
         inference_sec = (t_pre + t_gpu + t_post) / 1000.0
-        metrics.add_time(
+        _metrics._add_engine_time(
             {
                 'gpu_preprocess': t_pre,
                 'gpu_compute': t_gpu,

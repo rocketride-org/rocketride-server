@@ -9,13 +9,13 @@
 	"prefix": "bland",
 	"icon": "bland-ai.svg",
 	"documentation": "https://docs.rocketride.ai/nodes/tool_bland_ai",
-	"description": ["Make and manage AI-powered phone calls via Bland AI.", "The agent can initiate outbound calls, retrieve call transcripts, and analyze completed calls.", "Requires a Bland AI API key from https://www.bland.ai"],
+	"description": ["Make and manage AI-powered phone calls via Bland AI.", "The agent can initiate outbound calls, retrieve call transcripts, and analyze completed calls.", "The API key is the node's Bland AI connection's (Agent Connections), which the egress proxy writes into each request."],
 	"tile": ["Tool: ${parameters.bland_ai.serverName}"],
 	"lanes": {},
 	//
 	// Optional:
 	//		Local property definitions. The server name is a pinned constant (the tool
-	//		namespace); the API key is a required secret the account variable supplies.
+	//		namespace); the call defaults are each call's.
 	//
 	"propertyDefinitions": {
 		"bland_ai.serverName": {
@@ -23,14 +23,6 @@
 			"title": "Server name",
 			"description": "Namespace prefix for the tools: <serverName>.make_call, <serverName>.get_call, <serverName>.analyze_call",
 			"default": "bland"
-		},
-		"bland_ai.apikey": {
-			"type": "string",
-			"title": "API Key",
-			"description": "Bland AI API key (org_xxx). Get one at https://www.bland.ai",
-			"secret": true,
-			"env": "ROCKETRIDE_BLAND_AI_APIKEY",
-			"required": true
 		},
 		"bland_ai.voice": {
 			"param": true,
@@ -82,7 +74,16 @@
 			]
 		}
 	},
-	"properties": ["type", "bland_ai.serverName", "bland_ai.apikey", "bland_ai.voice", "bland_ai.maxDuration", "bland_ai.language", "bland_ai.record"],
+	"properties": ["type", "bland_ai.serverName", "bland_ai.voice", "bland_ai.maxDuration", "bland_ai.language", "bland_ai.record"],
+	//
+	// Optional:
+	//		The connection this node reaches Bland AI with: a keyring connection
+	//		of the shared "bland" type (core/services.credentials.json), which
+	//		holds the API key. The node's config names none and holds no key:
+	//		each level (a person, a team, the workspace) chooses a connection
+	//		for the node, and the egress proxy writes its key into each request.
+	//
+	"credentials": { "type": "bland" },
 	"legacy": {
 		"selector": "profile",
 		"default": "default",
@@ -92,6 +93,6 @@
 				"serverName": "bland"
 			}
 		},
-		"dropped": []
+		"dropped": ["apikey"]
 	}
 }

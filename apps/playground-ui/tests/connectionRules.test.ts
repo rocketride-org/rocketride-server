@@ -11,7 +11,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { movedKey, placeholderConfirmed, placeholderRemovable, rowWanted } from '../src/core/connectionRules';
+import { movedKey, placeholderRemovable, rowWanted } from '../src/core/connectionRules';
 import type { AgentSessionMeta } from '../src/core/history';
 import { describeSources, pickSource } from '../src/core/sources';
 
@@ -71,42 +71,4 @@ test('placeholderRemovable: a read tree that does not hold the row leaves it alo
 test('placeholderRemovable: a row holding a conversation stays; only a read, empty row goes', () => {
 	assert.equal(placeholderRemovable(treeWith([kept]), true, 'acme.desk'), false);
 	assert.equal(placeholderRemovable(treeWith([]), true, 'acme.desk'), true);
-});
-
-/** A store stand-in that answers as given and records which addresses it was asked about. */
-function storeAnswering(answer: () => Promise<boolean>) {
-	// step: every question is recorded, so a test can tell the store was never asked
-	const asked: string[] = [];
-	const holds = (id: string) => {
-		asked.push(id);
-		return answer();
-	};
-	return { asked, holds };
-}
-
-test('placeholderConfirmed: a row the tree shows empty goes only when the store confirms none is kept under it', async () => {
-	// The store reads its whole catalog: nothing under the pipe, so the row goes
-	const empty = storeAnswering(() => Promise.resolve(false));
-	assert.equal(await placeholderConfirmed(treeWith([]), true, 'acme.desk', empty.holds), true);
-	assert.deepEqual(empty.asked, ['acme.desk']);
-	// Older conversations the tree did not read are still stored there: the row stays
-	const older = storeAnswering(() => Promise.resolve(true));
-	assert.equal(await placeholderConfirmed(treeWith([]), true, 'acme.desk', older.holds), false);
-});
-
-test('placeholderConfirmed: a store read that fails, or throws, keeps the row', async () => {
-	const failed = storeAnswering(() => Promise.reject(new Error('store timed out')));
-	assert.equal(await placeholderConfirmed(treeWith([]), true, 'acme.desk', failed.holds), false);
-	const thrown = storeAnswering(() => {
-		throw new Error('not configured');
-	});
-	assert.equal(await placeholderConfirmed(treeWith([]), true, 'acme.desk', thrown.holds), false);
-});
-
-test('placeholderConfirmed: a tree that says the row is not empty, not read or not there never asks the store', async () => {
-	const store = storeAnswering(() => Promise.resolve(false));
-	assert.equal(await placeholderConfirmed(treeWith([kept]), true, 'acme.desk', store.holds), false);
-	assert.equal(await placeholderConfirmed(treeWith([]), false, 'acme.desk', store.holds), false);
-	assert.equal(await placeholderConfirmed([], true, 'acme.desk', store.holds), false);
-	assert.deepEqual(store.asked, []);
 });

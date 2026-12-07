@@ -29,7 +29,7 @@ from __future__ import annotations
 import copy
 
 import pytest
-from rocketlib.config import ConfigError, ConfigView, NodeInfo, resolveConfig
+from rocketlib.config import CREDENTIAL_KEY, ConfigError, ConfigView, NodeInfo, resolveConfig
 
 from tests.rocketlib.schemas import (
     CAP_GPU,
@@ -86,6 +86,78 @@ class TestDefaults:
         with pytest.raises(ConfigError, match='unknown config key "cloud.secureParameters"'):
             resolveConfig(QDRANT, {'mode': 'cloud', 'cloud': {'secureParameters': {}}})
 
+    def test_the_servers_credential_key_is_tolerated_at_the_root_only(self):
+        # The server writes a credentialed node's resolved value at the config
+        # root (egress proxy plan §4); it is no setting, so the view never
+        # serves it, and the key anywhere else is an unknown key as before
+        credential = {'node': 'store_1', 'control': '=control/' + '0' * 32, 'url': 'http://127.0.0.1:7480/h/qdrant'}
+        view = resolveConfig(QDRANT, {'score': 0.25, CREDENTIAL_KEY: credential})
+        assert CREDENTIAL_KEY not in view and view.score == 0.25
+        with pytest.raises(ConfigError, match=f'unknown config key "cloud.{CREDENTIAL_KEY}"'):
+            resolveConfig(QDRANT, {'mode': 'cloud', 'cloud': {CREDENTIAL_KEY: credential}})
+
+    @pytest.mark.parametrize(
+        'declared',
+        [
+            {'name': CREDENTIAL_KEY, 'path': CREDENTIAL_KEY, 'type': 'string'},
+            {
+                'name': CREDENTIAL_KEY,
+                'properties': [{'name': 'host', 'path': f'{CREDENTIAL_KEY}.host', 'type': 'string'}],
+            },
+            {
+                'name': 'auth',
+                'path': 'auth',
+                'type': 'string',
+                'default': 'none',
+                'enum': {'none': {'properties': []}, CREDENTIAL_KEY: {'properties': []}},
+            },
+        ],
+        ids=['a root setting', 'a root group', 'a root branch'],
+    )
+    def test_a_services_json_declaring_the_servers_credential_key_at_the_root_is_refused(self, declared):
+        # The server writes its value under that root key, so a setting there
+        # would read the server's mapping; refused at load, naming the service,
+        # whatever the stored values
+        schema = copy.deepcopy(QDRANT)
+        schema['properties'].append(declared)
+        for stored in ({}, {'score': 0.25}):
+            with pytest.raises(ConfigError, match=rf'Qdrant declares "{CREDENTIAL_KEY}" at the root.*server'):
+                resolveConfig(schema, stored)
+
+    def test_a_root_branch_whose_name_only_starts_with_the_credential_key_is_the_nodes_own(self):
+        # "credential.v1" is one declared segment, not a "credential" block,
+        # although its leaf's path splits into a "credential" prefix; the
+        # server's value at the root is still its own, never walked as that prefix
+        branch = f'{CREDENTIAL_KEY}.v1'
+        schema = copy.deepcopy(QDRANT)
+        schema['properties'].append(
+            {
+                'name': 'api',
+                'path': 'api',
+                'type': 'string',
+                'default': 'none',
+                'enum': {
+                    'none': {'properties': []},
+                    branch: {'properties': [{'name': 'endpoint', 'path': f'{branch}.endpoint', 'type': 'string'}]},
+                },
+            }
+        )
+        credential = {'node': 'store_1', 'control': '=control/' + '0' * 32, 'url': 'http://127.0.0.1:7480/h/qdrant'}
+        for stored in ({}, {CREDENTIAL_KEY: credential}):
+            view = resolveConfig(schema, {'api': branch, branch: {'endpoint': 'https://q.example.com'}, **stored})
+            assert view.endpoint == 'https://q.example.com' and CREDENTIAL_KEY not in view
+
+    def test_the_credential_name_below_the_root_is_the_nodes_own(self):
+        schema = copy.deepcopy(QDRANT)
+        schema['properties'].append(
+            {
+                'name': 'auth',
+                'properties': [{'name': CREDENTIAL_KEY, 'path': f'auth.{CREDENTIAL_KEY}', 'type': 'string'}],
+            }
+        )
+        view = resolveConfig(schema, {'auth': {CREDENTIAL_KEY: 'mine'}})
+        assert view[CREDENTIAL_KEY] == 'mine'
+
 
 class TestSelectors:
     """Branch selection, hoisting and nesting."""
@@ -132,8 +204,10 @@ class TestSelectors:
         assert 'auth' not in local
 
     def test_stale_selector_value_is_an_error(self):
-        with pytest.raises(ConfigError, match='"authType" is set to \'ldap\''):
+        with pytest.raises(ConfigError, match='"authType" is set to a value that is not one of its options') as refused:
             resolveConfig(GOOGLE_WORKSPACE, {'authType': 'ldap'})
+        # The options are named, never the value the config holds
+        assert 'ldap' not in str(refused.value)
 
     def test_params_descriptors_returned(self):
         view = resolveConfig(DEPTH_ESTIMATE, {})
@@ -182,10 +256,13 @@ class TestHardErrors:
         assert 'key' not in view
 
     def test_out_of_range(self):
-        with pytest.raises(ConfigError, match='"maxEdge" must be <= 4096, got 9000'):
+        # The bound is named, never the rejected value (a numeric secret in the wrong field must not print)
+        with pytest.raises(ConfigError, match='"maxEdge" must be <= 4096') as raised:
             resolveConfig(DEPTH_ESTIMATE, {'maxEdge': 9000})
-        with pytest.raises(ConfigError, match='"score" must be >= 0'):
+        assert '9000' not in str(raised.value)
+        with pytest.raises(ConfigError, match='"score" must be >= 0') as raised:
             resolveConfig(QDRANT, {'score': -0.1})
+        assert '-0.1' not in str(raised.value)
 
     def test_type_mismatch(self):
         with pytest.raises(ConfigError, match='"maxEdge" expects integer, got str'):

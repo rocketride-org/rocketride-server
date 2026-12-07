@@ -36,12 +36,34 @@ import sys
 # Every task's paths.base: <engine dir>/../data, which is /opt/data in the image.
 CONST_TASK_DATA_PATH = os.path.abspath(os.path.join(os.path.dirname(sys.executable), '..', 'data'))
 
+# The launch line (R293, R294): one JSON line the server writes to the
+# engine's stdin at spawn, carrying what the task file must not (the egress
+# token, a private engine's env values). Its JSON text, the newline not
+# counted, is at most this many bytes: a line over it refuses the start. An
+# env holds only the names the spec references (keys, prompts, PEM
+# certificates), so 1 MiB is far above a real one. The engine
+# (engLib/launch/launch.hpp) holds the same cap: a change to one is a change
+# to both.
+CONST_LAUNCH_LINE_MAX_BYTES = 1024 * 1024
+
+# How long an engine started with --launch-line waits for the line on its
+# stdin before it refuses to run. The server writes it right after spawn, so
+# only a server that never writes it is waited on this long. The engine
+# (engLib/launch/launch.hpp) holds the same value.
+CONST_LAUNCH_LINE_TIMEOUT_MS = 10_000
+
 # =============================================================================
 # Metrics Sampling and Reporting Intervals
 # =============================================================================
 CONST_METRICS_SAMPLE_INTERVAL = 0.25  # seconds between metric samples (250ms)
-CONST_BILLING_REPORT_INTERVAL = 15.0  # 5 * 60.0  # seconds between billing reports (5 minutes)
+CONST_BILLING_REPORT_INTERVAL = 15.0  # seconds between billing reports (15 seconds)
 CONST_METRICS_STOP_TIMEOUT = 5.0  # seconds to wait for metrics monitoring to stop gracefully
+# Usage the ledger could not write is retried with a backoff, never dropped (R308): the longest wait between two
+# retries during an outage (the waits double from one billing report interval up to this)
+CONST_USAGE_RETRY_MAX_SECONDS = 300.0
+# How long an engine's end waits for its last usage writes before it hands what is unwritten to the server
+# process's carrier, which keeps retrying it (R308)
+CONST_USAGE_FINAL_FLUSH_SECONDS = 5.0
 
 # =============================================================================
 # Billing API Configuration
@@ -115,6 +137,11 @@ CONST_LOG_HISTORY_SECONDS_DEPLOY = 30 * 24 * 60 * 60  # 30 days
 # many seconds (coarse post-hoc metrics without bloating the log).
 CONST_LOG_STATUS_SAMPLE_SECONDS = 5.0
 
+# Graceful stop: the total time the server spends completing live runs'
+# recordings (run-end, seal, upload) before it goes on stopping. A run not
+# ended in the bound is closed as interrupted by its stream's next open.
+CONST_LOG_STOP_SEAL_SECONDS = 10.0
+
 # rrext_log read paging defaults (callers may lower, never raise).
 CONST_LOG_READ_MAX_EVENTS = 2000
 CONST_LOG_READ_MAX_BYTES = 4 * 1024 * 1024  # 4 MB
@@ -183,6 +210,9 @@ CONST_CHANNEL_REQUEST_TIMEOUT = 30.0  # seconds for one exchange (a request, or 
 CONST_CHANNEL_HANDLER_TIMEOUT = 60.0  # seconds a command handler may run on the engine
 CONST_CHANNEL_STREAM_IDLE = 60.0  # seconds an unread stream lives on the engine
 CONST_CHANNEL_MAX_INFLIGHT = 8  # task requests in flight per connection
+# Handlers of a task still finishing an operation past their answered deadline (a command registered with
+# outlives_deadline): as many as may be in flight, so a task's store work stays within twice the in-flight cap
+CONST_CHANNEL_MAX_OUTLIVING = 8
 CONST_CHANNEL_DATA_WAIT = 5.0  # seconds _send_data waits for the signalled connection
 CONST_CHANNEL_DIAL_LIMIT = 10  # dials per task per CONST_CHANNEL_DIAL_WINDOW
 CONST_CHANNEL_DIAL_WINDOW = 60.0  # seconds
@@ -194,9 +224,17 @@ CONST_CHANNEL_REDIAL_DELAY = 5.0  # seconds before dialling again after a dial t
 CONST_STATE_MAX_KEY_LENGTH = 512  # characters in a node's own state key
 CONST_STATE_MAX_VALUE_BYTES = 512 * 1024  # bytes of one state value, as JSON
 CONST_STATE_MAX_TTL_SECONDS = 7 * 24 * 3600  # the longest any state value lives without being written again
-CONST_STATE_MAX_KEYS_PER_NODE = 16  # live state keys of one node, per org, owner and address
+CONST_STATE_MAX_KEYS_PER_SCOPE = 64  # live state keys of one scope (a user, a team or an org), every node's together
+CONST_STATE_FULL_PREFIXES_NAMED = 3  # key prefixes the refusal at the limit names, the largest first
 CONST_STATE_MAX_LEASE_SECONDS = 300.0  # the longest a node may hold a state lock unreleased
 CONST_STATE_MAX_ENTRIES = 100_000  # values the in-process (OSS) state store keeps
+
+# =============================================================================
+# The server bus (R320): one server process's word to every other
+# =============================================================================
+CONST_SERVER_BUS_MAX_FIELD_LENGTH = 256  # characters of one payload field (a keyring row id) on the server bus
+CONST_SERVER_BUS_MAX_SENDER_LENGTH = 64  # characters of the sending process's id in a server bus envelope
+CONST_SERVER_BUS_MAX_MESSAGE_BYTES = 4096  # bytes of one received envelope a networked bus decodes
 
 # =============================================================================
 # Desktop (plan 9.1, Step 6b)
@@ -223,6 +261,25 @@ CONST_CHAT_MAX_DELAY = 60.0  # maximum delay in seconds between retries
 # Transport/DAP Configuration
 # =============================================================================
 CONST_TRANSPORT_PROCESS_WAIT_TIMEOUT = 5.0  # seconds to wait for process termination
+# How long an >EXIT* line waits for the process to really exit. Node code runs
+# inside the engine process and can print the line, so it proves nothing by
+# itself. The engine writes a genuine one as its last line, then deinitializes
+# (Python's finalization, every library its nodes loaded) and exits: about a
+# second for an engine that loaded nothing, more for a real run, so the bound
+# is the teardown's own wait for a process whose output closed. A process
+# still running after it did not send the line, which is ignored. The wait
+# runs on a task of its own, so the stream goes on being read meanwhile, and
+# one exit line is judged at a time. A genuine line that loses the race is no
+# loss: the exit closes the process's output, and the run ends on that, with
+# its real exit code.
+CONST_EXIT_FRAME_WAIT_SECONDS = 5.0
+
+# How often an engine reports the lines it refused from its output, per kind
+# of line. Node code can print refused lines as fast as it likes; each one
+# reported would hand it the server log and the ops stream. The first is
+# reported at once, then at most one summary per window carrying the count
+# since the last report.
+CONST_FRAME_REFUSAL_REPORT_SECONDS = 60.0
 
 # =============================================================================
 # Model Server Configuration

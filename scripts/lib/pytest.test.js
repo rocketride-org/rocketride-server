@@ -10,6 +10,7 @@ const fs = require('node:fs');
 
 const {
 	splitPytestOpts,
+	pytestPatternArgs,
 	withoutXdistArgs,
 	requestsXdistWorkers,
 	hasDistMode,
@@ -48,6 +49,14 @@ test('splitPytestOpts accepts strings, arrays and nothing', () => {
 	assert.deepStrictEqual(splitPytestOpts(undefined), []);
 	assert.deepStrictEqual(splitPytestOpts('-v  -s'), ['-v', '-s']);
 	assert.deepStrictEqual(splitPytestOpts(['-n 4', '-k caption']), ['-n', '4', '-k', 'caption']);
+});
+
+test('pytestPatternArgs turns --pytest-pattern into one -k argument, and no pattern into nothing', () => {
+	assert.deepStrictEqual(pytestPatternArgs(), []);
+	assert.deepStrictEqual(pytestPatternArgs({ pytestPattern: '' }), []);
+	assert.deepStrictEqual(pytestPatternArgs({ pytestPattern: 'caption' }), ['-k', 'caption']);
+	// An expression with spaces stays one argument
+	assert.deepStrictEqual(pytestPatternArgs({ pytestPattern: 'start and not slow' }), ['-k', 'start and not slow']);
 });
 
 test('withoutXdistArgs drops every xdist form and keeps the rest', () => {

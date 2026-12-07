@@ -584,7 +584,7 @@ async def _run_login(args, out: Output, for_deploy: bool) -> Optional[Dict[str, 
     # step: the .env now holds a live credential — make it un-committable
     # in the same breath, never as a later provisioning step
     if ensure_gitignore(os.getcwd()):
-        out.line('.gitignore: added .rocketride/ and .env.')
+        out.line('.gitignore: added .rocketride/ and the .env files.')
     return {'uri': uri, 'apikey': apikey}
 
 

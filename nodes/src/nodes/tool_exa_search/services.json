@@ -9,23 +9,15 @@
 	"prefix": "exa",
 	"icon": "exa.svg",
 	"documentation": "https://docs.rocketride.ai/nodes/tool_exa_search",
-	"description": ["Exposes Exa semantic web search as an agent tool.", "Performs real-time web searches via the Exa API and returns structured results with titles, URLs, text content, relevance scores, and dates."],
+	"description": ["Exposes Exa semantic web search as an agent tool.", "Performs real-time web searches via the Exa API and returns structured results with titles, URLs, text content, relevance scores, and dates.", "The API key is the node's Exa connection's (Agent Connections), which the egress proxy writes into each request."],
 	"tile": [],
 	"lanes": {},
 	//
 	// Optional:
-	//		Local property definitions. The API key is a required secret the account
-	//		variable supplies.
+	//		Local property definitions: the search defaults, each call's. The
+	//		key is the node's connection's (see "credentials"), never its config's.
 	//
 	"propertyDefinitions": {
-		"tool_exa_search.apikey": {
-			"type": "string",
-			"title": "API Key",
-			"description": "Exa API key (from https://exa.ai)",
-			"secret": true,
-			"env": "ROCKETRIDE_EXA_SEARCH_APIKEY",
-			"required": true
-		},
 		"tool_exa_search.numResults": {
 			"param": true,
 			"type": "integer",
@@ -70,9 +62,27 @@
 			]
 		}
 	},
-	"properties": ["type", "tool_exa_search.apikey", "tool_exa_search.numResults", "tool_exa_search.useAutoprompt", "tool_exa_search.searchType", "tool_exa_search.includeText"],
+	"properties": ["type", "tool_exa_search.numResults", "tool_exa_search.useAutoprompt", "tool_exa_search.searchType", "tool_exa_search.includeText"],
+	//
+	// Optional:
+	//		The connection this node reaches Exa with: a keyring connection of
+	//		the shared "exa" type (core/services.credentials.json), which holds
+	//		the API key. The node's config names none and holds no key: each
+	//		level (a person, a team, the workspace) chooses a connection for the
+	//		node, and the egress proxy writes its key into each request.
+	//
+	"credentials": { "type": "exa" },
+	//
+	// Optional:
+	//		Test configuration for automated node testing. "connection" is the
+	//		connection the test adds to the keyring and chooses for the node:
+	//		its secret fields, as rrext_credentials create takes them (${NAME}
+	//		reads the environment).
+	//
 	"test": {
 		"profiles": ["default"],
+		// A dummy key: the case only starts the node, it sends no search
+		"connection": { "secretFields": { "apikey": "mock-exa-search-placeholder-for-tests" } }, // gitleaks:allow
 		"outputs": [],
 		"cases": [
 			{
@@ -87,13 +97,12 @@
 		"profiles": {
 			"default": {
 				"title": "Exa Search",
-				"apikey": "",
 				"numResults": 10,
 				"useAutoprompt": true,
 				"searchType": "auto",
 				"includeText": true
 			}
 		},
-		"dropped": []
+		"dropped": ["apikey"]
 	}
 }

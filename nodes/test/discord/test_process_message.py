@@ -35,6 +35,7 @@ import types
 from unittest import mock
 
 import pytest
+from rocketlib.process import ProcessApi
 
 _NODE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), '../../src/nodes/discord'))
 _SERVICES_JSON = os.path.join(_NODE_DIR, 'services.json')
@@ -128,10 +129,11 @@ def _load_endpoint_class():
     rocketlib = types.ModuleType('rocketlib')
 
     class _IEndpointBase:
-        pass
+        # A real ProcessApi, as IEndpointBase.process gives: it starts threads normally and charges nothing without a meter
+        process = ProcessApi()
 
     rocketlib.IEndpointBase = _IEndpointBase
-    for _name in ('monitorOther', 'monitorStatus', 'monitorCompleted', 'monitorFailed', 'debug'):
+    for _name in ('monitorUser', 'monitorStatus', 'monitorCompleted', 'monitorFailed', 'debug'):
         setattr(rocketlib, _name, mock.Mock(name=_name))
     rocketlib.getObject = mock.Mock(name='getObject')
     rocketlib.isCancelled = mock.Mock(name='isCancelled', return_value=False)
@@ -744,24 +746,19 @@ class TestMetadataAndEvents:
     def test_sse_broadcast_for_objects_and_events(self):
         module = sys.modules['_discord_node.IEndpoint']
         endpoint, pipe = self._pipeline_endpoint()
-        pipe.pipeId = 7
         entry = mock.Mock()
         entry.response.toDict.return_value = {'answers': []}
-        fake_engine = types.ModuleType('rocketlib.engine')
-        fake_engine.monitorSSE = mock.Mock()
 
-        with (
-            mock.patch.object(module, 'getObject', return_value=entry),
-            mock.patch.dict(sys.modules, {'rocketlib.engine': fake_engine}),
-        ):
+        with mock.patch.object(module, 'getObject', return_value=entry):
             endpoint._run_text_pipeline('hello', 44, 55, {'correlationId': '55'})
             endpoint._emit_event_pipeline(
                 {'messageId': '55', 'channelId': '44', 'correlationId': '55'}, 'no_reply', {'reason': 'no_answer'}
             )
 
-        calls = fake_engine.monitorSSE.call_args_list
-        assert [c.args[:2] for c in calls] == [(7, 'discord'), (7, 'discord')]
-        message, no_reply = calls[0].args[2], calls[1].args[2]
+        # The pipe sends the event: the engine stamps it with the pipe's binding
+        calls = pipe.sendSSE.call_args_list
+        assert [c.args for c in calls] == [('discord',), ('discord',)]
+        message, no_reply = calls[0].kwargs, calls[1].kwargs
         assert message['schemaVersion'] == 1
         assert (message['eventType'], message['lane'], message['text']) == ('message', 'text', 'hello')
         assert message['metadata']['correlationId'] == '55'
@@ -1191,19 +1188,13 @@ class TestThreadHistoryContext:
         module = sys.modules['_discord_node.IEndpoint']
         endpoint = IEndpoint.__new__(IEndpoint)
         pipe = mock.Mock()
-        pipe.pipeId = 7
         target = mock.Mock()
         target.getPipe.return_value = pipe
         endpoint.target = target
         entry = mock.Mock()
         entry.response.toDict.return_value = {'answers': ['ok']}
-        fake_engine = types.ModuleType('rocketlib.engine')
-        fake_engine.monitorSSE = mock.Mock()
 
-        with (
-            mock.patch.object(module, 'getObject', return_value=entry),
-            mock.patch.dict(sys.modules, {'rocketlib.engine': fake_engine}),
-        ):
+        with mock.patch.object(module, 'getObject', return_value=entry):
             endpoint._run_text_pipeline(
                 "User's latest message: q\n\n...context...",
                 44,
@@ -1213,7 +1204,7 @@ class TestThreadHistoryContext:
                 context_chars=11,
             )
 
-        payload = fake_engine.monitorSSE.call_args.args[2]
+        payload = pipe.sendSSE.call_args.kwargs
         assert payload['text'] == 'q', 'SSE must show what the user actually wrote'
         assert payload['contextChars'] == 11
         assert pipe.writeText.call_args.args[0].startswith("User's latest message: q")
@@ -2667,23 +2658,17 @@ class TestNonAnswerRetry:
         module = sys.modules['_discord_node.IEndpoint']
         endpoint = IEndpoint.__new__(IEndpoint)
         pipe = mock.Mock()
-        pipe.pipeId = 7
         target = mock.Mock()
         target.getPipe.return_value = pipe
         endpoint.target = target
         entry = mock.Mock()
         entry.response.toDict.return_value = {'answers': ['ok']}
-        fake_engine = types.ModuleType('rocketlib.engine')
-        fake_engine.monitorSSE = mock.Mock()
 
-        with (
-            mock.patch.object(module, 'getObject', return_value=entry),
-            mock.patch.dict(sys.modules, {'rocketlib.engine': fake_engine}),
-        ):
+        with mock.patch.object(module, 'getObject', return_value=entry):
             endpoint._run_text_pipeline('q', 44, 55, {'correlationId': '55'})
             endpoint._run_text_pipeline('q', 44, 55, {'correlationId': '55'}, '55:retry1', retry=1)
 
-        original, retried = (call.args[2] for call in fake_engine.monitorSSE.call_args_list)
+        original, retried = (call.kwargs for call in pipe.sendSSE.call_args_list)
         assert 'retry' not in original
         assert retried['retry'] == 1
         assert (retried['lane'], retried['text'], retried['contextChars']) == ('text', 'q', 0)

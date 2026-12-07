@@ -92,13 +92,8 @@
       "id": "qdrant_1",
       "provider": "qdrant",
       "config": {
-        "profile": "local",
-        "local": {
-          "collection": "ROCKETRIDE",
-          "host": "localhost",
-          "port": 6333,
-          "score": 0.6
-        }
+        "collection": "ROCKETRIDE",
+        "score": 0.6
       },
       "input": [
         {
@@ -111,13 +106,8 @@
       "id": "qdrant_2",
       "provider": "qdrant",
       "config": {
-        "profile": "local",
-        "local": {
-          "collection": "ROCKETRIDE",
-          "host": "localhost",
-          "port": 6333,
-          "score": 0.6
-        }
+        "collection": "ROCKETRIDE",
+        "score": 0.6
       },
       "input": [
         {

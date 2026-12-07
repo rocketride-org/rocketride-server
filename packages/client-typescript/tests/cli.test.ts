@@ -355,6 +355,15 @@ describe('CLI stop Integration Tests', () => {
 describe('CLI profile Integration Tests', () => {
 	const TOKEN_BASE = 'ts-cli-profile';
 
+	// Each test runs on an engine of its own (R233). A profiling session lives in
+	// the engine process, and controls of the same shape share one engine: a run
+	// that attached to an engine an earlier test still held could read that test's
+	// session. A spec call whose thread count departs from the default (64) keys
+	// an engine of its own (task_server: properties_digest), so each test takes a
+	// count no other test or suite uses. Component ids would not do: the engine key
+	// is built on the shape hash, which ignores them.
+	let threads = 1;
+
 	let client: RocketRideClient;
 	let pipelineToken: string;
 	let tokenArgs: string[];
@@ -363,7 +372,8 @@ describe('CLI profile Integration Tests', () => {
 		client = new RocketRideClient({ auth: TEST_CONFIG.auth, uri: TEST_CONFIG.uri });
 		await client.connect();
 		pipelineToken = '';
-		pipelineToken = (await client.use({ pipeline: getEchoPipeline(), token: privateToken(TOKEN_BASE) })).token;
+		threads += 1;
+		pipelineToken = (await client.use({ pipeline: getEchoPipeline(), token: privateToken(TOKEN_BASE), threads })).token;
 		tokenArgs = ['--token', pipelineToken];
 	});
 

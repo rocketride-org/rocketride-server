@@ -22,7 +22,6 @@
 # =============================================================================
 
 import os
-import urllib.parse
 from typing import Any, Dict
 
 from depends import depends
@@ -33,41 +32,53 @@ from depends import depends
 # never runs while a user is merely opening the node's settings panel.
 depends(os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt')
 
-from ai.common.database import DatabaseGlobalBase
+from ai.common.database import NO_CONNECTION, DatabaseGlobalBase
 
 
 class IGlobal(DatabaseGlobalBase):
-    """MySQL-specific global state.
+    """MySQL and MariaDB global state: one implementation for db_mysql and db_mariadb.
 
-    Implements the two abstract methods that carry MySQL knowledge:
-    how to read connection params from the node config, and how to
-    build a pymysql DSN from those params.  Everything else (schema
-    reflection, type inference, session lifecycle) lives in the base.
+    The node holds no host, user or password: its service declares a
+    ``mysql`` credential (db_mariadb a ``mariadb`` one), so the server
+    resolves the keyring connection its caller's levels chose, and the base
+    opens the engine on the egress proxy's login lane (``self.server.db_engine``)
+    for the node's database. The dialect follows the connection: a ``mysql``
+    connection's listener greets as MySQL and gets ``mysql+pymysql``, a
+    ``mariadb`` one greets as MariaDB and gets ``mariadb+pymysql``, so the
+    MariaDB variable names (``max_statement_time``) are used where they apply.
+    The proxy logs in to the server with the connection's own user and
+    password. Everything else (schema reflection, type inference, each pipe's
+    connection and its transactions) lives in the base.
     """
 
     def _connection_params(self, config: Dict[str, Any]) -> Dict[str, str]:
-        """Map the resolved node config to a flat connection-params dict.
+        """Return the database and the table, from the resolved node config.
 
-        The resolver has applied the schema defaults (host, user, database,
-        table) and flattened the keys to their short names ('host', not
-        'mysql.host'); the password has no default, so an unset one is None.
+        The resolver has applied the schema defaults and flattened the keys to
+        their short names ('database', not 'mysql.database'). Where the server
+        is and who logs in are the connection's.
+
+        Args:
+            config: The resolved node config.
+
+        Returns:
+            ``{database, table}``.
         """
         return {
-            'host': config['host'].strip(),
-            'user': config['user'].strip(),
-            'password': config['password'] or '',  # Do not strip: whitespace is valid in passwords
             'database': config['database'].strip(),
             'table': config['table'].strip(),
         }
 
     def _build_connection_url(self, params: Dict[str, str]) -> str:
-        """Build a pymysql MySQL DSN from the connection params."""
-        # URL-encode user / password / database so reserved characters
-        # (e.g. @, /, #, :) don't break the SQLAlchemy connection string.
-        user = urllib.parse.quote_plus(params['user'])
-        password = urllib.parse.quote_plus(params['password'])
-        database = urllib.parse.quote_plus(params['database'])
-        return f'mysql+pymysql://{user}:{password}@{params["host"]}/{database}'
+        """Refuse: the node has no DSN of its own, only its connection (no config fallback, D4).
+
+        Args:
+            params: The connection params; not read.
+
+        Raises:
+            RuntimeError: Always: the node runs with no connection chosen.
+        """
+        raise RuntimeError(NO_CONNECTION)
 
     def _max_validation_attempts(self, config: Dict[str, Any]) -> int:
         """Return the EXPLAIN-validation retry count; the resolver bounded it to the schema's 1..20."""

@@ -1,6 +1,6 @@
 <div align="center">
 
-<a href="https://rocketride.org">
+<a href="https://rocketride.ai">
   <img src="docs/public/assets/poster.png" alt="RocketRide: Open Source AI Meta-Harness" width="100%">
 </a>
 
@@ -28,7 +28,7 @@
 </p>
 
 <p>
-  <a href="https://rocketride.org">Home</a> |
+  <a href="https://rocketride.ai">Home</a> |
   <a href="https://docs.rocketride.ai/">Documentation</a> |
   <a href="https://pypi.org/project/rocketride/">Python SDK</a> |
   <a href="https://www.npmjs.com/package/rocketride">TypeScript SDK</a> |
@@ -60,7 +60,7 @@ _Drop pipelines into any Python or TypeScript app with a few lines of code, no i
 <table>
 <tr>
 <td width="50%" valign="top" align="left"><strong>Run it locally</strong><br/><br/>Install the extension, pick <strong>Local</strong>, and run a pipeline on your own machine. Nothing to sign up for.<br/><br/><a href="#quick-start"><strong>Quick Start →</strong></a></td>
-<td width="50%" valign="top" align="left"><strong>Shipping your first AI feature?</strong><br/><br/>Start from what you already know: a working pipeline in three steps, no API keys.<br/><br/><a href="#your-first-ai-feature"><strong>Start here →</strong></a></td>
+<td width="50%" valign="top" align="left"><strong>Shipping your first AI feature?</strong><br/><br/>Start from what you already know: a working pipeline in three steps, no model API key needed.<br/><br/><a href="#your-first-ai-feature"><strong>Start here →</strong></a></td>
 </tr>
 <tr>
 <td valign="top" align="left"><strong>Want to contribute?</strong><br/><br/>Claim an issue with one comment, add a node in Python, or fix the docs you're reading.<br/><br/><a href="#contributing"><strong>Contributing →</strong></a></td>
@@ -70,6 +70,14 @@ _Drop pipelines into any Python or TypeScript app with a few lines of code, no i
 
 **Open source, MIT.** The whole engine is MIT-licensed and OSI-compliant. No enterprise edition, nothing behind a paywall.
 
+**Using a coding agent?** If you added RocketRide in claude.ai, Claude Code signed in with the same account already has it: run `/mcp` in Claude Code. Otherwise, connect Claude Code to the hosted MCP server, then run `/mcp` to sign in:
+
+```bash
+claude mcp add --transport http rocketride --scope user https://api.rocketride.ai/mcp
+```
+
+For Cursor, follow [Connect a Client](https://docs.rocketride.ai/connect/mcp/http/connect/). For a self-hosted engine, or an API key instead of sign-in, follow the [coding-agents start page](https://docs.rocketride.ai/quickstart/coding-agents/).
+
 ## Features
 
 | Feature                           | Description                                                                                                                                                                                                                          |
@@ -77,7 +85,7 @@ _Drop pipelines into any Python or TypeScript app with a few lines of code, no i
 | **Rocket Builder**                | Drag, connect, and configure nodes visually, no boilerplate. Real-time observability tracks token usage, LLM calls, latency, and execution. Pipelines are portable JSON, version-controllable, shareable, and runnable anywhere. |
 | **High-Performance C++ Runtime**  | Native multithreading purpose-built for the throughput demands of AI and data workloads. No bottlenecks, no compromises for production scale.                                                                                        |
 | **Pipeline Nodes**                | LLM providers, vector databases, OCR, NER, PII anonymization, chunking strategies, embedding models, and more. All nodes are Python-extensible, build and publish your own.                                                          |
-| **Multi-Agent Workflows**         | Built-in CrewAI and LangChain support. Chain agents, share memory across pipeline runs, and manage multi-step reasoning at scale.                                                                                                    |
+| **Multi-Agent Workflows**         | Built-in CrewAI, LangChain, LlamaIndex and Deep Agents support. Chain agents, share memory across pipeline runs, and manage multi-step reasoning at scale.                                                                                                    |
 | **Coding Agent Ready**            | RocketRide auto-detects your coding agent: Claude, Cursor, and more. Build, modify, and deploy pipelines through natural language.                                                                                                  |
 | **TypeScript & Python SDKs, MCP Server** | Integrate pipelines into native apps, drive the engine through the built-in MCP server, or build programmatic workflows into your existing codebase.                                                                                 |
 | **Zero Dependency Headaches**     | Python environments, C++ toolchains, Java/Tika, and all node dependencies managed automatically. Clone, build, run, no manual setup.                                                                                                |
@@ -112,7 +120,7 @@ _Whether you build web apps, integrate APIs, or run backend services, you alread
 | Config in git, like a Dockerfile | The `.pipe` file: plain JSON, diffable, reviewable |
 | Calling a service from your app | The Python or TypeScript SDK: one call in, one result out |
 
-**Three steps, no API keys:**
+**Three steps, no model API key:**
 
 1. **Run it locally.** Follow the [Quick Start](#quick-start) and pick **Local** when asked. That's the whole install.
 

@@ -38,12 +38,6 @@
 			"default": 1048576,
 			"minimum": 1
 		},
-		"apikey": {
-			"base": "llm.cloud.apikey",
-			"description": "Google AI API key (from https://aistudio.google.com/apikey)",
-			"env": "ROCKETRIDE_ACCESSIBILITY_DESCRIBE_APIKEY",
-			"required": true
-		},
 		"systemPrompt": {
 			"param": true,
 			"tool": false,
@@ -90,13 +84,27 @@
 	// Required:
 	//		Defines the properties shown in the pipeline builder side panel, in order.
 	//
-	"properties": ["type", "model", "modelTotalTokens", "apikey", "systemPrompt", "prompt", "prioritizeHazards", "spatialFormat"],
+	"properties": ["type", "model", "modelTotalTokens", "systemPrompt", "prompt", "prioritizeHazards", "spatialFormat"],
+	//
+	// Optional:
+	//		The connection this node reaches Gemini with: a keyring connection
+	//		of the shared "gemini" type (core/services.credentials.json), which
+	//		holds the API key. The node's config names none and holds no key:
+	//		each level (a person, a team, the workspace) chooses a connection
+	//		for the node, and the egress proxy writes its key into each request.
+	//
+	"credentials": { "type": "gemini" },
 	//
 	//	Test configuration for automated node testing. "profiles" lists model
 	//	selector values; the framework writes the selected one at "model".
+	//	"connection" is the connection the test adds to the keyring and
+	//	chooses for the node: its secret fields, as rrext_credentials create
+	//	takes them (${NAME} reads the environment).
 	//
 	"test": {
 		"profiles": ["gemini-2.5-flash"],
+		// A dummy key: the mocked SDK sends nothing
+		"connection": { "secretFields": { "apikey": "AIza-mock-placeholder-for-tests" } }, // gitleaks:allow
 		"outputs": ["text"],
 		"timeout": 30,
 		"cases": [
@@ -127,22 +135,19 @@
 			"gemini-2.5-flash": {
 				"title": "Gemini 2.5 Flash - Fast & Efficient (1M tokens)",
 				"model": "gemini-2.5-flash",
-				"modelTotalTokens": 1048576,
-				"apikey": ""
+				"modelTotalTokens": 1048576
 			},
 			"gemini-2.5-pro": {
 				"title": "Gemini 2.5 Pro - High Quality (1M tokens)",
 				"model": "gemini-2.5-pro",
-				"modelTotalTokens": 1048576,
-				"apikey": ""
+				"modelTotalTokens": 1048576
 			},
 			"gemini-2.0-flash": {
 				"title": "Gemini 2.0 Flash - Balanced (1M tokens)",
 				"model": "gemini-2.0-flash",
-				"modelTotalTokens": 1048576,
-				"apikey": ""
+				"modelTotalTokens": 1048576
 			}
 		},
-		"dropped": []
+		"dropped": ["apikey"]
 	}
 }

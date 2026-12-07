@@ -9,7 +9,7 @@
 	"prefix": "git",
 	"icon": "git.svg",
 	"documentation": "https://docs.rocketride.ai/nodes/tool_git",
-	"description": ["Exposes local Git repository operations as agent tools. ", "Covers clone, init, status, log, show, diff, blame, stage, commit, stash, branch management, pull, push, and code search. ", "Runs entirely in-process without requiring a host git installation. ", "Supports secure authentication via personal access tokens and SSH keys."],
+	"description": ["Exposes local Git repository operations as agent tools. ", "Covers clone, init, status, log, show, diff, blame, stage, commit, stash, branch management, pull, push, and code search. ", "A cloned or new repository is one request's working tree, deleted when the request ends: the agent pushes what it wants to keep. ", "Runs entirely in-process without requiring a host git installation. ", "Supports secure authentication via personal access tokens and SSH keys."],
 	"tile": ["Git: ${parameters.git.repoPath || 'not configured'}"],
 	"lanes": {},
 	//
@@ -22,7 +22,7 @@
 		"git.repoPath": {
 			"type": "string",
 			"title": "Repository Path",
-			"description": "Local path to an existing repository, or a remote URL (https://, git@, ssh://). A remote URL is cloned into a temporary directory at pipeline start and cleaned up on exit. Leave blank to let the agent call clone or init at runtime.",
+			"description": "Local path to an existing repository, opened in place, or a remote URL (https://, git@, ssh://). A remote URL is cloned by each request that needs it into a temporary folder of the request's own, deleted when the request ends: the agent pushes what it wants to keep. Leave blank to let the agent call clone or init, which work in the same per-request folder.",
 			"default": ""
 		},
 		"git.username": {

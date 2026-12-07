@@ -42,7 +42,7 @@ namespace engine::store::filter::baseObjectStore {
 ErrorOr<SharedPtr<Aws::S3::S3Client>> IBaseEndpoint::getScanClient() noexcept {
     auto guard = m_scanClientLock.acquire();
     if (!m_scanClient) {
-        auto client = IBaseInstance::getClient(m_storeConfig);
+        auto client = IBaseInstance::getClient(config);
         if (!client) return client.ccode();
         m_scanClient = _mv(*client);
     }
@@ -135,18 +135,25 @@ Error IBaseEndpoint::scanObjects(Path &path,
     Text tempPath = path.gen() + delimiter;
     Error ccode;
 
+    // The root: the buckets the node lists, with no request made
+    if (tempPath == delimiter) {
+        if (ccode = processBuckets(callback)) return ccode;
+        return {};
+    }
+
+    // A bucket the node does not list is one its connection was never
+    // asked to grant: refused here, never sent
+    Text bucket, prefix;
+    extractBucketAndKeyFromPath(tempPath, bucket, prefix);
+    if (!m_storeConfig.lists(bucket))
+        return APERR(Ec::InvalidParam,
+                     _ts("The bucket '", bucket,
+                         "' is not in buckets, so the node does not scan it"));
+
     // Get the cached aws client shared by the scanner threads
     auto clientOr = getScanClient();
     if (!clientOr) return clientOr.ccode();
     auto client = _mv(*clientOr);
-
-    if (tempPath == delimiter) {
-        if (ccode = processBuckets(client, callback)) return ccode;
-        return {};
-    }
-
-    Text bucket, prefix;
-    extractBucketAndKeyFromPath(tempPath, bucket, prefix);
 
     uint64_t count = 0;
     Aws::String continuationToken;
@@ -177,14 +184,8 @@ Error IBaseEndpoint::scanObjects(Path &path,
         LOGT("{} segment{} listed", objects.size(),
              objects.size() != 1 ? "s" : "");
 
-        if (objects.empty() && prefixes.empty() && continuationToken.empty()) {
-            if (!prefix.empty() && prefix.starts_with(delimiter.c_str())) {
-                prefix.erase(0, 1);
-                continue;
-            }
-
+        if (objects.empty() && prefixes.empty() && continuationToken.empty())
             break;
-        }
 
         for (const auto &commonPrefix : prefixes) {
             Entry folderObject;
@@ -220,21 +221,18 @@ Error IBaseEndpoint::scanObjects(Path &path,
 }
 //-----------------------------------------------------------------
 /// @details
-///    Perform a scan for buckets. Call the callback with each found bucket.
-///     @param[in]    client
-///        A pointer to S3 client
+///    Perform a scan for buckets. Call the callback with each bucket the
+///    node lists. The account's bucket listing (ListBuckets) is never
+///    asked for: it names every bucket of the account, the egress proxy
+///    refuses it, and the node reaches only the buckets its connection
+///    grants
 ///    @param[in]    callback
 ///        Pass a Entry with all the information filled
 ///    @returns
 ///        Error
 //-----------------------------------------------------------------
-Error IBaseEndpoint::processBuckets(const SharedPtr<Aws::S3::S3Client> &client,
-                                    const ScanAddObject &callback) noexcept {
-    // request and return buckets
-    auto s3Buckets = IBaseInstance::getBuckets(client);
-    if (!s3Buckets) return s3Buckets.ccode();
-
-    for (const auto &bucket : s3Buckets.value()) {
+Error IBaseEndpoint::processBuckets(const ScanAddObject &callback) noexcept {
+    for (const auto &bucket : m_storeConfig.buckets) {
         Entry bucketObject;
         bucketObject.name(bucket);
         bucketObject.isContainer(true);

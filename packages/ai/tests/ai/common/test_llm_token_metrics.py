@@ -22,18 +22,18 @@ from ai.web.metrics.metrics import metrics
 
 
 def setup_function(_):
-    metrics.reset()
+    metrics._reset()
     # No turn is open between tests; reset the per-turn collector to its default so a
     # leaked scope from one test cannot seed the next.
     _adapter._TURN_CALLS.set(None)
 
 
 def _counters():
-    return metrics.report()['counters']
+    return metrics._take_snapshot()['counters']
 
 
 def _events():
-    return metrics.report()['events']
+    return metrics._take_snapshot()['events']
 
 
 def test_reports_input_and_output_counters():
@@ -47,7 +47,7 @@ def test_reports_input_and_output_counters():
 
 
 def test_no_per_call_event_is_emitted():
-    # The per-call llm_tokens event fed an unbounded events list that taskMetricsObjectEnd
+    # The per-call llm_tokens event fed an unbounded events list that _taskMetricsObjectEnd
     # re-serialized in full after every object (O(N^2), multi-MB lines on long chat tasks).
     # It was dropped — the counters carry the billable totals, the turn collector the detail.
     report_llm_tokens(5, 9, model='gpt-5.4-mini')
@@ -61,6 +61,105 @@ def test_reports_cache_counters_separately():
     assert c['llm_input_tokens'] == 10
     assert c['llm_cache_read_tokens'] == 100
     assert c['llm_cache_creation_tokens'] == 20
+
+
+def test_the_same_counts_are_booked_per_provider_and_model():
+    """R520: beside the plain totals, each count is booked as llm.<kind>:<provider>:<model> for the control's own status."""
+    report_llm_tokens(10, 4, model='gpt-4o', provider='openai', cache_read_tokens=100, cache_creation_tokens=20)
+    report_llm_tokens(5, 0, model='gpt-4o', provider='openai')
+    c = _counters()
+    assert c['llm.input:openai:gpt-4o'] == 15
+    assert c['llm.output:openai:gpt-4o'] == 4
+    assert c['llm.cache_read:openai:gpt-4o'] == 100
+    assert c['llm.cache_write:openai:gpt-4o'] == 20
+    assert c['llm_input_tokens'] == 15
+
+
+def test_64_models_of_10000_characters_keep_the_snapshot_small_and_drop_no_billable_figure():
+    """R520 (Status, M2): a model id longer than CONST_LLM_LABEL_MAX counts under ...:other; the GPU figure stays."""
+    import json
+
+    from ai.web.metrics.metrics import CONST_SNAPSHOT_BYTES
+
+    metrics._set_current_trace(3)
+    for index in range(64):
+        report_llm_tokens(10, 0, model=f'{index:02d}' + 'x' * 10_000, provider='openai_api')
+    metrics._add_engine_time({'gpu_compute': 25.0})
+    metrics._set_current_trace(None)
+    metrics._close_trace(3)
+    snapshot = metrics._take_snapshot()
+
+    tree = snapshot['traces']['3']
+    for counters in (snapshot['counters'], tree['counters']):
+        assert counters['llm.input:openai_api:other'] == 640
+        assert [name for name in counters if name.startswith('llm.input:') and not name.endswith(':other')] == []
+        assert counters['llm_input_tokens'] == 640
+    assert tree['timers'] == {'gpu_compute': 25.0}
+    assert 'names_dropped' not in snapshot['counters']
+    assert len(json.dumps(snapshot)) < CONST_SNAPSHOT_BYTES
+    assert len(json.dumps(snapshot)) < 16 * 1024
+
+
+def test_a_provider_or_model_not_known_is_booked_as_unknown():
+    report_llm_tokens(3, 0)
+    report_llm_tokens(2, 0, model='  ', provider='anthropic')
+    c = _counters()
+    assert c['llm.input:unknown:unknown'] == 3
+    assert c['llm.input:anthropic:unknown'] == 2
+
+
+def test_the_provider_of_a_langchain_model_with_no_node_is_its_integration_package():
+    """R520, the fallback: langchain_openai is openai; a binding names the model it wraps; anything else, or none, names nothing."""
+    from ai.common.llm_adapter import llm_provider_name
+
+    openai_cls = type('ChatOpenAI', (), {'__module__': 'langchain_openai.chat_models.base'})
+    genai_cls = type('ChatGoogleGenerativeAI', (), {'__module__': 'langchain_google_genai.chat_models'})
+    other_cls = type('HomeMadeChat', (), {'__module__': 'nodes.llm_custom.chat'})
+    binding = type('RunnableBinding', (), {'__module__': 'langchain_core.runnables.base'})()
+    binding.bound = openai_cls()
+
+    assert llm_provider_name(openai_cls()) == 'openai'
+    assert llm_provider_name(genai_cls()) == 'google_genai'
+    assert llm_provider_name(binding) == 'openai'
+    assert llm_provider_name(other_cls()) == ''
+    assert llm_provider_name(None) == ''
+
+
+@pytest.mark.parametrize(
+    'node_provider, named',
+    [
+        ('llm_deepseek', 'deepseek'),
+        ('llm_openai', 'openai'),
+        ('llm_nebius', 'nebius'),
+        ('image_vision_openai', 'openai'),
+        ('image_vision_gemini', 'gemini'),
+        ('', ''),
+    ],
+)
+def test_a_call_an_llm_node_makes_is_named_for_the_node(node_provider, named):
+    """R520: the node's provider name without its kind and its vision part, never the client it calls through."""
+    from ai.common.llm_adapter import usage_provider_name
+
+    assert usage_provider_name(node_provider) == named
+
+
+def test_a_chat_carries_its_nodes_name_and_a_node_on_another_providers_client_is_named_for_itself():
+    """R520: DeepSeek on ChatOpenAI books deepseek, not openai; with no node the model's package names it."""
+    from ai.common.chat import ChatBase
+    from ai.common.llm_adapter import report_usage_metadata
+
+    chat = ChatBase('llm_deepseek', {'model': 'deepseek-chat'}, {})
+    assert chat.usage_provider == 'deepseek'
+
+    openai_cls = type(
+        'ChatOpenAI', (), {'__module__': 'langchain_openai.chat_models.base', 'model_name': 'deepseek-chat'}
+    )
+    usage = {'input_tokens': 12, 'output_tokens': 3}
+    report_usage_metadata(usage, openai_cls(), provider=chat.usage_provider)
+    report_usage_metadata(usage, openai_cls())
+    c = _counters()
+    assert c['llm.input:deepseek:deepseek-chat'] == 12
+    assert c['llm.input:openai:deepseek-chat'] == 12
 
 
 def test_zero_usage_is_a_noop():
@@ -79,7 +178,7 @@ def test_metrics_failure_is_suppressed(monkeypatch):
     def boom(*_a, **_k):
         raise RuntimeError('metrics down')
 
-    monkeypatch.setattr(metrics, 'counter', boom)
+    monkeypatch.setattr(type(metrics), '_count_engine', boom)  # on the class: the manager's attributes are slots
     # Best-effort accounting must never break the chat turn.
     report_llm_tokens(1, 1)
 
@@ -171,6 +270,32 @@ class _FakeRejectsUsageFlag422(_FakeRejectsUsageFlag):
     REJECT_STATUS = 422
 
 
+class _FakeModelAsksUsage(_FakeChatOpenAI):
+    """A ChatOpenAI aimed at the egress proxy, before an endpoint that rejects the usage flag.
+
+    Its own ``stream_usage`` is on (``ai.egress.sdk.chat_openai_kwargs``), and
+    like langchain-openai it reads the call's value first and falls back to its
+    own when the call names none.
+    """
+
+    model = 'vllm-behind-the-proxy'
+    stream_usage = True
+
+    def __init__(self, chunks):
+        super().__init__(chunks)
+        self.calls = []
+
+    def stream(self, messages, **kwargs):
+        self.kwargs = kwargs
+        self.calls.append(dict(kwargs))
+        asks = kwargs['stream_usage'] if kwargs.get('stream_usage') is not None else self.stream_usage
+        if asks:
+            err = RuntimeError('stream_options.include_usage unsupported')
+            err.status_code = 400
+            raise err
+        yield from self._chunks
+
+
 class _FakeRaises401(_FakeChatOpenAI):
     """A bad key: the failure carries status_code 401, so the flag retry must NOT fire."""
 
@@ -250,7 +375,19 @@ def test_stream_retries_without_the_usage_flag_when_the_endpoint_rejects_it(cls)
     # Streamed on the retry, with the flag dropped. That endpoint goes unmetered (no usage
     # chunk without the flag) but reasoning/text still flows.
     assert ''.join(e.text for e in events if e.type == 'text') == 'Hi there'
-    assert 'stream_usage' not in llm.kwargs
+    assert llm.kwargs == {'stream_usage': False}
+
+
+def test_the_retry_turns_the_usage_flag_off_though_the_model_itself_asks_for_it():
+    # A client aimed at the egress proxy has its own stream_usage on. Leaving the flag out
+    # of the retry would fall back to that and send include_usage again: the retry must say
+    # off, or the stream fails twice and the call goes unstreamed
+    llm = _FakeModelAsksUsage([_Chunk('Hi'), _Chunk(' there')])
+
+    events = list(LangChainAdapter(llm).stream('q'))
+
+    assert ''.join(e.text for e in events if e.type == 'text') == 'Hi there'
+    assert llm.calls == [{'stream_usage': True}, {'stream_usage': False}]
 
 
 @pytest.mark.parametrize('cls', [_FakeRaises401, _FakeRaises429])

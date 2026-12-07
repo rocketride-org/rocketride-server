@@ -6,9 +6,9 @@ A RocketRide LLM node that connects Alibaba Cloud Qwen models to a pipeline via 
 
 Provides Qwen chat completions to the pipeline. Used primarily as an `llm` invoke connection by agents and other nodes that need an LLM, and can also be used directly via lanes.
 
-Uses **LangChain's `ChatOpenAI`** client pointed at DashScope's OpenAI-compatible endpoint. The endpoint is resolved at startup from the `base_url` field if set, otherwise from the `region` field. Temperature is fixed at `0`, and `max_tokens` is taken from the selected model's output token limit (`modelOutputTokens`).
+Uses **LangChain's `ChatOpenAI`** client pointed at DashScope's OpenAI-compatible endpoint (`/compatible-mode/v1`) through the egress proxy, on the node's DashScope connection; the connection names the region (see Authentication). Temperature is fixed at `0`, and `max_tokens` is taken from the selected model's output token limit (`modelOutputTokens`).
 
-When the node configuration is validated, the node performs a live 1-token test request against the API to verify the key, model, and region actually work. Failures surface as configuration warnings with the provider's error message.
+When the node configuration is validated, the node checks it against its schema (and a custom context limit above 0); it no longer test-calls DashScope: a connection's key is tested in Agent Connections.
 
 ## Lanes
 
@@ -19,11 +19,11 @@ When the node configuration is validated, the node performs a live 1-token test 
 ## Configuration
 
 Choose a model from the **Model** selector to set the Qwen model id and token limits,
-then select the DashScope region that issued your API key. Each listed model keeps its
-model id and token values fixed, while the API key, region, and base URL override apply
-to every model. The default is **Qwen Flash (latest)** (`qwen-flash`).
+then choose a connection (see Authentication); the connection holds the key and names the
+DashScope region that issued it, for every model. Each listed model keeps its model id and
+token values fixed. The default is **Qwen Flash (latest)** (`qwen-flash`).
 
-The model settings (the selector, a custom model id and its token limits) are per-call parameters: a pipeline can expose them in its `parameters` map, and each call then sends its own values to the same running node, which builds its client once from the key and region and binds the call's values onto each request. A caller may choose the model and its limits; an LLM may not, through a tool call.
+The model settings (the selector, a custom model id and its token limits) are per-call parameters: a pipeline can expose them in its `parameters` map, and each call then sends its own values to the same running node, which builds its client once from its connection and binds the call's values onto each request. A caller may choose the model and its limits; an LLM may not, through a tool call.
 
 ### Models
 
@@ -85,23 +85,40 @@ output token limit (at least 1,024). The custom defaults are 131,072 total token
 
 ## Authentication
 
-Provide a DashScope API key in `apikey`. The key must start with `sk-`; anything else is rejected before any request is made. Make sure the key was issued for the region you select.
+The node has no `apikey`, `region` or `base_url` field and holds no key. Its service
+declares a `dashscope` credential, so the key is the one held by an **Agent Connections**
+connection of the Alibaba DashScope type: add one in Settings → Agent Connections with
+your DashScope API key and the URL of the region that issued it, then choose it for the
+node (for yourself, your team or the workspace).
+
+**The connection's URL picks the region.** Enter the region's host, without the
+`/compatible-mode/v1` path (the type adds it):
+
+| Region          | Connection URL                        |
+|-----------------|---------------------------------------|
+| US (Virginia)   | `https://dashscope-us.aliyuncs.com`   |
+| Singapore       | `https://dashscope-intl.aliyuncs.com` |
+| China (Beijing) | `https://dashscope.aliyuncs.com`      |
+
+DashScope API keys are region-specific, so the key and the URL in one connection must
+come from the same region. Another DashScope host that serves `/compatible-mode/v1`
+(another Alibaba Cloud region, for instance) is reached the same way, with its host as the
+connection's URL.
+
+The node reaches DashScope through the egress proxy, which writes the connection's key into
+each request; the node's client carries only a placeholder key. A pipeline started with no
+connection chosen for the node is refused with `TASK_AUTH_REQUIRED` naming the node ("no
+connection chosen"). A pipe saved before connections existed still opens: the `apikey`,
+`region` and `base_url` it stored are dropped when it is converted, with a warning naming
+them and another naming the region (or DashScope endpoint) the pipe used, so choose a
+connection whose URL is that region. A `base_url` off DashScope's three compatible-mode
+endpoints was a server of the pipe's own: that pipe is refused with "this node now reaches
+only DashScope's API; for your own server use the OpenAI-compatible node with an
+OpenAI-compatible connection". The refused pipe is left exactly as it was saved;
+nothing moves it. To keep using that server, replace the node in the pipe with
+`llm_openai_api` and give it an OpenAI-compatible connection to that server.
 
 ## Notes
-
-### Regions
-
-`region` selects the DashScope regional endpoint used for all API calls:
-
-| Value  | Region          | Endpoint                                                  |
-|--------|-----------------|-----------------------------------------------------------|
-| `us`   | US (Virginia)   | `https://dashscope-us.aliyuncs.com/compatible-mode/v1`   |
-| `intl` | Singapore       | `https://dashscope-intl.aliyuncs.com/compatible-mode/v1` |
-| `cn`   | China (Beijing) | `https://dashscope.aliyuncs.com/compatible-mode/v1`       |
-
-The default is `us`. An unrecognised value falls back to the US endpoint. DashScope API keys are region-specific, so a key issued for one endpoint will fail against another.
-
-Setting `base_url` overrides this table entirely, which is how you reach a DashScope host Alibaba Cloud serves outside the three above — another Alibaba Cloud region, for instance. It applies to every model, including **Custom model**. Leave it empty to use the regional endpoint.
 
 ### Error handling
 

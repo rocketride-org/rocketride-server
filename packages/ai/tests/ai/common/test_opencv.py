@@ -7,6 +7,7 @@ imported afresh for each test (its checks run at import).
 """
 
 import importlib
+import os
 import sys
 import types
 
@@ -57,12 +58,21 @@ def _contrib_ximgproc():
     return types.SimpleNamespace(niBlackThreshold=lambda *args, **kwargs: None)
 
 
-def test_a_contrib_build_imports_after_both_installs(monkeypatch):
-    """A cv2 with niBlackThreshold is handed out, after the subset wheels and then the full one."""
+def test_a_contrib_build_imports_after_the_one_install(monkeypatch):
+    """A cv2 with niBlackThreshold is handed out, after the one install of the contrib wheel."""
     cv2 = _cv2_double(ximgproc=_contrib_ximgproc(), headless=True)
     shim, installed = _import_shim(monkeypatch, cv2)
     assert shim.cv2 is cv2
-    assert [path.rsplit('/', 1)[-1] for path in installed] == ['requirements_1.txt', 'requirements_2.txt']
+    assert [path.rsplit('/', 1)[-1] for path in installed] == ['requirements.txt']
+
+
+def test_the_one_install_names_only_the_contrib_wheel():
+    """The shim's requirements file installs opencv-contrib-python and no other opencv wheel."""
+    # The file beside the shim is the only place an opencv wheel is asked for by the engine itself
+    path = os.path.join(list(ai.common.__path__)[0], 'opencv', 'requirements.txt')
+    with open(path, encoding='utf-8') as f:
+        named = [line.split('#', 1)[0].strip() for line in f]
+    assert [line.split('==')[0] for line in named if line] == ['opencv-contrib-python']
 
 
 def test_a_plain_build_is_refused_with_its_name_and_the_repair(monkeypatch):

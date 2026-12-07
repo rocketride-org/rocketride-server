@@ -30,6 +30,7 @@ import { ConfirmDialog } from '../../../components/modal/ConfirmDialog';
 import { Banner } from '../../../components/banner/Banner';
 import { Button } from '../../../components/button/Button';
 import { StatusBadge } from '../../../components/status-badge/StatusBadge';
+import { useShellApiConfig } from '../../../connection/ShellApiConfigContext';
 import { ChevronDown, ChevronUp, GripVertical } from 'lucide-react';
 import type { ConnectResult, ProfileUpdate, TeamInfo } from '../types';
 import { S, Badge, Avatar, initials, avatarColor } from './shared';
@@ -108,6 +109,7 @@ const styles = {
 		fontSize: 12,
 		color: 'var(--rr-text-secondary)',
 		display: 'flex',
+		flexWrap: 'wrap',
 		alignItems: 'center',
 		gap: 5,
 	} as CSSProperties,
@@ -133,6 +135,11 @@ const styles = {
 		borderRadius: 4,
 		background: 'var(--rr-bg-surface-alt)',
 		color: 'var(--rr-color-warning)',
+	} as CSSProperties,
+
+	/** "Verify email" link to the identity provider's verify page, next to the Unverified pill. */
+	verifyLink: {
+		color: 'var(--rr-text-link)',
 	} as CSSProperties,
 
 	/**
@@ -464,6 +471,8 @@ const VerifiedBadge: React.FC = () => <span style={styles.verifiedPill}>{'✓'} 
  * their organizations, and an inline Edit Profile modal.
  */
 export const ProfilePanel: React.FC<ProfilePanelProps> = ({ profile, authUser, onSave, onSetTeamOrder, onSetDefaultOrg, identityOnly }) => {
+	// The identity provider's base URL, for the "Verify email" link on an unverified address.
+	const { RR_ZITADEL_URL } = useShellApiConfig();
 	/**
 	 * Builds a ProfileUpdate snapshot from the current profile/authUser props.
 	 * Called exactly when the edit panel OPENS — the concurrent-edit ruling
@@ -568,6 +577,16 @@ export const ProfilePanel: React.FC<ProfilePanelProps> = ({ profile, authUser, o
 									{profile?.email || authUser?.email}
 									{/* Show verified / unverified badge only when the server has provided the flag. */}
 									{profile?.emailVerified !== undefined && (profile.emailVerified ? <VerifiedBadge /> : <span style={styles.unverifiedPill}>Unverified</span>)}
+									{/* Invites to an unverified email wait for verification; link to the identity provider's verify page. */}
+									{profile?.emailVerified === false && RR_ZITADEL_URL && profile.email && (
+										<>
+											{/* Raw <a>: the shell has no link control (shell-controls rule 3). */}
+											<a href={`${RR_ZITADEL_URL}/ui/v2/login/verify?loginName=${encodeURIComponent(profile.email)}`} target="_blank" rel="noopener noreferrer" style={styles.verifyLink}>
+												Verify email
+											</a>
+											<span>After verifying, sign out and back in.</span>
+										</>
+									)}
 								</span>
 							)}
 							{(profile?.phoneNumber || authUser?.phoneNumber) && (

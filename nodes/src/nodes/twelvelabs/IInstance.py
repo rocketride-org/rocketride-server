@@ -33,7 +33,8 @@ class IInstance(IInstanceBase):
 
     Streams incoming video chunks straight to a temporary file, submits the
     file to TwelveLabs with the configured instructions, and outputs the
-    returned text.
+    returned text. A stream that passes the driver's direct-upload limit is
+    counted but no longer written, and is refused at its end.
     """
 
     IGlobal: IGlobal
@@ -45,15 +46,24 @@ class IInstance(IInstanceBase):
         self._tmp_path = None
         self._tmp_file = None
         self._mime_type = ''
+        # The stream's bytes seen so far, written or not: past the upload limit only the count goes on
+        self._size = 0
 
     def writeVideo(self, action: int, mimeType: str, buffer: bytes) -> None:
         """
         Write video data to the instance.
 
+        Once the stream's byte count passes the driver's ``MAX_UPLOAD_BYTES``
+        its chunks are counted but no longer written: such a video is refused
+        at END anyway, and writing the rest would only fill the disk.
+
         Args:
             action: The action to perform.
             mimeType: The MIME type of the video.
             buffer: The video data.
+
+        Raises:
+            ValueError: At END, the stream was larger than a direct upload carries.
         """
         if action == AVI_ACTION.BEGIN:
             # A file still open here belongs to a stream the engine displaced
@@ -61,19 +71,31 @@ class IInstance(IInstanceBase):
             # count to settle against) - release it before starting the new one.
             self._discard_tmp_file()
             self._mime_type = mimeType
+            self._size = 0
             suffix = self._suffix_for_mime(mimeType)
             fd, self._tmp_path = tempfile.mkstemp(suffix=suffix)
             self._tmp_file = os.fdopen(fd, 'wb')
 
         elif action == AVI_ACTION.WRITE:
             if self._tmp_file is not None and buffer:
-                self._tmp_file.write(buffer)
+                # Imported where used, as _submit_video does, so the limit is read off the driver at call time
+                from . import twelvelabs_driver
+
+                self._size += len(buffer)
+                # Past the limit the count alone goes on, so the refusal can name the video's whole size
+                if self._size <= twelvelabs_driver.MAX_UPLOAD_BYTES:
+                    self._tmp_file.write(buffer)
 
         elif action == AVI_ACTION.END:
             self._submit_video()
 
-    def closing(self) -> None:
-        """Release a stream still open when its document closes without an END."""
+    def close(self) -> None:
+        """Release a stream its object left open without an END: close and delete its temp file.
+
+        Runs for every object, completed, failed or cancelled alike. A stream that
+        got its END was already released by its submission, so this finds nothing.
+        """
+        # The temp file of an unfinished stream is the only thing this node holds
         self._discard_tmp_file()
 
     def _discard_tmp_file(self) -> None:
@@ -92,7 +114,11 @@ class IInstance(IInstanceBase):
         self._tmp_path = None
 
     def _submit_video(self) -> None:
-        """Close the temp file, submit it to TwelveLabs, output text."""
+        """Close the temp file, submit it to TwelveLabs, output text; the temp file is deleted in every case.
+
+        Raises:
+            ValueError: The stream was larger than a direct upload carries (it was not written past the limit).
+        """
         from . import twelvelabs_driver
 
         if self._tmp_file is None:
@@ -102,12 +128,21 @@ class IInstance(IInstanceBase):
             self._tmp_file.close()
             self._tmp_file = None
 
+            # The object's name only words a refusal (a video too large to upload); the temp file's means nothing
+            current = self.instance.currentObject
+            name = current.name if current.hasName else ''
+
+            # A stream past the limit was cut short on disk: refuse it by the count, with the driver's sentence
+            if self._size > twelvelabs_driver.MAX_UPLOAD_BYTES:
+                raise ValueError(twelvelabs_driver.too_large_message(name, self._size))
+
             debug(f'TwelveLabs: submitting {self._tmp_path}')
 
             text = twelvelabs_driver.process_video(
-                self.IGlobal.api_key,
+                self.IGlobal.client,
                 self._tmp_path,
                 [str(instruction) for instruction in (self.settings.instructions or [])],  # this call's
+                name=name,
             )
 
             if self.instance.hasListener('text'):

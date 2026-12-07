@@ -13,9 +13,10 @@ import os
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
-from ai.web.metrics import metrics
+from ai.web.metrics import _metrics  # the engine's own reference, never the public name (R389)
 from ai.common.utils.cuda_utils import model_gpu_gb as _model_gpu_gb
 from ..base import BaseLoader, get_model_server_address, ModelClient
+from ..shared import NO_LOCK, SharedModel, acquire
 
 logger = logging.getLogger('rocketlib.models.gliner')
 
@@ -327,6 +328,10 @@ class GLiNER:
         model = GLiNER('urchade/gliner_small-v2.1', device='cuda:0')
     """
 
+    # Its use of the shared local weights, and their inference lock (none under a model server)
+    _shared: Optional[SharedModel] = None
+    lock: Any = NO_LOCK
+
     def __init__(
         self,
         model_name_or_path: str,
@@ -375,11 +380,15 @@ class GLiNER:
             self._client = None
 
             # Use loader to load model
-            self._model, self._metadata, _ = GLiNERLoader.load(
+            self._shared = acquire(
+                GLiNERLoader,
                 model_name_or_path,
                 device=device if device != 'server' else None,
                 **kwargs,
+                owner=self,
             )
+            self._model, self._metadata = self._shared.model, self._shared.metadata
+            self.lock = self._shared.lock
 
     def _init_proxy(self) -> None:
         """Initialize proxy connection and load model on server.
@@ -421,7 +430,7 @@ class GLiNER:
             List of entity dicts with 'start', 'end', 'text', 'label', 'score' keys
         """
         # Count inference call — perf timing handled per-mode below
-        metrics.counter('gpu_inference_count', 1)
+        _metrics._count_engine('gpu_inference_count', 1)
 
         if self._proxy_mode:
             # Model server mode — ModelClient.send_command handles perf timing
@@ -469,7 +478,7 @@ class GLiNER:
         # Report all perf counters — same keys as model server response
         # No postprocess for GLiNER — inference returns final entities directly
         inference_sec = (t_pre + t_gpu) / 1000.0
-        metrics.add_time(
+        _metrics._add_engine_time(
             {
                 'gpu_preprocess': t_pre,
                 'gpu_compute': t_gpu,
@@ -525,8 +534,15 @@ class GLiNER:
             self for chaining
         """
         if not self._proxy_mode and self._model is not None:
-            self._model.to(device)
-            self._metadata['device'] = device
+            # The weights are one copy per model and device, used by every facade naming them (R27): this facade
+            # moves to the copy on ``device`` (loading it if nobody holds one), never moving the copy others use
+            moved = acquire(GLiNERLoader, self.model_name, device=device, **self.kwargs, owner=self)
+            if self._shared is not None:
+                self._shared.release()
+            self._shared = moved
+            self._model, self._metadata = moved.model, moved.metadata
+            self.lock = moved.lock
+            self.device = device
         return self
 
     @property

@@ -74,7 +74,8 @@ on this:
 > A media lane handler receives, per stream, exactly one `BEGIN`, zero or more
 > `WRITE`s, and at most one `END`. That `END` is either the producer's own, passed
 > through exactly as it arrives, or one the base supplies in its place — when the
-> next stream begins on the lane, or as the object closes.
+> next stream begins on the lane, before your `flush` runs, or as the object
+> closes.
 >
 > The base supplies one only for a stream that received every byte its `BEGIN`
 > declared, so the guarantee is this and no more: a stream **displaced by the next
@@ -93,9 +94,17 @@ So a consumer keeps one buffer (or one write handle) per lane, fills it on
 `WRITE`, does its work on `END`, and drops whatever is still pending when a new
 `BEGIN` or an `open()` arrives. It never needs to work out which stream is which
 — the base delivers the `END` a producer failed to send before the next `BEGIN`
-reaches you. A node that holds an operating-system resource, such as an open file
-handle or a decoder, should also release it in `closing()`, which is the last call
-before the instance goes away.
+reaches you. Before each `flush` (or `closing`, its older name), the base
+delivers the `END` of every stream that has received all the bytes it declared
+but no `END`, so the output you write in `flush` includes it; a stream still
+short of its declared size is left alone there, neither ended nor reported,
+because `flush` may run again and the rest may still arrive. A failed object
+gets no `END` at flush. A node that holds an operating-system resource, such as
+an open file handle or a decoder, releases it in `close()`, which runs for every
+object, completed, failed or cancelled. The base delivers the `END` of a
+complete stream that still has none, one that completed after the last flush,
+before your `close()` body runs, and reports any stream that never completed, so
+release only what is left.
 
 Producers are the other half of the contract: **declare the stream's byte count
 on `BEGIN`**, because that is the only signal telling a complete stream from a
@@ -150,7 +159,7 @@ The `core` module (`nodes/src/nodes/core/`) is not a single node, it registers a
 family of built-in services through several `services.common.*.json` files:
 
 - **Sources / connectors:** local filesystem, S3, Azure Blob, Google Drive,
-  OneDrive, SharePoint, Outlook, Gmail, Confluence, Slack, SMB.
+  OneDrive, SharePoint, Gmail, Confluence, Slack, SMB.
 - **Processing:** document parsing, content hashing/fingerprinting, ZIP creation,
   word indexing, and vectorization helpers.
 
@@ -252,11 +261,28 @@ standalone catalog nodes.
 
        def writeText(self, text: str) -> None:
            self.buffer += text
-           self.preventDefault()  # take the lane over; re-emit at closing
+           self.preventDefault()  # take the lane over; re-emit at flush
 
-       def closing(self) -> None:
-           self.instance.writeText(self.buffer.upper())
+       def flush(self) -> None:
+           text, self.buffer = self.buffer, ''
+           if text:
+               self.instance.writeText(text.upper())
    ```
+
+   **`flush` and `close`.** The engine ends each object in two passes: `flush` on
+   every node, then `close` on every node. `flush` finishes producing output for
+   what arrived so far. It may run more than once between `open` and `close`, so it
+   emits only what arrived since the previous flush, resets that state itself,
+   emits nothing when nothing arrived, and releases nothing. `close` releases what
+   the node holds (files, connections, temp folders, processes) and always runs,
+   including for a cancelled request, which skips the remaining flushes. A `close`
+   that commits checks `self.instance.currentObject.objectFailed` first. A `close`
+   that raises skips its own releases after the raise and fails the object's
+   close (the nodes after it still close, and the first error is the answer), so
+   guard each release and log its failure. `closing` is the older name of `flush`; the engine still
+   calls it, but the node lint refuses it (`closing-hook`), refuses releases in
+   `flush` (`flush-release`; exempt a line with `# flush-release-ok: <why>`), and
+   refuses unguarded releases in `close` (`close-unguarded`).
 
    **Only methods you actually override are bound.** At load time the engine walks
    a fixed list of callbacks and, for each, compares the method on your class with
@@ -264,7 +290,7 @@ standalone catalog nodes.
    unbound and the engine never calls it. Inheriting a method therefore costs
    nothing — but a misspelled method name silently does nothing rather than
    erroring. The bindable set is `beginInstance`, `endInstance`, `checkChanged`,
-   `control`, `open`, `closing`, `close`, `writeTag`, `writeText`, `writeTable`,
+   `control`, `open`, `flush` (or its older name `closing`), `close`, `writeTag`, `writeText`, `writeTable`,
    `writeWords`, `writeJson`, `writeAudio`, `writeVideo`, `writeImage`,
    `writeQuestions`, `writeAnswers`, `writeClassifications`,
    `writeClassificationContext`, `writeDocuments`, `getPermissions`,
@@ -292,32 +318,96 @@ standalone catalog nodes.
      `get`, `put(key, value, ttl=)`, `delete`, `incr`, and
      `with self.state.lock(key):` around a read-modify-write (a write to the
      locked key after the lock's lease lapsed is refused, never laid over the
-     next holder's). The node names only its own key; the server prefixes it
-     with the calling owner, so one owner never reads another's values. Three
-     rules bound it:
-     - **Keys are per node.** The server also puts the node's id in the key,
-       so two nodes of one pipeline that both use `series:cpu` each have their
-       own value. The id keeps keys apart; it is not an access boundary:
-       the nodes of one pipeline run for one owner, and the server checks
-       the owner, not which node sent a request.
+     next holder's, when it goes through the same door as the lock: the same
+     `at()` scope word, or the default door for both. A write through another
+     word is not fenced, even when both words name one scope, such as `@team`
+     and that team's own name, or the default door and `@me`; lock and write
+     through one door). Rules that bound it:
+     - **Keys are named `<provider>.<key>`.** The server stores a key under
+       the scope it resolves (below) and the key AS THE NODE GIVES IT: no
+       pipeline address and no node id. So one key names one value for every
+       node of every pipeline that reaches the scope, and a node keeps its
+       own by naming its keys after its provider (`anomaly_detector.cpu`,
+       `memory_persistent.sessions`). The node lint refuses a key it can read
+       at build time that does not start with the node's provider
+       (`state-key`). Two nodes that should keep apart compose their keys from
+       what they are about (a configured name, a host, a bucket), never from
+       the component id, which repeats across pipelines (`llm_1` in one,
+       `llm_5` in another).
+     - **One pool of 64 keys per scope.** A scope holds at most 64 live keys,
+       shared by every node of every pipeline that reaches it. A write that
+       would create a 65th is refused with an error naming the limit and the
+       key prefixes holding the most; nothing is evicted. Writing a key the
+       scope already holds always succeeds, and a deleted or expired key frees
+       its slot. A node with many small items (one per series, per session)
+       bounds itself well below the pool, keeps them inside a few values, or
+       deletes what it no longer needs.
      - **Every value expires, within 7 days.** A `put` or `incr` without a
        `ttl` takes the pipeline's idle timeout, 7 days at most, and 7 days when
        the pipeline has none; a `ttl` above 7 days is refused. Each write
        restarts the expiry, so a value still in use is kept alive by writing
        it. Never treat state as permanent storage: what must outlive a week of
        silence belongs in `self.files`.
-     - **16 keys per node.** A node holds at most 16 live keys per calling
-       owner and pipeline. A write that would create a 17th is refused with an
-       error naming the limit; nothing is evicted. Writing a key the node
-       already holds always succeeds, and a deleted or expired key frees its
-       slot. A node with many small items (one per series, per session) keeps
-       them inside a few values or deletes what it no longer needs.
    - `self.files` (IInstance; `IEndpoint.files` for a source's own scan): the
-     file store rooted at the calling owner's tree — `read` (100 MB at most
-     unless the node names `max_size`), `write`,
-     `open_write`/`write_chunk`/`close_write`, `list_dir`, `stat`, `mkdir`,
-     `rename`, `delete`, `put_json`/`get_json`, `get_url` (a short expiry by
-     default). Plain relative paths only.
+     `.node-storage` folder of the scope's file space, beside `.projects` and
+     `.agents` — `read` (100 MB at most unless the node names `max_size`),
+     `write`, `open_write`/`write_chunk`/`close_write`, `discard_write` (end
+     a streaming write uncommitted when its source fails), `list_dir`,
+     `stat`, `mkdir`, `rename`, `delete`, `put_json`/`get_json`, `create_json`
+     (an atomic create-if-absent), `get_url` (a short expiry by default). A
+     node's write that fails or is abandoned before its commit leaves the
+     file as it was: a write handle still open when its binding ends (a
+     standalone tool call or a submit when it returns, an open session when
+     it closes, not each tool call on it) or when its engine ends was
+     abandoned before its own `close_write`, so it is discarded, never
+     committed. That is a node's rule only: a client's write handle still
+     open when the client disconnects (a store `fs_open` over the client's
+     own connection) is committed. A commit can complete without its answer
+     reaching the node (the request timed out, the connection dropped):
+     `close_write` or `write` then raises although the file may already hold
+     the new content, or may get it a moment later, once a commit still
+     running at the server ends. The raise does not say which: a node that
+     must know reads the file back, and one that only needs the content
+     there writes it again (a write that comes while that commit still runs
+     is refused as the file being open for writing, so try again shortly).
+     A committed write replaces the file whole, with one exception: on
+     Windows, when
+     another open handle holds the file past the store's retry window (about
+     half a second), the bytes are written in place, as before, and a failure
+     during that copy can leave the file short (the complete new content is
+     then kept beside it, and the error names where). Paths are
+     relative to the folder; a node reaches anything inside it and nothing
+     outside it (`..` and every root are refused). The folder is shared by
+     every node that reaches the scope, like one database shared by many
+     tables: a node names its files and folders after its provider
+     (`tool_gcs/...`, `memory_persistent/redis-namespace.json`). People see it
+     in the file browser as `.node-storage`.
+
+   **Whose data a door reaches.** The node never names an identity; the server
+   resolves the scope of every request from its own records, never across an
+   organization:
+
+   - *A request with a caller* (a webhook, a chat, a tool call: any request
+     source), on every rung: the default door is the **caller's own**; `@team`
+     the caller's default team; `@org` the caller's organization; `@<team name>`
+     that team of the caller's organization, for a member only. Two people
+     calling one team deployment each reach their own state and files, and a
+     caller from another organization reaches that organization's, never the
+     publisher's.
+   - *A run with no caller* (a listener or a scan): the rung it was started
+     from: a person's run that person, a team deployment the team, an org
+     deployment the organization. `@team` and `@org` are that rung's where it
+     has them; `@me` only on a person's; a team name never (there is no caller
+     whose membership could resolve it).
+
+   A node picks another scope with `at()`, the same on both doors:
+   `self.state.at('@team').get('provider.key')`,
+   `self.files.at('@org').read('provider/report.txt')`. A files path may begin
+   with the word instead (`self.files.read('@team/provider/x.txt')`), as client
+   paths begin with their root; a door bound with `at()` refuses a path that
+   names a second scope. Choose the narrowest scope that does the job: a
+   conversation, a rate limit or a download is the caller's (the default); a
+   history a whole team watches is `@team`.
 
    **Where a node's messages go.** An engine can serve many callers, so a
    node's output takes one of two paths, and they reach different people:
@@ -336,9 +426,16 @@ standalone catalog nodes.
      the data-op results the engine emits for the binding.
    - *From a worker thread or asyncio task*: take `logger = self.logger()`
      inside the call and use `logger.sendSSE(...)` from the worker.
-     `self.instance` follows whichever binding is current on the pipe, so a
-     thread that outlives the call would tag the next caller's request; the
-     logger keeps the ids it captured. Keeping the ids does not keep the
+     `self.instance` belongs to the call that built your instance: once that
+     call's pipe is put back, every use of it (an event, a trace line, a
+     write to the next node, `captureBinding`, `getPipe(parent=...)`, even
+     an attribute read) raises `RuntimeError` naming the node, and the
+     engine logs it once. It never reaches the next caller, whose request
+     the slot may be serving by then; the logger keeps the ids it captured.
+     A method you took off `self.instance` during the call is held to the
+     same rule when you call it later. A worker that writes to the next node
+     must finish before your call returns (join it in `close` or
+     `endInstance`). Keeping the ids does not keep the
      request alive: send before the request's pipe is returned. For
      `CONST_BINDING_GRACE_SECONDS` (5 seconds) after that, an event still
      reaches the caller, marked `late: true`; after the grace window the tree
@@ -347,9 +444,85 @@ standalone catalog nodes.
      stream, never the caller, on an engine shared across users. Its
      `debug` / `warning` / `error` are the engine log, exactly like the
      module-level functions.
+   - *The engine stamps every event.* The node names an event's type (1 to
+     64 letters, digits, `_`, `.`, `:` or `-`) and its fields; the slot and
+     the request tree come from the engine, never from the node. There is no
+     call that takes a trace id: `rocketlib.monitorSSE` is gone, and
+     `monitorOther` writes only `CHN`, refusing every other tag with
+     `ValueError`, because those lines are the engine's to write. A source
+     publishes its status-panel notes with `monitorUser(notes)` and clears
+     them with `monitorUser()`. A sub-pipe joins a tree only through an
+     instance of it, inside the call: `self.getPipe()` in a node, or
+     `endpoint.getPipe(level, parent=self.instance)`.
+   - *`self.instance` is a handle, not the engine's filter object.* It
+     forwards every attribute and method of the filter instance (`writeText`,
+     `sendSSE`, `hasListener`, `next`, `currentObject`, ...) while your call
+     lasts; `isinstance(self.instance, IFilterInstance)` is False, and
+     `self.instance.next` is a handle held to the same call.
 
    Debug a node in your own run, where the engine is private and its engine
    output reaches you.
+
+   **How a node starts processes, threads and event loops.** Only through
+   `self.process`, on the IGlobal, the IInstance (an instance's is its
+   IGlobal's) or the IEndpoint (a listener's connection, a source's scan).
+   Each request is charged for the CPU its own work uses, and
+   `self.process` is how the engine knows which work is whose: every call
+   charges the request current when it is made, and a call made outside any
+   request (a listener's connection loop) charges none. `beginGlobal` and
+   `endGlobal` run as engine work: the IGlobal is built inside whichever
+   request first touches it but serves every control that shares it, so no
+   request is current there, what they start is charged to no request, and
+   their CPU is not the triggering request's.
+
+   | Instead of | Use |
+   |---|---|
+   | `subprocess.run` / `call` / `check_output` | `self.process.run(...)` (the same arguments) |
+   | `subprocess.Popen` | `self.process.popen(...)` |
+   | `threading.Thread(...).start()` | `self.process.thread(fn, *args, name=..., daemon=...)` (started on return) |
+   | a `ThreadPoolExecutor` you shut down | `self.process.new_executor(max_workers=n)` |
+   | "run this on a thread" | `self.process.submit(fn, ...)` or `self.process.executor` |
+   | `asyncio.run` | `self.process.run_async(coro)` |
+   | `asyncio.new_event_loop` | `self.process.new_event_loop()` |
+
+   `asyncio.to_thread` and `loop.run_in_executor(None, ...)` stay as they are:
+   inside `run_async` or a loop from `new_event_loop` they use the metered
+   pool. A helper class that is not the IGlobal or the IInstance takes the
+   `ProcessApi` as a parameter from the node that builds it. A process a
+   request starts is charged to it until it is reaped (its descendants
+   included) and keeps the request open until then; end it where the request
+   ends: `close` for a node with lanes, `endInstance` for one without. What a
+   tool function starts ends inside the call or in `endInstance`: a tool call
+   on a borrowed pipe opens no object, so it never reaches `close`.
+
+   Long-lived processes serving many requests (a pool of workers) live in a
+   pool: `self.process.iglobal.define_pool(name, create, max_items)` in
+   `beginGlobal` for items built from this IGlobal's configuration (IGlobals
+   are shared by every control whose resolved configuration matches, so an
+   item holds nothing of a caller), or `self.process.engine.define_pool(...)`
+   for items shared by every IGlobal on the engine (their `create` is a
+   module-level function that uses nothing of a control's configuration or
+   environment). A request takes an item with `with self.process.iglobal.pool(name) as item:`,
+   or `get`/`put` when a `with` block does not fit, and is charged for what
+   the item's processes use while it holds it. An item holds no request's
+   data between uses (pass `validate` to reset or refuse one as it comes
+   back). Engine pool names are the node type's own: two node types that both
+   name a pool `transcoder` get two pools.
+
+   The node lint refuses the native calls in node code (ruff `TID251`,
+   `nodes/ruff.toml`), naming the `self.process` call to use.
+
+   A model loads only through `ai.common.models`. Its facade (`Detector`,
+   `Whisper`, `Kokoro`, `FaceDetector`, `ImageEmbedding`, …) runs it on the
+   model server when one is configured; otherwise the engine keeps one copy per
+   model, device and options, shared by every control that names it
+   (`ai.common.models.shared`), with one inference lock per copy
+   (`facade.lock`, a no-op under a model server). A node that calls its facade
+   from several threads takes that lock around the call, unless the facade
+   takes it itself. The node lint refuses a model library or tensor runtime
+   imported in node code and a `from_pretrained` on anything but a facade
+   (`model-load`), and an import of another node's code (`other-node-import`):
+   code two nodes share lives in `nodes.core` or `ai.common`.
 
    The node test framework's two-replica harness (`nodes/test/framework/replicas.py`)
    runs a node's calls alternately on two independent replicas sharing only the

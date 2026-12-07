@@ -70,6 +70,16 @@ def _install_rocketlib_stub() -> None:
     # does ``from rocketlib import warning`` when the real ai package resolves
     # and is not already cached in this process.
     stub.warning = lambda *a, **k: None
+
+    # Everything else is the real package's: a name the stub does not fake (the
+    # ``AVI_ACTION``, ``debug`` and ``error`` that ai.common.avi imports) comes from
+    # it, and so does a submodule nobody imported yet, so the node's import chain
+    # does not depend on what an earlier test file happened to load.
+    import rocketlib as real_rocketlib
+
+    stub.__path__ = list(real_rocketlib.__path__)
+    stub.__package__ = 'rocketlib'
+    stub.__getattr__ = lambda name: getattr(real_rocketlib, name)
     sys.modules['rocketlib'] = stub
 
 

@@ -37,7 +37,6 @@ import sys
 import types
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
 
 import pytest
 
@@ -94,6 +93,18 @@ def _service_definition(name, *_args, **_kwargs):
     json5 = pytest.importorskip('json5')
     path = _REPO / 'nodes' / 'src' / 'nodes' / name / 'services.json'
     return json5.loads(path.read_text(encoding='utf-8')) if path.exists() else None
+
+
+def _resolved_vector(config):
+    """Resolve a rocketride_vector config as its IGlobal does: the engine's schema and the real resolver.
+
+    The store reads its configuration by key (``score``, ...), with the schema's
+    defaults applied; a raw dict misses every default. Needs the built engine.
+    """
+    import rocketlib
+    from rocketlib.config import resolveConfig
+
+    return resolveConfig(rocketlib.getServiceSchema('rocketride_vector'), config)
 
 
 def _stub_engine(monkeypatch):
@@ -172,7 +183,8 @@ def tools_env(monkeypatch):
 
     class _Tools(VectorStoreToolMixin):
         def __init__(self, allow_write: bool, expose_tools: bool = True):
-            store = store_cls('rocketride_vector', {'collection': TABLE, 'similarity': 'cosine'}, {})
+            # The store reads its resolved config by key, with the schema's defaults applied
+            store = store_cls('rocketride_vector', _resolved_vector({'collection': TABLE, 'similarity': 'cosine'}), {})
             stores.append(store)
             self.IGlobal = SimpleNamespace(store=store, embed_query=None, embed_model_name=None)
             self._settings = {'serverName': 'rrvector', 'expose_tools': expose_tools, 'allow_write': allow_write}
@@ -394,7 +406,6 @@ def test_the_shipped_profile_resolves_through_the_real_node(tools_env, monkeypat
     import rocketlib
     from rocketlib import OPEN_MODE
 
-    import ai.common.config as config_module
     from ai.common.rocketride_db import dsn_key
 
     # Deliver only the requested database: a fallback to org for another
@@ -408,13 +419,9 @@ def test_the_shipped_profile_resolves_through_the_real_node(tools_env, monkeypat
     spec.loader.exec_module(iinstance_module)
     iinstance_cls = iinstance_module.IInstance
 
-    # Config.getNodeConfig merges the node's services.json into the pipeline
-    # config; serve the tree's copy so the shipped defaults are what resolve.
-    # Config binds the lookup at import (``from rocketlib import
-    # getServiceDefinition``), so patch its name, not rocketlib's export.
-    service_definition = Mock(side_effect=_service_definition)
-    monkeypatch.setattr(config_module, 'getServiceDefinition', service_definition)
-    # The engine's collector reads the decorator's __tool_meta__; a stand-in rocketlib has neither.
+    # The real IGlobalBase resolves glb.connConfig through the engine's schema for
+    # the node (the shipped services.json, synced into the engine), so the
+    # shipped profile defaults are what resolve. The engine's collector reads the decorator's __tool_meta__; a stand-in rocketlib has neither.
     real_collector = hasattr(rocketlib.IInstanceBase, '_collect_tool_methods')
     opened = []
 
@@ -423,7 +430,8 @@ def test_the_shipped_profile_resolves_through_the_real_node(tools_env, monkeypat
         glb.IEndpoint = SimpleNamespace(endpoint=SimpleNamespace(openMode=OPEN_MODE.SOURCE, bag={}))
         glb.glb = SimpleNamespace(
             logicalType='rocketride_vector',
-            connConfig={'profile': 'cloud', 'cloud': {**cloud_config, 'scope': scope, 'target': target}},
+            # The stored config in today's shape: flat keys, the shipped defaults filled by the resolver
+            connConfig={**cloud_config, 'scope': scope, 'target': target},
         )
         glb.beginGlobal()
         opened.append(glb)
@@ -435,7 +443,6 @@ def test_the_shipped_profile_resolves_through_the_real_node(tools_env, monkeypat
 
     try:
         glb, inst = make({'collection': TABLE})
-        service_definition.assert_any_call('rocketride_vector')
         assert inst._vectordb_expose_tools() is False  # the cloud profile's default ships the switch off
         assert inst._vectordb_allow_write() is False
         if real_collector:

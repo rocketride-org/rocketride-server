@@ -41,6 +41,7 @@ from datetime import datetime, timezone
 from unittest import mock
 
 import pytest
+from rocketlib.process import ProcessApi
 
 _NODE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), '../../src/nodes/discord'))
 _SERVICES_JSON = os.path.join(_NODE_DIR, 'services.json')
@@ -740,7 +741,9 @@ def invoke_param(monkeypatch):
 
 def _writer(target, warnings, **kwargs):
     """A writer wired to a collecting logger, with the defaults the node uses."""
-    options = dict(source='discord:discord_1', table='discord_events', node_id='', warn=warnings.append)
+    options = dict(
+        source='discord:discord_1', process=ProcessApi(), table='discord_events', node_id='', warn=warnings.append
+    )
     options.update(kwargs)
     return CaptureWriter(target, **options)
 
@@ -2011,8 +2014,9 @@ def _make_discord_stub():
 def _load_endpoint_class():
     """Load the real ``IEndpoint`` with the engine and discord.py stubbed."""
     rocketlib = types.ModuleType('rocketlib')
-    rocketlib.IEndpointBase = type('IEndpointBase', (), {})
-    for name in ('monitorOther', 'monitorStatus', 'monitorCompleted', 'monitorFailed', 'debug'):
+    # A real ProcessApi, as IEndpointBase.process gives: it starts threads normally and charges nothing without a meter
+    rocketlib.IEndpointBase = type('IEndpointBase', (), {'process': ProcessApi()})
+    for name in ('monitorUser', 'monitorStatus', 'monitorCompleted', 'monitorFailed', 'debug'):
         setattr(rocketlib, name, mock.Mock(name=name))
     rocketlib.getObject = mock.Mock(name='getObject')
     rocketlib.isCancelled = mock.Mock(name='isCancelled', return_value=False)
@@ -2850,7 +2854,7 @@ def test_the_queue_and_warning_budget_match_the_contract():
 
 
 def test_the_queue_is_a_bounded_stdlib_queue():
-    writer = CaptureWriter(_FakeTarget(_FakePipe()), source='s', warn=lambda m: None)
+    writer = CaptureWriter(_FakeTarget(_FakePipe()), source='s', process=ProcessApi(), warn=lambda m: None)
     assert isinstance(writer._queue, queue.Queue)
     assert writer._queue.maxsize == QUEUE_MAX_ROWS
     assert isinstance(threading.Thread, type)

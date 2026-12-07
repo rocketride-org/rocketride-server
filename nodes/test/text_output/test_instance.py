@@ -89,7 +89,7 @@ def fake_smb():
 def _make_instance(target_object_path, server='fileserver'):
     inst = IInstance()
     inst.instance = _Stub(targetObjectPath=target_object_path)
-    inst.IEndpoint = _Stub(server=server, settings_changed=False)
+    inst.IEndpoint = _Stub(smb_server=server, settings_changed=False)
     inst.TRANFORM_KEY_TAG_NAME = f'text-output://{server}/status'
     inst.target_dir_path = None
     return inst

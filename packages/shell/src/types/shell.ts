@@ -296,6 +296,17 @@ export interface ShellConnectionEventMap {
 	'shell:subscribe': { app: ShellAppEntry; plan?: CheckoutPlan; promo?: PromoValidation | null };
 
 	/**
+	 * The user closed the CheckoutModal for `appId` without subscribing.
+	 *
+	 * Emitted by the checkout flow, which renders outside the workspace and
+	 * does not know the active app. The layout uses it to leave a
+	 * subscription app that has no bundle to show (the server withholds it
+	 * until the organization subscribes): back to the last app that was
+	 * served, or home. A completed purchase does not emit it.
+	 */
+	'shell:checkoutDismissed': { appId: string };
+
+	/**
 	 * User cancelled a subscription for an app from the account/billing UI.
 	 * Consumers refresh their entitlement view for the given app.
 	 */

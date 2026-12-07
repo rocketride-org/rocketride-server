@@ -22,12 +22,15 @@
 # =============================================================================
 
 """
-An Elasticsearch or OpenSearch credential a saved variable did not fill never reaches the server.
+An OpenSearch credential a saved variable did not fill never reaches the server; Elasticsearch holds none.
 
-The node reads the resolved config: the Elasticsearch key exists on the two
-cloud branches, the OpenSearch password on the basic-auth branch. An unfilled
-${...} stops the store before the client is built and stops the save-time
-probe before the request, naming the variable.
+The node reads the resolved config: the OpenSearch password is on the
+basic-auth branch. An unfilled ${...} stops the store before the client is
+built, naming the variable, and a save (which never contacts the server,
+R418) warns with the same name. Elasticsearch's two Elastic Cloud types hold
+no key (their cluster's URL and key are the node's Elasticsearch connection's,
+tested in store_elasticsearch/test_connection.py), and a self-managed cluster
+is reached with no key, as before.
 """
 
 import sys
@@ -120,22 +123,8 @@ def test_the_opensearch_save_time_ping_is_not_sent_with_an_unfilled_password(ope
     opensearch_client.assert_not_called()
 
 
-def test_the_elasticsearch_save_time_health_check_is_not_sent_with_an_unfilled_key(monkeypatch, warnings):
-    """The save-time health check is not sent with an unfilled API key; a warning names the variable."""
-    elasticsearch = types.ModuleType('elasticsearch')
-    elasticsearch.Elasticsearch = MagicMock()
-    monkeypatch.setitem(sys.modules, 'elasticsearch', elasticsearch)
-
-    _validator(
-        'elasticsearch', {'profile': 'cloud-hosted', 'cloud-hosted': {'host': 'h', 'apikey': PLACEHOLDER}}
-    ).validateConfig()
-
-    assert any(MISSING in line for line in warnings)
-    elasticsearch.Elasticsearch.assert_not_called()
-
-
-def test_the_elasticsearch_store_does_not_open_with_an_unfilled_key(monkeypatch):
-    """The Elasticsearch store refuses to open with an unfilled API key and never builds the client."""
+def test_the_self_managed_elasticsearch_store_sends_no_key(monkeypatch):
+    """A self-managed cluster is reached at the node's own host and port, with no key, as before."""
     elasticsearch = types.ModuleType('elasticsearch')
     elasticsearch.Elasticsearch = MagicMock()
     helpers = types.ModuleType('elasticsearch.helpers')
@@ -156,14 +145,16 @@ def test_the_elasticsearch_store_does_not_open_with_an_unfilled_key(monkeypatch)
     sys.modules.pop(store_module, None)
     from nodes.store_elasticsearch.elasticsearch_store import Store
 
-    # The store holds the stand-in client, so the check that it is never built
+    # The store holds the stand-in client, so the check of how it was built
     # below is a real check.
     assert sys.modules[store_module].Elasticsearch is elasticsearch.Elasticsearch
 
     config = _resolve(
-        'elasticsearch', {'profile': 'cloud-serverless', 'cloud-serverless': {'host': 'h', 'apikey': PLACEHOLDER}}
+        'elasticsearch', {'profile': 'self-managed', 'self-managed': {'host': 'es.internal', 'port': 9201}}
     )
-    with pytest.raises(UnresolvedCredentialError, match=MISSING):
-        Store('elasticsearch', config, {})
+    Store('elasticsearch', config, {})
 
-    elasticsearch.Elasticsearch.assert_not_called()
+    elasticsearch.Elasticsearch.assert_called_once()
+    args, kwargs = elasticsearch.Elasticsearch.call_args
+    assert args == (['http://es.internal:9201'],)
+    assert 'api_key' not in kwargs

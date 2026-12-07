@@ -22,7 +22,42 @@ from uuid import uuid4
 import pytest
 
 _REPO = Path(__file__).resolve().parents[2]
+
+
+def _resolved(logical_type: str, config: dict) -> dict:
+    """Resolve a stored node config as the node's IGlobal does: the engine's schema and the real resolver.
+
+    The store reads its configuration by key (``score``, ...), with the schema's
+    defaults applied; a raw dict misses every default. ``logical_type`` is the
+    service's name in the engine (store_postgres registers as ``postgres``).
+    """
+    import rocketlib
+    from rocketlib.config import resolveConfig
+
+    return resolveConfig(rocketlib.getServiceSchema(logical_type), config)
+
+
 _REQUIRED = bool(os.environ.get('RR_REQUIRE_DB_TESTS'))
+
+
+class _DirectServer:
+    """Stands in for store_postgres's ``self.server``: its login lane opens the test database directly.
+
+    The egress proxy's login lane is not what these tests exercise; the node's
+    side of it is ``store_postgres/test_login_lane.py``'s.
+    """
+
+    def __init__(self, dsn: str) -> None:
+        """
+        Args:
+            dsn: The test database's DSN.
+        """
+        self._dsn = dsn
+
+    def db_connect(self, connect, database: str, **kwargs):
+        """Open ``database`` on the test server with the driver's ``connect``, as the lane would hand it over."""
+        return connect(self._dsn, dbname=database, **kwargs)
+
 
 # One xdist worker runs every module that creates tables in the RR_TEST_PG_DSN
 # database (see the group in test_rocketride_db_live.py).
@@ -70,16 +105,12 @@ def store_env(monkeypatch, request):
             monkeypatch.setitem(sys.modules, spec.name, module)
             spec.loader.exec_module(module)
         config = {'collection': table, 'similarity': 'cosine'}
+        connection = ()
         if node == 'store_postgres':
-            fields = psycopg2.extensions.parse_dsn(dsn)
-            config.update(
-                host=fields['host'],
-                port=int(fields.get('port', 5432)),
-                user=fields['user'],
-                password=fields.get('password', ''),
-                database=fields['dbname'],
-            )
-        store = module.Store(driver, config, {})
+            # The login is the connection's: a stand-in for self.server connects straight to the test database
+            config.update(database=psycopg2.extensions.parse_dsn(dsn)['dbname'])
+            connection = (_DirectServer(dsn),)
+        store = module.Store(driver, _resolved(driver, config), {}, *connection)
         yield store, raw, table
     finally:
         try:
@@ -194,16 +225,29 @@ def test_listing_skips_the_schema_row_and_deleted_documents(store_env):
     assert store.getPaths() == {'/test': 'a'}
 
 
+def _tool(store):
+    """The store's tools as a call sees them: the real StoreInstanceBase over the store, tools exposed, writes off.
+
+    The tool switches are call settings (``self.settings``), never the IGlobal's, so they are set the way
+    the engine serves a call with no caller: the control's stored values.
+    """
+    from ai.common.store.store_instance_base import StoreInstanceBase
+
+    tool = StoreInstanceBase.__new__(StoreInstanceBase)
+    tool.IGlobal = types.SimpleNamespace(
+        store=store, _stores={}, store_for=lambda settings: store, embed_query=None, embed_model_name=None
+    )
+    tool._settings = {'serverName': 'rrvector', 'expose_tools': True, 'allow_write': False}
+    return tool
+
+
 @pytest.mark.parametrize('repeated_chunk_id', [False, True])
 def test_get_tool_pages_past_one_hundred_chunks(store_env, repeated_chunk_id):
     """The tool cap must leave later chunks accessible on both Postgres drivers."""
-    from ai.common.store.document_store import VectorStoreToolMixin
-
     store, _, _ = store_env
     # Reverse insertion order to ensure SQL orders before applying pagination.
     store.addChunks([_doc(chunk_id=0 if repeated_chunk_id else i, content=f'chunk {i}') for i in reversed(range(205))])
-    tool = VectorStoreToolMixin()
-    tool.IGlobal = types.SimpleNamespace(store=store, expose_tools=True, allow_write=False)
+    tool = _tool(store)
 
     chunks = []
     for offset, expected_size in [(0, 100), (100, 100), (200, 5), (205, 0)]:
@@ -225,8 +269,6 @@ def test_get_tool_pages_past_one_hundred_chunks(store_env, repeated_chunk_id):
 
 def test_objdir_tool_pages_past_one_thousand_paths(store_env):
     """Capped path listings have stable pages independent of insertion order."""
-    from ai.common.store.document_store import VectorStoreToolMixin
-
     store, _, _ = store_env
     docs = []
     for i in reversed(range(1005)):
@@ -234,8 +276,7 @@ def test_objdir_tool_pages_past_one_thousand_paths(store_env):
         doc.metadata.parent = f'/path-{i:04d}'
         docs.append(doc)
     store.addChunks(docs)
-    tool = VectorStoreToolMixin()
-    tool.IGlobal = types.SimpleNamespace(store=store, expose_tools=True, allow_write=False)
+    tool = _tool(store)
 
     paths = []
     for offset, expected_size in [(0, 1000), (1000, 5), (1005, 0)]:

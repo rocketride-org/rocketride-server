@@ -44,14 +44,15 @@ from ai.common.utils import safe_str
 
 
 # ────────────────────────────────────────────────────────────────────────────────
-# CREWAI ASYNC COMPATIBILITY PATCHES (applied once at import time)
+# CREWAI ASYNC COMPATIBILITY PATCHES (applied once: delegation at import time,
+# planning when crewai_runner.get_shared_runner() first makes the shared runner)
 #
 # Two related issues in CrewAI 1.14.x when running inside a shared asyncio loop:
 #
 # 1. PLANNING — Crew._handle_crew_planning() calls planner_task.execute_sync()
 #    → agent.execute_task() (sync) which raises RuntimeError when it detects a
-#    running event loop. Fix: offload planning to a ThreadPoolExecutor worker
-#    thread that has no running loop (_patch_crewai_planning).
+#    running event loop. Fix: offload planning to a worker thread of a pool from
+#    process.new_executor(), which has no running loop (_patch_crewai_planning).
 #
 # 2. DELEGATION — DelegateWorkTool / BaseAgentTool have no _arun / _aexecute,
 #    so hierarchical crews fall back to the sync execute_task() path from inside
@@ -60,20 +61,21 @@ from ai.common.utils import safe_str
 # ────────────────────────────────────────────────────────────────────────────────
 
 
-def _patch_crewai_planning() -> None:
+def _patch_crewai_planning(process: Any) -> None:
     """
     Patch Crew._handle_crew_planning() to be safe when called from inside a
     running event loop (e.g. via akickoff() on the CrewRunner daemon thread).
 
     CrewAI's planning step calls planner_task.execute_sync() -> agent.execute_task(),
     which raises RuntimeError when it detects a running event loop. We fix this by
-    offloading the entire planning call to a ThreadPoolExecutor worker thread, which
-    has no running loop. Planning mutates self.tasks in-place, so the crew sees the
-    updated task descriptions when the worker returns.
+    offloading the entire planning call to a worker thread of a pool from
+    ``process.new_executor``, which has no running loop. Planning mutates self.tasks
+    in-place, so the crew sees the updated task descriptions when the worker returns.
+
+    Args:
+        process: The node global's ``self.process``, which makes the worker's pool.
     """
     try:
-        import concurrent.futures
-
         from crewai.crew import Crew
 
         if getattr(Crew, '_rr_planning_patched', False):
@@ -87,7 +89,7 @@ def _patch_crewai_planning() -> None:
             except RuntimeError:
                 _orig_planning(self)
                 return
-            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as ex:
+            with process.new_executor(max_workers=1) as ex:
                 ex.submit(_orig_planning, self).result()
 
         Crew._handle_crew_planning = _safe_handle_crew_planning  # type: ignore[method-assign]
@@ -147,7 +149,6 @@ def _patch_crewai_delegation() -> None:
         pass  # if crewai isn't installed yet, skip silently
 
 
-_patch_crewai_planning()
 _patch_crewai_delegation()
 
 

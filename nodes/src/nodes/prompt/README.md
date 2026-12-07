@@ -6,7 +6,7 @@ A RocketRide transformation node that merges multiple pipeline inputs into a sin
 
 Assembles a structured `Question` object from multiple pipeline inputs and emits it downstream. This is the primary mechanism for injecting retrieved documents, extracted text, and table content into a question before it reaches an LLM or agent node.
 
-Each input lane maps to a different section of the rendered prompt. Inputs are collected as they arrive; the fully assembled question is not emitted until the node is closing, at which point all accumulated inputs are merged with the configured instructions and the enriched question is emitted on the `questions` lane.
+Each input lane maps to a different section of the rendered prompt. Inputs are collected as they arrive; the fully assembled question is not emitted until the node is flushed, at which point all accumulated inputs are merged with the configured instructions and the enriched question is emitted on the `questions` lane.
 
 If no `instructions` are configured, the default profile supplies a single instruction: `"Please provide a detailed and helpful response to the following question:"`. If an error occurs during the merge, the node logs the error and the enriched question is not emitted.
 
@@ -21,7 +21,7 @@ be converted into a question without assembling a prompt.
 | `documents` | (none)      | Added to the `### Documents:` section of the prompt                               |
 | `text`      | (none)      | Added to the `### Context:` section of the prompt                                 |
 | `table`     | (none)      | Added to the `### Context:` section of the prompt                                 |
-| `questions` | `questions` | Collects question inputs; emits the fully assembled question when the node closes |
+| `questions` | `questions` | Collects question inputs; emits the fully assembled question when the node is flushed |
 
 ## Configuration
 

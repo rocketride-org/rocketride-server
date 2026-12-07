@@ -518,6 +518,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 					progress.report({ increment: 110, message: 'Showing welcome...' });
 					barStatus.setNeedsSetup();
 					FrameworkProvider.openPage('welcome');
+					// No first connect begins until the user confirms: the
+					// webviews may read "disconnected" as it is (R526)
+					busHost.settleFirstConnect();
 				} else {
 					// Normal flow: initialize CMs first so they validate credentials
 					// and set their connection mode. This must happen BEFORE reconcile
@@ -528,12 +531,20 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 					progress.report({ increment: 110, message: 'Starting engines...' });
 					barStatus.setReady();
 					await connectionManager.initialize();
+					// No credentials: no first connect will begin, so the webviews
+					// may read "disconnected" as it is (R526)
+					if (!connectionManager.hasCredentials()) busHost.settleFirstConnect();
 					await deployManager.initialize();
 					// Reconcile kicks off engine downloads/starts. Engines emit 'ready'
 					// events which handleEngineStatus() picks up to connect the WebSocket.
-					engineRegistry.reconcile().catch((err) => {
-						getLogger().error(`[ROCKETRIDE] Initial engine reconcile failed: ${String(err)}`);
-					});
+					// Once it has finished, the first connect has begun (its status
+					// already ended the window) or will not begin from it (R526).
+					engineRegistry
+						.reconcile()
+						.catch((err) => {
+							getLogger().error(`[ROCKETRIDE] Initial engine reconcile failed: ${String(err)}`);
+						})
+						.finally(() => busHost.settleFirstConnect());
 				}
 
 				//-------------------------------------
@@ -648,10 +659,11 @@ function registerUtilityCommands(context: vscode.ExtensionContext): void {
 				vscode.window.showErrorMessage(`RocketRide: failed to reconnect: ${msg}`);
 			}
 		}),
-		vscode.commands.registerCommand('rocketride.page.status.open', (projectId: string, sourceId: string) => {
+		vscode.commands.registerCommand('rocketride.page.status.open', (projectId: string, sourceId: string, _displayName?: string, run?: { controlId?: string; address?: string }) => {
 			// Readonly live-task viewer — the pipeline page served with a
-			// task: doc (the StatusProvider replacement).
-			pipeline?.openTaskStatus(projectId, sourceId);
+			// task: doc (the StatusProvider replacement). `run` names the run
+			// the sidebar's row is, when it knows it.
+			pipeline?.openTaskStatus(projectId, sourceId, run);
 		}),
 		vscode.commands.registerCommand('rocketride.app.open', (appId: string) => {
 			// Fire-and-forget: a rejection has no other surface here — say it.

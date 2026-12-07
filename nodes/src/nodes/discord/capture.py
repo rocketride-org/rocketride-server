@@ -718,6 +718,8 @@ class CaptureWriter:
         table (str): Table to write to; an invalid name disables capture.
         node_id (str): Configured database component id. Empty means "the only
             tool node connected to this source".
+        process (Any): The endpoint's ``self.process``, which starts the
+            worker thread. Injected rather than imported so the module stays pure.
         warn (callable): One-argument logger for every message this class
             emits. Injected rather than imported so the module stays pure.
         clock (callable): Monotonic clock, for the warning window.
@@ -728,6 +730,7 @@ class CaptureWriter:
         target: Any,
         *,
         source: str,
+        process: Any,
         table: str = DEFAULT_TABLE,
         node_id: str = '',
         warn: Optional[Callable[[str], None]] = None,
@@ -735,6 +738,7 @@ class CaptureWriter:
     ) -> None:
         self._target = target
         self._source = source
+        self._process = process
         self._table = table
         self._node_id = str(node_id or '')
         # Whether the node id is known to be on this source's tool edge.
@@ -743,7 +747,7 @@ class CaptureWriter:
         self._clock = clock
 
         self._queue: queue.Queue = queue.Queue(maxsize=QUEUE_MAX_ROWS)
-        self._thread: Optional[threading.Thread] = None
+        self._thread: Optional[threading.Thread] = None  # noqa: TID251 - annotation only; started by self._process.thread
         # Set by stop() once the writer has had its chance to drain: the worker
         # then borrows no more pipes, and drops and counts what is left.
         self._stopping = threading.Event()
@@ -830,11 +834,11 @@ class CaptureWriter:
             return
         # Daemon: a capture write stuck on an unresponsive database must never
         # be what keeps the node subprocess alive after the engine stops it.
-        thread = threading.Thread(target=self._run, name='discord-capture', daemon=True)
+        # Started under the lock: submit() and stop() never see a thread that
+        # has not started yet.
         with self._submit_lock:
             self._closed = False
-            self._thread = thread
-        thread.start()
+            self._thread = self._process.thread(self._run, name='discord-capture', daemon=True)
 
     def stop(self, timeout: float = 2.0) -> None:
         """Drain what is queued, then stop the worker. Safe to call twice.

@@ -60,7 +60,7 @@
 	//      Rendering hints to the UI which indicate which fields of
 	//      the configuration should be used to display information
 	//
-	"tile": ["Host/Port: ${parameters.postgres.host}:${parameters.postgres.port}", "Database: ${parameters.postgres.database}", "Table: ${parameters.postgres.collection}"],
+	"tile": ["Database: ${parameters.postgres.database}", "Table: ${parameters.postgres.collection}"],
 	//
 	//	Optional:
 	//		As a pipe component, define what this pipe component takes
@@ -74,7 +74,19 @@
 	// Test configuration for automated node testing
 	//
 	"test": {
-		"profiles": ["local"],
+		//
+		// The connection the test adds to the keyring and chooses for the
+		// node (the node's config names none), its fields and secret fields
+		// as rrext_credentials create takes them. Its scopes allow the write
+		// tier and the node's default database. The cases run on the psycopg2
+		// mock (nodes/test/mocks), so the login never reaches a database: the
+		// password only has to be one, since a connection's secret fields are
+		// never empty
+		//
+		"connection": {
+			"fields": { "host": "localhost", "port": 5432, "user": "postgres", "scopes": ["write", "postgres"] },
+			"secretFields": { "password": "mock-password" } // gitleaks:allow
+		},
 		"cases": [
 			{
 				"name": "Add document to store",
@@ -126,39 +138,14 @@
 	},
 	//
 	// Optional:
-	//     Local property definitions. PostgreSQL has one host type, so every
-	//     property is stored flat. The password is the credential; a server
-	//     with trust authentication needs none, so it is not required.
+	//     Local property definitions. Every property is stored flat. The node
+	//     holds no host, port, user or password: those are its connection's.
 	//
 	"propertyDefinitions": {
-		"postgres.host": {
-			"base": "vector.host",
-			"description": "Host name or IP address of the PostgreSQL server",
-			"default": "localhost"
-		},
-		"postgres.port": {
-			"base": "vector.port",
-			"type": "integer",
-			"description": "Port number of the PostgreSQL server",
-			"default": 5432
-		},
-		"postgres.user": {
-			"type": "string",
-			"title": "User",
-			"description": "User to connect to the PostgreSQL server",
-			"default": "postgres"
-		},
-		"postgres.password": {
-			"type": "string",
-			"title": "Password",
-			"description": "Password to connect to the PostgreSQL server",
-			"secret": true,
-			"env": "ROCKETRIDE_POSTGRES_PASSWORD"
-		},
 		"postgres.database": {
 			"type": "string",
 			"title": "Database",
-			"description": "Name of the database",
+			"description": "Name of the database. The node's connection must allow it.",
 			"default": "postgres"
 		},
 		"postgres.collection": {
@@ -196,16 +183,38 @@
 	//     Defines the properties shown in the node's config panel, in order
 	//
 	"properties": [
-		"postgres.host",
-		"postgres.port",
-		"postgres.user",
-		"postgres.password",
 		"postgres.database",
 		"postgres.collection",
 		{ "base": "vector.score", "param": true },
 		"postgres.similarity",
 		"postgres.serverName"
 	],
+	//
+	// Optional:
+	//     The connection this node reaches PostgreSQL with: a keyring
+	//     connection of the shared "postgres" type
+	//     (core/services.credentials.json), which holds the server's address,
+	//     its user and password and the databases it may open. The node's
+	//     config names none: each level (a person, a team, the workspace)
+	//     chooses one for the node, and the node logs in through the egress
+	//     proxy's login lane, which logs in to PostgreSQL for it. "write" is
+	//     the tier it asks for (it creates its table and writes chunks); the
+	//     database is its scope, so it is configuration, never a per-call
+	//     parameter, and the connection must allow it.
+	//
+	"credentials": {
+		"type": "postgres",
+		"scopes": ["write", { "field": "database" }],
+		// The vector store needs pgvector in its database: its connection's Test,
+		// run for this node, fails a database without it (as its save-time probe did)
+		"needs": ["pgvector"]
+	},
+	//
+	// The old "local" profile kept results scoring 0.5 and up, which is no value
+	// of the score field's enum: it converts to 0.6 ("Possibly related"), the
+	// threshold that, like 0.5, keeps possibly related results and drops those
+	// likely not related (0.4).
+	//
 	"legacy": {
 		"selector": "profile",
 		"default": "local",
@@ -219,14 +228,18 @@
 				"password": "",
 				"database": "rocketride",
 				"collection": "rocketride",
-				"score": 0.5,
+				"score": 0.6,
 				"similarity": "cosine",
 				"serverName": "postgres"
 			}
 		},
 		"dropped": [
 			"mode",
-			"provider"
+			"provider",
+			"host",
+			"port",
+			"user",
+			"password"
 		]
 	}
 }

@@ -83,15 +83,33 @@ def _resp(body: dict, status: int = 200, headers: dict | None = None):
     return m
 
 
+def _set_oauth_broker(monkeypatch, value):
+    """Put ``--oauth-broker=<value>`` (the server's RR_OAUTH_BROKER_URL) on the command line; None takes it off."""
+    argv = [a for a in sys.argv if not a.startswith('--oauth-broker=')]
+    monkeypatch.setattr(sys, 'argv', argv + ([f'--oauth-broker={value}'] if value else []))
+
+
 class TestHostValidation:
     def test_refresh_url_rejects_untrusted_host(self):
         with pytest.raises(ValueError, match='not a trusted OAuth broker'):
             gc.resolve_refresh_url(SVC, 'https://evil.example.com/refresh')
 
-    def test_refresh_url_accepts_builtin_and_env(self, monkeypatch):
+    def test_refresh_url_accepts_builtin_and_server_broker(self, monkeypatch):
         assert gc.resolve_refresh_url(SVC, 'https://oauth2.rocketride.ai/microsoft/refresh')
-        monkeypatch.setenv('RR_OAUTH_BROKER_URL', 'https://broker.corp.local')
+        # The server hands its RR_OAUTH_BROKER_URL to the task as --oauth-broker
+        _set_oauth_broker(monkeypatch, 'https://broker.corp.local')
         assert gc.resolve_refresh_url(SVC, 'https://broker.corp.local/refresh')
+
+    def test_refresh_url_accepts_schemeless_server_broker(self, monkeypatch):
+        _set_oauth_broker(monkeypatch, 'broker.corp.local')
+        assert gc.resolve_refresh_url(SVC, 'https://broker.corp.local/refresh')
+
+    def test_refresh_url_ignores_the_broker_variable_in_the_environment(self, monkeypatch):
+        # The node reads the task's command line, never the environment
+        _set_oauth_broker(monkeypatch, None)
+        monkeypatch.setenv('RR_OAUTH_BROKER_URL', 'https://broker.corp.local')
+        with pytest.raises(ValueError, match='operator sets RR_OAUTH_BROKER_URL on the RocketRide server'):
+            gc.resolve_refresh_url(SVC, 'https://broker.corp.local/refresh')
 
     def test_refresh_url_rejects_http_scheme(self):
         with pytest.raises(ValueError):
@@ -104,42 +122,14 @@ class TestHostValidation:
         assert ok.startswith('https://login.microsoftonline.com')
 
 
-class TestAppOnlyAuth:
-    CFG = {'tenantId': 't1', 'clientId': 'c1', 'clientSecret': 's1', 'userPrincipalName': 'a@b.com'}
+class TestAppOnlyHoldsNoCredential:
+    def test_build_auth_refuses_the_app_mode(self):
+        # The app mode runs on a Microsoft 365 users connection (test_connection_mode.py)
+        with pytest.raises(ValueError, match='Microsoft 365 users connection'):
+            gc.build_auth(SVC, 'service', {'tenantId': 't1', 'clientId': 'c1', 'clientSecret': 's1'})
 
-    def test_acquires_and_caches_token(self):
-        auth = gc.build_auth(SVC, 'service', self.CFG)
-        with mock.patch.object(gc, '_urlopen', return_value=_resp({'access_token': 'T', 'expires_in': 3600})) as u:
-            assert auth.token() == 'T'
-            assert auth.token() == 'T'  # cached, no second POST
-            assert u.call_count == 1
-            req = u.call_args[0][0]
-            assert req.full_url == 'https://login.microsoftonline.com/t1/oauth2/v2.0/token'
-            assert b'client_credentials' in req.data and b'.default' in req.data
-
-    def test_expired_token_reacquired(self):
-        auth = gc.build_auth(SVC, 'service', self.CFG)
-        now = 1_700_000_000.0
-        with mock.patch.object(gc._time, 'time', return_value=now):
-            with mock.patch.object(gc, '_urlopen', return_value=_resp({'access_token': 'T1', 'expires_in': 3600})):
-                auth.token()
-        # Advance the fake clock past the 3600s lifetime (and 60s leeway).
-        with mock.patch.object(gc._time, 'time', return_value=now + 3601):
-            with mock.patch.object(gc, '_urlopen', return_value=_resp({'access_token': 'T2', 'expires_in': 3600})):
-                assert auth.token() == 'T2'
-
-    def test_missing_config_fails_loud(self):
-        with pytest.raises(ValueError, match='tenantId'):
-            gc.build_auth(SVC, 'service', {'clientId': 'c', 'clientSecret': 's'})
-
-    def test_token_http_error_response_is_closed(self):
-        auth = gc.build_auth(SVC, 'service', self.CFG)
-        body = io.BytesIO(b'rejected')
-        err = urllib.error.HTTPError('u', 401, 'nope', {}, body)
-        with mock.patch.object(gc, '_urlopen', side_effect=err):
-            with pytest.raises(ValueError, match='rejected by Microsoft'):
-                auth.token()
-        assert body.closed
+    def test_no_in_node_token_minting_is_left(self):
+        assert not hasattr(gc, 'AppOnlyAuth')
 
 
 class TestBrokerUserAuth:

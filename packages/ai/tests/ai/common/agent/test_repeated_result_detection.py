@@ -20,6 +20,7 @@ from typing import Any, Dict, List
 
 from ai.common.schema import Question
 from nodes.agent_rocketride.rocketride_agent import RocketRideDriver
+from rocketlib.process import ProcessApi
 
 
 class _RepeatingTools:
@@ -113,6 +114,7 @@ def _driver(plans: List[Dict[str, Any]]) -> RocketRideDriver:
         The driver, with call_tool left real so dispatches are recorded.
     """
     d = RocketRideDriver.__new__(RocketRideDriver)
+    d._process = ProcessApi()  # what its IGlobal passes: each wave's thread pool comes from it
     plan_iter = iter(plans)
     d.call_llm_json = lambda context, prompt, **kw: next(plan_iter)
     return d

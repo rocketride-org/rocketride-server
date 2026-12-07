@@ -20,7 +20,7 @@ sidebar_position: 14
 
 ## Overview
 
-The `rocketride/drizzle` entry point builds a [Drizzle ORM](https://orm.drizzle.team/) instance whose Postgres driver transports SQL over a RocketRide pipeline instead of a TCP socket. No database connection is opened by the client — every query is forwarded through the pipeline's `execute` tool function, and transactions ride the `begin`/`commit`/`rollback` tool functions with full support for isolation config and nested savepoints.
+The `rocketride/drizzle` entry point builds a [Drizzle ORM](https://orm.drizzle.team/) instance whose Postgres driver transports SQL over a RocketRide pipeline instead of a TCP socket. No database connection is opened by the client — every query is forwarded through the pipeline's `execute` tool function, and each transaction runs on a pipe of its own (`begin`, its statements, then `commit` or `rollback` as tool calls on that pipe) with full support for isolation config and nested savepoints.
 
 Because `drizzle-orm` has zero runtime dependencies and no Node built-ins, this integration is browser-bundle safe — no polyfills required. It also lives in its own package export, so apps that never use the ORM pay nothing for it.
 
@@ -127,7 +127,7 @@ This wrapping is upstream Drizzle behavior — it applies whether or not a `cach
 
 ### Transactions
 
-Transactions are forwarded through the pipeline's `begin`/`commit`/`rollback` tool functions. Use `db.transaction()` exactly as you would with any Drizzle driver — if the callback throws, the transaction is automatically rolled back:
+Each `db.transaction()` runs on a pipe of its own, opened through `client.database.transaction()`: the driver sends `begin` on that pipe, every statement of the callback as a tool call on it, then `commit` or `rollback`, and closes the pipe either way. Use `db.transaction()` exactly as you would with any Drizzle driver — if the callback throws, the transaction is automatically rolled back:
 
 ```typescript
 const db = drizzle({ client: client.database, token, nodeId: 'my-postgres-node' });
@@ -139,13 +139,15 @@ await db.transaction(async (tx) => {
 });
 ```
 
-If the callback throws, the driver rolls back and re-throws your original error — a failure during that rollback (the session already discarded, transport down) is swallowed rather than replacing it, so `catch` always sees the error that caused the rollback, not a secondary one.
+If the callback throws, the driver rolls back and re-throws your original error — a failure during that rollback (the pipe already reaped, transport down) is swallowed rather than replacing it, so `catch` always sees the error that caused the rollback, not a secondary one.
 
-A transaction session left open with no activity is rolled back and reaped by the server after an idle timeout (300s by default), though the reaper is lazy and only sweeps stale sessions the next time a transaction starts on that node; recover from a session that outlived it the same way you'd handle any other rollback failure.
+The server reaps a pipe that receives no call for 60 seconds and rolls its transaction back. The driver sends no keepalive, so keep a transaction's statements together and never hold one open across a wait for a person (a statement that runs long does not count: the pipe is busy while it runs). After a reap the next statement fails with the server's error and the driver rolls back as for any other failure.
+
+The driver needs `client.database` (or a `DrizzleDatabaseLike` with `transaction()`) for transactions: a transport without it refuses `db.transaction()`. There is no session id: the session-id members of `DatabaseLike` (`beginTransaction`, `commit`, `rollback`) refuse on `client.database` and the driver never calls them.
 
 ### Nested transactions and isolation config
 
-Nested `tx.transaction()` calls map to Postgres savepoints; the optional config maps to `SET TRANSACTION`:
+Nested `tx.transaction()` calls map to Postgres savepoints on the same pipe (`savepoint spN`, which the database node runs as a nested transaction); the optional config maps to `SET TRANSACTION`, the transaction's first statement:
 
 ```typescript
 await db.transaction(
@@ -164,7 +166,7 @@ await db.transaction(
 );
 ```
 
-Savepoint recovery works the same way for a real SQL error, not just a thrown JS error — a failing statement (e.g. a unique-constraint violation) doesn't kill the whole transaction: the server keeps the session alive after Postgres marks it aborted, the driver rolls back to the savepoint, and the outer transaction continues:
+Savepoint recovery works the same way for a real SQL error, not just a thrown JS error — a failing statement (e.g. a unique-constraint violation) doesn't kill the whole transaction: the transaction stays open on its pipe after Postgres marks it aborted, the driver rolls back to the savepoint, and the outer transaction continues:
 
 ```typescript
 await db.transaction(async (tx) => {
@@ -187,5 +189,5 @@ await db.transaction(async (tx) => {
 ## Related Methods
 
 - `database.query()` — raw SQL over the pipeline; supports `rowMode: 'array'` for positional rows.
-- `database.beginTransaction()` / `database.commit()` / `database.rollback()` — the session primitives the driver rides on.
+- `database.transaction()` — a transaction on a pipe of its own, the primitive the driver rides on.
 - `database.dialect()` — discover the underlying engine of a node.

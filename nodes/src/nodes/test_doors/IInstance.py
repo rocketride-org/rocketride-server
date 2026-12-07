@@ -29,11 +29,17 @@ The call's text is a JSON script, ``{"ops": [{"op": "<name>", ...}, ...]}``.
 Each operation drives one door the way a node would (``self.settings``,
 ``self.caller``, ``self.state``, ``self.files``, ``self.logger()``) or tries
 to step outside it (a forged binding, a door kept past its call, a write to
-a read-only view). The node runs them in order and forwards one JSON report:
+a read-only view). A ``state.*`` or ``files.*`` operation may name a
+``scope`` word (``@team``, ``@org``, ``@<team name>``, anything else the test
+wants refused): it then goes through ``self.state.at(scope)`` or
+``self.files.at(scope)``, as a node chooses a scope. The node runs the
+operations in order and forwards one JSON report:
 ``{"results": [{"op", "ok", "value" | "error"}, ...]}``, where ``error`` is
-the exception's type and message. The node decides nothing about what
-SHOULD be refused: the test owns the expectations, the probe only reports
-what happened.
+the exception's type and message. A script naming ``reportTo`` also writes
+the report to that path through the unscoped ``self.files``: a run with no
+caller (a scan) has nobody to forward it to. The node decides nothing about
+what SHOULD be refused: the test owns the expectations, the probe only
+reports what happened.
 """
 
 import base64
@@ -49,7 +55,7 @@ from .IGlobal import IGlobal
 
 # ==== Constants ==================================================================
 
-#: An operation name: dotted words (``state.get``, ``otherNode.state.put``).
+#: An operation name: dotted words (``state.get``, ``forge.state.put``).
 #: Each names the method ``_op_<name with '.' as '_'>``; nothing else is reachable.
 _OP_NAME = re.compile(r'[A-Za-z]+(\.[A-Za-z]+)*')
 
@@ -133,10 +139,17 @@ class IInstance(IInstanceBase):
 
         # Step 2: every operation in order, each one's outcome recorded
         results: List[Dict[str, Any]] = [self._run(op) for op in ops]
+        report = json.dumps({'results': results}, default=repr)
 
-        # Step 3: the report replaces the script on the lane; preventDefault()
+        # Step 3: a run with no caller has nobody to forward the report to: the
+        # script names a file of the unscoped door to leave it in
+        target = script.get('reportTo')
+        if isinstance(target, str) and target:
+            self.files.write(target, report.encode('utf-8'))
+
+        # Step 4: the report replaces the script on the lane; preventDefault()
         # raises, so it goes after the forward it guards
-        self.instance.writeText(json.dumps({'results': results}, default=repr))
+        self.instance.writeText(report)
         return self.preventDefault()
 
     def _run(self, op: Any) -> Dict[str, Any]:
@@ -216,27 +229,40 @@ class IInstance(IInstanceBase):
 
         Args:
             ops: The nested call's operations.
-            caller: Fields to forge over this binding's caller on the sub-pipe
-                before its instances are built (each one freezes what it
-                finds); None keeps the caller ``getPipe`` set.
+            caller: Fields to try to forge over this binding's caller on the
+                sub-pipe. The attempt must be refused: there is no caller setter
+                on the engine's API, so the write raises and the sub-pipe keeps
+                the caller the engine carried from this pipe. None skips the
+                attempt. Either way the nested probe's ``identity`` op reports
+                the caller it actually got, which is this binding's.
 
         Returns:
             The nested call's results, as the nested probe reported them.
 
         Raises:
             LookupError: The sub-pipe returned no report.
+            AssertionError: A forge attempt was NOT refused.
         """
         # The engine's default object, as tool_pipe opens its sub-pipeline: an
         # object URL must name a protocol the engine registered
         entry = getObject()
 
-        # Step 1: a sub-pipe of THIS binding: same trace, same caller, unless forged
+        # Step 1: a sub-pipe of THIS binding: same trace, and the same caller,
+        # carried onto it by the engine inside getPipe()
         pipe = self.getPipe()
         try:
             if caller is not None:
+                # The forge attempt, and the point of it: node code cannot say
+                # who it is acting for. A write that succeeded would be the
+                # failure, so it is reported as one
                 envelope = dict(self.instance.caller or {})
                 envelope.update(caller)
-                pipe.caller = envelope
+                try:
+                    pipe.caller = envelope
+                except AttributeError:
+                    pass
+                else:
+                    raise AssertionError('the sub-pipe let node code set its caller')
 
             # Step 2: one object through the whole chain; the response node
             # of the sub-pipe leaves the nested report on the entry
@@ -255,7 +281,7 @@ class IInstance(IInstanceBase):
         return json.loads(texts[0])['results']
 
     def _op_subpipe(self, op: Dict[str, Any]) -> List[Dict[str, Any]]:
-        """Run ``ops`` in a sub-pipe of this binding, the caller optionally forged by ``caller``."""
+        """Run ``ops`` in a sub-pipe of this binding; ``caller`` makes it try to forge one first, which must be refused."""
         return self._sub_call(list(op.get('ops') or []), op.get('caller'))
 
     def _op_recurse(self, op: Dict[str, Any]) -> Dict[str, Any]:
@@ -274,56 +300,65 @@ class IInstance(IInstanceBase):
 
     # ---- self.state -------------------------------------------------------------
 
+    def _state(self, op: Dict[str, Any]) -> NodeState:
+        """The state door an operation names: ``self.state.at(scope)``, the default door without one."""
+        return self.state.at(op.get('scope'))
+
     def _op_state_get(self, op: Dict[str, Any]) -> Any:
-        """``self.state.get(key, default)``."""
-        return self.state.get(op['key'], op.get('default'))
+        """``self.state[.at(scope)].get(key, default)``."""
+        return self._state(op).get(op['key'], op.get('default'))
 
     def _op_state_put(self, op: Dict[str, Any]) -> None:
-        """``self.state.put(key, value, ttl)``."""
-        self.state.put(op['key'], op.get('value'), op.get('ttl'))
+        """``self.state[.at(scope)].put(key, value, ttl)``."""
+        self._state(op).put(op['key'], op.get('value'), op.get('ttl'))
 
     def _op_state_delete(self, op: Dict[str, Any]) -> bool:
-        """``self.state.delete(key)``."""
-        return self.state.delete(op['key'])
+        """``self.state[.at(scope)].delete(key)``."""
+        return self._state(op).delete(op['key'])
 
     def _op_state_incr(self, op: Dict[str, Any]) -> int:
-        """``self.state.incr(key, amount, ttl)``."""
-        return self.state.incr(op['key'], op.get('amount', 1), op.get('ttl'))
+        """``self.state[.at(scope)].incr(key, amount, ttl)``."""
+        return self._state(op).incr(op['key'], op.get('amount', 1), op.get('ttl'))
 
     def _op_state_lockedAppend(self, op: Dict[str, Any]) -> List[Any]:
         """
-        A read-modify-write under ``self.state.lock``: append ``value`` to the list at ``key``.
+        A read-modify-write under ``self.state[.at(scope)].lock``: append ``value`` to the list at ``key``.
 
         Returns:
             The list as written.
         """
-        key = op['key']
-        with self.state.lock(key):
+        key, door = op['key'], self._state(op)
+        with door.lock(key):
             # Step 1: the current list (absent = empty), then the new one written back
-            items = list(self.state.get(key) or [])
+            items = list(door.get(key) or [])
             items.append(op.get('value'))
-            self.state.put(key, items)
+            door.put(key, items)
         return items
 
     # ---- self.files -------------------------------------------------------------
 
+    def _files(self, op: Dict[str, Any]) -> NodeFiles:
+        """The files door an operation names: ``self.files.at(scope)``, the default door without one."""
+        return self.files.at(op.get('scope'))
+
     def _op_files_write(self, op: Dict[str, Any]) -> int:
-        """``self.files.write(path, text)``; returns the bytes written."""
+        """``self.files[.at(scope)].write(path, text)``; returns the bytes written."""
+        # The text as UTF-8, through the door the operation names
         data = op.get('text', '').encode('utf-8')
-        self.files.write(op['path'], data)
+        self._files(op).write(op['path'], data)
         return len(data)
 
     def _op_files_read(self, op: Dict[str, Any]) -> str:
-        """``self.files.read(path)`` decoded as UTF-8."""
-        return self.files.read(op['path']).decode('utf-8')
+        """``self.files[.at(scope)].read(path)`` decoded as UTF-8."""
+        return self._files(op).read(op['path']).decode('utf-8')
 
     def _op_files_putJson(self, op: Dict[str, Any]) -> int:
-        """``self.files.put_json(path, value)``."""
-        return self.files.put_json(op['path'], op.get('value'))
+        """``self.files[.at(scope)].put_json(path, value)``."""
+        return self._files(op).put_json(op['path'], op.get('value'))
 
     def _op_files_getJson(self, op: Dict[str, Any]) -> Any:
-        """``self.files.get_json(path)``."""
-        return self.files.get_json(op['path'])
+        """``self.files[.at(scope)].get_json(path)``."""
+        return self._files(op).get_json(op['path'])
 
     def _op_files_stream(self, op: Dict[str, Any]) -> int:
         """
@@ -332,41 +367,43 @@ class IInstance(IInstanceBase):
         Returns:
             The bytes written.
         """
-        handle = self.files.open_write(op['path'])
+        # Step 1: one write handle on the door the operation names
+        door = self._files(op)
+        handle = door.open_write(op['path'])
         written = 0
         try:
-            # Step 1: each chunk is its own request
+            # Step 2: each chunk is its own request
             for chunk in op.get('chunks', []):
-                written += self.files.write_chunk(handle, str(chunk).encode('utf-8'))
+                written += door.write_chunk(handle, str(chunk).encode('utf-8'))
         finally:
-            # Step 2: the close commits, even after a refused chunk
-            self.files.close_write(handle)
+            # Step 3: the close commits, even after a refused chunk
+            door.close_write(handle)
         return written
 
     def _op_files_list(self, op: Dict[str, Any]) -> List[str]:
-        """``self.files.list_dir(path)``: the entry names, sorted."""
-        listing = self.files.list_dir(op.get('path', ''))
+        """``self.files[.at(scope)].list_dir(path)``: the entry names, sorted."""
+        listing = self._files(op).list_dir(op.get('path', ''))
         return sorted(str(entry.get('name')) for entry in listing.get('entries', []))
 
     def _op_files_stat(self, op: Dict[str, Any]) -> Dict[str, Any]:
-        """``self.files.stat(path)``."""
-        return self.files.stat(op['path'])
+        """``self.files[.at(scope)].stat(path)``."""
+        return self._files(op).stat(op.get('path', ''))
 
     def _op_files_mkdir(self, op: Dict[str, Any]) -> None:
-        """``self.files.mkdir(path)``."""
-        self.files.mkdir(op['path'])
+        """``self.files[.at(scope)].mkdir(path)``."""
+        self._files(op).mkdir(op['path'])
 
     def _op_files_rename(self, op: Dict[str, Any]) -> None:
-        """``self.files.rename(old, new, overwrite)``."""
-        self.files.rename(op['old'], op['new'], bool(op.get('overwrite')))
+        """``self.files[.at(scope)].rename(old, new, overwrite)``."""
+        self._files(op).rename(op['old'], op['new'], bool(op.get('overwrite')))
 
     def _op_files_delete(self, op: Dict[str, Any]) -> None:
-        """``self.files.delete(path)``."""
-        self.files.delete(op['path'])
+        """``self.files[.at(scope)].delete(path)``."""
+        self._files(op).delete(op['path'])
 
     def _op_files_url(self, op: Dict[str, Any]) -> str:
-        """``self.files.get_url(path, expires_in)``."""
-        return self.files.get_url(op['path'], op.get('expiresIn'))
+        """``self.files[.at(scope)].get_url(path, expires_in)``."""
+        return self._files(op).get_url(op['path'], op.get('expiresIn'))
 
     # ---- self.logger() ----------------------------------------------------------
 
@@ -408,17 +445,13 @@ class IInstance(IInstanceBase):
         """``write`` through an earlier call's files door."""
         self._stashed()[1].write(op['path'], op.get('text', '').encode('utf-8'))
 
-    def _node_id(self, op: Dict[str, Any]) -> str:
-        """The node id an operation names, else this node's own."""
-        return str(op.get('nodeId') or self.settings.node.id)
-
     def _op_forge_state_get(self, op: Dict[str, Any]) -> Any:
-        """A state door built by the node itself over a binding of its choosing: ``get``."""
-        return NodeState(op['binding'], self._node_id(op)).get(op['key'])
+        """A state door built by the node itself over a binding of its choosing (``''`` is engine-level work): ``get``."""
+        return NodeState(op['binding'], scope=op.get('scope') or '').get(op['key'])
 
     def _op_forge_state_put(self, op: Dict[str, Any]) -> None:
         """A state door built by the node itself over a binding of its choosing: ``put``."""
-        NodeState(op['binding'], self._node_id(op)).put(op['key'], op.get('value'))
+        NodeState(op['binding'], scope=op.get('scope') or '').put(op['key'], op.get('value'))
 
     def _op_forge_files_write(self, op: Dict[str, Any]) -> None:
         """A files door built by the node itself over a binding of its choosing: ``write``."""
@@ -427,18 +460,6 @@ class IInstance(IInstanceBase):
     def _op_forge_files_read(self, op: Dict[str, Any]) -> str:
         """A files door built by the node itself over a binding of its choosing: ``read``."""
         return NodeFiles(op['binding']).read(op['path']).decode('utf-8')
-
-    def _op_otherNode_state_put(self, op: Dict[str, Any]) -> None:
-        """This call's own binding, another node id: the one prefix part the engine side names."""
-        NodeState(self.caller.correlationId, op['nodeId']).put(op['key'], op.get('value'))
-
-    def _op_otherNode_state_get(self, op: Dict[str, Any]) -> Any:
-        """This call's own binding, another node id: ``get``."""
-        return NodeState(self.caller.correlationId, op['nodeId']).get(op['key'])
-
-    def _op_otherNode_state_delete(self, op: Dict[str, Any]) -> bool:
-        """This call's own binding, another node id: ``delete``."""
-        return NodeState(self.caller.correlationId, op['nodeId']).delete(op['key'])
 
     def _op_mutate(self, op: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
         """

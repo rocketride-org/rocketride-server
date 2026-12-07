@@ -29,6 +29,8 @@
 import React, { CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { EndpointKeyMinter } from 'shared/tools/pipelines/components/pipeline-actions/endpointKey';
 import type { OpenToolHandler } from 'shared/tools/pipelines/components/pipeline-actions/PipelineActions';
+import { isAwaitingNextRequest, isRunLive } from 'shared/tools/pipelines/components/pipeline-actions/openWhenReady';
+import type { ICallExampleParam } from '../params/callExamples';
 
 import { commonStyles } from 'shell';
 import { ToggleGroup } from 'shell';
@@ -79,6 +81,13 @@ export interface ISourcePanelProps {
 	fetchTimeline: (() => Promise<TaskTimeline>) | null;
 	/** Host-fed live status for this source (live mode renders from it). */
 	liveTaskStatus?: TaskStatus;
+	/**
+	 * Host-fed: whether this source's dev run is running, as the server's
+	 * lifecycle events last said (R222: the host's lifecycle channel, the
+	 * server's own unstamped events included). Undefined until the source
+	 * was told anything; the panel then reads its own feed and status.
+	 */
+	liveRunActive?: boolean;
 	/** Component id → display name for the trace viewer. */
 	componentNames: Map<string, string>;
 	/** Gating flags, forwarded to the panes. */
@@ -92,6 +101,10 @@ export interface ISourcePanelProps {
 	/** Run/stop for the dev continuum (hidden on deploy sections). */
 	onPipelineAction?: (action: 'run' | 'stop' | 'restart', source?: string) => void;
 	onOpenLink?: (url: string, displayName?: string) => void;
+	/** The pipeline's public parameters with the values the endpoint dialog's call examples pass; absent = none shown. */
+	params?: ICallExampleParam[];
+	/** The lanes the source accepts, which decide the endpoint dialog's HTTP example body; absent = unknown. */
+	lanes?: readonly string[];
 }
 
 // =============================================================================
@@ -226,7 +239,7 @@ function formatTime(time: number | null | undefined): string {
 /**
  * The self-contained per-source monitoring + replay section.
  */
-export const SourcePanel: React.FC<ISourcePanelProps> = ({ source, runKind, projectId, liveEvents, openSession, fetchTimeline, liveTaskStatus, componentNames, isSubscribed, isReadonly, serverHost, onCreateEndpointKey, onOpenTool, onPipelineAction, onOpenLink }) => {
+export const SourcePanel: React.FC<ISourcePanelProps> = ({ source, runKind, projectId, liveEvents, openSession, fetchTimeline, liveTaskStatus, liveRunActive, componentNames, isSubscribed, isReadonly, serverHost, onCreateEndpointKey, onOpenTool, onPipelineAction, onOpenLink, params, lanes }) => {
 	// --- Section-local view state --------------------------------------------
 	const [pill, setPill] = useState<SourcePill>('status');
 	const [timeline, setTimeline] = useState<TaskTimeline | null>(null);
@@ -309,6 +322,25 @@ export const SourcePanel: React.FC<ISourcePanelProps> = ({ source, runKind, proj
 	// seen (page opened mid-run) — consumers fall back to the timeline.
 	const [runActive, setRunActive] = useState<boolean | null>(null);
 
+	// A restart that moved the control to another engine ends its run, but
+	// the server's own 'end' for it (and the 'begin' it sends when the next
+	// request joins an engine already running) carries no continuum stamp,
+	// so neither reaches the live feed below. The control's status says it:
+	// waiting for its next request turns the switch off, and the status
+	// reading live again once a request started it turns the switch back on.
+	const awaitingNextRequest = isAwaitingNextRequest(liveTaskStatus);
+	const runLiveByStatus = isRunLive(liveTaskStatus);
+	const movedByRestartRef = useRef(false);
+	useEffect(() => {
+		if (awaitingNextRequest) {
+			movedByRestartRef.current = true;
+			setRunActive(false);
+		} else if (movedByRestartRef.current && runLiveByStatus) {
+			movedByRestartRef.current = false;
+			setRunActive(true);
+		}
+	}, [awaitingNextRequest, runLiveByStatus]);
+
 	// Feed NEW live events into the session (it dedupes on seq, so an
 	// idempotent incremental feed over the growing host array is safe).
 	const fedCountRef = useRef(0);
@@ -321,7 +353,10 @@ export const SourcePanel: React.FC<ISourcePanelProps> = ({ source, runKind, proj
 			const message = liveEvents[i];
 			if (message.event === 'apaevt_task') {
 				const action = (message.body as Record<string, unknown> | undefined)?.action;
-				if (action === 'begin') setRunActive(true);
+				// A begin replayed from before a restart moved the control (a
+				// remount, a reconnect) is not a run: the control waits for its
+				// next request, and its status says so
+				if (action === 'begin' && !awaitingNextRequest) setRunActive(true);
 				else if (action === 'end') setRunActive(false);
 				// FIX UP the local timeline from the announcement itself —
 				// the event carries the chapter identity (eventTime=begin,
@@ -362,7 +397,7 @@ export const SourcePanel: React.FC<ISourcePanelProps> = ({ source, runKind, proj
 			ingestLive(message);
 		}
 		fedCountRef.current = liveEvents.length;
-	}, [liveEvents, ingestLive]);
+	}, [liveEvents, ingestLive, awaitingNextRequest]);
 
 	// --- Position-shaped reads ------------------------------------------------
 	const isReplay = player.mode === 'replay';
@@ -555,7 +590,7 @@ export const SourcePanel: React.FC<ISourcePanelProps> = ({ source, runKind, proj
 				// dead space — and the footer its track-scoped stats.
 				return <Utilization getSeries={chartSeries} getStats={trackStats} />;
 			case 'tokens':
-				return <SourceTokensContent tokens={cleared ? undefined : paneStatus?.tokens} />;
+				return <SourceTokensContent tokens={cleared ? undefined : paneStatus?.tokens} usage={cleared ? undefined : paneStatus?.advisoryUsage} />;
 			case 'flow': {
 				// Both views fold from byPipe — with nothing in flight the
 				// toggle chooses between two empty states, so hide it (same
@@ -647,7 +682,7 @@ export const SourcePanel: React.FC<ISourcePanelProps> = ({ source, runKind, proj
 				headerActions={
 					<div style={styles.headerActionsColumn}>
 						<div style={{ ...styles.headerActionsRow, ...(isReplay ? styles.headerDimmed : undefined) }} aria-disabled={isReplay || undefined}>
-							<PipelineActions notes={liveTaskStatus?.notes} sourceId={source.id} disabled={isReplay} host={serverHost} onOpenLink={onOpenLink} onOpenTool={onOpenTool} onCreateEndpointKey={onCreateEndpointKey} displayName={source.name} />
+							<PipelineActions notes={liveTaskStatus?.notes} sourceId={source.id} disabled={isReplay} host={serverHost} onOpenLink={onOpenLink} onOpenTool={onOpenTool} onCreateEndpointKey={onCreateEndpointKey} displayName={source.name} params={params} lanes={lanes} />
 							{runKind === 'dev' && !isReadonly && !isReplay && onPipelineAction && <StatusActions taskStatus={liveTaskStatus ?? null} onPipelineAction={(action, src) => onPipelineAction(action, src ?? source.id)} isSubscribed={isSubscribed} />}
 						</div>
 						{isReplay ? (
@@ -670,7 +705,7 @@ export const SourcePanel: React.FC<ISourcePanelProps> = ({ source, runKind, proj
 				<div style={styles.body}>{renderPane()}</div>
 
 				{/* This source's own transport + activity bar. */}
-				<PlayBar timeline={timeline} player={player} controller={controller} runActive={runActive} selection={selection} onSelectionChange={handleSelectionChange} />
+				<PlayBar timeline={timeline} player={player} controller={controller} runActive={liveRunActive ?? runActive} selection={selection} onSelectionChange={handleSelectionChange} />
 			</Card>
 
 			{/* One request's full call tree — the stock right-side drawer, fed by

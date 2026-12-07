@@ -155,8 +155,18 @@ class IInstance(IInstanceBase):
         )
 
     def endInstance(self):  # pylint: disable=C0103
-        """End the instance by cleaning up resources."""
-        self._reader = None
+        """
+        End the instance: its decoder stops, and a frame it still delivers is dropped.
+
+        A stream that never got its END leaves ffmpeg running on the reader's
+        data thread. Its frames would arrive after the call's pipe was put
+        back, when the instance acts for no caller (R325), so they are dropped
+        here and ffmpeg is ended (end_decoding never waits).
+        """
+        reader, self._reader = self._reader, None
+        self._ended = True
+        if reader is not None:
+            reader.end_decoding()
 
     def open(self, obj: Entry):
         """Open the video stream for frame extraction.
@@ -167,21 +177,39 @@ class IInstance(IInstanceBase):
         self._start_times = []
         self._frame_ordinal = 0
 
-    def close(self):
-        """Close the video stream and generate table output if applicable.
+    def flush(self):
+        """Write a markdown table of the frames extracted since the previous flush, for a table listener.
 
-        Generates a markdown table of frame timestamps if the instance has a table listener.
+        May run more than once per object: each run takes the rows gathered
+        since the previous one and starts gathering again, so a flush with no
+        new frame writes nothing. The frame numbers keep counting across the
+        flushes of one object.
         """
-        # If we are listening on tables
-        if self.instance.hasListener('table') and len(self._start_times) > 0:
-            # Generate the table
-            table = Table.generate_markdown_table(
-                headers=['Frame', 'Seconds', 'Time Stamp'],
-                data=self._start_times,
-            )
+        # Step 1: the rows since the previous flush, taken whether or not a table goes out
+        rows, self._start_times = self._start_times, []
 
-            # Send it off
+        # Step 2: one table of them, for a table listener; nothing when no frame arrived
+        if rows and self.instance.hasListener('table'):
+            table = Table.generate_markdown_table(headers=['Frame', 'Seconds', 'Time Stamp'], data=rows)
             self.instance.writeTable(table)
+
+    def close(self):
+        """Release the object's table rows; output went in flush().
+
+        The base ends a video stream the producer never ended before each
+        flush once it holds every byte it declared, so its frames are in that
+        flush's table. A row still here came from a stream that became
+        complete only after the last flush: the base ended it as the object
+        closed, its frames went out on the other lanes, and the table had gone
+        already. Such rows are reported, not written: close writes nothing.
+        """
+        # Report the rows no flush took, then let them go
+        if self._start_times:
+            warning(
+                f'frame_grabber: {len(self._start_times)} frame(s) were extracted after the last flush (their video '
+                'stream became complete only after it and was ended as the object closed); the table leaves them out'
+            )
+        self._start_times = []
 
     def writeVideo(self, action: AVI_ACTION, mimeType: str, buffer: bytes):  # pylint: disable=C0103
         """Write video data to the frame extractor.
@@ -266,6 +294,9 @@ class IInstance(IInstanceBase):
         Returns:
             None
         """
+        # A frame decoded after the call ended goes nowhere (endInstance)
+        if getattr(self, '_ended', False):
+            return
 
         # Format seconds into a string
         def format_seconds(seconds: float) -> str:
@@ -294,7 +325,10 @@ class IInstance(IInstanceBase):
         # ffmpeg is not capped itself). end_decoding never waits, so it is safe here
         # on the reader's data thread
         if self._max_frames and self._stream_frames >= self._max_frames:
-            self._reader.end_decoding()
+            # Read once: endInstance may drop the reader meanwhile
+            reader = self._reader
+            if reader is not None:
+                reader.end_decoding()
 
         # Burn the watermark onto the frame before it is emitted anywhere.
         if self._watermark:

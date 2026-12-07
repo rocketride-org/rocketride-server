@@ -33,7 +33,7 @@ from __future__ import annotations
 
 import itertools
 import asyncio
-from types import SimpleNamespace
+from types import MethodType, SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -74,6 +74,7 @@ def _server() -> TaskServer:
     ts._launched = {}
     ts._engine_restarts = {}
     ts._restart_tasks = set()
+    ts._release_tasks = set()
     ts._control_expiry = []
     ts._engine_expiry = []
     ts._expiry_gen = 0
@@ -795,9 +796,12 @@ async def test_s10_scoped_key_receives_no_events_from_runs_outside_its_scope():
         _server=ts,
         _account_info=_account(endpoints=['acme.docBrain.chat']),
         _monitors={'*': EVENT_TYPE.TASK},
+        _task_order=asyncio.Lock(),
         verify_permission=MagicMock(),
         send_event=AsyncMock(),
     )
+    # The real admission behind send_task_event, bound to the stand-in
+    conn._deliver_task_event = MethodType(MonitorCommands._deliver_task_event, conn)
     event = {'event': 'apaevt_task', 'body': {}}
 
     await MonitorCommands.send_task_event(conn, EVENT_TYPE.TASK, outside.key, event)
@@ -906,9 +910,12 @@ async def test_s13_dev_launch_requires_a_developer_id():
         )
     assert err.value.code == TaskError.INVALID_ARGUMENT
     assert err.value.field == 'developerId'
+    # What the account LACKS, on the wire: a client tells this refusal apart
+    # by it, never by the field (a malformed developer segment names it too)
+    assert err.value.wire_fields() == {'field': 'developerId', 'requires': 'developerId'}
     message = str(err.value)
     assert message.startswith('Running a pipeline requires a registered developer id')
-    assert 'Deploy tab' in message
+    assert 'Rocket Builder or the VS Code extension' in message
     assert 'rocketride app developer register <id>' in message
     assert 'register_developer(id)' in message
     assert 'rrext_' not in message

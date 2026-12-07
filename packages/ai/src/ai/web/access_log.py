@@ -38,10 +38,11 @@ directory-capability URLs.
 ``RequestTargetRedactor`` is a ``logging.Filter`` installed on those two loggers.
 For a request-line record, recognised by template and argument count, it redacts
 the target, whatever the target's form: ``/path?q`` for an origin-form request
-line, ``http%3A//host/path?q`` when the h11 backend receives an absolute-form
-one. It replaces the values of credential-like query parameters (see
-``is_sensitive_param``), the ``/task/fetch/{token}`` segment and the
-``user:password@`` part of an absolute-form target. Any other record on those
+line, ``http://host/path?q`` when the h11 backend receives an absolute-form
+one (``http%3A//host/path?q`` before uvicorn 0.55). It replaces the values of
+credential-like query parameters (see ``is_sensitive_param``), the
+``/task/fetch/{token}`` segment and the ``user:password@`` part of an
+absolute-form target. Any other record on those
 loggers fails closed: every word of its message and arguments goes through the
 same redaction, so a URL in a template a later uvicorn adds is redacted too.
 Numbers keep their type, so ``%d`` still formats.

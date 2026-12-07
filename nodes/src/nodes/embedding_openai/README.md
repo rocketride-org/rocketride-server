@@ -36,11 +36,11 @@ Default: **Text Small - A highly efficient model** (`text-embedding-3-small`).
 This node currently supports `text-embedding-3-small`, `text-embedding-3-large`,
 and `text-embedding-ada-002`. The other declared profiles require LiteLLM
 routing, which this node does not currently implement; selecting one sends its
-model name to the OpenAI endpoint and fails during the startup probe.
+model name to the OpenAI endpoint and fails at that model's first use, in its probe.
 
 ## Configuration
 
-Select the profile used for both document ingestion and question embedding. The wrapper reads the profile’s configured model and token limit, and probes the selected model with `dummy` at startup to discover the vector size; account for that small startup request.
+Select the profile used for both document ingestion and question embedding. The wrapper reads the profile’s configured model. The token limit it windows long inputs by is LangChain's `OpenAIEmbeddings.embedding_ctx_length` (8191 tokens), not the profile's `tokens` value; for the three supported models the two agree. It probes a model with `dummy` the first time it is used, to discover its vector size; account for that one small request per model.
 
 ### Model
 
@@ -48,11 +48,17 @@ The model value is passed to `OpenAIEmbeddings`. Keep the same profile for inges
 
 ## Authentication
 
-Set the secure `llm.cloud.apikey` field for the selected profile. RocketRide
-resolves this field as `apikey` and passes it to `OpenAIEmbeddings`. If no
-configured key is available, `langchain-openai` can fall back to the engine
-process's `OPENAI_API_KEY` environment variable. The startup probe fails when
-neither source provides a usable key.
+The node has no `apikey` field and holds no key. Its service declares an `openai`
+credential, so the key is the one held by an **Agent Connections** connection of the
+OpenAI type: add one in Settings → Agent Connections with your OpenAI API key, then
+choose it for the node (for yourself, your team or the workspace). The node reaches
+OpenAI through the egress proxy, which writes the connection's key into each request;
+the node's embedders carry only a placeholder key, so the engine's own
+`OPENAI_API_KEY` is never read. A pipeline started with no connection chosen for the
+node is refused with `TASK_AUTH_REQUIRED` naming the node ("no connection chosen"),
+and a model's first use (its probe) fails when the connection's key is not usable. A pipe saved
+before connections existed still opens: the `apikey` it stored is dropped when it is
+converted.
 
 ## Upstream docs
 

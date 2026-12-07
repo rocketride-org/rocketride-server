@@ -1,6 +1,6 @@
 # llm_deepseek
 
-A RocketRide LLM node that connects DeepSeek models to a pipeline, via the DeepSeek cloud API or locally through Ollama.
+A RocketRide LLM node that connects DeepSeek models to a pipeline through the DeepSeek API.
 
 ## What it does
 
@@ -9,15 +9,13 @@ nodes that need an LLM. It can also be used directly via lanes: send a question 
 receive a generated answer out.
 
 Built on **LangChain's `ChatOpenAI`** client (DeepSeek exposes an OpenAI-compatible
-API), so the same node works against the DeepSeek cloud endpoint, a local Ollama
-server, or any other OpenAI-compatible endpoint set on the Custom model. Requests are
-made with **temperature 0**, and `max_tokens` is capped at the selected model's
-output-token limit.
+API), aimed at the DeepSeek API through the egress proxy on the node's connection (see
+Authentication). Requests are made with **temperature 0**, and `max_tokens` is capped
+at the selected model's output-token limit.
 
-At save time, the node validates configurations whose endpoint is the DeepSeek API
-(`api.deepseek.com`) by sending a minimal 1-token probe to it. Local/Ollama models
-are intentionally **not** validated at save time: a misconfigured local server only
-surfaces at runtime.
+The node reaches only the DeepSeek API. To run a DeepSeek model on a server of your
+own (Ollama, vLLM or any other OpenAI-compatible server), use the OpenAI-compatible
+node (`llm_openai_api`) with an OpenAI-compatible connection.
 
 ## Lanes
 
@@ -27,13 +25,12 @@ surfaces at runtime.
 
 ## Configuration
 
-Choose a model from the **Model** selector for the deployment you intend to use. Each
-listed model pins its model id, context and output limits, and its endpoint; the
-cloud models use the DeepSeek API at `https://api.deepseek.com/v1`, so most users only
-need to provide a DeepSeek API key. The default is **Cloud Reasoner**
-(`deepseek-reasoner`).
+Choose a model from the **Model** selector. Each listed model pins its model id and
+its context and output limits, and every model is served by the DeepSeek API, so most
+users only need to choose a connection (see Authentication). The default is **Cloud
+Reasoner** (`deepseek-reasoner`).
 
-The model settings (the selector, a custom model id and its token limits) are per-call parameters: a pipeline can expose them in its `parameters` map, and each call then sends its own values to the same running node, which builds its client once from the key and binds the call's values onto each request. A caller may choose the model and its limits; an LLM may not, through a tool call. Each model names its own endpoint, so a call that switches the model reaches that model's server.
+The model settings (the selector, a custom model id and its token limits) are per-call parameters: a pipeline can expose them in its `parameters` map, and each call then sends its own values to the same running node, which builds its client once from its connection and binds the call's values onto each request. A caller may choose the model and its limits; an LLM may not, through a tool call.
 
 ### Models
 
@@ -41,14 +38,6 @@ The model settings (the selector, a custom model id and its token limits) are pe
 | ----- | -------- | -------------- | ------------- |
 | Cloud Reasoner **(default)** | `deepseek-reasoner` | 128,000 | 4,096 |
 | Cloud Chat | `deepseek-chat` | 163,840 | 16,384 |
-| deepseek-r1-1_5b | `deepseek-r1:1.5b` | 128,000 | 4,096 |
-| deepseek-r1-7b | `deepseek-r1:7b` | 128,000 | 4,096 |
-| deepseek-r1-8b | `deepseek-r1:8b` | 128,000 | 4,096 |
-| deepseek-r1-14b | `deepseek-r1:14b` | 128,000 | 4,096 |
-| deepseek-r1-32b | `deepseek-r1:32b` | 128,000 | 4,096 |
-| deepseek-r1-70b | `deepseek-r1:70b` | 128,000 | 4,096 |
-| deepseek-r1-671b | `deepseek-r1:671b` | 128,000 | 4,096 |
-| deepseek-v3 | `deepseek-v3` | 128,000 | 4,096 |
 | DeepSeek: DeepSeek V3 0324 | `deepseek-chat-v3-0324` | 163,840 | 147,456 |
 | DeepSeek: DeepSeek V3.1 | `deepseek-chat-v3.1` | 163,840 | 144,900 |
 | DeepSeek: R1 | `deepseek-r1` | 64,000 | 16,000 |
@@ -65,42 +54,45 @@ The model settings (the selector, a custom model id and its token limits) are pe
 | DeepSeek: DeepSeek V4 Pro 0813 | `deepseek-v4-pro-0813` | 1,048,576 | 384,000 |
 | Custom model | _(user-specified)_ | editable | editable |
 
-The models whose ids carry an Ollama tag (`deepseek-r1:1.5b` through
-`deepseek-r1:671b`) and `deepseek-v3` are local models served by Ollama; every other
-listed model uses the DeepSeek API.
-
-### Endpoint
-
-Local models use the OpenAI-compatible `serverbase`, which defaults to
-`http://localhost:11434/v1` for Ollama. The selected model must already be pulled
-into Ollama. An empty endpoint raises `DeepSeek serverbase is required.` Cloud models
-pin the DeepSeek API endpoint.
-
 ### Custom model
 
-Select **Custom model** to enter a model id, its total token limit (128,000 by
-default), its output limit (4,096 by default), and the **Server URL** of the
-OpenAI-compatible endpoint that serves it (`https://api.deepseek.com/v1` by default).
+Select **Custom model** to enter a model id the DeepSeek API serves, its total token
+limit (128,000 by default) and its output limit (4,096 by default).
 
 ## Authentication
 
-Whenever the endpoint is the DeepSeek API (`api.deepseek.com`), a key is required
-and must begin with `sk-`: a missing key raises `DeepSeek API key is required for the
-DeepSeek API endpoint.` and another format raises `Invalid DeepSeek API key format` when
-a call first reaches that endpoint. The node builds each endpoint's client on first use,
-so a node starts without checking the key. Local endpoints need no credential, so the node supplies the placeholder
-`sk-local-dummy-key` required by the OpenAI client when no key is set.
+The node has no `apikey` field and holds no key. Its service declares a `deepseek`
+credential, so the key is the one held by an **Agent Connections** connection of the
+DeepSeek type: add one in Settings → Agent Connections with your DeepSeek API key,
+then choose it for the node (for yourself, your team or the workspace). The node
+reaches the DeepSeek API through the egress proxy, which writes the connection's key
+into each request; the node's client carries only a placeholder key. A pipeline
+started with no connection chosen for the node is refused with `TASK_AUTH_REQUIRED`
+naming the node ("no connection chosen").
 
 ## Notes
 
+### Pipes saved before connections
+
+A pipe saved before connections existed still opens when it used the DeepSeek API:
+the `apikey` and `serverbase` it stored are dropped when it is converted, with a
+warning naming them. DeepSeek's API counts however its URL was written:
+`api.deepseek.com` over https, with or without `:443`, or over plain http with no
+port, bare or with `/v1` or `/beta`. (`http://api.deepseek.com:443` is not one of
+them and is refused like another server.) A pipe that used one of the Ollama-served models (`deepseek-r1:1.5b` through
+`deepseek-r1:671b`, and `deepseek-v3`) or their profiles is refused with "this node now
+reaches only DeepSeek's API; for your own server use the OpenAI-compatible node with an
+OpenAI-compatible connection". A server URL other than DeepSeek's API, a `${...}`
+reference included, is refused with "this node now reaches only DeepSeek's API: remove
+the serverbase to use DeepSeek's API, or for your own server use the OpenAI-compatible
+node with an OpenAI-compatible connection": move that component to `llm_openai_api`. A
+block left behind by an earlier selection (the Custom model's, after switching to a
+cloud model) is never read, so it refuses nothing.
+
 ### Save-time validation
 
-When a pipeline is saved, `validateConfig` runs a 1-token probe (`"Hi"`) using the
-official `openai` SDK, but only when the configured endpoint is the DeepSeek API
-(`api.deepseek.com`); a missing key there is reported as a warning instead. Provider
-errors are surfaced as warnings with the HTTP status, error type, and message preserved
-(e.g. `Error 401: authentication_error - ...`); they do not block the save. Local
-models are skipped at save time and will only fail at runtime if misconfigured.
+Saving the node checks its configuration against the schema and no longer test-calls
+DeepSeek: a connection's key is tested in Agent Connections.
 
 ## Upstream docs
 

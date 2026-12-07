@@ -55,7 +55,8 @@ Error IBaseInstance::removeObject(Entry &entry) noexcept {
 
     LOGT("Deleting {} object...", path);
 
-    // Delete the segment
+    // Delete the segment, on a client made again if an error dropped it
+    if (auto ccode = ensureClient()) return ccode;
     auto delResponse = m_streamClient->DeleteObject(delRequest);
     if (!delResponse.IsSuccess())
         return errorFromS3Error(m_streamClient, _location,

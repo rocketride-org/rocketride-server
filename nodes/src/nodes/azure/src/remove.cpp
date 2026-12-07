@@ -53,11 +53,14 @@ Error IFilterInstance::removeObject(Entry &object) noexcept {
     auto blob =
         blobContainerClient->GetBlobClient(Text(object.url().path().subpth(2)));
 
-    auto deleted = blob.DeleteIfExists();
-    if (!deleted.Value.Deleted) {
-        LOGT("Azure object '{}' {}", pathName,
-             "couldn't be deleted because doesn't exist");
-    }
-    return {};
+    // A refusal (the proxy's 403) throws: it is this object's error, never
+    // an exception out of a noexcept call
+    return callAndCatch(_location, "Removing Azure object", [&]() {
+        auto deleted = blob.DeleteIfExists();
+        if (!deleted.Value.Deleted) {
+            LOGT("Azure object '{}' {}", pathName,
+                 "couldn't be deleted because doesn't exist");
+        }
+    });
 }
 }  // namespace engine::store::filter::azure

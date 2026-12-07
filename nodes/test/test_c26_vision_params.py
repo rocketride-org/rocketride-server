@@ -51,7 +51,9 @@ from ai.common.avi.descriptor import build_stream_descriptor, descriptor_to_payl
 from ai.common.chat import ChatBase
 from ai.common.schema import Question
 from rocketlib import AVI_ACTION
+from rocketlib.process import ProcessApi
 
+from ._egress import egress_credential
 from .framework.controls import assert_config_refuses, assert_params, bind_call, control_config
 
 # ==== The schemas ================================================================
@@ -123,7 +125,13 @@ def test_the_schema_flags_exactly_the_per_call_knobs(logical_type):
 def test_the_control_config_refuses_every_param(logical_type):
     _require(logical_type)
     stored = DETECT_OPEN_VOCAB if logical_type == 'detect' else {}
-    if logical_type.startswith('image_vision_') and logical_type != 'image_vision_ollama':
+    # Ollama needs no key, and the OpenAI, Gemini and Mistral nodes' keys are their connections' (Agent Connections)
+    if logical_type.startswith('image_vision_') and logical_type not in (
+        'image_vision_ollama',
+        'image_vision_openai',
+        'image_vision_gemini',
+        'image_vision_mistral',
+    ):
         stored = {'apikey': 'k1'}
     assert_config_refuses(control_config(logical_type, stored), SCHEMAS[logical_type][2])
 
@@ -320,9 +328,9 @@ def test_face_detection_formats_landmarks_per_call(monkeypatch):
 
 #: node -> (the control's stored config, the schema's default model, another model a call picks)
 DRIVERS = {
-    'llm_vision_openai': ({'apikey': 'sk-test'}, 'gpt-4.1', 'gpt-4o'),
-    'llm_vision_gemini': ({'apikey': 'k1'}, 'models/gemini-2.5-flash', 'models/gemini-2.5-pro'),
-    'llm_vision_mistral': ({'apikey': 'k1'}, 'mistral-large-2512', 'mistral-small-2506'),
+    'llm_vision_openai': ({}, 'gpt-4.1', 'gpt-4o'),
+    'llm_vision_gemini': ({}, 'models/gemini-2.5-flash', 'models/gemini-2.5-pro'),
+    'llm_vision_mistral': ({}, 'mistral-large-2512', 'mistral-small-2506'),
     'llm_vision_ollama': ({}, 'llama3.2-vision:11b', 'llava:7b'),
 }
 
@@ -409,7 +417,7 @@ def _gemini_sdk(sent):
     """The ``google.genai`` SDK as gemini_vision uses it."""
 
     class Client:
-        def __init__(self, api_key):
+        def __init__(self, api_key, vertexai=None, http_options=None):
             self.models = self
 
         def generate_content(self, model, contents, config=None):
@@ -434,10 +442,10 @@ def _gemini_sdk(sent):
 
 
 def _mistral_sdk(sent):
-    """The ``mistralai`` SDK, its tokenizer and ``httpx`` as mistral_vision uses them."""
+    """The ``mistralai`` SDK and its tokenizer as mistral_vision uses them."""
 
     class Mistral:
-        def __init__(self, api_key, client):
+        def __init__(self, **kwargs):
             self.chat = self
 
         def complete(self, **request):
@@ -449,8 +457,7 @@ def _mistral_sdk(sent):
 
     tokenizers = _module('mistral_common.tokens.tokenizers.mistral', MistralTokenizer=object)
     return 'mistral_vision', {
-        'httpx': _module('httpx', Client=lambda **kwargs: object()),
-        'mistralai': _module('mistralai', Mistral=Mistral),
+        'mistralai': _module('mistralai'),
         'mistralai.client': _module('mistralai.client', Mistral=Mistral),
         'mistral_common.tokens.tokenizers.mistral': tokenizers,
     }
@@ -504,6 +511,26 @@ def _load_driver(monkeypatch, node: str, module: str, fakes) -> types.ModuleType
     return driver
 
 
+#: The drivers that run each request on a thread they start through the ``process`` their IGlobal passes
+THREADED_DRIVERS = {'llm_vision_openai', 'llm_vision_gemini', 'llm_vision_ollama'}
+
+#: The drivers whose IGlobal passes the node's connection at the egress proxy (``self.server.credential()``),
+#: each with the proxy's URL for its connection type
+EGRESS_DRIVERS = {
+    'llm_vision_openai': 'http://127.0.0.1:7480/h/openai/v1',
+    'llm_vision_gemini': 'http://127.0.0.1:7480/h/gemini',
+    'llm_vision_mistral': 'http://127.0.0.1:7480/h/mistral',
+}
+
+
+def _driver_chat(driver: types.ModuleType, node: str, config):
+    """The driver's chat over the control's config, as its IGlobal builds it."""
+    connection = {'credential': egress_credential(EGRESS_DRIVERS[node])} if node in EGRESS_DRIVERS else {}
+    if node in THREADED_DRIVERS:
+        return driver.Chat('test', config, {}, process=ProcessApi(), **connection)
+    return driver.Chat('test', config, {}, **connection)
+
+
 def _image_question() -> Question:
     """One image as context and a prompt, as the instance builds it."""
     import base64
@@ -521,7 +548,7 @@ def test_each_call_reaches_the_provider_on_its_own_model(monkeypatch, node):
     module, fakes = PROVIDERS[node](sent)
     driver = _load_driver(monkeypatch, node, module, fakes)
     config = _vision_config(node)
-    chat = driver.Chat('test', config, {})
+    chat = _driver_chat(driver, node, config)
     calls = [chat.resolve_call(config.overlay({'model': model})) for model in (other_model, default_model)]
     for call in calls:
         # The request runs on a worker thread in most drivers: the call is read before it
@@ -540,7 +567,7 @@ def test_the_inherited_ask_sends_the_calls_system_prompt(monkeypatch, node):
     module, fakes = PROVIDERS[node](sent)
     driver = _load_driver(monkeypatch, node, module, fakes)
     config = _vision_config(node)
-    glb = SimpleNamespace(config=config, _chat=driver.Chat('test', config, {}))
+    glb = SimpleNamespace(config=config, _chat=_driver_chat(driver, node, config))
     for params in ({}, {'systemPrompt': 'Answer in French.'}):
         instance = bind_call(importlib.import_module(f'nodes.{node}.IInstance').IInstance(), glb, params)
         assert instance.ask(SimpleNamespace(question=_image_question())).getText() == 'seen'
@@ -555,7 +582,7 @@ def test_the_context_window_is_the_one_the_call_resolved(monkeypatch, node):
     module, fakes = PROVIDERS[node]([])
     driver = _load_driver(monkeypatch, node, module, fakes)
     config = _vision_config(node)
-    glb = SimpleNamespace(config=config, _chat=driver.Chat('test', config, {}))
+    glb = SimpleNamespace(config=config, _chat=_driver_chat(driver, node, config))
     custom = {'model': 'custom', 'customModel': 'my-vision-model'}
     windows = []
     for params in ({}, custom, {**custom, 'custom.modelTotalTokens': None}):
@@ -567,7 +594,7 @@ def test_the_context_window_is_the_one_the_call_resolved(monkeypatch, node):
 def test_a_vision_chat_outside_a_call_refuses_to_guess_its_model(monkeypatch):
     module, fakes = PROVIDERS['llm_vision_openai']([])
     chat = _load_driver(monkeypatch, 'llm_vision_openai', module, fakes).Chat(
-        'test', _vision_config('llm_vision_openai'), {}
+        'test', _vision_config('llm_vision_openai'), {}, egress_credential(), process=ProcessApi()
     )
     with pytest.raises(RuntimeError, match='no call is being served'):
         chat.chat(_image_question())

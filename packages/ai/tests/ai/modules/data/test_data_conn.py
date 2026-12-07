@@ -18,8 +18,10 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import asyncio
+import threading
 
 import pytest
+from rocketlib import Ec
 
 from ai.modules.data import data_conn
 from ai.modules.data.data_conn import DataConn, DataConnPipe
@@ -639,6 +641,36 @@ def test_cleanup_pipe_swallows_target_errors(monkeypatch):
     conn.debug_message.assert_called()
 
 
+def test_a_pipe_cleaned_up_after_its_endpoint_is_gone_still_books_its_hold(monkeypatch):
+    """The endpoint torn down before the pipe came back: no put-back is possible, but the hold is booked
+    (and with it the request's held-pipe count released and its tree closed), not skipped by the missing target.
+    """
+    from ai.modules.data import data_conn as data_conn_mod
+
+    monkeypatch.setattr(data_conn_mod, 'monitorCompleted', lambda s: None)
+    monkeypatch.setattr(data_conn_mod, 'monitorFailed', lambda s: None)
+
+    conn = _make_conn()
+    conn._server._target = None  # the endpoint is gone (_target is a property over the server)
+    holds = []
+    conn._record_hold = lambda started, written, trace_id: holds.append((started, written, trace_id))
+    pipe_conn = SimpleNamespace(
+        hold_started=12.5,
+        trace_id=7,
+        pipe=MagicMock(),
+        pipe_id='p-1',
+        size=None,
+        written=42,
+        has_failed=False,
+        entry=MagicMock(),
+    )
+
+    conn._cleanup_pipe(pipe_conn)  # must not raise
+
+    assert holds == [(12.5, 42, 7)]
+    conn.debug_message.assert_called()
+
+
 def test_cleanup_pipe_handles_missing_pipe_object():
     """If the conn_pipe has no actual pipe, putPipe is not called and no exception bubbles."""
     conn = _make_conn()
@@ -680,9 +712,10 @@ def _make_text_conn(monkeypatch):
     conn.build_response = MagicMock(side_effect=lambda request, body=None: body)
     entry = MagicMock(objectId='obj-1', objectFailed=False)
     entry.response.toDict = MagicMock(return_value={})
-    conn_pipe = DataConnPipe(
-        pipe_id=1, pipe=MagicMock(), mime_type='text/plain', lane='text', is_open=True, entry=entry
-    )
+    # The engine pipe accepts a cancel unless a test says its close pass has begun
+    pipe = MagicMock()
+    pipe.cancel.return_value = True
+    conn_pipe = DataConnPipe(pipe_id=1, pipe=pipe, mime_type='text/plain', lane='text', is_open=True, entry=entry)
     conn._pipe_map = {1: conn_pipe}
     return conn, conn_pipe
 
@@ -819,11 +852,11 @@ def test_cleanup_pipe_books_the_hold_and_flushes_a_snapshot(monkeypatch):
     counted = []
     flushed = []
     fake_metrics = MagicMock()
-    fake_metrics.add_time = lambda timers: booked.append(timers)
-    fake_metrics.counter = lambda name, value: counted.append((name, value))
-    fake_metrics.report = lambda: {'timers': {'hold_time': 1.0}, 'counters': {}, 'events': []}
-    monkeypatch.setattr(data_conn_mod, 'metrics', fake_metrics)
-    monkeypatch.setattr(data_conn_mod, 'monitorMetrics', lambda report: flushed.append(report))
+    fake_metrics._add_engine_time = lambda timers: booked.append(timers)
+    fake_metrics._count_engine = lambda name, value: counted.append((name, value))
+    fake_metrics._take_snapshot = lambda: {'timers': {'hold_time': 1.0}, 'counters': {}, 'events': []}
+    monkeypatch.setattr(data_conn_mod, '_metrics', fake_metrics)
+    monkeypatch.setattr(data_conn_mod, '_monitor', lambda: flushed.append(fake_metrics._take_snapshot()))
 
     conn = _make_conn()
     target = MagicMock()
@@ -845,18 +878,18 @@ def test_cleanup_pipe_without_a_hold_books_nothing(monkeypatch):
 
     monkeypatch.setattr(data_conn_mod, 'monitorCompleted', lambda s: None)
     fake_metrics = MagicMock()
-    monkeypatch.setattr(data_conn_mod, 'metrics', fake_metrics)
+    monkeypatch.setattr(data_conn_mod, '_metrics', fake_metrics)
     conn = _make_conn()
     conn._server._target = MagicMock()
 
     conn._cleanup_pipe(DataConnPipe(pipe_id=5, pipe=MagicMock(), written=10))
 
-    fake_metrics.add_time.assert_not_called()
+    fake_metrics._add_engine_time.assert_not_called()
 
 
 @pytest.mark.asyncio
 async def test_open_stamps_the_caller_on_the_pipe_at_its_trace_level(monkeypatch):
-    """_caller leaves the arguments and lands on the pipe right after getPipe; the binding binds at the caller's trace level."""
+    """_caller leaves the arguments and is named TO getPipe, which stamps it; the binding binds at the caller's trace level."""
     from ai.modules.data import data_conn as data_conn_mod
 
     conn = _make_conn()
@@ -885,12 +918,67 @@ async def test_open_stamps_the_caller_on_the_pipe_at_its_trace_level(monkeypatch
     )
 
     assert body == {'pipeId': 7, 'traceId': 3}
-    target.getPipe.assert_called_once_with('full')
-    assert pipe.caller == caller
+    # The caller rides in as getPipe's own argument: the engine stamps it on the
+    # pipe as it hands it out, and there is no setter to stamp it afterwards
+    target.getPipe.assert_called_once_with('full', caller=caller)
     record = conn._pipe_map[7]
     assert record.caller == caller and record.hold_started is not None
     # The Entry never carries the context (nodes copy metadata into stored documents)
     entry.fromDict.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_the_opens_node_code_runs_inside_its_binding(monkeypatch):
+    """R396: from the open on, the egress requests a node makes name its caller's correlationId to the proxy."""
+    from ai.modules.data import data_conn as data_conn_mod
+
+    conn = _make_conn()
+    pipe = MagicMock(pipeId=7, traceId=4242)
+    seen = []
+    # the node's open runs here: what an egress hook would read at that moment
+    pipe.open.side_effect = lambda entry: seen.append(data_conn_mod.trace_binding())
+    target = MagicMock()
+    began = []
+
+    def get_pipe(level, caller=None):
+        # getPipe builds the node globals the binding reaches first: their beginGlobal runs as engine work, with
+        # no request current for billing, and names the request that triggered it (R396 step 2 ii)
+        from rocketlib.process import _engine_work
+
+        with _engine_work():
+            began.append(data_conn_mod.trace_binding())
+        return pipe
+
+    target.getPipe.side_effect = get_pipe
+    conn._server._target = target
+    conn._require_target = lambda: target
+    conn._pipe_sem = asyncio.Semaphore(2)
+    conn._thread_count = 2
+    conn._pipe_map = {}
+    conn._open_by_correlation = {}
+    conn._pipe_timeout = 60
+    conn._ensure_pipe_sem = AsyncMock(return_value=conn._pipe_sem)
+    conn._determine_lane = lambda mime, p: 'raw'
+    conn._warn_on_unconsumed_lane = lambda *a: None
+    conn._begin = lambda conn_pipe: None
+    conn.build_response = MagicMock(side_effect=lambda request, body=None: body)
+    monkeypatch.setattr(data_conn_mod, 'getObject', lambda obj: MagicMock(hasSize=False))
+    binding = 'c' * 32
+    try:
+        await conn._open(
+            {'command': 'rrext_process', 'seq': 1, 'arguments': {}},
+            {
+                'object': {'name': 'x'},
+                'mimeType': 'application/octet-stream',
+                'correlationId': binding,
+                '_caller': {'userId': 'u1', 'correlationId': binding},
+            },
+        )
+        assert seen == [binding]
+        assert began == [binding]
+        assert data_conn_mod._TRACE_BINDINGS[4242] == binding
+    finally:
+        data_conn_mod._TRACE_BINDINGS.pop(4242, None)
 
 
 @pytest.mark.asyncio
@@ -926,11 +1014,170 @@ async def test_a_borrowed_tool_pipe_carries_the_caller_and_books_its_hold(monkey
     )
 
     assert body == {'result': param_out, 'traceId': 11}
-    target.getPipe.assert_called_once_with('none')
-    assert pipe.caller == caller
+    # Named to getPipe, which stamps it as it hands the pipe out
+    target.getPipe.assert_called_once_with('none', caller=caller)
     target.putPipe.assert_called_once_with(pipe)
     assert len(holds) == 1 and holds[0][0] is not None and holds[0][1] == 0
     assert holds[0][2] == 11, "the hold is booked into the borrowed tool's own tree"
+
+
+@pytest.mark.asyncio
+async def test_a_borrowed_tool_call_runs_inside_its_binding(monkeypatch):
+    """R396: a standalone tool call is a binding like an open: the tool's egress requests name its correlationId."""
+    from ai.modules.data import data_conn as data_conn_mod
+
+    conn = _make_conn()
+    pipe = MagicMock(pipeId=2, traceId=4343)
+    seen = []
+
+    def invoke(param):
+        seen.append(data_conn_mod.trace_binding())
+        param.output = {'ok': True}
+
+    pipe.pipeType.id = 'tool_1'
+    pipe.next = None
+    pipe.pyInstance.invoke = invoke
+    target = MagicMock()
+    began = []
+
+    def get_pipe(level, caller=None):
+        # a node global the borrowed pipe builds: engine work that names the call's request (R396 step 2 ii)
+        from rocketlib.process import _engine_work
+
+        with _engine_work():
+            began.append(data_conn_mod.trace_binding())
+        return pipe
+
+    target.getPipe.side_effect = get_pipe
+    conn._server._target = target
+    conn._pipe_sem = asyncio.Semaphore(2)
+    conn._ensure_pipe_sem = AsyncMock(return_value=conn._pipe_sem)
+    conn._emit_tool_trace = lambda *a, **k: None
+    conn.build_response = MagicMock(side_effect=lambda request, body=None: body)
+    monkeypatch.setattr(conn, '_record_hold', lambda started, bytes_in, trace_id=None: None)
+    binding = 'd' * 32
+    try:
+        await conn._tool(
+            {'command': 'rrext_process', 'seq': 2, 'arguments': {}},
+            {'tool': 'ask', 'nodeId': 'tool_1', 'input': {}, '_caller': {'userId': 'u1', 'correlationId': binding}},
+        )
+        assert seen == [binding]
+        assert began == [binding]
+    finally:
+        data_conn_mod._TRACE_BINDINGS.pop(4343, None)
+
+
+def test_engine_work_a_step_triggers_names_the_steps_binding_and_what_it_starts_too(monkeypatch):
+    """
+    R396 step 2 (ii): a node global's beginGlobal runs as engine work, with no request current for billing.
+
+    It names the request step that triggered it (whose control the node global
+    belongs to), and a thread it starts in a copy of its context (as
+    self.process.thread does) names it too. Engine work no step triggered
+    names none.
+    """
+    import contextvars
+    import threading
+
+    from rocketlib.process import _engine_work
+
+    from ai.modules.data import data_conn as data_conn_mod
+    from ai.web.metrics import metrics
+
+    # the step books no CPU here: no tree's bucket is left behind in the process's metrics
+    monkeypatch.setattr(data_conn_mod.DataConn, '_book_step_cpu', staticmethod(lambda started: None))
+    binding = 'e' * 32
+    data_conn_mod._TRACE_BINDINGS[9101] = binding
+    try:
+        # a write step of the request: its node code names the request through its tree
+        seen = []
+
+        def step():
+            seen.append(data_conn_mod.trace_binding())
+            with _engine_work():
+                # beginGlobal of a node global the write reached first
+                seen.append(data_conn_mod.trace_binding())
+                context = contextvars.copy_context()
+                started = threading.Thread(target=lambda: seen.append(context.run(data_conn_mod.trace_binding)))
+                started.start()
+                started.join(5)
+
+        data_conn_mod.DataConn._exec_request(9101, step)
+        assert seen == [binding, binding, binding]
+    finally:
+        data_conn_mod._TRACE_BINDINGS.pop(9101, None)
+
+    # no step: the idle sweep's endGlobal, a listener's own loop
+    previous = metrics._set_current_trace(None)
+    try:
+        with _engine_work():
+            assert data_conn_mod.trace_binding() == ''
+    finally:
+        metrics._set_current_trace(previous)
+
+
+def test_a_thread_a_steps_engine_work_started_names_no_binding_once_the_request_ends(monkeypatch):
+    """
+    R396 (CodeRabbit on #3746): a thread a node global's beginGlobal starts outlives the request that triggered it.
+
+    Failing first: its copied context kept the step's correlationId, so once
+    the request ended it named the ended binding, which a shared engine's
+    proxy refuses ``not_bound`` (store_qdrant's version check would warn
+    NO_SERVER_VERSION). The context holds a reference the request's end
+    revokes: before the end the thread names the binding (the pair), after
+    it none. An open that fails before its tree is bound revokes it as its
+    step ends.
+    """
+    import contextvars
+    import threading
+
+    from rocketlib.process import _engine_work
+
+    from ai.modules.data import data_conn as data_conn_mod
+
+    fake_metrics = MagicMock()
+    fake_metrics._trace_timer = lambda trace_id, name: 0.0
+    fake_metrics._set_current_trace = lambda trace_id: None
+    fake_metrics.current_trace = lambda: None
+    fake_metrics._take_snapshot = lambda: {}
+    monkeypatch.setattr(data_conn_mod, '_metrics', fake_metrics)
+    binding = '7' * 32
+    contexts = []
+
+    def open_sync():
+        # getPipe builds a node global: engine work that starts a thread in a copy of its context
+        with _engine_work():
+            contexts.append(contextvars.copy_context())
+        # the tree is known: its binding is recorded before the step ends
+        data_conn_mod._bind_trace(7707, {'correlationId': binding})
+
+    def read(context):
+        seen = []
+        worker = threading.Thread(target=lambda: seen.append(context.run(data_conn_mod.trace_binding)))
+        worker.start()
+        worker.join(5)
+        return seen
+
+    try:
+        data_conn_mod.DataConn._in_binding(binding, open_sync)
+        # the request lives on after its open step: the thread still names it
+        assert read(contexts[0]) == [binding]
+        data_conn_mod.DataConn._record_hold(0.0, 0, 7707)
+        # the request ended: the same context names none
+        assert read(contexts[0]) == ['']
+        assert binding not in data_conn_mod._STEP_BINDINGS
+
+        # an open that fails before its tree is bound: the binding ends with its step
+        def failed_open():
+            with _engine_work():
+                contexts.append(contextvars.copy_context())
+            assert data_conn_mod.trace_binding() == binding
+
+        data_conn_mod.DataConn._in_binding(binding, failed_open)
+        assert read(contexts[1]) == ['']
+        assert binding not in data_conn_mod._STEP_BINDINGS
+    finally:
+        data_conn_mod._TRACE_BINDINGS.pop(7707, None)
 
 
 def test_record_hold_books_the_tree_less_its_queue_wait_and_closes_it(monkeypatch):
@@ -941,15 +1188,14 @@ def test_record_hold_books_the_tree_less_its_queue_wait_and_closes_it(monkeypatc
 
     calls = []
     fake_metrics = MagicMock()
-    fake_metrics.trace_timer = lambda trace_id, name: 20.0 if (trace_id, name) == (7, 'gpu_queue_wait') else 0.0
+    fake_metrics._trace_timer = lambda trace_id, name: 20.0 if (trace_id, name) == (7, 'gpu_queue_wait') else 0.0
     # The thread was bound to tree 3 before: the restore must put it back
-    fake_metrics.set_current_trace = lambda trace_id: (calls.append(('bind', trace_id)), 3)[1]
-    fake_metrics.add_time = lambda timers: calls.append(('time', timers))
-    fake_metrics.counter = lambda name, value: calls.append(('count', name, value))
-    fake_metrics.close_trace = lambda trace_id: calls.append(('close', trace_id))
-    fake_metrics.report = lambda: {'timers': {}, 'counters': {}, 'events': [], 'traces': {}}
-    monkeypatch.setattr(data_conn_mod, 'metrics', fake_metrics)
-    monkeypatch.setattr(data_conn_mod, 'monitorMetrics', lambda report: calls.append(('flush',)))
+    fake_metrics._set_current_trace = lambda trace_id: (calls.append(('bind', trace_id)), 3)[1]
+    fake_metrics._add_engine_time = lambda timers: calls.append(('time', timers))
+    fake_metrics._count_engine = lambda name, value: calls.append(('count', name, value))
+    fake_metrics._close_trace = lambda trace_id: calls.append(('close', trace_id))
+    monkeypatch.setattr(data_conn_mod, '_metrics', fake_metrics)
+    monkeypatch.setattr(data_conn_mod, '_monitor', lambda: calls.append(('flush',)))
 
     # A fixed clock: the hold is exactly 100 ms, 20 ms of it the GPU queue
     monkeypatch.setattr(data_conn_mod.time, 'perf_counter', lambda: 1000.0)
@@ -961,6 +1207,26 @@ def test_record_hold_books_the_tree_less_its_queue_wait_and_closes_it(monkeypatc
     assert calls[2] == ('count', 'bytes_in', 64) and calls[4] == ('close', 7)
 
 
+def test_record_hold_ends_the_trees_binding_with_the_tree(monkeypatch):
+    """R396: once the hold is booked the tree is closed, and work outliving it names no binding to the egress proxy."""
+    from ai.modules.data import data_conn as data_conn_mod
+
+    fake_metrics = MagicMock()
+    fake_metrics._trace_timer = lambda trace_id, name: 0.0
+    fake_metrics._set_current_trace = lambda trace_id: None
+    fake_metrics._take_snapshot = lambda: {}
+    monkeypatch.setattr(data_conn_mod, '_metrics', fake_metrics)
+    data_conn_mod._bind_trace(7, {'correlationId': 'c' * 32})
+    data_conn_mod._bind_trace(8, {'correlationId': 'd' * 32})
+    try:
+        data_conn_mod.DataConn._record_hold(0.0, 0, 7)
+        assert 7 not in data_conn_mod._TRACE_BINDINGS
+        assert data_conn_mod._TRACE_BINDINGS[8] == 'd' * 32
+    finally:
+        data_conn_mod._TRACE_BINDINGS.pop(7, None)
+        data_conn_mod._TRACE_BINDINGS.pop(8, None)
+
+
 # ---------------------------------------------------------------------------
 # cancel — flags the engine pipe; the write in flight answers TASK_CANCELLED
 # ---------------------------------------------------------------------------
@@ -968,7 +1234,8 @@ def test_record_hold_books_the_tree_less_its_queue_wait_and_closes_it(monkeypatc
 
 @pytest.mark.asyncio
 async def test_cancel_flags_the_pipe_and_keeps_the_binding(monkeypatch):
-    """One store on the engine pipe, no removal: the close that follows releases the slot."""
+    """The engine accepts, the record carries it, nothing is removed: the close that follows releases the slot."""
+    # The engine accepts the cancel (its close pass has not begun)
     conn, conn_pipe = _make_text_conn(monkeypatch)
 
     body = await conn._cancel({}, {'pipeId': 1})
@@ -1095,7 +1362,7 @@ async def test_cancel_reaches_a_text_request_while_its_close_runs(monkeypatch):
         raise refused
 
     conn_pipe.pipe.writeText.side_effect = write_text
-    conn_pipe.pipe.cancel.side_effect = flagged.set
+    conn_pipe.pipe.cancel.side_effect = _accepts(flagged)
 
     await conn._write({}, {'pipeId': 1, 'data': b'summarise this'})
     closing = asyncio.ensure_future(conn._close({}, {'pipeId': 1, '_caller': {'correlationId': 'req-a'}}))
@@ -1114,6 +1381,26 @@ async def test_cancel_reaches_a_text_request_while_its_close_runs(monkeypatch):
     assert 1 not in conn._closing
     with pytest.raises(ValueError, match='not found'):
         await conn._cancel({}, {'pipeId': 1})
+
+
+def _accepts(flagged):
+    """
+    An engine pipe's ``cancel`` that accepts the cancel and tells the waiting test it landed.
+
+    Args:
+        flagged: The event a node's work waits on until the cancel lands.
+
+    Returns:
+        The side effect: sets the event and answers True, as the engine does
+        before its close pass begins.
+    """
+
+    def cancel():
+        """Accept the cancel and let the work waiting for it go on."""
+        flagged.set()
+        return True
+
+    return cancel
 
 
 def _count_outcomes(monkeypatch):
@@ -1246,31 +1533,151 @@ async def test_a_cancelled_pipe_keeps_the_error_the_pipeline_already_recorded(mo
     conn_pipe.pipe.close.assert_called_once_with()
 
 
-@pytest.mark.asyncio
-async def test_a_cancel_once_the_nodes_close_the_object_is_refused_and_the_close_answers_its_result(monkeypatch):
-    """Once the object is in the nodes' close, whose hooks may commit it, a cancel is too late: refused, and the object completes."""
-    import threading
+class _TwoPassClose:
+    """
+    The engine pipe's close and cancel as the engine runs them: a flush pass a cancel can still stop, then a close pass it cannot.
 
-    # A json pipe (nothing held) whose close runs a node's close hook that
-    # finishes the object without a lane call, as a store committing at close
-    # does: it commits unless the object failed, once the test tried to cancel
-    conn, conn_pipe = _make_text_conn(monkeypatch)
-    completed, failed = _count_outcomes(monkeypatch)
+    ``cancel`` answers as the engine's does, ordered against the start of the
+    close pass by one lock (the engine's one atomic word): accepted until the
+    close pass begins, refused once it has. A cancel accepted by then fails the
+    object as the close pass begins, before any close hook, and the close then
+    raises the engine's Cancelled. ``flush_hook`` and ``close_hook`` stand for a
+    node's work in each pass; the close pass ends with a node committing the
+    object unless it failed, as a store does, recorded in ``commits``.
+    """
+
+    def __init__(self, entry, *, flush_hook=None, close_hook=None):
+        """
+        Start with the request neither cancelled nor closing.
+
+        Args:
+            entry: The object open on the pipe.
+            flush_hook: A node's work in the flush pass, skipped for a request cancelled before it.
+            close_hook: A node's work in the close pass, which always runs.
+        """
+        self.entry = entry
+        self.flush_hook = flush_hook
+        self.close_hook = close_hook
+        self.commits = []
+        self._lock = threading.Lock()
+        self._cancelled = False
+        self._closing = False
+
+    def cancel(self):
+        """Accept the cancel until the close pass begins; refuse it after, changing nothing."""
+        # Decided under the lock the close pass's start takes, so every cancel lands wholly on one side
+        with self._lock:
+            if self._cancelled:
+                return True
+            if self._closing:
+                return False
+            self._cancelled = True
+            return True
+
+    def close(self):
+        """Run the flush pass, then the close pass: the object is failed first when a cancel was accepted."""
+        # The flush pass: a request cancelled before it flushes nothing
+        if not self._cancelled and self.flush_hook is not None:
+            self.flush_hook()
+
+        # The close pass begins: from here a cancel is too late
+        with self._lock:
+            self._closing = True
+            cancelled = self._cancelled
+
+        # A cancel accepted before now fails the object before any close hook
+        if cancelled and not self.entry.objectFailed:
+            self.entry.completionCode(Ec.Cancelled, 'Pipeline request cancelled')
+
+        # The close hooks always run; the last commits the object unless it failed
+        if self.close_hook is not None:
+            self.close_hook()
+        self.commits.append(not self.entry.objectFailed)
+
+        # The engine answers a cancelled request's close with its code
+        if cancelled:
+            raise _cancelled_code()
+
+
+def _two_pass_close(conn_pipe, **hooks):
+    """
+    Put an engine with both passes behind a json pipe, its object failing when a completion code is set.
+
+    Args:
+        conn_pipe: The binding the test drives.
+        **hooks: ``flush_hook`` and ``close_hook`` for ``_TwoPassClose``.
+
+    Returns:
+        The engine stand-in.
+    """
+    # Nothing held on the json lane: the object's fate is the engine's close
     conn_pipe.lane = 'json'
     entry = conn_pipe.entry
-    working, tried = threading.Event(), threading.Event()
-    commits = []
+    entry.completionCode.side_effect = lambda *args: setattr(entry, 'objectFailed', True)
 
-    def close_hook():
-        """A node committing its object at close, unless the object failed."""
+    # The pipe's cancel and close are the engine's
+    engine = _TwoPassClose(entry, **hooks)
+    conn_pipe.pipe.cancel.side_effect = engine.cancel
+    conn_pipe.pipe.close.side_effect = engine.close
+    return engine
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_during_the_flush_pass_is_accepted_and_the_close_answers_cancelled(monkeypatch):
+    """A node still finishing its output when the caller cancels: the object fails before any close hook, and the close answers TASK_CANCELLED."""
+    from ai.constants import CONST_TASK_CANCELLED_CODE
+    from ai.modules.data.data_conn import RequestCancelled
+
+    # A node's flush runs until the test has tried to cancel
+    conn, conn_pipe = _make_text_conn(monkeypatch)
+    completed, failed = _count_outcomes(monkeypatch)
+    working, tried = threading.Event(), threading.Event()
+
+    def flush_hook():
+        """A node finishing its output, while the caller cancels."""
         working.set()
         assert tried.wait(10), 'the test never tried to cancel'
-        commits.append(not entry.objectFailed)
 
-    conn_pipe.pipe.close.side_effect = close_hook
+    engine = _two_pass_close(conn_pipe, flush_hook=flush_hook)
     await conn._write({}, {'pipeId': 1, 'data': b'{"k": 1}'})
 
-    # The cancel arrives while the hook runs: refused as too late
+    # The cancel arrives during the flush pass: the engine accepts it
+    closing = asyncio.ensure_future(conn._close({}, {'pipeId': 1}))
+    assert await asyncio.to_thread(working.wait, 10)
+    try:
+        assert await conn._cancel({}, {'pipeId': 1}) == {'pipeId': 1, 'cancelled': True}
+    finally:
+        tried.set()
+
+    # The object failed before the close hooks, so nothing committed it; the
+    # close answers with the request's code, counted failed
+    with pytest.raises(RequestCancelled) as err:
+        await closing
+    assert err.value.code == CONST_TASK_CANCELLED_CODE
+    assert engine.commits == [False]
+    assert failed == [len(b'{"k": 1}')] and completed == []
+    assert 1 not in conn._closing
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_once_the_close_pass_has_begun_is_refused_and_the_close_answers_its_result(monkeypatch):
+    """Once the engine's close pass has begun the command is complete: the cancel is refused as too late, and the object completes."""
+    # A node's close hook runs until the test has tried to cancel; the object
+    # is held here, since the pipe lets go of it once it is released
+    conn, conn_pipe = _make_text_conn(monkeypatch)
+    completed, failed = _count_outcomes(monkeypatch)
+    entry = conn_pipe.entry
+    working, tried = threading.Event(), threading.Event()
+
+    def close_hook():
+        """A node releasing what it holds, while the caller cancels."""
+        working.set()
+        assert tried.wait(10), 'the test never tried to cancel'
+
+    engine = _two_pass_close(conn_pipe, close_hook=close_hook)
+    await conn._write({}, {'pipeId': 1, 'data': b'{"k": 1}'})
+
+    # The cancel arrives during the close pass: the engine refuses it
     closing = asyncio.ensure_future(conn._close({}, {'pipeId': 1}))
     assert await asyncio.to_thread(working.wait, 10)
     try:
@@ -1279,15 +1686,37 @@ async def test_a_cancel_once_the_nodes_close_the_object_is_refused_and_the_close
     finally:
         tried.set()
 
-    # Nothing flagged the engine pipe or failed the object: the hook committed
-    # it, and the close answers with its result, counted completed
+    # Asked once, refused, nothing recorded or failed: the object committed,
+    # and the close answers with its result, counted completed
     body = await closing
-    conn_pipe.pipe.cancel.assert_not_called()
+    conn_pipe.pipe.cancel.assert_called_once_with()
+    assert not conn_pipe.cancelled
     entry.completionCode.assert_not_called()
-    assert commits == [True]
+    assert engine.commits == [True]
     assert body['objectId'] == 'obj-1' and 'error' not in body
     assert completed == [len(b'{"k": 1}')] and failed == []
     assert 1 not in conn._closing
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('cancelled_answer, logged', [(True, False), (False, True)])
+async def test_a_cancelled_close_expects_the_engines_cancelled_answer_and_logs_any_other_error(
+    monkeypatch, cancelled_answer, logged
+):
+    """The engine refuses a cancelled request's flush pass, so its close raises Cancelled: expected, not logged. A hook's own error is."""
+    from ai.modules.data.data_conn import RequestCancelled
+
+    # A cancelled request whose engine close raises the request's code, or a hook's own error
+    conn, conn_pipe = _make_text_conn(monkeypatch)
+    conn._cleanup_pipe = MagicMock()
+    conn_pipe.pipe.close.side_effect = _cancelled_code() if cancelled_answer else RuntimeError('a hook blew up')
+    await conn._cancel({}, {'pipeId': 1})
+
+    # Either way the close answers cancelled; only the unexpected error is logged
+    with pytest.raises(RequestCancelled):
+        await conn._close({}, {'pipeId': 1})
+    messages = [str(call.args[0]) for call in conn.debug_message.call_args_list]
+    assert any('Error closing the cancelled pipe' in message for message in messages) is logged
 
 
 @pytest.mark.asyncio
@@ -1314,7 +1743,7 @@ async def test_a_cancel_while_the_last_node_takes_the_text_fails_the_object_befo
         order.append(('text',))
 
     conn_pipe.pipe.writeText.side_effect = last_node
-    conn_pipe.pipe.cancel.side_effect = flagged.set
+    conn_pipe.pipe.cancel.side_effect = _accepts(flagged)
     conn_pipe.entry.completionCode.side_effect = lambda *args: order.append(('failed', args[0]))
     conn_pipe.pipe.close.side_effect = lambda: order.append(('close',))
     await conn._write({}, {'pipeId': 1, 'data': b'summarise this'})
@@ -1362,7 +1791,7 @@ async def test_a_cancel_accepted_while_the_text_flush_fails_still_fails_the_obje
             return real_decoder.decode(data, final=final)
 
     conn_pipe.text_decoder = _DecoderThatWaitsForTheCancel()
-    conn_pipe.pipe.cancel.side_effect = flagged.set
+    conn_pipe.pipe.cancel.side_effect = _accepts(flagged)
 
     # The order the object is failed and closed in
     order = []
@@ -1463,12 +1892,18 @@ async def test_a_text_body_is_written_bound_to_its_request_tree(monkeypatch):
     bound = [None]
     fake_metrics = MagicMock()
 
-    def set_current_trace(trace_id):
+    def begin_step(trace_id):
         previous, bound[0] = bound[0], trace_id
         return previous
 
-    fake_metrics.set_current_trace = set_current_trace
-    monkeypatch.setattr(data_conn_mod, 'metrics', fake_metrics)
+    def end_step(previous):
+        bound[0] = previous
+
+    # A request step binds its tree and marks its thread (R389), then restores both
+    fake_metrics._begin_step = begin_step
+    fake_metrics._end_step = end_step
+    fake_metrics._take_excluded_thread_cpu.return_value = 0.0  # no engine work ran in the step
+    monkeypatch.setattr(data_conn_mod, '_metrics', fake_metrics)
     seen = []
     conn_pipe.pipe.writeText.side_effect = lambda _text: seen.append(bound[0])
 
@@ -1539,3 +1974,601 @@ async def test_a_cancelled_pipe_refuses_a_tool_dispatch_before_any_candidate_run
             {'tool': 'ask', 'nodeId': 'tool_1', 'input': {}, 'pipeId': 1, '_caller': {'userId': 'u1'}},
         )
     pipe.pyInstance.invoke.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# _exec_request — a request step's own CPU, booked to its tree
+# ---------------------------------------------------------------------------
+
+
+def _busy(seconds):
+    """Burn CPU on the calling thread for about ``seconds`` of its own CPU time."""
+    import time
+
+    until = time.thread_time() + seconds
+    while time.thread_time() < until:
+        pass
+
+
+@pytest.fixture
+def fresh_metrics(monkeypatch):
+    """A fresh MetricsManager in place of data_conn's singleton."""
+    from ai.web.metrics.metrics import MetricsManager
+
+    manager = MetricsManager()
+    monkeypatch.setattr(data_conn, '_metrics', manager)
+    return manager
+
+
+def test_exec_request_books_the_steps_cpu_and_not_its_waiting(fresh_metrics):
+    """A step that waits books (almost) nothing; a step that computes books its CPU; the binding is restored."""
+    import time
+
+    fresh_metrics._set_current_trace(3)
+    DataConn._exec_request(5, lambda: time.sleep(0.3))
+    DataConn._exec_request(6, lambda: _busy(0.3))
+
+    assert fresh_metrics.current_trace() == 3, 'the thread is bound to its previous tree again'
+    fresh_metrics._set_current_trace(None)
+    traces = fresh_metrics._take_snapshot()['traces']
+    assert traces['5']['timers']['cpu_thread'] < 50.0
+    assert traces['6']['timers']['cpu_thread'] >= 250.0
+
+
+def test_exec_request_books_even_when_the_step_raises(fresh_metrics):
+    """A step that fails still books the CPU it used."""
+
+    def fail():
+        _busy(0.1)
+        raise RuntimeError('the step failed')
+
+    with pytest.raises(RuntimeError):
+        DataConn._exec_request(8, fail)
+    assert fresh_metrics._take_snapshot()['traces']['8']['timers']['cpu_thread'] >= 50.0
+
+
+def test_exec_request_leaves_out_the_engine_work_it_ran(fresh_metrics, monkeypatch):
+    """A node global built inside the step (engine work) is not the step's CPU; leftovers of an earlier step neither."""
+    from rocketlib import process
+    from ai.web.metrics import _MetricsProcessMeter
+
+    monkeypatch.setattr(process, '_meter', _MetricsProcessMeter())
+    monkeypatch.setattr('ai.web.metrics._metrics', fresh_metrics)
+    fresh_metrics._exclude_thread_cpu(5000.0)  # left on this pool thread by work outside any step
+
+    def step():
+        _busy(0.1)
+        with process._engine_work():  # beginGlobal, as rocketlib runs it
+            assert fresh_metrics.current_trace() is None
+            _busy(0.3)
+
+    DataConn._exec_request(9, step)
+
+    cpu = fresh_metrics._take_snapshot()['traces']['9']['timers']['cpu_thread']
+    assert 50.0 <= cpu < 250.0
+
+
+def _tool_conn(events, invoke):
+    """A conn whose one-node chain runs ``invoke``, recording the trace, the putPipe and the hold in ``events``."""
+    conn = _make_conn()
+    pipe = MagicMock(pipeId=2, traceId=21)
+    pipe.pipeType.id = 'tool_1'
+    pipe.next = None
+    pipe.pyInstance.invoke = invoke
+    target = MagicMock()
+    target.getPipe.return_value = pipe
+    target.putPipe.side_effect = lambda p: events.append('put')
+    conn._server._target = target
+    conn._pipe_sem = asyncio.Semaphore(2)
+    conn._ensure_pipe_sem = AsyncMock(return_value=conn._pipe_sem)
+    conn._emit_tool_trace = lambda op, *a, **k: events.append(op)
+    conn._record_hold = lambda started, bytes_in, trace_id=None: events.append(('hold', trace_id))
+    conn.build_response = MagicMock(side_effect=lambda request, body=None: body)
+    return conn, pipe
+
+
+@pytest.mark.asyncio
+async def test_a_borrowed_tool_call_books_its_cpu_to_the_borrowed_tree(fresh_metrics):
+    """The call runs through _exec_request on the borrowed pipe's tree; END comes before the pipe is put back."""
+    events = []
+
+    def invoke(param):
+        _busy(0.2)
+        param.output = 'done'
+
+    conn, _ = _tool_conn(events, invoke)
+    body = await conn._tool(
+        {'command': 'rrext_process', 'seq': 2, 'arguments': {}},
+        {'tool': 'ask', 'nodeId': 'tool_1', 'input': {}, '_caller': {'userId': 'u1'}},
+    )
+
+    assert body == {'result': 'done', 'traceId': 21}
+    assert fresh_metrics._take_snapshot()['traces']['21']['timers']['cpu_thread'] >= 150.0
+    assert events == ['BEGIN', 'ENTER', 'LEAVE', 'END', 'put', ('hold', 21)]
+
+
+@pytest.mark.asyncio
+async def test_a_borrowed_pipe_is_put_back_and_its_hold_booked_when_the_tool_raises(fresh_metrics):
+    """A tool that fails still ends its document, returns the borrowed pipe and books its hold."""
+    events = []
+
+    def invoke(param):
+        raise ValueError('the tool failed')
+
+    conn, _ = _tool_conn(events, invoke)
+    with pytest.raises(ValueError):
+        await conn._tool(
+            {'command': 'rrext_process', 'seq': 2, 'arguments': {}},
+            {'tool': 'ask', 'nodeId': 'tool_1', 'input': {}, '_caller': {'userId': 'u1'}},
+        )
+    assert events == ['BEGIN', 'ENTER', 'END', 'put', ('hold', 21)]
+
+
+@pytest.mark.asyncio
+async def test_a_tool_call_on_an_open_pipe_books_its_cpu_to_that_request(fresh_metrics):
+    """On the caller's open pipe nothing is borrowed: the call is one more step of that request."""
+    events = []
+
+    def invoke(param):
+        _busy(0.2)
+        param.output = 'done'
+
+    conn, pipe = _tool_conn(events, invoke)
+    conn._pipe_map = {2: DataConnPipe(pipe_id=2, pipe=pipe, is_open=True)}
+    body = await conn._tool(
+        {'command': 'rrext_process', 'seq': 2, 'arguments': {}},
+        {'tool': 'ask', 'nodeId': 'tool_1', 'input': {}, 'pipeId': 2, '_caller': {'userId': 'u1'}},
+    )
+
+    assert body == {'result': 'done', 'traceId': 21}
+    assert fresh_metrics._take_snapshot()['traces']['21']['timers']['cpu_thread'] >= 150.0
+    assert events == ['BEGIN', 'ENTER', 'LEAVE', 'END']  # nothing borrowed: no put, no hold
+    conn._server._target.getPipe.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# putPipe — the close hooks and endInstance it runs are the request's work
+# ---------------------------------------------------------------------------
+
+
+def test_a_put_back_books_its_work_to_the_request_before_the_hold(fresh_metrics, monkeypatch):
+    """The idle reap and the disconnect go through _cleanup_pipe: putPipe runs on the request's stopwatch, then the hold."""
+    monkeypatch.setattr(data_conn, 'monitorCompleted', lambda size: None)
+    monkeypatch.setattr(data_conn, 'monitorFailed', lambda size: None)
+    events = []
+    conn = _make_conn()
+
+    def put_pipe(pipe):
+        # The nodes' close hooks and endInstance, as the engine runs them
+        events.append(('put', fresh_metrics.current_trace()))
+        _busy(0.2)
+
+    conn._target.putPipe.side_effect = put_pipe
+    conn._record_hold = lambda started, bytes_in, trace_id=None: events.append(
+        ('hold', trace_id, fresh_metrics.current_trace(), fresh_metrics._trace_timer(trace_id, 'cpu_thread'))
+    )
+
+    conn._cleanup_pipe(DataConnPipe(pipe_id=4, pipe=MagicMock(), trace_id=7, hold_started=1.0, has_failed=True))
+
+    # Bound to the request while the pipe went back; the hold came after, unbound,
+    # and found the put-back's CPU already in the tree it closes
+    assert events[0] == ('put', 7)
+    assert events[1][:3] == ('hold', 7, None)
+    assert events[1][3] >= 150.0
+
+
+@pytest.mark.asyncio
+async def test_the_close_hooks_of_a_close_that_failed_are_booked_to_the_request(fresh_metrics, monkeypatch):
+    """A text body cut inside a character fails the close before its hand-off; putPipe closes the object on the request's stopwatch."""
+    conn, conn_pipe = _make_text_conn(monkeypatch)
+    conn_pipe.trace_id = 7
+    conn_pipe.hold_started = 1.0
+    at_put = []
+    at_hold = []
+
+    def put_pipe(pipe):
+        # The object is still open: its close pass, and every node's close hook, run here
+        at_put.append(fresh_metrics._trace_timer(7, 'cpu_thread'))
+        _busy(0.2)
+
+    conn._target.putPipe.side_effect = put_pipe
+    conn._record_hold = lambda started, bytes_in, trace_id=None: at_hold.append(
+        fresh_metrics._trace_timer(trace_id, 'cpu_thread')
+    )
+    await conn._write({}, {'pipeId': 1, 'data': 'ok П'.encode('utf-8')[:-1]})
+
+    with pytest.raises(UnicodeDecodeError):
+        await conn._close({}, {'pipeId': 1})
+
+    # The hold closes a tree that already holds what the close hooks used
+    assert at_hold[0] - at_put[0] >= 150.0
+
+
+@pytest.mark.asyncio
+async def test_a_borrowed_pipes_put_back_is_booked_to_its_tree_before_the_hold(fresh_metrics):
+    """The borrowed binding ends on every node in putPipe (endInstance): the call's work, booked to its tree before the hold."""
+    events = []
+
+    def invoke(param):
+        param.output = 'done'
+
+    conn, _ = _tool_conn(events, invoke)
+
+    def put_pipe(pipe):
+        events.append(('put', fresh_metrics.current_trace()))
+        _busy(0.2)
+
+    conn._server._target.putPipe.side_effect = put_pipe
+    conn._record_hold = lambda started, bytes_in, trace_id=None: events.append(
+        ('hold', trace_id, fresh_metrics._trace_timer(trace_id, 'cpu_thread'))
+    )
+    await conn._tool(
+        {'command': 'rrext_process', 'seq': 2, 'arguments': {}},
+        {'tool': 'ask', 'nodeId': 'tool_1', 'input': {}, '_caller': {'userId': 'u1'}},
+    )
+
+    # END, then the put-back bound to the borrowed tree, then the hold with its CPU in
+    assert events[:5] == ['BEGIN', 'ENTER', 'LEAVE', 'END', ('put', 21)]
+    assert events[5][:2] == ('hold', 21)
+    assert events[5][2] >= 150.0
+
+
+def test_a_put_back_that_fails_still_ends_the_request(monkeypatch):
+    """A node's endInstance raising inside putPipe: the hold is still booked, so the request's tree closes."""
+    monkeypatch.setattr(data_conn, 'monitorCompleted', lambda size: None)
+    monkeypatch.setattr(data_conn, 'monitorFailed', lambda size: None)
+    holds = []
+    conn = _make_conn()
+    conn._target.putPipe.side_effect = RuntimeError('endInstance failed')
+    conn._record_hold = lambda started, bytes_in, trace_id=None: holds.append((started, bytes_in, trace_id))
+
+    conn._cleanup_pipe(DataConnPipe(pipe_id=4, pipe=MagicMock(), trace_id=7, hold_started=1.0, written=12))
+
+    # The request ended, and the put-back's error was logged, not raised
+    assert holds == [(1.0, 12, 7)]
+    assert any('endInstance failed' in str(call.args) for call in conn.debug_message.call_args_list)
+
+
+@pytest.mark.asyncio
+async def test_a_borrowed_pipe_whose_put_back_fails_still_ends_the_request(fresh_metrics):
+    """A node's endInstance raising inside putPipe: the hold is still booked, then the error reaches the caller."""
+    events = []
+
+    def invoke(param):
+        param.output = 'done'
+
+    def put_pipe(pipe):
+        events.append('put')
+        raise RuntimeError('endInstance failed')
+
+    conn, _ = _tool_conn(events, invoke)
+    conn._server._target.putPipe.side_effect = put_pipe
+
+    with pytest.raises(RuntimeError, match='endInstance failed'):
+        await conn._tool(
+            {'command': 'rrext_process', 'seq': 2, 'arguments': {}},
+            {'tool': 'ask', 'nodeId': 'tool_1', 'input': {}, '_caller': {'userId': 'u1'}},
+        )
+    assert events == ['BEGIN', 'ENTER', 'LEAVE', 'END', 'put', ('hold', 21)]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_open_books_its_cpu_to_the_tree_before_the_hold_closes_it(fresh_metrics, monkeypatch):
+    """A node refusing the object at open: the step's CPU is in the tree when the hold closes it, not booked after."""
+    conn = _make_conn()
+    pipe = MagicMock(pipeId=7, traceId=3)
+
+    def refuse(entry):
+        _busy(0.2)
+        raise RuntimeError('the object was refused')
+
+    pipe.open.side_effect = refuse
+    target = MagicMock()
+    target.getPipe.return_value = pipe
+    conn._server._target = target
+    conn._pipe_sem = asyncio.Semaphore(2)
+    conn._thread_count = 2
+    conn._pipe_map = {}
+    conn._pipe_timeout = 60
+    conn._ensure_pipe_sem = AsyncMock(return_value=conn._pipe_sem)
+    conn._determine_lane = lambda mime, p: 'raw'
+    conn._warn_on_unconsumed_lane = lambda *a: None
+    monkeypatch.setattr(data_conn, 'getObject', lambda obj: MagicMock(hasSize=False))
+    holds = []
+    conn._record_hold = lambda started, bytes_in, trace_id=None: holds.append(
+        (trace_id, fresh_metrics._trace_timer(trace_id, 'cpu_thread'))
+    )
+
+    with pytest.raises(RuntimeError, match='the object was refused'):
+        await conn._open(
+            {'command': 'rrext_process', 'seq': 1, 'arguments': {}},
+            {'object': {'name': 'x'}, 'mimeType': 'application/octet-stream', '_caller': {'userId': 'u1'}},
+        )
+
+    # The pipe went back, and the hold that closes its tree found the open's CPU already there
+    target.putPipe.assert_called_once_with(pipe)
+    assert len(holds) == 1 and holds[0][0] == 3
+    assert holds[0][1] >= 150.0
+
+
+@pytest.mark.asyncio
+async def test_an_open_cancelled_by_node_code_still_returns_the_pipe_and_books_its_hold(fresh_metrics, monkeypatch):
+    """A cancellation (a BaseException, not an Exception) raised at open: the pipe still goes back and its hold
+    is booked, so the request's held-pipe count comes back down (R106) instead of staying up for good.
+    """
+    busy, pipes = _busy_counter()
+    monkeypatch.setattr(data_conn, '_REQUEST_PIPES', pipes)
+    conn = _make_conn()
+    pipe = MagicMock(pipeId=7, traceId=3)
+    pipe.open.side_effect = asyncio.CancelledError()
+    target = MagicMock()
+    target.getPipe.return_value = pipe
+    conn._server._target = target
+    conn._pipe_sem = asyncio.Semaphore(2)
+    conn._thread_count = 2
+    conn._pipe_map = {}
+    conn._pipe_timeout = 60
+    conn._ensure_pipe_sem = AsyncMock(return_value=conn._pipe_sem)
+    conn._determine_lane = lambda mime, p: 'raw'
+    conn._warn_on_unconsumed_lane = lambda *a: None
+    monkeypatch.setattr(data_conn, 'getObject', lambda obj: MagicMock(hasSize=False))
+    holds = []
+    conn._record_hold = lambda started, bytes_in, trace_id=None: (holds.append(trace_id), pipes.returned())
+
+    with pytest.raises(asyncio.CancelledError):
+        await conn._open(
+            {'command': 'rrext_process', 'seq': 1, 'arguments': {}},
+            {'object': {'name': 'x'}, 'mimeType': 'application/octet-stream', '_caller': {'userId': 'u1'}},
+        )
+
+    target.putPipe.assert_called_once_with(pipe)
+    assert holds == [3]
+    busy['ms'] += 10.0
+    assert pipes.unheld_busy_ms() == pytest.approx(10.0)  # released: nothing is held
+
+
+def test_record_hold_closes_the_tree_even_when_its_pool_items_fail_to_go_back(fresh_metrics, monkeypatch):
+    """_HELD.request_ended raising (a pool item that will not close) still leaves the request's tree closed."""
+    import time
+
+    held = MagicMock()
+    held.request_ended.side_effect = RuntimeError('the pool item would not close')
+    monkeypatch.setattr(data_conn, '_HELD', held)
+    monkeypatch.setattr(data_conn, '_monitor', lambda: None)
+
+    with pytest.raises(RuntimeError, match='would not close'):
+        DataConn._record_hold(time.perf_counter() - 0.05, 0, 7)
+
+    held.request_ended.assert_called_once_with(7)
+    tree = fresh_metrics._take_snapshot()['traces']['7']
+    assert tree['closed'] is True
+    assert tree['timers']['hold_time'] >= 50.0
+
+
+class _OneRequestMeter:
+    """rocketlib's process meter with one request current (or none): what a pool's get charges an item to."""
+
+    def __init__(self, request):
+        self.request = request
+
+    def current_request(self):
+        return self.request
+
+    def add_time_to(self, request, timers):
+        pass
+
+    def hold(self, request):
+        pass
+
+    def release(self, request):
+        pass
+
+    def take_excluded(self):
+        # The pool's maker runs metered (rocketlib.process._metered), which takes this first
+        return 0.0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('exit', ['idle_reap', 'disconnect'])
+async def test_a_pool_item_still_out_goes_back_when_its_pipe_is_reaped_or_its_connection_drops(
+    fresh_metrics, monkeypatch, exit
+):
+    """N4: a request that never gave its pool item back: the reaper or the disconnect ends the request, and the item returns."""
+    from rocketlib import process
+
+    monkeypatch.setattr(data_conn, 'monitorCompleted', lambda size: None)
+    monkeypatch.setattr(data_conn, 'monitorFailed', lambda size: None)
+    reports = []
+    monkeypatch.setattr(data_conn, '_monitor', lambda: reports.append(fresh_metrics._take_snapshot()))
+
+    # Request 7 took a pool item and never put it back
+    scope = process.PoolScope(shared=False)
+    with process._defining_pools():  # as the node's beginGlobal defines it
+        scope.define_pool('worker', create=SimpleNamespace, max_items=1)
+    monkeypatch.setattr(process, '_meter', _OneRequestMeter(7))
+    item = scope.get('worker')
+    monkeypatch.setattr(process, '_meter', _OneRequestMeter(None))
+    with pytest.raises(TimeoutError):
+        scope.get('worker', timeout=0.05)  # the pool's one item is out
+
+    # Its pipe: open, idle past the timeout, nothing running on it
+    conn = _make_conn()
+    pipe = MagicMock(pipeId=1, traceId=7)
+    conn._pipe_map = {
+        1: DataConnPipe(pipe_id=1, pipe=pipe, is_open=True, trace_id=7, hold_started=0.0, last_activity_time=0.0)
+    }
+    conn._pipe_sem = asyncio.Semaphore(1)
+    conn._pipe_timeout = 1
+    conn._shutdown_event = asyncio.Event()
+    conn._monitor_task = None
+    if exit == 'idle_reap':
+        monkeypatch.setattr(data_conn, 'CONST_DATA_SHUTDOWN_TIMEOUT', 0.01)
+        monitor = asyncio.ensure_future(conn._monitor_pipes())
+        for _ in range(500):
+            if not conn._pipe_map:
+                break
+            await asyncio.sleep(0.01)
+        conn._shutdown_event.set()
+        await monitor
+    else:
+        await conn.disconnect()
+
+    # The pipe went back, the request ended, and with it the item it held
+    assert conn._pipe_map == {}
+    conn._server._target.putPipe.assert_called_once_with(pipe)
+    assert any(report['traces'].get('7', {}).get('closed') for report in reports)
+    assert scope.get('worker', timeout=1) is item
+
+
+def _busy_counter():
+    """The engine's busy counter, moved by hand, and a record of the requests' pipes read against it."""
+    from ai.web.metrics.cpu import RequestPipes
+
+    busy = {'ms': 0.0}
+    return busy, RequestPipes(busy=lambda: busy['ms'])
+
+
+@pytest.mark.asyncio
+async def test_a_borrowed_pipe_is_held_for_its_request_from_before_get_pipe_to_its_hold(fresh_metrics, monkeypatch):
+    """R106: every ms the engine counts busy for a request's pipe, getPipe and putPipe included, falls while the request holds it."""
+    monkeypatch.setattr(data_conn, '_monitor', lambda: None)
+    busy, pipes = _busy_counter()
+    monkeypatch.setattr(data_conn, '_REQUEST_PIPES', pipes)
+    pipes.taking()
+    pipes.returned()  # an earlier request left the engine holding no request pipe
+
+    def invoke(param):
+        param.output = 'done'
+
+    def get_pipe(level, caller=None):
+        busy['ms'] += 50.0  # the engine counts the pipe out as it hands it over
+        return pipe
+
+    def put_pipe(p):
+        busy['ms'] += 30.0  # and until it has it back
+
+    conn, pipe = _tool_conn([], invoke)
+    conn._record_hold = DataConn._record_hold
+    conn._server._target.getPipe.side_effect = get_pipe
+    conn._server._target.putPipe.side_effect = put_pipe
+
+    await conn._tool(
+        {'command': 'rrext_process', 'seq': 2, 'arguments': {}},
+        {'tool': 'ask', 'nodeId': 'tool_1', 'input': {}, '_caller': {'userId': 'u1'}},
+    )
+
+    assert pipes.unheld_busy_ms() == 0.0
+    busy['ms'] += 20.0  # after its hold the request holds nothing: busy CPU now is a pipe nobody holds
+    assert pipes.unheld_busy_ms() == pytest.approx(20.0)
+
+
+@pytest.mark.asyncio
+async def test_a_get_pipe_that_fails_leaves_no_request_pipe_held(fresh_metrics, monkeypatch):
+    busy, pipes = _busy_counter()
+    monkeypatch.setattr(data_conn, '_REQUEST_PIPES', pipes)
+    conn, _ = _tool_conn([], lambda param: None)
+    conn._server._target.getPipe.side_effect = RuntimeError('out of credit')
+
+    with pytest.raises(RuntimeError, match='out of credit'):
+        await conn._tool(
+            {'command': 'rrext_process', 'seq': 2, 'arguments': {}},
+            {'tool': 'ask', 'nodeId': 'tool_1', 'input': {}, '_caller': {'userId': 'u1'}},
+        )
+    busy['ms'] += 10.0
+    assert pipes.unheld_busy_ms() == pytest.approx(10.0)  # let go: nothing is held
+
+
+class _UnreadablePipe:
+    """A borrowed pipe whose traceId cannot be read (the attribute read raises)."""
+
+    pipeId = 2
+    next = None
+
+    @property
+    def traceId(self):
+        raise RuntimeError('traceId not readable')
+
+
+@pytest.mark.asyncio
+async def test_a_borrowed_pipe_goes_back_and_its_hold_is_booked_when_reading_it_raises(fresh_metrics, monkeypatch):
+    """Between getPipe and the call, reading the traceId can raise: the pipe is taken, so it still
+    goes back, its hold is booked and the request's held-pipe count is released.
+
+    The caller is no longer stamped here - it is named to getPipe and the engine
+    sets it as it hands the pipe out - so a failing stamp is no longer a way in
+    between the two.
+    """
+    busy, pipes = _busy_counter()
+    monkeypatch.setattr(data_conn, '_REQUEST_PIPES', pipes)
+    events = []
+    conn, _ = _tool_conn(events, lambda param: None)
+    pipe = _UnreadablePipe()
+    conn._server._target.getPipe.return_value = pipe
+    conn._server._target.getPipe.side_effect = None
+    conn._record_hold = lambda started, bytes_in, trace_id=None: (events.append(('hold', trace_id)), pipes.returned())
+
+    with pytest.raises(RuntimeError, match='not readable'):
+        await conn._tool(
+            {'command': 'rrext_process', 'seq': 2, 'arguments': {}},
+            {'tool': 'ask', 'nodeId': 'tool_1', 'input': {}, '_caller': {'userId': 'u1'}},
+        )
+
+    assert 'put' in events
+    assert [e for e in events if isinstance(e, tuple) and e[0] == 'hold'] == [('hold', None)]
+    busy['ms'] += 10.0
+    assert pipes.unheld_busy_ms() == pytest.approx(10.0)  # released: nothing is held
+
+
+# ---------------------------------------------------------------------------
+# release — the server ends a global key's IGlobals on every node
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_release_ends_the_keys_iglobals_off_the_event_loop(monkeypatch):
+    """The engine call gets the key alone, on a worker thread; no pipe, no slot, no target is touched."""
+    import threading
+
+    calls = []
+    monkeypatch.setattr(data_conn, 'releaseGlobals', lambda key: calls.append((key, threading.get_ident())))
+    conn = _make_conn()
+    conn._pipe_map = {}
+    conn.build_response = MagicMock(side_effect=lambda request, body=None: body)
+
+    body = await conn.on_rrext_process(
+        {'command': 'rrext_process', 'arguments': {'subcommand': 'release', 'globalKey': 'k' * 64}}
+    )
+
+    assert body == {'globalKey': 'k' * 64, 'released': True}
+    assert [key for key, _ in calls] == ['k' * 64]
+    assert calls[0][1] != threading.get_ident(), 'the engine call runs off the event loop'
+    assert conn._pipe_map == {}
+    conn._server._target.getPipe.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('arguments', [{}, {'globalKey': ''}, {'globalKey': None}, {'globalKey': ['k']}])
+async def test_release_without_a_key_is_refused_and_ends_nothing(monkeypatch, arguments):
+    """No key, an empty one or one that is not a string: refused before the engine is called."""
+    calls = []
+    monkeypatch.setattr(data_conn, 'releaseGlobals', lambda key: calls.append(key))
+    conn = _make_conn()
+
+    with pytest.raises(ValueError, match='No globalKey'):
+        await conn._release({}, arguments)
+    assert calls == []
+
+
+def test_a_tool_label_outside_the_trace_set_still_traces_with_its_own_text_in_the_payload():
+    """A tool named with a space or a non-ASCII letter keeps its BEGIN / END lines: the component is mapped, the name rides the payload (R299)."""
+    sent = []
+    pipe = SimpleNamespace(emitTrace=lambda op, component, trace: sent.append((op, component, trace)))
+    conn = DataConn.__new__(DataConn)
+
+    conn._emit_tool_trace('BEGIN', pipe, 'db_1.two words café*()', {})
+    conn._emit_tool_trace('ENTER', pipe, 'db_1', {'lane': 'tool'})
+
+    assert sent == [
+        ('BEGIN', 'db_1.two_words_caf__()', {'name': 'db_1.two words café*()'}),
+        ('ENTER', 'db_1', {'lane': 'tool'}),
+    ]

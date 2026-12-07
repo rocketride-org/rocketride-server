@@ -1,16 +1,18 @@
 """Tests for ``tools/list`` pagination in the MCP client transports.
 
 Covers:
-- ``fetch_all_tool_entries`` (pure): cursor handling, limits, malformed pages and
-  transport failures.
+- ``fetch_all_tool_entries`` (pure): single-page requests, cursor handling, limits,
+  malformed pages and transport failures.
 - All three transports against a scripted ``_request``: every page is converted,
-  single-page traffic is unchanged, and refusals use the transport's own error type.
+  and refusals use the transport's own error type.
 - The real stdio transport against the stub server in paged mode.
 """
 
 import json
 import os
+import subprocess
 import sys
+import types
 
 import pytest
 
@@ -30,6 +32,9 @@ from mcp_tools_list import (  # noqa: E402
 )
 
 STUB_SERVER = os.path.join(os.path.dirname(__file__), 'stub_mcp_server.py')
+
+#: The node's ``self.process`` as these tests need it: the stub server started as a plain child process
+_PROCESS = types.SimpleNamespace(popen=subprocess.Popen)
 
 
 class _Scripted:
@@ -82,9 +87,16 @@ def clock(monkeypatch):
 
 def _transports():
     return [
-        pytest.param(mcp_stdio_client, lambda: mcp_stdio_client.McpStdioClient(command='unused', args=[]), id='stdio'),
+        # Never started (``_request`` is scripted), so nothing is started through their ``process``
         pytest.param(
-            mcp_sse_client, lambda: mcp_sse_client.McpSseClient(sse_endpoint='http://127.0.0.1:1/sse'), id='sse'
+            mcp_stdio_client,
+            lambda: mcp_stdio_client.McpStdioClient(command='unused', args=[], process=None),
+            id='stdio',
+        ),
+        pytest.param(
+            mcp_sse_client,
+            lambda: mcp_sse_client.McpSseClient(sse_endpoint='http://127.0.0.1:1/sse', process=None),
+            id='sse',
         ),
         pytest.param(
             mcp_streamable_http_client,
@@ -124,18 +136,74 @@ class TestFetchAllToolEntries:
         assert fetch_all_tool_entries(request) == ['a', 'b']
         assert request.calls[1] == ('tools/list', {'cursor': cursor})
 
-    def test_empty_string_cursor_is_forwarded_and_page_two_is_discovered(self):
-        request = _Scripted({None: {'tools': ['a'], 'nextCursor': ''}, '': {'tools': ['b']}})
+    def test_empty_cursor_answered_with_page_one_again_ends_traversal(self):
+        request = _Scripted(
+            {
+                None: {'tools': ['a'], 'nextCursor': 'c1'},
+                'c1': {'tools': ['b'], 'nextCursor': ''},
+                '': {'tools': ['a'], 'nextCursor': 'c1'},
+            }
+        )
 
         assert fetch_all_tool_entries(request) == ['a', 'b']
+        assert request.calls == [
+            ('tools/list', {}),
+            ('tools/list', {'cursor': 'c1'}),
+            ('tools/list', {'cursor': ''}),
+        ]
+
+    def test_empty_cursor_on_the_first_page_answered_with_page_one_again_ends_traversal(self):
+        request = _Scripted(
+            {None: {'tools': [{'name': 'a'}], 'nextCursor': ''}, '': {'tools': [{'name': 'a'}], 'nextCursor': ''}}
+        )
+
+        assert fetch_all_tool_entries(request) == [{'name': 'a'}]
         assert request.calls == [('tools/list', {}), ('tools/list', {'cursor': ''})]
 
-    def test_repeated_empty_string_cursor_raises_without_partial_return(self):
-        request = _Scripted({None: {'tools': ['a'], 'nextCursor': ''}, '': {'tools': ['b'], 'nextCursor': ''}})
+    def test_empty_cursor_is_a_cursor_when_it_names_another_page(self):
+        # The MCP pagination spec: '' is a valid cursor and must not be taken as the end of results
+        request = _Scripted(
+            {
+                None: {'tools': [{'name': 'a'}], 'nextCursor': ''},
+                '': {'tools': [{'name': 'b'}], 'nextCursor': 'c2'},
+                'c2': {'tools': [{'name': 'c'}]},
+            }
+        )
 
-        with pytest.raises(ValueError, match='page 2 repeated'):
-            fetch_all_tool_entries(request, error_cls=ValueError)
+        assert fetch_all_tool_entries(request) == [{'name': 'a'}, {'name': 'b'}, {'name': 'c'}]
+        assert request.calls[1] == ('tools/list', {'cursor': ''})
+
+    def test_empty_page_one_repeated_behind_the_empty_cursor_follows_a_new_cursor(self):
+        request = _Scripted(
+            {
+                None: {'tools': [], 'nextCursor': ''},
+                '': {'tools': [], 'nextCursor': 'c2'},
+                'c2': {'tools': [{'name': 'b'}]},
+            }
+        )
+
+        assert fetch_all_tool_entries(request) == [{'name': 'b'}]
+        assert request.calls[2] == ('tools/list', {'cursor': 'c2'})
+
+    def test_empty_page_one_repeated_behind_the_empty_cursor_pointing_back_ends_traversal(self):
+        request = _Scripted({None: {'tools': [], 'nextCursor': ''}, '': {'tools': [], 'nextCursor': ''}})
+
+        assert fetch_all_tool_entries(request) == []
         assert len(request.calls) == 2
+
+    def test_restart_with_a_non_string_cursor_raises(self):
+        request = _Scripted(
+            {None: {'tools': [{'name': 'a'}], 'nextCursor': ''}, '': {'tools': [{'name': 'a'}], 'nextCursor': 5}}
+        )
+
+        with pytest.raises(ValueError, match='nextCursor expected string'):
+            fetch_all_tool_entries(request, error_cls=ValueError)
+
+    def test_page_one_repeated_behind_a_non_empty_cursor_still_raises(self):
+        request = _Scripted({None: {'tools': [{'name': 'a'}], 'nextCursor': 'c1'}, 'c1': {'tools': [{'name': 'a'}]}})
+
+        with pytest.raises(ValueError, match='again from an earlier page'):
+            fetch_all_tool_entries(request, error_cls=ValueError)
 
     def test_empty_page_with_cursor_continues(self):
         request = _Scripted(
@@ -341,25 +409,6 @@ class TestTransportsFollowPagination:
         assert tools[1].has_synthesized_noop_arg is True
         assert tools[0].has_synthesized_noop_arg is False
 
-    def test_single_page_traffic_is_unchanged(self, module, make_client, monkeypatch):
-        client = make_client()
-        schema = {'type': 'object', 'properties': {'x': {'type': 'string'}}}
-        request = _Scripted({None: {'tools': [{'name': 'only', 'description': 'd', 'inputSchema': schema}]}})
-        monkeypatch.setattr(client, '_request', request)
-
-        assert client.list_tools() == [module.McpToolDef(name='only', description='d', inputSchema=schema)]
-        assert request.calls == [('tools/list', {})]
-
-    def test_empty_string_cursor_is_followed(self, module, make_client, monkeypatch):
-        client = make_client()
-        request = _Scripted(
-            {None: {'tools': [{'name': 'first'}], 'nextCursor': ''}, '': {'tools': [{'name': 'second'}]}}
-        )
-        monkeypatch.setattr(client, '_request', request)
-
-        assert [t.name for t in client.list_tools()] == ['first', 'second']
-        assert request.calls[1] == ('tools/list', {'cursor': ''})
-
     def test_bad_later_page_raises_the_transport_protocol_error(self, module, make_client, monkeypatch):
         client = make_client()
         request = _Scripted({None: {'tools': [{'name': 'first'}], 'nextCursor': 'c1'}, 'c1': 'not an object'})
@@ -368,23 +417,17 @@ class TestTransportsFollowPagination:
         with pytest.raises(module.McpProtocolError, match='page 2'):
             client.list_tools()
 
-    def test_repeated_cursor_raises_the_transport_protocol_error(self, module, make_client, monkeypatch):
-        client = make_client()
-        request = _Scripted({None: {'tools': [], 'nextCursor': 'c1'}, 'c1': {'tools': [], 'nextCursor': 'c1'}})
-        monkeypatch.setattr(client, '_request', request)
-
-        with pytest.raises(module.McpProtocolError, match='repeated'):
-            client.list_tools()
-
 
 @pytest.fixture
-def paged_stub_client(tmp_path, monkeypatch):
+def paged_stub_client(tmp_path):
     tools = [{'name': f'tool_{i}', 'description': f'tool {i}', 'inputSchema': {'type': 'object'}} for i in range(3)]
     path = tmp_path / 'tools.json'
     path.write_text(json.dumps(tools))
-    monkeypatch.setenv('STUB_MCP_TOOLS_FILE', str(path))
-    monkeypatch.setenv('STUB_MCP_PAGE_SIZE', '1')
-    c = mcp_stdio_client.McpStdioClient(command=sys.executable, args=[STUB_SERVER], timeout_s=10.0)
+    # The stub server inherits nothing from this process: its settings go in the node's env
+    env = {'STUB_MCP_TOOLS_FILE': str(path), 'STUB_MCP_PAGE_SIZE': '1'}
+    c = mcp_stdio_client.McpStdioClient(
+        command=sys.executable, args=[STUB_SERVER], env=env, timeout_s=10.0, process=_PROCESS
+    )
     c.start()
     try:
         yield c
@@ -400,13 +443,14 @@ class TestStdioStubPagination:
         result = paged_stub_client.call_tool(name='tool_2', arguments={})
         assert result['content'][0]['text'] == 'called tool_2'
 
-    def test_tool_listed_again_on_a_later_page_is_refused_over_stdio(self, tmp_path, monkeypatch):
+    def test_tool_listed_again_on_a_later_page_is_refused_over_stdio(self, tmp_path):
         tools = [{'name': name, 'inputSchema': {'type': 'object'}} for name in ('tool_0', 'tool_1', 'tool_0')]
         path = tmp_path / 'tools.json'
         path.write_text(json.dumps(tools))
-        monkeypatch.setenv('STUB_MCP_TOOLS_FILE', str(path))
-        monkeypatch.setenv('STUB_MCP_PAGE_SIZE', '1')
-        client = mcp_stdio_client.McpStdioClient(command=sys.executable, args=[STUB_SERVER], timeout_s=10.0)
+        env = {'STUB_MCP_TOOLS_FILE': str(path), 'STUB_MCP_PAGE_SIZE': '1'}
+        client = mcp_stdio_client.McpStdioClient(
+            command=sys.executable, args=[STUB_SERVER], env=env, timeout_s=10.0, process=_PROCESS
+        )
         client.start()
         try:
             with pytest.raises(mcp_stdio_client.McpProtocolError, match="page 3 lists tool 'tool_0' again"):

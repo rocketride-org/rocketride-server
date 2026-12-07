@@ -45,13 +45,16 @@ Usage:
     shared = await fs.list_dir('@Development/reports')
 """
 
+import asyncio
 import json
+import re
 import uuid
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import PurePosixPath
 from typing import Any, NamedTuple, Optional
 
+from .audience import AudienceError, parse_owner
 from .models import RequestContext, resolve_task_permissions, team_id_of_name
 from .roots import (
     KIND_CONTROL,
@@ -67,7 +70,7 @@ from .roots import (
     parse_root,
     team_name_key,
 )
-from .store import IStore, StorageError
+from .store import IStore, StorageError, run_to_end
 
 # Sentinel file used to represent empty directories on object stores
 DIR_MARKER = '.dirmarker'
@@ -203,6 +206,13 @@ def mint_directory_url(dir_path: str, entry_file: str, expires_in: int = 86400, 
 # invisible in listings (cmd_store filters) and denied on access.
 SYSTEM_TREES = frozenset({'.logs', '.deployments'})
 
+# The NODES' folder at the root of every file space (a user's, a team's, an
+# org's), beside .projects and .agents: a node's self.files reaches this
+# folder of the scope its binding resolves to, any path inside it and nothing
+# outside it. Not a system tree: whoever may open the file space sees it and
+# may read what nodes left there through the file API like any folder.
+NODE_STORAGE = '.node-storage'
+
 # Everything outside the system trees requires the file-storage permission.
 _DEFAULT_PERMISSION = 'task.store'
 
@@ -270,6 +280,163 @@ def normalize_path(path: str) -> str:
     return normalized
 
 
+# Name prefixes that make a file a .env file (`.env.local`, `.env-production`, `.env_local`, `.env~`)
+_ENV_FILE_PREFIXES = ('.env.', '.env-', '.env_', '.env~')
+
+# Whole names that are .env files without the `.env` stem's prefixes or suffix
+_ENV_FILE_NAMES = frozenset({'.env', '.envrc', '.flaskenv'})
+
+# Whole names of the credentials files refused beside them: Wrangler's `.dev.vars`, `.netrc` logins (R469)
+_CREDENTIALS_FILE_NAMES = frozenset({'.dev.vars', '.netrc'})
+
+# The conventionally secret-free templates a project commits beside its .env files
+_ENV_FILE_TEMPLATES = frozenset({'.env.example', '.env.sample', '.env.template'})
+
+# The whitespace a segment is read without, at either end: JavaScript's `\s` and Python's `str.isspace()`
+# together, spelled out so every copy of this test reads the same characters (R464)
+_SPACE = r' \t\n\v\f\r\x1c-\x1f\x85\xa0  -     　﻿'
+_LEADING = re.compile(f'^[{_SPACE}]+')
+_TRAILING = re.compile(f'[.{_SPACE}]+$')
+
+# An 8.3 short name, by which a Windows store also opens a long name: a stem (which may hold a `~`), `~` and
+# a number, and an extension of at most three characters (`ENV~1` for `.env`, `ENV~1.LOC` for `.env.local`,
+# `ENV~~1` for `.env~`) (R464)
+_SHORT_NAME = re.compile(r'([^.]{1,7})~[0-9]+(?:\.([^.]{1,3}))?')
+
+# Short-name stems only an env file's long name gives: `ENV...` (`.env`, `.env.local`, `.env-prod`,
+# `.env.local.bak` as `ENVLOC~1.BAK`) and `FLASKE...` (`.flaskenv`), and the hashed form a store falls back
+# to after `~4`, which keeps the first two letters (`EN3F2A~1`)
+_ENV_SHORT_STEM = re.compile(r'env|flaske|(?:en|fl)[0-9a-f]{4}$')
+
+# Short-name stems of the credentials files: `NETRC~1` (`.netrc`), and `DEV~1.VAR` (`.dev.vars`) with its extension
+_NETRC_SHORT_STEM = re.compile(r'netrc|ne[0-9a-f]{4}$')
+_DEV_VARS_SHORT_STEM = re.compile(r'dev|de[0-9a-f]{4}')
+
+
+def _clean_segment(segment: str) -> str:
+    """One reading of a segment: without leading whitespace or trailing dots and whitespace, lowercased."""
+    return _TRAILING.sub('', _LEADING.sub('', segment)).lower()
+
+
+def _path_segments(path: str) -> list:
+    """
+    Split a path on ``/`` or ``\\`` into the readings a store may make of each segment, empties dropped.
+
+    Each reading is lowercased and without leading whitespace or trailing dots and whitespace: the segment as
+    written (a POSIX store, where a colon is an ordinary character: ``db:prod.env`` is a file named so), and
+    the segment without an NTFS stream suffix (a Windows store: ``.env::$DATA`` opens ``.env``). A segment is
+    the file the test looks for when either reading is.
+    """
+    segments = []
+    for segment in re.split(r'[\\/]', str(path or '')):
+        readings = [_clean_segment(segment), _clean_segment(segment.split(':', 1)[0])]
+        readings = [read for read in dict.fromkeys(readings) if read]
+        if readings:
+            segments.append(readings)
+    return segments
+
+
+def _is_env_name(name: str) -> bool:
+    """Whether one reading of a name (see :func:`_path_segments`) is an env file's name; the templates are not."""
+    if name in _ENV_FILE_TEMPLATES:
+        return False
+    return (
+        name in _ENV_FILE_NAMES
+        or name.startswith(_ENV_FILE_PREFIXES)
+        or name.endswith('.env')
+        or _is_env_short_name(name)
+    )
+
+
+def _is_env_short_name(segment: str) -> bool:
+    """Whether a segment (read by :func:`_path_segments`) is an 8.3 short name only an env file's long name gives."""
+    short = _SHORT_NAME.fullmatch(segment)
+    return short is not None and _ENV_SHORT_STEM.match(short.group(1)) is not None
+
+
+def _is_credentials_name(name: str) -> bool:
+    """Whether a file name (read by :func:`_path_segments`) is ``.dev.vars`` or ``.netrc``, or one of their 8.3 short names."""
+    if name in _CREDENTIALS_FILE_NAMES:
+        return True
+    short = _SHORT_NAME.fullmatch(name)
+    if short is None:
+        return False
+    stem, extension = short.group(1), short.group(2)
+    if _NETRC_SHORT_STEM.match(stem):
+        return extension is None
+    return _DEV_VARS_SHORT_STEM.fullmatch(stem) is not None and extension == 'var'
+
+
+def is_credentials_file(path: str) -> bool:
+    """
+    Whether a path's file name is ``.dev.vars`` or ``.netrc``, a credentials file no upload carries (R469).
+
+    Exact names or their 8.3 short names (``NETRC~1``, ``DEV~1.VAR``; R464), read as :func:`is_env_file` reads them (any case, trailing
+    dots and spaces dropped). :func:`is_env_file` refuses these too; this
+    test only picks the wording, since neither is a ``.env`` file. A
+    token-free ``.npmrc`` is legitimate registry config and is not refused
+    by name; a token-bearing one is a follow-up content check.
+
+    Args:
+        path: A file path, relative or absolute, with either separator.
+
+    Returns:
+        True when the file name is a credentials file name.
+    """
+    segments = _path_segments(path)
+    return bool(segments) and any(_is_credentials_name(read) for read in segments[-1])
+
+
+def is_env_file(path: str) -> bool:
+    """
+    Whether a path is a ``.env`` file, or lies inside a folder named ``.env`` (R456).
+
+    The one server-side test shared by every door that must never store or
+    show developer env files (the app upload, the build worker's unpack, the
+    store reviewer's source view); the SDK packers apply the same rule
+    (``isEnvFile`` / ``is_env_file``). Credentials live in Agent Connections,
+    never in files an app ships.
+
+    The path is split on ``/`` or ``\\``; each segment is read without its
+    trailing dots and spaces (a Windows store drops them, so ``.env `` and
+    ``.env.`` open ``.env``) and in any case. The name matches when it is
+    ``.env``, ``.envrc`` or ``.flaskenv``, starts with ``.env.``, ``.env-``,
+    ``.env_`` or ``.env~``, or ends with ``.env`` (``prod.env``); any folder
+    segment named ``.env`` matches the whole path. The secret-free templates
+    ``.env.example``, ``.env.sample`` and ``.env.template`` are not env files
+    (outside a ``.env`` folder). ``.environment``, ``.envoy.yaml`` and
+    ``environment.ts`` are not env files either.
+
+    Each segment is read twice (R464), each time without leading whitespace
+    or trailing dots and whitespace: as written (a POSIX store, where a colon
+    is an ordinary character) and without an NTFS stream suffix (a Windows
+    store: ``.env::$DATA`` and ``.env:x`` open ``.env``); it matches when
+    either reading does. An 8.3 short name whose stem only an env file gives
+    is one (``ENV~1``, ``ENV~1.LOC``, ``ENV~~1``, a folder ``ENV~1``), even
+    when its long name may be harmless (``ENVIRO~1.TS``): the long name always
+    works. The cases are pinned in ``testdata/contracts/env_file_cases.json``,
+    which the SDK packers and the agent's predicate are tested against too.
+
+    The credentials files ``.dev.vars`` and ``.netrc`` are refused too (exact
+    names, R469; :func:`is_credentials_file` words their refusal). A token-free
+    ``.npmrc`` is legitimate registry config and is not refused by name; a
+    token-bearing one is a follow-up content check.
+
+    Args:
+        path: A file path, relative or absolute, with either separator.
+
+    Returns:
+        True when the path is a ``.env`` file, a credentials file, or lies under a ``.env`` folder.
+    """
+    segments = _path_segments(path)
+    if not segments:
+        return False
+    name = segments.pop()
+    if any(read == '.env' or _is_env_short_name(read) for folder in segments for read in folder):
+        return True
+    return any(_is_credentials_name(read) or _is_env_name(read) for read in name)
+
+
 def parse_scope(normalized: str) -> Root:
     """Split a NORMALIZED path into its storage root and the rest.
 
@@ -324,44 +491,35 @@ def validate_storage_root(root: str) -> str:
     return '/'.join(segments)
 
 
-def storage_root_for(owner_kind: str, user_id: str, team_id: str, project_id: str, org_id: str = '') -> str:
-    """The storage anchor of a control's owner: where its nodes' plain paths resolve (plan 2.5, 5.7).
+def node_storage_root(owner: str) -> str:
+    """
+    Where a node's ``self.files`` resolves for one scope: the ``.node-storage`` folder of that scope's file space.
 
-    A TEAM-owned run (a @team deploy) anchors in a task-specific subtree of
-    TEAM storage, so teammates can watch and replay it and two deployments
-    never share working storage; an ORG-owned run anchors the same way in the
-    org's tree; a USER-owned run (an interactive run, a personal @me deploy)
-    anchors in the owner's whole user tree, private and never colliding with
-    the team's run of the same project. Node-level paths are identical in all.
+    One folder per file space, shared by every node of every pipeline that
+    resolves to the scope (no per-node or per-pipeline subfolder): nodes
+    keep apart by the names they choose, as tables of one database do.
 
     Args:
-        owner_kind: ``'team'``, ``'org'`` or ``'user'``.
-        user_id: The owning (or launching) user.
-        team_id: The owning team of a team-owned run.
-        project_id: The pipeline's short id.
-        org_id: The owning org of an org-owned run.
+        owner: The resolved scope identity (``=user/<uid>``, ``=team/<tid>``
+            or ``=org/<oid>``, ``door_scope.DoorScope.owner``).
 
     Returns:
-        The validated root.
+        ``users/<uid>/files/.node-storage``, ``teams/<tid>/files/.node-storage``
+        or ``orgs/<oid>/files/.node-storage``, validated.
 
     Raises:
-        ValueError: There is no owner to anchor in (an anonymous run), an
-            identifier is not a path-safe segment, or the owner kind is
-            unknown.
+        ValueError: The owner is not kind-qualified, or its id is not a
+            path-safe segment.
     """
-    if owner_kind == 'team':
-        if not team_id or not project_id:
-            raise ValueError('team-owned runs require a team_id and a project_id for their storage anchor')
-        return validate_storage_root(f'teams/{team_id}/files/tasks/{project_id}')
-    if owner_kind == 'org':
-        if not org_id or not project_id:
-            raise ValueError('org-owned runs require an org_id and a project_id for their storage anchor')
-        return validate_storage_root(f'orgs/{org_id}/files/tasks/{project_id}')
-    if owner_kind != 'user':
-        raise ValueError(f'Unknown owner kind for a storage anchor: {owner_kind!r}')
-    if not user_id:
-        raise ValueError('a run with no owner has no storage anchor')
-    return validate_storage_root(f'users/{user_id}/files')
+    # Step 1: the scope's kind and id; parse_owner refuses a bare id and every other spelling
+    try:
+        decoded = parse_owner(str(owner or ''))
+    except AudienceError:
+        raise ValueError(f'a node storage scope is =user/<uid>, =team/<tid> or =org/<oid>, got {owner!r}') from None
+
+    # Step 2: the reserved folder at the root of that kind's file space,
+    # validated as every engine anchor is (an id that is no path segment fails)
+    return validate_storage_root(f'{_PHYSICAL_ROOTS[decoded.kind]}/{decoded.id}/files/{NODE_STORAGE}')
 
 
 def _resolve_team_name(account_info, name: str) -> str:
@@ -384,9 +542,9 @@ class DeclaredRoot(NamedTuple):
     """
     One root a pipeline declared (``"roots": ["@Development/kb"]``), resolved through its run's owner (plan 2.5).
 
-    ``self.files`` admits a rooted path only under a declared root: the same
-    tree (a team by the name it was declared by, ignoring case, or by its id;
-    the org as ``@org`` or by its id) and the declared path or below it.
+    Resolved when a control starts, so a root the owner could not reach
+    refuses the start. ``self.files`` does not read it: a node's files are
+    the ``.node-storage`` folder of the scope its binding resolves to.
 
     Attributes:
         kind: ``team`` or ``org``.
@@ -403,17 +561,6 @@ class DeclaredRoot(NamedTuple):
     rest: str
     physical: str
     text: str
-
-    def admits(self, root: Root, rest: str) -> bool:
-        """Whether a parsed node path (``root`` and its ``rest``) is under this declaration."""
-        if root.kind != self.kind:
-            return False
-        if root.by_id:
-            if root.ref != self.ref_id:
-                return False
-        elif self.kind == KIND_TEAM and (not self.name_key or team_name_key(root.ref) != self.name_key):
-            return False
-        return not self.rest or rest == self.rest or rest.startswith(self.rest + '/')
 
 
 def declared_roots(
@@ -501,7 +648,6 @@ def resolve_scope(
     client_id: str,
     normalized: str,
     engine_root: 'Optional[str]' = None,
-    declared: 'tuple[DeclaredRoot, ...]' = (),
 ) -> 'tuple[str, str, str]':
     """Authorize and resolve a normalized path to its physical scope root.
 
@@ -512,11 +658,10 @@ def resolve_scope(
 
     Who may resolve what (plan 2.5):
       - ``ctx.source == 'engine'`` (a node's ``self.files``): plain paths
-        land in the run's storage anchor; a team or org root only under a
-        root the pipeline DECLARED (``declared``, resolved through the run's
-        owner when its control started); every other root (``@me/`` and
-        ``=user/`` always) and every system tree is rejected — an
-        LLM-generated path can never reach a root nobody declared.
+        only, landing in the ``.node-storage`` folder the door resolved
+        (``engine_root``, ``node_storage_root``); every root is rejected
+        (the door consumed the one scope word a path may begin with), so
+        an LLM-generated path never leaves that folder.
       - ``'internal'`` sysPermission (trusted subsystems: the run-log writer,
         the deploy commands): they hold ids, so they write ``=`` roots,
         resolved by id with no checks, system trees included. A team name or
@@ -542,23 +687,20 @@ def resolve_scope(
     rest = root.rest
     own = root.kind in (KIND_NONE, KIND_ME)
 
-    # -- Engine (a node's self.files): most restricted — plain paths, no system trees
-    # Every path is relative to the binding owner's storage anchor (chroot
-    # semantics, storage_root_for): the owner's whole tree for dev runs, a
-    # task-specific team subtree for deploy runs — so node-level paths are
-    # identical in both modes and can never leave the anchor.
+    # -- Engine (a node's self.files): most restricted — plain paths under .node-storage
+    # Every path is relative to the .node-storage folder of the scope the
+    # door resolved (chroot semantics, node_storage_root). The root kinds are
+    # refused here whatever the door did before: normalization already
+    # refused '..', so nothing a node writes resolves outside that folder.
     if ctx.source == 'engine':
-        if _system_tree(rest):
-            raise PermissionError(f'{_system_tree(rest)}/ is not available in the engine context')
-        if root.kind == KIND_NONE:
-            return ('own', engine_root or f'users/{client_id}/files', rest)
-        match = next((entry for entry in declared if entry.admits(root, rest)), None)
-        if match is None:
+        if root.kind != KIND_NONE:
             raise PermissionError(
-                f'{format_root(root.kind, root.ref, root.by_id)}/ is not a root this pipeline declares '
-                '(list it in the pipeline\'s "roots")'
+                f'{format_root(root.kind, root.ref, root.by_id)}/ leaves {NODE_STORAGE}: a node reaches only '
+                f'the {NODE_STORAGE} folder of its scope (name a scope word at most, first, as "@team/x")'
             )
-        return (root.kind, match.physical, rest)
+        if not engine_root:
+            raise PermissionError(f'a node has no {NODE_STORAGE} folder to resolve {normalized!r} in')
+        return ('own', engine_root, rest)
 
     account_info = ctx.account_info
     if account_info is None:
@@ -681,6 +823,10 @@ class FileHandle:
     context: Any = None
     bytes_written: int = 0
     closed: bool = False
+    # One operation at a time on the handle: a chunk write, its close (a commit), its discard and a teardown
+    # (Store._teardown_handle) never overlap, so a discard cannot strip a commit in flight nor a commit land a
+    # discarded write; whichever comes second finds the handle as the first left it
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False, compare=False)
 
 
 class FileStore:
@@ -717,7 +863,6 @@ class FileStore:
         client_id: str,
         ctx: RequestContext,
         root: 'Optional[str]' = None,
-        declared: 'tuple[DeclaredRoot, ...]' = (),
     ):
         """Bind this instance to its owning Store, account, and identity.
 
@@ -728,17 +873,14 @@ class FileStore:
             ctx: REQUIRED per-request identity (the handler's ctx, or
                  RequestContext.internal()/engine() for server subsystems) —
                  omission is a TypeError, not a silently-unauthorized store.
-            root: ENGINE contexts only — the storage anchor of the binding's
-                  owner (``storage_root_for``); every plain path a node's
-                  ``self.files`` speaks resolves relative to it (chroot
-                  semantics), so dev and deploy runs use identical
-                  node-level paths. Validated by ``validate_storage_root``;
-                  forbidden for other identities (their anchor is their own
-                  namespace).
-            declared: ENGINE contexts only — the roots the binding's pipeline
-                  declared, resolved through its owner (``declared_roots``):
-                  the team and org paths ``self.files`` admits beyond the anchor.
+            root: ENGINE contexts only, and required there — the
+                  ``.node-storage`` folder of the scope the binding resolved
+                  (``node_storage_root``); every path a node's ``self.files``
+                  speaks resolves relative to it (chroot semantics).
+                  Validated by ``validate_storage_root``; forbidden for other
+                  identities (their anchor is their own namespace).
         """
+        # Step 1: the account id that anchors plain paths, one path-safe segment
         if not client_id:
             raise ValueError('client_id is required')
         if '/' in client_id or '\\' in client_id:
@@ -747,18 +889,22 @@ class FileStore:
             raise ValueError('client_id must not be "." or ".."')
         if not isinstance(ctx, RequestContext):
             raise TypeError('ctx must be a RequestContext')
+
+        # Step 2: an engine context resolves inside its root and nowhere else,
+        # so it cannot be built without one; no other identity takes one
         if root is not None:
             if ctx.source != 'engine':
                 raise ValueError('storage root overrides exist for engine contexts only')
             root = validate_storage_root(root)
-        if declared and ctx.source != 'engine':
-            raise ValueError('declared roots exist for engine contexts only')
+        elif ctx.source == 'engine':
+            raise ValueError(f'an engine context needs its {NODE_STORAGE} root')
+
+        # Step 3: the shared backend and registries, and this view's identity
         self._owner = owner
         self._store: IStore = owner._store
         self._client_id = client_id
         self._ctx = ctx
         self._root = root
-        self._declared = tuple(declared)
 
     # Shared single-process guards live on the owning Store so every
     # FileStore instance — regardless of which user or identity constructed
@@ -829,20 +975,72 @@ class FileStore:
             Number of bytes written.
         """
         handle = self._get_handle(handle_id, FileHandleMode.WRITE)
-        written = await self._store.write_chunk(handle.path, handle.context, data)
-        handle.bytes_written += written
-        return written
+        async with handle.lock:
+            # Step 1: still open once it is this write's turn (a close, discard or teardown may have gone first)
+            self._check_still_open(handle)
+
+            # Step 2: the append, finished even if this caller is cancelled, so no close overtakes it
+            written = await run_to_end(self._store.write_chunk(handle.path, handle.context, data))
+            handle.bytes_written += written
+            return written
 
     async def close_write(self, handle_id: str) -> None:
-        """Close a write handle, committing the data."""
+        """
+        Close a write handle, committing the data.
+
+        Under the handle's lock (``FileHandle.lock``): a discard or teardown
+        that arrives during the commit waits for it and then finds the handle
+        closed. The commit runs to its end even when this caller is cancelled
+        (``run_to_end``), so the path's write lock is released only once the
+        backend is done: no later writer of the path can be overtaken by it.
+
+        Args:
+            handle_id: Handle returned by open_write.
+
+        Raises:
+            StorageError: If the handle is unknown, already closed or discarded, a read handle or
+                another connection's, or the commit fails.
+        """
         handle = self._get_handle(handle_id, FileHandleMode.WRITE)
-        try:
-            await self._store.close_write(handle.path, handle.context)
-        except StorageError as e:
-            # Enrich the error with bytes-written so callers can assess damage
-            raise StorageError(f'Close failed after {handle.bytes_written} bytes; file state indeterminate: {e}') from e
-        finally:
-            self._release_handle(handle)
+        async with handle.lock:
+            self._check_still_open(handle)
+            try:
+                await run_to_end(self._store.close_write(handle.path, handle.context))
+            except StorageError as e:
+                # Enrich the error with bytes-written so callers can assess damage
+                raise StorageError(
+                    f'Close failed after {handle.bytes_written} bytes; file state indeterminate: {e}'
+                ) from e
+            finally:
+                self._release_handle(handle)
+
+    async def discard_write(self, handle_id: str) -> None:
+        """
+        Close a write handle WITHOUT committing it: the file keeps the content it had before the open.
+
+        For a writer whose source failed partway: what it wrote so far never
+        reaches the file (``IStore.discard_write``). The handle is checked as
+        ``close_write`` checks it (a write handle, of this context's
+        connection), and is released, with its write lock, whatever the
+        backend answers. Under the handle's lock, as ``close_write``: a
+        discard that arrives during a commit waits for it and is then refused
+        (the handle is closed), and the discard runs to its end even when this
+        caller is cancelled.
+
+        Args:
+            handle_id: Handle returned by open_write.
+
+        Raises:
+            StorageError: If the handle is unknown, already closed or discarded, a read handle or
+                another connection's, or the backend cannot clean up (the file is untouched either way).
+        """
+        handle = self._get_handle(handle_id, FileHandleMode.WRITE)
+        async with handle.lock:
+            self._check_still_open(handle)
+            try:
+                await run_to_end(self._store.discard_write(handle.path, handle.context))
+            finally:
+                self._release_handle(handle)
 
     # =========================================================================
     # Handle-Based Read Operations
@@ -980,6 +1178,43 @@ class FileStore:
             await self._force_close_handle(handle_id)
             raise
 
+    async def put_bytes(self, path: str, data: bytes) -> int:
+        """
+        Write bytes to a file in ONE operation.
+
+        The bytes twin of :meth:`put_json`, for the same reason: the handle
+        API that :meth:`write` uses leaves a committable handle while the
+        write is in flight, and a write CANCELLED there (a bounded stop) is
+        still committed later with whatever it had written. One request, one
+        backend write (``IStore.write_object``): it lands whole or not at
+        all. A cancel does not stop a request already sent: it may land after
+        the caller gave up (the filesystem store's write runs to its end in
+        a worker thread). Its callers write one path one at a time under the
+        caller's own lock (the run log's writer), so an older write landing
+        after a newer one does not arise there.
+
+        Args:
+            path: Relative path within the account store.
+            data: The file's whole content.
+
+        Returns:
+            Number of bytes written.
+
+        Raises:
+            StorageError: If the file is already open for writing, or the write fails.
+        """
+        full_path = self._full_path(path)
+        if full_path in self._write_locks:
+            raise StorageError(f'File already open for writing: {path}')
+        self._write_locks.add(full_path)
+        try:
+            # The bytes as given, so what read() returns through the handle
+            # API is exactly them, on every backend (IStore.write_object)
+            await self._store.write_object(full_path, data)
+        finally:
+            self._write_locks.discard(full_path)
+        return len(data)
+
     async def put_json(self, path: str, value: Any) -> int:
         """
         Write a JSON value to a file in ONE operation.
@@ -1012,6 +1247,71 @@ class FileStore:
             StorageError: If the value is not serialisable, exceeds
                 MAX_CHUNK_SIZE, or the write fails.
         """
+        # The document's bytes, refused before any write when the value cannot be stored whole
+        payload = self._json_payload(path, value)
+
+        # Go through the raw store operation, not self.write(): the handle
+        # API registers a committable handle that disconnect cleanup would
+        # commit mid-write — the exact window this method exists to close.
+        # The shared write lock is held for the whole backend write.
+        full_path = self._full_path(path)
+        if full_path in self._write_locks:
+            raise StorageError(f'File already open for writing: {path}')
+        self._write_locks.add(full_path)
+        try:
+            # write_object stores the payload's bytes as given, which get_json reads back through the handle API;
+            # write_bytes may not (on Azure it re-encodes them as UTF-8 text, R447). The payload is ASCII today
+            # (json.dumps escapes the rest), so this keeps it right whatever the document holds
+            await self._store.write_object(full_path, payload)
+        finally:
+            self._write_locks.discard(full_path)
+        return len(payload)
+
+    async def create_json(self, path: str, value: Any) -> bool:
+        """
+        Create a JSON document only when no file is at ``path``, atomically.
+
+        Of any number of concurrent calls for one path, from any number of
+        servers sharing the backend, exactly one creates the document and the
+        others leave it as it is: the backend's own create-if-absent primitive
+        decides (``IStore.write_bytes_if_absent``), so a value proposed by
+        several callers at once settles on one. A reader sees no document or
+        the whole of it. A caller that needs the stored value reads it back
+        after a False.
+
+        Args:
+            path: Relative path within the account store.
+            value: Any JSON-serialisable value.
+
+        Returns:
+            True when this call created the document; False when a file was already there.
+
+        Raises:
+            StorageError: If the value is not serialisable, exceeds
+                MAX_CHUNK_SIZE, the path is open for writing here, or the
+                write fails.
+        """
+        # 1. The document, bounded as put_json's is
+        payload = self._json_payload(path, value)
+
+        # 2. The single-process write lock, as put_json holds it, then the backend's atomic create
+        full_path = self._full_path(path)
+        if full_path in self._write_locks:
+            raise StorageError(f'File already open for writing: {path}')
+        self._write_locks.add(full_path)
+        try:
+            return await self._store.write_bytes_if_absent(full_path, payload)
+        finally:
+            self._write_locks.discard(full_path)
+
+    @staticmethod
+    def _json_payload(path: str, value: Any) -> bytes:
+        """
+        The bytes a JSON document is stored as, bounded so one channel message carries it whole.
+
+        Raises:
+            StorageError: If the value is not serialisable or exceeds MAX_CHUNK_SIZE.
+        """
         try:
             # allow_nan=False: NaN/Infinity would serialize to text the
             # browser's JSON.parse rejects, making the file unreadable.
@@ -1023,20 +1323,7 @@ class FileStore:
         # same chunk ceiling a single fs_write is.
         if len(payload) > MAX_CHUNK_SIZE:
             raise StorageError(f'JSON payload for {path} exceeds {MAX_CHUNK_SIZE} bytes; use the streaming handle API')
-
-        # Go through the raw store operation, not self.write(): the handle
-        # API registers a committable handle that disconnect cleanup would
-        # commit mid-write — the exact window this method exists to close.
-        # The shared write lock is held for the whole backend write.
-        full_path = self._full_path(path)
-        if full_path in self._write_locks:
-            raise StorageError(f'File already open for writing: {path}')
-        self._write_locks.add(full_path)
-        try:
-            await self._store.write_bytes(full_path, payload)
-        finally:
-            self._write_locks.discard(full_path)
-        return len(payload)
+        return payload
 
     async def get_json(self, path: str) -> Any:
         """
@@ -1078,16 +1365,20 @@ class FileStore:
             raise StorageError(f'Cannot delete file while it is open for writing: {path}')
         await self._store.delete_file(full_path)
 
-    async def list_dir(self, path: str = '') -> dict:
+    async def list_dir(self, path: str = '', *, with_info: bool = True) -> dict:
         """
         List immediate children of a directory.
 
         Args:
             path: Relative directory path (default: account root).
+            with_info: False lists names and types only, without the one
+                stat per file that ``size`` and ``modified`` cost (a caller
+                that matches names in a directory of many files).
 
         Returns:
             Dict with keys: entries (list of {name, type, size?, modified?}), count.
-            File entries include size (bytes) and modified (epoch timestamp).
+            File entries include size (bytes) and modified (epoch timestamp)
+            unless ``with_info`` is False.
         """
         prefix = self._full_path(path)
         if not prefix.endswith('/'):
@@ -1121,7 +1412,7 @@ class FileStore:
         for name in sorted(entries_map):
             meta = entries_map[name]
             entry: dict = {'name': name, 'type': meta['type']}
-            if meta['type'] == 'file':
+            if meta['type'] == 'file' and with_info:
                 try:
                     file_info = await self._store.get_file_info(meta['full_path'])
                     entry['size'] = file_info['size']
@@ -1187,7 +1478,9 @@ class FileStore:
         # so 'kb/' would also list 'kbx/...' and the loop below would delete it
         # (and _full_path normalizes the separator away too, so it is restored)
         directory = full_prefix.rstrip('/') + '/'
-        all_files = [f for f in await self._store.list_files(full_prefix) if f.startswith(directory)]
+        # Every stored file, the store's own temporaries included: one a crash
+        # left must go with the folder, not keep it alive
+        all_files = [f for f in await self._store.list_stored_files(full_prefix) if f.startswith(directory)]
 
         # Ignore the dirmarker sentinel when checking emptiness
         non_marker = [f for f in all_files if not f.endswith('/' + DIR_MARKER)]
@@ -1244,7 +1537,9 @@ class FileStore:
         # Listing a prefix also returns the file at that path; counting it would send every
         # plain file down the directory branch. Same test stat() uses.
         dir_prefix = old_full.rstrip('/') + '/'
-        listed = await self._store.list_files(dir_prefix)
+        # Every stored file, the store's own temporaries included: one a crash
+        # left moves with the folder instead of keeping the old one alive
+        listed = await self._store.list_stored_files(dir_prefix)
         all_files = [f for f in listed if f != old_full and f.startswith(dir_prefix)]
 
         # stat()'s 'both': neither branch covers it, and the directory one would move the
@@ -1363,6 +1658,17 @@ class FileStore:
         if handle.connection_id != self._ctx.conn_id:
             raise StorageError('Handle belongs to another connection')
         return handle
+
+    @staticmethod
+    def _check_still_open(handle: FileHandle) -> None:
+        """
+        Refuse an operation that waited for the handle's lock while another one closed or discarded the handle.
+
+        Raises:
+            StorageError: The handle was closed meanwhile (the words ``_get_handle`` uses).
+        """
+        if handle.closed:
+            raise StorageError(f'Handle already closed: {handle.handle_id}')
 
     def _release_handle(self, handle: FileHandle) -> None:
         """Remove a handle from the registry and release any write lock."""
@@ -1504,9 +1810,7 @@ class FileStore:
         validated = self._validate_path(path)
         # resolve_scope hands back the kind it parsed — no second parse; the
         # scope-root guards key off (kind, rest).
-        kind, scope_root, rest = resolve_scope(
-            self._ctx, self._client_id, validated, engine_root=self._root, declared=self._declared
-        )
+        kind, scope_root, rest = resolve_scope(self._ctx, self._client_id, validated, engine_root=self._root)
         full = f'{scope_root}/{rest}' if rest else scope_root
         return full, kind, rest
 

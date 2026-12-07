@@ -15,7 +15,6 @@ named from is a hand-driven stand-in.
 from __future__ import annotations
 
 import sys
-import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -29,13 +28,16 @@ from test.framework.replicas import Owner, ReplicaServer
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent / 'src' / 'nodes' / 'tool_http_request'))
 
 import rate_limiter  # noqa: E402
-from rate_limiter import RateLimitError, RateLimits, StateRateLimiter  # noqa: E402
+from rate_limiter import ANY_URL, RateLimitError, RateLimits, StateRateLimiter, limiter_id  # noqa: E402
 
 ALICE = Owner(orgId='org-a', userId='alice')
 BOB = Owner(orgId='org-a', userId='bob')
 
-#: The component id the pipeline gives the node; the server keys its state by it.
-NODE_ID = 'http_1'
+#: The limiter the tests count under: one whitelist's name.
+LIMITER = limiter_id([r'^https://api\.example\.com/'])
+
+#: The state key of the limiter's in-flight slots.
+INFLIGHT = f'tool_http_request.{LIMITER}.inflight'
 
 
 class _Clock:
@@ -70,21 +72,15 @@ def server():
 
 @contextmanager
 def _binding(server, owner=ALICE, engine=None):
-    """One binding's state door for the node, admitted for the duration of the block (on ``engine``, else a new one)."""
-    engine = engine or server.engine()
-    binding = uuid.uuid4().hex
-    server.admit(engine, binding, owner)
-    token = server.serving(engine)
-    try:
-        yield NodeState(binding, NODE_ID)
-    finally:
-        server.done(token)
-        server.end(engine, binding)
+    """One binding's state door (its caller's own scope), admitted for the block (on ``engine``, else a new one)."""
+    # The server admits the binding with the control's own user as its caller
+    with server.binding(owner, engine=engine) as binding:
+        yield NodeState(binding)
 
 
-def _limiter(state, per_second=100, per_minute=1000, concurrent=10):
-    """A limiter over ``state`` with the given limits."""
-    return StateRateLimiter(state, RateLimits(per_second, per_minute, concurrent))
+def _limiter(state, per_second=100, per_minute=1000, concurrent=10, limiter=LIMITER):
+    """A limiter over ``state`` with the given limits, counting under ``limiter``."""
+    return StateRateLimiter(state, RateLimits(per_second, per_minute, concurrent), limiter)
 
 
 def test_requests_within_the_limits_are_admitted(server, clock):
@@ -128,14 +124,15 @@ def test_the_in_flight_count_caps_concurrent_requests(server, clock):
 
 
 def test_a_refused_request_gives_back_what_it_took(server, clock):
+    """A request one limit refuses gives back the slot and the window it took from the others."""
     with _binding(server) as state:
         limiter = _limiter(state, per_second=5, per_minute=1, concurrent=1)
         limiter.release(limiter.acquire())
         # Refused by the minute: the second window and the in-flight slot are given back
         with pytest.raises(RateLimitError, match='per minute'):
             limiter.acquire()
-        assert state.get('inflight') == {}
-        assert state.get(f'second:{int(clock.now)}') == 1
+        assert state.get(INFLIGHT) == {}
+        assert state.get(f'tool_http_request.{LIMITER}.second:{int(clock.now)}') == 1
         clock.advance(60)
         limiter.release(limiter.acquire())
 
@@ -158,8 +155,9 @@ class _FailingWindow:
     """A state door whose increments of one window fail as the store would (a full store, a lost channel)."""
 
     def __init__(self, state, window: str):
+        """Wrap ``state``; increments of the limiter's ``window`` counters fail."""
         self._state = state
-        self._window = window
+        self._window = f'tool_http_request.{LIMITER}.{window}'
 
     def __getattr__(self, name):
         return getattr(self._state, name)
@@ -172,12 +170,13 @@ class _FailingWindow:
 
 @pytest.mark.parametrize('window', ['second:', 'minute:'])
 def test_a_failing_window_gives_back_what_was_taken(server, clock, window):
+    """A window the state store fails gives back the slot and the windows already counted."""
     with _binding(server) as state:
         with pytest.raises(RuntimeError, match='the store is full'):
             _limiter(_FailingWindow(state, window), concurrent=1).acquire()
         # The slot and the second window are given back: the next request is admitted
-        assert state.get('inflight') == {}
-        assert not state.get(f'second:{int(clock.now)}')
+        assert state.get(INFLIGHT) == {}
+        assert not state.get(f'tool_http_request.{LIMITER}.second:{int(clock.now)}')
         limiter = _limiter(state, per_second=1, concurrent=1)
         limiter.release(limiter.acquire())
 
@@ -232,3 +231,36 @@ def test_another_owner_has_limits_of_its_own(server, clock):
         with pytest.raises(RateLimitError):
             _limiter(alice, per_second=1).acquire()
         _limiter(bob, per_second=1).acquire()
+
+
+def test_a_limiter_is_named_by_the_whitelist_it_limits():
+    """A limiter is named by its whitelist, whatever the order and repetition of its patterns."""
+    # The order and repetition of the patterns do not matter; another pattern is another limiter
+    one = limiter_id([r'^https://a\.example/', r'^https://b\.example/'])
+    assert one == limiter_id([r'^https://b\.example/', r'^https://a\.example/', r'^https://a\.example/'])
+    assert one != limiter_id([r'^https://a\.example/'])
+    assert len(one) == 16
+    assert limiter_id([]) == limiter_id(['']) == ANY_URL
+
+
+def test_two_pipelines_reaching_one_whitelist_share_its_limits(server, clock):
+    """Two pipelines of one caller reaching one whitelist count against one limiter."""
+    # Two controls of one caller (two pipelines, two node ids): one whitelist is one limiter
+    chat = Owner(orgId='org-a', userId='alice', address='acme.chat.webhook')
+    support = Owner(orgId='org-a', userId='alice', address='acme.support.webhook')
+    engine = server.engine()
+    with _binding(server, chat, engine) as first, _binding(server, support, engine) as second:
+        _limiter(first, per_second=2).acquire()
+        _limiter(second, per_second=2).acquire()
+        with pytest.raises(RateLimitError, match='per second'):
+            _limiter(first, per_second=2).acquire()
+
+
+def test_another_whitelist_counts_apart(server, clock):
+    """A node with another whitelist counts against a limiter of its own."""
+    # One caller, one binding, two limiters: the other API's budget is untouched
+    with _binding(server) as state:
+        _limiter(state, per_second=1).acquire()
+        with pytest.raises(RateLimitError, match='per second'):
+            _limiter(state, per_second=1).acquire()
+        _limiter(state, per_second=1, limiter=limiter_id([r'^https://other\.example/'])).acquire()

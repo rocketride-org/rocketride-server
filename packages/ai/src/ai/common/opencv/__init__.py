@@ -16,17 +16,18 @@ Usage:
     # Now use cv2 as normal
     image = cv2.imread('image.png')
 
-Import this BEFORE modules that use opencv internally (img2table, easyocr, etc.)
-to ensure the correct version is installed first.
-
 IMPORTANT: All four opencv PyPI packages (opencv-python, opencv-python-headless,
-opencv-contrib-python, opencv-contrib-python-headless) share the same cv2 namespace.
-Only one can be active at a time: whichever was installed last owns the cv2
-folder, while every one keeps its own install record, so the installer can
-report the contrib pin satisfied while a plain build's files are the ones in
-place. This module therefore checks the imported cv2 itself and refuses one that
-lacks the contrib function OCR table extraction calls, naming the command that
-reinstalls the contrib build over it.
+opencv-contrib-python, opencv-contrib-python-headless) share the same cv2 folder,
+and each keeps its own install record, so two of them installed together leave
+one wheel's binary under another's record. The engine therefore lets exactly one
+of them exist: depends.py excludes the other three from every resolve, whatever
+package names them as a dependency, and this module installs opencv-contrib-python,
+the superset of all four. The order in which a node installs its own requirements
+and imports this module does not matter.
+
+The imported cv2 is still checked for the contrib function OCR table extraction
+calls, so an install that was mixed before the exclusion existed is refused by
+name instead of failing on the first page.
 """
 
 import importlib
@@ -36,12 +37,8 @@ import sys
 
 from depends import depends
 
-# Install the modules that are subsets
-requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements_1.txt'
-depends(requirements)
-
-# Now, install the full module which contains everything
-requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements_2.txt'
+# Install the one opencv wheel the engine allows; the installer excludes the other three
+requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt'
 depends(requirements)
 
 # Import cv2
@@ -142,7 +139,7 @@ def _verify(module, requirement: str) -> None:
 
 
 # The import fails here, with the repair, rather than on the first page OCR extracts tables from;
-# the pin is requirements_2.txt's, the contrib wheel this module installs last
+# the pin is requirements.txt's, the contrib wheel this module installs
 _verify(cv2, _pinned_requirement(requirements))
 
 __all__ = ['cv2']

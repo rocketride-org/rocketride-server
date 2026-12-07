@@ -39,7 +39,7 @@ def test_embedding_image_create_embedding():
     pil_image = Image.fromarray(arr)
 
     # Use the same embedding class the node uses
-    from nodes.embedding_image.embedding import Embedding
+    from ai.common.models import ImageEmbedding as Embedding
 
     # The model the default profile pins in services.json
     embedding_driver = Embedding('openai/clip-vit-base-patch16')

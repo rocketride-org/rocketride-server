@@ -152,7 +152,8 @@ export enum EVENT_TYPE {
  * Action Types:
  * - 'running': Lists all currently running tasks for the client's API key
  * - 'begin': Notifies that a new task has started execution
- * - 'end': Notifies that a task has completed or terminated
+ * - 'end': Notifies that a task has completed or terminated (`reason: 'restart'`
+ *   when a restart moved its control off its engine)
  *
  * Event Flow:
  * 1. Client subscribes to EVENT_TYPE.TASK
@@ -189,6 +190,13 @@ interface TaskRunningEntry {
 	projectId: string;
 	/** Source component entry point. */
 	source: string;
+	/**
+	 * The control the row is about (its registry key, the `token` its calls
+	 * send): the `controlId` its later `begin`, `end` and `restart` carry, so
+	 * a list seeded from the snapshot keeps up with them. Absent from a server
+	 * that predates it.
+	 */
+	controlId?: string;
 }
 
 /** Snapshot of all active tasks, sent on initial subscription. */
@@ -206,6 +214,12 @@ interface TaskEventBegin {
 	projectId: string;
 	/** Source component identifier. */
 	source: string;
+	/**
+	 * The control whose run began: one copy is sent per receiving control,
+	 * stamped with it. Key a list of running controls by it, since one
+	 * `projectId` + `source` can have several live controls at once.
+	 */
+	controlId?: string;
 }
 
 /** A task has completed or been terminated. */
@@ -217,9 +231,25 @@ interface TaskEventEnd {
 	projectId: string;
 	/** Source component identifier. */
 	source: string;
+	/**
+	 * Why the run ended, when the server says. `'restart'` when a restart
+	 * moved the control off its engine: its run ended, its status reads
+	 * stopped with `awaitingRequestAfterRestart`, and its next request sends
+	 * `begin` as any engine start does. An engine that stopped for a reason
+	 * names it too (`'user'`, `'ttl'`, and `'restart'` when a restart let its
+	 * last hold go). Absent when the run ended on its own.
+	 */
+	reason?: string;
+	/** The control whose run ended: drop the running entry it names, whatever the reason. */
+	controlId?: string;
 }
 
-/** A task has been restarted. */
+/**
+ * A restart put a new spec on a control that runs on: it stays on the engine
+ * it was running on, so its run goes on, now with the new spec. A restart
+ * that moves the control to another engine sends `end` (reason `'restart'`)
+ * instead, and its next request sends `begin`.
+ */
 interface TaskEventRestart {
 	action: 'restart';
 	/** Display name of the task. */
@@ -228,6 +258,8 @@ interface TaskEventRestart {
 	projectId: string;
 	/** Source component identifier. */
 	source: string;
+	/** The control that was restarted. */
+	controlId?: string;
 }
 
 /** Discriminated union of all apaevt_task event body shapes. */

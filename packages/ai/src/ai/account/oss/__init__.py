@@ -424,6 +424,7 @@ class Account(AccountBase):
             SYSTEM_ACTOR,
             bundle_digest,
             load_manifest_entries,
+            manifest_changed,
             public_serves_user_deploy,
             seed_manifest_app,
         )
@@ -450,9 +451,11 @@ class Account(AccountBase):
                         force = True
                     else:
                         metadata = seeds[0].get('metadata') if isinstance(seeds[0].get('metadata'), dict) else {}
-                        stored = ((metadata or {}).get('manifest') or {}).get('version')
-                        shipped = entry.get('version')
-                        version_moved = bool(shipped) and str(stored or '') != str(shipped)
+                        # The manifest trigger: the build wrote a manifest that
+                        # differs from the seeded one (a version bump, and also an
+                        # app turned free, repriced or renamed, which changes no
+                        # bundle file)
+                        manifest_moved = manifest_changed(metadata, entry)
                         # The digest trigger: an upgrade that rebuilt the
                         # bundle without bumping the manifest version must
                         # still march. No local bundle = nothing to compare
@@ -461,7 +464,7 @@ class Account(AccountBase):
                         build = metadata.get('build') if isinstance(metadata.get('build'), dict) else {}
                         local = bundle_digest(str(app_id))
                         digest_changed = local is not None and build.get('bundleSha256') != local
-                        if version_moved or digest_changed:
+                        if manifest_moved or digest_changed:
                             # Neither trigger may repoint a public rung that
                             # serves someone's deliberate deploy (the same
                             # guard bundle_changed honors).
@@ -578,7 +581,7 @@ class Account(AccountBase):
     # audit() is inherited from AccountBase as a no-op — OSS has no database.
 
     # resolve_db_dsn is inherited from AccountBase: env-gated broker call
-    # (ROCKETRIDE_DB_BROKER_URL/_TOKEN); raises NotImplementedError when
+    # (RR_DB_BROKER_URL/_TOKEN); raises NotImplementedError when
     # the environment is not configured — the open-source default.
 
     # =========================================================================

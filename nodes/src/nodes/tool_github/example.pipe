@@ -57,7 +57,6 @@
       "config": {
         "profile": "claude-sonnet-4-6",
         "claude-sonnet-4-6": {
-          "apikey": "${ROCKETRIDE_ANTHROPIC_KEY}"
         },
         "parameters": {}
       },
@@ -86,7 +85,6 @@
       "name": "GitHub",
       "config": {
         "type": "tool_github",
-        "token": "${ROCKETRIDE_GITHUB_TOKEN}",
         "defaultRepo": "rocketride-org/rocketride-server",
         "readOnly": true
       },

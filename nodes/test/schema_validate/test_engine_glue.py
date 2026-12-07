@@ -29,8 +29,9 @@ The IGlobal is built on the real resolver (the engine's schema for
 capturing stand-in. Covered:
   - IGlobal.beginGlobal: schema errors for stale severities, the normalised
     validation settings, the blank-field and malformed-map refusals
-  - IInstance.writeAnswers/closing: the isJson() gate, pass-through of text,
-    validation of fact records, preventDefault + exactly-once emission
+  - IInstance.writeAnswers/flush: the isJson() gate, pass-through of text,
+    validation of fact records, preventDefault + exactly-once emission, a
+    flush that may run more than once, and close releasing an unflushed batch
 """
 
 import json
@@ -157,7 +158,7 @@ def test_beginglobal_refuses_a_malformed_map():
         _begin_call({'category_metric_map': 'not-an-object'})
 
 
-# --- IInstance.writeAnswers / closing ---------------------------------------
+# --- IInstance.writeAnswers / flush -----------------------------------------
 
 
 def test_text_answer_that_looks_like_json_stays_text():
@@ -166,7 +167,7 @@ def test_text_answer_that_looks_like_json_stays_text():
     inst, captured = _build_instance()
     inst.open(types.SimpleNamespace())
     inst.writeAnswers(_text_answer('{"a": 1}'))
-    inst.closing()
+    inst.flush()
     inst.close()
     assert len(captured.answers) == 1
     out = captured.answers[0]
@@ -178,7 +179,7 @@ def test_json_fact_is_validated_and_kept_json():
     inst, captured = _build_instance()
     inst.open(types.SimpleNamespace())
     inst.writeAnswers(_json_answer({'metric': 'Cost of goods sold', 'category': 'revenue'}))
-    inst.closing()
+    inst.flush()
     inst.close()
     out = captured.answers[0]
     assert out.expectJson is True
@@ -195,7 +196,7 @@ def test_json_lane_non_json_text_falls_back_to_text():
     a = FakeAnswer(expectJson=True)
     a.setAnswer('not json at all')
     inst.writeAnswers(a)
-    inst.closing()
+    inst.flush()
     inst.close()
     out = captured.answers[0]
     assert out.expectJson is False
@@ -207,13 +208,44 @@ def test_prevent_default_and_emit_exactly_once():
     inst.open(types.SimpleNamespace())
     inst.writeAnswers(_json_answer([{'metric': 'Net sales', 'category': 'revenue'}]))
     inst.writeAnswers(_text_answer('hello'))
-    # Nothing is emitted until closing.
+    # Nothing is emitted until the flush.
     assert captured.answers == []
     assert captured.prevented == 2
-    inst.closing()
+    inst.flush()
     inst.close()
     # Each received answer emitted exactly once, order preserved.
     assert len(captured.answers) == 2
     assert captured.answers[0].expectJson is True
     assert captured.answers[1].expectJson is False
     assert captured.answers[1].getText() == 'hello'
+
+
+def test_each_answer_goes_out_once_however_often_the_node_is_flushed():
+    """Two flushes in a row emit the collected answers once; a third emits only what arrived after them."""
+    inst, captured = _build_instance()
+    inst.open(types.SimpleNamespace())
+
+    # The first flush emits the answer; the second has nothing new and emits nothing
+    inst.writeAnswers(_text_answer('first'))
+    inst.flush()
+    inst.flush()
+    assert [answer.getText() for answer in captured.answers] == ['first']
+
+    # The node is ready for more: a later answer goes out alone on the next flush
+    assert inst.pending == []
+    inst.writeAnswers(_text_answer('second'))
+    inst.flush()
+    assert [answer.getText() for answer in captured.answers] == ['first', 'second']
+    inst.close()
+
+
+def test_close_drops_what_no_flush_emitted():
+    """A cancelled request skips the flush: close still drops the collected answers, and none goes out."""
+    inst, captured = _build_instance()
+    inst.open(types.SimpleNamespace())
+    inst.writeAnswers(_text_answer('never flushed'))
+
+    # No flush ran; close releases the batch
+    inst.close()
+    assert inst.pending is None
+    assert captured.answers == []

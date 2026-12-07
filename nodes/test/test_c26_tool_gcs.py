@@ -26,12 +26,13 @@
 The two-replica test of tool_gcs (plan 4.3, 5.7, section 12 B).
 
 A download used to be a temp file on one engine host, retained per process;
-it is now written to the control owner's file store (``self.files``) and the
-path of the most recent one is the node's state. The calls of one control
-alternate between two replicas: a download made on one is readable on the
-other, the next download (on either replica) deletes the previous one, and
-another owner's downloads never touch it. The bucket and the download cap are
-per-call params. Google Cloud Storage is a stand-in: nothing reaches Google.
+it is now written to the caller's ``.node-storage`` (``self.files``) and the
+path of the most recent one of a bucket and prefix is the caller's state. The
+calls of one control alternate between two replicas: a download made on one
+is readable on the other, the next download from the same bucket and prefix
+(on either replica) deletes the previous one, and another caller's downloads
+never touch it. The bucket and the download cap are per-call params. Google
+Cloud Storage is a stand-in: nothing reaches Google.
 """
 
 from __future__ import annotations
@@ -69,6 +70,8 @@ class _Blob:
         self.name = name
         self._data = OBJECTS[bucket].get(name)
         self.size = None
+        # The stand-in's objects have one version each, which the node reads through
+        self.generation = 1
 
     def reload(self):
         if self._data is None:
@@ -85,8 +88,12 @@ class _Bucket:
     def __init__(self, name: str):
         self.name = name
 
-    def blob(self, name: str) -> _Blob:
-        return _Blob(self.name, name)
+    def blob(self, name: str, generation=None) -> _Blob:
+        blob = _Blob(self.name, name)
+        if generation is not None:
+            # A handle of one generation, as the node reads through after sizing it
+            blob.reload()
+        return blob
 
     def list_blobs(self, prefix: str = '', max_results: int = 10):
         return [SimpleNamespace(name=name) for name in sorted(OBJECTS[self.name]) if name.startswith(prefix)][
@@ -97,7 +104,7 @@ class _Bucket:
 class _Client:
     """The storage client: local handles, no I/O at construction."""
 
-    def __init__(self, project=None, credentials=None):
+    def __init__(self, project=None, credentials=None, client_options=None, _http=None):
         self.project = project
 
     def bucket(self, name: str) -> _Bucket:
@@ -109,9 +116,11 @@ class _Client:
 
 @pytest.fixture(autouse=True)
 def stand_in_gcs(monkeypatch):
-    """Replace the storage library, the package install and the credential for every replica's import."""
+    """Replace the storage library and the package install, and give every replica's control its connection."""
     import google.cloud
-    import nodes.core.gcp_auth as gcp_auth
+    import rocketlib
+
+    from test._egress import egress_credential
 
     storage = ModuleType('google.cloud.storage')
     storage.Client = _Client
@@ -120,7 +129,10 @@ def stand_in_gcs(monkeypatch):
     depends = ModuleType('depends')
     depends.depends = lambda *args, **kwargs: None
     monkeypatch.setitem(sys.modules, 'depends', depends)
-    monkeypatch.setattr(gcp_auth, 'get_gcp_credentials', lambda cfg, scopes: (object(), 'project-1'))
+    # The node holds no key: ``self.server`` (a property of the engine's base class,
+    # which each replica's own IGlobal subclasses) hands it its connection at the proxy
+    server = SimpleNamespace(credential=lambda: egress_credential('http://127.0.0.1:9/h/google_storage'))
+    monkeypatch.setattr(rocketlib.IGlobalBase, 'server', server)
 
 
 # ==== Calls =========================================================================
@@ -146,11 +158,13 @@ def _download(owner, name, **params):
 
 
 def _listing(owner):
-    """One call listing the owner's downloads and reading each back."""
+    """One call listing the caller's downloads (the provider's folder of its .node-storage) and reading each back."""
 
     def invoke(instance):
-        entries = instance.files.list_dir('gcs').get('entries', [])
-        files = {entry['name']: instance.files.read(f'gcs/{entry["name"]}') for entry in entries}
+        """List the provider's folder, read each file, forward them (download ids blanked)."""
+        # Every download the folder holds, with its bytes
+        entries = instance.files.list_dir('tool_gcs').get('entries', [])
+        files = {entry['name']: instance.files.read(f'tool_gcs/{entry["name"]}') for entry in entries}
         instance.instance.writeText(_unnumbered(repr(sorted(files.items()))))
 
     return Call(owner=owner, invoke=invoke)
@@ -181,12 +195,14 @@ def test_the_bucket_settings_are_caller_only_params():
 # ==== Two replicas ================================================================
 
 
-def test_a_download_lands_in_the_owners_files_and_replaces_the_previous_one():
+def test_a_download_lands_in_the_callers_node_storage_and_replaces_the_previous_one():
+    """A download lands under tool_gcs/ in the caller's node storage and replaces the previous one."""
+    # Two downloads, each listed after it, played alternately on two replicas and on one
     calls = [_download(ALICE, 'a.txt'), _listing(ALICE), _download(ALICE, 'b.txt'), _listing(ALICE)]
     alternating, reference = _run(calls)
     assert alternating == reference
     texts = _texts(reference)
-    assert texts[0] == repr([('path', 'gcs/<id>-a.txt'), ('size', 5), ('success', True)])
+    assert texts[0] == repr([('path', 'tool_gcs/<id>-a.txt'), ('size', 5), ('success', True)])
     # The download is read back on the other replica
     assert texts[1] == repr([('<id>-a.txt', b'alpha')])
     assert texts[3] == repr([('<id>-b.txt', b'bravo')])
@@ -218,6 +234,17 @@ def test_the_bucket_and_the_cap_are_each_calls_own():
     texts = _texts(reference)
     assert 'exceeds' in texts[0] and 'maxDownloadBytes (10)' in texts[0]
     assert texts[2] == repr([('<id>-a.txt', b'other-alpha')])
+
+
+def test_each_bucket_keeps_its_own_most_recent_download():
+    """A download from another bucket replaces nothing: the record is per bucket and prefix."""
+    # The record is per bucket and prefix: a download from another bucket replaces nothing
+    calls = [_download(ALICE, 'a.txt'), _download(ALICE, 'a.txt', bucketName='other'), _listing(ALICE)]
+    alternating, reference = _run(calls)
+    # The two files sort by their random ids, so either order lists the same two downloads
+    both = [('<id>-a.txt', b'alpha'), ('<id>-a.txt', b'other-alpha')]
+    for outputs in (alternating, reference):
+        assert _texts(outputs)[2] in (repr(both), repr(both[::-1]))
 
 
 def test_another_owners_download_never_touches_mine():

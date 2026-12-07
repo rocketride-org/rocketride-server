@@ -22,8 +22,10 @@ import zlib
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 from rocketlib import AVI_ACTION
-from ai.common.avi.descriptor import build_stream_descriptor
+from rocketlib import engine as rocketlib_engine
+from ai.common.avi.descriptor import build_stream_descriptor, descriptor_to_payload
 
 NODES_SRC = Path(__file__).parent.parent.parent / 'src' / 'nodes'
 # Move to the front rather than "insert only if absent": another test dir already on
@@ -32,6 +34,7 @@ while str(NODES_SRC) in sys.path:
     sys.path.remove(str(NODES_SRC))
 sys.path.insert(0, str(NODES_SRC))
 
+import frame_grabber.IInstance as frame_grabber_module  # noqa: E402
 from frame_grabber.IInstance import IInstance  # noqa: E402
 
 
@@ -170,6 +173,7 @@ def test_the_table_lane_numbers_frames_the_same_way():
     is the one output a person reads directly — the duplicate rows are visible and
     nothing in them says which video they came from.
     """
+    # Two videos of one object, each reporting positions 0 and 1
     inst = _instance(listeners=('table',))
 
     for frame_number in (0, 1):
@@ -179,8 +183,184 @@ def test_the_table_lane_numbers_frames_the_same_way():
 
     assert [row[0] for row in inst._start_times] == [0, 1, 2, 3]
 
+    # The object's flush tables them once
+    inst.flush()
+    assert len(inst.instance.tables) == 1, 'the table is emitted once, as the object is flushed'
+
+
+def _frames(table: str) -> list:
+    """The Frame column of a markdown table the node wrote."""
+    return [line.split('|')[1].strip() for line in table.splitlines()[2:]]
+
+
+def test_each_flush_tables_only_the_frames_since_the_previous_one():
+    """Two flushes in a row write one table; frames after them make a second, their numbers running on."""
+    inst = _instance(listeners=('table',))
+
+    # The first flush tables the first two frames; the second has nothing new
+    for frame_number in (0, 1):
+        inst._frame_callback(_png(), frame_number, 0.0)
+    inst.flush()
+    inst.flush()
+    assert len(inst.instance.tables) == 1
+
+    # A later frame is its own table, its number following the first table's
+    inst._frame_callback(_png(), 2, 0.0)
+    inst.flush()
+    assert [_frames(table) for table in inst.instance.tables] == [['0', '1'], ['2']]
+
+
+def test_close_writes_no_table():
+    """A close releases: after a flush nothing is left, and frames that came after the flush are reported, not tabled."""
+    # A flushed object: close has nothing left to write
+    inst = _instance(listeners=('table',))
+    inst._frame_callback(_png(), 0, 0.0)
+    inst.flush()
     inst.close()
-    assert len(inst.instance.tables) == 1, 'the table is emitted once, as the object closes'
+    assert len(inst.instance.tables) == 1
+
+    # A frame extracted after the last flush (its stream ended only in close) is dropped from the table
+    inst.open(None)
+    inst._frame_callback(_png(), 0, 0.0)
+    inst.close()
+    assert len(inst.instance.tables) == 1 and inst._start_times == []
+
+
+class _Reader:
+    """Stand-in for the frame extractor: a video stream yields its one frame when it ends, as ffmpeg's does."""
+
+    def __init__(self, inst):
+        """Feed frames back to ``inst``, as the extractor's callback does.
+
+        Args:
+            inst: The frame_grabber node.
+        """
+        self._inst = inst
+
+    def writeAVI(self, action, mime, buffer):  # noqa: N802 (extractor method name)
+        """Hand back one frame when the stream ends; take everything else silently.
+
+        Args:
+            action: The AVI action.
+            mime: The stream's MIME type.
+            buffer: The payload.
+        """
+        # ffmpeg sees end of input at END and flushes the frame it decoded
+        if action == AVI_ACTION.END:
+            self._inst._frame_callback(_png(), 0, 0.0)
+
+
+def _unended_video(inst, data: bytes, size: int) -> None:
+    """A video stream declaring ``size`` bytes that carries ``data`` and whose producer sends no END.
+
+    Args:
+        inst: The frame_grabber node.
+        data: The bytes the stream carries.
+        size: The byte count its BEGIN declares.
+    """
+    # The BEGIN carries the engine's stream descriptor with the declared size; then the bytes, and no END
+    descriptor = build_stream_descriptor(
+        None,
+        'video',
+        objectId='v1',
+        parent='/inbox/clip.mp4',
+        permissionId=0,
+        signature='s',
+        nodeId='n',
+        source_mime='video/mp4',
+        size=size,
+        stream_index=0,
+    )
+    inst.writeVideo(AVI_ACTION.BEGIN, 'video/mp4', descriptor_to_payload(descriptor))
+    inst.writeVideo(AVI_ACTION.WRITE, 'video/mp4', data)
+
+
+@pytest.fixture
+def warned(monkeypatch):
+    """Every warning written: the base's (through rocketlib.engine) and the node's own, in order."""
+    # The base imports its warning per call from rocketlib.engine; the node imported its own by name
+    seen = []
+    monkeypatch.setattr(rocketlib_engine, 'warning', seen.append)
+    monkeypatch.setattr(frame_grabber_module, 'warning', seen.append)
+    return seen
+
+
+def _table_node():
+    """A frame_grabber node with a table listener and the reader stand-in."""
+    # Only the table lane is wired: it is the output flush writes
+    inst = _instance(listeners=('table',))
+    inst._reader = _Reader(inst)
+    return inst
+
+
+def test_a_whole_video_whose_end_never_came_is_in_the_flushs_table(warned):
+    """The base ends a byte-complete video stream before the flush, so its frames are in the table."""
+    # Every declared byte arrived and the producer sent no END
+    inst = _table_node()
+    _unended_video(inst, b'ABCD', 4)
+
+    # The flush tables the frame; the close has nothing left to report
+    inst.flush()
+    inst.close()
+    assert [_frames(table) for table in inst.instance.tables] == [['0']]
+    assert warned == []
+
+
+def test_a_second_flush_does_not_end_the_video_again(warned):
+    """The first flush ends the stream; the second finds no new frame and writes no second table."""
+    # A whole video with no END, flushed twice
+    inst = _table_node()
+    _unended_video(inst, b'ABCD', 4)
+    inst.flush()
+    inst.flush()
+
+    # One table of the one frame
+    assert [_frames(table) for table in inst.instance.tables] == [['0']]
+    assert warned == []
+
+
+def test_a_video_still_arriving_at_flush_is_left_alone_and_reported_at_close(warned):
+    """Short of its declared size at flush: not ended, no table; the close reports the stream and tables nothing."""
+    # Four of eight declared bytes when the object is flushed
+    inst = _table_node()
+    _unended_video(inst, b'ABCD', 8)
+    inst.flush()
+    assert (inst.instance.tables, warned) == ([], [])
+
+    # The close is the backstop: the base reports the stream as lost, and no frame came of it
+    inst.close()
+    assert inst.instance.tables == []
+    assert len(warned) == 1 and 'declared=8' in warned[0] and 'written=4' in warned[0]
+
+
+def test_a_video_that_completes_after_the_last_flush_is_reported_by_close(warned):
+    """The case the close guard still covers: a stream whole only after the last flush, ended as the object closes."""
+    # Short at the last flush, whole after it
+    inst = _table_node()
+    _unended_video(inst, b'ABCD', 8)
+    inst.flush()
+    inst.writeVideo(AVI_ACTION.WRITE, 'video/mp4', b'EFGH')
+
+    # The close ends it; its frame is reported, not tabled
+    inst.close()
+    assert inst.instance.tables == []
+    assert len(warned) == 1 and 'after the last flush' in warned[0]
+    assert inst._start_times == []
+
+
+def test_a_failed_objects_whole_video_is_not_tabled(warned):
+    """A failed object publishes nothing at flush; the close reports the stream it held back, with that reason."""
+    # A whole video with no END, on an object that failed
+    inst = _table_node()
+    inst.instance.currentObject.objectFailed = True
+    _unended_video(inst, b'ABCD', 4)
+    inst.flush()
+    assert (inst.instance.tables, warned) == ([], [])
+
+    # The close says why, and still tables nothing
+    inst.close()
+    assert inst.instance.tables == []
+    assert len(warned) == 1 and 'its object failed' in warned[0]
 
 
 def test_the_true_position_in_the_video_is_kept():
@@ -227,3 +407,36 @@ def test_frames_are_counted_with_only_the_image_lane_wired():
 
     assert inst.instance.docs == []
     assert _begin_names(inst) == ['clip.frame0.png', 'clip.frame1.png', 'clip.frame2.png', 'clip.frame3.png']
+
+
+# ---------------------------------------------------------------------------
+# A frame decoded after the call ended (R325)
+# ---------------------------------------------------------------------------
+
+
+class _Decoder:
+    """Stand-in for the extractor: counts the calls that end its decoding."""
+
+    def __init__(self):
+        self.ended = 0
+
+    def end_decoding(self):
+        self.ended += 1
+
+
+def test_end_instance_ends_the_decoder_and_a_late_frame_reaches_no_caller():
+    """
+    A stream whose END never came leaves ffmpeg decoding after the call; endInstance ends it.
+
+    A frame the data thread still delivers afterwards writes nothing: the
+    instance's pipe may already serve another caller.
+    """
+    inst = _instance()
+    decoder = _Decoder()
+    inst._reader = decoder
+
+    inst.endInstance()
+    assert decoder.ended == 1 and inst._reader is None
+
+    inst._frame_callback(_png(), 0, 0.0)
+    assert (inst.instance.docs, inst.instance.images, inst.instance.tables) == ([], [], [])

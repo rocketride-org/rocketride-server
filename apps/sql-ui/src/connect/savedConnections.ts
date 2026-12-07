@@ -27,17 +27,19 @@
 // A saved connection is one of two records:
 //  - 'pipeline': bound to a database node DISCOVERED inside a user pipeline —
 //    usable only while that pipeline runs.
-//  - 'direct': owns a full node config captured from the services catalog —
-//    always openable; the resolver materialises a temporary tool pipeline on
-//    demand (see resolver.ts).
+//  - 'direct': owns its node config (the database, table and execution
+//    settings) and names the keyring connection the node logs in with
+//    (`connectionId`); the resolver materialises a temporary tool pipeline on
+//    demand and chooses that connection for its node first (see resolver.ts).
 //
 // Persistence: the list lives in the USER'S SERVER STORE
 // (`@me/.workspace/rocketride.sql.json`) — a connection describes a database
 // reachable through the connected server, so its scope is per-user-per-server,
 // and every host (the shell app, the App Builder preview, the VS Code tool
-// mount) reads the same list. Configs are stored AS-IS (no fake client-side
-// crypto): secret fields should carry `${ROCKETRIDE_*}` env references, which
-// the server stores encrypted.
+// mount) reads the same list. Every app the user runs can read that store,
+// so a record holds no secret: the host, user and password live in the
+// keyring connection, which keeps them encrypted. A record saved before
+// that may still hold its node's old login fields; keyring.ts moves it.
 //
 // OWNERSHIP (one writer): exactly one realm loads this store with
 // persistence — the CONTROLLER realm, i.e. whichever document renders the
@@ -55,6 +57,8 @@ import { useSyncExternalStore } from 'react';
 // The client type comes from the rocketride module itself (an MF shared
 // singleton beside 'shell') — the full SDK surface, no barrel indirection.
 import type { RocketRideClient } from 'rocketride';
+import { forgetDirectPair, isCurrentPair, retiredPairs } from './directPipe';
+import type { DirectPair } from './directPipe';
 
 // =============================================================================
 // TYPES
@@ -89,8 +93,18 @@ export interface DirectConnection extends SavedConnectionBase {
 	mode: 'direct';
 	/** Component provider, e.g. 'db_mysql'. */
 	provider: string;
-	/** The node configuration (NodeConfigForm output, stored as-is). */
+	/**
+	 * The node configuration (NodeConfigForm output). It holds no login
+	 * field; a record saved before keyring connections may still hold the
+	 * old ones until it is moved (keyring.ts).
+	 */
 	config: Record<string, unknown>;
+	/**
+	 * The keyring connection the node logs in with: one of the person's own,
+	 * chosen for the temp pipeline's node before it starts. Absent on a
+	 * record saved before keyring connections.
+	 */
+	connectionId?: string;
 }
 
 /** One saved connection. */
@@ -114,19 +128,49 @@ export type SavedConnectionsStatus = 'idle' | 'loading' | 'ready';
 
 let status: SavedConnectionsStatus = 'idle';
 let connections: SavedSqlConnection[] = [];
-/** Writes the list back to the server store (installed by load). */
-let persist: ((list: SavedSqlConnection[]) => void) | null = null;
+/**
+ * Writes the list back to the server store (installed by load): resolves
+ * once the write landed, rejects when it failed.
+ */
+let persist: ((list: SavedSqlConnection[]) => Promise<void>) | null = null;
+/**
+ * Forgets what a retired record and connection pair left in the keyring
+ * (installed by load with the owner realm's client; directPipe.ts).
+ */
+let forgetPair: ((pair: DirectPair) => Promise<void>) | null = null;
 const listeners = new Set<() => void>();
 
 /** Monotonic load counter — an outdated in-flight load never wins. */
 let loadSeq = 0;
 
+/** Why a mutation in a realm that does not own the list writes nothing. */
+const NOT_OWNER = 'this document does not own the saved-connection list, so nothing was written';
+
 function notify(): void {
 	listeners.forEach((fn) => fn());
 }
 
-/** Notifies subscribers and writes the list through to the server store. */
-function commit(next: SavedSqlConnection[]): void {
+/**
+ * A promise whose rejection is already observed: a caller that never awaits
+ * it raises no unhandled rejection, and one that does still receives it.
+ *
+ * @param promise - Any promise.
+ * @returns The same promise.
+ */
+function observed<T>(promise: Promise<T>): Promise<T> {
+	promise.catch(() => undefined);
+	return promise;
+}
+
+/**
+ * Notifies subscribers and writes the list through to the server store.
+ *
+ * @param next - The new list.
+ * @returns Resolves once the write landed; rejects when it failed or this
+ *          realm does not own the list. Callers that need nothing durable
+ *          may ignore it.
+ */
+function commit(next: SavedSqlConnection[]): Promise<void> {
 	// No writer = not the owner realm, or the owner's load is still in
 	// flight. A commit here could never persist and would be overwritten by
 	// the next load — and a commit onto the empty bootstrap list would WIPE
@@ -134,11 +178,29 @@ function commit(next: SavedSqlConnection[]): void {
 	// queues), deletes only exist where the loaded list is on screen.
 	if (!persist) {
 		console.log('[sql-ui] connection mutation ignored: this document does not own the saved-connection list');
-		return;
+		return observed(Promise.reject(new Error(NOT_OWNER)));
 	}
+	const retired = retiredPairs(connections, next);
 	connections = next;
-	persist(next);
+	const written = observed(persist(next));
 	notify();
+	// Once the list without them is durable, the pairs it retired (a direct
+	// record deleted, or naming another connection) are forgotten in the
+	// keyring, one after another; a write that failed retires nothing. A pair
+	// a later change brought back by then (A -> B -> A within one write) is
+	// current again and keeps its choice (R351)
+	const forget = forgetPair;
+	if (forget && retired.length > 0) {
+		void written.then(
+			async () => {
+				for (const pair of retired) {
+					if (!isCurrentPair(pair, connections)) await forget(pair);
+				}
+			},
+			() => undefined
+		);
+	}
+	return written;
 }
 
 /**
@@ -187,18 +249,21 @@ export async function loadSavedConnections(client: RocketRideClient): Promise<vo
 	}
 	if (seq !== loadSeq) return;
 	connections = list;
-	persist = (next) => {
-		client.fsWriteJson(STORE_PATH, next).catch((err: unknown) => {
+	persist = (next) => client.fsWriteJson(STORE_PATH, next).then(
+		() => undefined,
+		(err: unknown) => {
 			console.log('[sql-ui] failed to persist connections', err);
-		});
-	};
+			throw err;
+		},
+	);
+	forgetPair = (pair) => forgetDirectPair(client, pair);
 	status = 'ready';
 	notify();
 	// Upserts that raced the load (channel saves landing while the file was
 	// still being read) apply now, on top of the fresh list.
 	if (pendingUpserts.length > 0) {
 		const queued = pendingUpserts.splice(0);
-		for (const conn of queued) upsertSavedConnection(conn);
+		for (const pending of queued) upsertSavedConnection(pending.conn).then(pending.resolve, pending.reject);
 	}
 }
 
@@ -219,7 +284,8 @@ export function resetSavedConnections(): void {
 	status = 'idle';
 	connections = [];
 	persist = null;
-	pendingUpserts.length = 0;
+	forgetPair = null;
+	for (const pending of pendingUpserts.splice(0)) pending.reject(new Error('the saved-connection list was closed before this save was written'));
 	notify();
 }
 
@@ -285,8 +351,18 @@ export function newConnectionId(): string {
 	return typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : Math.random().toString(36).slice(2);
 }
 
+/** An upsert that arrived before this realm's owner load finished, and how to settle its caller. */
+interface PendingUpsert {
+	/** The record. */
+	conn: SavedSqlConnection;
+	/** Settles the caller once the queued upsert is written. */
+	resolve: () => void;
+	/** Fails the caller when it was not. */
+	reject: (err: unknown) => void;
+}
+
 /** Upserts that arrived before this realm's owner load finished. */
-const pendingUpserts: SavedSqlConnection[] = [];
+const pendingUpserts: PendingUpsert[] = [];
 
 /**
  * Inserts or replaces a connection by id — the ONE mutation path for saves,
@@ -296,14 +372,70 @@ const pendingUpserts: SavedSqlConnection[] = [];
  * empty bootstrap list.
  *
  * @param conn - The full record, id included.
+ * @returns Resolves once the store write landed; rejects when it failed.
+ *          A save that needs nothing durable may ignore it.
  */
-export function upsertSavedConnection(conn: SavedSqlConnection): void {
+export function upsertSavedConnection(conn: SavedSqlConnection): Promise<void> {
 	if (!persist) {
-		pendingUpserts.push(conn);
-		return;
+		return observed(new Promise<void>((resolve, reject) => { pendingUpserts.push({ conn, resolve, reject }); }));
 	}
 	const at = connections.findIndex((c) => c.id === conn.id);
-	commit(at < 0 ? [...connections, conn] : connections.map((c) => (c.id === conn.id ? conn : c)));
+	return commit(at < 0 ? [...connections, conn] : connections.map((c) => (c.id === conn.id ? conn : c)));
+}
+
+/**
+ * Whether two records are the same in every field.
+ *
+ * @param a - A record.
+ * @param b - Another record.
+ * @returns True when they serialise alike.
+ */
+function sameRecord(a: SavedSqlConnection, b: SavedSqlConnection): boolean {
+	return JSON.stringify(a) === JSON.stringify(b);
+}
+
+/**
+ * Replaces a record with its rewrite only while the list still holds the
+ * record exactly as the rewrite was made from it, and resolves once the
+ * write is durable: the commit of a move into a keyring connection
+ * (keyring.ts). A record edited or deleted meanwhile is left as it now is,
+ * and nothing is written.
+ *
+ * The rewrite is applied at once and taken back when its write fails. This
+ * store has one writer, and every write is the whole list cut from the
+ * in-memory one, so the in-memory list must stay the one source: holding
+ * the rewrite back until it is written would let a save committed
+ * meanwhile cut its list without it, and whichever of the two writes landed
+ * last would decide the file. Taking it back restores only this record, and
+ * only while it is still the rewrite, so a newer edit is never undone. The
+ * take-back writes nothing: the file still holds the bytes of the last
+ * write that landed.
+ *
+ * @param original - The record as it was when the move began.
+ * @param next - Its rewrite (the same id).
+ * @returns True once written; false when the stored record changed or is
+ *          gone, with nothing written.
+ * @throws When this realm does not own the list, or the write failed (the
+ *         in-memory record is then the original again).
+ */
+export async function replaceSavedConnectionIfUnchanged(original: SavedSqlConnection, next: SavedSqlConnection): Promise<boolean> {
+	// Step 1: only the owner writes, and only over the record the move began from
+	if (!persist) throw new Error(NOT_OWNER);
+	const stored = getSavedConnection(original.id);
+	if (!stored || !sameRecord(stored, original)) return false;
+
+	// Step 2: the rewrite, durable before it counts
+	try {
+		await commit(connections.map((c) => (c.id === next.id ? next : c)));
+		return true;
+	} catch (err) {
+		// The store still holds the original: so does the list again
+		if (getSavedConnection(next.id) === next) {
+			connections = connections.map((c) => (c === next ? original : c));
+			notify();
+		}
+		throw err;
+	}
 }
 
 /**

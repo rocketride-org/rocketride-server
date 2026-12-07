@@ -68,6 +68,29 @@ describe('DataPipe.cancel()', () => {
 		expect((sent[2].arguments as Packet).subcommand).toBe('close');
 	});
 
+	it('every frame after the open names the tree the open answered with', async () => {
+		// The slot is handed out again once a pipe ends; the tree never is
+		const { client, sent } = stubClient([
+			{ success: true, body: { pipeId: 7, traceId: '1.2.9' } },
+			{ success: true, body: {} },
+			{ success: true, body: { result: { ok: true } } },
+			{ success: true, body: { pipeId: 7, cancelled: true } },
+			{ success: true, body: {} },
+		]);
+		const pipe = new DataPipe(client, 'acme.docBrain', {}, 'text/plain');
+
+		await pipe.open();
+		await pipe.write(new TextEncoder().encode('x'));
+		await pipe.tool('begin');
+		await pipe.cancel();
+		await pipe.close();
+
+		const frames = sent.slice(1).map((request) => request.arguments as Packet);
+		expect(frames.map((frame) => frame.subcommand)).toEqual(['write', 'tool', 'cancel', 'close']);
+		expect(frames.every((frame) => frame.pipeId === 7 && frame.traceId === '1.2.9')).toBe(true);
+		expect((sent[0].arguments as Packet).traceId).toBeUndefined();
+	});
+
 	it('refuses locally before open and after close, sending nothing', async () => {
 		const { client, sent } = stubClient([{ success: true, body: { pipeId: 7 } }, { success: true, body: {} }]);
 		const pipe = new DataPipe(client, 'tk');

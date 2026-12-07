@@ -21,6 +21,15 @@
 # SOFTWARE.
 # =============================================================================
 
+"""
+Gemini Vision binding for accessibility scene descriptions.
+
+The node reaches the Gemini API through the egress proxy, on the connection
+its caller's levels chose (its service declares a ``gemini`` credential): the
+google-genai client is aimed at the connection's proxy URL with a placeholder
+key, and the proxy writes the connection's own key into each request.
+"""
+
 import os
 import time
 import base64
@@ -28,6 +37,8 @@ from depends import depends  # type: ignore
 from typing import Any
 from ai.common.schema import Answer, Question
 from ai.common.chat import ChatBase
+from ai.common.egress_chat import EgressChat
+from ai.egress.client import PLACEHOLDER_KEY, Credential
 
 # Load requirements
 requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt'
@@ -73,39 +84,48 @@ class AccessibilityVisionError(Exception):
     """Raised when accessibility vision analysis fails."""
 
 
-class Chat(ChatBase):
-    """Google Gemini Vision chat for accessibility scene descriptions."""
+class Chat(EgressChat, ChatBase):
+    """Google Gemini Vision chat for accessibility scene descriptions; it holds no key."""
 
     _model: str = ''
     _client: genai.Client
 
-    def __init__(self, provider: str, connConfig: Any, bag: dict[str, Any]):
+    def __init__(self, provider: str, connConfig: Any, bag: dict[str, Any], credential: Credential):
         """Initialize the Gemini Vision accessibility chat instance.
 
         Args:
             provider: The node's logical type.
             connConfig: The control's resolved config (defaults applied, flat): model,
-                apikey, modelTotalTokens. The prompts and their modifiers are each
+                modelTotalTokens. The prompts and their modifiers are each
                 call's (see ``system_prompt_for``; the question carries the prompt).
             bag: The endpoint's shared runtime state.
+            credential: The node's connection at the egress proxy
+                (``self.server.credential()`` in the IGlobal).
         """
         super().__init__(provider, connConfig, bag)
         config = connConfig
 
         self._model = config.model
-        api_key = config.apikey
 
-        if not api_key:
-            raise ValueError('Missing Google AI API key. Get one at https://aistudio.google.com/apikey')
-
-        # Validate the API key format
-        if api_key.startswith('sk-'):
-            raise ValueError(
-                'Invalid API key format. This appears to be an OpenAI key. Please provide a Google AI API key.'
-            )
-
+        # The client sends to the proxy's URL for the connection, through the
+        # two httpx clients (EgressChat), which google-genai uses as given and
+        # never closes. The SDK requires a key and sends it as x-goog-api-key,
+        # where the type places the connection's: it gets a placeholder, which
+        # the proxy replaces. No timeout is set on the clients: google-genai
+        # sends its own with each request (HttpOptions.timeout, none by default),
+        # as it did before the proxy. vertexai=False: the connection is the
+        # Gemini Developer API, whatever GOOGLE_GENAI_USE_VERTEXAI says
+        self._egress_begin(credential)
         try:
-            self._client = genai.Client(api_key=api_key)
+            self._client = genai.Client(
+                vertexai=False,
+                api_key=PLACEHOLDER_KEY,
+                http_options={
+                    'base_url': credential.url,
+                    'httpx_client': self._http_client,
+                    'httpx_async_client': self._http_async_client,
+                },
+            )
         except Exception as e:
             raise ValueError(f'Failed to initialize Google AI client: {e!s}') from e
 
@@ -125,7 +145,7 @@ class Chat(ChatBase):
         """Convert API error messages to user-friendly format."""
         error_lower = error_msg.lower()
         if any(phrase in error_lower for phrase in ['unauthorized', 'invalid api key', 'authentication', 'api_key']):
-            return 'Authentication failed. Please check your Google AI API key.'
+            return "Authentication failed. Please check the Google AI API key of the node's Gemini connection."
         if any(phrase in error_lower for phrase in ['rate limit', 'too many requests', '429', 'quota']):
             return 'Rate limit exceeded. Please wait a moment before trying again.'
         if any(phrase in error_lower for phrase in ['invalid input', 'bad request', '400']):

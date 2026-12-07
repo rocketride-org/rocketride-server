@@ -33,9 +33,10 @@ read from a folder may bundle files, which ``read_skill_file`` returns.
 
 The catalog is built once per call from the call's settings: the skills
 entered in the node, then the skills in the configured folder of the call's
-file store (``self.files``, the same store the File System node uses). A
-skill that cannot be used is reported with ``warning()`` and skipped; the
-others still load.
+``.node-storage`` (``self.files``, the folder the File System node works in:
+the caller's own by default, another scope's when the folder begins with a
+scope word such as ``@team/skills``). A skill that cannot be used is reported
+with ``warning()`` and skipped; the others still load.
 """
 
 from __future__ import annotations

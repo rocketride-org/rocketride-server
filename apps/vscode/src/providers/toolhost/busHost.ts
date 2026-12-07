@@ -36,7 +36,7 @@ import { createBusRouter } from 'shell/src/ops/busBridge';
 import { createRetainedRegistry } from 'shell/src/ops/retained';
 import type { IRetainedRegistry } from 'shell/src/ops/retained';
 import type { ClientOpMap } from 'shell/src/ops/clientOps';
-import { CLIENT_EVENT_OP } from 'shell/src/ops/clientOps';
+import { CLIENT_EVENT_OP, CLIENT_LOGOUT_OP } from 'shell/src/ops/clientOps';
 import { encodeMessageData } from 'shell/src/connection/binaryWire';
 import type { DAPMessage } from 'rocketride';
 import type { IBusEndpoint, IBusRouter, SummonLookup } from 'shell/src/ops/busBridge';
@@ -47,6 +47,8 @@ import { CloudAuthProvider } from '../../auth/CloudAuthProvider';
 import { ConfigManager } from '../../config';
 import { getLogger } from '../../shared/util/output';
 import { startPrefsMirror } from './prefsMirror';
+import { FIRST_CONNECT_BACKSTOP_MS, FirstConnectWatch } from '../../connection/firstConnect';
+import { createSignOutEdge, credentialPresent } from '../../shared/util/signOutEdge';
 import type { WorkspaceStore } from 'shell/src/workspace/workspaceStore';
 
 /** The bus envelope key (must match shell busBridge.ts). */
@@ -62,6 +64,12 @@ export class BusHost {
 	private router: IBusRouter;
 	private logger = getLogger();
 	private disposables: vscode.Disposable[] = [];
+
+	/** Whether the first connect is still to come at window start, and the status to publish meanwhile (R526). */
+	private readonly firstConnect = new FirstConnectWatch();
+
+	/** Publishes the 'shell:status' snapshot again; set by startMirrors. */
+	private pushStatusNow?: () => void;
 
 	/** Cross-realm monitor refcounts: keyString -> type -> count. The engine
 	 *  sees the MERGED registration; realms never clobber each other. */
@@ -83,6 +91,9 @@ export class BusHost {
 	 *  go through the mirror. */
 	public readonly prefs: WorkspaceStore;
 	private prefsMirror: { dispose(): void };
+
+	/** Host-side listeners of the sign-out edge (the preview tokens drop on it). */
+	private readonly signOutListeners = new Set<() => void>();
 
 	constructor(public readonly connectionManager: ConnectionManager, summon?: SummonLookup) {
 		this.router = createBusRouter(this.rootBus, { retained: this.retained, ...(summon ? { summon } : {}) });
@@ -185,11 +196,32 @@ export class BusHost {
 		this.connectionManager.on('shell:event', pushEvent);
 		this.disposables.push({ dispose: () => this.connectionManager.off('shell:event', pushEvent) });
 
-		const pushStatus = (): void => this.retained.publish('shell:status', this.statusTopic());
-		for (const event of ['shell:statusChange', 'shell:connected', 'shell:disconnected'] as const) {
-			this.connectionManager.on(event, pushStatus);
-			this.disposables.push({ dispose: () => this.connectionManager.off(event, pushStatus) });
-		}
+		// ORDER: the account publisher registers BEFORE the status one, so on a
+		// connection event the account crosses first and a realm's mirror holds
+		// it by the time its status delivery emits shell:connected (topics
+		// reach a realm in publish order, over one channel). Status first, a
+		// reconnect told every realm "connected" with the account still unknown.
+		//
+		// The sign-out EDGE (`client.logout`), in every connection mode: the
+		// realms hold an account and the development connection's credential
+		// (the cloud session, or the on-prem API key) is gone. The account
+		// topic cannot carry it alone: it goes null on every disconnect, a
+		// dropped network included. Checked when the account goes null and
+		// when the cloud session changes (a sign-out that keeps the
+		// connection up for a while); sent once per account. Each realm's
+		// ConnectionManager clears its account and emits shell:logout.
+		const auth = CloudAuthProvider.getInstance();
+		const signOutEdge = createSignOutEdge({
+			credentialPresent: () => {
+				const dev = ConfigManager.getInstance().getConfig().development;
+				return credentialPresent(dev.connectionMode ?? 'local', () => auth.isSignedIn(), dev.apiKey ?? '');
+			},
+			broadcast: () => {
+				this.broadcastEmitOp(CLIENT_LOGOUT_OP, {});
+				// The same edge, for this process: what the host keeps per account goes too
+				for (const listener of [...this.signOutListeners]) listener();
+			},
+		});
 		// The account lands with the CONNECT handshake, but `shell:accountUpdate`
 		// only fires when the engine PUSHES a change (apaext_account) — so the
 		// connection events are what actually make the catalog available, and
@@ -206,10 +238,21 @@ export class BusHost {
 			if (sig === lastAccount) return;
 			lastAccount = sig;
 			this.retained.publish('shell:account', account);
+			void signOutEdge.accountPublished(account !== null);
 		};
 		for (const event of ['shell:accountUpdate', 'shell:statusChange', 'shell:connected', 'shell:disconnected'] as const) {
 			this.connectionManager.on(event, pushAccount);
 			this.disposables.push({ dispose: () => this.connectionManager.off(event, pushAccount) });
+		}
+		const pushStatus = (): void => this.retained.publish('shell:status', this.statusTopic());
+		this.pushStatusNow = pushStatus;
+		// The first-connect window's backstop: whatever the startup does, a
+		// webview's gate never waits on it longer than this (R526)
+		const backstop = setTimeout(() => this.settleFirstConnect(), FIRST_CONNECT_BACKSTOP_MS);
+		this.disposables.push({ dispose: () => clearTimeout(backstop) });
+		for (const event of ['shell:statusChange', 'shell:connected', 'shell:disconnected'] as const) {
+			this.connectionManager.on(event, pushStatus);
+			this.disposables.push({ dispose: () => this.connectionManager.off(event, pushStatus) });
 		}
 		const pushServices = (): void => this.retained.publish('shell:services', this.connectionManager.getCachedServices() ?? null);
 		this.connectionManager.on('shell:servicesUpdated', pushServices);
@@ -229,7 +272,6 @@ export class BusHost {
 			dm.on(event, pushDeploy);
 			this.disposables.push({ dispose: () => dm.off(event, pushDeploy) });
 		}
-		const auth = CloudAuthProvider.getInstance();
 		const pushCloudAuth = (): void => {
 			void (async () => {
 				// Identity: the cloud-connected account's display name wins;
@@ -256,6 +298,10 @@ export class BusHost {
 		};
 		auth.onDidChange.on('changed', pushCloudAuth);
 		this.disposables.push({ dispose: () => auth.onDidChange.removeListener('changed', pushCloudAuth) });
+		// A cloud session change may be a sign-out (the edge above)
+		const checkSignOut = (): void => void signOutEdge.credentialChanged();
+		auth.onDidChange.on('changed', checkSignOut);
+		this.disposables.push({ dispose: () => auth.onDidChange.removeListener('changed', checkSignOut) });
 		// The editor's telemetry setting, mirrored for the shell's telemetry
 		// host: in VS Code it is the ONE consent switch (no banner, no Privacy
 		// section) — webviews cannot read VS Code settings themselves. Retained,
@@ -283,9 +329,9 @@ export class BusHost {
 		this.disposables.push(configListener);
 
 		// Seed the topics so realms attaching before the first trigger event
-		// still replay a current snapshot.
-		pushStatus();
+		// still replay a current snapshot (the account first, as above).
 		pushAccount();
+		pushStatus();
 		pushServices();
 		pushDeploy();
 		pushCloudAuth();
@@ -299,14 +345,27 @@ export class BusHost {
 		this.disposables.push({ dispose: () => this.connectionManager.off('shell:event', onEvent) });
 	}
 
+	/**
+	 * Ends the first-connect window (R526) and publishes the status again:
+	 * the startup decided no first connect will begin (the welcome page, no
+	 * credentials, the engine reconcile finished), or the backstop fired.
+	 * Calling it again does nothing.
+	 */
+	public settleFirstConnect(): void {
+		if (this.firstConnect.settle()) this.pushStatusNow?.();
+	}
+
 	/** The 'shell:status' snapshot (consumed by CM installMirrorSubscriptions;
 	 *  the sidebar also reads the RAW status off it — the realm normalize
 	 *  collapses transitional states the footer renders). `configMode` is the
-	 *  CONFIGURED dev mode (the active connection's mode can lag it). */
+	 *  CONFIGURED dev mode (the active connection's mode can lag it). While
+	 *  the first connect is still to come, the root's initial "disconnected"
+	 *  is published as `connecting`, so a webview's developer-id gate waits
+	 *  instead of passing (R526, FirstConnectWatch). */
 	private statusTopic(): Record<string, unknown> {
 		return {
 			connected: this.connectionManager.isConnected(),
-			status: this.connectionManager.getConnectionStatus(),
+			status: this.firstConnect.publishable(this.connectionManager.getConnectionStatus()),
 			engineHttpUrl: (this.connectionManager.getHttpUrl() || '').replace(/\/$/, ''),
 			configMode: ConfigManager.getInstance().getConfig().development.connectionMode,
 		};
@@ -345,6 +404,21 @@ export class BusHost {
 	 *  Environment page's prefill ride this). */
 	public broadcastEmitOp(op: string, params: unknown): void {
 		this.router.broadcastEmitOp(op, params);
+	}
+
+	/**
+	 * Subscribes host-side code to the sign-out edge the realms receive as
+	 * `client.logout` (the development connection's credential went away
+	 * while the realms held an account).
+	 *
+	 * @param listener - Called once per edge.
+	 * @returns The unsubscribe.
+	 */
+	public onSignOut(listener: () => void): () => void {
+		this.signOutListeners.add(listener);
+		return () => {
+			this.signOutListeners.delete(listener);
+		};
 	}
 
 	private keyString(key: MonitorKey): string {

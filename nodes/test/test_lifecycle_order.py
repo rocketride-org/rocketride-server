@@ -35,7 +35,7 @@ regression would live: drop the guard in `bindFilters` and every unit test still
 passes while a join starts losing a branch's flush-time output.
 
 The pipeline is a diamond of buffer-and-flush nodes - `prompt` accumulates what
-it is written and emits the merged question only on `closing()`:
+it is written and emits the merged question only on `flush()`:
 
     webhook -> branch_a -\\
     webhook -> branch_b --> join -> response

@@ -6,8 +6,10 @@
 /**
  * BillingPanel — the Billing tab within AccountView.
  *
- * Renders compute credit balance with purchasable packs, followed by the
- * per-app subscriptions grid, then the admin billing dashboard.
+ * Renders compute credit balance with purchasable packs, the token lots
+ * ("Your tokens"), the per-app subscriptions grid, then the admin billing
+ * dashboard. An org admin of a publishing org also gets a Billing | Earnings
+ * strip (stock TabControl); Earnings shows what the org's publications earned.
  *
  * Subscriptions follow the record-panel standard (see ApiKeysPanel, THE
  * exemplar): the grid is PURE DATA — no Actions column — and every operation
@@ -44,7 +46,13 @@ import { TopUpModal } from '../../billing/components/TopUpModal';
 import { UpgradeModal } from '../../billing/components/UpgradeModal';
 import type { ActiveTask, TopupPlan } from '../../billing/components/BillingDashboard';
 import type { CheckoutPlan } from '../../checkout/types';
+import { TabControl } from '../../../components/tab-control/TabControl';
+import type { ViewMenu } from '../../../types/viewMenu';
 import { Badge, parseWireDate } from './shared';
+import { formatCount, owedTokens } from './billingReads';
+import type { IBillingReads } from './billingReads';
+import { TokenLotsCard } from './TokenLotsCard';
+import { EarningsPanel } from './EarningsPanel';
 
 // =============================================================================
 // STYLES
@@ -133,6 +141,18 @@ const styles = {
 	/** Left-anchored destructive slot in the panel footer (footer is flex-end). */
 	footerDanger: {
 		marginRight: 'auto',
+	} as CSSProperties,
+
+	/** Row inside the used-past-the-balance Banner: the sentence, then its button. */
+	owedRow: {
+		display: 'flex',
+		alignItems: 'center',
+		gap: 12,
+	} as CSSProperties,
+
+	/** The sentence of the used-past-the-balance Banner. */
+	owedText: {
+		flex: 1,
 	} as CSSProperties,
 
 	/** Highlighted app name inside the cancel confirmation copy. */
@@ -361,7 +381,35 @@ export interface BillingPanelProps {
 	onPurchaseTopup?: (plan: CheckoutPlan) => Promise<{ status: string; clientSecret?: string }>;
 	/** Called when the user confirms a plan change. */
 	onUpgradeSubscription?: (appId: string, newPriceId: string) => Promise<void>;
+
+	// ── On-demand billing reads ─────────────────────────────────────────────
+	/**
+	 * The lots, usage, history, earnings and payout reads. Present: the pane
+	 * shows "Your tokens", the by-day and by-month Usage card and History.
+	 * Absent (an older host): the pane renders as it did before them.
+	 */
+	reads?: IBillingReads;
+	/**
+	 * True when the org publishes (it has a developer id). An org admin of
+	 * such an org gets the Earnings tab beside Billing.
+	 */
+	isPublisher?: boolean;
 }
+
+// =============================================================================
+// CONSTANTS
+// =============================================================================
+
+/** The pane's two tabs; the strip shows only to a publisher's org admin. */
+type BillingTab = 'billing' | 'earnings';
+
+/** The Billing | Earnings strip. */
+const BILLING_TABS: ViewMenu = {
+	entries: [
+		{ id: 'billing', label: 'Billing' },
+		{ id: 'earnings', label: 'Earnings' },
+	],
+};
 
 // =============================================================================
 // BILLING PANEL
@@ -374,7 +422,13 @@ export interface BillingPanelProps {
  * panel (view / change plan / cancel), and the admin dashboard. The cancel
  * confirmation and its error handling live HERE, not in AccountView.
  */
-export const BillingPanel: React.FC<BillingPanelProps> = ({ isConnected, subscriptions, loading, error, creditBalance, onCancelSubscription, onOpenPortal, isOrgAdmin, onSubscribe, transactions, usageByUser, usageByTeam, usageByPublication, publicationPeriod, publicationError, activeTasks, dashboardLoading, onTransactionPage, fetchTransactions, fetchTransactionDistinct, topupPlans, onBuyTopup, allPlans, onPurchaseTopup, onUpgradeSubscription }) => {
+export const BillingPanel: React.FC<BillingPanelProps> = ({ isConnected, subscriptions, loading, error, creditBalance, onCancelSubscription, onOpenPortal, isOrgAdmin, onSubscribe, transactions, usageByUser, usageByTeam, usageByPublication, publicationPeriod, publicationError, activeTasks, dashboardLoading, onTransactionPage, fetchTransactions, fetchTransactionDistinct, topupPlans, onBuyTopup, allPlans, onPurchaseTopup, onUpgradeSubscription, reads, isPublisher }) => {
+	// ── Billing | Earnings ──────────────────────────────────────────────────
+	// Earnings is the publisher's side: an org admin of an org with a developer id.
+	const [tab, setTab] = useState<BillingTab>('billing');
+	const showEarnings = !!reads && isOrgAdmin && !!isPublisher && isConnected;
+	// Tokens used past the balance: the next purchase pays for them first.
+	const owed = owedTokens(creditBalance?.balances);
 	// ── Top-up modal state ──────────────────────────────────────────────────
 	const [showTopUpModal, setShowTopUpModal] = useState(false);
 	// ── Upgrade modal state ─────────────────────────────────────────────────
@@ -511,13 +565,45 @@ export const BillingPanel: React.FC<BillingPanelProps> = ({ isConnected, subscri
 	const viewedStatus = viewedSub != null ? statusVariant(viewedSub.status) : null;
 	const grants = viewedSub != null ? grantSummary(viewedSub.credits) : null;
 
+	// The Earnings tab replaces the pane's body; the strip stays above it.
+	if (showEarnings && reads && tab === 'earnings') {
+		return (
+			<section style={styles.stack}>
+				<TabControl menu={BILLING_TABS} activeId={tab} onSelect={(id) => setTab(id as BillingTab)} />
+				<EarningsPanel reads={reads} refreshKey={creditBalance} />
+			</section>
+		);
+	}
+
 	return (
 		<section style={styles.stack}>
+			{/* Billing | Earnings strip (a publisher's org admin only) */}
+			{showEarnings && <TabControl menu={BILLING_TABS} activeId={tab} onSelect={(id) => setTab(id as BillingTab)} />}
+
 			{/* Error banner */}
 			{error && <p style={styles.error}>{error}</p>}
 
 			{/* Credits panel (shown when connected) */}
 			{isConnected && <CreditsPanel balance={creditBalance} packs={[]} onBuy={async () => {}} onAddCapacity={isSubscribed ? handleAddCapacity : undefined} />}
+
+			{/* Out of credits: what was used past the balance, and what pays for it */}
+			{isConnected && owed > 0 && (
+				<Banner variant="warning">
+					<div style={styles.owedRow}>
+						<span style={styles.owedText}>
+							You have used {formatCount(owed)} tokens more than you had. They were used by agents that were already running when your balance reached zero. Your next purchase pays for them first, and the rest is yours to use.
+						</span>
+						{isSubscribed && (
+							<Button variant="primary" small onClick={handleAddCapacity}>
+								Add more capacity...
+							</Button>
+						)}
+					</div>
+				</Banner>
+			)}
+
+			{/* Your tokens: one row per grant, with what was paid and the order used */}
+			{isConnected && reads && <TokenLotsCard reads={reads} refreshKey={creditBalance} />}
 
 			{/* Subscriptions grid — pure data; row click opens the record panel.
 			    The grid IS the card (headerless Card shell); the loading row and
@@ -685,6 +771,7 @@ export const BillingPanel: React.FC<BillingPanelProps> = ({ isConnected, subscri
 					fetchTransactionDistinct={fetchTransactionDistinct}
 					onBuyTopup={onBuyTopup}
 					onAddCapacity={isSubscribed ? handleAddCapacity : undefined}
+					reads={reads}
 				/>
 			)}
 
@@ -693,6 +780,7 @@ export const BillingPanel: React.FC<BillingPanelProps> = ({ isConnected, subscri
 				<TopUpModal
 					plans={allPlans}
 					onPurchase={onPurchaseTopup}
+					owedTokens={owed}
 					onClose={() => setShowTopUpModal(false)}
 				/>
 			)}

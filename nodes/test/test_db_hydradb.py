@@ -24,11 +24,13 @@
 """
 Network-free unit tests for the db_hydradb node (stub-import pattern).
 
-Stubs rocketlib's logging and tool decorator, ai.common.utils.post_with_retry and
-requests, then loads the node package via spec_from_file_location so relative
-imports resolve. The global keeps the REAL IGlobalBase so its config resolves
-through the real resolver against the engine's schema. Asserts request building
-(URL / auth header / body), response parsing, and error paths.
+Stubs rocketlib's logging and tool decorator, ai.common.utils.post_with_retry,
+the egress client (``ai.egress.client``) and requests, then loads the node
+package via spec_from_file_location so relative imports resolve. The global
+keeps the REAL IGlobalBase so its config resolves through the real resolver
+against the engine's schema. Asserts request building (path / client / body),
+response parsing, and error paths. What reaches the wire through the real
+helpers and the real egress client is ``graph_hydradb/test_graph_hydradb_egress.py``'s.
 """
 
 import importlib.util
@@ -51,8 +53,18 @@ NODE_DIR = os.path.abspath(NODE_DIR)
 _POST = SimpleNamespace(calls=[], return_body={}, side_effect=None)
 
 
-def _stub_post_with_retry(url, *, headers=None, json=None, data=None, files=None, timeout=None, **_kw):
-    _POST.calls.append({'url': url, 'headers': headers, 'json': json, 'data': data, 'files': files, 'timeout': timeout})
+def _stub_post_with_retry(url, *, headers=None, json=None, data=None, files=None, timeout=None, client=None, **_kw):
+    _POST.calls.append(
+        {
+            'url': url,
+            'headers': headers,
+            'json': json,
+            'data': data,
+            'files': files,
+            'timeout': timeout,
+            'client': client,
+        }
+    )
     if _POST.side_effect is not None:
         raise _POST.side_effect
     resp = SimpleNamespace()
@@ -63,8 +75,8 @@ def _stub_post_with_retry(url, *, headers=None, json=None, data=None, files=None
 _GET = SimpleNamespace(calls=[], return_body={}, bodies_by_path=None, side_effect=None)
 
 
-def _stub_get(url, *, headers=None, params=None, timeout=None, **_kw):
-    _GET.calls.append({'url': url, 'headers': headers, 'params': params, 'timeout': timeout})
+def _stub_get(url, *, headers=None, params=None, timeout=None, client=None, **_kw):
+    _GET.calls.append({'url': url, 'headers': headers, 'params': params, 'timeout': timeout, 'client': client})
     if _GET.side_effect is not None:
         raise _GET.side_effect
     body = _GET.return_body
@@ -82,6 +94,24 @@ def _stub_get(url, *, headers=None, params=None, timeout=None, **_kw):
 _WARNINGS = []
 
 
+class _Http:
+    """Stand-in for the httpx client ``ai.egress.client.http_client`` builds on a connection."""
+
+    def __init__(self, credential=None):
+        self.credential = credential
+        self.closed = False
+
+    def close(self):
+        self.closed = True
+
+
+#: The client every test's HydraDBClient sends through.
+_HTTP = _Http()
+
+#: What ``self.server.credential()`` hands the node: the connection at the proxy (a stand-in).
+_CREDENTIAL = SimpleNamespace(url='http://127.0.0.1:7480/h/hydradb', key='label')
+
+
 class _StubInstanceBase:
     """Stand-in for IInstanceBase: ``settings`` is the call's view, which a test sets as ``_settings``."""
 
@@ -93,6 +123,10 @@ class _StubInstanceBase:
 
 def _install_stubs():
     rocketlib = types.ModuleType('rocketlib')
+    # Package-shaped: a submodule nobody imported yet (``rocketlib.process``, which
+    # IGlobalBase's begin/end hook imports) loads the real one.
+    rocketlib.__path__ = list(_real_rocketlib.__path__)
+    rocketlib.__package__ = 'rocketlib'
     rocketlib.IInstanceBase = _StubInstanceBase
     # The real base: self.config resolves through the engine's schema.
     rocketlib.IGlobalBase = _real_rocketlib.IGlobalBase
@@ -116,11 +150,20 @@ def _install_stubs():
     ai_common_utils.post_with_retry = _stub_post_with_retry
     ai_common_utils.get_with_retry = _stub_get
 
+    ai_egress = types.ModuleType('ai.egress')
+    ai_egress_client = types.ModuleType('ai.egress.client')
+    ai_egress_client.http_client = lambda credential, **_kw: _Http(credential)
+    ai_egress_client.proxy_refusal = lambda _response: None
+
     ai.common = ai_common
     ai_common.utils = ai_common_utils
+    ai.egress = ai_egress
+    ai_egress.client = ai_egress_client
     sys.modules['ai'] = ai
     sys.modules['ai.common'] = ai_common
     sys.modules['ai.common.utils'] = ai_common_utils
+    sys.modules['ai.egress'] = ai_egress
+    sys.modules['ai.egress.client'] = ai_egress_client
 
 
 def _load_package():
@@ -163,6 +206,8 @@ def node():
         'ai',
         'ai.common',
         'ai.common.utils',
+        'ai.egress',
+        'ai.egress.client',
         'requests',
     ]
     _saved = {name: sys.modules.get(name) for name in _managed}
@@ -192,18 +237,18 @@ def _make_instance(iinstance_mod, client, *, iglobal=None, **settings):
 
 
 def test_store_memory_builds_ingest_request(node):
-    client = node.client_mod.HydraDBClient('secret-key', 'acme', collection='team')
+    client = node.client_mod.HydraDBClient('acme', _HTTP, collection='team')
     _POST.return_body = {'ingested': 1}
     out = client.store_memory('hello world', metadata={'k': 'v'})
 
     assert out == {'ingested': 1}
     call = _POST.calls[-1]
-    assert call['url'] == 'https://api.hydradb.com/context/ingest'
-    assert call['headers']['Authorization'] == 'Bearer secret-key'
-    # Ingest is multipart/form-data: no JSON body, and no Content-Type override
-    # (requests sets the multipart boundary itself).
+    # A path under the connection's URL at the proxy, sent through the connection's client
+    assert call['url'] == '/context/ingest' and call['client'] is _HTTP
+    # Ingest is multipart/form-data: no JSON body, and no headers at all: no key
+    # (the proxy writes it) and no Content-Type (httpx sets the multipart boundary itself).
     assert call['json'] is None
-    assert 'Content-Type' not in call['headers']
+    assert call['headers'] is None
     form = {k: value for k, (_filename, value) in call['files'].items()}
     assert form['type'] == 'memory'
     assert form['database'] == 'acme'
@@ -214,12 +259,14 @@ def test_store_memory_builds_ingest_request(node):
 
 
 def test_query_builds_unified_request(node):
-    client = node.client_mod.HydraDBClient('k', 'acme', collection='team')
+    client = node.client_mod.HydraDBClient('acme', _HTTP, collection='team')
     _POST.return_body = {'chunks': [{'chunk_content': 'x', 'relevancy_score': 0.9}]}
     client.query('who owns billing?', type='all', max_results=7)
 
     call = _POST.calls[-1]
-    assert call['url'] == 'https://api.hydradb.com/query'
+    assert call['url'] == '/query' and call['client'] is _HTTP
+    # JSON, and no key: the proxy writes the connection's
+    assert call['headers'] == {'Content-Type': 'application/json'}
     body = call['json']
     assert body['database'] == 'acme'
     assert body['query'] == 'who owns billing?'
@@ -229,7 +276,7 @@ def test_query_builds_unified_request(node):
 
 
 def test_client_errors_map_to_hydradberror(node):
-    client = node.client_mod.HydraDBClient('k', 'acme')
+    client = node.client_mod.HydraDBClient('acme', _HTTP)
     _POST.side_effect = ConnectionError('boom')
     with pytest.raises(node.client_mod.HydraDBError):
         client.query('anything')
@@ -249,7 +296,7 @@ def test_extract_results_handles_shapes(node):
 
 
 def test_store_memory_tool_happy_path(node):
-    client = node.client_mod.HydraDBClient('k', 'acme')
+    client = node.client_mod.HydraDBClient('acme', _HTTP)
     inst = _make_instance(node.iinstance_mod, client)
     _POST.return_body = {'ingested': 1}
     out = inst.store_memory({'text': 'remember this'})
@@ -258,7 +305,7 @@ def test_store_memory_tool_happy_path(node):
 
 
 def test_recall_memory_tool_extracts_results(node):
-    client = node.client_mod.HydraDBClient('k', 'acme')
+    client = node.client_mod.HydraDBClient('acme', _HTTP)
     inst = _make_instance(node.iinstance_mod, client)
     _POST.return_body = {'chunks': [{'chunk_content': 'a'}, {'chunk_content': 'b'}]}
     out = inst.recall_memory({'query': 'ping'})
@@ -267,7 +314,7 @@ def test_recall_memory_tool_extracts_results(node):
 
 
 def test_store_memory_requires_text(node):
-    inst = _make_instance(node.iinstance_mod, node.client_mod.HydraDBClient('k', 'acme'))
+    inst = _make_instance(node.iinstance_mod, node.client_mod.HydraDBClient('acme', _HTTP))
     with pytest.raises(ValueError):
         inst.store_memory({'text': '   '})
     with pytest.raises(ValueError):
@@ -275,28 +322,65 @@ def test_store_memory_requires_text(node):
 
 
 def test_recall_memory_requires_query(node):
-    inst = _make_instance(node.iinstance_mod, node.client_mod.HydraDBClient('k', 'acme'))
+    inst = _make_instance(node.iinstance_mod, node.client_mod.HydraDBClient('acme', _HTTP))
     with pytest.raises(ValueError):
         inst.recall_memory({})
     with pytest.raises(ValueError):
         inst.recall_memory({'query': 'ok', 'max_results': True})
 
 
-def test_iglobal_refuses_a_config_without_key(node):
-    """The schema marks the key required, so the resolver refuses the start; no env fallback."""
+def _iglobal(node, monkeypatch, conn_config):
+    """A control's IGlobal on ``conn_config``, whose ``self.server`` hands it the stand-in connection."""
+    # ``server`` is a property of the engine's base class: the node's own class shadows it
+    monkeypatch.setattr(node.iglobal_mod.IGlobal, 'server', SimpleNamespace(credential=lambda: _CREDENTIAL))
     g = node.iglobal_mod.IGlobal()
-    g.glb = SimpleNamespace(logicalType='db_hydradb', connConfig={'database': 'acme'})  # no api_key
-    with pytest.raises(ConfigError, match='api_key'):
+    g.glb = SimpleNamespace(logicalType='db_hydradb', connConfig=conn_config)
+    return g
+
+
+def test_iglobal_refuses_a_config_without_database(node, monkeypatch):
+    """The schema marks the database required, so the resolver refuses the start."""
+    g = _iglobal(node, monkeypatch, {})
+    with pytest.raises(ConfigError, match='database'):
         g.beginGlobal()
 
 
-def test_iglobal_endglobal_clears_key(node):
-    g = node.iglobal_mod.IGlobal()
-    g.glb = SimpleNamespace(logicalType='db_hydradb', connConfig={'api_key': 'topsecret', 'database': 'acme'})
+@pytest.mark.parametrize('key', ['api_key', 'base_url'])
+def test_iglobal_config_holds_no_key_and_no_endpoint(node, monkeypatch, key):
+    """The key and the endpoint are the connection's: a config naming either is refused (the convert drops them)."""
+    g = _iglobal(node, monkeypatch, {'database': 'acme', key: 'https://hydradb.example.internal'})
+    with pytest.raises(ConfigError, match=key):
+        g.beginGlobal()
+
+
+def test_iglobal_builds_the_client_on_the_connection_and_endglobal_closes_it(node, monkeypatch):
+    monkeypatch.delenv('HYDRA_DB_BASE_URL', raising=False)
+    g = _iglobal(node, monkeypatch, {'database': ' acme '})
     g.beginGlobal()
-    assert g.client is not None and g.client.api_key == 'topsecret'
+
+    # One client per control, on the connection the server resolved; the database trimmed
+    assert g._http_client.credential is _CREDENTIAL
+    assert g.client.http is g._http_client and g.client.database == 'acme' == g.database
+    assert not hasattr(g.client, 'api_key') and not hasattr(g.client, 'base_url')
+    assert _WARNINGS == []
+
+    http = g._http_client
     g.endGlobal()
-    assert g.client is None
+    assert g.client is None and g._http_client is None and http.closed
+
+
+@pytest.mark.parametrize('value', ['https://ops:hunter2@hydradb.example.internal/v2/', 'https://api.hydradb.com', ''])
+def test_iglobal_reads_no_legacy_endpoint_variable(node, monkeypatch, value):
+    """HYDRA_DB_BASE_URL is not read (R427): the node builds its client on the connection whatever it says.
+
+    Refusing a pipe while the variable names a private deployment is the server's pre-launch
+    check (task_engine CONST_ENGINE_ENV_REFUSALS); the node reads its connection and config only.
+    """
+    monkeypatch.setenv('HYDRA_DB_BASE_URL', value)
+    g = _iglobal(node, monkeypatch, {'database': 'acme'})
+    g.beginGlobal()
+    assert g._http_client.credential is _CREDENTIAL and g.client.http is g._http_client
+    assert _WARNINGS == []
 
 
 # ---------------------------------------------------------------------------
@@ -305,13 +389,14 @@ def test_iglobal_endglobal_clears_key(node):
 
 
 def test_query_graph_builds_relations_get(node):
-    client = node.client_mod.HydraDBClient('k', 'acme')
+    client = node.client_mod.HydraDBClient('acme', _HTTP)
     inst = _make_instance(node.iinstance_mod, client, collection='team')
     _GET.return_body = {'data': {'entities': [{'entity_id': 'e1'}], 'relationships': []}}
     out = inst.query_graph({'source_id': 'doc_1'})
 
     call = _GET.calls[-1]
-    assert call['url'] == 'https://api.hydradb.com/context/relations'
+    assert call['url'] == '/context/relations' and call['client'] is _HTTP
+    assert call['headers'] == {'Content-Type': 'application/json'}
     assert call['params']['database'] == 'acme'
     assert call['params']['id'] == 'doc_1'
     assert call['params']['collection'] == 'team'
@@ -319,7 +404,7 @@ def test_query_graph_builds_relations_get(node):
 
 
 def test_get_schema_combines_collections_and_status(node):
-    client = node.client_mod.HydraDBClient('k', 'acme')
+    client = node.client_mod.HydraDBClient('acme', _HTTP)
     inst = _make_instance(node.iinstance_mod, client)
     _GET.bodies_by_path = {
         '/databases/collections': {'data': {'collections': ['user_alex', 'workspace_42']}},
@@ -336,7 +421,7 @@ def test_get_schema_combines_collections_and_status(node):
 
 
 def test_get_requests_map_errors(node):
-    client = node.client_mod.HydraDBClient('k', 'acme')
+    client = node.client_mod.HydraDBClient('acme', _HTTP)
     _GET.side_effect = ConnectionError('down')
     with pytest.raises(node.client_mod.HydraDBError):
         client.collections()
@@ -350,7 +435,7 @@ def test_unwrap_envelope(node):
 
 
 def test_query_graph_rejects_bad_source_id(node):
-    inst = _make_instance(node.iinstance_mod, node.client_mod.HydraDBClient('k', 'acme'))
+    inst = _make_instance(node.iinstance_mod, node.client_mod.HydraDBClient('acme', _HTTP))
     with pytest.raises(ValueError):
         inst.query_graph({'source_id': 123})
 
@@ -361,7 +446,7 @@ def test_query_graph_rejects_bad_source_id(node):
 
 
 def test_two_calls_on_one_global_use_their_own_collection_and_count(node):
-    client = node.client_mod.HydraDBClient('k', 'acme')
+    client = node.client_mod.HydraDBClient('acme', _HTTP)
     iglobal = SimpleNamespace(client=client, database='acme')
     first = _make_instance(node.iinstance_mod, client, iglobal=iglobal, collection='user_alex', max_results=3)
     second = _make_instance(node.iinstance_mod, client, iglobal=iglobal, collection='workspace_42', max_results=7)
@@ -380,7 +465,7 @@ def test_two_calls_on_one_global_use_their_own_collection_and_count(node):
 @pytest.mark.parametrize('key', ['collection', 'max_results'])
 def test_a_param_read_through_the_global_config_raises(node, key):
     g = node.iglobal_mod.IGlobal()
-    g.glb = SimpleNamespace(logicalType='db_hydradb', connConfig={'api_key': 'k', 'database': 'acme'})
+    g.glb = SimpleNamespace(logicalType='db_hydradb', connConfig={'database': 'acme'})
     with pytest.raises(ConfigError):
         g.config[key]
 
@@ -394,7 +479,7 @@ def test_a_param_read_through_the_global_config_raises(node, key):
     ],
 )
 def test_a_blank_collection_is_refused_not_replaced_by_default(node, tool, args):
-    client = node.client_mod.HydraDBClient('k', 'acme')
+    client = node.client_mod.HydraDBClient('acme', _HTTP)
     inst = _make_instance(node.iinstance_mod, client, collection='   ')
     calls_before = len(_POST.calls) + len(_GET.calls)
     with pytest.raises(ValueError, match='collection'):

@@ -13,7 +13,7 @@ managed service (Qdrant Cloud).
 
 Stores pre-embedded document chunks in a Qdrant collection and retrieves them by semantic (vector) similarity or full-text keyword search. Works with both self-hosted Qdrant and Qdrant Cloud. The node is also a tool node (`classType: ["store", "tool"]` with the `invoke` capability), so agents in the same pipeline can use the eight functions documented under As a tool, including document retrieval, statistics, trash and restore, subject to the tool-exposure and write-permission settings.
 
-Uses the official **`qdrant_client`** Python SDK over REST (`prefer_grpc=False`, 60-second timeout). If the configured host has no scheme, `http://` is prepended automatically.
+Uses the official **`qdrant_client`** Python SDK over REST (`prefer_grpc=False`, 60-second timeout). The node holds no address and no key: it reaches Qdrant through a **connection** (see Connection below), and every request goes out through the server's egress proxy, which sends it to the connection's URL with the connection's API key.
 
 Documents must be run through an embedding node before reaching this node: the store does not compute embeddings on the data lane and raises an error if a chunk arrives without one.
 
@@ -107,20 +107,11 @@ Takes a required `object_ids` string array and removes all points whose `meta.ob
 
 Move documents to the trash and back by object ID. Both take a required `object_ids` string array; `soft_delete` marks every point whose `meta.objectId` matches as deleted, so it leaves search and the read tools until `restore` clears the mark. Both return `{"success": true, "object_ids": [...], "matched_chunks": null}`, since this store does not count the points it marks. A document removed with `delete` cannot be restored. Both need a Qdrant server of 1.8 or newer, since they update only the nested `meta.isDeleted` field.
 
-## Profiles
-
-Default: **Qdrant cloud server** (`cloud`).
-
-| Profile                         | Default host                   | Default port |
-| ------------------------------- | ------------------------------ | ------------ |
-| Qdrant cloud server **(default)** | _(your Qdrant Cloud endpoint)_ | `6333`       |
-| Your own Qdrant server          | `localhost`                    | `6333`       |
-
 ## Configuration
 
-Choose the host type (cloud or self-hosted), point the node at your Qdrant
-endpoint, and name the collection. Most deployments only ever touch the host,
-API key, and collection fields.
+Name the collection and, if needed, the retrieval score. Both are per-call parameters: a pipeline's `parameters` map may name the collection (`"collection": "<node id>.collection"`), and a call may then choose another, as long as the node's connection (see Authentication) lists it. The collection is not a tool argument, so an agent cannot pick one.
+
+A pipeline saved before connections existed (with `host`, `port` and `apikey` in the node) still loads: those three values are dropped, and the node asks for a connection instead.
 
 ### Tool Server Name
 
@@ -131,7 +122,22 @@ change those addresses.
 
 ## Authentication
 
-Self-hosted Qdrant typically needs no credentials: leave `apikey` empty. For Qdrant Cloud, set `host` to your instance endpoint (`<instance>.<region>.qdrant.io`) and provide the cluster API key in `apikey`. The key is passed as the `api_key` argument of the Qdrant client.
+The node's configuration names no server and no key. It declares that it needs a **Qdrant connection**: a keyring entry that holds
+
+| Field           | What it is                                                                                   |
+| --------------- | -------------------------------------------------------------------------------------------- |
+| `url`           | Where the cluster runs, with the port it answers REST on: `https://<cluster-id>.<region>.<provider>.cloud.qdrant.io` (Qdrant Cloud answers on 443 or 6333) or `http://localhost:6333`. A URL without a port goes to 6333, Qdrant's own port, over http or https alike; a server that answers on 443 only takes the port written, `https://qdrant.example.com:443`. A written port is kept as it is |
+| `apikey`        | The cluster's API key, if it takes one (secret; it never leaves the server). Leave it empty for a Qdrant with no authentication |
+| `scopes`        | The collections the connection may reach. With none listed it reaches none.                  |
+| `caCertificate` | Optional: the PEM certificate of the CA behind your Qdrant's own certificate (a private CA, or a self-signed server), trusted beside the usual roots |
+
+Connections are added under **Settings › Agent Connections**. A connection belongs to one level: a person, a team or the workspace. Each level chooses, per node of an agent, one of its own connections; a run uses the person's own choice, else their home team's, else the workspace's. A run with no choice for this node, or whose connection lists no collection at all, does not start: the refusal names the node and what is missing. The node may use any collection its connection lists; a request for one it does not list is refused by the proxy (HTTP 403, naming the reason), whether the collection was fixed in the node's configuration or chosen by the call.
+
+On a self-hosted (OSS) server a connection may point at `localhost` or an address on your own network. The hosted service refuses private addresses.
+
+The API key is the connection's, kept encrypted in the server's keyring. The node never sees it: the node's client sends its requests to the egress proxy with a label naming the run and the node, and the proxy writes the key into the `api-key` header on the way out (a connection with no key sends none). The proxy forwards only requests for the collections the connection lists (`/collections/<name>/...`) and `GET /`, which answers the server's version; anything else, the collection listing (`GET /collections`) included, is refused before it leaves the server.
+
+When the node starts, it reads the server's version from `GET /` and warns, without stopping, when the server is a version this client does not support (major versions must match, minor versions differ by at most 1).
 
 ## Notes
 
@@ -145,12 +151,7 @@ Deletion of source files is handled as a soft delete: chunks are marked `meta.is
 
 ### Save-time validation
 
-When the configuration is saved, the node validates it with a fast read-only probe (`get_collections`, 10-second timeout):
-
-- The collection name must match `^[A-Za-z0-9._-]{1,255}$`: no `/` or spaces.
-- Port `0` is rejected explicitly.
-- Scheme is inferred when the host has none: `http` for `localhost` or `127.*`, `https` for `*.qdrant.io` hosts or port `443`.
-- Qdrant Cloud with a wrong port does not return an HTTP status: the probe simply times out after 10 seconds and surfaces a timeout warning.
+When the configuration is saved, the node checks the collection name: it must match `^[A-Za-z0-9._-]{1,255}$` (no `/` or spaces). Nothing is probed: where the server is and its key belong to the connection, which a save does not open. A connection is tested from the Agent Connections screens.
 
 ### Language support and rehydration
 

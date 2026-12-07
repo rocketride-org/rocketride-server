@@ -1,3 +1,4 @@
+import asyncio
 from typing import Dict, Any
 from ai.web import WebServer
 from .task_server import TaskServer
@@ -32,6 +33,10 @@ def initModule(server: WebServer, config: Dict[str, Any]):
     # Store task server in server state for access by other modules if needed
     server.app.state.task = task_server
 
+    # The egress proxy, before any engine can launch: each launch's task file
+    # carries its addresses and a token (task_server.shutdown() stops it)
+    task_server.start_egress()
+
     scheduler = TaskScheduler(task_server)
     server.app.state.scheduler = scheduler
     scheduler.start()
@@ -47,9 +52,27 @@ def initModule(server: WebServer, config: Dict[str, Any]):
     build_worker.start()
 
     async def _shutdown() -> None:
+        # The live runs' recordings first: the build worker and the scheduler
+        # stop with no bound of their own, and a run in flight must not lose
+        # its tail behind them. ONE deadline for the whole stop: the second
+        # seal in task_server.shutdown() (for a run the scheduler started
+        # meanwhile) spends what is left of it, and never less than a 2 s
+        # floor (run_log._STOP_SEAL_FLOOR_SECONDS) once the deadline has
+        # passed, so such a run still gets its end; never a fresh bound. No
+        # listener restarts behind either seal. A failure never stops the
+        # shutdown
+        from ai.constants import CONST_LOG_STOP_SEAL_SECONDS
+        from ai.modules.task.run_log import end_live_runs
+
+        deadline = asyncio.get_running_loop().time() + CONST_LOG_STOP_SEAL_SECONDS
+        task_server.stop_listener_restarts()
+        try:
+            await end_live_runs(deadline=deadline)
+        except Exception:
+            pass
         await build_worker.shutdown()
         await scheduler.shutdown()
-        await task_server.shutdown()
+        await task_server.shutdown(seal_deadline=deadline)
 
     server._user_shutdown = _shutdown
 

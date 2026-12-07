@@ -78,16 +78,10 @@
 	//		Local property definitions. The model is the selector (one branch per
 	//		model, the branch value is the model id); each branch pins its context
 	//		window and capabilities as constants, and the leaves every model shares
-	//		(credentials, generation settings) sit at the root and are stored flat.
+	//		(the generation settings) sit at the root and are stored flat.
 	//		The "custom" branch takes a model id the catalog does not list.
 	//
 	"propertyDefinitions": {
-		"llm_mistral.apikey": {
-			"base": "llm.cloud.apikey",
-			"description": "Mistral AI API key",
-			"env": "ROCKETRIDE_LLM_MISTRAL_APIKEY",
-			"required": true
-		},
 		"llm_mistral.customModel": {
 			"param": true,
 			"tool": false,
@@ -430,9 +424,17 @@
 					"properties": ["llm_mistral.customModel", "llm_mistral.custom.modelTotalTokens", "llm_mistral.custom.modelOutputTokens"]
 				}
 			}
-		},
-		"llm_mistral.apikey"
+		}
 	],
+	//
+	// Optional:
+	//		The connection this node reaches Mistral AI with: a keyring connection
+	//		of the shared "mistral" type (core/services.credentials.json), which
+	//		holds the API key. The node's config names none and holds no key:
+	//		each level (a person, a team, the workspace) chooses a connection
+	//		for the node, and the egress proxy writes its key into each request.
+	//
+	"credentials": { "type": "mistral" },
 	"legacy": {
 		"selector": "profile",
 		"default": "mistral-large",
@@ -440,208 +442,182 @@
 			"custom": {
 				"title": "Custom Model",
 				"model": "",
-				"modelTotalTokens": 32768,
-				"apikey": ""
+				"modelTotalTokens": 32768
 			},
 			"mistral-large": {
 				"title": "Mistral Large 3",
 				"model": "mistral-large-2512",
 				"modelSource": "provider",
 				"modelTotalTokens": 262144,
-				"modelOutputTokens": 209715,
-				"apikey": ""
+				"modelOutputTokens": 209715
 			},
 			"mistral-medium": {
 				"title": "Mistral Medium 3.1",
 				"model": "mistral-medium-2508",
 				"modelSource": "provider",
 				"modelTotalTokens": 131072,
-				"modelOutputTokens": 4096,
-				"apikey": ""
+				"modelOutputTokens": 4096
 			},
 			"mistral-small": {
 				"title": "Mistral Small 3.2",
 				"model": "mistral-small-2506",
 				"modelSource": "provider",
 				"modelTotalTokens": 131072,
-				"modelOutputTokens": 4096,
-				"apikey": ""
+				"modelOutputTokens": 4096
 			},
 			"codestral": {
 				"title": "Codestral",
 				"model": "codestral-2508",
 				"modelSource": "provider",
 				"modelTotalTokens": 256000,
-				"modelOutputTokens": 204800,
-				"apikey": ""
+				"modelOutputTokens": 204800
 			},
 			"magistral-medium": {
 				"title": "Magistral Medium 1.2",
 				"model": "magistral-medium-2509",
 				"modelSource": "provider",
 				"modelTotalTokens": 40000,
-				"modelOutputTokens": 40000,
-				"apikey": ""
+				"modelOutputTokens": 40000
 			},
 			"magistral-small": {
 				"title": "Magistral Small 1.2",
 				"model": "magistral-small-2509",
 				"modelSource": "provider",
 				"modelTotalTokens": 40960,
-				"modelOutputTokens": 4096,
-				"apikey": ""
+				"modelOutputTokens": 4096
 			},
 			"devstral-medium": {
 				"title": "Devstral Medium 1.0",
 				"model": "devstral-medium-2507",
 				"modelSource": "provider",
 				"modelTotalTokens": 128000,
-				"modelOutputTokens": 128000,
-				"apikey": ""
+				"modelOutputTokens": 128000
 			},
 			"devstral-small": {
 				"title": "Devstral Small 1.1",
 				"model": "devstral-small-2507",
 				"modelSource": "provider",
 				"modelTotalTokens": 128000,
-				"modelOutputTokens": 128000,
-				"apikey": ""
+				"modelOutputTokens": 128000
 			},
 			"ministral-14b": {
 				"title": "Ministral 3 14B",
 				"model": "ministral-14b-2512",
 				"modelSource": "provider",
 				"modelTotalTokens": 262144,
-				"modelOutputTokens": 209715,
-				"apikey": ""
+				"modelOutputTokens": 209715
 			},
 			"ministral-8b": {
 				"title": "Ministral 3 8B",
 				"model": "ministral-8b-2512",
 				"modelSource": "provider",
 				"modelTotalTokens": 262144,
-				"modelOutputTokens": 209715,
-				"apikey": ""
+				"modelOutputTokens": 209715
 			},
 			"ministral-3b": {
 				"title": "Ministral 3 3B",
 				"model": "ministral-3b-2512",
 				"modelSource": "provider",
 				"modelTotalTokens": 131072,
-				"modelOutputTokens": 104857,
-				"apikey": ""
+				"modelOutputTokens": 104857
 			},
 			"codestral-latest": {
 				"title": "Codestral-latest",
 				"model": "codestral-latest",
 				"modelSource": "provider",
 				"modelTotalTokens": 8191,
-				"modelOutputTokens": 8191,
-				"apikey": ""
+				"modelOutputTokens": 8191
 			},
 			"devstral-2512": {
 				"title": "Mistral: Devstral 2 2512",
 				"model": "devstral-2512",
 				"modelSource": "provider",
 				"modelTotalTokens": 262144,
-				"modelOutputTokens": 209715,
-				"apikey": ""
+				"modelOutputTokens": 209715
 			},
 			"devstral-latest": {
 				"title": "Devstral-latest",
 				"model": "devstral-latest",
 				"modelSource": "provider",
 				"modelTotalTokens": 256000,
-				"modelOutputTokens": 256000,
-				"apikey": ""
+				"modelOutputTokens": 256000
 			},
 			"devstral-medium-latest": {
 				"title": "Devstral-medium-latest",
 				"model": "devstral-medium-latest",
 				"modelSource": "provider",
 				"modelTotalTokens": 256000,
-				"modelOutputTokens": 256000,
-				"apikey": ""
+				"modelOutputTokens": 256000
 			},
 			"magistral-medium-latest": {
 				"title": "Magistral-medium-latest",
 				"model": "magistral-medium-latest",
 				"modelSource": "provider",
 				"modelTotalTokens": 40000,
-				"modelOutputTokens": 40000,
-				"apikey": ""
+				"modelOutputTokens": 40000
 			},
 			"magistral-small-latest": {
 				"title": "Magistral-small-latest",
 				"model": "magistral-small-latest",
 				"modelSource": "provider",
 				"modelTotalTokens": 40000,
-				"modelOutputTokens": 40000,
-				"apikey": ""
+				"modelOutputTokens": 40000
 			},
 			"ministral-14b-latest": {
 				"title": "Ministral-14b-latest",
 				"model": "ministral-14b-latest",
 				"modelSource": "provider",
 				"modelTotalTokens": 16384,
-				"modelOutputTokens": 4096,
-				"apikey": ""
+				"modelOutputTokens": 4096
 			},
 			"ministral-3b-latest": {
 				"title": "Ministral-3b-latest",
 				"model": "ministral-3b-latest",
 				"modelSource": "provider",
 				"modelTotalTokens": 16384,
-				"modelOutputTokens": 4096,
-				"apikey": ""
+				"modelOutputTokens": 4096
 			},
 			"ministral-8b-latest": {
 				"title": "Ministral-8b-latest",
 				"model": "ministral-8b-latest",
 				"modelSource": "provider",
 				"modelTotalTokens": 16384,
-				"modelOutputTokens": 4096,
-				"apikey": ""
+				"modelOutputTokens": 4096
 			},
 			"mistral-large-2411": {
 				"title": "Mistral Large 2411",
 				"model": "mistral-large-2411",
 				"modelSource": "provider",
 				"modelTotalTokens": 131072,
-				"modelOutputTokens": 128000,
-				"apikey": ""
+				"modelOutputTokens": 128000
 			},
 			"mistral-large-latest": {
 				"title": "Mistral Large Latest",
 				"model": "mistral-large-latest",
 				"modelSource": "provider",
 				"modelTotalTokens": 32000,
-				"modelOutputTokens": 4096,
-				"apikey": ""
+				"modelOutputTokens": 4096
 			},
 			"mistral-medium-2505": {
 				"title": "Mistral Medium 2505",
 				"model": "mistral-medium-2505",
 				"modelSource": "provider",
 				"modelTotalTokens": 8191,
-				"modelOutputTokens": 8191,
-				"apikey": ""
+				"modelOutputTokens": 8191
 			},
 			"mistral-medium-2604": {
 				"title": "Mistral Medium 2604",
 				"model": "mistral-medium-2604",
 				"modelSource": "provider",
 				"modelTotalTokens": 16384,
-				"modelOutputTokens": 4096,
-				"apikey": ""
+				"modelOutputTokens": 4096
 			},
 			"mistral-medium-3": {
 				"title": "Mistral: Mistral Medium 3",
 				"model": "mistral-medium-3",
 				"modelSource": "provider",
 				"modelTotalTokens": 131072,
-				"modelOutputTokens": 104857,
-				"apikey": ""
+				"modelOutputTokens": 104857
 			},
 			"mistral-medium-3-5": {
 				"title": "Mistral Medium 3.5",
@@ -649,7 +625,6 @@
 				"modelSource": "provider",
 				"modelTotalTokens": 262144,
 				"modelOutputTokens": 209715,
-				"apikey": "",
 				"capabilities": {
 					"reasoning": true
 				}
@@ -659,16 +634,14 @@
 				"model": "mistral-medium-c21211-r0-75",
 				"modelSource": "provider",
 				"modelTotalTokens": 16384,
-				"modelOutputTokens": 4096,
-				"apikey": ""
+				"modelOutputTokens": 4096
 			},
 			"mistral-medium-latest": {
 				"title": "Mistral Medium Latest",
 				"model": "mistral-medium-latest",
 				"modelSource": "provider",
 				"modelTotalTokens": 131072,
-				"modelOutputTokens": 131072,
-				"apikey": ""
+				"modelOutputTokens": 131072
 			},
 			"mistral-small-2603": {
 				"title": "Mistral: Mistral Small 4",
@@ -676,7 +649,6 @@
 				"modelSource": "provider",
 				"modelTotalTokens": 262144,
 				"modelOutputTokens": 209715,
-				"apikey": "",
 				"capabilities": {
 					"reasoning": true
 				}
@@ -686,104 +658,91 @@
 				"model": "mistral-small-latest",
 				"modelSource": "provider",
 				"modelTotalTokens": 131072,
-				"modelOutputTokens": 131072,
-				"apikey": ""
+				"modelOutputTokens": 131072
 			},
 			"mistral-tiny-2407": {
 				"title": "Mistral Tiny 2407",
 				"model": "mistral-tiny-2407",
 				"modelSource": "provider",
 				"modelTotalTokens": 16384,
-				"modelOutputTokens": 4096,
-				"apikey": ""
+				"modelOutputTokens": 4096
 			},
 			"mistral-tiny-latest": {
 				"title": "Mistral Tiny Latest",
 				"model": "mistral-tiny-latest",
 				"modelSource": "provider",
 				"modelTotalTokens": 16384,
-				"modelOutputTokens": 4096,
-				"apikey": ""
+				"modelOutputTokens": 4096
 			},
 			"mistral-vibe-cli-fast": {
 				"title": "Mistral Vibe Cli Fast",
 				"model": "mistral-vibe-cli-fast",
 				"modelSource": "provider",
 				"modelTotalTokens": 16384,
-				"modelOutputTokens": 4096,
-				"apikey": ""
+				"modelOutputTokens": 4096
 			},
 			"mistral-vibe-cli-latest": {
 				"title": "Mistral Vibe Cli Latest",
 				"model": "mistral-vibe-cli-latest",
 				"modelSource": "provider",
 				"modelTotalTokens": 16384,
-				"modelOutputTokens": 4096,
-				"apikey": ""
+				"modelOutputTokens": 4096
 			},
 			"mistral-vibe-cli-with-tools": {
 				"title": "Mistral Vibe Cli With Tools",
 				"model": "mistral-vibe-cli-with-tools",
 				"modelSource": "provider",
 				"modelTotalTokens": 16384,
-				"modelOutputTokens": 4096,
-				"apikey": ""
+				"modelOutputTokens": 4096
 			},
 			"mistral-large-2407": {
 				"title": "Mistral Large 2407",
 				"model": "mistral-large-2407",
 				"modelSource": "openrouter",
 				"modelTotalTokens": 131072,
-				"modelOutputTokens": 104857,
-				"apikey": ""
+				"modelOutputTokens": 104857
 			},
 			"mistral-medium-3-1": {
 				"title": "Mistral: Mistral Medium 3.1",
 				"model": "mistral-medium-3.1",
 				"modelSource": "openrouter",
 				"modelTotalTokens": 131072,
-				"modelOutputTokens": 104857,
-				"apikey": ""
+				"modelOutputTokens": 104857
 			},
 			"mistral-nemo": {
 				"title": "Mistral: Mistral Nemo",
 				"model": "mistral-nemo",
 				"modelSource": "openrouter",
 				"modelTotalTokens": 131072,
-				"modelOutputTokens": 16384,
-				"apikey": ""
+				"modelOutputTokens": 16384
 			},
 			"mistral-saba": {
 				"title": "Mistral: Saba",
 				"model": "mistral-saba",
 				"modelSource": "openrouter",
 				"modelTotalTokens": 32768,
-				"modelOutputTokens": 26214,
-				"apikey": ""
+				"modelOutputTokens": 26214
 			},
 			"mistral-small-24b-instruct-2501": {
 				"title": "Mistral: Mistral Small 3",
 				"model": "mistral-small-24b-instruct-2501",
 				"modelSource": "openrouter",
 				"modelTotalTokens": 32768,
-				"modelOutputTokens": 16384,
-				"apikey": ""
+				"modelOutputTokens": 16384
 			},
 			"mistral-small-3-1-24b-instruct": {
 				"title": "Mistral: Mistral Small 3.1 24B",
 				"model": "mistral-small-3.1-24b-instruct",
 				"modelSource": "openrouter",
 				"modelTotalTokens": 128000,
-				"modelOutputTokens": 102400,
-				"apikey": ""
+				"modelOutputTokens": 102400
 			},
 			"mistral-small-3-2-24b-instruct": {
 				"title": "Mistral: Mistral Small 3.2 24B",
 				"model": "mistral-small-3.2-24b-instruct",
 				"modelSource": "openrouter",
 				"modelTotalTokens": 131072,
-				"modelOutputTokens": 16384,
-				"apikey": ""
+				"modelOutputTokens": 16384
 			},
 			"mistral-medium-3-5-batch": {
 				"title": "Mistral: Mistral Medium 3.5 (batch)",
@@ -795,11 +754,11 @@
 				"migration": "OpenRouter batch routing alias — the Mistral API serves no model with this ID. Please use 'mistral-medium-3-5' instead.",
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			}
 		},
 		"dropped": [
+			"apikey",
 			"capabilities",
 			"deprecated",
 			"migration",

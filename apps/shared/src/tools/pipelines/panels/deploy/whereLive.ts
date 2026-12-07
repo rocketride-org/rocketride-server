@@ -14,9 +14,11 @@
  * - A row names its rung by label and handle: 'Me @me', 'Staging
  *   @Staging', 'Store @public'. The handle is the server's, shown as it
  *   came; a version card's audience chips use the same labels.
- * - Every rung's sources take a schedule (decided 2026-11-20): any
- *   publication of a pipe can run on a timer, billed to the team stamped
- *   when it was published.
+ * - Every rung's sources can take a schedule: any publication of a pipe
+ *   can run on a timer, billed to the team stamped when it was published.
+ *   Which SOURCES take one is their kind's rule (sourceKind.ts): a request
+ *   source takes none (its callers start it), a listener's needs a run
+ *   window, a scan takes either.
  * - A row's serving state is phrased by the App Builder's `pinStatusOf`:
  *   a serving row says nothing, a disabled or errored one says so.
  * - The Publish dialog offers each audience the caller controls with what

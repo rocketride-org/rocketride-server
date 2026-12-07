@@ -44,11 +44,12 @@ from __future__ import annotations
 
 from typing import Any, Dict, List
 
-import requests
+import httpx
 
 from rocketlib import IInstanceBase, tool_function
 
 from ai.common.utils import normalize_tool_input, optional_str_list, post_with_retry
+from ai.egress.client import proxy_refusal
 
 from .IGlobal import IGlobal
 
@@ -72,9 +73,12 @@ def _coerce_limit(raw_limit: object, *, default: int = 10) -> int:
     return max(1, min(1000, value))
 
 
-CRUSTDATA_BASE_URL = 'https://api.crustdata.com'
-COMPANY_SEARCH_URL = f'{CRUSTDATA_BASE_URL}/company/search'
-PERSON_SEARCH_URL = f'{CRUSTDATA_BASE_URL}/person/search'
+# The endpoints under the connection's URL (the crustdata type has no clientBase)
+COMPANY_SEARCH_PATH = '/company/search'
+PERSON_SEARCH_PATH = '/person/search'
+
+# Each attempt's timeout, in seconds: post_with_retry's default, as before the proxy
+CRUSTDATA_REQUEST_TIMEOUT = 30
 
 # Every endpoint requires this version pin (docs.crustdata.com); /screener/*
 # and /data_lab/* are documented as legacy predecessors of this versioned API.
@@ -321,7 +325,9 @@ class IInstance(IInstanceBase):
     )
     def company_search(self, args):
         """Search Crustdata's company index by filter criteria."""
-        return self._search(args, url=COMPANY_SEARCH_URL, records_key=_COMPANY_RECORDS_KEY, tool_name='company_search')
+        return self._search(
+            args, path=COMPANY_SEARCH_PATH, records_key=_COMPANY_RECORDS_KEY, tool_name='company_search'
+        )
 
     @tool_function(
         input_schema=_input_schema(person=True),
@@ -334,13 +340,13 @@ class IInstance(IInstanceBase):
     )
     def person_search(self, args):
         """Search Crustdata's people index by filter criteria."""
-        return self._search(args, url=PERSON_SEARCH_URL, records_key=_PERSON_RECORDS_KEY, tool_name='person_search')
+        return self._search(args, path=PERSON_SEARCH_PATH, records_key=_PERSON_RECORDS_KEY, tool_name='person_search')
 
     # -------------------------------------------------------------------
     # Shared request path
     # -------------------------------------------------------------------
 
-    def _search(self, args: Dict[str, Any], *, url: str, records_key: str, tool_name: str) -> Dict[str, Any]:
+    def _search(self, args: Dict[str, Any], *, path: str, records_key: str, tool_name: str) -> Dict[str, Any]:
         args = normalize_tool_input(args, tool_name=tool_name)
 
         conditions = args.get('filters')
@@ -364,7 +370,6 @@ class IInstance(IInstanceBase):
                 'error': str(exc),
             }
 
-        cfg = self.IGlobal
         raw_limit = args.get('limit')
         default_limit = self.settings.defaultLimit  # this call's default page size
         limit = default_limit if raw_limit is None else _coerce_limit(raw_limit, default=default_limit)
@@ -395,14 +400,24 @@ class IInstance(IInstanceBase):
         if isinstance(cursor, str) and cursor:
             payload['cursor'] = cursor
 
-        headers = _crustdata_headers(cfg.apikey)
+        client = self.IGlobal.client
+        if client is None:
+            return {
+                'success': False,
+                'filters': conditions,
+                'count': 0,
+                'results': [],
+                'error': 'Crustdata client is not initialized',
+            }
 
         try:
-            resp = post_with_retry(url, headers=headers, json=payload)
+            resp = post_with_retry(
+                path, headers=_crustdata_headers(), json=payload, timeout=CRUSTDATA_REQUEST_TIMEOUT, client=client
+            )
             response = resp.json()
-        except requests.exceptions.InvalidJSONError:
-            # resp.json() raises JSONDecodeError, a subclass of both InvalidJSONError
-            # and RequestException — catch it before the generic handler.
+        except ValueError:
+            # resp.json() raises json.JSONDecodeError (a ValueError) on a body
+            # that is not JSON
             return {
                 'success': False,
                 'filters': conditions,
@@ -410,15 +425,19 @@ class IInstance(IInstanceBase):
                 'results': [],
                 'error': 'Crustdata returned a non-JSON response body',
             }
-        except requests.RequestException as exc:
-            status = getattr(getattr(exc, 'response', None), 'status_code', None)
+        except httpx.HTTPError as exc:
+            status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
             detail = f' (HTTP {status})' if status else ''
+            # The egress proxy's own refusal names why (R344 L2); Crustdata's own answer names its status
+            refused = proxy_refusal(exc.response) if isinstance(exc, httpx.HTTPStatusError) else None
             return {
                 'success': False,
                 'filters': conditions,
                 'count': 0,
                 'results': [],
-                'error': f'Crustdata search request failed{detail}: {type(exc).__name__}',
+                'error': f'Crustdata search request refused by the egress proxy: {refused}'
+                if refused
+                else f'Crustdata search request failed{detail}: {_error_name(exc)}',
             }
 
         records = _extract_records(response, records_key)
@@ -437,17 +456,22 @@ class IInstance(IInstanceBase):
 
 
 # ---------------------------------------------------------------------------
-# Helpers (pure, no network — unit-testable without mocking requests)
+# Helpers (pure, no network — unit-testable without a client)
 # ---------------------------------------------------------------------------
 
 
-def _crustdata_headers(apikey: str) -> Dict[str, str]:
+def _crustdata_headers() -> Dict[str, str]:
+    """The request's headers: the pinned API version, and no key (the proxy writes the connection's)."""
     return {
         'accept': 'application/json',
         'content-type': 'application/json',
-        'authorization': f'Bearer {apikey}',
         'x-api-version': CRUSTDATA_API_VERSION,
     }
+
+
+def _error_name(exc: httpx.HTTPError) -> str:
+    """The failure's name in the tool's error: ``HTTPError`` for a refused status, as it read with requests."""
+    return 'HTTPError' if isinstance(exc, httpx.HTTPStatusError) else type(exc).__name__
 
 
 def _extract_records(body: Any, records_key: str) -> List[Dict[str, Any]]:

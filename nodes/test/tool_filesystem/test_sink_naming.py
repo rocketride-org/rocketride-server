@@ -324,6 +324,7 @@ def _fs(exists_paths=()):
     fs.open_write = MagicMock(side_effect=_open_write)
     fs.write_chunk = MagicMock(side_effect=_write_chunk)
     fs.close_write = MagicMock(side_effect=_close_write)
+    fs.discard_write = MagicMock(return_value=None)
     return fs
 
 
@@ -340,13 +341,18 @@ def _sink_instance(
     path_patterns=None,
     listeners=('json',),
     on_conflict='unique',
+    instance_class=None,
 ):
-    """Build an IInstance wired to a call policy, a ``self.files`` double and a mocked engine ``instance``."""
+    """Build an IInstance wired to a call policy, a ``self.files`` double and a mocked engine ``instance``.
+
+    ``instance_class`` replaces the node class the package import gives, for a
+    test that needs the node built on a particular base.
+    """
     _install_iinstance_stubs()
     from tool_filesystem.IInstance import IInstance
     from tool_filesystem.policy import CallPolicy, OnConflict
 
-    inst = with_files(IInstance)()
+    inst = with_files(instance_class or IInstance)()
     inst.files = file_store
     # The gates and the sink settings are the call's (built from its settings by the engine binding)
     inst._call_policy = CallPolicy(

@@ -23,61 +23,50 @@
 
 """
 Deepseek binding for the ChatLLM.
+
+The node reaches the DeepSeek API through the egress proxy, on the connection
+its caller's levels chose (its service declares a ``deepseek`` credential):
+the client is aimed at the connection's proxy URL with a placeholder key, and
+the proxy writes the connection's own key into each request.
 """
 
 from typing import Any, Dict
 from ai.common.chat import ChatBase, UNBOUND_MODEL
+from ai.common.egress_chat import EgressChat
+from ai.egress.client import Credential
 from langchain_openai import ChatOpenAI
 
-from .deepseek_endpoint import is_deepseek_api
 
-
-class Chat(ChatBase):
+class Chat(EgressChat, ChatBase):
     """
     Creates an Deepseek chat bot.
+
+    One ``ChatOpenAI`` aimed at the egress proxy for the node's connection;
+    the model and its output window are the call's (``call_kwargs``), so one
+    client serves every model. The chat holds no key: the proxy writes the
+    connection's own in.
     """
 
     _llm: ChatOpenAI
 
-    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any]):
+    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any], credential: Credential):
         """Initialize the Deepseek chat bot.
 
         Args:
             provider (str): Provider name
             connConfig (Dict[str, Any]): Node configuration
             bag (Dict[str, Any]): The endpoint bag (read-only; the chat lives on the IGlobal)
+            credential (Credential): The node's connection at the egress proxy
+                (``self.server.credential()`` in the IGlobal); its ``url``
+                already ends in the type's ``/v1``.
         """
         # Init the base
         super().__init__(provider, connConfig, bag)
 
-        # The API key belongs to the cloud endpoint; each model branch names
-        # its own endpoint, so the client is the call's (``_llm_for``)
-        self._apikey = (self._config.get('apikey') or '').strip()
+        # The client sends to the proxy's URL for the connection, through the
+        # two httpx clients EgressChat builds; the SDK requires a key, so it
+        # gets a placeholder, which the proxy replaces with the connection's own
+        self._egress_begin(credential)
 
-    def _llm_for(self) -> ChatOpenAI:
-        """
-        Return the client of the endpoint that serves this call's model.
-
-        The DeepSeek API for the cloud branches, the Ollama server the local
-        branches alias: one client per endpoint, from the bounded keyed cache.
-        """
-        # The endpoint that serves the selected model
-        serverbase = (self.call.settings['serverbase'] or '').strip()
-        if not serverbase:
-            # An empty endpoint would let the OpenAI client fall back to its own
-            # default host and fail with an unrelated authentication error
-            raise ValueError('DeepSeek serverbase is required.')
-        return self._keyed_handle(('llm', serverbase), lambda: self._build(serverbase))
-
-    def _build(self, serverbase: str) -> ChatOpenAI:
-        """Build the client of one endpoint: every request binds its model and max_tokens."""
-        # A local server takes any token; the DeepSeek API needs its key
-        apikey = self._apikey
-        if is_deepseek_api(serverbase):
-            if not apikey:
-                raise ValueError('DeepSeek API key is required for the DeepSeek API endpoint.')
-            if not apikey.startswith('sk-'):
-                raise ValueError('Invalid DeepSeek API key format, please check your API key.')
-        return ChatOpenAI(
-            model=UNBOUND_MODEL, base_url=serverbase, api_key=apikey or 'sk-local-dummy-key', temperature=0
-        )
+        # Get the llm: one for every call, each request binds its model and max_tokens
+        self._llm = ChatOpenAI(model=UNBOUND_MODEL, temperature=0, **self._chat_openai_kwargs())

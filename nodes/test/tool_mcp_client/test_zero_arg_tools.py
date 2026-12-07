@@ -14,7 +14,9 @@ Covers:
 """
 
 import os
+import subprocess
 import sys
+import threading
 import types
 from pathlib import Path
 
@@ -27,36 +29,72 @@ sys.path.insert(0, _NODE_SRC)
 
 
 def _ensure_iglobal_import_stubs():
-    """Provide the minimal engine imports required by the real IGlobal module."""
+    """Provide the minimal engine imports required by the real IGlobal module; return the names added to rocketlib.
+
+    A rocketlib already loaded is extended in place, never replaced, so its own
+    exports stay; the names added to it are returned, for the import window to
+    take off it again. The node's modules load under a private package name,
+    never under the node's own.
+    """
+    # Step 1: the loaded rocketlib or a stand-in, given each engine name it lacks; the names added are remembered
     rocketlib = sys.modules.get('rocketlib') or types.ModuleType('rocketlib')
-    if not hasattr(rocketlib, 'IGlobalBase'):
-        rocketlib.IGlobalBase = type('IGlobalBase', (), {})
-    if not hasattr(rocketlib, 'IInstanceBase'):
-        rocketlib.IInstanceBase = type('IInstanceBase', (), {})
-    if not hasattr(rocketlib, 'OPEN_MODE'):
-        rocketlib.OPEN_MODE = type('OPEN_MODE', (), {'CONFIG': 'config'})
-    if not hasattr(rocketlib, 'warning'):
-        rocketlib.warning = lambda *_args, **_kwargs: None
+    stubs = {
+        'IGlobalBase': type('IGlobalBase', (), {}),
+        'IInstanceBase': type('IInstanceBase', (), {}),
+        'OPEN_MODE': type('OPEN_MODE', (), {'CONFIG': 'config'}),
+        'warning': lambda *_args, **_kwargs: None,
+    }
+    added = [name for name in stubs if not hasattr(rocketlib, name)]
+    for name in added:
+        setattr(rocketlib, name, stubs[name])
     sys.modules['rocketlib'] = rocketlib
 
+    # Step 2: empty stand-ins for the ai packages the import passes through
     for name in ('ai', 'ai.common'):
         if name not in sys.modules:
             sys.modules[name] = types.ModuleType(name)
 
-    if 'tool_mcp_client' not in sys.modules:
-        package = types.ModuleType('tool_mcp_client')
+    # Step 3: the node's package under a private name, so its modules import by their package-relative names and
+    # nothing is cached under 'tool_mcp_client', where a later import of the real package would find modules bound
+    # to these stand-ins; the test modules of this folder share it
+    if '_tool_mcp_client_under_test' not in sys.modules:
+        package = types.ModuleType('_tool_mcp_client_under_test')
         package.__path__ = [str(Path(_NODE_SRC).resolve())]
-        sys.modules['tool_mcp_client'] = package
+        sys.modules['_tool_mcp_client_under_test'] = package
+    return added
 
 
-_ensure_iglobal_import_stubs()
-
-from tool_mcp_client.IGlobal import IGlobal  # noqa: E402
-from tool_mcp_client.IInstance import IInstance  # noqa: E402
-from tool_mcp_client.mcp_schema import NOOP_ARG_NAME, normalize_tool_input_schema, strip_synthesized_args  # noqa: E402
-from tool_mcp_client.mcp_stdio_client import McpStdioClient, McpToolDef  # noqa: E402
+# Stub engine-only deps just long enough to import the node, then restore
+# sys.modules so the stubs never leak to sibling tests (see _sys_modules_guard).
+_CORE_STUBS = ('rocketlib', 'ai', 'ai.common')
+_saved_core = {_name: sys.modules.get(_name) for _name in _CORE_STUBS}
+_added_to_rocketlib = _ensure_iglobal_import_stubs()
+try:
+    from _tool_mcp_client_under_test.IGlobal import IGlobal  # noqa: E402
+    from _tool_mcp_client_under_test.IInstance import IInstance  # noqa: E402
+    from _tool_mcp_client_under_test.mcp_schema import (  # noqa: E402
+        NOOP_ARG_NAME,
+        normalize_tool_input_schema,
+        strip_synthesized_args,
+    )
+    from _tool_mcp_client_under_test.mcp_stdio_client import McpStdioClient, McpToolDef  # noqa: E402
+finally:
+    # The names added to a rocketlib loaded before come off it again (the node's modules keep what they imported),
+    # then the three core entries are put back, so no stub outlives the import; the node's modules stay cached only
+    # under their private package name
+    if _saved_core['rocketlib'] is not None:
+        for _attr in _added_to_rocketlib:
+            delattr(_saved_core['rocketlib'], _attr)
+    for _name, _mod in _saved_core.items():
+        if _mod is None:
+            sys.modules.pop(_name, None)
+        else:
+            sys.modules[_name] = _mod
 
 STUB_SERVER = os.path.join(os.path.dirname(__file__), 'stub_mcp_server.py')
+
+#: The node's ``self.process`` as these tests need it: the stub server started as a plain child process
+_PROCESS = types.SimpleNamespace(popen=subprocess.Popen)
 
 
 # ---------------------------------------------------------------------------
@@ -140,10 +178,13 @@ def test_list_namespaced_tools_emits_cached_schema_under_camel_case_key():
         'properties': {'query': {'type': 'string'}},
         'required': ['query'],
     }
+    tool = McpToolDef(name='search', description='Search documents', inputSchema=schema)
     iglobal = IGlobal.__new__(IGlobal)
-    iglobal._cache_tools([McpToolDef(name='search', description='Search documents', inputSchema=schema)])
+    iglobal._cache_tools([tool])
 
-    [descriptor] = iglobal.list_namespaced_tools('cached')
+    # The request's session answers a refresh with the same catalog, should one fall due
+    session = types.SimpleNamespace(list_tools=lambda: [tool])
+    [descriptor] = iglobal.list_namespaced_tools(lambda: session, 'cached')
 
     assert descriptor['name'] == 'cached.search'
     assert descriptor['description'] == 'Search documents'
@@ -162,13 +203,14 @@ class _RecordingClient:
 
 
 def _instance_with_cached_tool(tool):
+    """A request whose session is a recording client, on a control whose catalog holds ``tool``."""
     client = _RecordingClient()
     iglobal = IGlobal.__new__(IGlobal)
-    iglobal._client = client
     iglobal._cache_tools([tool])
     instance = IInstance.__new__(IInstance)
     instance.IGlobal = iglobal
     instance._settings = types.SimpleNamespace(serverName='cached')
+    instance._client, instance._session_lock = client, threading.Lock()
     return instance, client
 
 
@@ -213,7 +255,7 @@ def test_invoke_preserves_real_rr_no_args_argument_before_tools_call():
 
 @pytest.fixture
 def client():
-    c = McpStdioClient(command=sys.executable, args=[STUB_SERVER], timeout_s=10.0)
+    c = McpStdioClient(command=sys.executable, args=[STUB_SERVER], timeout_s=10.0, process=_PROCESS)
     c.start()
     try:
         yield c

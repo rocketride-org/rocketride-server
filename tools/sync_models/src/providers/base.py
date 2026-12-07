@@ -8,8 +8,6 @@ calls ``sync()`` which drives the full fetch → smoke-test → merge pipeline.
 
 from __future__ import annotations
 
-import copy
-import json
 import os
 import re
 from abc import ABC, abstractmethod
@@ -18,21 +16,15 @@ from typing import Any, Dict, List, Optional
 
 from core.capabilities import lookup_capability
 from core.merger import (
-    CALL_VERIFIED,
     _derive_title,
     _LITELLM_AVAILABLE,
     get_openrouter_cache,
     is_openrouter_available,
     merge,
 )
-from core.patcher import patch, _find_fields_block, _repair_field_objects
+from core.patcher import FormatError, ModelSelector, held_limits, patch
 from core.reporter import ProviderReport
 from core.smoke import run as smoke_run, SmokeResult
-
-try:
-    import json5 as _json5
-except ImportError:
-    _json5 = None  # type: ignore[assignment]
 
 # Matches dated snapshot suffixes at the end of a model ID:
 #   -2024-05-13  (YYYY-MM-DD, e.g. gpt-4-turbo-2024-04-09)
@@ -364,6 +356,7 @@ class CloudProvider(ABC):
         use_config_overrides: bool = True,
         global_protected_profiles: List[str] | None = None,
         verify_existing: bool = False,
+        node: Optional[ModelSelector] = None,
     ) -> ProviderReport:
         """
         Full sync pipeline: pick source → fetch → discovery gate → smoke (if applicable) → merge.
@@ -392,10 +385,16 @@ class CloudProvider(ABC):
                 model_output_tokens.overrides from the config file.
             global_protected_profiles: Profile keys that must never be deprecated
                 regardless of provider config (e.g. ["custom"])
+            node: The node's ``model`` selector (``patcher.read_selector``). With it,
+                profiles are keyed by model id, the report holds only what a branch
+                records, and an applied sync writes through ``patcher.patch``. An
+                applied sync needs it; without it a dry run merges plain profiles.
 
         Returns:
             ProviderReport describing what changed
         """
+        if apply and node is None:
+            raise ValueError("an applied sync writes through the node's model selector: pass node")
         if model_sources is None:
             model_sources = ['provider', 'openrouter', 'litellm']
 
@@ -509,11 +508,31 @@ class CloudProvider(ABC):
         # If discovery is off, OR no source qualifies for discovery, drop new models
         # from api_models so the merger only enriches existing profiles.
         existing_model_ids = {p.get('model') for p in current_profiles.values() if isinstance(p, dict)}
+        # The ids a listing may use for a branch: its own, or the provider's declared
+        # normalisation of it (Gemini stores "models/x", OpenRouter lists "x"). The
+        # merger matches on both, so the discovery gate must keep both: dropping a
+        # normalised id here would leave its branch looking unlisted.
+        known = existing_model_ids | {self.normalize_profile_model_id(mid) for mid in existing_model_ids if mid}
+
+        # --- Look-alikes ---
+        # A listed id that matches no branch, exactly or by the provider's declared
+        # normalisation, but differs from one only in case or punctuation is held for
+        # a human (see _hold_look_alikes). It is taken out here, before any gate drops
+        # it: a gate that dropped it first would leave the branch it resembles looking
+        # unlisted, and nothing after could tell that deprecation from a real one.
+        look_alikes: Dict[str, str] = {}
+        if node is not None:
+            for m in api_models:
+                existing = None if m['id'] in known else node.look_alike(m['id'])
+                if existing is not None:
+                    look_alikes[m['id']] = existing
+            api_models = [m for m in api_models if m['id'] not in look_alikes]
+
         discovery_skipped_due_to_strict_mode = False
         if not enable_discovery:
-            api_models = [m for m in api_models if m['id'] in existing_model_ids]
+            api_models = [m for m in api_models if m['id'] in known]
         elif discovery_source is None:
-            api_models = [m for m in api_models if m['id'] in existing_model_ids]
+            api_models = [m for m in api_models if m['id'] in known]
             discovery_skipped_due_to_strict_mode = True
 
         # --- Capability gate ---
@@ -556,7 +575,6 @@ class CloudProvider(ABC):
         # since OpenAI and Anthropic answer one for a gated model too, and a busy
         # service or a permission problem never reaches this at all.
         retired_models: Dict[str, str] = {}
-        revived_models: set = set()
         verified_count = 0
         if verify_existing and primary_source == 'provider' and client is not None:
             protected_keys = _active_protected_profiles(self._config.get('protected_profiles', []))
@@ -568,21 +586,16 @@ class CloudProvider(ABC):
                 model_id = profile.get('model')
                 if not model_id:
                     continue
-                # Profiles this pass marked before are called again: a mark made by a
-                # call can only be lifted by a call that passes, never by the model
-                # turning up in a listing (it never left one).
-                already_marked = profile.get('deprecated')
-                if already_marked and profile.get('deprecatedBy') != CALL_VERIFIED:
+                # A marked branch is never called again: only a human lifts a mark,
+                # and a branch records the mark alone, not who made it.
+                if profile.get('deprecated'):
                     continue
                 result = smoke_run(self.smoke_type, client, model_id)
                 verified_count += 1
                 if result.retired():
-                    if not already_marked:
-                        retired_models[model_id] = result.reason
-                        report.retired.append((profile_key, result.reason))
-                elif result.passed() and already_marked:
-                    revived_models.add(model_id)
-                elif result.outcome == 'missing' and not already_marked:
+                    retired_models[model_id] = result.reason
+                    report.retired.append((profile_key, result.reason))
+                elif result.outcome == 'missing':
                     # A bare 404: retired, or a model this key cannot reach. Not
                     # evidence enough to deprecate, so hand it to a human instead.
                     report.unverified.append((profile_key, result.reason))
@@ -627,7 +640,8 @@ class CloudProvider(ABC):
             deprecation_source=deprecation_source,
             deprecation_source_key=deprecation_source_key,
             retired_models=retired_models,
-            revived_models=revived_models,
+            node=node,
+            look_alikes=look_alikes,
         )
 
     def _fetch_litellm_models(self) -> List[Dict[str, Any]]:
@@ -745,7 +759,8 @@ class CloudProvider(ABC):
         deprecation_source: str = 'provider API',
         deprecation_source_key: str = 'provider',
         retired_models: Dict[str, str] | None = None,
-        revived_models: set | None = None,
+        node: Optional[ModelSelector] = None,
+        look_alikes: Dict[str, str] | None = None,
     ) -> ProviderReport:
         """
         Run the smart merge and optionally write results to disk.
@@ -768,6 +783,9 @@ class CloudProvider(ABC):
             deprecation_source: Human-readable label for the model discovery source
                 (e.g. "xAI API", "OpenRouter", "LiteLLM"). Written into the
                 "migration" field of newly deprecated profiles.
+            node: The node's ``model`` selector, or None for a dry run on plain profiles
+            look_alikes: listed id -> the branch it resembles, for the ids held as
+                possible aliases (already out of ``api_models``)
 
         Returns:
             The populated ProviderReport
@@ -795,7 +813,8 @@ class CloudProvider(ABC):
             output_limit_below_context=bool(self._config.get('output_limit_below_context', False)),
             token_lookup_id_fn=self.token_lookup_id,
             retired_models=retired_models or {},
-            revived_models=revived_models or set(),
+            # A branch is keyed by its model id, so a new profile's key is the id itself
+            profile_key_fn=(lambda model_id: model_id) if node is not None else None,
         )
 
         report.added = merge_result.added
@@ -804,33 +823,141 @@ class CloudProvider(ABC):
         report.unchanged_count = len(merge_result.unchanged)
         report.estimated_tokens = merge_result.estimated_tokens
         report.reappeared_deprecated = merge_result.reappeared_deprecated
+        if node is None:
+            return report
+        report.constants = node.constants
 
-        if apply:
-            # Check if field repairs are needed even when no profiles changed
-            _needs_repair = False
-            if not (merge_result.added or merge_result.updated or merge_result.deprecated):
-                try:
-                    with open(services_json_path, 'r', encoding='utf-8') as _fh:
-                        _raw = _fh.read()
-                    _f_start, _f_end, _ = _find_fields_block(_raw)
-                    try:
-                        _fields = _json5.loads(_raw[_f_start:_f_end])
-                    except Exception:
-                        _fields = json.loads(_raw[_f_start:_f_end])
+        # Report only what the file records. A branch holds its token limits and
+        # reasoning where the node carries them, and the deprecated mark; a change to
+        # anything else (modelSource, a limit the node's branches do not pin) is never
+        # written, so it is not reported as one.
+        report.updated = [
+            (key, 'reasoning' if field == 'capabilities.reasoning' else field, old, new)
+            for key, field, old, new in merge_result.updated
+            if node.records(field)
+        ]
+        # A protected branch is never marked (patch() leaves it), so it is not reported as deprecated
+        report.deprecated = [key for key in merge_result.deprecated if key not in protected]
+        self._hold_look_alikes(report, node, updated_profiles, look_alikes or {}, retired_models or {})
+        changed = {key for key, *_rest in report.updated} | set(report.deprecated)
+        unrecorded = {key for key, *_rest in merge_result.updated} | (set(merge_result.deprecated) - changed)
+        report.unchanged_count = len((set(merge_result.unchanged) | unrecorded) - changed)
 
-                    _fields_copy = copy.deepcopy(_fields)
-                    _needs_repair = _repair_field_objects(_fields_copy, updated_profiles)
-                except Exception:
-                    pass
+        # A node whose every model branch supplies a leaf the sync does not write (a
+        # per-model endpoint) takes no new model from it: the branch would not start.
+        # The models are reported for a human to add by hand.
+        if node.held_leaves and report.added:
+            reason = (
+                f'every model branch of this node supplies {", ".join(node.held_leaves)}, which the sync '
+                'does not write: add the branch by hand'
+            )
+            report.held.extend((key, reason) for key, _profile in report.added)
+            for key, _profile in report.added:
+                updated_profiles.pop(key, None)
+            held = {key for key, _reason in report.held}
+            report.estimated_tokens = [key for key in report.estimated_tokens if key not in held]
+            report.added = []
 
-            if merge_result.added or merge_result.updated or merge_result.deprecated or _needs_repair:
-                patch(
-                    services_json_path,
-                    updated_profiles,
-                    added_profile_keys={key for key, _ in merge_result.added},
-                    deprecated_profile_keys=set(merge_result.deprecated),
-                    protected_profile_keys=protected,
-                    dry_run=False,
-                )
+        self._hold_limits(report, node, updated_profiles)
+
+        # The write, or in a dry run the same render without the write, so a refusal
+        # (a branch the writer cannot edit, a change outside the selector) shows in a
+        # dry run as it would in an applied one. It is the provider's error, which
+        # fails the run, never a crash that stops the providers after it.
+        if report.added or report.updated or report.deprecated:
+            try:
+                patch(services_json_path, updated_profiles, protected_profile_keys=protected, dry_run=not apply)
+            except FormatError as error:
+                report.error = str(error)
 
         return report
+
+    @staticmethod
+    def _hold_look_alikes(
+        report: ProviderReport,
+        node: ModelSelector,
+        updated_profiles: Dict[str, Any],
+        look_alikes: Dict[str, str],
+        retired_models: Dict[str, str],
+    ) -> None:
+        """
+        Report every listed id that differs from a branch's only in case or punctuation.
+
+        Such an id (``grok-4.1-fast-reasoning`` beside ``grok-4-1-fast-reasoning``) may be
+        the branch's model under another spelling or a different model. Merging it would
+        put one model's limits on the other; adding it would quietly offer a duplicate.
+        So it is neither: ``sync`` took it out of the listing, and it is reported under
+        "Not added" as a possible alias. The branch it resembles is left as it was: a
+        deprecation the merge inferred from the branch's own id being unlisted is
+        undone, since the provider may list it under the other spelling. A retirement
+        a direct call confirmed is evidence about the branch itself and stands. A
+        provider's declared alias is matched by the merger and never reaches this.
+
+        Args:
+            report: The provider's report (mutated)
+            node: The node's model selector
+            updated_profiles: model id -> profile, as the merge left them (mutated)
+            look_alikes: listed id -> the branch it resembles
+            retired_models: model id -> provider message, for models a direct call found retired
+        """
+        original = node.profiles()
+        for key, existing in sorted(look_alikes.items()):
+            report.held.append(
+                (
+                    key,
+                    f'possible alias of `{existing}`: the ids differ only in case or punctuation; add it, or declare the alias, by hand',
+                )
+            )
+            if existing not in report.deprecated or original[existing].get('deprecated'):
+                continue
+            if updated_profiles[existing].get('model', existing) in retired_models:
+                continue
+            report.deprecated.remove(existing)
+            for field in ('deprecated', 'deprecatedBy', 'migration'):
+                updated_profiles[existing].pop(field, None)
+
+    @staticmethod
+    def _hold_limits(report: ProviderReport, node: ModelSelector, updated_profiles: Dict[str, Any]) -> None:
+        """
+        Hold the limit changes ``patcher.held_limits`` names: report them, never write them.
+
+        A held change on an existing branch is reverted in ``updated_profiles`` and
+        moved from ``report.updated`` to ``report.limits_held``; the branch's other
+        changes still apply. A new branch with a held limit is not added at all.
+
+        Args:
+            report: The provider's report, its updates already limited to what a branch records
+            node: The node's model selector
+            updated_profiles: model id -> profile, as the merge left them (mutated)
+        """
+        names = [name for name in ('modelTotalTokens', 'modelOutputTokens') if name in node.constants]
+        updated = {(key, field): (old, new) for key, field, old, new in report.updated}
+        for key in sorted({key for key, field in updated if field in names}):
+            current = node.current_constants(key)
+            wanted = {
+                name: updated_profiles[key][name] for name in names if updated_profiles[key].get(name) is not None
+            }
+            for field, reason in held_limits(current, wanted).items():
+                old, new = updated.get((key, field), (current.get(field), wanted.get(field)))
+                report.limits_held.append((key, field, old, new, reason))
+                if field in current:
+                    updated_profiles[key][field] = current[field]
+                else:
+                    updated_profiles[key].pop(field, None)
+        held = {(key, field) for key, field, *_rest in report.limits_held}
+        report.updated = [entry for entry in report.updated if (entry[0], entry[1]) not in held]
+
+        kept = []
+        for key, profile in report.added:
+            wanted = {name: profile[name] for name in names if profile.get(name) is not None}
+            reasons = held_limits({}, wanted, new_branch=True)
+            if not reasons:
+                kept.append((key, profile))
+                continue
+            for field, reason in reasons.items():
+                report.limits_held.append((key, field, None, wanted.get(field), f'new branch: {reason}'))
+            updated_profiles.pop(key, None)
+        if len(kept) != len(report.added):
+            dropped = {key for key, _profile in report.added} - {key for key, _profile in kept}
+            report.estimated_tokens = [key for key in report.estimated_tokens if key not in dropped]
+            report.added = kept

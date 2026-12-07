@@ -389,8 +389,9 @@ def test_begin_global_rejects_an_unknown_auth_type(node_modules):
 
     _http_client, iglobal, _iinstance = node_modules
 
-    with pytest.raises(ConfigError, match="'oauth', which is not one of its options"):
+    with pytest.raises(ConfigError, match='is set to a value that is not one of its options') as raised:
         _started_global(iglobal, {'authType': 'oauth'})
+    assert "'oauth'" not in str(raised.value)
 
 
 # ---------------------------------------------------------------------------

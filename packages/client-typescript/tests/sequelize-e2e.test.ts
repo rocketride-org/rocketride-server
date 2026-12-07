@@ -34,8 +34,12 @@
  *   ROCKETRIDE_PG_HOST     - Postgres host (default: localhost)
  *   ROCKETRIDE_PG_PORT     - Postgres port (default: 5432)
  *   ROCKETRIDE_PG_USER     - Postgres username (default: postgres)
- *   ROCKETRIDE_PG_PASSWORD - Postgres password (default: '')
+ *   ROCKETRIDE_PG_PASSWORD - Postgres password (required)
  *   ROCKETRIDE_PG_DATABASE - Postgres database name (default: postgres)
+ *
+ * The db_postgres node holds no login of its own: the suite adds a `postgres`
+ * keyring connection with these values, chooses it for the node, and deletes
+ * it afterwards (./postgresConnection.ts).
  *
  * Run command (requires live engine + Postgres):
  *   ROCKETRIDE_E2E=1 ./builder client-typescript:test --jest='sequelize-e2e.test.ts'
@@ -49,6 +53,7 @@ import { randomUUID } from 'crypto';
 import { RocketRideClient } from '../src/client';
 import { Sequelize, DataTypes, Transaction } from 'sequelize';
 import { describe, it, expect, beforeAll, afterAll } from '@jest/globals';
+import { PG_CONFIG, addPostgresConnection, removePostgresConnection } from './postgresConnection';
 
 // ---------------------------------------------------------------------------
 // Gate: skip the entire suite unless ROCKETRIDE_E2E=1
@@ -66,25 +71,20 @@ const TEST_CONFIG = {
 	timeout: 120000,
 };
 
-const PG_CONFIG = {
-	host: process.env.ROCKETRIDE_PG_HOST || 'localhost',
-	port: parseInt(process.env.ROCKETRIDE_PG_PORT || '5432', 10),
-	user: process.env.ROCKETRIDE_PG_USER || 'postgres',
-	password: process.env.ROCKETRIDE_PG_PASSWORD || '',
-	database: process.env.ROCKETRIDE_PG_DATABASE || 'postgres',
-};
-
 /** Stable isolation table name — separate from other suites to avoid collisions. */
 const TEST_TABLE = 'rr_sequelize_e2e_tx_smoke';
 
 /** Node ID for the db_postgres node in the pipeline below. */
 const DB_NODE_ID = 'db_postgres_1';
 
+/** The pipeline's project id: its dev run reads the node's connection choice under `dev:<project id>`. */
+const PROJECT_ID = 'a1b2c3d4-seq-e2e-0000-000000000001';
+
 // ---------------------------------------------------------------------------
 // Pipeline definition — minimal webhook → db_postgres → response
 // ---------------------------------------------------------------------------
 
-function getPostgresPipeline(projectId = 'a1b2c3d4-seq-e2e-0000-000000000001') {
+function getPostgresPipeline(projectId = PROJECT_ID) {
 	return {
 		components: [
 			{
@@ -95,25 +95,12 @@ function getPostgresPipeline(projectId = 'a1b2c3d4-seq-e2e-0000-000000000001') {
 			{
 				id: DB_NODE_ID,
 				provider: 'db_postgres',
+				// The node names its database (which its connection must allow) and
+				// table, by their short names; the login is the connection's
 				config: {
-					// The db_postgres node reads UNPREFIXED keys from a profile/default
-					// block (see tests/db-execute/pipes/postgres-execute.pipe). A flat,
-					// prefixed-only config leaves allow_execute + connection at defaults.
-					profile: 'default',
-					default: {
-						host: PG_CONFIG.host,
-						user: PG_CONFIG.user,
-						password: PG_CONFIG.password,
-						database: PG_CONFIG.database,
-						table: TEST_TABLE,
-						allow_execute: true,
-						'postgresdb.host': PG_CONFIG.host,
-						'postgresdb.user': PG_CONFIG.user,
-						'postgresdb.password': PG_CONFIG.password,
-						'postgresdb.database': PG_CONFIG.database,
-						'postgresdb.table': TEST_TABLE,
-						'postgresdb.allow_execute': true,
-					},
+					database: PG_CONFIG.database,
+					table: TEST_TABLE,
+					allow_execute: true,
 				},
 				input: [{ lane: 'text', from: 'webhook_1' }],
 			},
@@ -148,6 +135,7 @@ async function ensureCleanPipeline(client: RocketRideClient, token: string): Pro
 (RUN ? describe : describe.skip)('sequelize live e2e', () => {
 	let client: RocketRideClient;
 	let pipelineToken: string;
+	let connectionId: string | undefined;
 
 	beforeAll(async () => {
 		client = new RocketRideClient({
@@ -156,6 +144,9 @@ async function ensureCleanPipeline(client: RocketRideClient, token: string): Pro
 		});
 
 		await client.connect();
+
+		// The node's keyring connection, chosen before the run that needs it
+		connectionId = await addPostgresConnection(client, PROJECT_ID, DB_NODE_ID, 'ts-sq-e2e');
 
 		const result = await client.use({
 			pipeline: getPostgresPipeline(),
@@ -192,6 +183,8 @@ async function ensureCleanPipeline(client: RocketRideClient, token: string): Pro
 		if (pipelineToken) {
 			await ensureCleanPipeline(client, pipelineToken);
 		}
+		// The run first, then its connection
+		await removePostgresConnection(client, connectionId);
 		if (client.isConnected()) {
 			await Promise.race([client.disconnect(), new Promise<void>((resolve) => setTimeout(resolve, 10000))]);
 		}
@@ -241,7 +234,7 @@ async function ensureCleanPipeline(client: RocketRideClient, token: string): Pro
 				const afterCount = await M.count();
 				expect(afterCount).toBe(beforeCount);
 			} finally {
-				// Release the RocketRide session/connection even if an assertion throws.
+				// Release the RocketRide connection even if an assertion throws.
 				await sq.close();
 			}
 		},
@@ -288,7 +281,7 @@ async function ensureCleanPipeline(client: RocketRideClient, token: string): Pro
 				expect((rows[0] as unknown as Row).label).toBe('row-commit-1');
 				expect((rows[1] as unknown as Row).label).toBe('row-commit-2');
 			} finally {
-				// Release the RocketRide session/connection even if an assertion throws.
+				// Release the RocketRide connection even if an assertion throws.
 				await sq.close();
 			}
 		},

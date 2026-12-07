@@ -39,8 +39,11 @@ class FakeMemory:
 @pytest.fixture
 def driver(wave):
     """A driver without its engine setup. Its model call replies with ``driver.reply``, or raises it."""
+    from rocketlib.process import ProcessApi
+
     d = object.__new__(wave.rocketride_agent.RocketRideDriver)
     d.reply, d.prompts, d.events = 'fallback answer', [], []
+    d._process = ProcessApi()  # what its IGlobal passes: each wave's thread pool comes from it
 
     def call_llm(context, prompt):
         d.prompts.append(prompt.getPrompt())
@@ -87,7 +90,9 @@ def test_fallback_knows_when_a_peek_was_partial(wave, driver):
         {'tool': 'memory.peek', 'args': {'key': 'wave-0.r0', 'path': 'files[*].path'}},
         {'tool': 'memory.peek', 'args': {'key': 'wave-0.r1', 'offset': 0, 'length': 100}},
     ]
-    results = wave.executor.execute_wave(peeks, agent_base=driver, context=context, wave_name='wave-1')
+    results = wave.executor.execute_wave(
+        peeks, agent_base=driver, context=context, process=driver._process, wave_name='wave-1'
+    )
 
     synthesize(wave, driver, results)
 

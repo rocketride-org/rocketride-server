@@ -65,6 +65,9 @@ class S3Store(IStore):
     class _RaceConditionError(Exception):
         """Internal exception to trigger retry on race condition (file deleted externally)."""
 
+    class _ConditionalConflictError(Exception):
+        """Internal exception to trigger a retry: S3 answered a conditional write 409 ConditionalRequestConflict."""
+
     # =========================================================================
     # Initialization
     # =========================================================================
@@ -325,6 +328,66 @@ class S3Store(IStore):
                     expected_version=expected_version,
                 ) from e
             raise StorageError(f'Failed to write file {filename} to S3: {e}') from e
+
+    @retry(
+        stop=stop_after_attempt(STORE_MAX_RETRY_ATTEMPTS),
+        wait=wait_exponential(multiplier=1, min=1),
+        retry=retry_if_exception_type(TRANSIENT_ERRORS + (_ConditionalConflictError,)),
+        reraise=True,
+    )
+    async def write_bytes_if_absent(self, filename: str, data: bytes) -> bool:
+        """
+        Create an object holding ``data`` only when none has the key, atomically.
+
+        One conditional ``PutObject`` with ``If-None-Match: *`` (S3 conditional
+        writes): S3 stores the object only when no object has the key and
+        answers 412 PreconditionFailed otherwise; of racing conditional writes
+        the first to finish wins and every other gets 412. A 409
+        ConditionalRequestConflict (a conflicting operation on the key during
+        the write) is retried, as the S3 API says to. An S3-compatible endpoint
+        holds the guarantee only when it implements conditional writes.
+
+        Returns:
+            True when this call created the object; False when one was already there.
+
+        Raises:
+            StorageError: If the write fails for any other reason.
+        """
+        try:
+            # 1. The conditional put: S3 itself decides between racing writers
+            client = self._get_client()
+            key = self._get_key(filename)
+            try:
+                await asyncio.to_thread(
+                    client.put_object, Bucket=self._bucket, Key=key, Body=bytes(data), IfNoneMatch='*'
+                )
+            except Exception as e:
+                # 2. 412: an object has the key and is left as it is; 409: try again
+                status, code = self._error_status(e)
+                if status == 412 or code == 'PreconditionFailed':
+                    return False
+                if status == 409 or code == 'ConditionalRequestConflict':
+                    raise self._ConditionalConflictError(f'Conditional write of {filename} conflicted') from e
+                raise
+            return True
+
+        except TRANSIENT_ERRORS + (self._ConditionalConflictError,):
+            # Let tenacity handle retries
+            raise
+        except StorageError:
+            raise
+        except Exception as e:
+            raise StorageError(f'Failed to create file {filename} in S3: {e}') from e
+
+    @staticmethod
+    def _error_status(e: Exception) -> tuple:
+        """The HTTP status and error code S3 answered with (a botocore ClientError's response), or (None, '')."""
+        # A ClientError carries S3's answer as parsed fields; any other exception carries none
+        response = getattr(e, 'response', None)
+        if not isinstance(response, dict):
+            return None, ''
+        status = (response.get('ResponseMetadata') or {}).get('HTTPStatusCode')
+        return status, str((response.get('Error') or {}).get('Code') or '')
 
     @retry(
         stop=stop_after_attempt(STORE_MAX_RETRY_ATTEMPTS),
@@ -621,6 +684,39 @@ class S3Store(IStore):
                 except Exception:
                     pass
             raise StorageError(f'Failed to finalize upload for {filename}: {e}') from e
+
+    async def discard_write(self, filename: str, context) -> None:
+        """
+        Drop the upload uncommitted: the object keeps the content it had before the open.
+
+        Below the first 5 MB nothing has reached S3 (the bytes wait in the
+        buffer), so dropping the buffer is all. Past it a multipart upload was
+        started: it is aborted, so its parts are never completed into the
+        object and stop being stored.
+
+        Args:
+            filename: Relative path to the file.
+            context: The context from ``open_write``.
+
+        Raises:
+            StorageError: If the abort fails. The object is untouched either way; the parts
+                then stay until the bucket's rule for incomplete multipart uploads removes them.
+        """
+        context['buffer'].clear()
+        upload_id = context.get('upload_id')
+        if upload_id is None:
+            return
+        try:
+            await asyncio.to_thread(
+                self._get_client().abort_multipart_upload,
+                Bucket=self._bucket,
+                Key=context['key'],
+                UploadId=upload_id,
+            )
+        except Exception as e:
+            raise StorageError(f'Failed to abort the upload of {filename}: {e}') from e
+        context['upload_id'] = None
+        context['parts'] = []
 
     async def open_read(self, filename: str) -> dict:
         """Get file size via head_object for ranged reads."""

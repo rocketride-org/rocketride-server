@@ -39,6 +39,7 @@ import { CONNECT_TIMEOUT_MS, LS_TOKEN } from '../constants';
 import { resetDevGateForTests } from '../util/devGate';
 import { createRetainedRegistry, localRetainedPort } from '../ops/retained';
 import { createOpBus } from '../ops/busOps';
+import { CLIENT_LOGOUT_OP } from '../ops/clientOps';
 import type { IRetainedPort } from '../ops/retained';
 import { TELEMETRY_STORAGE_KEY, type TelemetryFact } from '../util/telemetryChannel';
 import { peekQueuedCaptures, resetTelemetryHostForTests } from '../telemetry/host';
@@ -1808,6 +1809,45 @@ function createMirroredManager(): ConnectionManager {
 	return manager;
 }
 
+test('isStatusKnown: a bridged realm does not know the connection until a delivery carries a settled root state (not while the root starts its engine or connects), stays known after, and a realm that owns its socket always knows (R486)', async () => {
+	const cm = createMirroredManager();
+	const fields = cm as unknown as { bridgedRealm: boolean; mirrorConnected: boolean | null; mirrorSettled: boolean; connectionStatus: { state: string; hasCredentials: boolean } };
+	// The instance skips the constructor's field initializers: set them as a fresh manager has them
+	fields.bridgedRealm = false;
+	fields.mirrorConnected = null;
+	fields.mirrorSettled = false;
+	fields.connectionStatus = { state: 'disconnected', hasCredentials: false };
+	assert.equal(cm.isStatusKnown(), true, 'a realm that owns its socket knows its own state');
+
+	// step: bridged (as busRealm does at a webview's boot), before the root's snapshot arrives
+	const registry = createRetainedRegistry();
+	cm.setRetainedPort(localRetainedPort(registry));
+	assert.equal(cm.isStatusKnown(), false, 'not heard yet');
+	assert.equal(cm.isConnected(), false, 'isConnected alone cannot tell this from offline');
+
+	// step: deliveries while the root starts its engine or connects: heard, but not settled, so still not known
+	const changes: unknown[] = [];
+	cm.on('shell:statusChange', (status) => changes.push(status));
+	registry.publish('shell:status', { connected: false, status: { state: 'starting-engine', hasCredentials: true } });
+	await new Promise((r) => setTimeout(r, 0));
+	assert.equal(cm.isStatusKnown(), false, 'a root starting its engine has not settled');
+	registry.publish('shell:status', { connected: false, status: { state: 'connecting', hasCredentials: true } });
+	await new Promise((r) => setTimeout(r, 0));
+	assert.equal(cm.isStatusKnown(), false, 'a connecting root has not settled');
+	assert.equal(changes.length, 2, 'each delivery still tells the gate to decide again');
+
+	// step: the root settles (here: offline): known now
+	registry.publish('shell:status', { connected: false, status: { state: 'disconnected', hasCredentials: true } });
+	await new Promise((r) => setTimeout(r, 0));
+	assert.equal(cm.isStatusKnown(), true);
+	assert.equal(cm.isConnected(), false);
+
+	// step: a later reconnect does not make it unknown again (the product is not hidden on every retry)
+	registry.publish('shell:status', { connected: false, status: { state: 'connecting', hasCredentials: true } });
+	await new Promise((r) => setTimeout(r, 0));
+	assert.equal(cm.isStatusKnown(), true);
+});
+
 test('a mirrored realm has NO client until the root tells it something', async () => {
 	const cm = createMirroredManager();
 	// Not "disconnected" — UNKNOWN. A client here would answer
@@ -1869,6 +1909,63 @@ test('a LATE-mounting realm replays the current state instead of waiting for an 
 	await new Promise((r) => setTimeout(r, 0));
 
 	assert.equal(late.getClient()?.isConnected(), true);
+});
+
+test('a root with no account clears the mirrored one, and that alone is no sign-out', async () => {
+	// VS Code publishes null on sign-out AND on every dropped connection
+	const cm = createMirroredManager();
+	const logouts: unknown[] = [];
+	cm.on('shell:logout', (payload) => logouts.push(payload));
+	cm.publish('shell:status', { connected: true, status: { state: 'connected', hasCredentials: true } });
+	cm.publish('shell:account', { user: { id: 'u1' }, organization: { id: 'org-7' } });
+	await new Promise((r) => setTimeout(r, 0));
+	assert.equal(cm.getAccountInfo()?.organization?.id, 'org-7');
+
+	cm.publish('shell:account', null);
+	await new Promise((r) => setTimeout(r, 0));
+
+	assert.equal(cm.getAccountInfo(), undefined, 'getAccountInfo() no longer answers for the old person');
+	assert.equal(cm.getClient()?.getOrgId(), undefined, 'nor does the realm client');
+	assert.deepEqual(logouts, [], 'a null account is not the sign-out edge');
+
+	// The next account comes back as an update, as before
+	const updates: unknown[] = [];
+	cm.on('shell:accountUpdate', (info) => updates.push(info));
+	cm.publish('shell:account', { user: { id: 'u1' }, organization: { id: 'org-7' } });
+	await new Promise((r) => setTimeout(r, 0));
+	assert.equal(updates.length, 1);
+});
+
+test("the root's sign-out edge clears the mirrored account and emits shell:logout in the realm", async () => {
+	const cm = createMirroredManager();
+	cm.publish('shell:status', { connected: true, status: { state: 'connected', hasCredentials: true } });
+	cm.publish('shell:account', { user: { id: 'u1' }, organization: { id: 'org-7' } });
+	await new Promise((r) => setTimeout(r, 0));
+	// What a listener reads when it hears the sign-out: no account
+	const seen: unknown[] = [];
+	cm.on('shell:logout', () => seen.push(cm.getAccountInfo()));
+
+	// The host's broadcast lands on the realm's own bus
+	cm.ops().emitOp(CLIENT_LOGOUT_OP, {});
+	await new Promise((r) => setTimeout(r, 0));
+
+	assert.deepEqual(seen, [undefined]);
+	assert.equal(cm.getClient()?.getOrgId(), undefined);
+});
+
+test('a realm that owns a client keeps its account on a null delivery and never serves the sign-out edge', async () => {
+	// Root behaviour unchanged: its account is its own connection's, and its
+	// sign-out is its own logout()
+	const cm = createMirroredManager();
+	const fields = cm as unknown as { client: unknown; accountInfo: unknown };
+	fields.client = testClient();
+	fields.accountInfo = { user: { id: 'u1' }, organization: { id: 'org-7' } };
+
+	cm.publish('shell:account', null);
+	await new Promise((r) => setTimeout(r, 0));
+
+	assert.equal(cm.getAccountInfo()?.organization?.id, 'org-7');
+	assert.equal(cm.ops().hasHandler(CLIENT_LOGOUT_OP), false);
 });
 
 test('delayed callback rechecks consent, privacy and expiry before persisting signup context', async () => {

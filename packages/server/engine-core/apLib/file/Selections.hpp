@@ -91,6 +91,22 @@ public:
 
     //-------------------------------------------------------------
     /// @details
+    ///		One include or exclude item as an object. The server stores
+    ///		an item as its path string (the services' "item" form,
+    ///		Pipe.include.path); older pipelines store {path, flags...}.
+    ///		A string becomes {path: <string>}; anything else is as given
+    /// @param[in]	item
+    ///		The item from the service's include or exclude array
+    //-------------------------------------------------------------
+    static json::Value selectionItem(const json::Value &item) noexcept {
+        if (!item.isString()) return item;
+        json::Value object = json::ValueType::objectValue;
+        object["path"] = item.asString();
+        return object;
+    }
+
+    //-------------------------------------------------------------
+    /// @details
     ///		Add the includes from the service
     /// @param[in]	service
     ///		The service entry
@@ -99,8 +115,9 @@ public:
         // Get the include section
         auto includes = service["include"];
 
-        // Loop through them
-        for (auto &include : includes) {
+        // Loop through them, a path string read as {path}
+        for (const auto &item : includes) {
+            const auto include = selectionItem(item);
             Text path;
             bool flagClassify = false;
             bool flagIndex = false;
@@ -159,11 +176,15 @@ public:
     ///		The service entry
     //-------------------------------------------------------------
     Error addExcludes(json::Value &service) noexcept {
-        // Get the exclude section as an array based on new react schema
-        LOGT("Service JSON: ", service);
+        // Get the exclude section as an array based on new react schema. The
+        // service config itself is never logged: it is a source's whole
+        // config (its parameters, a credential value); each pattern added is
+        // traced on its own (addExclude)
         auto excludes = service["exclude"];
 
-        for (auto &entry : excludes) {
+        // A path string read as {path}, as an include is
+        for (const auto &item : excludes) {
+            const auto entry = selectionItem(item);
             Text path;
             if (auto ccode = entry.lookupAssign("path", path)) return ccode;
 
@@ -460,8 +481,9 @@ public:
         json::Value newIncludes = json::ValueType::arrayValue;
         json::Value newExcludes = json::ValueType::arrayValue;
 
-        // Loop through include items
-        for (auto &include : includes) {
+        // Loop through include items, a path string read as {path}
+        for (const auto &item : includes) {
+            const auto include = selectionItem(item);
             Text path;
             bool flagClassify = false;
             bool flagIndex = false;
@@ -529,7 +551,8 @@ public:
         }
 
         // Loop through exclude items
-        for (auto &exclude : excludes) {
+        for (const auto &item : excludes) {
+            const auto exclude = selectionItem(item);
             Text path;
 
             // Get the parameters

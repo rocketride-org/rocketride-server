@@ -22,7 +22,8 @@ from rocketlib import IGlobalBase
 
 
 class IGlobal(IGlobalBase):
-    process: Any = None
+    # CrewAI's Process for the crew; not `process`, which is the node global's self.process
+    crew_process: Any = None
     agent: Any = None
     # Reference to the process-wide CrewKickoffRunner.  All three CrewAI
     # sub-packages share the same singleton via the parent package's
@@ -43,7 +44,7 @@ class IGlobal(IGlobalBase):
 
         from crewai import Process
 
-        self.process = Process.sequential
+        self.crew_process = Process.sequential
 
         # Resolve the process-wide kickoff runner.  First call lazily starts
         # the daemon thread and installs the persistent event listener; later
@@ -51,15 +52,15 @@ class IGlobal(IGlobalBase):
         # return the cached instance.
         from ..crewai_runner import get_shared_runner
 
-        self._kickoff_runner = get_shared_runner()
+        self._kickoff_runner = get_shared_runner(self.process)
 
         from .agent import CrewAgent
 
-        self.agent = CrewAgent(self, process=self.process)
+        self.agent = CrewAgent(self, process=self.crew_process)
 
     def endGlobal(self) -> None:
         self.agent = None
-        self.process = None
+        self.crew_process = None
         # Clear our local reference only.  The underlying CrewRunner is a
         # process-wide singleton (other CrewAI nodes may still need it) and
         # its daemon thread dies with the Python interpreter automatically.

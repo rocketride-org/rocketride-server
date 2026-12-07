@@ -107,6 +107,11 @@ class NodeTestConfig:
     # The config schema (``propertyDefinitions`` / ``properties``, plan section 5.6)
     property_definitions: Dict[str, Any] = field(default_factory=dict)
     properties: List[Any] = field(default_factory=list)
+    # The node's ``credentials`` block (the connection type it needs), None when it declares none
+    credentials: Optional[Dict[str, Any]] = None
+    # The connection the test adds and chooses for such a node (``test.connection``):
+    # ``{fields, secretFields}`` as ``rrext_credentials`` ``create`` takes them
+    connection: Dict[str, Any] = field(default_factory=dict)
 
     def get_test_id(self) -> str:
         """Generate a unique test ID for this node config."""
@@ -385,6 +390,8 @@ def _parse_test_config(
                 config_id=config_id,
                 property_definitions=data.get('propertyDefinitions') or {},
                 properties=data.get('properties') or [],
+                credentials=data.get('credentials') if isinstance(data.get('credentials'), dict) else None,
+                connection=group.get('connection') if isinstance(group.get('connection'), dict) else {},
             )
         )
 

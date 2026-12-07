@@ -41,7 +41,7 @@ from typing import Any, List, Tuple
 
 from rocketlib import debug, error, warning
 
-from ai.common.agent import AgentContext
+from ai.common.agent import AgentContext, binding_of
 from ai.common.agent._internal.host import AgentHostServices
 from ai.common.agent.types import AgentRunResult
 from ai.common.schema import Question
@@ -268,6 +268,9 @@ class CrewManager(CrewBase):
                 # Share the parent's tool tally so a host tool a sub-agent
                 # invokes counts toward the manager's require_tool_call guard.
                 invoked_tools=context.invoked_tools,
+                # The sub-agent's binding, captured inside this call, for its
+                # events CrewAI's bus delivers after the kickoff returned (R325)
+                binding=binding_of(d.invoke),
             )
 
             sub_tool_descs = sub_context.tools.list

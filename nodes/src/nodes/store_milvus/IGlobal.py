@@ -24,26 +24,33 @@
 # ------------------------------------------------------------------------------
 # This class controls the data shared between all threads for the task
 # ------------------------------------------------------------------------------
-from typing import Any, Dict, List, Mapping, Tuple
+from typing import Any, Dict, Mapping
 
 from ai.common.store import StoreGlobalBase
 
-from .mode import is_local
-
 
 class IGlobal(StoreGlobalBase):
-    """Global interface for the Milvus node."""
+    """
+    Global interface for the Milvus node.
+
+    The node holds no address and no key: its service declares a ``milvus``
+    credential, so the server resolves the connection its caller's levels
+    chose, and each store reaches Milvus or Zilliz Cloud through the egress
+    proxy's gRPC listener, which writes the connection's key into each call.
+    """
 
     serverName: str = 'milvus'
 
-    def _credentials(self, config: Mapping) -> List[Tuple[str, Any]]:
-        """The token goes to a cloud server only, never to a local one."""
-        if is_local(config):
-            return []
-        return [('apikey', config['apikey'])]
-
     def _open_store(self, logical_type: str, config: Mapping, bag: Dict[str, Any]):
-        """Return the driver's Store, imported lazily so the validator path never loads the driver."""
+        """
+        Return the driver's Store on the node's connection, imported lazily so the validator path never loads the driver.
+
+        The connection is read for each store and handed straight to it: the
+        node keeps neither the label nor the engine's token.
+
+        Raises:
+            GatewayError: This engine has no egress proxy, or the node has no connection.
+        """
         from .milvus import Store
 
-        return Store(logical_type, config, bag)
+        return Store(logical_type, config, bag, self.server.credential())

@@ -8,170 +8,83 @@ Global handler for the Kokoro text-to-speech node.
 
 The voice is a per-call parameter. A Kokoro pipeline is built for one
 language (the first letter of the voice) and takes the voice per synthesis,
-so the control keeps one engine per language a call has asked for: a local
-``KPipeline`` from the module-scope loader cache, or a model-server client
-bound to that language's loader. The voice list names nine languages, which
-bounds the cache.
+so the control keeps one ``Kokoro`` facade (``ai.common.models``) per
+language a call has asked for. The facade is the model server's client for
+that language's loader, or, with no model server, the process's one copy of
+that language's pipeline, shared with every other control
+(``ai.common.models.shared``). The voice list names nine languages, which
+bounds the map.
 """
 
-import base64
 import os
 import tempfile
 import threading
-import wave
-from typing import Any, Dict, Tuple
-
-import numpy as np
+from typing import Any, Dict
 
 from rocketlib import IGlobalBase
-from ai.common.models.base import ModelClient, get_model_server_address
-from ai.common.utils import LoaderCache
+from ai.common.models import Kokoro
+from ai.common.models.base import get_model_server_address
 
 
 _KOKORO_REPO_ID = 'hexgrad/Kokoro-82M'
-_KOKORO_LOADER_TYPE = 'kokoro'
-_KOKORO_SAMPLE_RATE = 24000
-_INT16_MAX = 32767
 _WAV_MIME = 'audio/wav'
-
-#: The local Kokoro pipelines the controls of this engine share, keyed by
-#: (repo, language): the weights depend on nothing else; the voice is per call.
-#: The last control to release one frees it.
-_PIPELINES = LoaderCache()
 
 
 class IGlobal(IGlobalBase):
-    """Kokoro-only TTS node global state.
-
-    Holds, per language a call has asked for, either a local ``KPipeline``
-    (when no model server is configured) or a ``ModelClient`` bound to a remote
-    Kokoro loader. The local path needs the ``kokoro``/``soundfile`` wheels and
-    the ``en_core_web_sm`` spaCy model; the remote path only needs the base
-    client libraries.
-    """
+    """Kokoro-only TTS node global state: one ``Kokoro`` facade per language a call has asked for."""
 
     def beginGlobal(self):
-        """Choose local or remote synthesis; the engines are built per language on first use.
+        """Prepare the per-language facades, built on first use.
 
-        With a model server the heavy local dependency install is skipped;
-        without one the local requirements are installed here, once.
+        Without a model server the local requirements are installed here, once;
+        with one, the heavy local dependency install is skipped.
         """
         self._lock = threading.Lock()
-        self._address = get_model_server_address()
-        self._pipelines: Dict[str, Any] = {}
-        self._clients: Dict[str, Any] = {}
-        self._build_locks: Dict[Tuple[str, str], threading.Lock] = {}
+        self._engines: Dict[str, Kokoro] = {}
+        self._build_locks: Dict[str, threading.Lock] = {}
 
-        if not self._address:
+        if not get_model_server_address():
             from depends import depends  # type: ignore
 
             depends(os.path.join(os.path.dirname(os.path.realpath(__file__)), 'requirements.txt'))
 
-    def _build_lock(self, kind: str, lang: str) -> threading.Lock:
+    def _build_lock(self, lang: str) -> threading.Lock:
         """
-        The lock one language's build of ``kind`` (``pipeline`` or ``client``) runs under.
+        The lock one language's facade is built under.
 
         ``self._lock`` guards only the maps; a build runs under its own
         language's lock, so a call for a language already built never waits on
         another language's load (a remote load retries for minutes).
         """
         with self._lock:
-            return self._build_locks.setdefault((kind, lang), threading.Lock())
+            return self._build_locks.setdefault(lang, threading.Lock())
 
-    def _pipeline_for(self, lang: str) -> Any:
+    def _engine_for(self, lang: str) -> Kokoro:
         """
-        The local ``KPipeline`` of one language, acquired from the loader cache on first use.
+        The ``Kokoro`` facade of one language, built on first use.
+
+        A facade whose load fails closes its own connection and is never
+        cached, so the next call tries again.
 
         Args:
             lang: The Kokoro language code (the first letter of the voice).
 
         Returns:
-            The pipeline; the voice is passed per synthesis.
+            The facade; the voice is passed per synthesis.
         """
         with self._lock:
-            pipeline = self._pipelines.get(lang)
-        if pipeline is not None:
-            return pipeline
-        with self._build_lock('pipeline', lang):
+            engine = self._engines.get(lang)
+        if engine is not None:
+            return engine
+        with self._build_lock(lang):
             # Another call for this language may have built it while we waited
             with self._lock:
-                pipeline = self._pipelines.get(lang)
-            if pipeline is None:
-                pipeline = _PIPELINES.acquire((_KOKORO_REPO_ID, lang), lambda: self._load_pipeline(lang))
+                engine = self._engines.get(lang)
+            if engine is None:
+                engine = Kokoro(lang_code=lang, repo_id=_KOKORO_REPO_ID)
                 with self._lock:
-                    self._pipelines[lang] = pipeline
-            return pipeline
-
-    def _client_for(self, lang: str) -> Any:
-        """
-        The model-server client bound to one language's Kokoro loader, connected on first use.
-
-        A client whose load fails is disconnected before the error propagates:
-        it is never cached, so ``endGlobal`` could not close it later.
-
-        Args:
-            lang: The Kokoro language code (the first letter of the voice).
-
-        Returns:
-            The ``ModelClient``; the voice is sent per inference.
-        """
-        with self._lock:
-            client = self._clients.get(lang)
-        if client is not None:
-            return client
-        with self._build_lock('client', lang):
-            # Another call for this language may have connected it while we waited
-            with self._lock:
-                client = self._clients.get(lang)
-            if client is None:
-                client = ModelClient(self._address)
-                try:
-                    client.load_model(
-                        _KOKORO_REPO_ID, _KOKORO_LOADER_TYPE, {'lang_code': lang, 'repo_id': _KOKORO_REPO_ID}
-                    )
-                except Exception:
-                    # Close the half-open connection; the load error is the one the caller sees
-                    try:
-                        client.disconnect()
-                    except Exception:
-                        pass
-                    raise
-                with self._lock:
-                    self._clients[lang] = client
-            return client
-
-    def _load_pipeline(self, lang: str) -> Any:
-        """Build the local ``KPipeline`` for one language (once per process, via the cache)."""
-        self._ensure_spacy_en_model()
-        from kokoro import KPipeline
-
-        return KPipeline(lang_code=lang)
-
-    @staticmethod
-    def _ensure_spacy_en_model() -> None:
-        """Install ``en_core_web_sm`` matching the installed spaCy version (GitHub wheel)."""
-        try:
-            import en_core_web_sm  # noqa: F401
-
-            return
-        except ImportError:
-            pass
-        try:
-            import spacy
-        except ImportError:
-            return
-        import subprocess
-        import sys
-
-        major, minor = spacy.__version__.split('.')[:2]
-        model_ver = f'{major}.{minor}.0'
-        url = f'https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-{model_ver}/en_core_web_sm-{model_ver}-py3-none-any.whl'
-        subprocess.run(
-            [sys.executable, '-m', 'pip', 'install', url],
-            check=True,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+                    self._engines[lang] = engine
+            return engine
 
     def synthesize(self, text: str, voice: str) -> Dict[str, Any]:
         """Synthesise ``text`` in one call's voice to a temporary WAV file and return its path.
@@ -189,47 +102,12 @@ class IGlobal(IGlobalBase):
         Returns:
             The temp file's path and MIME type.
         """
-        lang = voice[0]
         fd, out_path = tempfile.mkstemp(prefix='tts_', suffix='.wav')
         os.close(fd)
         try:
-            if self._address:
-                body = self._client_for(lang).send_command(
-                    'inference',
-                    {
-                        'inputs': [{'text': text, 'voice': voice, 'speed': 1}],
-                        'output_fields': ['wav_base64'],
-                    },
-                )
-                rows = body.get('result') or []
-                if not rows:
-                    raise ValueError('Kokoro model server returned no result')
-                wav_bytes = base64.b64decode(rows[0]['wav_base64'])
-                with open(out_path, 'wb') as f:
-                    f.write(wav_bytes)
-            else:
-                chunks: list[np.ndarray] = []
-                for _gs, _ps, audio in self._pipeline_for(lang)(text, voice=voice, speed=1):
-                    if audio is None:
-                        continue
-                    if hasattr(audio, 'detach'):
-                        arr = audio.detach().cpu().numpy().astype(np.float32)
-                    else:
-                        arr = np.asarray(audio, dtype=np.float32)
-                    if arr.size == 0:
-                        continue
-                    if arr.ndim > 1:
-                        arr = arr.reshape(-1)
-                    chunks.append(arr)
-                if not chunks:
-                    raise ValueError('Kokoro returned no audio samples')
-                audio_arr = np.concatenate(chunks) if len(chunks) > 1 else chunks[0]
-                audio_arr = np.clip(audio_arr, -1.0, 1.0)
-                with wave.open(out_path, 'wb') as wavf:
-                    wavf.setnchannels(1)
-                    wavf.setsampwidth(2)
-                    wavf.setframerate(_KOKORO_SAMPLE_RATE)
-                    wavf.writeframes((audio_arr * _INT16_MAX).astype(np.int16).tobytes())
+            wav_bytes = self._engine_for(voice[0]).synthesize(text, voice, speed=1)
+            with open(out_path, 'wb') as f:
+                f.write(wav_bytes)
             return {'path': out_path, 'mime_type': _WAV_MIME}
         except Exception:
             try:
@@ -239,15 +117,12 @@ class IGlobal(IGlobalBase):
             raise
 
     def endGlobal(self):
-        """Release every local pipeline to the loader cache and disconnect every remote client."""
-        pipelines, self._pipelines = getattr(self, '_pipelines', None) or {}, {}
-        for lang in pipelines:
-            _PIPELINES.release((_KOKORO_REPO_ID, lang))
-        clients, self._clients = getattr(self, '_clients', None) or {}, {}
+        """Disconnect every facade: a local one releases its shared pipeline, a remote one closes its connection."""
+        engines, self._engines = getattr(self, '_engines', None) or {}, {}
         self._build_locks = {}
-        for client in clients.values():
+        for engine in engines.values():
             try:
-                client.disconnect()
+                engine.disconnect()
             except Exception:
                 pass
         self._lock = None

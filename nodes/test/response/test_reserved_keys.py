@@ -36,7 +36,7 @@ response_validator = sys.modules[IValidator.__module__]
 
 
 class _Obj:
-    """Minimal engine currentObject: a response dict plus the flags close() reads."""
+    """Minimal engine currentObject: a response dict plus the flags flush() reads."""
 
     def __init__(self):
         """Start with an empty response and no name, path or metadata."""
@@ -127,17 +127,20 @@ def test_valid_keys_raise_no_warning(monkeypatch):
 
 def test_a_custom_key_still_collects_every_lane():
     """A valid custom key gets a list for each lane, and result_types maps it back."""
+    # One call of a control whose lanes all write under the key 'out'
     glb = _global({'laneName': 'out'})
     inst = _instance(glb)
     answer = Answer()
     answer.setAnswer('42')
 
+    # One write on each lane; the text is written into the result by the flush
     inst.writeTable('| a |')
     inst.writeAnswers(answer)
     inst.writeJson({'k': 1})
     inst.writeText('hello')
-    inst.close()
+    inst.flush()
 
+    # Every lane under the one key, in the order written
     response = inst.instance.currentObject.response
     assert response['out'] == ['| a |', '42', {'k': 1}, 'hello\n\n']
     assert response['result_types'] == {'out': 'text'}

@@ -20,9 +20,10 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
 if TYPE_CHECKING:
     import numpy as np
 
-from ai.web.metrics import metrics
+from ai.web.metrics import _metrics  # the engine's own reference, never the public name (R389)
 from ai.common.utils.cuda_utils import model_gpu_gb
 from ..base import BaseLoader, get_model_server_address, ModelClient
+from ..shared import NO_LOCK, SharedModel, acquire
 
 logger = logging.getLogger('rocketlib.models.sentence_transformers')
 
@@ -348,6 +349,10 @@ class SentenceTransformer:
         embeddings  - Same result (auto-serialized for JSON transport)
     """
 
+    # Its use of the shared local weights, and their inference lock (none under a model server)
+    _shared: Optional[SharedModel] = None
+    lock: Any = NO_LOCK
+
     def __init__(
         self,
         model_name_or_path: str,
@@ -386,11 +391,15 @@ class SentenceTransformer:
             self._client = None
 
             # Use loader to load model
-            self._model, self._metadata, _ = SentenceTransformerLoader.load(
+            self._shared = acquire(
+                SentenceTransformerLoader,
                 model_name_or_path,
                 device=device if device != 'server' else None,
                 **kwargs,
+                owner=self,
             )
+            self._model, self._metadata = self._shared.model, self._shared.metadata
+            self.lock = self._shared.lock
 
     def _init_proxy(self) -> None:
         """Initialize proxy connection and load model on server."""
@@ -425,7 +434,7 @@ class SentenceTransformer:
             sentences = [sentences]
 
         # Count inference call — perf timing handled per-mode below
-        metrics.counter('gpu_inference_count', 1)
+        _metrics._count_engine('gpu_inference_count', 1)
 
         if self._proxy_mode:
             # Model server mode — ModelClient.send_command handles perf timing
@@ -497,7 +506,7 @@ class SentenceTransformer:
         # Queue wait stays inside inference_sec: the model still occupies GPU
         # memory while a thread waits, so GB-seconds are unchanged.
         inference_sec = (t_pre + t_gpu + t_queue + t_post) / 1000.0
-        metrics.add_time(
+        _metrics._add_engine_time(
             {
                 'gpu_preprocess': t_pre,
                 'gpu_compute': t_gpu,

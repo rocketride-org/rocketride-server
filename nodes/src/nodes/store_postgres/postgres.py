@@ -40,9 +40,6 @@ from ai.common.store import CONTROL_OBJECT_ID
 from ai.common.store.pgvector_store import MIN_SIMILARITY_SCORE, PgVectorStoreBase
 from .IValidator import VALID_TABLE
 
-# Default PostgreSQL port
-DEFAULT_POSTGRES_PORT = 5432
-
 # SQL Queries
 SQL_QUERIES = {
     'check_collection_exists': "SELECT EXISTS (SELECT FROM pg_tables WHERE schemaname = 'public' AND tablename = %s)",
@@ -94,21 +91,26 @@ class Store(PgVectorStoreBase):
     apikey: str | None = None
     node: str = 'postgres'
     collection: str = ''
-    host: str = ''
-    port: int = 0
+    database: str = ''
     vectorSize: int = 0
     renderChunkSize: int = 32 * 1024 * 1024
     similarity: str = 'Cosine'
     client: Any | None = None
+    server: Any | None = None
     similarityDict: dict = {'cosine': '<=>', 'l2': '<->', 'inner_product': '<#>'}
 
-    def __init__(self, provider: str, config: Mapping, bag: Dict[str, Any]):
+    def __init__(self, provider: str, config: Mapping, bag: Dict[str, Any], server: Any):
         """
-        Initialize the postgres vector store.
+        Initialize the postgres vector store on the node's connection.
+
+        The node holds no address, user or password: the connection is
+        opened through the egress proxy's login lane, which logs in to
+        PostgreSQL with the connection's own user and password.
 
         @param provider: The name of the provider.
         @param config: The resolved node config (defaults applied, keys by short name).
         @param bag: A dictionary of additional parameters.
+        @param server: The node's ``self.server``, bound to its connection (``db_connect``).
         """
         # Init the base
         super().__init__(provider, config, bag)
@@ -120,20 +122,17 @@ class Store(PgVectorStoreBase):
                 f'Invalid collection name: {self.collection!r}. Must be a valid PostgreSQL identifier (letters, digits, underscores; max 63 chars).'
             )
 
-        self.host = (config['host'] or '').strip()
-        self.port = config['port']
-        self.user = config['user']
-        self.password = config['password']
-        self.database = config['database']
+        # The database is the node's own field, which its connection must allow
+        self.database = (config['database'] or '').strip()
 
         self.threshold_search = config['score']
 
         # The similarity metric is an enum of the schema: the operator class follows it
         self.similarity = self.similarityDict[config['similarity']]
 
-        self.client = psycopg2.connect(
-            dbname=self.database, user=self.user, password=self.password, host=self.host, port=self.port
-        )
+        # The connection's login lane: the engine's token is the password under spawn, never held here
+        self.server = server
+        self.client = server.db_connect(psycopg2.connect, self.database)
 
         # Reads must not hold transactions between calls. Serialize this
         # connection so SET LOCAL and its query cannot overlap another caller.

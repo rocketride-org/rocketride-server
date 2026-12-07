@@ -1,18 +1,18 @@
 # tool_daytona
 
-A RocketRide tool node that gives an agent a shared, ephemeral Daytona sandbox for remote code, shell commands, and text-file operations.
+A RocketRide tool node that gives each caller an ephemeral Daytona sandbox of their own for remote code, shell commands, and text-file operations.
 
 ## About Daytona
 
-Daytona is the external sandbox service this node accesses through its Python SDK. This node creates an ephemeral sandbox and uses it for code execution, shell commands, and file transfer during a pipeline run.
+Daytona is the external sandbox service this node accesses through its Python SDK. This node creates an ephemeral sandbox for each caller and uses it for code execution, shell commands, and file transfer.
 
 ## What it does
 
-Use this node when an agent must execute generated code or commands outside the engine host and retain files or installed packages across related tool calls. It exposes tools only, with no pipeline lanes, and creates its sandbox only when a tool first needs it. Pick it over a local execution tool when remote sandbox isolation and an automatically cleaned-up session are required.
+Use this node when an agent must execute generated code or commands outside the engine host and retain files or installed packages across related tool calls. It exposes tools only, with no pipeline lanes, and creates a sandbox only when a tool first needs it. Pick it over a local execution tool when remote sandbox isolation and an automatically cleaned-up working area are required.
 
 ## As a tool
 
-The registered prefix is `daytona`, so the agent sees four functions.
+The registered prefix is `daytona`, so the agent sees five functions.
 
 | Function | Description |
 |---|---|
@@ -20,6 +20,7 @@ The registered prefix is `daytona`, so the agent sees four functions.
 | `daytona.run_command` | Runs a shell command, optionally in a sandbox working directory. |
 | `daytona.upload_file` | Creates or overwrites a UTF-8 text file in the sandbox. |
 | `daytona.download_file` | Reads a text file from the sandbox. |
+| `daytona.end_sandbox` | Deletes the caller's sandbox now. |
 
 ### `daytona.run_code`
 
@@ -35,7 +36,11 @@ The registered prefix is `daytona`, so the agent sees four functions.
 
 ### `daytona.download_file`
 
-`path` is required and non-empty. Successful output has `content` and `truncated`; missing files and SDK failures return empty content, `truncated: false`, and `error`. Unlike the other stateful calls, this function does not create a replacement sandbox after an expiration because an empty replacement cannot recover the file.
+`path` is required and non-empty. Successful output has `content` and `truncated`; missing files and SDK failures return empty content, `truncated: false`, and `error`. When the saved sandbox has already gone before the call, finding the request's sandbox creates and saves a new, empty one first (billed like any other), and the read then reports the file missing. When the sandbox expires during the read, the read is not retried on a replacement, unlike the other stateful calls, because an empty replacement cannot recover the file.
+
+### `daytona.end_sandbox`
+
+Takes no arguments. Deletes the caller's sandbox, with its files and installed packages, instead of waiting for the auto-stop interval, and returns `ended` with the `sandbox_id`. `ended: false` means no sandbox was ended: either no running sandbox was found (none saved, or the saved one is no longer running, as a stopped sandbox is while Daytona deletes it; its id is forgotten), or the delete failed, reported with `sandbox_id` and `error`; after a failed delete the id is kept, so calling `end_sandbox` again retries it, and until then later calls keep using that sandbox and its files. The sandbox ended is the one the caller's saved id names: a request whose handle names an older sandbox, which expired and was replaced by another request of the caller, ends the replacement. Only after a successful end does the next call that needs a sandbox start a fresh, empty one.
 
 ## Configuration
 
@@ -43,7 +48,7 @@ Provide the API key, then keep the defaults unless a particular sandbox workload
 
 ### API URL, Target Region, and Snapshot
 
-Leave **API URL** blank to let the SDK use its default endpoint; set it only for a different Daytona endpoint. Leave **Target Region** blank to use the organization's default target, or select a target for a specific region. **Snapshot** is also optional and is passed when creating the sandbox; use it when a known snapshot supplies the runtime state your workload requires.
+Leave **API URL** blank to use Daytona's cloud API (`https://app.daytona.io/api`); set it only for a different Daytona endpoint. Leave **Target Region** blank to use the organization's default target, or select a target for a specific region: a blank target is the organization's default region; the Daytona SDK then reads `DAYTONA_TARGET` if the operator passed it to tasks. **Snapshot** is also optional and is passed when creating the sandbox; use it when a known snapshot supplies the runtime state your workload requires.
 
 ### Language
 
@@ -51,7 +56,7 @@ This sets the sandbox language used by `run_code` and defaults to `python`. The 
 
 ### Auto-stop (minutes)
 
-The shared sandbox is created as ephemeral, and this interval defaults to 5 minutes. After inactivity, server-side auto-stop deletes it; use a longer value only when calls need a longer idle gap without losing their files and installed packages. The node clamps configuration from 1 through 120 minutes, never allowing zero to disable this cost-safety cleanup.
+This is how long a caller's sandbox lives without use, and it defaults to 5 minutes. Every sandbox is created as ephemeral: after this many idle minutes Daytona stops it and deletes it with its files. Until then the caller's later requests reconnect to it. Use a longer value when a caller's requests come further apart and should keep their files and installed packages. The node clamps configuration from 1 through 120 minutes, never allowing zero, because nothing else ends a sandbox its caller stopped using.
 
 ### Execution Timeout (seconds) and Max Output (characters)
 
@@ -63,9 +68,11 @@ Provide a Daytona API key in **API Key**. The node fails pipeline startup when t
 
 ## Notes
 
-### Session lifecycle
+### The caller's sandbox
 
-All calls in a pipeline share one lazily created sandbox. A lock prevents simultaneous tool calls from creating multiple sandboxes. `run_code`, `run_command`, and `upload_file` retry once on a fresh sandbox when the prior handle has expired; any state from the old sandbox is gone and must be restored. Pipeline shutdown attempts to delete the sandbox, while ephemeral auto-stop remains the cleanup fallback if deletion fails.
+The sandbox is the caller's working area, never shared with another caller of the same pipeline. The node keeps its id in the caller's node state (key `tool_daytona.sandbox.<digest of the account and sandbox settings>`), so a caller's pipelines with the same Daytona settings share one sandbox. Each request reconnects to it by that id, creates a new one when it has gone, and holds the handle only for that request; ending the request lets go of the handle and leaves the sandbox running. The saved id is kept for the auto-stop interval, restarted when a request reconnects to the sandbox and by each call that completes on it, as the sandbox's own idle timer is, so it normally expires with the sandbox. A call that fails before that refresh leaves the saved id's expiry as it was: a `download_file` of a missing file, or a call whose sandbox call raised. A refresh is only a write to the node state, though: one that fails is logged and the call's result stands, and a refresh is skipped while the saved id names another sandbox or none. In those cases the id can expire while the sandbox and its files still exist, and the caller's next request then creates a new sandbox instead of reconnecting; the old one ends at its auto-stop.
+
+What ends a sandbox is Daytona's auto-stop, or `end_sandbox`: nothing tells the node that a caller has left. A lock prevents simultaneous tool calls of one request from creating two sandboxes, and two first requests of one caller that each create one keep the first saved and delete the other. `run_code`, `run_command`, and `upload_file` retry once on a fresh sandbox when the prior one has expired; any state from the old sandbox is gone and must be restored.
 
 ## Upstream docs
 
@@ -80,7 +87,7 @@ All calls in a pipeline share one lazily created sandbox. A lock prevents simult
 |---|---|---|---|
 | `tool_daytona.api_url` | `string` | **API URL**<br/>Daytona API endpoint. Leave empty for the default cloud (https://app.daytona.io/api); set for self-hosted Daytona. | `""` |
 | `tool_daytona.apikey` | `string` | **API Key**<br/>Daytona API key (app.daytona.io → Keys). | `""` |
-| `tool_daytona.auto_stop_minutes` | `integer` | **Auto-stop (minutes)**<br/>Sandbox stops (and, being ephemeral, deletes itself) after this many minutes of inactivity: the cost safety net if cleanup is missed. | `5` |
+| `tool_daytona.auto_stop_minutes` | `integer` | **Auto-stop (minutes)**<br/>How long a caller's sandbox lives without use: after this many idle minutes Daytona stops it and, being ephemeral, deletes it with its files. Until then the caller's later requests reconnect to it. This is what ends a sandbox nobody uses any more. | `5` |
 | `tool_daytona.exec_timeout_secs` | `integer` | **Execution Timeout (seconds)**<br/>Max seconds a single run_code/run_command call may take. | `120` |
 | `tool_daytona.language` | `string` | **Language**<br/>Language runtime for run_code in the sandbox. | `"python"` |
 | `tool_daytona.max_output_chars` | `integer` | **Max Output (characters)**<br/>Output longer than this is truncated before being returned to the agent. | `50000` |

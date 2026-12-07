@@ -10,7 +10,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { CATALOG_PAGE_LIMIT, appendCatalogPage, nextCatalogOffset, readCatalog } from './catalogPaging';
+import { CATALOG_PAGE_LIMIT, appendCatalogPage, firstPageTimeoutState, nextCatalogOffset, readCatalog, retryReadState } from './catalogPaging';
 import type { ICatalogLanding, ICatalogPage } from './catalogPaging';
 
 // ==== Helpers ================================================================
@@ -190,4 +190,44 @@ test('a later page adds only the entries not held, and the held copy of a repeat
 	assert.deepEqual(next, [{ id: 'a' }, { id: 'b', onDesktop: true }, { id: 'c' }]);
 	// The held list is never changed in place
 	assert.equal(held.length, 2);
+});
+
+// ==== retryReadState =========================================================
+
+test('a retry after a partial load keeps the held entries showing while the read starts again', () => {
+	assert.deepEqual(retryReadState(140), { loading: false, loadingMore: true, timedOut: false, failed: false });
+});
+
+test('a retry after a total failure shows the placeholder until the first page lands', () => {
+	assert.deepEqual(retryReadState(0), { loading: true, loadingMore: false, timedOut: false, failed: false });
+});
+
+test('a retry re-reads from the first page, which replaces what is held', async () => {
+	// The read a retry starts is an ordinary read: offset 0 first, its first page replacing
+	const fake = fakeCall([{ apps: entries('a', 2), total: 2 }]);
+	const landings: ICatalogLanding<Entry>[] = [];
+	await readCatalog(fake.call, { action: 'list' }, () => 0, (landing) => {
+		landings.push(landing);
+		return true;
+	});
+	assert.equal(fake.sent[0].offset, 0);
+	assert.equal(landings[0].replace, true);
+});
+
+// ==== firstPageTimeoutState ==================================================
+
+test('a read still showing its placeholder when the time runs out has timed out', () => {
+	const waiting = { loading: true, loadingMore: false, timedOut: false, failed: false };
+	assert.deepEqual(firstPageTimeoutState(waiting, false), { loading: false, loadingMore: false, timedOut: true, failed: false });
+});
+
+test('a retry over held entries whose first page never landed brings the notice back, sent or not', () => {
+	// The request may be pending on an attached client: attaching is not an answer
+	const retrying = { ...retryReadState(140), apps: ['held'] };
+	assert.deepEqual(firstPageTimeoutState(retrying, false), { apps: ['held'], loading: false, loadingMore: false, timedOut: false, failed: true });
+});
+
+test('a read whose first page landed is left to read the rest however long it takes', () => {
+	const reading = { loading: false, loadingMore: true, timedOut: false, failed: false };
+	assert.equal(firstPageTimeoutState(reading, true), reading);
 });

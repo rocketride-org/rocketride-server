@@ -6,7 +6,7 @@
 
 ## How Component Information Is Organized
 
-When the RocketRide VS Code extension is installed, it populates a `.rocketride/` directory in your workspace:
+The connected server's catalog describes every component. The client's `getServices()` lists each one's name, class, lanes, and `invoke` requirements, and `getService(name)` returns one component's full definition, config schema included (Python: `get_services()` / `get_service(name)`). In a local checkout, the RocketRide VS Code extension also copies both into a `.rocketride/` directory in your workspace:
 
 ```text
 .rocketride/
@@ -19,14 +19,14 @@ When the RocketRide VS Code extension is installed, it populates a `.rocketride/
 └── docs/                    # Documentation files (these files)
 ```
 
-**IMPORTANT:** Always read `.rocketride/services-catalog.json` for the current list of available components. The catalog is the single source of truth: it is generated from the connected server and may contain components not listed in this document.
+**IMPORTANT:** Always check the catalog (`getServices()`, or `.rocketride/services-catalog.json` locally) for the current list of available components. The catalog is the single source of truth: it is generated from the connected server and may contain components not listed in this document.
 
-> **See also:** the two files above are the working pair behind this
-> reference. `.rocketride/services-catalog.json` is the node catalog: every
-> node's class, lanes, and control-plane (`invoke`) requirements.
-> `.rocketride/schema/{component_name}.json` is that node's detailed config
-> model: profiles, required fields, and defaults. Both are explained in the
-> sections below.
+> **See also:** the two files above are local copies of the working pair
+> behind this reference. `.rocketride/services-catalog.json` (`getServices()`)
+> is the node catalog: every node's class, lanes, and control-plane
+> (`invoke`) requirements. `.rocketride/schema/{component_name}.json`
+> (`getService(name)`) is that node's detailed config model: its fields,
+> required fields, and defaults. Both are explained in the sections below.
 
 ### Reading the Catalog
 
@@ -57,7 +57,7 @@ Each entry in `services-catalog.json` has this structure:
 
 ### Reading Component Schemas
 
-For detailed configuration (profiles, required fields, defaults), read the schema file:
+For detailed configuration (fields, required fields, defaults), read the schema file:
 
 ```text
 .rocketride/schema/{component_name}.json
@@ -69,17 +69,14 @@ Each schema file contains:
 - `classType`: component categories
 - `lanes`: input/output lane mappings (same as catalog)
 - `invoke`: control-plane connection requirements (same as catalog, if applicable)
-- `Pipe.schema`: JSON Schema for the component's `config` object, including:
-  - Profile definitions (`dependencies.profile.oneOf`)
-  - Required fields
-  - Default values
-  - Field descriptions and types
+- `properties`: the fields of the component's `config` object. Each field has a `path` (where its value goes in `config`), a `type`, usually a `default` and a `description`, and `required` when it must be set. A selector (such as `model` or `profile`) lists its choices under `enum`, each with its own `properties`
+- `credentials`: only on a node that runs on a connection. It names the connection type; the key and server are the connection's, chosen in Settings > Agent Connections, never `config`
 - `documentation`: link to external documentation (if available)
 
-**Example:** To find what profiles `llm_openai` supports:
+**Example:** To find what models `llm_openai` supports:
 
 ```text
-Read .rocketride/schema/llm_openai.json → Pipe.schema.dependencies.profile.oneOf
+Read .rocketride/schema/llm_openai.json → the `enum` of the property named `model`
 ```
 
 ---
@@ -265,7 +262,7 @@ Some components require control-plane connections: typically an LLM, tools, or m
 {
   "id": "agent_rocketride_1",
   "provider": "agent_rocketride",
-  "config": { "instructions": [], "max_waves": 10, "parameters": {} },
+  "config": { "instructions": [], "max_waves": 10 },
   "input": [{"lane": "questions", "from": "chat_1"}]
 }
 
@@ -273,7 +270,7 @@ Some components require control-plane connections: typically an LLM, tools, or m
 {
   "id": "llm_openai_1",
   "provider": "llm_openai",
-  "config": { "profile": "openai-4o", "openai-4o": {"apikey": "${ROCKETRIDE_OPENAI_KEY}"} },
+  "config": { "model": "gpt-4o" },
   "control": [{"classType": "llm", "from": "agent_rocketride_1"}]
 }
 
@@ -289,7 +286,7 @@ Some components require control-plane connections: typically an LLM, tools, or m
 {
   "id": "memory_internal_1",
   "provider": "memory_internal",
-  "config": { "type": "memory_internal" },
+  "config": {},
   "control": [{"classType": "memory", "from": "agent_rocketride_1"}]
 }
 ```
@@ -361,41 +358,44 @@ Tool components (classType `tool`) have empty `lanes` (`{}`). They are not conne
 
 ### Source Nodes
 
-Source node config must include `hideForm`, `mode`, `parameters`, and `type`:
+Source node config must include `hideForm`, `mode`, and `type`:
 
 ```json
-"config": { "hideForm": true, "mode": "Source", "parameters": {}, "type": "chat" }
+"config": { "hideForm": true, "mode": "Source", "type": "chat" }
 ```
 
-Replace `"chat"` with the actual provider name (`"webhook"`, `"dropper"`, etc.).
+Replace `"chat"` with the actual provider name (`"webhook"`, `"dropper"`, etc.). A source whose schema declares no `mode` (`telegram`, `filestore_source`) takes neither `hideForm` nor `mode`: name it in the pipeline's top-level `source` field instead.
 
-### LLM Nodes: Profile-Based
+### LLM Nodes
 
-The `profile` field selects the model. API keys nest under the profile key. Include `"parameters": {}`. Read the schema file for available profiles.
+The `model` field selects the model. A node whose schema has a `credentials` block (`llm_openai`, `llm_anthropic` and the other converted providers) holds no key: its key is the connection chosen for the node in Settings > Agent Connections (over MCP, `list_integrations` gives the setup steps), and with none chosen the run is refused. A pipeline that still writes an `apikey` for such a node has it dropped on conversion, with a warning. Read the schema file for available models.
 
 ```json
-"config": {
-  "profile": "openai-4o",
-  "openai-4o": { "apikey": "${ROCKETRIDE_OPENAI_KEY}" },
-  "parameters": {}
-}
+"config": { "model": "gpt-4o" }
 ```
 
-### Embedding Nodes: Profile-Based
+### Embedding Nodes
+
+`embedding_transformer` runs on the server with no key; `profile` selects the model:
 
 ```json
-"config": { "profile": "miniLM", "parameters": {} }
+"config": { "profile": "miniLM" }
 ```
 
-### Vector DB Nodes: Profile-Based
+`embedding_openai` selects with `model` (`{ "model": "text-embedding-3-small" }`); its key is an OpenAI connection, chosen in Settings > Agent Connections.
+
+### Vector DB Nodes
+
+`qdrant` reaches its server through a connection (Settings > Agent Connections), so its config
+holds the collection only, written in (a credential scope is never `${...}`):
 
 ```json
-"config": {
-  "profile": "local",
-  "local": { "host": "localhost", "port": 6333, "collection": "my_collection" },
-  "parameters": {}
-}
+"config": { "collection": "my_collection" }
 ```
+
+`milvus` and `postgres` reach their servers through a connection too. The other vector stores
+keep their server settings in config, several of them profile-based (`chroma`, `pinecone`,
+`weaviate`); their schemas (`.rocketride/schema/<provider>.json`) give each one's fields.
 
 ### Response Nodes
 
@@ -410,64 +410,56 @@ The `laneName` identifies the key in the JSON response returned to the client:
 The `instructions` array defines the system prompt:
 
 ```json
-"config": { "instructions": ["You are a helpful assistant. Use the provided context to answer questions."], "parameters": {} }
+"config": { "instructions": ["You are a helpful assistant. Use the provided context to answer questions."] }
 ```
 
 ### Agent Nodes
 
-Agent config is flat: `instructions` and `max_waves` go directly in `config`, plus `"parameters": {}`:
+Agent config is flat: `instructions` and `max_waves` go directly in `config`:
 
 ```json
-"config": { "instructions": ["You are a research assistant."], "max_waves": 10, "parameters": {} }
+"config": { "instructions": ["You are a research assistant."], "max_waves": 10 }
 ```
 
-`max_waves` applies to `agent_rocketride` only. `agent_crewai` and `agent_langchain` only use `instructions` and `parameters`.
+`max_waves` applies to `agent_rocketride` only. `agent_crewai` and `agent_langchain` use `instructions` plus their own fields.
 
 ### Memory Nodes
 
-`memory_internal` requires `"type"` in config:
+`memory_internal` takes no config:
 
 ```json
-"config": { "type": "memory_internal" }
+"config": {}
 ```
 
 **Only wire memory to `agent_rocketride`.** `agent_crewai` and `agent_langchain` do not have a memory port and cannot accept memory connections.
 
 ### Environment Variable Substitution
 
-Any string value in `config` can use `${ROCKETRIDE_<name>}` to inject values from the environment or `.env` file at runtime:
+Any string value in `config` can use `${ROCKETRIDE_<name>}` to inject a non-secret value from the variables set server-side at runtime:
 
 ```json
 "config": {
-  "profile": "openai-4o",
-  "openai-4o": { "apikey": "${ROCKETRIDE_OPENAI_KEY}" }
+  "instructions": ["${ROCKETRIDE_SUPPORT_PROMPT}"]
 }
 ```
 
-**When creating a pipeline with environment variables, you MUST also:**
+A node that takes its credentials from a connection (its schema has no key field: the LLM, embedding and store nodes, among others) gets its API key or password from the connection chosen for it in Settings > Agent Connections, never from a variable; a field its credential scope reads (such as Qdrant's `collection`) must be written in. A node that still declares its own key field (`tool_masky`'s `apikey`, `tool_n8n`'s `apiKey`, `telegram`'s `botToken`) takes it as a `${ROCKETRIDE_*}` reference, never a literal.
 
-1. **Update `.env`** in the project with all injected variables and their values so the pipeline can run immediately:
+**When creating a pipeline with environment variables, you MUST** make sure each name has a value before the pipeline runs: `account.getEnvironmentKeys()` lists the names already set server-side; ask the user to add any that are missing. Never put a key in `.env` or any other file: a node with a `credentials` block takes its key from the connection chosen for it in Settings > Agent Connections, and validate's `credentials[]` reports, per node, whether that connection is `bound`, `unbound` or `insufficient`.
 
-   ```env
-   ROCKETRIDE_OPENAI_KEY=sk-...
-   ROCKETRIDE_QDRANT_HOST=localhost
-   ROCKETRIDE_QDRANT_PORT=6333
-   ```
+Only variables prefixed with `ROCKETRIDE_` are substituted; any other `${VAR}` reference becomes `<REDACTED>`. A `${ROCKETRIDE_*}` reference with no value stays as literal text.
 
-2. **Update `.env.example`** with the same variable names but placeholder values. Unlike `.env` — which holds the real key and must stay gitignored — this file is safe to commit so other developers know what to configure:
-   ```env
-   ROCKETRIDE_OPENAI_KEY=your-openai-api-key-here
-   ROCKETRIDE_QDRANT_HOST=localhost
-   ROCKETRIDE_QDRANT_PORT=6333
-   ```
-
-Only variables prefixed with `ROCKETRIDE_` are substituted. Unknown variables are left unchanged.
+**A field a credential scope reads is never a variable.** A node that reaches a service through a connection is scoped by the config fields its `services.json` `credentials` block names, such as Azure Blob Storage's `containers`. Write the value in: start, restart and validate refuse `${...}` there (`TASK_INVALID_ARGUMENT`, "a scope field must be a literal"). A scope chosen per call (`"perCall": true`) is the exception: Qdrant's `collection` reads no value at start, since the node is granted every collection its connection lists, so it may be a per-call parameter and the proxy judges each request's collection instead. Such a node's server and key are not config at all: they are the connection's, chosen in Settings > Agent Connections.
 
 **For MCP callers**: the `list_integrations` tool reports per-integration
 credential readiness (`configured`/`unconfirmed`/`available`) plus which
 `ROCKETRIDE_*` variables a node still needs. `list_components`' `wiring`
 field gives the exact `${...}` placeholders to copy into `config` for
-components that are already configured.
+components that are already configured. A node that runs on a connection
+(a `credentials` block) reports `connected`/`available`/`unconfirmed`/
+`unavailable here` instead, with its `connection` type: the user adds one in
+Settings > Agent Connections and chooses it for the node; the `config` takes
+no key and no `${...}` for it.
 
 ---
 
@@ -698,17 +690,17 @@ chat → [questions] → embedding_openai → [questions] → qdrant (collection
 **List all available components:**
 
 ```text
-Read .rocketride/services-catalog.json
+client.getServices()        (local copy: .rocketride/services-catalog.json)
 ```
 
 **Get detailed config for a specific component:**
 
 ```text
-Read .rocketride/schema/{component_name}.json
+client.getService('{component_name}')   (local copy: .rocketride/schema/{component_name}.json)
 ```
 
 **Find components by category:**
-Filter `services-catalog.json` entries where `classType` includes the desired category.
+Filter the catalog entries where `classType` includes the desired category.
 
 **Find what lanes a component supports:**
 Check the `lanes` field in the catalog entry. Keys are input lanes, values are output lane arrays.
@@ -718,4 +710,4 @@ Check the `invoke` field in the catalog entry. Each key is a `classType` with `m
 
 ---
 
-**Remember:** The `.rocketride/services-catalog.json` file is the authoritative source. Always consult it for the current list of components available on your connected server.
+**Remember:** The connected server's catalog (`getServices()`, copied locally to `.rocketride/services-catalog.json`) is the authoritative source. Always consult it for the current list of components available on your connected server.

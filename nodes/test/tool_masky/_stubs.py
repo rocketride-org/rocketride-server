@@ -27,6 +27,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import sys
+import threading
 import types
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -69,6 +70,45 @@ _TOOL_ARGS_NAMES = (
 
 class PreventDefault(Exception):
     """Raised by the stub ``IInstanceBase.preventDefault`` (the engine's version stops the chain)."""
+
+
+class FakeState:
+    """One caller's node state (``self.state``): JSON values with their ttl, and a lock per key.
+
+    Values pass through JSON, as the server stores them; ``lock`` serializes a
+    read-modify-write the way the server's lease does.
+    """
+
+    def __init__(self):
+        """Start empty."""
+        self.values = {}
+        self.ttls = {}
+        self.locked = []
+        self._locks = {}
+        self._guard = threading.Lock()
+
+    def get(self, key, default=None):
+        """The stored value, a fresh copy, or ``default``."""
+        raw = self.values.get(key)
+        return default if raw is None else json.loads(raw)
+
+    def put(self, key, value, ttl=None):
+        """Store a value and the ttl it was written with."""
+        self.values[key] = json.dumps(value)
+        self.ttls[key] = ttl
+
+    def delete(self, key):
+        """Remove a value; whether one was there."""
+        return self.values.pop(key, None) is not None
+
+    @contextmanager
+    def lock(self, key, timeout=10.0):
+        """Hold ``key`` for a read-modify-write, recording that it was locked."""
+        with self._guard:
+            held = self._locks.setdefault(key, threading.RLock())
+        with held:
+            self.locked.append(key)
+            yield
 
 
 class APERR(Exception):
@@ -122,12 +162,38 @@ def _forwarder(kind):
     return forward
 
 
-def _make_rocketlib() -> types.ModuleType:
+def rocketlib_package() -> types.ModuleType:
+    """An empty ``rocketlib`` stand-in shaped like the real package.
+
+    It searches the real package's directory, so a submodule nobody imported yet
+    (``rocketlib.process``, which IGlobalBase's begin/end hook imports) loads the
+    real one instead of failing with "'rocketlib' is not a package".
+    """
     rl = types.ModuleType('rocketlib')
+    rl.__path__ = [str(Path(importlib.import_module('rocketlib.engine').__file__).parent)]
+    rl.__package__ = 'rocketlib'
+    return rl
+
+
+def _make_rocketlib() -> types.ModuleType:
+    rl = rocketlib_package()
 
     class IInstanceBase:
         def preventDefault(self):
             raise PreventDefault()
+
+        @property
+        def state(self):
+            """The binding's node state: its own empty one unless a test gave it a caller's."""
+            # One door per instance, as the engine's base builds it; a test sets one to share a caller's state
+            if '_state' not in self.__dict__:
+                self.__dict__['_state'] = FakeState()
+            return self.__dict__['_state']
+
+        @state.setter
+        def state(self, door):
+            """Give the instance a caller's state, shared by that caller's requests."""
+            self.__dict__['_state'] = door
 
     # The real base: its ``config`` property resolves self.glb.connConfig against
     # the engine's schema for tool_masky. Imported before this stub shadows

@@ -111,7 +111,7 @@ SERVER_BODIES = {
     6: {'name': 'a.txt', 'result_types': {}},
 }
 
-# The node's real-time message as the engine emits it (rocketlib.monitorSSE).
+# The node's real-time message as the engine emits it (the pipe's sendSSE).
 SSE_BODY = {'pipeId': 7, 'traceId': '1.1.42', 'type': 'thinking', 'data': {'message': 'working'}}
 
 # ==== Replay =====================================================================
