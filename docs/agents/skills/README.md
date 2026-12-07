@@ -80,7 +80,7 @@ Codex plugin installs include everything.
 Each skill directory holds `SKILL.md` plus its reference files, worked examples,
 and offline shims under `tools/`; the skills point to each other and to
 `MCP_TOOL_CONTRACT.md` one level up. The bundled
-`LAYER1_NODE_INDEX.json` (167 nodes, corpus-reconciled) regenerates from a live engine via
+`LAYER1_NODE_INDEX.json` (corpus-reconciled) regenerates from a live engine via
 `rocketride-building-pipelines`' ladder — the engine remains the authority.
 
 Not part of the `/client/docs` bundle: `client-docs:agent` packs only
