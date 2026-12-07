@@ -32,6 +32,7 @@ Never put real credentials in value files. Use Kubernetes Secrets:
 ```bash
 # Create a secret with your credentials
 kubectl create secret generic rocketride-secrets \
+  --from-literal=RR_APIKEY='your-engine-key' \
   --from-literal=OPENAI_API_KEY='sk-...' \
   --from-literal=POSTGRES_PASSWORD='...'
 
