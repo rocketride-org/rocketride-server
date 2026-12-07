@@ -1,0 +1,49 @@
+---
+title: Versioning and Stability
+description: How RocketRide numbers releases, where every change is recorded, and how security fixes are handled.
+---
+
+# Versioning and stability
+
+## Semantic versioning
+
+RocketRide follows [Semantic Versioning](https://semver.org/)
+(MAJOR.MINOR.PATCH), as set out in
+[RELEASE.md](https://github.com/rocketride-org/rocketride-server/blob/develop/RELEASE.md):
+
+- MAJOR for breaking API changes.
+- MINOR for new features that are backward compatible.
+- PATCH for backward-compatible bug fixes.
+
+The repository produces five independently versioned packages: the server, the
+TypeScript client, the Python client, the MCP client and the VS Code extension.
+Each has its own version.
+
+## Where changes are recorded
+
+Every release is in the
+[CHANGELOG](https://github.com/rocketride-org/rocketride-server/blob/develop/CHANGELOG.md),
+which follows Keep a Changelog. Changes that are not released yet are listed
+under Unreleased. The same notes are published as the body of each GitHub
+release. Pipelines can change between releases, so check the CHANGELOG before
+you upgrade an engine that runs pipelines you depend on.
+
+## Security fixes
+
+Report vulnerabilities privately, as described in the
+[Security policy](/support/security-policy). The triage and remediation windows
+by severity are in
+[SECURITY.md](https://github.com/rocketride-org/rocketride-server/blob/develop/SECURITY.md),
+which is also where the list of versions that receive security fixes lives.
+
+## Governance and examples
+
+The project is run under
+[GOVERNANCE.md](https://github.com/rocketride-org/rocketride-server/blob/develop/GOVERNANCE.md).
+Working pipelines, including agents, are in
+[`examples/`](https://github.com/rocketride-org/rocketride-server/tree/develop/examples).
+
+## Related
+
+- [Release notes](/support/release-notes)
+- [Contributing](/support/contributing)

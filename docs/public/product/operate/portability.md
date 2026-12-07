@@ -1,0 +1,66 @@
+---
+title: Portability and Licensing
+description: What you can take with you and what is tied to where you run. RocketRide is MIT licensed, a pipeline is plain JSON, and the same format runs on Cloud and on your own engine.
+---
+
+# Portability and licensing
+
+RocketRide is MIT licensed. You can read, run, modify and ship the engine, the
+SDKs and the nodes. See the
+[LICENSE](https://github.com/rocketride-org/rocketride-server/blob/develop/LICENSE).
+
+## What is portable
+
+A pipeline is a plain JSON file ([the format](/concepts/pipelines)). You can
+write it by hand, generate it from code, keep it in git and compare versions
+with `rocketride diff`. The same format runs on RocketRide Cloud, on an engine
+you host, and on the local engine the VS Code extension starts. Moving between
+them means changing the address your client connects to (`ROCKETRIDE_URI`) and
+the credentials. Use the same release on both ends: the format can change
+between releases, as the [CHANGELOG](https://github.com/rocketride-org/rocketride-server/blob/develop/CHANGELOG.md) records.
+
+Most nodes are Python files you can open, edit and test, and the SDKs are open
+source.
+
+## What is tied to where you run
+
+RocketRide Cloud adds things a self-hosted engine does not have:
+
+- The managed endpoint and API tokens.
+- Cloud databases, with their [limits and backups](/operate/cloud-databases).
+  There is no export today, so data you keep in them has to be copied out by
+  you through the pipelines that wrote it.
+- Developer-id registration for publishing apps, which is Cloud only. A
+  self-hosted server registers nothing.
+
+Pipelines do not need any of these to run.
+
+## How to leave Cloud
+
+1. Keep your pipelines in your own repository.
+2. Start an engine; see [self-hosting](/operate/self-hosting) and
+   [Docker](/operate/self-hosting/docker).
+3. Point your client at it by setting `ROCKETRIDE_URI`.
+4. Set model keys and other credentials where your pipelines read them. Depending
+   on the node and the engine, that is the environment of the engine you run, a
+   value your client sends, or a connection you choose for the node in Settings >
+   Agent Connections.
+5. Copy out any data you kept in Cloud databases.
+
+## What is not portable
+
+A RocketRide pipeline describes RocketRide components. It does not run inside
+another framework. Node logic is Python, so you can reuse it, but the wiring has
+to be rebuilt elsewhere.
+
+## Cloud terms
+
+[Terms of Service](https://cloud.rocketride.ai/legal/terms),
+[Privacy](https://cloud.rocketride.ai/legal/privacy-policy) and
+[Pricing](https://cloud.rocketride.ai/pricing).
+
+## Related
+
+- [Choose how to run](/operate)
+- [Cloud](/operate/cloud)
+- [Pipeline Diff](/clients/python/pipe-diff)
