@@ -18,6 +18,7 @@ import stat
 
 import pytest
 
+from ai.common.database import tls
 from ai.common.database.tls import libpq_connect_args, pem_file
 
 #: A certificate as a connection holds it: PEM text, not a path.
@@ -87,6 +88,28 @@ def test_a_certificate_is_written_to_a_file_libpq_can_read():
             assert written.read() == A_PEM
     finally:
         _remove(files)
+
+
+def test_a_verifying_mode_with_no_root_certificate_trusts_the_system_roots_where_libpq_can(monkeypatch):
+    """From libpq 16, 'system' reads the system's roots; an older libpq is left to its own default."""
+    monkeypatch.setattr(tls, '_libpq_reads_system_roots', lambda: True)
+    for mode in ('verify-ca', 'verify-full'):
+        args, files = _written({'sslmode': mode})
+        _remove(files)
+        assert args['sslrootcert'] == 'system', mode
+
+    args, files = _written({'sslmode': 'require'})
+    _remove(files)
+    assert 'sslrootcert' not in args
+
+    args, files = _written({'sslmode': 'verify-full', 'sslrootcert': A_PEM})
+    _remove(files)
+    assert args['sslrootcert'] == files[0]
+
+    monkeypatch.setattr(tls, '_libpq_reads_system_roots', lambda: False)
+    args, files = _written({'sslmode': 'verify-full'})
+    _remove(files)
+    assert 'sslrootcert' not in args
 
 
 @pytest.mark.skipif(os.name != 'posix', reason='Windows has no POSIX group or other bits: a file carries an ACL')

@@ -45,6 +45,19 @@ def pem_file(pem: str, prefix: str = 'rr-pg-') -> str:
     return path
 
 
+def _libpq_reads_system_roots() -> bool:
+    """
+    Whether the libpq psycopg2 links reads the system's trust roots for ``sslrootcert='system'``.
+
+    libpq 16 is the first that does; without psycopg2, or with an older libpq, the answer is no.
+    """
+    try:
+        import psycopg2
+    except ImportError:
+        return False
+    return getattr(psycopg2, '__libpq_version__', 0) >= 160000
+
+
 def libpq_connect_args(fields: Mapping[str, Any], write_pem: Callable[[str], str]) -> Dict[str, Any]:
     """
     The libpq arguments a connection's TLS and session fields ask for.
@@ -54,7 +67,9 @@ def libpq_connect_args(fields: Mapping[str, Any], write_pem: Callable[[str], str
     password file and Kerberos credentials from the engine's own environment
     when a login gives it none, which would be the engine's identity and not
     the caller's. A root certificate, a client certificate and a key are
-    written to files through ``write_pem``; ``sslpassword``, ``options`` and
+    written to files through ``write_pem``. A verifying mode with no root
+    certificate trusts the system's roots where libpq can read them (16 and
+    later); ``sslpassword``, ``options`` and
     ``targetSessionAttrs`` are what the connection says.
 
     Args:
@@ -74,6 +89,9 @@ def libpq_connect_args(fields: Mapping[str, Any], write_pem: Callable[[str], str
     for name in ('sslrootcert', 'sslcert', 'sslkey'):
         if fields.get(name):
             args[name] = write_pem(str(fields[name]))
+    if args['sslmode'] in ('verify-ca', 'verify-full') and 'sslrootcert' not in args and _libpq_reads_system_roots():
+        # With no root certificate libpq reads only ~/.postgresql/root.crt; a publicly trusted server needs the system's
+        args['sslrootcert'] = 'system'
     for name, arg in (
         ('sslpassword', 'sslpassword'),
         ('options', 'options'),
