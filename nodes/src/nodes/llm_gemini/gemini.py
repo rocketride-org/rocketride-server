@@ -24,17 +24,13 @@
 """
 Gemini binding for the ChatLLM.
 
-The node reaches the Gemini API through the egress proxy, on the connection
-its caller's levels chose (its service declares a ``gemini`` credential): the
-google-genai client is aimed at the connection's proxy URL with a placeholder
-key, and the proxy writes the connection's own key into each request.
+The node's IGlobal fetches its ``gemini`` connection when the pipeline starts
+and hands the key to this chat, which talks to the Gemini API with google-genai.
 """
 
 from typing import Any, Dict
 from ai.common.chat import ChatBase
-from ai.common.egress_chat import EgressChat
 from ai.common.llm_adapter import debug_usage_failure, report_llm_tokens
-from ai.egress.client import PLACEHOLDER_KEY, Credential
 from google import genai
 
 
@@ -74,14 +70,13 @@ class GeminiNoTextError(Exception):
     """
 
 
-class Chat(EgressChat, ChatBase):
+class Chat(ChatBase):
     """
     Google GenAI chat on the Gemini Developer API.
 
     This class provides a standardized interface for interacting with Google's Gemini
     models through the genai library. It inherits from ChatBase and implements
-    the necessary methods for chat functionality. The chat holds no key: the
-    proxy writes the connection's own in.
+    the necessary methods for chat functionality.
 
     Attributes:
         _client (genai.Client): The Google GenAI client instance for API communication
@@ -89,7 +84,7 @@ class Chat(EgressChat, ChatBase):
 
     _client: genai.Client
 
-    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any], credential: Credential):
+    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any], apikey: str):
         """
         Initialize the Gemini chat bot.
 
@@ -97,29 +92,15 @@ class Chat(EgressChat, ChatBase):
             provider: The node's logical type.
             connConfig: The control's resolved configuration.
             bag: The endpoint bag (read-only; the chat lives on the IGlobal).
-            credential: The node's connection at the egress proxy
-                (``self.server.credential()`` in the IGlobal).
+            apikey: The key of the node's Gemini connection, fetched by the IGlobal.
         """
         super().__init__(provider, connConfig, bag)
 
-        # The client sends to the proxy's URL for the connection, through the
-        # two httpx clients (EgressChat), which google-genai uses as given and
-        # never closes. The SDK requires a key and sends it as x-goog-api-key,
-        # where the type places the connection's: it gets a placeholder, which
-        # the proxy replaces. No timeout is set on the clients: google-genai
-        # sends its own with each request (HttpOptions.timeout, none by default),
-        # as it did before the proxy. vertexai=False: the connection is the
-        # Gemini Developer API, whatever GOOGLE_GENAI_USE_VERTEXAI says
-        self._egress_begin(credential)
-        self._client = genai.Client(
-            vertexai=False,
-            api_key=PLACEHOLDER_KEY,
-            http_options={
-                'base_url': credential.url,
-                'httpx_client': self._http_client,
-                'httpx_async_client': self._http_async_client,
-            },
-        )
+        self._client = genai.Client(api_key=apikey)
+
+    def close(self) -> None:
+        """Close the google-genai client the chat opened."""
+        self._client.close()
 
     def getTokens(self, value: str | None) -> int:
         """
