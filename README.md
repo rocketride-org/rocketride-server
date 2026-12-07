@@ -282,7 +282,7 @@ _Let us handle the infrastructure, or own every layer._
 </tr>
 <tr>
 <td valign="top" align="left"><strong>Let us run it, zero ops</strong><br/><br/>The fastest way to get started. We operate the engine; you point a client at the endpoint and build. The same <code>.pipe</code> file runs unchanged, with no infrastructure to provision, from prototype to production.</td>
-<td valign="top" align="left"><strong>Run it yourself, free</strong><br/><br/>Docker, on-prem, or local. Full control and data residency. Open source, MIT, self-hostable, with pipelines in portable JSON.</td>
+<td valign="top" align="left"><strong>Run it yourself, free</strong><br/><br/>Docker, on-prem, or local. Full control and data residency. Open source, MIT, self-hostable, with agents in portable <code>.pipe</code> JSON.</td>
 </tr>
 <tr>
 <td align="center"><a href="https://cloud.rocketride.ai/"><strong>Get Started</strong></a></td>
