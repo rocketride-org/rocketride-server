@@ -42,6 +42,9 @@ from typing import List, Dict, Any
 from langchain_openai import OpenAIEmbeddings
 from ai.common.schema import Doc, Question
 
+#: The OpenAI API, named here so the engine's environment (OPENAI_BASE_URL, OPENAI_API_BASE) cannot send the key elsewhere
+OPENAI_API = 'https://api.openai.com/v1'
+
 
 def _close(embedding: OpenAIEmbeddings) -> None:
     """
@@ -108,7 +111,7 @@ class OpenAIEmbeddingWrapper:
             with self._lock:
                 entry = self._models.get(model)
             if entry is None:
-                embedding = OpenAIEmbeddings(openai_api_key=self._apikey, model=model)
+                embedding = OpenAIEmbeddings(openai_api_key=self._apikey, base_url=OPENAI_API, model=model)
                 try:
                     entry = {
                         'embedding': embedding,
