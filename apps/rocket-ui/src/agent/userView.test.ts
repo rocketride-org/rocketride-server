@@ -751,10 +751,12 @@ test("a package.json change that lands while a build settles the dependencies is
  * builds gated by a real boot approval (Approvals.confirmBoot) whose cards `answer` answers; the registry
  * resolves every range to 1.3.0.
  */
-async function lockSettling(t: TestContext, teamId: string, answer: (card: number, ws: Awaited<ReturnType<typeof createWorkspace>>) => Promise<'approve'>): Promise<{ cards: string[]; hidden: WebDevSession; inner: ChangeInner; confirm: () => Promise<void>; ws: Awaited<ReturnType<typeof createWorkspace>> }> {
+async function lockSettling(t: TestContext, teamId: string, answer: (card: number, ws: Awaited<ReturnType<typeof createWorkspace>>) => Promise<'approve'>): Promise<{ cards: string[]; hidden: WebDevSession; inner: ChangeInner; confirm: () => Promise<void>; ws: Awaited<ReturnType<typeof createWorkspace>>; approvals: Approvals }> {
 	const client = storeClient();
 	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => client);
 	const ws = await createWorkspace({ hostAppId: 'test.app', autoCommit: true, scope: { kind: 'team', teamId } });
+	// step: the view's first walk of the stand-in store (which lists nothing) would drop what the view listed before it, so it walks first
+	await ws.view.stat('apps');
 	await ws.view.write('apps/daybook-ui/package.json', JSON.stringify({ appManifest: { id: 'daybook', name: 'Daybook' }, dependencies: { 'left-pad': '^1' } }), 'editor');
 	await ws.view.write('apps/daybook-ui/src/App.tsx', 'export default 1;\n', 'editor');
 	t.mock.method(globalThis, 'fetch', async (url: string | URL) => (String(url).endsWith('/package.json') ? registryAnswer('1.3.0') : new Response('export default 1;\n')));
@@ -774,7 +776,7 @@ async function lockSettling(t: TestContext, teamId: string, answer: (card: numbe
 	const inner = hidden as unknown as ChangeInner;
 	inner.monaco = {};
 	inner.previewWindow = fakePreview().win;
-	return { cards, hidden, inner, confirm, ws };
+	return { cards, hidden, inner, confirm, ws, approvals };
 }
 
 test("a first build that settles a dependency asks the folder's boot approval once: the lock file it writes after the approval is part of what was approved, so neither its next pass nor a later check asks again", async (t) => {
@@ -797,6 +799,50 @@ test("a user's own save between the dependency resolve and the boot approval sti
 	await confirm();
 	assert.equal(cards.length, 2, "the user's save asked again; the lock file did not");
 	assert.deepEqual(settledDeps(hidden), ['left-pad']);
+	hidden.dispose();
+});
+
+/** A lock map the agent writes: left-pad's range settled to a version of its choosing. */
+const AGENT_LOCK = `${JSON.stringify({ 'left-pad': '9.9.9', 'left-pad#range': '^1' }, null, '\t')}\n`;
+
+test("the agent's write to the lock file after the build's own write asks the boot approval again", async (t) => {
+	const { cards, hidden, inner, confirm, ws } = await lockSettling(t, 'agent-lock-after', async () => 'approve');
+	await inner.queueBuild();
+	assert.equal(cards.length, 1);
+	await ws.view.write('apps/daybook-ui/rr-lock.json', AGENT_LOCK, AGENT_ORIGIN);
+	await confirm();
+	assert.equal(cards.length, 2, "the agent's lock write is not the build's");
+	hidden.dispose();
+});
+
+test("the agent's write to the lock file between the resolve and the approval asks again, and the build writes nothing from the old resolve: it settles from the agent's lock map once that is approved", async (t) => {
+	const { cards, hidden, inner, confirm, ws } = await lockSettling(t, 'agent-lock-during', async (card, view) => {
+		if (card === 1) await view.view.write('apps/daybook-ui/rr-lock.json', AGENT_LOCK, AGENT_ORIGIN);
+		return 'approve';
+	});
+	await inner.queueBuild();
+	await confirm();
+	assert.equal(cards.length, 2, "the agent's lock write asked again");
+	assert.equal(String(await ws.view.read('apps/daybook-ui/rr-lock.json')), AGENT_LOCK, 'the old resolve wrote nothing over it');
+	const entries = (hidden as unknown as { deps: { entries: ReadonlyMap<string, string> } }).deps.entries;
+	assert.match(entries.get('left-pad') ?? '', /left-pad@9\.9\.9/, 'the approved lock map is what the build settled from');
+	hidden.dispose();
+});
+
+test("the build's lock write is approved for its own app only: the agent's first lock write in another app, or in a folder that differs only in letter case, asks again", async (t) => {
+	const { cards, hidden, inner, ws, approvals } = await lockSettling(t, 'lock-other-app', async () => 'approve');
+	await inner.queueBuild();
+	assert.equal(cards.length, 1);
+	// step: the build made daybook-ui's lock file; each other folder is approved, then gets its first lock write from the agent
+	for (const folder of ['apps/other-ui', 'apps/Daybook-ui']) {
+		await ws.view.write(`${folder}/src/App.tsx`, 'export default 1;\n', 'editor');
+		const before = cards.length;
+		await approvals.confirmBoot('check_app', 'other', folder);
+		assert.equal(cards.length, before + 1, `${folder} is asked for once`);
+		await ws.view.write(`${folder}/rr-lock.json`, AGENT_LOCK, AGENT_ORIGIN);
+		await approvals.confirmBoot('check_app', 'other', folder);
+		assert.equal(cards.length, before + 2, `the agent's lock write in ${folder} asks again`);
+	}
 	hidden.dispose();
 });
 

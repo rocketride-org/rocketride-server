@@ -1124,11 +1124,12 @@ export class WebDevSession {
 		if (moved(manifest, pending.versions.manifest) || moved(lock, pending.versions.lock)) return false;
 		if (pending.resolution.lockText !== null) {
 			// step: the check above, the write's count and the record run in one synchronous block
+			const created = view.entryType(lock) === null;
 			const writing = view.write(lock, pending.resolution.lockText, this.sessionId, pending.versions.lock);
 			const written = view.version(lock);
 			if (written !== pending.versions.lock && confirmed) {
 				confirmed.set(lock, written);
-				markBuildWrite(view, lock, pending.versions.lock, written);
+				markBuildWrite(view, lock, { from: pending.versions.lock, to: written, created });
 			}
 			try {
 				await writing;

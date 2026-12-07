@@ -102,13 +102,30 @@ export function agentMarkedUnder(vfs: IWorkspaceFileSystem, folder: string): boo
 	return false;
 }
 
+/** One build write (markBuildWrite): the versions before and after it, and whether it made the file. */
+interface BuildWrite {
+	readonly from: number;
+	readonly to: number;
+	readonly created: boolean;
+}
+
 /**
  * The writes an app build made itself right after its boot approval, as part of what was approved (a dev
- * session saving the dependency versions it settled, rr-lock.json), by path: the version the approved
- * state held (`from`) and the version the write made (`to`). The approvals read it (approval.ts
- * changedSince), so that write alone does not ask again; any later change of the path does.
+ * session saving the dependency versions it settled, rr-lock.json), by path spelled exactly as the view
+ * spells it (buildWritePath): the version the approved state held (`from`), the version the write made
+ * (`to`), and whether the write made the file. The approvals read it (approval.ts changedSince), so that
+ * write alone does not ask again; any later change of the path does.
  */
-const buildWrites = new WeakMap<IWorkspaceFileSystem, Map<string, { from: number; to: number }>>();
+const buildWrites = new WeakMap<IWorkspaceFileSystem, Map<string, BuildWrite>>();
+
+/**
+ * A path as the workspace view keys it: `/` separators, no slash at either end, and the case kept. Unlike
+ * markPath it does not fold case: an exemption is a single exact write, so a look-alike path in other case
+ * (another folder on a case-sensitive store) must not share it; a miss only asks again.
+ */
+function buildWritePath(path: string): string {
+	return path.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+}
 
 /**
  * Records a write an app build made right after its boot approval, in the same synchronous block as the
@@ -116,27 +133,29 @@ const buildWrites = new WeakMap<IWorkspaceFileSystem, Map<string, { from: number
  *
  * @param vfs - The workspace view written through.
  * @param path - The workspace path written.
- * @param from - The path's version in the approved state, which the write was made against.
- * @param to - The path's version once the write was counted.
+ * @param write - The path's version in the approved state, which the write was made against (`from`); its
+ *   version once the write was counted (`to`); and whether the view listed no file there before (`created`).
  */
-export function markBuildWrite(vfs: IWorkspaceFileSystem, path: string, from: number, to: number): void {
-	const p = markPath(path);
+export function markBuildWrite(vfs: IWorkspaceFileSystem, path: string, write: BuildWrite): void {
+	const p = buildWritePath(path);
 	if (!p) return;
-	const writes = buildWrites.get(vfs) ?? new Map<string, { from: number; to: number }>();
-	buildWrites.set(vfs, writes.set(p, { from, to }));
+	const writes = buildWrites.get(vfs) ?? new Map<string, BuildWrite>();
+	buildWrites.set(vfs, writes.set(p, write));
 }
 
 /**
  * Whether a path's move from `stamped` to `now` is exactly the build write markBuildWrite recorded: the
- * path is at that write's version, and the stamp held the version the write was made against, or did not
- * list the path (a lock file the build made). Any other version, earlier or later, is not.
+ * path, spelled exactly, is at that write's version, and the stamp held the version the write was made
+ * against. A stamp that did not list the path matches only a write that made the file. Any other version,
+ * earlier or later, is not.
  *
  * @param stamped - The path's version in an approval's stamp; undefined when the stamp did not list it.
  * @param now - The path's version now.
  */
 export function isBuildWrite(vfs: IWorkspaceFileSystem, path: string, stamped: number | undefined, now: number): boolean {
-	const write = buildWrites.get(vfs)?.get(markPath(path));
-	return write !== undefined && now === write.to && (stamped === undefined || stamped === write.from);
+	const write = buildWrites.get(vfs)?.get(buildWritePath(path));
+	if (write === undefined || now !== write.to) return false;
+	return stamped === undefined ? write.created : stamped === write.from;
 }
 
 /** Lists one folder as the store holds it, skipping nothing (AgentHost.listStored). */
