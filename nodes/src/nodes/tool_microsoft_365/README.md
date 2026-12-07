@@ -178,7 +178,7 @@ In the `service` (app) mode the node takes its credential from a **Microsoft 365
 
 ### Outlook Mail
 
-- `outlook_mail_list_messages`'s `query` is treated as a full-text `$search` term unless it looks like an OData filter expression (contains `eq`, `ne`, `gt`, `lt`, `ge`, `le`, `startswith(`, or `contains(`), in which case it is passed through as `$filter`.
+- `outlook_mail_list_messages`'s `query` is treated as a full-text `$search` term unless it starts as an OData filter expression (a property, an operator `eq`/`ne`/`gt`/`lt`/`ge`/`le` and a literal, as in `isRead eq false`, or `startswith(`, `endswith(`, `contains(`, `<collection>/any(`), in which case it is passed through as `$filter`. A search such as `réunion le lundi` stays a search.
 - `outlook_mail_add_attachment` only works against a draft message — create one with `outlook_mail_create_draft` first.
 - Troubleshooting: scope/403 errors — call `outlook_mail_check_connection`. `access` is `readonly` — every write/send tool raises `MicrosoftAccessError`; raise `outlook_mail.access` to `send` or `modify`. `access` is `send` but drafts/moves/attachments are refused — the `send` tier lacks `Mail.ReadWrite`; raise `outlook_mail.access` to `modify`. Permanent delete refused — needs `outlook_mail.allowHardDelete` enabled; `outlook_mail_delete_message` (soft delete to Deleted Items) is always available at the `modify` tier.
 
