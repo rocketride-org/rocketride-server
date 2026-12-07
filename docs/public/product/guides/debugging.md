@@ -60,6 +60,7 @@ and the stop reason:
 async def on_step(kind, data):
     print(kind, data.get('message'), data.get('tools'), data.get('stop_reason'))
 
+
 response = await client.chat(token=token, question=question, on_sse=on_step)
 ```
 
@@ -80,7 +81,8 @@ async def on_event(event):
     body = event['body']
     param = ((body.get('trace') or {}).get('data') or {}).get('param') or {}
     if body['op'] == 'enter' and param.get('tool_name'):
-        print(f"{body['component']}.{param['tool_name']}", json.dumps(param.get('input')))
+        print(f'{body["component"]}.{param["tool_name"]}', json.dumps(param.get('input')))
+
 
 async with RocketRideClient(on_event=on_event) as client:
     task = await client.use(pipeline=PIPELINE, pipelineTraceLevel='full')

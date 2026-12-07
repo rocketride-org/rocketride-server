@@ -26,6 +26,7 @@ Run them in that order. The structure and diff tests take milliseconds.
 
 ```python
 """Tests for a pipeline kept in code. Run: pytest -v test_pipelines.py"""
+
 import asyncio
 import os
 import uuid
@@ -47,11 +48,13 @@ def build_pipeline(model='claude-haiku-4-5'):
         'source': 'chat_1',
         'components': [
             {'id': 'chat_1', 'provider': 'chat', 'config': {}},
-            {'id': 'llm_1', 'provider': 'llm_anthropic',
-             'config': {'profile': model, model: {'apikey': '${ROCKETRIDE_ANTHROPIC_KEY}'}},
-             'input': [{'lane': 'questions', 'from': 'chat_1'}]},
-            {'id': 'response_1', 'provider': 'response', 'config': {},
-             'input': [{'lane': 'answers', 'from': 'llm_1'}]},
+            {
+                'id': 'llm_1',
+                'provider': 'llm_anthropic',
+                'config': {'profile': model, model: {'apikey': '${ROCKETRIDE_ANTHROPIC_KEY}'}},
+                'input': [{'lane': 'questions', 'from': 'chat_1'}],
+            },
+            {'id': 'response_1', 'provider': 'response', 'config': {}, 'input': [{'lane': 'answers', 'from': 'llm_1'}]},
         ],
     }
 
@@ -64,13 +67,12 @@ def test_every_wire_points_at_a_real_node():
     assert pipe['source'] in ids
     for comp in pipe['components']:
         for wire in comp.get('input', []) + comp.get('control', []):
-            assert wire['from'] in ids, f"{comp['id']} reads from unknown node {wire['from']}"
+            assert wire['from'] in ids, f'{comp["id"]} reads from unknown node {wire["from"]}'
 
 
 # 2. Review: swapping the model must be one change on one component.
 def test_changing_the_model_is_one_change():
-    diff = diff_pipes(load_pipe(build_pipeline('claude-haiku-4-5')),
-                      load_pipe(build_pipeline('claude-sonnet-4-5')))
+    diff = diff_pipes(load_pipe(build_pipeline('claude-haiku-4-5')), load_pipe(build_pipeline('claude-sonnet-4-5')))
     assert {n.id for n in diff.node_changes} == {'llm_1'}
     assert diff.edge_changes == []
 
@@ -89,10 +91,13 @@ async def ask(text):
 
 
 @pytest.mark.skipif(not HAS_LLM_KEY, reason='ROCKETRIDE_ANTHROPIC_KEY not set')
-@pytest.mark.parametrize('question, must_contain', [
-    ('Reply with exactly one word: PONG', 'PONG'),
-    ('What is 17 + 25? Reply with only the number.', '42'),
-])
+@pytest.mark.parametrize(
+    'question, must_contain',
+    [
+        ('Reply with exactly one word: PONG', 'PONG'),
+        ('What is 17 + 25? Reply with only the number.', '42'),
+    ],
+)
 def test_pipeline_answers(question, must_contain):
     assert must_contain in asyncio.run(ask(question))
 
@@ -103,8 +108,12 @@ ECHO = {
     'source': 'webhook_1',
     'components': [
         {'id': 'webhook_1', 'provider': 'webhook', 'config': {'mode': 'Source', 'type': 'webhook'}},
-        {'id': 'text_1', 'provider': 'response_text', 'config': {'laneName': 'text'},
-         'input': [{'lane': 'text', 'from': 'webhook_1'}]},
+        {
+            'id': 'text_1',
+            'provider': 'response_text',
+            'config': {'laneName': 'text'},
+            'input': [{'lane': 'text', 'from': 'webhook_1'}],
+        },
     ],
 }
 
@@ -118,6 +127,7 @@ def test_echo_pipeline_returns_the_text():
                 return result['text'][0].strip()
             finally:
                 await client.terminate(task['token'])
+
     assert asyncio.run(run()) == 'hello'
 ```
 
