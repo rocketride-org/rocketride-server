@@ -1,0 +1,94 @@
+# =============================================================================
+# MIT License
+# Copyright (c) 2026 Aparavi Software AG
+# =============================================================================
+
+"""The OpenAI embedding node fetches its ``openai`` connection once, in beginGlobal, and builds its embedders."""
+
+import importlib
+import importlib.util
+import sys
+import uuid
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from rocketlib.testing.credentials import CredentialRefused, StandInServer
+
+NODE_DIR = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'embedding_openai'
+
+#: The key of the node's OpenAI connection, as the stand-in server serves it
+KEY = 'sk-test-connection-key'  # gitleaks:allow
+
+#: Every embedder the node built
+BUILT: list = []
+
+
+class _Embeddings:
+    """Stand-in for langchain_openai's OpenAIEmbeddings: records its arguments and the close of its OpenAI client."""
+
+    embedding_ctx_length = 8191
+
+    def __init__(self, **kwargs):
+        self.kwargs = kwargs
+        self.closed = False
+        self.client = SimpleNamespace(_client=self)
+        BUILT.append(self)
+
+    def embed_query(self, text):
+        return [0.0, 1.0, 2.0]
+
+    def close(self):
+        self.closed = True
+
+
+def _iglobal(monkeypatch, server):
+    """The node's IGlobal, loaded as a package of its own, with ``server`` as its server."""
+    monkeypatch.setitem(sys.modules, 'depends', SimpleNamespace(depends=lambda *_: None))
+    package = f'_embedding_openai_{uuid.uuid4().hex[:8]}'
+    spec = importlib.util.spec_from_file_location(
+        package, NODE_DIR / '__init__.py', submodule_search_locations=[str(NODE_DIR)]
+    )
+    monkeypatch.setitem(sys.modules, package, importlib.util.module_from_spec(spec))
+    spec.loader.exec_module(sys.modules[package])
+    monkeypatch.setattr(importlib.import_module(f'{package}.OpenAIEmbeddingWrapper'), 'OpenAIEmbeddings', _Embeddings)
+    cls = importlib.import_module(f'{package}.IGlobal').IGlobal
+    cls.server = server
+    glb = cls()
+    glb.glb = SimpleNamespace(
+        controlId='c1', id='embedding_1', name='embedding_1', logicalType='embedding_openai', physicalType='python',
+        capabilities=0, connConfig={},
+    )  # fmt: skip
+    glb.IEndpoint = SimpleNamespace(endpoint=SimpleNamespace(bag={}))
+    BUILT.clear()
+    return glb
+
+
+def test_the_key_is_fetched_once_and_the_clients_closed_at_the_end(monkeypatch):
+    server = StandInServer({'openai': {'apikey': KEY}})
+    glb = _iglobal(monkeypatch, server)
+
+    glb.beginGlobal()
+    assert glb.embedding.getVectorSize('text-embedding-3-small') == 3
+    assert server.fetches == [('openai', ())], 'one fetch, in beginGlobal'
+    assert [embedder.kwargs['openai_api_key'] for embedder in BUILT] == [KEY]
+
+    glb.endGlobal()
+    assert BUILT[0].closed, 'endGlobal closed the client'
+
+
+def test_a_refused_fetch_fails_begin_global(monkeypatch):
+    server = StandInServer({'openai': {'apikey': KEY}})
+    server.refuse('openai', 'not_chosen', 'No connection is chosen for this node')
+    glb = _iglobal(monkeypatch, server)
+
+    with pytest.raises(CredentialRefused, match='No connection is chosen'):
+        glb.beginGlobal()
+    assert glb.embedding is None
+
+
+def test_the_node_imports_nothing_of_the_egress_proxy():
+    for path in NODE_DIR.glob('*.py'):
+        source = path.read_text(encoding='utf-8')
+        assert 'ai.egress' not in source and 'egress_chat' not in source, path.name

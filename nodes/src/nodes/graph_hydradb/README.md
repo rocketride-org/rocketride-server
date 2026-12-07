@@ -89,12 +89,10 @@ The node has no API key or API URL field and holds no key. Its service declares
 a `hydradb` credential, so the key is the one held by an **Agent Connections**
 connection of the HydraDB type: add one in Settings > Agent Connections with
 your HydraDB API key, then choose it for the node (for yourself, your team or
-the workspace). The node reaches HydraDB through the egress proxy, which writes
-the connection's key into each request as a Bearer authorization header; the
-node's requests carry none, and its request-error messages never include
-request headers or bodies. A request the proxy refuses fails naming the proxy's
-reason. A pipeline started with no connection chosen for the node is refused
-with `TASK_AUTH_REQUIRED` naming the node.
+the workspace). The node fetches its key when the pipeline starts and sends it
+to HydraDB as a Bearer authorization header; its request-error messages never
+include request headers or bodies. A pipeline started with no connection chosen
+for the node is refused with `TASK_AUTH_REQUIRED` naming the node.
 
 The connection reaches HydraDB's public API, `https://api.hydradb.com`, unless
 its **Custom endpoint** names another, such as a private deployment at

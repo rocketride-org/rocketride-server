@@ -1,0 +1,181 @@
+# =============================================================================
+# MIT License
+# Copyright (c) 2026 Aparavi Software AG
+# =============================================================================
+
+"""
+store_astra reaches the Data API on the caller's own connection, holding no endpoint or token of its own.
+
+The node's service declares an ``astra`` credential whose scope is the
+collection, per call: the collection stays a parameter and the node is
+granted every collection its connection lists. ``beginGlobal`` is served the
+caller's connection and builds ONE client from its fields: the Data API
+endpoint it names, its application token, and one pooled HTTP client that
+every astrapy handle sends on in place of the one astrapy builds for itself.
+``endGlobal`` closes it.
+
+The node's IGlobal is loaded with the store base and astrapy stood in, so
+these run without the engine, without astrapy installed and without Astra
+DB: what is checked is which values reach the client, not what Astra answers.
+"""
+
+import importlib.util
+import sys
+import types
+
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
+
+from rocketlib.testing.credentials import CredentialRefused
+
+from ..framework.discovery import _parse_service_json
+
+NODE = Path(__file__).parent.parent.parent / 'src' / 'nodes' / 'store_astra'
+
+#: The package the node's modules are loaded under, so their relative imports resolve to the stubs.
+PACKAGE = '_store_astra_under_test'
+
+#: A connection as the server serves it, by short field names.
+FIELDS = {'url': 'https://db-region.apps.astra.datastax.com', 'applicationToken': 'AstraCS:the-token'}
+
+
+def _service() -> dict:
+    """The node's services.json, read as the node test framework reads it: its comments dropped, trailing ones too."""
+    service = _parse_service_json(str(NODE / 'services.json'))
+    assert service is not None, 'store_astra/services.json does not parse'
+    return service
+
+
+class _StoreGlobalBase:
+    """The store base as the node's IGlobal uses it: it fetches the caller's connection and builds one client."""
+
+    CREDENTIAL_TYPE = ''
+    began = ended = 0
+
+    def beginGlobal(self):
+        self.began += 1
+        self.client = self._build_client(self.server.credentials(self.CREDENTIAL_TYPE))
+
+    def endGlobal(self):
+        self.ended += 1
+        client, self.client = self.client, None
+        if client is not None:
+            client.close()
+
+
+def _load_iglobal(monkeypatch):
+    """
+    Load the node's IGlobal with the store base, astrapy and the driver stood in.
+
+    Returns:
+        ``(IGlobal, astrapy, driver)``: the class, the astrapy stand-in and the driver module.
+    """
+    store_base = types.ModuleType('ai.common.store')
+    store_base.StoreGlobalBase = _StoreGlobalBase
+    astrapy = types.ModuleType('astrapy')
+    astrapy.DataAPIClient = MagicMock(name='DataAPIClient')
+    driver = types.ModuleType(f'{PACKAGE}.astra_db')
+    driver.Store = MagicMock(name='Store')
+    package = types.ModuleType(PACKAGE)
+    package.__path__ = []
+    for name, module in {
+        'astrapy': astrapy,
+        'ai': MagicMock(),
+        'ai.common': MagicMock(),
+        'ai.common.store': store_base,
+        PACKAGE: package,
+        f'{PACKAGE}.astra_db': driver,
+    }.items():
+        monkeypatch.setitem(sys.modules, name, module)
+
+    spec = importlib.util.spec_from_file_location(f'{PACKAGE}.IGlobal', str(NODE / 'IGlobal.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.IGlobal, astrapy, driver
+
+
+def _begun(monkeypatch, fields=None, refuse=None):
+    """An IGlobal past ``beginGlobal`` on a connection the server served: ``(iglobal, astrapy, driver, server)``."""
+    from rocketlib.testing.credentials import StandInServer
+
+    IGlobal, astrapy, driver = _load_iglobal(monkeypatch)
+    server = StandInServer({'astra': dict(FIELDS if fields is None else fields)})
+    if refuse is not None:
+        server.refuse('astra', *refuse)
+
+    iglobal = object.__new__(IGlobal)
+    # ``server`` is a property of the engine's base class; the stand-in base has none
+    iglobal.server = server
+    iglobal.beginGlobal()
+    return iglobal, astrapy, driver, server
+
+
+# =============================================================================
+# The declaration
+# =============================================================================
+
+
+def test_the_service_declares_an_astra_credential_scoped_by_its_collection_per_call():
+    """The collection is per call: the node is granted every collection its connection lists."""
+    assert _service()['credentials'] == {'type': 'astra', 'scopes': [{'field': 'collection', 'perCall': True}]}
+
+
+def test_the_node_holds_no_endpoint_or_token_of_its_own():
+    """A saved pipeline's endpoint and token are dropped: they are the connection's now."""
+    dropped = set(_service()['legacy']['dropped'])
+    assert {'api_endpoint', 'application_token'} <= dropped
+
+
+# =============================================================================
+# The client, from the connection the server served
+# =============================================================================
+
+
+def test_begin_global_fetches_the_connection_once_and_opens_one_handle_from_its_fields():
+    """The endpoint and the application token reach astrapy, and the handle is the caller's one."""
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        iglobal, astrapy, _driver, server = _begun(monkeypatch)
+
+        assert server.fetches == [('astra', ())]
+        assert astrapy.DataAPIClient.call_count == 1
+        got_database = astrapy.DataAPIClient.return_value.get_database
+        assert got_database.call_args.args[0] == FIELDS['url']
+        assert got_database.call_args.kwargs['token'] == FIELDS['applicationToken']
+        assert iglobal.client is got_database.return_value
+
+
+def test_a_refused_connection_fails_the_start_with_the_servers_own_code():
+    """A refusal is the start's failure, and its code is kept."""
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        with pytest.raises(CredentialRefused) as refusal:
+            _begun(monkeypatch, refuse=('connection_not_chosen', 'No Astra DB connection is chosen'))
+
+    assert refusal.value.code == 'connection_not_chosen'
+
+
+# =============================================================================
+# The stores on it, and the end
+# =============================================================================
+
+
+def test_a_store_is_opened_on_the_callers_database_handle():
+    """The store takes the caller's handle and asks it for its collection: it opens none of its own."""
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        iglobal, _astrapy, driver, _server = _begun(monkeypatch)
+
+        store = iglobal._open_store('astra_db', {'collection': 'docs', 'score': 0.5}, {}, iglobal.client)
+
+        assert store is driver.Store.return_value
+        assert driver.Store.call_args.args[3] is iglobal.client
+
+
+def test_end_global_lets_the_callers_handle_go():
+    """What the caller's control opened is let go when it ends."""
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        iglobal, _astrapy, _driver, _server = _begun(monkeypatch)
+
+        iglobal.endGlobal()
+
+        assert iglobal.client is None

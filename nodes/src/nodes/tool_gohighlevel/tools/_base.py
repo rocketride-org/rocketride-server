@@ -719,8 +719,7 @@ class GoHighLevelToolsBase:
     """Connection access, request helpers, and the read-only gate.
 
     Every group mixin inherits from this; ``IInstance`` supplies ``IGlobal``, whose session
-    reaches GoHighLevel through the node's connection at the egress proxy. The node holds no
-    token: the proxy writes the connection's into each request.
+    carries the token of the node's connection.
     """
 
     # -- scope ------------------------------------------------------------
@@ -778,7 +777,7 @@ class GoHighLevelToolsBase:
     # -- requests ---------------------------------------------------------
 
     def _call(self, method: str, path: str, *, version: str | None = None, **kwargs: Any) -> Any:
-        """One call on the control's session, under GoHighLevel's API at the proxy.
+        """One call on the control's session, under GoHighLevel's API.
 
         Args:
             method: The HTTP method.

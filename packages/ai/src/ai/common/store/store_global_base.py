@@ -26,24 +26,30 @@
 """Abstract IGlobal layer shared by every vector store node.
 
 Vector stores differ in transport (Qdrant REST/gRPC, Weaviate, Pinecone, ...)
-and in how they validate a collection name, but they share a lifecycle: check
-the credentials, open the store a call names and expose the agent tools. That
-lifecycle lives here; the driver-specific piece lives in the hook below.
+and in how they validate a collection name, but they share a lifecycle: open
+one client, open the store a call names on it and expose the agent tools. That
+lifecycle lives here; the driver-specific piece lives in the hooks below.
+
+The IGlobal is one caller's, so its client is too: a node naming a credential
+type (``CREDENTIAL_TYPE``) has that caller's connection fetched in
+``beginGlobal`` and builds the driver's client from it (``_build_client``),
+every store the caller opens is opened on that client (``_open_store``), and
+``endGlobal`` closes the stores and then the client.
 
 The collection, the score threshold and the other values a store reads are
-parameters (plan 4.1 rule 4): one control serves calls that name different
-collections. The global therefore keeps a BOUNDED keyed cache of driver stores,
-keyed by the store-shaping values of the call's settings, each store opened by
-the driver from those settings on the first call that names them. It is a
-cache, never state (plan 4.1 rule 1): an evicted store is opened again on its
-next use. The tool namespace and the two tool switches are read per call by the
-tool mixin, so they are not part of the key.
+parameters: one control serves calls that name different collections. The
+IGlobal therefore keeps a BOUNDED cache of driver stores on that one client,
+keyed by the store-shaping values of the call's settings. It is a cache, never
+state: an evicted store is dropped and opened again on its next use, and it
+holds no connection of its own to close, because the client is the IGlobal's.
+The tool namespace and the two tool switches are read per call by the tool
+mixin, so they are not part of the key.
 
-A concrete node implements ``_open_store`` and inherits the rest. See
-``nodes/src/nodes/store_qdrant/IGlobal.py`` for a worked example. Save-time
-validation is not part of this class: the engine imports the package's
-``IValidator`` alone in CONFIG mode, so a driver with a connectivity probe
-ships it in ``IValidator.py``.
+A concrete node implements ``_open_store`` and ``_build_client`` and inherits
+the rest. See ``nodes/src/nodes/store_qdrant/IGlobal.py`` for a worked
+example. Save-time validation is not part of this class: the engine imports
+the package's ``IValidator`` alone in CONFIG mode, so a driver with a
+connectivity probe ships it in ``IValidator.py``.
 """
 
 import hashlib
@@ -54,7 +60,7 @@ from abc import ABC, abstractmethod
 from collections import OrderedDict
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
-from rocketlib import IGlobalBase
+from rocketlib import IGlobalBase, warning
 
 from ai.common.config import check_credential_resolved
 
@@ -71,8 +77,29 @@ STORE_CACHE_MAX = 8
 TOOL_SURFACE_KEYS = frozenset({'serverName', 'expose_tools', 'allow_write'})
 
 
+def _close_store(store: Any) -> None:
+    """Close a store that owns something closable; a store that fails to close is reported and let go."""
+    close = getattr(store, 'close', None)
+    if not callable(close):
+        return
+    try:
+        close()
+    except Exception as e:  # noqa: BLE001 - nothing more can be done with a store that will not close
+        warning(f'A vector store did not close cleanly: {e}')
+
+
 class StoreGlobalBase(IGlobalBase, ABC):
-    """Abstract base for the IGlobal layer of any vector store node."""
+    """
+    Abstract base for the IGlobal layer of any vector store node.
+
+    One caller's client, built once in ``beginGlobal``, the stores opened on
+    it, and both closed in ``endGlobal``.
+    """
+
+    # The credential type the node's service declares. Empty means the node's
+    # secret is a field of the pipeline's configuration, or its stores open
+    # their own connection: ``_build_client`` is then called with None.
+    CREDENTIAL_TYPE: str = ''
 
     # The driver's default namespace prefix for agent-facing tool names
     # (``<serverName>.search`` ...); a call's ``serverName`` setting overrides it.
@@ -89,6 +116,10 @@ class StoreGlobalBase(IGlobalBase, ABC):
     # no ``expose_tools`` field (read by VectorStoreToolMixin), like
     # allow_write.
     expose_tools: bool = True
+
+    # The caller's client, built in beginGlobal and shared by every store it
+    # opens; None before beginGlobal and after endGlobal.
+    client: Any = None
 
     # Driver stores by the digest of the store-shaping settings, least
     # recently used first; created in beginGlobal, bounded by STORE_CACHE_MAX.
@@ -110,16 +141,43 @@ class StoreGlobalBase(IGlobalBase, ABC):
     # ------------------------------------------------------------------
 
     @abstractmethod
-    def _open_store(self, logical_type: str, config: Mapping, bag: Dict[str, Any]) -> DocumentStoreBase:
+    def _open_store(
+        self, logical_type: str, config: Mapping, bag: Dict[str, Any], client: Any = None
+    ) -> DocumentStoreBase:
         """Instantiate and return the driver's ``DocumentStoreBase`` for one set of store settings.
 
         Called from ``store_for`` on the first call whose store-shaping
         settings no cached store matches. Must raise if the store cannot be
-        constructed so the failure surfaces on that call. ``config`` is the
-        CALL's settings (``IInstance.settings``): the control's config with the
-        call's parameters over it, defaults applied, the active branch
-        flattened, keys read by their short name.
+        constructed so the failure surfaces on that call.
+
+        Args:
+            logical_type: The service's logical type.
+            config: The CALL's settings (``IInstance.settings``): the
+                control's config with the call's parameters over it, defaults
+                applied, the active branch flattened, keys read by their short
+                name.
+            bag: The endpoint's shared bag.
+            client: The caller's client, built in ``beginGlobal``. The store
+                sends on it and never closes it; the IGlobal does.
         """
+
+    def _build_client(self, creds: Any) -> Any:
+        """Build the driver's client from the caller's connection (``creds.fields``), once, in ``beginGlobal``.
+
+        None for a driver whose stores still open their own connection, which
+        is then what ``_open_store`` receives.
+        """
+        return None
+
+    def _close_client(self, client: Any) -> None:
+        """Close a client ``_build_client`` built, after its stores; a client that fails to close is let go."""
+        close = getattr(client, 'close', None)
+        if not callable(close):
+            return
+        try:
+            close()
+        except Exception as e:  # noqa: BLE001 - nothing more can be done with a client that will not close
+            warning(f'A vector store client did not close cleanly: {e}')
 
     # The config fields holding what the driver sends its server to sign in.
     # A driver that uses one in some modes only overrides ``_credentials``.
@@ -142,11 +200,13 @@ class StoreGlobalBase(IGlobalBase, ABC):
     # ------------------------------------------------------------------
 
     def beginGlobal(self) -> None:
-        """Check the control's credentials and start the store cache empty.
+        """Fetch the caller's connection where the node names a type, build its one client, and start the store cache.
 
         Nothing a call decides is read here: the collection and the other
         store settings are parameters, so a store is opened by ``store_for``
-        on the first call that names its settings.
+        on the first call that names its settings. The client is built once
+        and is the caller's: a connection edited afterwards reaches that
+        caller in its next IGlobal.
         """
         self._stores_lock = threading.Lock()
         self._stores = OrderedDict()
@@ -154,8 +214,13 @@ class StoreGlobalBase(IGlobalBase, ABC):
         # A key left as an unfilled ${ROCKETRIDE_...} fails here, before the driver sends it.
         self._check_credentials(self.config)
 
+        creds = None
+        if self.CREDENTIAL_TYPE:
+            creds = self.server.credentials(self.CREDENTIAL_TYPE)
+        self.client = self._build_client(creds)
+
     def store_for(self, settings: Mapping) -> DocumentStoreBase:
-        """Return the driver store for this call's settings, opening it on first use.
+        """Return the driver store for this call's settings, opening it on the caller's client on first use.
 
         Two calls whose store-shaping settings are equal share one store; the
         tool-surface settings are not part of the key. The key is a digest, so
@@ -178,13 +243,20 @@ class StoreGlobalBase(IGlobalBase, ABC):
                 self._stores.move_to_end(key)
                 return store
 
-            # Step 3: open it from the call's settings and keep it, bounded
-            store = self._open_store(self.config.node.provider, settings, self.IEndpoint.endpoint.bag)
+            # Step 3: open it from the call's settings on the caller's client and keep it, bounded.
+            # An evicted store is dropped unclosed on purpose: it holds no connection of its own,
+            # and closing one here could pull it out from under a call still using it.
+            store = self._open_store(self.config.node.provider, settings, self.IEndpoint.endpoint.bag, self.client)
             self._stores[key] = store
             while len(self._stores) > STORE_CACHE_MAX:
                 self._stores.popitem(last=False)
             return store
 
     def endGlobal(self) -> None:
-        """Drop every cached store."""
-        self._stores = None
+        """Close every cached store, then the caller's client."""
+        stores, self._stores = self._stores, None
+        for store in list(stores.values()) if stores else []:
+            _close_store(store)
+        client, self.client = self.client, None
+        if client is not None:
+            self._close_client(client)

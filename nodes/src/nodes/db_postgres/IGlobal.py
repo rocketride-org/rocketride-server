@@ -22,7 +22,6 @@
 # =============================================================================
 
 import os
-import tempfile
 from typing import Any, Dict
 
 from depends import depends
@@ -36,6 +35,7 @@ depends(os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt')
 from sqlalchemy.engine import URL, Engine
 
 from ai.common.database import NO_CONNECTION, DatabaseGlobalBase
+from ai.common.database.tls import libpq_connect_args, pem_file
 
 
 class IGlobal(DatabaseGlobalBase):
@@ -85,18 +85,7 @@ class IGlobal(DatabaseGlobalBase):
             port=int(fields['port']) if fields.get('port') else None,
             database=params['database'],
         )
-        # libpq reads a password file and Kerberos from the engine's own environment when given none: never here
-        connect_args = {'sslmode': fields.get('sslmode') or 'prefer', 'passfile': os.devnull, 'gssencmode': 'disable'}
-        for name in ('sslrootcert', 'sslcert', 'sslkey'):
-            if fields.get(name):
-                connect_args[name] = self._pem_file(fields[name])
-        for name, arg in (
-            ('sslpassword', 'sslpassword'),
-            ('options', 'options'),
-            ('targetSessionAttrs', 'target_session_attrs'),
-        ):
-            if fields.get(name):
-                connect_args[arg] = fields[name]
+        connect_args = libpq_connect_args(fields, self._pem_file)
         connect_args.update(kwargs.pop('connect_args', {}))
         return self._create_engine(url, connect_args=connect_args, **kwargs)
 
@@ -106,9 +95,7 @@ class IGlobal(DatabaseGlobalBase):
 
     def _pem_file(self, pem: str) -> str:
         """Write a certificate or key the connection holds to a file only this user can read, for libpq; endGlobal removes it."""
-        handle, path = tempfile.mkstemp(prefix='rr-pg-', suffix='.pem')
-        with os.fdopen(handle, 'w', encoding='utf-8') as out:
-            out.write(pem)
+        path = pem_file(pem, prefix='rr-pg-')
         self.__dict__.setdefault('_pem_files', []).append(path)
         return path
 

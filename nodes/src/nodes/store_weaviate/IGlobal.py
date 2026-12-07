@@ -38,7 +38,7 @@ class IGlobal(StoreGlobalBase):
             return []
         return [('apikey', config['apikey'])]
 
-    def _open_store(self, logical_type: str, config: Mapping, bag: Dict[str, Any]):
+    def _open_store(self, logical_type: str, config: Mapping, bag: Dict[str, Any], client: Any = None):
         """Return the driver's Store, imported lazily so the validator path never loads the driver."""
         from .weaviate import Store
 

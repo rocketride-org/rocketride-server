@@ -166,10 +166,10 @@
 	//     domain or your own Data API server), its application token and the
 	//     collections it may reach. The node's config names none and holds no
 	//     token: each level (a person, a team, the workspace) chooses a
-	//     connection for the node, and the egress proxy writes its token into
+	//     connection for the node, and the node's client sends its token with
 	//     each request. The collection stays a per-call parameter: the scope
 	//     is per call, so the node is granted every collection the connection
-	//     lists and the proxy judges each request's collection against them.
+	//     lists and refuses a call naming another one before anything is sent.
 	//
 	"credentials": {
 		"type": "astra",

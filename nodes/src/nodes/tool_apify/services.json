@@ -52,7 +52,7 @@
 	//		of the shared "apify" type (core/services.credentials.json), which
 	//		holds the API token. The node's config names none and holds no key:
 	//		each level (a person, a team, the workspace) chooses a connection
-	//		for the node, and the egress proxy writes its token into each request.
+	//		for the node, and the node fetches its token when the pipeline starts.
 	//
 	"credentials": { "type": "apify" },
 	//

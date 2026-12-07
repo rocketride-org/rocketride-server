@@ -31,9 +31,8 @@ builds the shared SlackClient in it:
   the node uses no connection.
 * bot mode (no webhook URL): the node holds no token. Its service declares a
   ``slack`` credential that applies only when no webhook URL is set
-  (``"when": {"webhookUrl": [null]}``), so the server resolves the connection
-  its caller's levels chose, and the client reaches Slack's Web API through
-  the egress proxy, which writes the connection's bot token into each request.
+  (``"when": {"webhookUrl": [null]}``), and the node fetches its bot token
+  when the pipeline starts.
 """
 
 from __future__ import annotations
@@ -46,7 +45,8 @@ import httpx
 
 from rocketlib import IGlobalBase, NoConnectionError
 
-from ai.egress.client import http_client
+#: Slack's Web API
+SLACK_API_BASE = 'https://slack.com/api'
 
 
 #: What a bot-mode node with no connection says. The server chose its connection from the stored
@@ -87,11 +87,10 @@ class IGlobal(IGlobalBase):
 
     def beginGlobal(self) -> None:
         """
-        Build the shared SlackClient: on the webhook URL, else on the node's connection at the egress proxy.
+        Build the shared SlackClient: on the webhook URL, else on the bot token of the node's connection.
 
         Raises:
             ValueError: The webhook URL is not valid.
-            GatewayError: Bot mode, and this engine has no egress proxy.
             NoConnectionError: Bot mode, and the node has no connection: its webhook URL read as set
                 where the connection was decided (:data:`_SAVED_EMPTY` says what to do).
         """
@@ -101,14 +100,11 @@ class IGlobal(IGlobalBase):
         webhook_url = _resolve_webhook_url(self.config)
         web = None
         if not webhook_url:
-            # The connection's URL and label at the proxy; no token is in either.
-            # The client's base URL is Slack's Web API (/api) at the proxy, and
-            # its hook adds the label and the engine's token to each request
             try:
-                credential = self.server.credential()
+                creds = self.server.credentials('slack')
             except NoConnectionError as e:
                 raise NoConnectionError(_SAVED_EMPTY) from e
-            web = http_client(credential)
+            web = httpx.Client(base_url=SLACK_API_BASE, headers={'Authorization': f'Bearer {creds.fields["token"]}'})
         try:
             self._slack = SlackClient(
                 self.config.node.provider,

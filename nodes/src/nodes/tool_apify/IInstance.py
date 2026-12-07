@@ -41,7 +41,6 @@ from decimal import Decimal
 from rocketlib import IInstanceBase, tool_function
 
 from ai.common.utils import normalize_tool_input
-from ai.egress.sdk import carry_context_into_threads
 
 from .IGlobal import IGlobal
 
@@ -98,10 +97,6 @@ class IInstance(IInstanceBase):
 
         run_input = args.get('run_input') or {}
         limit = _clamp_limit(args.get('limit'), self.settings.max_items)
-
-        # call() streams the run's log and watches its status on threads of the SDK's own: they run in
-        # this call's context, so their requests name this request's binding to the egress proxy (R396).
-        carry_context_into_threads('apify_client')
 
         # Bound run time, item count and cost so an agent-chosen Actor can't hang or overspend.
         run = self.IGlobal.client.actor(actor_id).call(

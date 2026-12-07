@@ -24,15 +24,10 @@
 """
 Apify tool node - global (shared) state.
 
-Creates the control's ApifyClient on its Apify connection. Tool logic lives
-on IInstance via @tool_function, and so do the run bounds (max items, run
-timeout, max cost): they are per-call parameters the instance reads from
-``self.settings``.
-
-The node holds no key: its service declares an ``apify`` credential, so the
-server resolves the connection the caller's levels chose, and the client
-reaches Apify through the egress proxy, which writes the connection's token
-into each request.
+Creates the control's ApifyClient from the token of the node's Apify
+connection. Tool logic lives on IInstance via @tool_function, and so do the
+run bounds (max items, run timeout, max cost): they are per-call parameters
+the instance reads from ``self.settings``.
 """
 
 from __future__ import annotations
@@ -40,8 +35,6 @@ from __future__ import annotations
 import os
 
 from rocketlib import IGlobalBase
-
-from ai.egress.client import PLACEHOLDER_KEY
 
 from depends import depends
 
@@ -53,33 +46,16 @@ depends(os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt')
 
 from apify_client import ApifyClient
 
-from .egress_http import EgressHttpClient
-
 
 class IGlobal(IGlobalBase):
-    """Global state for tool_apify: the control's ApifyClient on its connection."""
+    """Global state for tool_apify: the control's ApifyClient on the token of its ``apify`` connection."""
 
     client: ApifyClient | None = None
 
     def beginGlobal(self) -> None:
-        """
-        Build the control's ApifyClient on the node's connection at the egress proxy.
-
-        Raises:
-            GatewayError: This engine has no egress proxy, or the node has no connection.
-        """
-        # The connection's URL and label at the proxy; no key is in either
-        credential = self.server.credential()
-
-        # The SDK's requests go through the proxy's httpx client with the
-        # placeholder token, which the proxy replaces with the connection's.
-        # The URL ends with the type's clientBase, /v2, which the SDK keeps
-        # as the API version rather than adding another (to_api_base_url).
-        self.client = ApifyClient.with_custom_http_client(
-            token=PLACEHOLDER_KEY,
-            api_url=credential.url,
-            http_client=EgressHttpClient(credential),
-        )
+        """Fetch the node's Apify connection and build the control's ApifyClient from its token."""
+        creds = self.server.credentials('apify')
+        self.client = ApifyClient(token=creds.fields['apikey'])
 
     def endGlobal(self) -> None:
         """Close the client's transport and let the client go."""
