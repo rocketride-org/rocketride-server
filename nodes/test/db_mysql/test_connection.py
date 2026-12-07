@@ -298,7 +298,19 @@ def test_a_connection_with_no_tls_mode_connects_without_tls(module, root_ca):
     node.engine = node._open_engine({'database': 'sales', 'table': 'orders'})
 
     args = node.recorded['connect_args']
-    assert not {'ssl', 'ssl_ca', 'ssl_verify_cert'} & set(args)
+    assert not {'ssl', 'ssl_ca', 'ssl_verify_cert', 'ssl_disabled'} & set(args), 'TLS when the server offers it'
+    node.endGlobal()
+
+
+def test_disable_turns_tls_off(module, root_ca):
+    from rocketlib.testing.credentials import StandInServer
+
+    node = _node(module, StandInServer({'mysql': _fields(root_ca, sslmode='disable', sslrootcert='')}))
+
+    node.engine = node._open_engine({'database': 'sales', 'table': 'orders'})
+
+    # PyMySQL tries TLS whenever the server offers it unless told not to
+    assert node.recorded['connect_args'] == {'ssl_disabled': True}
     node.endGlobal()
 
 

@@ -38,8 +38,9 @@ from sqlalchemy.engine import URL, Engine
 
 from ai.common.database import NO_CONNECTION, DatabaseGlobalBase
 
-#: How each TLS mode the connection names reaches PyMySQL: verify the certificate, verify the host name. A mode
-#: absent here (disable, allow, prefer, or none) connects without TLS, as the node did before
+#: How each TLS mode the connection names reaches PyMySQL: verify the certificate, verify the host name. ``disable``
+#: turns TLS off; a mode absent here (allow, prefer, or none) uses TLS when the server offers it, unchecked, as
+#: PyMySQL does by default
 _TLS_MODES = {'require': (False, False), 'verify-ca': (True, False), 'verify-full': (True, True)}
 
 
@@ -113,11 +114,15 @@ class IGlobal(DatabaseGlobalBase):
             database=params['database'],
         )
         connect_args: Dict[str, Any] = {}
-        tls = _TLS_MODES.get(tls_mode(fields))
+        mode = tls_mode(fields)
+        tls = _TLS_MODES.get(mode)
         if tls is not None:
             # A context of the node's own, which PyMySQL takes as it is and requires TLS with: its option
             # arguments fall back to no TLS for ``require`` and drop the host name check without a CA
             connect_args['ssl'] = self._tls_context(fields, *tls)
+        elif mode == 'disable':
+            # PyMySQL tries TLS whenever the server offers it unless it is told not to
+            connect_args['ssl_disabled'] = True
         connect_args.update(kwargs.pop('connect_args', {}))
         return self._create_engine(url, connect_args=connect_args, **kwargs)
 
