@@ -48,11 +48,13 @@ class _Collector(R.AVIReader):
         super().__init__([], name='probe')
         self.received = 0
         self.calls = 0
+        self.delivering = threading.Event()
         self._delay = delay
 
     def onData(self, data):
         if data is None:
             return
+        self.delivering.set()
         time.sleep(self._delay(self.calls))
         self.calls += 1
         self.received += len(data)
@@ -62,9 +64,9 @@ class _Collector(R.AVIReader):
 
 
 def _decoder(tmp_path, monkeypatch, body):
-    """Make ``body`` the decoder the reader starts, fed through stdin."""
+    """Make ``body`` the decoder the reader starts; it ignores its stdin."""
     script = tmp_path / 'ffmpeg'
-    script.write_text(f'#!/bin/sh\ncat >/dev/null\n{body}\n')
+    script.write_text(f'#!/bin/sh\n{body}\n')
     script.chmod(0o755)
     monkeypatch.setattr(R.ffmpeg, 'get_ffmpeg_exe', lambda: str(script))
     monkeypatch.setattr(R.AVIReader, '_detect_media_format_and_stdin_compat', lambda self, data: ('mpegts', True))
@@ -78,6 +80,8 @@ def test_a_slow_consumer_gets_the_whole_stream(tmp_path, monkeypatch):
 
     reader.start()
     reader.write(b'\x47' * 188)
+    # stop() starts inside the first callback, not before the decoder has written anything
+    assert reader.delivering.wait(10)
     reader.stop()
 
     assert reader.received == OUTPUT
