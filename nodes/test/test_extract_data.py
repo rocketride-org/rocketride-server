@@ -307,11 +307,21 @@ class TestOneObjectReply:
         inst.flush()
         assert emitted() == [[{'vendor': 'Acme', 'total': 10}]]
 
-    def test_a_reply_with_no_rows_keeps_the_rows_found_so_far(self, monkeypatch, extract_data_module):
-        """A scalar reply for a later chunk does not replace the table built from earlier ones."""
+    @pytest.mark.parametrize('reply', ['no items', []])
+    def test_a_reply_with_no_rows_keeps_the_rows_found_so_far(self, monkeypatch, extract_data_module, reply):
+        """A scalar or empty reply for a later chunk does not replace the table built from earlier ones."""
         inst, emitted = _emitting(monkeypatch, extract_data_module)
 
         inst.writeAnswers(_table([{'vendor': 'Acme'}]))
-        inst.writeAnswers(_table('no items'))
+        inst.writeAnswers(_table(reply))
         inst.flush()
         assert emitted() == [[{'vendor': 'Acme'}]]
+
+    def test_a_reply_with_no_rows_after_a_flush_emits_an_empty_table(self, monkeypatch, extract_data_module):
+        """Input that finds nothing still owes the next flush its empty table, as before."""
+        inst, emitted = _emitting(monkeypatch, extract_data_module)
+
+        inst.flush()
+        inst.writeAnswers(_table([]))
+        inst.flush()
+        assert emitted() == [[], []]
