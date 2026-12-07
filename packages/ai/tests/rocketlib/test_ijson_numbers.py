@@ -122,7 +122,30 @@ def test_integers_nested_in_lists_and_objects_survive_too():
 
 def test_to_dict_keeps_them_integers_as_well():
     """The owning snapshot a node takes must not undo it."""
-    plain = IJson({'n': INT64_MAX, 'sizes': [BEYOND_FLOAT]}).toDict()
+    # rocketlib's IJson wraps the engine's, and its toDict is STATIC: it
+    # takes the object to convert, so the call is not a method on it
+    plain = IJson.toDict(IJson({'n': INT64_MAX, 'sizes': [BEYOND_FLOAT]}))
 
     assert isinstance(plain['n'], int) and plain['n'] == INT64_MAX
     assert isinstance(plain['sizes'][0], int) and plain['sizes'][0] == BEYOND_FLOAT
+
+
+def test_the_static_to_dict_takes_the_ijson_its_docstring_promises():
+    """It could not, before the fix beside this: the one input it documents always raised.
+
+    ``IJson.toDict`` is a static method on a class that SUBCLASSES the
+    engine's IJson, so it shadows the engine's own instance method of the
+    same name. Its recursion called ``obj.toDict()``, which therefore
+    reached this static method again with no argument and raised TypeError.
+    Nothing caught it because the path is only taken for a rocketlib IJson -
+    which is exactly what ``from rocketlib import IJson`` hands you.
+    """
+    nested = IJson({'outer': {'n': INT64_MAX}, 'items': [{'m': 7}]})
+
+    plain = IJson.toDict(nested)
+
+    assert isinstance(plain, dict)
+    assert plain['outer']['n'] == INT64_MAX
+    assert plain['items'][0]['m'] == 7
+    # And a plain mapping still goes through untouched, as it always did
+    assert IJson.toDict({'a': [1, 2]}) == {'a': [1, 2]}
