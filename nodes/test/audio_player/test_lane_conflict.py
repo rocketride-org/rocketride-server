@@ -259,3 +259,56 @@ def test_repeated_audio_begin_is_rejected_not_deadlocked():
 
 def test_repeated_video_begin_is_rejected_not_deadlocked():
     _assert_repeated_begin_is_rejected_not_deadlocked('video')
+
+
+def test_ending_an_instance_mid_stream_frees_the_shared_lock(tmp_path, monkeypatch):
+    """
+    A stream dropped before its END (#3852) left the lock every player of the
+    node shares held, so the next stream's BEGIN waited forever. The running
+    decoder's threads keep the player alive, so nothing else releases it.
+    """
+    import sys as _sys
+
+    import pytest
+    from rocketlib import AVI_ACTION
+
+    if _sys.platform == 'win32':
+        pytest.skip('the stand-in decoder is a shell script')
+
+    inst = _fresh_instance()
+    from ai.common.avi import reader
+    from audio_player.player import Player
+
+    decoder = tmp_path / 'ffmpeg'
+    decoder.write_text('#!/bin/sh\nexec sleep 30\n')
+    decoder.chmod(0o755)
+    monkeypatch.setattr(reader.ffmpeg, 'get_ffmpeg_exe', lambda: str(decoder))
+    monkeypatch.setattr(reader.AVIReader, '_detect_media_format_and_stdin_compat', lambda self, data: ('mpegts', True))
+    monkeypatch.setattr(Player, 'STOP_TIMEOUT', 0.2)
+    lock = inst.IGlobal.lock
+
+    inst.writeAudio(AVI_ACTION.BEGIN, 'audio/wav', b'')
+    inst.writeAudio(AVI_ACTION.WRITE, 'audio/wav', b'\x47' * 188)
+    inst.endInstance()
+
+    assert lock.acquire(timeout=2), 'endInstance left the shared player lock held'
+    lock.release()
+
+
+def test_ending_an_instance_mid_stream_does_not_play_what_was_cached(monkeypatch):
+    """The END that endInstance sends must not start ffmpeg on the cached part of a dropped stream."""
+    from rocketlib import AVI_ACTION
+
+    inst = _fresh_instance()
+    from ai.common.avi import reader
+
+    started = []
+    monkeypatch.setattr(reader.AVIReader, '_start_decoder', lambda self: started.append(self))
+
+    inst.writeAudio(AVI_ACTION.BEGIN, 'audio/wav', b'')
+    inst.writeAudio(AVI_ACTION.WRITE, 'audio/wav', b'not a stream ffmpeg reads from stdin')
+    inst.endInstance()
+
+    assert not started
+    assert inst.IGlobal.lock.acquire(timeout=2)
+    inst.IGlobal.lock.release()
