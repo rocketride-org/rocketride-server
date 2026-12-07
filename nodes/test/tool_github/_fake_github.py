@@ -79,7 +79,7 @@ class FakeGitHub:
         # Seconds each token request takes, so concurrent calls overlap.
         self.mint_delay = 0.0
 
-    def __call__(self, method, url, headers=None, params=None, json=None, timeout=None, stream=False):
+    def __call__(self, method, url, headers=None, params=None, json=None, timeout=None, stream=False, auth=None):
         path = url.removeprefix('https://api.github.com')
         bearer = (headers or {}).get('Authorization', '').removeprefix('Bearer ')
         call = Call(method, path, bearer, params, json)

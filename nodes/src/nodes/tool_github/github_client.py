@@ -191,6 +191,22 @@ _API_HEADERS = {
 }
 
 
+class _Bearer(requests.auth.AuthBase):
+    """
+    The token as the request's own auth, so requests never reads a .netrc in its place.
+
+    requests consults a .netrc only when a request names no auth; one there for api.github.com
+    would otherwise replace the token's Authorization header with the engine host's own login.
+    """
+
+    def __init__(self, token: str) -> None:
+        self._token = token
+
+    def __call__(self, request: requests.PreparedRequest) -> requests.PreparedRequest:
+        request.headers['Authorization'] = f'Bearer {self._token}'
+        return request
+
+
 def _auth_headers(token: str) -> dict:
     """The headers a request sent directly to GitHub carries: bearer auth, media type, API version."""
     return {'Authorization': f'Bearer {token}', **_API_HEADERS}
@@ -198,7 +214,7 @@ def _auth_headers(token: str) -> dict:
 
 def _send(token: str, method: str, path: str, **kwargs) -> requests.Response:
     """Send one request to GitHub with ``token`` as its bearer."""
-    return requests.request(method, BASE_URL + path, headers=_auth_headers(token), **kwargs)
+    return requests.request(method, BASE_URL + path, headers=_auth_headers(token), auth=_Bearer(token), **kwargs)
 
 
 def load_app_private_key(pem_text: str):
@@ -237,6 +253,7 @@ def mint_installation_token(app_id: str, private_key_pem: str, installation_id: 
             'POST',
             f'{BASE_URL}/app/installations/{installation_id}/access_tokens',
             headers=headers,
+            auth=_Bearer(jwt_token),
             timeout=DEFAULT_TIMEOUT,
         )
     except requests.RequestException as exc:
@@ -286,6 +303,7 @@ def find_repo_installation(app_id: str, private_key_pem: str, repo: str) -> str:
             'GET',
             BASE_URL + _checked_path(f'/repos/{repo}/installation'),
             headers=_auth_headers(jwt_token),
+            auth=_Bearer(jwt_token),
             timeout=DEFAULT_TIMEOUT,
         )
     except requests.RequestException:
