@@ -224,6 +224,34 @@ def test_an_instance_asks_for_its_own_binding(channel):
     assert arguments['correlationId'] == 'cid-req'
 
 
+def test_an_instance_that_reads_its_server_before_the_engine_binds_it_is_not_pinned(channel):
+    """The engine builds the instance and only then binds its IGlobal.
+
+    A node that reads self.server in its own constructor has no IGlobal yet
+    (python-instance.cpp creates the object, then sets the attribute). That
+    read has to be answered - but not KEPT, or the unbound server is served
+    for the rest of the binding and the IGlobal's own server is never used.
+    """
+
+    class _Node(IInstanceBase):
+        pass
+
+    node = _Node()
+    node.IGlobal = None  # as the engine leaves it until it binds one
+    early = node.server
+
+    assert isinstance(early, BindingServer), 'answered rather than raising'
+    # A fresh wrapper each time rather than a kept one: nothing to pin
+    assert node.server is not early, 'the unbound server is not kept'
+
+    # Once the engine binds the IGlobal, ITS server is the one used - and
+    # from then on the wrapper is kept, as the doors are
+    bound = _Global()
+    node.IGlobal = SimpleNamespace(server=bound)
+    assert node.server._global_server is bound, "the IGlobal's server, not the unbound one"
+    assert node.server is node.server, 'kept once there is something to keep'
+
+
 def test_a_self_driven_source_asks_in_beginEndpoint_with_no_binding(channel):
     """The control's own work: the server answers it as engine-level."""
 
@@ -274,6 +302,49 @@ def test_the_answer_is_a_read_only_mapping():
         served['fields'] = {}
     with pytest.raises(TypeError):
         served['fields']['url'] = 'elsewhere'
+
+
+def test_a_field_holding_a_container_is_read_only_too():
+    """A shallow copy would hand the inner container back as itself.
+
+    A credential form may declare a field whose value is a mapping or a list
+    (a login's user and password, a list of hosts). Read-only has to reach
+    those too, or the grant can still be edited through them - one level
+    further in than the case above looks.
+    """
+    served = Credential(
+        {
+            'type': 'fxdb',
+            'fields': {
+                'login': {'user': 'reader', 'password': 'not-real', 'opts': {'tls': True}},
+                'hosts': ['a.example', 'b.example'],
+                'port': 5432,
+            },
+        }
+    )
+
+    assert served.fields['login']['user'] == 'reader'
+    with pytest.raises(TypeError):
+        served.fields['login']['password'] = 'elsewhere'
+    # And all the way down, not just the first level in
+    with pytest.raises(TypeError):
+        served.fields['login']['opts']['tls'] = False
+    # A list becomes a tuple, which has no append either
+    assert served.fields['hosts'] == ('a.example', 'b.example')
+    with pytest.raises(AttributeError):
+        served.fields['hosts'].append('c.example')
+    # A scalar is returned as it came
+    assert served.fields['port'] == 5432
+
+
+def test_editing_the_answered_body_afterwards_does_not_reach_the_credential():
+    """The caller keeps no handle on what it passed in."""
+    body = {'type': 'fxdb', 'fields': {'login': {'password': 'not-real'}}}
+    served = Credential(body)
+
+    body['fields']['login']['password'] = 'changed'
+
+    assert served.fields['login']['password'] == 'not-real'
 
 
 def test_the_answer_is_masked_when_printed():

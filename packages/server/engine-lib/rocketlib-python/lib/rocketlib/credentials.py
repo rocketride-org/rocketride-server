@@ -59,6 +59,31 @@ from typing import Any, Iterator, Mapping
 CREDENTIAL_GET = 'credential.get'
 
 
+def _frozen(value: Any) -> Any:
+    """
+    A credential's value, read-only all the way down.
+
+    A credential form may declare a field whose value is itself a mapping or a
+    list (a login's user and password, a list of hosts), and a shallow copy
+    would hand that inner container back as itself: the node could edit the
+    credential through ``creds['fields']['login']['password']``, which is the
+    one thing this type promises cannot happen. A mapping becomes a read-only
+    view of frozen members, a list or tuple a tuple of them, and a scalar is
+    returned as it came.
+
+    Args:
+        value: Any part of the server's answer
+    """
+    from types import MappingProxyType
+
+    if isinstance(value, Mapping):
+        return MappingProxyType({key: _frozen(member) for key, member in value.items()})
+    # A str is a Sequence too, and is already immutable
+    if isinstance(value, (list, tuple)):
+        return tuple(_frozen(member) for member in value)
+    return value
+
+
 class CredentialRefused(RuntimeError):
     """The server did not serve a credential, with its own sentence as the message.
 
@@ -106,7 +131,7 @@ class Credential(Mapping):
 
         body = dict(body or {})
         fields = body.get('fields')
-        body['fields'] = MappingProxyType(dict(fields) if isinstance(fields, Mapping) else {})
+        body['fields'] = _frozen(fields) if isinstance(fields, Mapping) else MappingProxyType({})
         self._body = MappingProxyType(body)
 
     @property
