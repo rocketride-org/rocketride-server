@@ -66,6 +66,22 @@ describe('buildIndex', () => {
 		assert.ok(!/^## When to use/m.test(index));
 	});
 
+	it('lists the official identifiers and the agent entry points in llms.txt', async () => {
+		const index = await readFile(path.join(staticDir, 'llms.txt'), 'utf8');
+		assert.match(index, /github\.com\/rocketride-org\/rocketride-server/);
+		assert.match(index, /pip install rocketride/);
+		assert.match(index, /rocketride\.io/);
+		assert.match(index, /llms-start\.txt/);
+	});
+
+	it('writes llms-start.txt with only the curated pages', async () => {
+		const start = await readFile(path.join(staticDir, 'llms-start.txt'), 'utf8');
+		assert.match(start, /^# RocketRide Documentation/m);
+		// Pages outside the curated list (the node catalog, concepts/pipelines) stay out.
+		assert.ok(!/Route: \/nodes/.test(start));
+		assert.ok(!/Route: \/concepts\/pipelines/.test(start));
+	});
+
 	it('writes llms-full.txt with the generated node catalog inlined', async () => {
 		const full = await readFile(path.join(staticDir, 'llms-full.txt'), 'utf8');
 		assert.match(full, /^# RocketRide Documentation/m);

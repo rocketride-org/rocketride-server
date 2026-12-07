@@ -4,6 +4,7 @@
  *   /nodes            generated catalog of every node page
  *   /llms.txt         per-section index with links to each page's .md sibling
  *   /llms-full.txt    full concatenation of every page's cleaned markdown
+ *   /llms-start.txt   the same, for the few pages an agent needs to get started
  *
  * Consumes the manifest that docs:gather persists at <contentDir>/.manifest.json.
  */
@@ -32,6 +33,40 @@ const SITE_WHEN = [
 const SITE_DESC =
 	'RocketRide is an open source AI meta-harness with an enterprise-grade runtime built on C++, ' +
 	'for companies and pro-builders building durable AI at production scale.';
+// Official identifiers, so an agent asked about RocketRide by name does not
+// guess a look-alike org, repo, branch or package. Keep in step with the
+// "Official identifiers" section of the coding-agents page.
+const SITE_IDENTITY = [
+	'Official identifiers (RocketRide is sometimes written "Rocket Ride"):',
+	'',
+	'- GitHub: https://github.com/rocketride-org/rocketride-server (organization rocketride-org, default branch develop).',
+	'- Packages: `pip install rocketride` on PyPI and `npm install rocketride` on npm.',
+	'- Domains: rocketride.ai (site), docs.rocketride.ai (docs), cloud.rocketride.ai (RocketRide Cloud), ' +
+		'api.rocketride.ai/mcp (hosted MCP server).',
+	'- Not ours: the domain rocketride.io and the GitHub organization rocketride-ai.',
+];
+// How agents read this site. Every page has a Markdown twin; there is no
+// content negotiation (the host is static), so the twin is addressed by URL.
+const SITE_AGENTS = [
+	'For agents:',
+	'',
+	'- Every page has a Markdown copy at the same URL with `.md` added (for example ' +
+		'https://docs.rocketride.ai/quickstart.md). The links below already point at them.',
+	'- A smaller bundle of the pages needed to get started: https://docs.rocketride.ai/llms-start.txt. ' +
+		'Every page in one file: https://docs.rocketride.ai/llms-full.txt (large).',
+	'- Pricing for RocketRide Cloud: https://cloud.rocketride.ai/pricing.',
+];
+// Pages in llms-start.txt: quickstart, coding agents, concepts, connect/MCP,
+// clients overview and the CLI. Ids missing from the manifest are skipped.
+const START_IDS = [
+	'quickstart/coding-agents',
+	'quickstart',
+	'quickstart/cli',
+	'concepts',
+	'clients',
+	'connect/mcp/http',
+	'connect/cli',
+];
 // Absolute base for llms.txt links. The llms.txt format specifies URLs, and an
 // agent that fetched the file on its own has no base to resolve against.
 // Mirrors `url` in docusaurus.config.ts.
@@ -210,7 +245,20 @@ function ordered(manifest) {
 }
 
 function llmsIndex(manifest) {
-	const lines = [`# ${SITE_TITLE}`, '', `> ${SITE_DESC}`, '', SITE_ABOUT, '', ...SITE_WHEN, ''];
+	const lines = [
+		`# ${SITE_TITLE}`,
+		'',
+		`> ${SITE_DESC}`,
+		'',
+		SITE_ABOUT,
+		'',
+		...SITE_WHEN,
+		'',
+		...SITE_IDENTITY,
+		'',
+		...SITE_AGENTS,
+		'',
+	];
 	const order = sections().map((s) => s.label);
 	const bySection = new Map();
 	const entryLine = (e) => `- [${e.title}](${SITE_URL}${e.mdSibling})${e.description ? `: ${e.description}` : ''}`;
@@ -234,9 +282,11 @@ function llmsIndex(manifest) {
 	return lines.join('\n');
 }
 
-async function llmsFull(manifest, generated) {
+async function llmsFull(manifest, generated, onlyIds) {
 	const parts = [`# ${SITE_TITLE}`, '', `> ${SITE_DESC}`, '', SITE_ABOUT, '', ...SITE_WHEN, ''];
-	for (const e of ordered(manifest)) {
+	// A curated variant keeps the order of onlyIds, so the start page comes first.
+	const list = onlyIds ? onlyIds.map((id) => manifest.find((e) => e.id === id)).filter(Boolean) : ordered(manifest);
+	for (const e of list) {
 		let content = generated.get(e.id);
 		if (content == null && e.source && (await exists(e.source))) content = await readFile(e.source);
 		if (content == null) continue;
@@ -283,6 +333,7 @@ async function buildIndex({ contentDir, staticDir, task }) {
 
 	await writeFileEnsure(path.join(staticDir, 'llms.txt'), llmsIndex(withCatalog));
 	await writeFileEnsure(path.join(staticDir, 'llms-full.txt'), await llmsFull(withCatalog, generated));
+	await writeFileEnsure(path.join(staticDir, 'llms-start.txt'), await llmsFull(withCatalog, generated, START_IDS));
 
 	if (task) task.output = `Indexed ${withCatalog.length} pages (${nodes.length} nodes)`;
 }

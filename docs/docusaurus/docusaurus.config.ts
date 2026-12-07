@@ -62,6 +62,12 @@ const config: Config = {
 				content: '3A430890C971A1BA3BAEA33678904734',
 			},
 		},
+		// Send the origin only on cross-origin requests. Security headers (HSTS,
+		// nosniff, framing) cannot be set from HTML; GitHub Pages does not let us
+		// set response headers (see the RR-211 note in the SEO report).
+		{ tagName: 'meta', attributes: { name: 'referrer', content: 'strict-origin-when-cross-origin' } },
+		// Point agents that read the head at the LLM index.
+		{ tagName: 'link', attributes: { rel: 'alternate', type: 'text/plain', href: 'https://docs.rocketride.ai/llms.txt', title: 'llms.txt' } },
 		// Site-wide structured data: the WebSite is this docs site, the
 		// Organization is RocketRide (marketing site as url; cloud app and GitHub as sameAs).
 		{
@@ -70,9 +76,10 @@ const config: Config = {
 			innerHTML: JSON.stringify({
 				'@context': 'https://schema.org',
 				'@graph': [
-					{ '@type': 'WebSite', name: 'RocketRide', url: 'https://docs.rocketride.ai/' },
+					{ '@type': 'WebSite', '@id': 'https://docs.rocketride.ai/#website', name: 'RocketRide', url: 'https://docs.rocketride.ai/', publisher: { '@id': 'https://rocketride.ai/#organization' } },
 					{
 						'@type': 'Organization',
+						'@id': 'https://rocketride.ai/#organization',
 						name: 'RocketRide',
 						url: 'https://rocketride.ai/',
 						sameAs: ['https://cloud.rocketride.ai/', 'https://github.com/rocketride-org'],
@@ -168,6 +175,8 @@ const config: Config = {
 		...(algolia ? { algolia } : {}),
 		// Site-wide social card (1200x630): docs title on the paper background.
 		image: 'img/rocketride-social-card.png',
+		// Default og:type; og:title, og:url and og:image come from each page.
+		metadata: [{ property: 'og:type', content: 'website' }],
 		// Follow the visitor's OS theme: respectPrefersColorScheme makes the
 		// system `prefers-color-scheme` win on first visit. defaultMode is only the
 		// fallback when the browser reports no preference; the manual toggle still
@@ -182,6 +191,9 @@ const config: Config = {
 			logo: {
 				alt: 'RocketRide',
 				src: 'img/rocketride-logo-color.png',
+				// Intrinsic ratio 1996x332 at the 1.75rem (28px) height set in custom.css.
+				width: 168,
+				height: 28,
 				srcDark: 'img/rocketride-logo-white.png',
 				href: 'https://rocketride.ai',
 				target: '_self',

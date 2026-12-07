@@ -14,6 +14,15 @@ RocketRide is an open source AI meta-harness with an enterprise-grade runtime bu
 
 Open source, MIT licensed. Nodes cover LLM providers, vector stores, OCR, NER, PII anonymization and more.
 
+## Official identifiers
+
+RocketRide is sometimes written "Rocket Ride". These are the real ones; look-alikes exist.
+
+- GitHub: [rocketride-org/rocketride-server](https://github.com/rocketride-org/rocketride-server). The organization is `rocketride-org` and the default branch is `develop`.
+- Packages: `pip install rocketride` on PyPI and `npm install rocketride` on npm.
+- Domains: `rocketride.ai` (site), `docs.rocketride.ai` (docs), `cloud.rocketride.ai` (RocketRide Cloud) and `api.rocketride.ai/mcp` (hosted MCP server).
+- Not ours: the domain `rocketride.io` and the GitHub organization `rocketride-ai`.
+
 ## Run the engine locally
 
 There are four ways to run the engine. Pick one:
