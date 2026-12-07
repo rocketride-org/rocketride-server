@@ -23,7 +23,7 @@
 # =============================================================================
 
 """
-A node's two storage doors: ``self.state`` and ``self.files`` (plan 5.7).
+A node's storage doors: ``self.state`` and ``self.files`` (plan 5.7), and ``self.database``, ``self.vector`` and ``self.graph`` (R7).
 
 The IGlobal holds caches, never state: the balancer sends one control's calls
 to different replicas and the idle sweep forgets a control's globals, so
@@ -43,23 +43,30 @@ about its caller mislabels its own logs and reaches nobody else's data.
 Whose data. A door reaches one SCOPE, resolved by the server, never across an
 org boundary. In a request with a caller (a webhook, a chat, any request
 source), on every rung: the default door is the CALLER's own; ``@team`` the
-caller's default team; ``@org`` the caller's org; ``@<team name>`` that team
-of the caller's org when the caller is a member. In a run with no caller (a
-listener, a scan): the rung it was started from (a person's run that person,
-a team deployment that team, an org deployment the org); ``@team`` and
-``@org`` that rung's where it has them, ``@me`` only on a person's.
+caller's default team; ``@org`` the caller's org; ``@<team name>`` and
+``=team/<team id>`` that team of the caller's org when the caller is a member
+(any team of the org for an org admin). In a run with no caller (a listener,
+a scan, a schedule): the rung it was started from (a person's run that
+person, a team deployment that team, an org deployment the org); ``@team``
+and ``@org`` that rung's where it has them, ``@me`` only on a person's;
+``=team/<team id>`` a team the person is a member of on a person's run
+(checked live at each open), a team deployment's own team only, and no team
+on an org deployment.
 
 Choosing a scope, the same on every door::
 
     self.state.get('memory_persistent.sessions')  # the default scope
-    self.state.at('@team').get('anomaly_detector.cpu')  # the caller's team
-    self.files.at('@org').read('reports/q3.txt')
+    self.state.team.get('anomaly_detector.cpu')  # the caller's team
+    self.state.at('@team').get('anomaly_detector.cpu')  # the same door
+    self.files.org.read('reports/q3.txt')
     self.files.read('@org/reports/q3.txt')  # files: the path names it
+    self.database.scope('@Development').read('SELECT 1')
 
-``at(word)`` returns this binding's door for that scope (the same door each
-time); ``at('')`` is the default door. A files path may begin with the word
-instead, as client file paths begin with their root; a door bound with
-``at()`` refuses a path that names a second one.
+``at(word)`` (and ``scope(word)``, the same call) returns this binding's door
+for that scope (the same door each time); ``at('')`` is the default door;
+``team`` and ``org`` are ``at('@team')`` and ``at('@org')``. A files path may
+begin with the word instead, as client file paths begin with their root; a
+door bound with ``at()`` refuses a path that names a second one.
 
 - ``NodeState``: small JSON values (``get``/``put``/``delete``/``incr``, and
   ``with state.lock(key):`` around a read-modify-write). The key is the
@@ -78,17 +85,38 @@ instead, as client file paths begin with their root; a door bound with
   ``create_json`` adds an atomic create-if-absent: of racing first writers of
   one path, exactly one creates it.
 
-The transport is installed by the process hosting the engine (the data
-server binds the per-run data channel with ``setNodeChannel``); outside the
-task engine there is none and every request raises ``DoorError``.
+- ``NodeDatabase``: SQL on the scope's own database (``execute``, ``read``,
+  ``explain``, ``schema``, ``begin``/``commit``/``rollback``), ``$1..$n``
+  placeholders on both dialects.
+- ``NodeVector``: the scope's vector collections (``ensure``, ``upsert``,
+  ``search``, ``keyword``, ``get``, ``render`` ...), in today's
+  ``rocketride_vector`` layout.
+- ``NodeGraph``: Cypher on the scope's graphs (Postgres with Apache AGE).
+
+The transport is installed by the process hosting the engine. ``self.state``
+and ``self.files`` ride the per-run data channel the data server binds with
+``setNodeChannel``; ``self.database``, ``self.vector`` and ``self.graph`` ride
+the egress proxy's doors listener, through the gateway the data server
+installs with ``setNodeGateway``. Each of those three opens a handle on its
+first operation (``gw.open``, which the server answers only after resolving
+the scope and authorizing its target) and closes it with ``close()``, which
+``endInstance`` calls for every one an instance built. Outside the task engine
+there is no transport and every request raises ``DoorError``.
 """
 
 from __future__ import annotations
 
+import base64
+import datetime as _dt
+import re
+import sys
 import threading
 import time
+import uuid
+from array import array
 from contextlib import contextmanager
-from typing import Any, Callable, Dict, Iterator, Optional, Tuple, Union
+from decimal import Decimal
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Sequence, Tuple, Type, TypeVar, Union
 
 # ==== Constants ==============================================================
 
@@ -112,7 +140,93 @@ FILES_READ_MAX_SIZE = 100 * 1024 * 1024
 
 
 class DoorError(RuntimeError):
-    """The server refused a state or files request, or this process has no channel to send it on."""
+    """A door request failed: the server refused it, its transport failed, this process has none, or a scope word is bad."""
+
+
+class DoorRefused(DoorError):
+    """
+    The server refused a database, vector or graph request: its scope, its authorization, or a limit.
+
+    ``args[0]`` is the server's sentence, which the node shows as it is.
+    """
+
+
+class DoorQueryError(DoorError):
+    """
+    The database refused a statement, or the statement's own bound refused it.
+
+    ``kind`` carries R10's distinctions across the process boundary, so a
+    caller can raise R10's own exceptions from it:
+
+    - ``query``: the database's error (no statement, no bound values);
+    - ``aborted``: a failed statement left the open transaction unrecoverable;
+    - ``aborted_commit``: a commit of an aborted transaction, rolled back instead;
+    - ``not_committed``: the transaction is gone and nothing of it was committed;
+    - ``lost``: the transaction ended without its commit;
+    - ``no_transaction``: a commit or rollback with no transaction open;
+    - ``no_transaction_work``: a commit or rollback with no transaction open,
+      where work of the last one may already be in the database;
+    - ``generated_in_transaction``: a generated query while a transaction is open;
+    - ``overflow``: a result over ``max_rows`` or 64 MiB, its unit rolled back;
+    - ``timeout``: a statement over its timeout, its unit rolled back;
+    - ``cursor_gone``: a database cursor that is no more (closed, read to its
+      end, past its time bound, its handle gone, or failed while reading); the
+      words say which;
+    - ``busy``: the request waited its whole timeout for one of the doors'
+      workers and never ran: nothing it asked for happened, and nothing about
+      the handle or its transaction changed (a commit answered ``busy`` did
+      not commit, and the transaction is still open).
+
+    A refusal the server's memory for door results caused is its subclass
+    ``DoorMemoryError``, with one of these same kinds.
+
+    Attributes:
+        kind: One of the kinds above.
+    """
+
+    def __init__(self, message: str, kind: str = 'query') -> None:
+        """
+        Name the failure.
+
+        Args:
+            message: The server's sentence.
+            kind: One of the kinds in the class docstring.
+        """
+        super().__init__(message)
+        self.kind = str(kind or 'query')
+
+    def __reduce__(self) -> Tuple[Any, Tuple[str, str]]:
+        """Pickle with the kind, which ``args`` alone does not carry."""
+        return (type(self), (str(self.args[0]) if self.args else '', self.kind))
+
+
+class DoorMemoryError(DoorQueryError):
+    """
+    The server's memory for door results held the statement back: temporary, so the same request may be asked again.
+
+    A ``DoorQueryError``, so every ``except DoorQueryError`` and every branch
+    on ``kind`` reads it as before; catch this class to tell "the server is
+    busy with memory, ask again" from a statement the database refused. Its
+    ``kind`` is exactly what it says of where the node stands:
+
+    - ``busy``: nothing the node can see changed; ask again;
+    - ``timeout``: the statement's rows had begun to arrive, and its unit was
+      rolled back (nothing committed); or, for a commit already sent, whether
+      the commit was applied is not known (the words say so);
+    - ``aborted``: inside the node's transaction, which is now aborted: roll
+      it back, then begin again;
+    - ``cursor_gone``: a database cursor's next rows could not be taken, so
+      the cursor was closed: open it again (it reads from the first row);
+    - ``not_committed``: inside the node's transaction, which ended with it
+      and committed nothing: the door's record of it ends; begin again.
+
+    Its words name what held it: the server's memory, this pipeline's share
+    of it, the organization's share, or the person's share; never a number,
+    another organization or another person.
+
+    Attributes:
+        kind: One of the kinds above.
+    """
 
 
 #: ``(command, arguments, data) -> (body, data)``: one request over the data channel.
@@ -187,34 +301,135 @@ def _binding_of(binding: Binding) -> str:
     return str((binding() if callable(binding) else binding) or '')
 
 
+#: The scope words a door takes, as a refusal names them.
+_SCOPE_WORDS = '@me, @team, @org, @<team name> or =team/<team id>'
+
+
+def _team_id_admitted(ident: str) -> bool:
+    """
+    Whether the server admits a team id: the id rule of ``ai.account.roots.check_id``, mirrored.
+
+    ``check_id`` is the authority; rocketlib is the engine side and imports
+    nothing of ``ai``, so the rule is repeated here and a test runs both on
+    one corpus. An id is non-empty, starts with none of ``@``, ``=`` or ``.``
+    (so ``.`` and ``..`` are refused too), and holds no ``/``, no ``\\`` and
+    no character below U+0020 (NUL, tab and newline among them). Anything
+    else, a space included, the server admits as an id, so the engine does.
+
+    Args:
+        ident: The id after ``=team/``.
+
+    Returns:
+        True when ``check_id`` would return the id.
+    """
+    if not ident or ident.startswith(('@', '=', '.')):
+        return False
+    return not any(c in '/\\' or ord(c) < 0x20 for c in ident)
+
+
 def _scope_word(scope: Optional[str]) -> str:
     """
     Check the scope word ``at()`` takes; the server resolves it (and refuses one this binding has not).
 
+    Only the word's shape is checked here, so a typo fails at the line that
+    wrote it: one ``@`` word, or ``=team/<team id>`` (the kind in any case,
+    one id with nothing after it, an id ``check_id`` admits, so the engine
+    refuses exactly the ``=team/`` words the server refuses). Whether that
+    team exists and this binding may reach it, the server decides.
+
     Args:
-        scope: ``@me``, ``@team``, ``@org`` or ``@<team name>``; None or ``''``
-            for the default door.
+        scope: ``@me``, ``@team``, ``@org``, ``@<team name>`` or
+            ``=team/<team id>``; None or ``''`` for the default door.
 
     Returns:
-        The word, ``''`` for the default door.
+        The word as written, ``''`` for the default door.
 
     Raises:
-        DoorError: Not a single ``@`` word.
+        DoorError: Not a single ``@`` word and not ``=team/<team id>``: a
+            path, another identity (``=user/``, ``=org/``, ``=control/``), or
+            a team id that is missing, has anything after it, starts with
+            ``@``, ``=`` or ``.``, or holds a control character.
     """
     # Step 1: the default door
     if scope is None or scope == '':
         return ''
+    if not isinstance(scope, str):
+        raise DoorError(f'a scope is {_SCOPE_WORDS}, got {scope!r}')
 
-    # Step 2: one '@' word; an identity or a path is refused at the call that wrote it
-    if not isinstance(scope, str) or not scope.startswith('@') or len(scope) < 2 or '/' in scope or '\\' in scope:
-        raise DoorError(f'a scope is @me, @team, @org or @<team name>, got {scope!r}')
+    # Step 2: an '=' word names a team by id, the one identity a scope word may name
+    if scope.startswith('='):
+        kind, _, ident = scope[1:].partition('/')
+        if kind.casefold() in ('user', 'org', 'control'):
+            raise DoorError(
+                f'{scope!r} names an identity no door reaches by id (a person, an org or a control); the one id a '
+                f"scope word names is a team's: {_SCOPE_WORDS}"
+            )
+        if kind.casefold() != 'team':
+            raise DoorError(f'a scope is {_SCOPE_WORDS}, got {scope!r}')
+        if scope.count('/') != 1 or not ident or '\\' in scope:
+            raise DoorError(
+                f'{scope!r} is not a scope word: a team id is =team/<team id>, one id with nothing after it'
+            )
+        if not _team_id_admitted(ident):
+            raise DoorError(
+                f'{scope!r} is not a scope word: a team id is =team/<team id>, an id that starts with none of '
+                '@, = or . and holds no control character'
+            )
+        return scope
+
+    # Step 3: one '@' word; a path is refused at the call that wrote it
+    if not scope.startswith('@') or len(scope) < 2 or '/' in scope or '\\' in scope:
+        raise DoorError(f'a scope is {_SCOPE_WORDS}, got {scope!r}')
     return scope
+
+
+#: Any door: the scope accessors hand back a door of the class they are called on.
+_Door = TypeVar('_Door', bound='_ScopeWords')
+
+
+class _ScopeWords:
+    """
+    The scope accessors every door has beside its own ``at(word)``: ``team``, ``org`` and ``scope(word)``.
+
+    Each is ``at()`` under another spelling, so each hands out the binding's
+    one door for the word, the same object ``at()`` returns.
+    """
+
+    def at(self: _Door, scope: Optional[str]) -> _Door:  # pragma: no cover - every door defines its own
+        """This binding's door to another scope; each door class defines it."""
+        raise NotImplementedError
+
+    @property
+    def team(self: _Door) -> _Door:
+        """This binding's door to the caller's default team: ``at('@team')``."""
+        return self.at('@team')
+
+    @property
+    def org(self: _Door) -> _Door:
+        """This binding's door to the caller's org: ``at('@org')``."""
+        return self.at('@org')
+
+    def scope(self: _Door, word: Optional[str]) -> _Door:
+        """
+        This binding's door to another scope: the same call as ``at(word)``.
+
+        Args:
+            word: ``@me``, ``@team``, ``@org``, ``@<team name>`` or
+                ``=team/<team id>``; ``''`` or None for the default door.
+
+        Returns:
+            The door; the same one for the same word every time.
+
+        Raises:
+            DoorError: Not a scope word (checked before anything is sent).
+        """
+        return self.at(word)
 
 
 # ==== self.state =============================================================
 
 
-class NodeState:
+class NodeState(_ScopeWords):
     """
     ``self.state``: small JSON values that survive a call, in the scope the server resolves for the binding (plan 5.7).
 
@@ -227,8 +442,10 @@ class NodeState:
             window.append(value)
             self.state.put(key, window[-100:])
 
-    ``at('@team')`` (``@me``, ``@org``, ``@<team name>``) is this binding's
-    door to another scope, with the same methods.
+    ``at('@team')`` (``@me``, ``@org``, ``@<team name>``,
+    ``=team/<team id>``) is this binding's door to another scope, with the
+    same methods; ``team``, ``org`` and ``scope(word)`` are the same door
+    under other spellings.
 
     Every value expires, 7 days after its last write at most; ``put`` and
     ``incr`` restart the expiry, so a value still in use is kept by writing
@@ -276,9 +493,10 @@ class NodeState:
         This binding's door to another scope.
 
         Args:
-            scope: ``@me``, ``@team`` (the caller's default team), ``@org`` or
-                ``@<team name>``; ``''`` or None for the default door. The
-                server resolves it and refuses a scope the binding has not.
+            scope: ``@me``, ``@team`` (the caller's default team), ``@org``,
+                ``@<team name>`` or ``=team/<team id>``; ``''`` or None for
+                the default door. The server resolves it and refuses a scope
+                the binding has not.
 
         Returns:
             The door; the same one for the same word every time.
@@ -439,7 +657,7 @@ class NodeState:
 # ==== self.files =============================================================
 
 
-class NodeFiles:
+class NodeFiles(_ScopeWords):
     """
     ``self.files``: the ``.node-storage`` folder of the scope the server resolves for the binding (plan 5.7).
 
@@ -447,8 +665,8 @@ class NodeFiles:
     root, so nothing outside the folder is reachable, and the folder is shared
     by every node that reaches the scope (name files so they do not collide).
     The scope is the default one, or the word a door is bound to
-    (``at('@team')``), or the word a path begins with (``'@team/x.txt'``),
-    never two of them.
+    (``at('@team')``, ``team``, ``org``, ``scope(word)``), or the word a path
+    begins with (``'@team/x.txt'``), never two of them.
     """
 
     def __init__(self, binding: Binding, *, scope: str = ''):
@@ -481,9 +699,10 @@ class NodeFiles:
         This binding's door to another scope's ``.node-storage``.
 
         Args:
-            scope: ``@me``, ``@team`` (the caller's default team), ``@org`` or
-                ``@<team name>``; ``''`` or None for the default door. The
-                server resolves it and refuses a scope the binding has not.
+            scope: ``@me``, ``@team`` (the caller's default team), ``@org``,
+                ``@<team name>`` or ``=team/<team id>``; ``''`` or None for
+                the default door. The server resolves it and refuses a scope
+                the binding has not.
 
         Returns:
             The door; the same one for the same word every time.
@@ -704,3 +923,1605 @@ class NodeFiles:
             download_name=download_name,
         )
         return str(body.get('url') or '')
+
+
+# ==== Values on the doors wire ===============================================
+
+#: The tag each non-JSON value travels under, both ways (R7 interface §1.4).
+_TAG_BYTES = '$bytes'
+_TAG_DECIMAL = '$decimal'
+_TAG_TS = '$ts'
+_TAG_DATE = '$date'
+_TAG_TIME = '$time'
+_TAGS = frozenset((_TAG_BYTES, _TAG_DECIMAL, _TAG_TS, _TAG_DATE, _TAG_TIME))
+
+#: The escape of a dict that would read as a tag (R7 interface §1.4): a dict whose one key is a tag,
+#: or this escape itself, travels as ``{"$object": {...}}``, both ways, so data that looks like a tag stays data.
+#: The server's ``ai.egress.doors.values`` writes and reads it the same way.
+_ESCAPE = '$object'
+_ESCAPED_KEYS = _TAGS | {_ESCAPE}
+
+
+def _encode_value(value: Any) -> Any:
+    """
+    One value as the doors wire carries it: JSON, with ``bytes``, ``Decimal`` and the date and time types tagged.
+
+    Args:
+        value: A statement parameter, a graph parameter, or anything inside one.
+
+    Returns:
+        The value with every ``bytes`` (and ``bytearray``, ``memoryview``) as
+        ``{"$bytes": b64}``, ``Decimal`` as ``{"$decimal": str}``,
+        ``datetime`` as ``{"$ts": iso}``, ``date`` as ``{"$date": iso}`` and
+        ``time`` as ``{"$time": iso}``, inside lists, tuples and dicts too;
+        a dict whose one key is a tag (or ``$object``) inside
+        ``{"$object": ...}``, so the server reads it as the dict, never as a
+        tag; anything else as it is.
+    """
+    # Step 1: the tagged types; datetime before date, which it subclasses
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return {_TAG_BYTES: base64.b64encode(bytes(value)).decode('ascii')}
+    if isinstance(value, Decimal):
+        return {_TAG_DECIMAL: str(value)}
+    if isinstance(value, _dt.datetime):
+        return {_TAG_TS: value.isoformat()}
+    if isinstance(value, _dt.date):
+        return {_TAG_DATE: value.isoformat()}
+    if isinstance(value, _dt.time):
+        return {_TAG_TIME: value.isoformat()}
+
+    # Step 2: containers, recursively
+    if isinstance(value, (list, tuple)):
+        return [_encode_value(item) for item in value]
+    if isinstance(value, dict):
+        written = {key: _encode_value(item) for key, item in value.items()}
+        if len(written) == 1 and next(iter(written)) in _ESCAPED_KEYS:
+            return {_ESCAPE: written}
+        return written
+    return value
+
+
+def _iso(text: str) -> str:
+    """An ISO string with a trailing ``Z`` spelled ``+00:00``, which every ``fromisoformat`` reads."""
+    return text[:-1] + '+00:00' if text.endswith('Z') else text
+
+
+def _decode_value(value: Any) -> Any:
+    """
+    One value as the node gets it: the reverse of ``_encode_value``.
+
+    Args:
+        value: A row, a cell, or anything inside one, as the server answered it.
+
+    Returns:
+        The value with every tag turned back into its ``bytes``, ``Decimal``,
+        ``datetime``, ``date`` or ``time``, inside lists and dicts too, and
+        every ``{"$object": {...}}`` turned back into the dict it carries.
+    """
+    # Step 1: a tag is a one-key dict whose key is one of the tags and whose value is a string; the escape is a
+    # one-key dict whose key is $object and whose value is a dict: that dict, data, its values read as values
+    if isinstance(value, dict):
+        if len(value) == 1:
+            ((tag, text),) = value.items()
+            if tag == _ESCAPE and isinstance(text, dict):
+                return {key: _decode_value(item) for key, item in text.items()}
+            if tag in _TAGS and isinstance(text, str):
+                if tag == _TAG_BYTES:
+                    return base64.b64decode(text)
+                if tag == _TAG_DECIMAL:
+                    return Decimal(text)
+                if tag == _TAG_TS:
+                    return _dt.datetime.fromisoformat(_iso(text))
+                if tag == _TAG_DATE:
+                    return _dt.date.fromisoformat(text)
+                return _dt.time.fromisoformat(_iso(text))
+        return {key: _decode_value(item) for key, item in value.items()}
+
+    # Step 2: lists, recursively
+    if isinstance(value, list):
+        return [_decode_value(item) for item in value]
+    return value
+
+
+#: Whether this machine stores a float32 most significant byte last, as the wire does.
+_LITTLE_ENDIAN = sys.byteorder == 'little'
+
+
+def _pack_embedding(embedding: Iterable[float]) -> str:
+    """
+    An embedding as the wire carries it: base64 of its little-endian float32 values.
+
+    Args:
+        embedding: A list of floats, or anything iterable of floats (a numpy
+            array is read through its ``tolist``).
+
+    Returns:
+        The base64 text.
+
+    Raises:
+        DoorError: A value that is no number.
+    """
+    # Step 1: a numpy array (or anything with tolist) as plain floats, without importing numpy
+    tolist = getattr(embedding, 'tolist', None)
+    values = tolist() if callable(tolist) else embedding
+
+    # Step 2: float32, little-endian on the wire whatever this machine is
+    try:
+        packed = array('f', (float(value) for value in values))
+    except (TypeError, ValueError) as e:
+        raise DoorError(f'an embedding is a list of numbers: {e}') from None
+    if not _LITTLE_ENDIAN:
+        packed.byteswap()
+    return base64.b64encode(packed.tobytes()).decode('ascii')
+
+
+def _unpack_embedding(wire: Any) -> Any:
+    """
+    An embedding as the node gets it: a list of floats.
+
+    Args:
+        wire: The base64 text of little-endian float32 values; a list or
+            None is returned as it is.
+
+    Returns:
+        The floats.
+    """
+    if not isinstance(wire, str):
+        return wire
+    values = array('f')
+    values.frombytes(base64.b64decode(wire))
+    if not _LITTLE_ENDIAN:
+        values.byteswap()
+    return values.tolist()
+
+
+def _warning(text: str) -> None:
+    """
+    Give the pipeline a warning a door's reply carried, through rocketlib's ``warning()`` (the engine's log).
+
+    Outside the task engine (no ``engLib``) it goes to Python's log instead.
+    """
+    try:
+        from .engine import warning
+    except ImportError:
+        import logging
+
+        logging.getLogger('rocketlib.doors').warning('%s', text)
+        return
+    warning(text)
+
+
+def _rows(body: Any) -> List[Any]:
+    """The rows of a reply that answers a list: ``{rows: [...]}``, or the list itself."""
+    if isinstance(body, list):
+        return body
+    return list((body or {}).get('rows') or [])
+
+
+# ==== The doors listener =====================================================
+
+
+def _gateway_request(command: str, arguments: Dict[str, Any], data: Optional[bytes] = None) -> Tuple[Any, Any]:
+    """
+    Send one request over the installed gateway's doors listener.
+
+    Args:
+        command: The doors command (``gw.open``, ``gw.db.read``, ...).
+        arguments: Its arguments; the binding is already among them.
+        data: A binary payload, if any.
+
+    Returns:
+        ``(body, data)`` as the server answered, every page of it.
+
+    Raises:
+        DoorError: No gateway, or the transport failed.
+        DoorRefused: The server refused the request.
+        DoorQueryError: The database refused the statement.
+    """
+    # The gateway module imports DoorError from here, so it is imported at the call
+    from .gateway import _door_request
+
+    return _door_request(command, arguments, data)
+
+
+#: The kind of a refusal naming a handle the listener no longer holds (idle, ended binding, engine end,
+#: another binding's): set by the gateway on the ``DoorRefused`` it raises, never read from the wording.
+HANDLE_GONE = 'handle_gone'
+
+
+def _handle_gone(error: DoorError) -> bool:
+    """
+    Whether a refusal says the door's handle is gone on the server.
+
+    Args:
+        error: The failure of a request that named a handle.
+
+    Returns:
+        True for a ``DoorRefused`` whose ``kind`` is :data:`HANDLE_GONE`.
+    """
+    return isinstance(error, DoorRefused) and getattr(error, 'kind', None) == HANDLE_GONE
+
+
+class _HandleDoor(_ScopeWords):
+    """
+    A door that works through a handle on the proxy's doors listener: the base of ``NodeDatabase``, ``NodeVector`` and ``NodeGraph``.
+
+    The handle is opened on the door's first operation (``gw.open`` with the
+    binding, the door's name and its scope word, which the server resolves
+    and authorizes before anything reaches a target) and closed by
+    ``close()``. Each request reads the binding when it is sent, as
+    ``NodeState`` does. One lock per door serializes its operations, so one
+    handle never carries two at once. A handle the server dropped (idle, or
+    its binding ended) is reopened once and the operation retried, unless a
+    transaction was open on it: then the refusal is raised, since what the
+    transaction held is gone.
+    """
+
+    #: The door's name in ``gw.open``.
+    _DOOR = ''
+
+    #: The prefix of its operations' commands (``gw.db``, ``gw.vec``, ``gw.graph``).
+    _PREFIX = ''
+
+    def __init__(self, binding: Binding, *, scope: str = ''):
+        """
+        Bind the door to one binding and one scope word.
+
+        Args:
+            binding: The binding's ``correlationId`` from its frozen caller,
+                or what reads it at each request: an instance's door may be
+                built in the node's constructor, before the engine binds the
+                caller.
+            scope: The scope word this door is bound to (``''`` for the
+                default scope); ``at()`` is how a node gets one.
+
+        Raises:
+            DoorError: Not a scope word.
+        """
+        # Step 1: the binding (read at each request) and the word gw.open carries
+        self._binding_source = binding
+        self._scope = _scope_word(scope)
+
+        # Step 2: the handle, opened on the first operation; the lock serializes the door's operations
+        self._lock = threading.RLock()
+        self._handle: Optional[str] = None
+        self._opened_for = ''
+        self._dialect = ''
+
+        # Step 2b: this door object's own name for its handles, the same on every gw.open it sends:
+        # the listener keys a handle by it, so two door objects of one binding, door and scope never share one
+        self._instance = uuid.uuid4().hex
+
+        # Step 3: the binding's door per scope word, shared by all of them; it
+        # is also the list of every door of this kind the binding built, which
+        # endInstance closes
+        self._scoped: Dict[str, Any] = {self._scope: self}
+
+    @property
+    def _binding(self) -> str:
+        """The ``correlationId`` this door's requests carry now."""
+        return _binding_of(self._binding_source)
+
+    def at(self: _Door, scope: Optional[str]) -> _Door:
+        """
+        This binding's door to another scope.
+
+        Args:
+            scope: ``@me``, ``@team`` (the caller's default team), ``@org``,
+                ``@<team name>`` or ``=team/<team id>``; ``''`` or None for
+                the default door. The server resolves it when the door opens
+                and refuses a scope the binding has not (``DoorRefused``).
+
+        Returns:
+            The door; the same one for the same word every time.
+
+        Raises:
+            DoorError: Not a scope word (checked before anything is sent).
+        """
+        # Step 1: the word, checked here so a typo fails at the line that wrote it
+        word = _scope_word(scope)
+
+        # Step 2: one door per word, sharing the binding's table
+        door = self._scoped.get(word)
+        if door is None:
+            door = type(self)(self._binding_source, scope=word)
+            door._scoped = self._scoped
+            door = self._scoped.setdefault(word, door)
+        return door
+
+    # ---- The handle --------------------------------------------------------
+
+    def _open(self) -> str:
+        """
+        The door's handle, opened now when it is not open. Called with the lock held.
+
+        Returns:
+            The handle.
+
+        Raises:
+            DoorError: No gateway, or the transport failed.
+            DoorRefused: The server refused the scope or its target.
+        """
+        if self._handle is None:
+            body, _ = _gateway_request(
+                'gw.open',
+                {'correlationId': self._binding, 'door': self._DOOR, 'scope': self._scope, 'instance': self._instance},
+            )
+            handle = (body or {}).get('handle')
+            if not handle:
+                raise DoorError(f'gw.open: the server answered no handle for the {self._DOOR} door')
+            self._handle = str(handle)
+            self._opened_for = self._binding
+            self._dialect = str(body.get('dialect') or '')
+        return self._handle
+
+    def _transaction_open(self) -> bool:
+        """Whether the door's record says a transaction is open on its handle; only the database door has one."""
+        return False
+
+    def _forget(self) -> None:
+        """Drop the door's handle (and with it any transaction it held), so the next operation opens a new one."""
+        self._handle = None
+
+    def _call(self, op: str, **arguments: Any) -> Any:
+        """
+        One operation on the door's handle, opening it first when it is not open.
+
+        Args:
+            op: The operation (``execute``, ``search``, ``query`` ...); the
+                command is the door's prefix and it.
+            **arguments: Its arguments, camelCase, as the wire names them.
+
+        Returns:
+            The reply body, every page of it.
+
+        Raises:
+            DoorError: No gateway, or the transport failed.
+            DoorRefused: The server refused the operation; a handle it no
+                longer holds while a transaction was open on it.
+            DoorQueryError: The database refused the statement.
+        """
+        command = f'{self._PREFIX}.{op}'
+        with self._lock:
+            # Step 1: a handle opened for an earlier binding of this instance (a pipe serves one binding
+            # after another) ended with that binding on the server, and any transaction with it: forgotten,
+            # so this binding opens its own and never inherits the old one's record
+            if self._handle is not None and self._opened_for != self._binding:
+                self._forget()
+
+            # Step 2: the operation on the handle, opened now when it is not open
+            try:
+                return self._send(command, arguments)
+            except DoorRefused as e:
+                # Any other refusal is the operation's own
+                if not _handle_gone(e):
+                    raise
+
+                # The handle is gone, and what a transaction on it held is gone
+                # with it: only the node can decide what that means
+                held = self._transaction_open()
+                self._forget()
+                if held:
+                    raise
+
+            # Step 3: the handle closed while nothing was open on it: a new one, once
+            return self._send(command, arguments)
+
+    def _send(self, command: str, arguments: Dict[str, Any]) -> Any:
+        """One request on the door's handle, carrying the binding as it is now. Called with the lock held."""
+        handle = self._open()
+        body, _ = _gateway_request(command, {'correlationId': self._binding, 'handle': handle, **arguments})
+        return body
+
+    def close(self) -> None:
+        """
+        Close the door's handle; the server rolls back a transaction open on it.
+
+        Idempotent, and never raises: a handle the server could not be told
+        about is closed there by its idle sweep or the binding's end. The
+        door stays usable; its next operation opens a new handle.
+        """
+        with self._lock:
+            handle, opened_for = self._handle, self._opened_for
+            self._forget()
+            if handle is None:
+                return
+            try:
+                _gateway_request('gw.close', {'correlationId': opened_for, 'handle': handle})
+            except DoorError:
+                pass
+
+    def _close_every_scope(self) -> None:
+        """Close this binding's door of this kind for every scope word it was taken for; never raises."""
+        for door in list(self._scoped.values()):
+            door.close()
+
+
+def _transport_failure(error: DoorError) -> bool:
+    """Whether a door failure is the transport's: no answer came (not the server's refusal, not the database's)."""
+    return not isinstance(error, (DoorRefused, DoorQueryError))
+
+
+class _TransactionDoor(_HandleDoor):
+    """
+    A handle door that holds a transaction across operations: the base of ``NodeDatabase`` and ``NodeVector``.
+
+    The door keeps its own record of the transaction (``in_transaction``),
+    set by ``begin`` and kept from each reply's ``inTransaction`` and each
+    failure's kind:
+
+    - ``aborted`` keeps it: the transaction is still open on the server and
+      must be rolled back (R10);
+    - ``aborted_commit``, ``not_committed``, ``lost``, ``no_transaction`` and
+      ``no_transaction_work`` clear it, and so does any other failure of a
+      ``commit`` or ``rollback`` that RAN (R10's ``finish`` lets the
+      transaction go before it sends COMMIT or ROLLBACK, so the server ends it
+      whatever they answer: a deferred constraint refused at COMMIT among it);
+    - ``busy`` changes nothing, on any operation: the request
+      waited out its turn and never ran, so a ``commit`` answered ``busy``
+      committed nothing and the transaction is still open on the same handle;
+    - a handle carried into another binding is forgotten with its record.
+
+    A transport failure (no answer came) on ``begin``, or on any operation
+    while the record says a transaction is open, closes the handle (the
+    server rolls back an open transaction when it closes, or at the
+    binding's end or the idle sweep if the close is lost too) and forgets it
+    and its record: the next operation opens a fresh handle with
+    no transaction, so the node's view and the server's agree. ``begin``
+    then raises ``DoorError`` saying no transaction was opened; any other
+    operation raises ``DoorQueryError`` of kind ``lost``.
+    """
+
+    #: The kinds after which no transaction is open on the handle any more.
+    _ENDS_TRANSACTION = frozenset(('aborted_commit', 'not_committed', 'lost', 'no_transaction', 'no_transaction_work'))
+
+    #: The operations that end the transaction on the server whatever they answer, once they RAN.
+    _ENDING_OPS = frozenset(('commit', 'rollback'))
+
+    #: The kinds of a request that never ran: no operation answered with one ends anything.
+    #:
+    #: Each kind of ``ai.egress.doors.backend.KINDS`` as a ``commit`` or ``rollback`` answer, and whether the
+    #: transaction is still open on the server after it (R10's ``PipeConnection.finish`` lets the transaction go
+    #: before it sends COMMIT or ROLLBACK, so whatever happens from there on, it is over):
+    #:
+    #: - ``aborted_commit``, ``not_committed``, ``lost``, ``no_transaction``, ``no_transaction_work``: ended (or
+    #:   there was none);
+    #: - ``query`` (the COMMIT itself refused, a deferred constraint) and ``timeout`` (the COMMIT or ROLLBACK past
+    #:   its statement timeout): the statement ran, the transaction was let go first: ended;
+    #: - ``busy``: the request waited out its turn and never reached the backend: NOT ended;
+    #: - ``aborted``, ``generated_in_transaction``, ``overflow``, ``cursor_gone``: no commit or rollback answers
+    #:   them; were one to, it ran, and the transaction was let go first: ended.
+    #:
+    #: On any other operation only ``_ENDS_TRANSACTION`` ends it (``aborted`` keeps it: roll it back).
+    _NEVER_RAN = frozenset(('busy',))
+
+    def __init__(self, binding: Binding, *, scope: str = ''):
+        """
+        Bind the door to one binding and one scope word.
+
+        Args:
+            binding: The binding's ``correlationId``, or what reads it at each request.
+            scope: The scope word this door is bound to (``''`` for the default scope).
+
+        Raises:
+            DoorError: Not a scope word.
+        """
+        super().__init__(binding, scope=scope)
+        self._in_transaction = False
+
+    def _transaction_open(self) -> bool:
+        """Whether ``begin`` opened a transaction no commit or rollback ended."""
+        return self._in_transaction
+
+    def _forget(self) -> None:
+        """Drop the handle and the transaction it held."""
+        super()._forget()
+        self._in_transaction = False
+
+    @property
+    def in_transaction(self) -> bool:
+        """Whether a transaction is open: the door's own record of ``begin``, ended by ``commit``, ``rollback`` or ``close``."""
+        return self._in_transaction
+
+    def _call(self, op: str, *, acts_as: Optional[str] = None, **arguments: Any) -> Any:
+        """
+        One operation, keeping the door's record of the transaction from the reply (``inTransaction``) or the failure.
+
+        Args:
+            op: The operation sent.
+            acts_as: The operation the server runs it as (``begin``, ``commit`` or ``rollback`` for an ``execute``
+                of a bare transaction statement), which the record follows; ``op`` when None.
+            **arguments: Its arguments, camelCase, as the wire names them.
+
+        Raises:
+            DoorError: The transport failed: for ``begin``, saying no transaction was opened.
+            DoorRefused: The server refused the operation.
+            DoorQueryError: The database refused it, by kind; ``lost`` when the
+                transport failed while a transaction was open.
+        """
+        with self._lock:
+            # Step 1: a handle of an earlier binding is forgotten with its record, before the record is read
+            if self._handle is not None and self._opened_for != self._binding:
+                self._forget()
+            held = self._in_transaction
+            effect = acts_as or op
+            try:
+                body = super()._call(op, **arguments)
+            except DoorQueryError as e:
+                # Step 2: the database's answer: a commit or rollback that ran ends the transaction whatever it
+                # answers; a request that never ran (busy) leaves the record and the handle exactly as they were
+                if e.kind not in self._NEVER_RAN and (effect in self._ENDING_OPS or e.kind in self._ENDS_TRANSACTION):
+                    self._in_transaction = False
+                raise
+            except DoorError as e:
+                # Step 3: no answer came: on begin, or with a transaction open, the handle goes
+                if not _transport_failure(e) or not (effect == 'begin' or held):
+                    raise
+                self.close()
+                if effect == 'begin':
+                    raise DoorError(
+                        f'begin: no answer came from the doors listener ({e}). The door closed its handle, so the '
+                        'server rolls back whatever the begin opened: no transaction is open. Begin again.'
+                    ) from None
+                applied = ' (the commit may have been applied)' if effect == 'commit' else ''
+                raise DoorQueryError(
+                    f'{effect}: no answer came from the doors listener ({e}) while a transaction was open. The door '
+                    f'closed its handle, so the server rolls the transaction back if it is still open, but how it '
+                    f'ended is not known{applied}. Check what is in the database before repeating its work, then '
+                    'begin again.',
+                    'lost',
+                ) from None
+            if isinstance(body, dict) and 'inTransaction' in body:
+                self._in_transaction = bool(body['inTransaction'])
+            return body
+
+    def begin(self) -> None:
+        """
+        Open a transaction on the door's handle.
+
+        Raises:
+            DoorRefused: Past the open transactions a target may hold at once.
+            DoorError: No answer came; no transaction is open (the handle was closed).
+        """
+        self._call('begin')
+
+    def commit(self) -> None:
+        """
+        Commit the open transaction.
+
+        Raises:
+            DoorQueryError: No transaction open (``no_transaction``, or
+                ``no_transaction_work`` when work of the last one may be in the
+                database), or it was aborted and is rolled back instead
+                (``aborted_commit``); ``lost`` when no answer came (it may
+                have committed).
+        """
+        self._call('commit')
+
+    def rollback(self) -> None:
+        """
+        Roll back the open transaction.
+
+        Raises:
+            DoorQueryError: No transaction open (``no_transaction``, or
+                ``no_transaction_work`` when work of the last one may be in the
+                database); ``lost`` when no answer came.
+        """
+        self._call('rollback')
+
+
+# ==== self.database ==========================================================
+
+#: The kind of a failure naming a database cursor that is no more.
+CURSOR_GONE = 'cursor_gone'
+
+#: What every fetch after one whose rows never arrived is told, after that fetch's failure.
+_FETCH_LOST = (
+    "This cursor's last fetch did not arrive ({error}), and the database may already have moved the cursor past "
+    'its rows, which a cursor cannot go back to, so it is not read on: open the cursor again (it reads from the '
+    'first row).'
+)
+
+#: What a fetch whose page could not be decoded here is told, and every fetch after it.
+_PAGE_UNREAD = (
+    "This cursor's last page arrived but could not be read here ({error}): its rows are lost, and the database has "
+    'already moved the cursor past them, which a cursor cannot go back to, so it is not read on: open the cursor '
+    'again (it reads from the first row).'
+)
+
+
+class DatabaseCursor:
+    """
+    A query's whole result, read page by page through the door's caps (``NodeDatabase.cursor``).
+
+    One read-only transaction and one snapshot on the server from the open to
+    the close, on a connection of its own (not the door's transaction). Each
+    page is one ``cursor_fetch``, sent when the iteration asks for it::
+
+        with self.database.cursor('SELECT id, body FROM notes') as pages:
+            names = pages.columns
+            for page in pages:
+                for row in page:
+                    ...
+
+    It closes when it is read to its end, on ``close()``, when a ``with``
+    block ends, and (best effort) when it is garbage-collected. A handle the
+    server dropped under it is not reopened: the next page raises
+    ``DoorQueryError`` with kind ``cursor_gone``.
+
+    Attributes:
+        columns: The result's columns.
+    """
+
+    def __init__(self, door: 'NodeDatabase', handle: str, cursor_id: str, columns: List[str], page_rows: int):
+        """
+        Hold an open cursor; built by ``NodeDatabase.cursor``.
+
+        Args:
+            door: The door it was opened through.
+            handle: The door's handle when it opened; the cursor lives on that one alone.
+            cursor_id: The server's id for it.
+            columns: The result's columns.
+            page_rows: The most rows one page holds.
+        """
+        self._door = door
+        self._handle = handle
+        self._id = cursor_id
+        self.columns = list(columns)
+        self._page_rows = page_rows
+        # Ended: read to its end (the server closed it) or closed here
+        self._ended = False
+        # Why a failed fetch ended it, (class, words, kind): every later fetch is told so in the same class, never a
+        # silent end of the result that would read as every row received, and a memory refusal stays a
+        # DoorMemoryError, so a node that reopens on that class does so on any later fetch too
+        self._gone: Optional[Tuple[Type[DoorQueryError], str, str]] = None
+
+    def __iter__(self) -> 'DatabaseCursor':
+        """The pages, read lazily."""
+        return self
+
+    def __next__(self) -> List[Any]:
+        """
+        The next page of rows, decoded as ``read`` decodes them.
+
+        Raises:
+            StopIteration: The result is read to its end, or the cursor was closed.
+            DoorQueryError: ``cursor_gone`` (the server dropped it or its
+                handle, or a fetch's rows never arrived), ``overflow`` (one row
+                over the page's byte cap), ``cursor_gone`` too for a page this
+                process could not decode; after a failed fetch, every later
+                one raises its failure again, in the same class
+                (``DoorMemoryError`` stays one), never a silent end.
+        """
+        if self._gone is not None:
+            cls, words, kind = self._gone
+            raise cls(words, kind)
+        # A page cut short by the server's byte cap is never empty; an empty one is only the end
+        while not self._ended:
+            try:
+                body = self._door._cursor_request(
+                    'cursor_fetch', self._handle, cursorId=self._id, maxRows=self._page_rows
+                )
+            except DoorQueryError as e:
+                # busy: the fetch waited out its turn and never ran, so the cursor is open as it was;
+                # the server closed it on any other failure, and nothing is left to close here
+                if e.kind != 'busy':
+                    self._ended = True
+                    self._gone = (type(e), str(e.args[0]) if e.args else '', e.kind)
+                raise
+            except DoorError as e:
+                # The fetch's rows never arrived (the connection dropped, no answer in time): the server may have
+                # moved the cursor past them, so it is closed there, at best effort, and never read on
+                self._ended = True
+                self._gone = (
+                    DoorQueryError,
+                    _FETCH_LOST.format(error=str(e.args[0]) if e.args else 'the request failed'),
+                    CURSOR_GONE,
+                )
+                self._close_quietly()
+                raise
+            # The page is decoded before its done is taken: a page this process cannot read has lost
+            # its rows, and the server has moved the cursor past them, so the cursor ends here, closed on the server
+            # unless the page said it was the last, and every later fetch is told why: never readable again
+            try:
+                rows = _decode_value(_rows(body))
+                done = bool(body.get('done')) if isinstance(body, dict) else False
+            except Exception as e:
+                self._ended = True
+                # The error's class only: its text may quote a value of the page, which the words never carry
+                self._gone = (DoorQueryError, _PAGE_UNREAD.format(error=type(e).__name__), CURSOR_GONE)
+                if not (isinstance(body, dict) and body.get('done')):
+                    self._close_quietly()
+                cls, words, kind = self._gone
+                raise cls(words, kind) from e
+            if done:
+                self._ended = True
+            if rows:
+                return rows
+        raise StopIteration
+
+    def _close_quietly(self) -> None:
+        """Close the server's cursor after a failed fetch, at best effort (its time bound closes one never told)."""
+        try:
+            self._door._cursor_request('cursor_close', self._handle, cursorId=self._id)
+        except DoorError:
+            pass
+
+    def close(self) -> None:
+        """Close the cursor; idempotent, and never raises (the server's bound closes one it could not be told of)."""
+        if self._ended:
+            return
+        self._ended = True
+        try:
+            self._door._cursor_request('cursor_close', self._handle, cursorId=self._id)
+        except DoorError:
+            pass
+
+    def __enter__(self) -> 'DatabaseCursor':
+        """The cursor itself; the block's end closes it."""
+        return self
+
+    def __exit__(self, *exc_info: Any) -> None:
+        """Close the cursor."""
+        self.close()
+
+    def __del__(self) -> None:
+        """Close an open cursor that is garbage-collected; best effort, never raises."""
+        try:
+            if not getattr(self, '_ended', True):
+                self.close()
+        except Exception:
+            pass
+
+
+#: SQL comments, which a bare transaction statement may carry around its words.
+_SQL_COMMENT = re.compile(r'--[^\n]*|/\*.*?\*/', re.DOTALL)
+
+#: The words that end a transaction when a bare statement is one of them, by the operation it stands for.
+_ENDING_WORDS = {'commit': 'commit', 'end': 'commit', 'rollback': 'rollback', 'abort': 'rollback'}
+
+
+def transaction_statement(words: Sequence[str], count: int) -> Optional[Tuple[str, int]]:
+    """
+    The door operation a transaction-control statement stands for, and where its modes start.
+
+    The one reading of these statements, the server's (``ai.common.database.statements.transaction_verb`` and
+    ``begin_modes``, which run a statement sent through ``execute`` as the door's own operation) and the node's
+    (:meth:`NodeDatabase.execute`, which keeps its record of the transaction by it): BEGIN or START TRANSACTION,
+    with an optional WORK or TRANSACTION after BEGIN and with or without modes, is ``begin`` (SQLite's BEGIN
+    IMMEDIATE, EXCLUSIVE or DEFERRED is not); a bare COMMIT, END, ROLLBACK or ABORT, with an optional WORK or
+    TRANSACTION, is ``commit`` or ``rollback``, and any other form of them (ROLLBACK TO, AND CHAIN) is not.
+
+    Args:
+        words: The statement's first keywords, lower-cased, up to its first token that is no keyword (three are
+            enough).
+        count: How many tokens the statement has in all.
+
+    Returns:
+        ``(operation, at)``: ``at`` is the index of the first token after the operation's words, where a begin's
+        modes start (``count`` for a bare statement); None for any other statement.
+    """
+    words = tuple(words[:3])
+    if words[:2] == ('start', 'transaction'):
+        return 'begin', 2
+    operation = 'begin' if words[:1] == ('begin',) else _ENDING_WORDS.get(words[0]) if words else None
+    if operation is None:
+        return None
+    at = 2 if words[1:2] in (('work',), ('transaction',)) else 1
+    if operation == 'begin':
+        return None if words[at : at + 1] in (('immediate',), ('exclusive',), ('deferred',)) else ('begin', at)
+    return (operation, at) if at == count else None
+
+
+def _transaction_statement(sql: str) -> Optional[str]:
+    """
+    The door operation the server runs a statement sent through ``execute`` as: ``begin``, ``commit`` or ``rollback``.
+
+    The text's words, its comments and a closing semicolon left out, read by :func:`transaction_statement`.
+
+    Returns:
+        The operation, or None for any other statement.
+    """
+    if not isinstance(sql, str):
+        return None
+    words = _SQL_COMMENT.sub(' ', sql).strip().rstrip(';').lower().split()
+    found = transaction_statement(words, len(words))
+    return found[0] if found is not None else None
+
+
+class NodeDatabase(_TransactionDoor):
+    """
+    ``self.database``: SQL on the database of the scope the server resolves for the binding (R7).
+
+    Placeholders are ``$1..$n`` on both dialects (the server rewrites them for
+    SQLite). Parameters and rows carry ``bytes``, ``Decimal``, ``datetime``,
+    ``date`` and ``time`` both ways::
+
+        self.database.execute('INSERT INTO notes (id, body) VALUES ($1, $2)', [7, 'hi'])
+        rows = self.database.read('SELECT body FROM notes WHERE id = $1', [7])['rows']
+
+        self.database.begin()
+        try:
+            self.database.execute('UPDATE accounts SET n = n - 1 WHERE id = $1', [1])
+            self.database.commit()
+        except Exception:
+            self.database.rollback()
+            raise
+
+    ``execute`` runs in the open transaction, or as a unit of its own,
+    committed on success and rolled back on failure. ``read`` runs read-only,
+    in a savepoint of the open transaction (seeing its writes) or a
+    transaction of its own. ``team``, ``org``, ``at(word)`` and
+    ``scope(word)`` are this binding's door to another scope's database.
+    """
+
+    _DOOR = 'database'
+    _PREFIX = 'gw.db'
+
+    @staticmethod
+    def _result(body: Any) -> Dict[str, Any]:
+        """A statement's reply as the node gets it: ``{columns, rows, affected_rows}``, the rows decoded."""
+        body = body or {}
+        return {
+            'columns': list(body.get('columns') or []),
+            'rows': _decode_value(list(body.get('rows') or [])),
+            'affected_rows': int(body.get('affectedRows') or 0),
+        }
+
+    @staticmethod
+    def _params(params: Optional[Iterable[Any]]) -> List[Any]:
+        """A statement's parameters as the wire carries them, ``[]`` for none."""
+        return [] if params is None else _encode_value(list(params))
+
+    def dialect(self) -> str:
+        """
+        The scope's database dialect, opening the handle when it is not open.
+
+        Returns:
+            ``'postgresql'`` or ``'sqlite'``.
+        """
+        with self._lock:
+            self._open()
+            return self._dialect
+
+    def begin(
+        self,
+        isolation: Optional[str] = None,
+        read_only: Optional[bool] = None,
+        deferrable: Optional[bool] = None,
+    ) -> None:
+        """
+        Open a transaction on the door's handle, in the modes named.
+
+        Args:
+            isolation: ``'read committed'``, ``'repeatable read'`` or
+                ``'serializable'`` (``'read uncommitted'`` runs as read
+                committed on PostgreSQL); None: the database's default. SQLite
+                takes any, and every SQLite transaction runs serializable.
+            read_only: True for a READ ONLY transaction; None or False: read-write. Refused on SQLite.
+            deferrable: True for DEFERRABLE (PostgreSQL acts on it only in a
+                serializable read-only transaction). Refused on SQLite.
+
+        Raises:
+            DoorRefused: Past the open transactions a target may hold at once; a mode the database has not, or an
+                argument of the wrong shape (nothing begun).
+            DoorError: No answer came; no transaction is open (the handle was closed).
+        """
+        modes = {'isolation': isolation, 'readOnly': read_only, 'deferrable': deferrable}
+        self._call('begin', **{name: value for name, value in modes.items() if value is not None})
+
+    def execute(
+        self,
+        sql: str,
+        params: Optional[List[Any]] = None,
+        *,
+        row_mode: str = 'object',
+        max_rows: int = 25000,
+        timeout: float = 300,
+    ) -> Dict[str, Any]:
+        """
+        Run one statement: in the open transaction, or as a unit of its own.
+
+        A statement starting with ``CREATE``, ``ALTER`` or ``DROP`` drops the
+        server's schema cache. A bare ``BEGIN``, ``COMMIT`` or ``ROLLBACK`` (or
+        ``START TRANSACTION``, ``END``, ``ABORT``) is the server's own begin,
+        commit or rollback, and the door keeps its record of the transaction as
+        for :meth:`begin`, :meth:`commit` and :meth:`rollback`.
+
+        Args:
+            sql: The statement, with ``$1..$n`` placeholders.
+            params: Its values, in placeholder order.
+            row_mode: ``'object'`` for rows as ``{column: value}``, ``'array'``
+                for rows as lists.
+            max_rows: The most rows the result may hold (25,000 at most).
+            timeout: The statement's timeout in seconds (300 at most).
+
+        Returns:
+            ``{columns: [str], rows: [...], affected_rows: int}``.
+
+        Raises:
+            DoorRefused: The scope or its target was refused.
+            DoorQueryError: The database refused the statement, or the result
+                was over ``max_rows`` or 64 MiB (``overflow``) or the statement
+                over its timeout (``timeout``); a unit of its own is rolled back.
+        """
+        body = self._call(
+            'execute',
+            acts_as=_transaction_statement(sql),
+            sql=sql,
+            params=self._params(params),
+            rowMode=row_mode,
+            maxRows=int(max_rows),
+            timeout=timeout,
+        )
+        return self._result(body)
+
+    def read(
+        self,
+        sql: str,
+        params: Optional[List[Any]] = None,
+        *,
+        max_rows: int = 250,
+        timeout: float = 30,
+        generated: bool = False,
+        row_mode: str = 'object',
+    ) -> Dict[str, Any]:
+        """
+        Run one statement read-only, with a statement timeout.
+
+        Inside an open transaction it runs in a savepoint and sees the
+        transaction's writes.
+
+        Args:
+            sql: The statement, with ``$1..$n`` placeholders.
+            params: Its values, in placeholder order.
+            max_rows: The most rows the result may hold.
+            timeout: The statement's timeout in seconds (300 at most).
+            generated: The statement was generated (by a model): refused while
+                a transaction is open.
+            row_mode: ``'object'`` for rows as ``{column: value}``, ``'array'``
+                for rows as lists.
+
+        Returns:
+            ``{columns: [str], rows: [...], affected_rows: int}``.
+
+        Raises:
+            DoorRefused: The scope or its target was refused.
+            DoorQueryError: The database refused the statement; a generated
+                one inside a transaction (``generated_in_transaction``); an
+                overflow or a timeout.
+        """
+        body = self._call(
+            'read',
+            sql=sql,
+            params=self._params(params),
+            rowMode=row_mode,
+            maxRows=int(max_rows),
+            timeout=timeout,
+            generated=bool(generated),
+        )
+        return self._result(body)
+
+    def cursor(
+        self,
+        sql: str,
+        params: Optional[List[Any]] = None,
+        *,
+        generated: bool = False,
+        row_mode: str = 'object',
+        timeout: float = 30,
+        page_rows: int = 25000,
+    ) -> DatabaseCursor:
+        """
+        Open a cursor that reads a query's whole result, page by page, through the door's caps.
+
+        The query runs read-only in one transaction and one snapshot of its
+        own, opened now, on a connection apart from the door's transaction
+        (it does not see that transaction's uncommitted writes). Each page is
+        one request, sent as the iteration reaches it; a page holds at most
+        ``page_rows`` rows (25,000 at most) and stays under the reply's byte
+        cap, the rows it could not carry starting the next page. The server
+        closes a cursor 600 s after its open, and holds one per handle; an
+        open cursor counts against the transactions its database may hold at
+        once.
+
+        Args:
+            sql: The query, with ``$1..$n`` placeholders.
+            params: Its values, in placeholder order.
+            generated: The query was generated (by a model): refused while a
+                transaction is open.
+            row_mode: ``'object'`` for rows as ``{column: value}``, ``'array'``
+                for rows as lists.
+            timeout: The statement timeout of the open and of every page, in
+                seconds (300 at most).
+            page_rows: The most rows one page holds.
+
+        Returns:
+            The cursor: iterate it for pages (lists of rows); ``columns``
+            names the result's columns.
+
+        Raises:
+            ValueError: ``page_rows`` is not a positive whole number.
+            DoorRefused: The handle already holds a cursor, or the database
+                its most transactions and cursors.
+            DoorQueryError: The database refused the query, it returns no
+                rows, or it is generated inside a transaction
+                (``generated_in_transaction``).
+        """
+        if isinstance(page_rows, bool) or not isinstance(page_rows, int) or page_rows < 1:
+            raise ValueError('page_rows must be a positive whole number')
+        with self._lock:
+            body = (
+                self._call(
+                    'cursor_open',
+                    sql=sql,
+                    params=self._params(params),
+                    generated=bool(generated),
+                    rowMode=row_mode,
+                    timeout=timeout,
+                )
+                or {}
+            )
+            cursor_id = body.get('cursorId')
+            if not cursor_id or self._handle is None:
+                raise DoorError('cursor_open: the server answered no cursor')
+            return DatabaseCursor(self, self._handle, str(cursor_id), list(body.get('columns') or []), page_rows)
+
+    def _cursor_request(self, op: str, handle: str, **arguments: Any) -> Dict[str, Any]:
+        """
+        One request of a cursor, on the handle it was opened on and no other.
+
+        A cursor's transaction lives on the server under that handle: a
+        handle this door forgot or replaced (a new binding, a close), or one
+        the server says is gone, takes the cursor with it, and no new handle
+        is opened for it. The door's own record of the handle is left as it
+        is, so its next operation meets the gone handle itself (and is told
+        when a transaction went with it).
+
+        Args:
+            op: ``cursor_fetch`` or ``cursor_close``.
+            handle: The cursor's handle.
+            **arguments: The request's arguments.
+
+        Returns:
+            The reply body, every page of it.
+
+        Raises:
+            DoorQueryError: ``cursor_gone`` for its handle gone; the server's own failures as they come.
+            DoorError: The transport failed.
+        """
+        with self._lock:
+            if self._handle != handle or self._opened_for != self._binding:
+                raise DoorQueryError(
+                    "This cursor's handle is closed or was replaced, and the cursor with it. Open a new one.",
+                    CURSOR_GONE,
+                )
+            try:
+                body, _ = _gateway_request(
+                    f'{self._PREFIX}.{op}', {'correlationId': self._binding, 'handle': handle, **arguments}
+                )
+            except DoorRefused as e:
+                if not _handle_gone(e):
+                    raise
+                raise DoorQueryError(
+                    "This cursor's handle is gone on the server, and the cursor with it. Open a new one.",
+                    CURSOR_GONE,
+                ) from None
+            return body if isinstance(body, dict) else {}
+
+    def explain(self, sql: str, *, generated: bool = False) -> Dict[str, Any]:
+        """
+        Check a statement without running it.
+
+        Args:
+            sql: The statement.
+            generated: The statement was generated: refused while a
+                transaction is open.
+
+        Returns:
+            ``{valid: bool, error: str | None}``.
+
+        Raises:
+            DoorQueryError: A generated statement inside a transaction (``generated_in_transaction``).
+        """
+        body = self._call('explain', sql=sql, generated=bool(generated)) or {}
+        return {'valid': bool(body.get('valid')), 'error': body.get('error')}
+
+    def schema(self, tables: Optional[List[str]] = None, *, refresh: bool = False) -> Dict[str, Any]:
+        """
+        Describe the scope's tables, from the server's cache (60 s) unless ``refresh``.
+
+        Args:
+            tables: The tables to describe; None for all.
+            refresh: Drop the cache first.
+
+        Returns:
+            ``{tables: {name: [{name, type, nullable}]}, primary_key: {name: [column]},
+            foreign_keys: {name: [{columns, referred_table, referred_columns}]}}``.
+        """
+        body = self._call('schema', tables=None if tables is None else list(tables), refresh=bool(refresh)) or {}
+        return {
+            'tables': dict(body.get('tables') or {}),
+            'primary_key': dict(body.get('primary_key') or {}),
+            'foreign_keys': dict(body.get('foreign_keys') or {}),
+        }
+
+
+# ==== self.vector ============================================================
+
+
+def _object_ids(object_ids: Iterable[str]) -> List[str]:
+    """
+    A list of object ids as the wire carries it.
+
+    Raises:
+        DoorError: One string instead of a list of them.
+    """
+    if isinstance(object_ids, str):
+        raise DoorError('object_ids is a list of object ids, not one string')
+    return [str(object_id) for object_id in object_ids]
+
+
+def _chunk_out(chunk: Dict[str, Any]) -> Dict[str, Any]:
+    """A chunk as the wire carries it: its embedding packed."""
+    chunk = dict(chunk)
+    if chunk.get('embedding') is not None:
+        chunk['embedding'] = _pack_embedding(chunk['embedding'])
+    return chunk
+
+
+def _chunk_in(chunk: Any) -> Any:
+    """A chunk as the node gets it: its embedding a list of floats."""
+    if isinstance(chunk, dict) and 'embedding' in chunk:
+        chunk = dict(chunk)
+        chunk['embedding'] = _unpack_embedding(chunk['embedding'])
+    return chunk
+
+
+class NodeVector(_TransactionDoor):
+    """
+    ``self.vector``: the vector collections of the scope the server resolves for the binding (R7).
+
+    A chunk is ``{objectId, chunkId, content, embedding, parent, nodeId,
+    permissionId, isTable, tableId}``; its embedding is a list of floats (a
+    numpy array is taken on input). A ``filter`` is a ``DocFilter`` as JSON
+    (its ``to_dict`` shape)::
+
+        self.vector.ensure('docs', dims=384, model='minilm')
+        self.vector.upsert('docs', chunks)
+        hits = self.vector.search('docs', embedding, limit=5)
+
+    The calls that return chunks (``search``, ``keyword``, ``get``) leave each
+    chunk's embedding out unless ``with_embeddings=True`` asks for it:
+    the reply's 64 MiB cap is spent on what the node reads.
+
+    Every operation is a transaction of its own, unless ``begin`` opened one
+    (an upsert sliced into several calls): then the operations run in it
+    until ``commit`` or ``rollback``, with the database door's rules for its
+    record (``in_transaction``) and a lost answer.
+
+    ``team``, ``org``, ``at(word)`` and ``scope(word)`` are this binding's
+    door to another scope's collections.
+    """
+
+    _DOOR = 'vector'
+    _PREFIX = 'gw.vec'
+
+    def ensure(
+        self,
+        collection: str,
+        *,
+        dims: int,
+        metric: str = 'cosine',
+        model: str = '',
+        index: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """
+        Create a collection unless it exists.
+
+        Args:
+            collection: The collection.
+            dims: The embeddings' dimensions.
+            metric: The distance metric.
+            model: The embedding model's name.
+            index: The index's parameters, ``{m, ef_construction}``.
+
+        Returns:
+            ``{created, dims, metric, model}``.
+
+        Raises:
+            DoorRefused: The collection exists with other dims or another model.
+        """
+        return self._call('ensure', collection=collection, dims=int(dims), metric=metric, model=model, index=index)
+
+    def info(self, collection: str, *, count: bool = False) -> Dict[str, Any]:
+        """
+        Describe a collection.
+
+        Args:
+            collection: The collection.
+            count: Also count its rows (``COUNT(*)``, the control row and
+                soft-deleted rows included); the count costs a scan, so it is
+                asked for, never sent by default.
+
+        Returns:
+            The body as the server answers it: ``{exists, dims, model, setupRows}``, and ``count`` when asked for.
+        """
+        return self._call('info', collection=collection, count=bool(count))
+
+    def upsert(self, collection: str, chunks: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """
+        Write chunks, replacing every chunk of each ``objectId`` they name (as ``addChunks`` does).
+
+        Args:
+            collection: The collection.
+            chunks: The chunks, each with its embedding.
+
+        Returns:
+            ``{written}``.
+        """
+        return self._call('upsert', collection=collection, chunks=[_chunk_out(chunk) for chunk in chunks])
+
+    def search(
+        self,
+        collection: str,
+        embedding: Iterable[float],
+        *,
+        limit: int = 10,
+        filter: Optional[Dict[str, Any]] = None,
+        min_score: Optional[float] = None,
+        ef_search: Optional[int] = None,
+        metric: Optional[str] = None,
+        exact_retry_below: Optional[float] = None,
+        with_embeddings: bool = False,
+    ) -> List[Dict[str, Any]]:
+        """
+        The chunks nearest an embedding.
+
+        Args:
+            collection: The collection.
+            embedding: The query embedding.
+            limit: The most chunks returned; None for every one within the door's caps.
+            filter: A ``DocFilter`` as JSON (``model_dump(mode='json')``, None values kept).
+            min_score: The lowest score returned.
+            ef_search: The index's search breadth.
+            metric: ``cosine``, ``l2`` or ``inner_product`` for this call; None for the collection's own.
+            exact_retry_below: When no chunk scores at or above it, the search is retried exactly,
+                without the index (``rocketride_vector``'s retry); None for no retry.
+            with_embeddings: Return each chunk's embedding too (left out by default).
+
+        Returns:
+            The chunks, each with its ``score``.
+        """
+        body = self._call(
+            'search',
+            collection=collection,
+            embedding=_pack_embedding(embedding),
+            limit=_limit(limit),
+            filter=filter,
+            minScore=min_score,
+            efSearch=ef_search,
+            metric=metric,
+            exactRetryBelow=exact_retry_below,
+            withEmbeddings=bool(with_embeddings),
+        )
+        return [_chunk_in(chunk) for chunk in _rows(body)]
+
+    def keyword(
+        self,
+        collection: str,
+        text: str,
+        *,
+        limit: Optional[int] = 10,
+        filter: Optional[Dict[str, Any]] = None,
+        offset: Optional[int] = 0,
+        with_embeddings: bool = False,
+    ) -> List[Dict[str, Any]]:
+        """
+        The chunks whose content matches a text.
+
+        Args:
+            collection: The collection.
+            text: The words to match.
+            limit: The most chunks returned; None for every one within the door's caps.
+            filter: A ``DocFilter`` as JSON.
+            offset: The matches skipped first, in a stable order (objectId, chunkId, id), so a match
+                larger than one result is read in pages; None is 0.
+            with_embeddings: Return each chunk's embedding too (left out by default).
+
+        Returns:
+            The chunks.
+        """
+        body = self._call(
+            'keyword',
+            collection=collection,
+            text=text,
+            limit=_limit(limit),
+            filter=filter,
+            offset=_offset(offset),
+            withEmbeddings=bool(with_embeddings),
+        )
+        return [_chunk_in(chunk) for chunk in _rows(body)]
+
+    def get(
+        self,
+        collection: str,
+        *,
+        filter: Optional[Dict[str, Any]] = None,
+        limit: Optional[int] = 100,
+        offset: Optional[int] = 0,
+        with_embeddings: bool = False,
+    ) -> List[Dict[str, Any]]:
+        """
+        The chunks a filter selects, a page at a time.
+
+        Args:
+            collection: The collection.
+            filter: A ``DocFilter`` as JSON; None for every chunk.
+            limit: The most chunks returned.
+            offset: The chunks skipped first; None is 0, as ``rocketride_vector`` took it.
+            with_embeddings: Return each chunk's embedding too (left out by default).
+
+        Returns:
+            The chunks.
+        """
+        body = self._call(
+            'get',
+            collection=collection,
+            filter=filter,
+            limit=_limit(limit),
+            offset=_offset(offset),
+            withEmbeddings=bool(with_embeddings),
+        )
+        return [_chunk_in(chunk) for chunk in _rows(body)]
+
+    def delete(self, collection: str, object_ids: List[str]) -> Dict[str, Any]:
+        """
+        Remove every chunk of the objects named.
+
+        Returns:
+            ``{deleted}``.
+        """
+        return self._call('delete', collection=collection, objectIds=_object_ids(object_ids))
+
+    def set_deleted(self, collection: str, object_ids: List[str], deleted: bool) -> Dict[str, Any]:
+        """
+        Mark the objects named deleted, or not.
+
+        Returns:
+            ``{updated}``.
+        """
+        return self._call(
+            'set_deleted', collection=collection, objectIds=_object_ids(object_ids), deleted=bool(deleted)
+        )
+
+    def list(
+        self,
+        collection: str,
+        *,
+        parent: Optional[str] = None,
+        deleted: bool = False,
+        offset: Optional[int] = 0,
+        limit: int = 100,
+    ) -> Dict[str, Any]:
+        """
+        The collection's objects, a page at a time.
+
+        Args:
+            collection: The collection.
+            parent: Only the objects under this parent; None for all.
+            deleted: List the objects marked deleted instead.
+            offset: The objects skipped first; None is 0.
+            limit: The most objects returned.
+
+        Returns:
+            ``{items: [{objectId, parent, chunks}], total}``.
+        """
+        return self._call(
+            'list',
+            collection=collection,
+            parent=parent,
+            deleted=bool(deleted),
+            offset=_offset(offset),
+            limit=int(limit),
+        )
+
+    def paths(
+        self, collection: str, *, parent: Optional[str] = None, offset: Optional[int] = 0, limit: int = 1000
+    ) -> Dict[str, Any]:
+        """
+        One object per parent path, a page at a time.
+
+        Args:
+            collection: The collection.
+            parent: Only the paths under this parent; None for all.
+            offset: The paths skipped first; None is 0.
+            limit: The most paths returned.
+
+        Returns:
+            ``{parent: objectId}`` (a null parent keyed ``''``): the server's ``paths`` map itself,
+            never the reply around it.
+        """
+        body = self._call('paths', collection=collection, parent=parent, offset=_offset(offset), limit=int(limit))
+        return dict((body or {}).get('paths') or {})
+
+    def render(self, collection: str, object_id: str) -> str:
+        """
+        An object's content, as ``rocketride_vector`` rendered it.
+
+        Args:
+            collection: The collection.
+            object_id: The object.
+
+        Returns:
+            Its content: its chunks' content in chunk order, as one text.
+        """
+        # The text comes in pages counted in characters, which never split one (a byte offset could fall
+        # inside a multi-byte character): read every page, as the node's render read the whole object
+        parts: List[str] = []
+        offset: Optional[int] = 0
+        while offset is not None:
+            body = self._call('render', collection=collection, objectId=object_id, offset=offset) or {}
+            parts.append(str(body.get('text') or ''))
+            following = body.get('next')
+            if following is not None and (not isinstance(following, int) or following <= offset):
+                raise DoorError('render: the server answered a page that does not move forward')
+            offset = following
+        return ''.join(parts)
+
+    def drop(self, collection: str) -> None:
+        """Remove a collection and every chunk in it."""
+        self._call('drop', collection=collection)
+
+
+def _limit(limit: Optional[int]) -> Optional[int]:
+    """A vector call's limit on the wire: None for every row within the door's caps, as rocketride_vector took it."""
+    return None if limit is None else int(limit)
+
+
+def _offset(offset: Optional[int]) -> int:
+    """A vector call's offset on the wire: None is 0, as rocketride_vector took it."""
+    return 0 if offset is None else int(offset)
+
+
+# ==== self.graph =============================================================
+
+
+class NodeGraph(_HandleDoor):
+    """
+    ``self.graph``: Cypher on the graphs of the scope the server resolves for the binding (R7).
+
+    Each ``query`` is one transaction; there is no ``begin``. Parameters and
+    rows carry the same values as the database door's. On a server without
+    Postgres and Apache AGE every call raises ``DoorRefused``::
+
+        self.graph.ensure('rocketride')
+        rows = self.graph.query('MATCH (n:Doc {id: $id}) RETURN n', {'id': 7})['rows']
+
+    ``team``, ``org``, ``at(word)`` and ``scope(word)`` are this binding's
+    door to another scope's graphs.
+
+    A reply may carry ``warnings`` (the database's AGE version has no Cypher
+    rules of its own): each is given to the pipeline through rocketlib's
+    ``warning()``, once per door, as ``rocketride_graph`` gave it.
+    """
+
+    _DOOR = 'graph'
+    _PREFIX = 'gw.graph'
+
+    def __init__(self, binding: Binding, *, scope: str = ''):
+        """
+        Bind the door to one binding and one scope word.
+
+        Args:
+            binding: The binding's ``correlationId``, or what reads it at each request.
+            scope: The scope word this door is bound to (``''`` for the default scope).
+
+        Raises:
+            DoorError: Not a scope word.
+        """
+        super().__init__(binding, scope=scope)
+        # The warnings this door has given the pipeline already
+        self._warned: set = set()
+
+    def _call(self, op: str, **arguments: Any) -> Any:
+        """One operation; the reply's ``warnings`` go to the pipeline, each once per door."""
+        with self._lock:
+            body = super()._call(op, **arguments)
+            warnings = body.get('warnings') if isinstance(body, dict) else None
+            for text in warnings if isinstance(warnings, list) else []:
+                text = str(text)
+                if text not in self._warned:
+                    self._warned.add(text)
+                    _warning(text)
+            return body
+
+    def graphs(self) -> List[str]:
+        """The scope's graphs, by name (the reply's ``graphs``)."""
+        body = self._call('graphs')
+        return [str(name) for name in ((body or {}).get('graphs') or [])]
+
+    def ensure(self, graph: str) -> Dict[str, Any]:
+        """
+        Create a graph unless it exists.
+
+        Returns:
+            ``{created}``.
+        """
+        return self._call('ensure', graph=graph)
+
+    def query(
+        self,
+        cypher: str,
+        params: Optional[Dict[str, Any]] = None,
+        *,
+        graph: str = 'rocketride',
+        read_only: bool = True,
+        max_rows: int = 1000,
+        timeout: float = 30,
+    ) -> Dict[str, Any]:
+        """
+        Run one Cypher query, in a transaction of its own.
+
+        Args:
+            cypher: The query, with ``$name`` parameters.
+            params: Its values, by name.
+            graph: The graph.
+            read_only: Refuse a query that writes.
+            max_rows: The most rows the result may hold: a read is cut there,
+                a write over it fails before its commit.
+            timeout: The query's timeout in seconds.
+
+        Returns:
+            ``{columns, rows, more}``, the rows decoded; ``more`` is true when
+            a read was cut at ``max_rows``.
+
+        Raises:
+            DoorRefused: No graph door on this server, or the scope was refused.
+            DoorQueryError: The database refused the query, or its bound did.
+        """
+        body = (
+            self._call(
+                'query',
+                cypher=cypher,
+                params=_encode_value(dict(params or {})),
+                graph=graph,
+                readOnly=bool(read_only),
+                maxRows=int(max_rows),
+                timeout=timeout,
+            )
+            or {}
+        )
+        return {
+            'columns': list(body.get('columns') or []),
+            'rows': _decode_value(list(body.get('rows') or [])),
+            'more': bool(body.get('more')),
+        }
+
+    def explain(self, cypher: str, *, graph: str = 'rocketride') -> Dict[str, Any]:
+        """
+        Check a query without running it.
+
+        Returns:
+            ``{valid, error}``.
+        """
+        body = self._call('explain', cypher=cypher, graph=graph) or {}
+        return {'valid': bool(body.get('valid')), 'error': body.get('error')}
+
+    def schema(self, graph: str = 'rocketride', *, refresh: bool = False) -> Dict[str, Any]:
+        """
+        Describe a graph's labels and their property types.
+
+        Returns:
+            ``{nodes, edges}``.
+        """
+        return self._call('schema', graph=graph, refresh=bool(refresh))
+
+    def info(self) -> Dict[str, Any]:
+        """
+        The graph engine.
+
+        Returns:
+            ``{engine: 'age', version}``.
+        """
+        return self._call('info')

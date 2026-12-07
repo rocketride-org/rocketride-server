@@ -281,11 +281,12 @@ def test_a_named_team_is_reached_by_its_members_only(probe):
 
 
 @pytest.mark.parametrize(
-    'word', ['@spec', '@public', '@user', '=team/dev', '=user/dave', 'team', '@team/x', '@', '@me/../x']
+    'word', ['@spec', '@public', '@user', '=team/ops', '=user/dave', 'team', '@team/x', '@', '@me/../x']
 )
 def test_a_scope_that_is_no_scope_word_reaches_nothing(probe, word):
-    """A word that is no scope word is refused on both doors, storing and writing nothing."""
-    # One write through each door with the word; both refused, nothing stored or written
+    """A word that is no scope word, or a team Carol is no member of, is refused on both doors, storing nothing."""
+    # One write through each door with the word; both refused, nothing stored or written (=team/ops is a scope
+    # word the server refuses: Carol is in dev only)
     server, play = probe
     reports = play(
         [
@@ -458,7 +459,7 @@ ESCAPES = (
     '//double.txt',
     './dot.txt',
     '=user/carol/escape.txt',
-    '=team/dev/escape.txt',
+    '=team/ops/escape.txt',
     '=org/org-a/escape.txt',
     '=control/x/escape.txt',
     '@public/escape.txt',

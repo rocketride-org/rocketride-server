@@ -301,6 +301,23 @@ AUTH_SASL_FINAL = 12
 #: The one SASL mechanism the lane speaks
 SCRAM_SHA_256 = 'SCRAM-SHA-256'
 
+#: The same with channel binding (RFC 5802 §6), type tls-server-end-point (RFC 5929 §4): spoken only when a
+#: caller asks for channel binding (:func:`_authenticate`'s ``channel_binding``); the lane's own logins never do
+SCRAM_SHA_256_PLUS = 'SCRAM-SHA-256-PLUS'
+
+#: libpq's channel_binding values: ``disable`` (the gs2 header ``n,,``), ``prefer`` (PLUS when the server offers
+#: it over TLS, else ``y,,`` over TLS and ``n,,`` without), ``require`` (PLUS or the login is refused)
+CHANNEL_BINDINGS = ('disable', 'prefer', 'require')
+
+#: What a login with channel_binding=require is told when the server offers no SCRAM-SHA-256-PLUS over TLS, or
+#: authenticates without it (libpq's "channel binding required, but server authenticated client without channel
+#: binding")
+CHANNEL_BINDING_REQUIRED = 'channel binding is required, but the server did not authenticate with it'
+
+#: What a login is told when the server's certificate is signed with an algorithm tls-server-end-point names no
+#: hash for (Ed25519, Ed448): libpq refuses the same ("could not find digest for NID")
+CHANNEL_BINDING_NO_HASH = "the server's certificate is signed with an algorithm channel binding has no hash for"
+
 #: The server-error values RFC 5802 defines for SCRAM's ``e=`` attribute, the only ones logged as sent
 _SCRAM_ERRORS = frozenset(
     (
@@ -1113,9 +1130,17 @@ async def _authenticate(
     upstream: Upstream,
     scrubbed: List[str],
     derive: Callable[[bytes, bytes, int], Awaitable[bytes]],
+    *,
+    channel_binding: str = 'disable',
+    allowed: Optional[Callable[[str], None]] = None,
 ) -> None:
     """
     Log in to the database as its client, with the connection's user and password.
+
+    The lane's own logins pass neither keyword: no channel binding (gs2
+    header ``n,,``) and every method it speaks. The doors' PostgreSQL gate
+    (``ai.egress.doors.pg_gate``) passes the DSN's ``channel_binding`` and
+    ``require_auth``, read as libpq reads them.
 
     Args:
         reader: The database's stream, read side.
@@ -1123,6 +1148,16 @@ async def _authenticate(
         upstream: The upstream: its user and password.
         scrubbed: The secrets to keep out of the log.
         derive: SCRAM's PBKDF2 (``(password, salt, rounds) -> salted``), bounded by the terminator.
+        channel_binding: One of :data:`CHANNEL_BINDINGS`. ``prefer`` and
+            ``require`` speak :data:`SCRAM_SHA_256_PLUS` with
+            tls-server-end-point when the server offers it over TLS;
+            ``require`` refuses (:data:`CHANNEL_BINDING_REQUIRED`) a server
+            that offers none, or that asks for a password or MD5, or ends the
+            login with no SCRAM-SHA-256-PLUS exchange, nothing sent.
+        allowed: Called with the method the database asks for (``password``,
+            ``md5`` or ``scram-sha-256``) before anything is answered, and with
+            ``none`` at an ``AuthenticationOk`` that came with no method
+            answered; it raises to refuse that method (libpq's require_auth).
 
     Raises:
         LoginRefused: ``no_password`` (:data:`NO_PASSWORD`) when the
@@ -1133,9 +1168,12 @@ async def _authenticate(
             logged only; ``28000`` for a method the lane does not speak, a
             switch to another method once SCRAM has started, or a
             database that failed SCRAM's proof; ``08P01``/``08006`` when it
-            broke the protocol or closed.
+            broke the protocol or closed; ``28000`` for channel binding
+            required and not done, or a method ``allowed`` refuses.
     """
     scram: Optional[_Scram] = None
+    # Whether a password or its MD5 answer went out: then an AuthenticationOk is that method's, never "none"
+    answered = False
     while True:
         # Step 1: the database's next authentication request
         kind, body = await _upstream_message(reader)
@@ -1151,7 +1189,18 @@ async def _authenticate(
         if code == AUTH_OK:
             if scram is not None and not scram.verified:
                 raise _Fail('28000', 'the database ended SCRAM before proving it holds the password')
+            if channel_binding == 'require' and (scram is None or not scram.bound):
+                raise _Fail('28000', CHANNEL_BINDING_REQUIRED)
+            if allowed is not None and scram is None and not answered:
+                allowed('none')
             return
+        if allowed is not None and scram is None:
+            method = {AUTH_CLEARTEXT: 'password', AUTH_MD5: 'md5', AUTH_SASL: 'scram-sha-256'}.get(code)
+            if method is not None:
+                allowed(method)
+        if channel_binding == 'require' and code in (AUTH_CLEARTEXT, AUTH_MD5):
+            # A password or its hash never leaves where the binding was required: refused with nothing sent
+            raise _Fail('28000', CHANNEL_BINDING_REQUIRED)
         if scram is not None and code not in (AUTH_SASL_CONTINUE, AUTH_SASL_FINAL):
             # Once SCRAM has started, only its own continuation and final are
             # answered: a switch to another method gets nothing written, so no
@@ -1170,12 +1219,12 @@ async def _authenticate(
             raise LoginRefused('no_password', NO_PASSWORD)
         if code == AUTH_CLEARTEXT:
             writer.write(_message(b'p', upstream.password.encode('utf-8') + b'\x00'))
+            answered = True
         elif code == AUTH_MD5 and len(data) == 4:
             writer.write(_message(b'p', _md5_response(upstream.user, upstream.password, data)))
+            answered = True
         elif code == AUTH_SASL and scram is None:
-            if SCRAM_SHA_256.encode('ascii') not in data.split(b'\x00'):
-                raise _Fail('28000', 'the database offers no SASL mechanism the login lane speaks')
-            scram = _Scram(upstream.password)
+            scram = _choose_scram(writer, upstream, data.split(b'\x00'), channel_binding)
             writer.write(_message(b'p', scram.initial_response()))
         elif code == AUTH_SASL_CONTINUE and scram is not None:
             writer.write(_message(b'p', await scram.final_response(data, derive)))
@@ -1191,6 +1240,75 @@ async def _authenticate(
             )
             raise _Fail('28000', 'the database asks for an authentication method the login lane does not speak')
         await writer.drain()
+
+
+def _choose_scram(
+    writer: asyncio.StreamWriter, upstream: Upstream, mechanisms: List[bytes], channel_binding: str
+) -> '_Scram':
+    """
+    The SCRAM exchange to start for the database's mechanisms, as libpq chooses it (pg_SASL_init).
+
+    Args:
+        writer: The database's stream (its TLS object, when it has one, gives the certificate bound to).
+        upstream: The upstream: its password; its host for the log.
+        mechanisms: The mechanisms the AuthenticationSASL request names.
+        channel_binding: One of :data:`CHANNEL_BINDINGS`.
+
+    Returns:
+        The exchange: SCRAM-SHA-256-PLUS when binding is asked for (``prefer``
+        or ``require``), the hop is TLS and the server offers it; else
+        SCRAM-SHA-256, with ``y,,`` over TLS when binding was asked for and
+        ``n,,`` otherwise.
+
+    Raises:
+        _Fail: ``28000`` when no mechanism the client may use is offered
+            (:data:`CHANNEL_BINDING_REQUIRED` under ``require``), or the
+            certificate's signature names no hash (:data:`CHANNEL_BINDING_NO_HASH`).
+    """
+    tls = writer.get_extra_info('ssl_object')
+    wants = channel_binding != 'disable' and tls is not None
+    if wants and SCRAM_SHA_256_PLUS.encode('ascii') in mechanisms:
+        return _Scram(upstream.password, binding=tls_server_end_point(tls.getpeercert(binary_form=True) or b''))
+    if channel_binding == 'require':
+        raise _Fail('28000', CHANNEL_BINDING_REQUIRED)
+    if SCRAM_SHA_256.encode('ascii') not in mechanisms:
+        raise _Fail('28000', 'the database offers no SASL mechanism the login lane speaks')
+    return _Scram(upstream.password, supported=wants)
+
+
+def tls_server_end_point(certificate: bytes) -> bytes:
+    """
+    The tls-server-end-point channel binding data of a server certificate (RFC 5929 §4.1).
+
+    The hash of the certificate's DER with its signature's own hash
+    function, SHA-256 where that is MD5 or SHA-1, as libpq and the server
+    compute it. The signature's hash is ``cryptography``'s reading of the
+    certificate (RSA-PSS's from its parameters); Ed25519 and Ed448 name none.
+
+    Args:
+        certificate: The server certificate's DER (``getpeercert(binary_form=True)``).
+
+    Returns:
+        The hash.
+
+    Raises:
+        _Fail: ``28000`` (:data:`CHANNEL_BINDING_NO_HASH`) when the signature
+            algorithm names no hash, or the certificate does not load.
+    """
+    from cryptography import x509  # noqa: PLC0415 - only channel binding needs it, as mysql.py loads its RSA
+    from cryptography.exceptions import UnsupportedAlgorithm  # noqa: PLC0415
+
+    try:
+        algorithm = x509.load_der_x509_certificate(certificate).signature_hash_algorithm
+    except (ValueError, TypeError, UnsupportedAlgorithm):
+        algorithm = None
+    if algorithm is None:
+        raise _Fail('28000', CHANNEL_BINDING_NO_HASH)
+    name = 'sha256' if algorithm.name in ('md5', 'sha1') else algorithm.name
+    try:
+        return hashlib.new(name, certificate).digest()
+    except ValueError:
+        raise _Fail('28000', CHANNEL_BINDING_NO_HASH) from None
 
 
 #: The lane's refusals of one host that send a host list on to its next host
@@ -1455,24 +1573,44 @@ def _upstream_refusal(upstream: Upstream, body: bytes, scrubbed: Iterable[str]) 
 
 class _Scram:
     """
-    One SCRAM-SHA-256 exchange as the client, with no channel binding (gs2 header ``n,,``).
+    One SCRAM-SHA-256 exchange as the client: with no channel binding (gs2 header ``n,,``) unless asked.
+
+    The lane's logins use the gs2 header ``n,,``. A caller that asks for
+    channel binding gets SCRAM-SHA-256-PLUS with tls-server-end-point
+    (``p=tls-server-end-point,,`` and the certificate's hash in the
+    ``c=`` attribute), or ``y,,`` (the client binds, the server offered no
+    PLUS), as libpq writes them.
 
     Attributes:
         verified: True once the database has proven it holds the password (its server signature checked).
+        bound: True for SCRAM-SHA-256-PLUS (the exchange carries the channel binding).
+        mechanism: The SASL mechanism the exchange names.
     """
 
-    def __init__(self, password: str) -> None:
+    def __init__(self, password: str, *, binding: Optional[bytes] = None, supported: bool = False) -> None:
         """
         Start an exchange.
 
         Args:
             password: The connection's password, SASLprep'd as libpq does.
+            binding: The tls-server-end-point data (:func:`tls_server_end_point`) for
+                SCRAM-SHA-256-PLUS; None for SCRAM-SHA-256.
+            supported: Without ``binding``: True writes the gs2 header ``y,,``
+                (the client would bind; the server offered no PLUS), False ``n,,``.
         """
         self._password = _saslprep(password).encode('utf-8')
         self._nonce = base64.b64encode(secrets.token_bytes(18)).decode('ascii')
         self._first_bare = f'n=,r={self._nonce}'
         self._server_signature: Optional[bytes] = None
         self.verified = False
+        self.bound = binding is not None
+        self.mechanism = SCRAM_SHA_256_PLUS if self.bound else SCRAM_SHA_256
+        if binding is not None:
+            self._gs2 = 'p=tls-server-end-point,,'
+        else:
+            self._gs2 = 'y,,' if supported else 'n,,'
+        # The c= attribute's input: the gs2 header, then the binding data (RFC 5802 §7, cbind-input)
+        self._cbind = base64.b64encode(self._gs2.encode('ascii') + (binding or b'')).decode('ascii')
 
     def __repr__(self) -> str:
         """Nothing of the exchange: its keys derive from the password."""
@@ -1488,8 +1626,8 @@ class _Scram:
         Returns:
             The body.
         """
-        first = f'n,,{self._first_bare}'.encode('ascii')
-        return SCRAM_SHA_256.encode('ascii') + b'\x00' + struct.pack('!i', len(first)) + first
+        first = f'{self._gs2}{self._first_bare}'.encode('ascii')
+        return self.mechanism.encode('ascii') + b'\x00' + struct.pack('!i', len(first)) + first
 
     async def final_response(
         self, server_first: bytes, derive: Callable[[bytes, bytes, int], Awaitable[bytes]]
@@ -1542,7 +1680,7 @@ class _Scram:
 
         # Step 3: the proof, and the signature the database must send back
         client_key = _hmac(salted, b'Client Key')
-        without_proof = f'c={_GS2_NO_BINDING},r={nonce}'
+        without_proof = f'c={self._cbind},r={nonce}'
         auth_message = f'{self._first_bare},{text},{without_proof}'.encode('utf-8')
         signature = _hmac(hashlib.sha256(client_key).digest(), auth_message)
         proof = bytes(a ^ b for a, b in zip(client_key, signature))
@@ -1967,6 +2105,9 @@ __all__: List[str] = [
     'BUSY',
     'BUSY_SQLSTATE',
     'CANCEL_REQUEST',
+    'CHANNEL_BINDINGS',
+    'CHANNEL_BINDING_NO_HASH',
+    'CHANNEL_BINDING_REQUIRED',
     'GSSENC_REQUEST',
     'LOGIN_FAILED',
     'LOGIN_FAILED_BY_SQLSTATE',
@@ -1979,11 +2120,13 @@ __all__: List[str] = [
     'PRE_PROOF_CUT',
     'PROTOCOL',
     'PROTOCOL_3_0',
+    'SCRAM_SHA_256_PLUS',
     'SCRAM_TOO_COSTLY',
     'SSL_REQUEST',
     'PostgresTerminator',
     'login_failed_text',
     'session_suits',
+    'tls_server_end_point',
     'try_next_host',
 ]
 

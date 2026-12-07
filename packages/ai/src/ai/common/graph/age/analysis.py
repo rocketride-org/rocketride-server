@@ -34,6 +34,12 @@ facts every later stage needs:
 
 Parsing failures raise :class:`~.errors.AgeTranslationError` with the
 collected syntax messages — the same text the LLM repair loop feeds back.
+
+The text the facts describe, ``CypherFacts.query``, is the text the emitter
+sends to AGE, and it is rebuilt from the analysed tokens with every comment
+dropped (:func:`canonical_cypher`): this grammar keeps a
+``/* ... **/`` comment open where AGE closes it, so a comment could hide from
+the firewall what AGE then ran. No comment ever reaches AGE.
 """
 
 from __future__ import annotations
@@ -114,6 +120,73 @@ class _CollectingErrorListener(ErrorListener):
 
     def syntaxError(self, recognizer, offendingSymbol, line, column, msg, e):  # noqa: N802 (ANTLR API)
         self.errors.append(f'line {line}:{column} {msg}')
+
+
+# ---------------------------------------------------------------------------
+# The text AGE receives: the analysed tokens, comments dropped
+# ---------------------------------------------------------------------------
+
+#: A whitespace run kept as written in the text sent to AGE: only the characters AGE's own scanner reads as
+#: whitespace too. Any other SP token (one holding a comment, or a Unicode space this grammar allows) becomes
+#: one plain space.
+_PLAIN_SPACE = re.compile(r'[ \t\r\n]+')
+
+#: The refusal of a text whose rebuilt form does not lex back to the same tokens (never expected; fail closed).
+_NOT_EXACT = 'the Cypher text cannot be sent exactly as it was analysed; remove its comments and unusual spacing'
+
+
+def _lex(text: str) -> List[Tuple[int, str]]:
+    """
+    Every token of ``text`` as this grammar's lexer reads it, as ``(type, text)``.
+
+    Raises:
+        AgeTranslationError: A character the lexer cannot read (the lexer would skip it silently).
+    """
+    listener = _CollectingErrorListener()
+    lexer = CypherLexer(InputStream(text))
+    lexer.removeErrorListeners()
+    lexer.addErrorListener(listener)
+    tokens = [(token.type, token.text) for token in lexer.getAllTokens()]
+    if listener.errors:
+        raise AgeTranslationError('Cypher syntax error: ' + '; '.join(listener.errors[:5]))
+    return tokens
+
+
+def canonical_cypher(query: str) -> str:
+    """
+    The text AGE is sent for ``query``: its tokens as analysed, every comment dropped.
+
+    This grammar's ``Comment`` rule keeps ``/* ... **/`` open where AGE
+    closes it, so ``RETURN 1 /* x **/ + pg_catalog.pg_backend_pid() /* */``
+    was one comment to the firewall and a function call to AGE. The text is
+    rebuilt from the lexer's tokens instead: each SP token (a run of
+    whitespace and comments) that holds anything but plain spaces, tabs and
+    line breaks becomes one space, and every other token is kept as written.
+    What AGE parses is then exactly the token sequence the analysis and the
+    firewall judged, on the safe path and the raw path alike.
+
+    The rebuilt text is lexed again and must give the same tokens (each
+    replaced SP token as one space); otherwise it is refused, never sent.
+
+    Args:
+        query: The Cypher text as the caller wrote it.
+
+    Returns:
+        The text to analyse and send.
+
+    Raises:
+        AgeTranslationError: The text does not lex, or its rebuilt form would not lex back exactly.
+    """
+    tokens = _lex(query)
+    sent = [
+        (kind, ' ' if kind == CypherParser.SP and not _PLAIN_SPACE.fullmatch(text) else text) for kind, text in tokens
+    ]
+    canonical = ''.join(text for _, text in sent)
+    if canonical == query:
+        return query
+    if _lex(canonical) != sent:
+        raise AgeTranslationError(_NOT_EXACT)
+    return canonical
 
 
 def _strip_backticks(name: str) -> str:
@@ -590,10 +663,17 @@ def _projection_column(item_ctx) -> ReturnColumn:
 def analyze(query: str) -> CypherFacts:
     """Parse ``query`` with the openCypher grammar and extract translation facts.
 
+    The text parsed, and kept as ``facts.query`` for the emitter, is
+    :func:`canonical_cypher`'s: the caller's tokens with every comment
+    dropped.
+
     Raises:
         AgeTranslationError: when the text is not syntactically valid Cypher.
     """
     if not query or not query.strip():
+        raise AgeTranslationError('Empty Cypher query')
+    query = canonical_cypher(query)
+    if not query.strip():
         raise AgeTranslationError('Empty Cypher query')
 
     listener = _CollectingErrorListener()
