@@ -457,6 +457,26 @@ def test_text_that_is_not_the_servers_refusal_shape_is_not_read_as_a_refusal(tex
     assert str(raised.value) == text, 'the whole text is kept: it is all there is to say'
 
 
+def test_an_instance_built_over_an_iglobals_server_holds_one_wrapper_not_two():
+    """The IGlobal's ``server`` is already a BindingServer, so wrapping must be idempotent.
+
+    An instance builds its own over ``self.IGlobal.server``, and that
+    property hands one back rather than the engine's raw server. Without
+    this, the instance held a wrapper around a wrapper: every attribute took
+    two hops, and anything reading what it wraps found a BindingServer where
+    the engine's server belongs - which is how a pre-existing gateway case
+    caught it.
+    """
+    engines = _Global()
+    inner = BindingServer(engines, _Built())
+    outer = BindingServer(inner, _Built())
+
+    assert outer._global_server is engines, 'one layer, not two'
+    assert inner._global_server is engines
+    # And the delegation still reaches the engine's own server
+    assert outer.account == engines.account
+
+
 def test_the_engines_own_refusals_say_which_of_the_two_they_are():
     """Nothing was asked, so there is no server code to carry: the engine sets its own."""
     assert issubclass(CredentialUnavailable, CredentialRefused)

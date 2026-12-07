@@ -231,6 +231,14 @@ class BindingServer:
                 The ENGINE writes the node and the binding on it, so neither
                 comes from anything node code passes.
         """
+        # NEVER a wrapper around a wrapper. An instance builds its own over
+        # self.IGlobal.server, and that property hands back a BindingServer
+        # of its own, so the instance would otherwise hold two layers: every
+        # attribute would take two hops, and anything reading what it wraps
+        # would find a BindingServer where the engine's server belongs. Take
+        # what the inner one wraps, so there is one layer whoever builds it
+        if isinstance(global_server, BindingServer):
+            global_server = global_server._global_server
         self._global_server = global_server
         self._owner = owner
 

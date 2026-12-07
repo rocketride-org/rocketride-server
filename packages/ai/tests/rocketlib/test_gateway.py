@@ -97,7 +97,12 @@ def test_it_is_exported_beside_the_doors():
 
 def test_every_base_has_the_one_server():
     assert isinstance(node_server, NodeServer)
-    assert _instance().server is IGlobalBase().server is IEndpointBase().server is node_server
+    # Each base now hands back its own BindingServer, because that is where
+    # credentials(type) lives, and each one DELEGATES to the one NodeServer:
+    # what matters is that no base gets a server of its own, not that the
+    # three are the same object
+    for served in (_instance().server, IGlobalBase().server, IEndpointBase().server):
+        assert served._global_server is node_server
 
 
 def test_a_node_cannot_replace_it():
@@ -225,7 +230,10 @@ def test_an_explicit_value_still_wins_and_http_with_none_is_still_open_egress(ga
 @pytest.mark.parametrize('conn_config', [{}, {'score': 0.25}, {CREDENTIAL_KEY: 'not a value'}, None])
 def test_a_node_without_a_credential_keeps_the_shared_server(gateway, conn_config):
     node, instance = _credentialed(conn_config)
-    assert node.server is instance.server is node_server
+    # The shared, UNBOUND server - reached through each base's own
+    # BindingServer wrapper, which is where credentials(type) lives
+    assert node.server._global_server is node_server
+    assert instance.server._global_server is node_server
     assert node_server.account is None
     # In words that cover both reasons: no declaration, or a mode its "when" leaves out
     with pytest.raises(GatewayError) as refused:
