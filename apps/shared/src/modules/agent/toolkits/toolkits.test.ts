@@ -60,7 +60,7 @@ import { AppToolkit } from './appTools';
 import { AppUseToolkit, USE_APP_TOOL } from './appUse';
 import { AskUserToolkit } from './askUser';
 import { isJsonObject, redactText, requireClient, type ChoiceFn, type JsonObject } from './common';
-import { AGENT_ORIGIN, agentMarkedUnder, FilesystemTools, markAgentPath } from './filesystem';
+import { AGENT_ORIGIN, agentMarkedUnder, FilesystemTools, markAgentPath, markBuildWrite, onBootCard } from './filesystem';
 import { InventoryToolkit } from './inventory';
 import { validateNote, validateSaved } from './pipelineValidate';
 import { RocketRideClientToolkit, RunLedger } from './rocketrideClient';
@@ -2901,24 +2901,88 @@ test('rocketride_client checks a filepath for a .env file as it reads it, trimme
 	assert.deepEqual(calls, [], 'no .env file reached the client');
 });
 
-test('a folder move or delete is checked within 5,000 entries and 32 folder levels below the folder, and refused past either', async () => {
+test('a folder move or delete is checked within 100,000 entries and 32 folder levels below the folder, and refused past either', async () => {
 	const many = (n: number): Record<string, string> => Object.fromEntries(Array.from({ length: n }, (_, i) => [`big/f${i}.png`, 'x']));
 	const deep = (levels: number): Record<string, string> => ({ [`deep/${'a/'.repeat(levels)}f.png`]: 'x' });
 	// step: at the caps the check passes and the move goes on to the store (the memory workspace models no moves)
 	const notModeled = /The memory workspace does not model moves\./;
-	await assert.rejects(run(new MemoryWorkspace(many(5000)), 'rename', { oldPath: 'big', newPath: 'moved' }), notModeled);
+	await assert.rejects(run(new MemoryWorkspace(many(100_000)), 'rename', { oldPath: 'big', newPath: 'moved' }), notModeled);
 	await assert.rejects(run(new MemoryWorkspace(deep(32)), 'rename', { oldPath: 'deep', newPath: 'moved' }), notModeled);
 	// step: past either, nothing moves or goes
-	await assert.rejects(run(new MemoryWorkspace(many(5001)), 'rename', { oldPath: 'big', newPath: 'moved' }), {
+	await assert.rejects(run(new MemoryWorkspace(many(100_001)), 'rename', { oldPath: 'big', newPath: 'moved' }), {
 		name: 'RefusedError',
-		message: 'rename refused: big is too large to check for .env files and keys (more than 5000 entries, or folders nested more than 32 deep). Move its files individually instead.',
+		message: 'rename refused: big is too large to check for .env files and keys (more than 100000 entries, or folders nested more than 32 deep). Move its files individually instead.',
 	});
 	const tooDeep = new MemoryWorkspace(deep(33));
 	await assert.rejects(run(tooDeep, 'delete_file', { path: 'deep', recursive: true }), {
 		name: 'RefusedError',
-		message: 'delete_file refused: deep is too large to check for .env files (more than 5000 entries, or folders nested more than 32 deep). Delete its files individually instead.',
+		message: 'delete_file refused: deep is too large to check for .env files (more than 100000 entries, or folders nested more than 32 deep). Delete its files individually instead.',
 	});
 	assert.deepEqual(tooDeep.log, []);
+});
+
+test('an app folder large only by its node_modules (6,000 entries) is checked in full and moves, a .env file deep in its node_modules still stops the move, and past 5,000 text files to read for keys a move is refused before any is read', async () => {
+	const notModeled = /The memory workspace does not model moves\./;
+	const app = (extra: Record<string, string> = {}): Record<string, string> => ({
+		'apps/x-ui/src/App.tsx': 'export default function App() { return null; }\n',
+		...Object.fromEntries(Array.from({ length: 6000 }, (_, i) => [`apps/x-ui/node_modules/p${i % 300}/f${i}.js`, 'module.exports = 1;\n'])),
+		...extra,
+	});
+	// step: the node_modules files are named, not read, so the size costs no key reads
+	await assert.rejects(run(new MemoryWorkspace(app()), 'rename', { oldPath: 'apps/x-ui', newPath: 'apps/y-ui' }), notModeled);
+	const held = new MemoryWorkspace(app({ 'apps/x-ui/node_modules/p7/deep/.env.local': 'TOKEN=1\n' }));
+	await assert.rejects(run(held, 'rename', { oldPath: 'apps/x-ui', newPath: 'apps/y-ui' }), {
+		name: 'RefusedError',
+		message: 'rename refused: apps/x-ui holds apps/x-ui/node_modules/p7/deep/.env.local. Credentials live in Agent Connections; the agent does not read or write .env files.',
+	});
+	// step: text files outside the build trees are each read for keys, so their number keeps the old bound
+	const sources = (n: number): Record<string, string> => Object.fromEntries(Array.from({ length: n }, (_, i) => [`src/m${i}.ts`, `export const m${i} = ${i};\n`]));
+	await assert.rejects(run(new MemoryWorkspace(sources(5000)), 'rename', { oldPath: 'src', newPath: 'lib' }), notModeled);
+	const tooMany = new MemoryWorkspace(sources(5001));
+	let reads = 0;
+	const readMany = tooMany.readMany;
+	tooMany.readMany = async (paths) => {
+		reads += paths.length;
+		return readMany(paths);
+	};
+	await assert.rejects(run(tooMany, 'rename', { oldPath: 'src', newPath: 'lib' }), {
+		name: 'RefusedError',
+		message: 'rename refused: src holds more than 5000 text files outside node_modules, dist, build and .git, more than the check for keys reads. Move its subfolders individually, or ask the user to move it.',
+	});
+	assert.equal(reads, 0, 'nothing was read');
+});
+
+test('a folder move or delete whose listing does not end within 60 s is refused, saying what to do, and nothing moves or goes', async (t) => {
+	t.mock.timers.enable({ apis: ['setTimeout'] });
+	const ws = new MemoryWorkspace({ 'apps/x-ui/src/App.tsx': 'export default function App() { return null; }\n', 'apps/x-ui/node_modules/pkg/index.js': 'module.exports = 1;\n' });
+	// step: the store never answers the listing of node_modules
+	const files = new FilesystemTools(ws, undefined, undefined, () => new Promise(() => undefined));
+	/** Moves the mocked clock on, a minute at a time, until the call settles; false when it never does. */
+	const settles = async (call: Promise<string>): Promise<boolean> => {
+		let ended = false;
+		call.then(
+			() => (ended = true),
+			() => (ended = true)
+		);
+		for (let i = 0; i < 50 && !ended; i++) {
+			await new Promise((resolve) => setImmediate(resolve));
+			t.mock.timers.tick(60_000);
+		}
+		return ended;
+	};
+	const move = toolOf(files, 'rename').execute({ oldPath: 'apps/x-ui', newPath: 'apps/y-ui' });
+	assert.ok(await settles(move), 'the move ended');
+	await assert.rejects(move, {
+		name: 'RefusedError',
+		message: 'rename refused: apps/x-ui took longer than 60 s to list in full, so the check for .env files and keys did not finish. Move its subfolders individually, or ask the user to move it.',
+	});
+	const removal = toolOf(files, 'delete_file').execute({ path: 'apps/x-ui', recursive: true });
+	assert.ok(await settles(removal), 'the delete ended');
+	await assert.rejects(removal, {
+		name: 'RefusedError',
+		message: 'delete_file refused: apps/x-ui took longer than 60 s to list in full, so the check for .env files did not finish. Delete its subfolders individually, or ask the user to delete it.',
+	});
+	assert.deepEqual(ws.log, [], 'nothing moved or went');
 });
 
 test('a folder move or delete looks inside node_modules through the store listing, since the real workspace view (CachedVfs) lists nothing there; a store that cannot list refuses it', async () => {
@@ -3110,4 +3174,42 @@ test("with the appUse grant, an app stays the agent's after the user saves over 
 		"the grant does not cover the agent's code under the user's save"
 	);
 	assert.equal(page.uses.length, 0, 'the declined boot reached no page');
+});
+
+test("deleting a lock file the build wrote after the boot approval asks again, though the approval's stamp never listed it; asked again, the folder then holds", async () => {
+	const vfs = new MemoryWorkspace(DAYBOOK);
+	const asked = fakeAsk(['approve', 'approve']);
+	const approvals = new Approvals({ client: () => null, vfs, ask: asked.ask, signal: new AbortController().signal });
+	const confirm = (): Promise<void> => approvals.confirmBoot('check_app', 'daybook', 'apps/daybook-ui');
+	const lock = 'apps/daybook-ui/rr-lock.json';
+	await confirm();
+	assert.equal(asked.cards.length, 1);
+	// step: right after the approval the build writes the lock file it settled, and records the write as its own
+	await vfs.write(lock, '{}\n', 'build');
+	markBuildWrite(vfs, lock, { from: 0, to: vfs.version(lock), created: true });
+	await confirm();
+	assert.equal(asked.cards.length, 1, "the build's own write asks nothing");
+	await vfs.delete(lock, AGENT_ORIGIN);
+	await confirm();
+	assert.equal(asked.cards.length, 2, 'the delete asks again');
+	await confirm();
+	assert.equal(asked.cards.length, 2, 'once asked again, the folder holds');
+});
+
+test('a switch to Auto while a boot card is being prepared shows no card: the boot goes through as Auto lets it', async () => {
+	const vfs = new MemoryWorkspace(DAYBOOK);
+	let mode: ApprovalPrefs['mode'] = 'ask';
+	const settings: ApprovalSettings = { read: () => ({ mode, grants: grantsFrom(() => false) }), subscribe: () => () => undefined, grant: () => undefined };
+	const asked = fakeAsk(['deny']);
+	const approvals = new Approvals({ client: () => null, vfs, ask: asked.ask, settings, signal: new AbortController().signal });
+	// step: the user switches to Auto while the card's build resolves what it will read
+	const off = onBootCard(vfs, 'apps/daybook-ui', async () => {
+		mode = 'auto';
+	});
+	try {
+		await approvals.confirmBoot('check_app', 'daybook', 'apps/daybook-ui');
+	} finally {
+		off();
+	}
+	assert.deepEqual(asked.cards, [], 'no card was shown');
 });
