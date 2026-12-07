@@ -231,7 +231,8 @@
 	//
 	"credentials": {
 		"type": "postgres",
-		"properties": ["postgres.host", "postgres.port", "postgres.user", "postgres.password", "postgres.readUser", "postgres.readPassword", "postgres.sslmode", "postgres.sslrootcert", "postgres.sslcert", "postgres.sslkey", "postgres.sslpassword", "postgres.options", "postgres.targetSessionAttrs", "postgres.scopes"]
+		"properties": ["postgres.host", "postgres.port", "postgres.user", "postgres.password", "postgres.readUser", "postgres.readPassword", "postgres.sslmode", "postgres.sslrootcert", "postgres.sslcert", "postgres.sslkey", "postgres.sslpassword", "postgres.options", "postgres.targetSessionAttrs", "postgres.scopes"],
+		"scopes": ["write", { "field": "database" }]
 	},
 	"legacy": {
 		"selector": "profile",
