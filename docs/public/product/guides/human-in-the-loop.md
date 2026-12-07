@@ -137,10 +137,12 @@ writer agent's work; see
 [Handing work to other agents](/concepts/how-agents-run#handing-work-to-other-agents).
 `review-loop.pipe` in [Agent Templates](/examples/agent-templates) is a
 runnable version: an editor agent has a writer agent draft and a reviewer agent
-check the draft, until the reviewer replies ACCEPT or three reviews have run.
-`booking.pipe` there returns a booking record only when the message contains
-`CONFIRMED: yes`. The confirmation has to arrive with the message; the run does
-not pause to ask for it.
+check the draft. The editor's instructions tell it to stop when the reviewer
+replies ACCEPT or after three reviews; the only limit the engine enforces is
+each agent's `max_waves`. `booking.pipe` there is told to return a booking
+record only when the message contains `CONFIRMED: yes`. That is an instruction
+to the model, not an approval step: the run does not pause to ask a person, and
+anyone who can send the message can type the phrase.
 
 ## What is not built in
 
