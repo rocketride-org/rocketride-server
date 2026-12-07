@@ -293,7 +293,11 @@
 	//
 	"credentials": {
 		"type": "postgres",
-		"properties": ["postgres.host", "postgres.port", "postgres.user", "postgres.password", "postgres.readUser", "postgres.readPassword", "postgres.sslmode", "postgres.sslrootcert", "postgres.sslcert", "postgres.sslkey", "postgres.sslpassword", "postgres.options", "postgres.targetSessionAttrs", "postgres.scopes"]
+		"properties": ["postgres.host", "postgres.port", "postgres.user", "postgres.password", "postgres.readUser", "postgres.readPassword", "postgres.sslmode", "postgres.sslrootcert", "postgres.sslcert", "postgres.sslkey", "postgres.sslpassword", "postgres.options", "postgres.targetSessionAttrs", "postgres.scopes"],
+		// The vector store needs pgvector in its database: its connection's Test,
+		// run for this node, fails a database without it (as its save-time probe did)
+		"needs": ["pgvector"],
+		"scopes": ["write", { "field": "database" }]
 	},
 	//
 	// The old "local" profile kept results scoring 0.5 and up, which is no value
