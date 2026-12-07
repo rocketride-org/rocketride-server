@@ -1034,7 +1034,7 @@ async def test_add_rejects_oversized_zip_upload(registry, content_store, monkeyp
 @pytest.mark.asyncio
 async def test_add_rejects_zip_bomb_on_actual_size(registry, content_store, monkeypatch):
     """The unpacked cap is measured on REAL decompressed bytes, not the
-    attacker-controlled declared size — a highly-compressible entry over the
+    size the archive declares — a highly-compressible entry over the
     limit is refused before any registry row or file write.
     """
     # 200MB of zeros compresses to a few KB — the classic declared-size lie.
@@ -1720,11 +1720,12 @@ async def test_review_transitions_push_both_signals(registry, quiet_push, monkey
 
 @pytest.mark.asyncio
 async def test_publish_blocked_outside_developer_namespace(registry, quiet_push):
-    """THE cross-org guarantee: an org can only publish app ids inside its own
-    developer namespace — to ANY audience. An attacker who got a rival's (or a
-    forged, via the pipe path) app id onto their own rail still cannot bind it,
-    because acme.brandy is not in the 'evil' namespace. This is what makes
-    cross-org impersonation of an app id impossible.
+    """On its own developer rail, an org can only publish app ids inside its
+    own developer namespace — to ANY audience. An app id of another org's
+    namespace on an org's own developer rail cannot be bound, because
+    acme.brandy is not in the 'evil' namespace. (A user or team
+    version-selector pin of a visible app is a different path and is not what
+    this test covers.)
     """
     registry.add_version(1, '9.9.9', publisher_id='u1', state='ready')
     attacker = _FakeConn(teams=_TEAMS, developer_id='evil')
@@ -2330,7 +2331,7 @@ def _install_forged_pipe_rows(registry, monkeypatch, org_id='org-evil'):
 
 @pytest.mark.asyncio
 async def test_forged_pipe_rows_do_not_entitle_serving(registry, monkeypatch):
-    """The attacker org's pipe row (build forged 'ok') is not an app rail: it
+    """Another org's pipe row (its build marked 'ok') is not an app rail: it
     entitles nothing; the real app's public binding still serves.
     """
     registry.add_version(1, '1.0.0', publisher_id='dev1', state='ready')

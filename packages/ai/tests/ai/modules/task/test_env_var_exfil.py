@@ -189,8 +189,8 @@ class TestEdgeCases:
 class TestJsonInjection:
     """
     Env var values containing JSON special characters must be escaped before
-    being spliced into the serialised pipeline string, otherwise an attacker
-    who controls an allowed env var could inject arbitrary JSON keys/values.
+    being spliced into the serialised pipeline string, so an allowed env var's
+    value stays one JSON string and never adds keys or values of its own.
     """
 
     def test_double_quotes_in_value_are_escaped(self, task):

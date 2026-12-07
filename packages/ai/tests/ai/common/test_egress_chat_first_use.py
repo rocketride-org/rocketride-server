@@ -476,7 +476,7 @@ def test_the_sanitizer_cuts_to_the_limit_and_never_leaves_half_a_placeholder():
     assert '<' not in sanitized
 
 
-#: The 341 review's probes (C:/tmp/review-341c/run/s2.py and san.py), each with what the sanitizer must make of it.
+#: The 341 review's probes, each with what the sanitizer must make of it.
 #: A row that keeps a word says why in the sanitizer's rules: a plain word after a bare label or "Bearer" ("key
 #: abcdef", "Bearer abc"), a plural or another word that is no label ("keys:", "tokens:", "monkey:"), a value in
 #: angle brackets (a placeholder's shape), the egress placeholder key itself (rr-egress, not a secret), a model id.

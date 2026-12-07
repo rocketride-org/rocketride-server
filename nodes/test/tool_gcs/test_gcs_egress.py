@@ -30,7 +30,7 @@ installed google-cloud-storage SDK on its JSON API, aimed at the proxy, on a
 session that sends nowhere else. A stand-in proxy here records each request
 and answers as Cloud Storage would; nothing reaches Google.
 
-The parity table is ``C:\\tmp\\tool-gcs-parity-table.md``: every operation
+The parity table (kept outside the repository): every operation
 keeps its request, an object name is sent byte for byte (an escaped ``/``
 included), the size check and the read name one generation, the reloaded
 absolute ``mediaLink`` is never followed, a refusal names the proxy's
