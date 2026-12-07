@@ -47,8 +47,8 @@
 	//		of the shared "landing_ai" type (core/services.credentials.json), which
 	//		holds the API key and the region (US production or EU eu-west-1). The
 	//		node's config names none and holds no key: each level (a person, a
-	//		team, the workspace) chooses a connection for the node, and the egress
-	//		proxy writes its key into each request.
+	//		team, the workspace) chooses a connection for the node, and the node
+	//		fetches its key when the pipeline starts.
 	//
 	"credentials": { "type": "landing_ai" },
 	"legacy": {
