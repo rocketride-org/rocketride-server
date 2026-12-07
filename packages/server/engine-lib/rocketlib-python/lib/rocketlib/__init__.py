@@ -71,6 +71,9 @@ from .doors import setNodeChannel
 from .gateway import GatewayError, NoConnectionError
 from .gateway import NodeServer
 from .gateway import setNodeGateway
+from .credentials import BindingServer
+from .credentials import Credential
+from .credentials import CredentialRefused
 from .filters import BindingLogger
 from .filters import Caller
 from .filters import freeze_caller
@@ -116,9 +119,12 @@ __all__ = [
     'APERR',
     'args',
     'AVI_ACTION',
+    'BindingServer',
     'Caller',
     'ConfigError',
     'ConfigView',
+    'Credential',
+    'CredentialRefused',
     'configureLogger',
     'debug',
     'DEFAULT_MAX_COMPONENT',

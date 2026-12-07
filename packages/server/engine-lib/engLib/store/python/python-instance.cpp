@@ -202,7 +202,11 @@ Error IPythonInstanceBase::beginBinding() noexcept {
         // While it is built (a model load, perhaps minutes) another builder
         // waiting on this node is never timed out (third round, item 1)
         m_buildingGlobal.store(true);
-        auto slot = m_global.acquireSlot(pipe ? pipe->caller : py::object{});
+        // The binding goes with it: a node asking for its credential in
+        // beginGlobal is asking for the request that is building the slot
+        auto slot = m_global.acquireSlot(
+            pipe ? pipe->caller : py::object{},
+            pipe && pipe->binding() ? *pipe->binding() : Text{});
         m_buildingGlobal.store(false);
         if (!slot) return slot.ccode();
         m_slot = _mv(*slot);

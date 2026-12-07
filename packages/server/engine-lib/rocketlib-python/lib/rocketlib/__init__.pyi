@@ -852,6 +852,39 @@ class NodeServer:
         """The asyncio form of http: an httpx.AsyncClient."""
         ...
 
+# ---- credentials.py ----
+
+#: The channel command the server answers for a credential.
+CREDENTIAL_GET: str
+
+class CredentialRefused(RuntimeError):
+    """The server did not serve a credential; the message is the server's own sentence."""
+
+class CredentialUnavailable(CredentialRefused):
+    """The request could not be made: no node to ask for, or the channel failed."""
+
+class Credential(Mapping[str, Any]):
+    """What the server served: a read-only mapping, with ``fields`` and ``type`` as attributes too."""
+
+    def __init__(self, body: Mapping[str, Any]) -> None: ...
+    @property
+    def fields(self) -> Mapping[str, Any]:
+        """The credential's fields by short name, read-only."""
+        ...
+    @property
+    def type(self) -> str:
+        """The credential type served."""
+        ...
+
+class BindingServer:
+    """``self.server``: the engine's server, plus ``credentials`` for this node's credential."""
+
+    def __init__(self, global_server: NodeServer, owner: Any = None) -> None: ...
+    def __getattr__(self, name: str) -> Any: ...
+    def credentials(self, type: str, scopes: Iterable[str] = ()) -> Credential:
+        """Ask the server for this node's credential; blocks for one round trip."""
+        ...
+
 # ---- config.py ----
 
 class ConfigError(ValueError):

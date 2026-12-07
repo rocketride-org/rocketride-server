@@ -64,6 +64,8 @@ raise_on_end = set()  # labels whose endGlobal raises
 state = {'begin_delay': 0.0,  # seconds beginGlobal sleeps: widens the build window
          'stash': False}      # stash glb.connConfig and self.config at MODULE scope
 kept = {}             # what beginGlobal stashed: outlives the IGlobal
+asking = []           # (self._rr_node, self._rr_binding) as beginGlobal saw them
+after = []            # the same two once the build has returned
 
 
 class IGlobal(IGlobalBase):
@@ -77,6 +79,10 @@ class IGlobal(IGlobalBase):
         if state['stash']:
             kept['connConfig'] = self.glb.connConfig
             kept['config'] = self.config
+        # Who the engine says is asking, which is what a credential request
+        # carries: this node, and the binding whose request is building the
+        # slot. Recorded rather than used, so the case can assert both
+        asking.append((getattr(self, '_rr_node', None), getattr(self, '_rr_binding', None)))
         log.append(('begin', self.glb.controlId, self.label))
 
     def endGlobal(self):
@@ -88,6 +94,10 @@ class IGlobal(IGlobalBase):
 class IInstance(IInstanceBase):
     def beginInstance(self):
         seen.append((self.IGlobal.label, self.caller.controlId, self.caller.globalKey))
+        # What the IGlobal is left holding once its build has returned: the
+        # node still, the building binding no longer
+        after.append((getattr(self.IGlobal, '_rr_node', None),
+                      getattr(self.IGlobal, '_rr_binding', None)))
 
 
 def _module(name, **attrs):
@@ -155,6 +165,21 @@ std::vector<Record> entries(const char *kind) {
     return out;
 }
 
+// What the engine told the IGlobal while it was built: (node, binding) rows
+std::vector<std::pair<std::string, std::string>> askedAs(const char *name) {
+    engine::python::LockPython lock;
+    std::vector<std::pair<std::string, std::string>> rows;
+    for (const auto &row : py::module_::import(kNodePackage).attr(name)) {
+        const auto pair = py::cast<py::tuple>(row);
+        const auto text = [](const py::handle &value) -> std::string {
+            return value.is_none() ? std::string()
+                                   : py::cast<std::string>(py::str(value));
+        };
+        rows.emplace_back(text(pair[0]), text(pair[1]));
+    }
+    return rows;
+}
+
 void setBeginDelay(double seconds) {
     engine::python::LockPython lock;
     py::module_::import(kNodePackage).attr("state")["begin_delay"] = seconds;
@@ -214,6 +239,14 @@ Error openStamped(IFilterTest &test, ServiceEndpoint &endpoint,
         py::dict caller;
         if (!stamp.globalKey.empty()) caller["globalKey"] = stamp.globalKey;
         caller["controlId"] = stamp.controlId;
+
+        // A real frame always carries a correlationId: the engine reads the
+        // binding from it, and the binding is what a credential request
+        // names as the one building a slot. Without it here the engine has
+        // no binding and a case about which binding is building would prove
+        // nothing
+        if (!stamp.userId.empty())
+            caller["correlationId"] = "cid-" + stamp.userId;
         if (nodeConfig) {
             py::list config;
             for (size_t i = 0; i < endpoint->pipeStack.size(); ++i)
@@ -434,6 +467,36 @@ TEST_CASE("store::controls") {
         REQUIRE_NO_ERROR(openUnder(test, endpoint, again, "key-x", "x-cfg"));
         REQUIRE(entries("begin").size() == 1);
         REQUIRE_NO_ERROR(closeUnder(endpoint, again));
+    }
+
+    SECTION("the engine tells the IGlobal which node it is and which binding is building it") {
+        // What a credential request carries. A node asks for its credential
+        // in beginGlobal, and the request names this node and the binding
+        // whose request is building the slot - neither of which the IGlobal
+        // can know by itself, and neither of which may come from node code.
+        // Driven through the real bindings rather than a Python double,
+        // because what matters is what the ENGINE writes
+        auto config = labelConfig("asking-cfg");
+        Binding a;
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, a,
+                                     caller("control-1", "user-1"), &config,
+                                     "a.txt"));
+
+        auto asked = askedAs("asking");
+        REQUIRE(asked.size() == 1);
+        REQUIRE(asked[0].first == kNodeType);
+        REQUIRE_FALSE(asked[0].second.empty());
+        REQUIRE(asked[0].second == "cid-user-1");
+
+        // And once the build has returned the binding is GONE, so a
+        // credential asked for later finds none to borrow rather than
+        // borrowing one that has ended
+        auto left = askedAs("after");
+        REQUIRE(left.size() == 1);
+        REQUIRE(left[0].first == kNodeType);
+        REQUIRE(left[0].second.empty());
+
+        REQUIRE_NO_ERROR(closeUnder(endpoint, a));
     }
 
     SECTION("a secret leaf stored encrypted reaches IGlobal.config decrypted on the build") {

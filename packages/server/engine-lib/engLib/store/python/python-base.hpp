@@ -321,7 +321,8 @@ public:
     ///	@returns
     ///		The slot the binding holds until releaseSlot()
     //-----------------------------------------------------------------
-    ErrorOr<SlotPtr> acquireSlot(const py::object &caller) noexcept;
+    ErrorOr<SlotPtr> acquireSlot(const py::object &caller,
+                                 const Text &binding = {}) noexcept;
 
     //-----------------------------------------------------------------
     /// @details
@@ -371,7 +372,7 @@ private:
     // Private API	: python-global.cpp
     //-----------------------------------------------------------------
     Error buildSlot(GlobalSlot &slot, const Text &controlId,
-                    json::Value connConfig) noexcept;
+                    json::Value connConfig, const Text &binding) noexcept;
     Error endSlot(GlobalSlot &slot) noexcept;
     void retireSlot(const SlotPtr &slot, const char *why) noexcept;
     void sweepIdle(Clock::time_point before) noexcept;
