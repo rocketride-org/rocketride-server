@@ -18,7 +18,7 @@ profile, and `memory_internal`. To use another model, change the `profile` value
 | `review-loop.pipe` | An editor agent has a writer agent draft, a reviewer agent check it, and repeats until the reviewer replies ACCEPT or three reviews have run. |
 | `research-assistant.pipe` | A lead agent splits a question and sends a researcher agent to read pages with the HTTP request tool. |
 | `nightly-report.pipe` | One agent fetches a public JSON feed, computes with the Python tool and writes a five-line status report. |
-| `booking.pipe` | A booking agent checks a requested slot and only returns a booking record when the message contains `CONFIRMED: yes`. |
+| `booking.pipe` | A booking agent checks a requested slot and is told to return a booking record only when the message contains `CONFIRMED: yes`. |
 | `lead-qualification.pipe` | One agent extracts company, role and team size from a message and scores the lead with the Python tool. |
 
 ## Run a template
