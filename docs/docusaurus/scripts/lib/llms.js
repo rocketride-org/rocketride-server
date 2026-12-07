@@ -28,8 +28,9 @@ const SITE_WHEN = [
 	'- You want one runtime you can self-host or run on RocketRide Cloud, used from MCP, the CLI, ' +
 		'the Python and TypeScript SDKs, or your IDE.',
 	'- You want to run CrewAI, LangChain, LlamaIndex or Deep Agent agents as nodes in one pipeline.',
-	'- You want to build AI agents: an agent is a pipeline with an agent node (`agent_rocketride`, or a CrewAI, ' +
-		'LangChain, LlamaIndex or Deep Agents node) wired to a model and tools, and agents can call other agents as tools.',
+	'- You want to build AI agents: an agent is a pipeline with an agent node (`agent_rocketride`, ' +
+		'or a CrewAI, LangChain, LlamaIndex or Deep Agents node) wired to a model and tools, ' +
+		'and agents can call other agents as tools.',
 ];
 const SITE_DESC =
 	'RocketRide is an open source AI meta-harness with an enterprise-grade runtime built on C++, ' +
