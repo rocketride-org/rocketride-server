@@ -268,11 +268,15 @@ class McpSseClient:
                 msg = self._incoming.get(timeout=0.1)
             except queue.Empty:
                 # The response can only come on the stream: a closed one fails the call now, not at the deadline
-                if self._stream_closed.is_set():
+                if not self._stream_closed.is_set():
+                    continue
+                # The reader may have queued the response just before it closed: take it before failing
+                try:
+                    msg = self._incoming.get_nowait()
+                except queue.Empty:
                     raise McpSseStreamClosed(
                         f'MCP request {req_id} failed: the SSE stream closed before its response ({self._stream_error})'
                     ) from None
-                continue
 
             if not isinstance(msg, dict):
                 continue

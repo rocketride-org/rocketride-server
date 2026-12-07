@@ -36,6 +36,7 @@ class _SseServer:
     def __init__(self):
         self.sessions = {}  # session id -> queue of SSE frames (None closes the stream)
         self.initialized = []
+        self.calls = []
         self.answer_calls = True
         server = self
 
@@ -72,10 +73,11 @@ class _SseServer:
                 if msg['method'] == 'initialize':
                     server.initialized.append(sid)
                     result = {'protocolVersion': '2025-11-25', 'capabilities': {}}
-                elif not server.answer_calls:
-                    frames.put(None)
-                    return
                 else:
+                    server.calls.append(sid)
+                    if not server.answer_calls:
+                        frames.put(None)
+                        return
                     result = {'content': [{'type': 'text', 'text': sid}]}
                 body = json.dumps({'jsonrpc': '2.0', 'id': msg['id'], 'result': result})
                 frames.put(f'event: message\ndata: {body}\n\n')
@@ -121,9 +123,28 @@ def test_a_call_whose_stream_closes_fails_before_its_timeout(server):
         with pytest.raises(McpSseStreamClosed, match='closed before its response'):
             client.call_tool(name='echo', arguments={})
         assert time.monotonic() - began < 2.0
+        # Sent once: the server may have run it, so the reconnect does not resend it
+        assert server.calls == ['s-1']
 
         # The next call opens a new session
         server.answer_calls = True
         assert client.call_tool(name='echo', arguments={})['content'][0]['text'] == 's-2'
     finally:
         client.stop()
+
+
+def test_a_response_queued_just_before_the_stream_closed_is_returned():
+    client = McpSseClient(process=_Process(), sse_endpoint='http://127.0.0.1:1/sse', timeout_s=5.0)
+
+    class _AnswerThenClose(queue.Queue):
+        """The reader queues the answer and closes between the caller's empty read and its closed check."""
+
+        def get(self, block=True, timeout=None):
+            if self.empty() and not client._stream_closed.is_set():
+                self.put({'jsonrpc': '2.0', 'id': 1, 'result': {'ok': True}})
+                client._stream_closed.set()
+                raise queue.Empty
+            return super().get(block, timeout)
+
+    client._incoming = _AnswerThenClose()
+    assert client._recv_response(req_id=1) == {'ok': True}
