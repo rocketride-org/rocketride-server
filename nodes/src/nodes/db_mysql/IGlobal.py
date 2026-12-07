@@ -49,7 +49,10 @@ def tls_mode(fields: Mapping[str, Any]) -> str:
     The TLS mode a connection's fields ask for: ``require`` with a root certificate is ``verify-ca``.
 
     As the connection type documents for its Root certificate: a CA given with
-    ``require`` is checked, as libpq checks it.
+    ``require`` is checked, as libpq checks it. A client certificate is sent
+    over TLS only, so ``prefer`` (or no mode) with one requires TLS, as
+    ``require`` does, rather than drop the certificate when the server
+    offers no TLS.
 
     Args:
         fields: The fetched credential's fields.
@@ -58,6 +61,8 @@ def tls_mode(fields: Mapping[str, Any]) -> str:
         The mode, ``''`` when the connection names none.
     """
     mode = str(fields.get('sslmode') or '')
+    if mode in ('', 'prefer') and fields.get('sslcert'):
+        return 'require'
     if mode == 'require' and fields.get('sslrootcert'):
         return 'verify-ca'
     return mode

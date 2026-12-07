@@ -302,6 +302,23 @@ def test_a_connection_with_no_tls_mode_connects_without_tls(module, root_ca):
     node.endGlobal()
 
 
+@pytest.mark.parametrize('mode', ['prefer', ''])
+def test_prefer_with_a_client_certificate_requires_tls_and_sends_it(module, root_ca, mode):
+    from rocketlib.testing.credentials import StandInServer
+
+    cert, key = _certificate('writer', ca=False)
+    node = _node(module, StandInServer({'mysql': _fields(root_ca, sslmode=mode, sslcert=cert, sslkey=key)}))
+
+    node.engine = node._open_engine({'database': 'sales', 'table': 'orders'})
+
+    # A context, which PyMySQL requires TLS with: the certificate is never dropped for plain text
+    context = _context(node)
+    assert context.verify_mode == ssl.CERT_NONE and context.check_hostname is False
+    files = list(node.__dict__['_pem_files'])
+    assert [open(path, encoding='utf-8').read() for path in files] == [cert, key]
+    node.endGlobal()
+
+
 def test_disable_turns_tls_off(module, root_ca):
     from rocketlib.testing.credentials import StandInServer
 
