@@ -31,6 +31,7 @@ hands the key to this chat, which talks to xAI with LangChain's ``ChatXAI``.
 from typing import Any, Dict
 from ai.common.chat import ChatBase, UNBOUND_MODEL
 from langchain_xai import ChatXAI
+from openai import DefaultHttpxClient
 
 
 class Chat(ChatBase):
@@ -56,12 +57,16 @@ class Chat(ChatBase):
         # Init the base
         super().__init__(provider, connConfig, bag)
 
+        # The chat's own HTTP client, closed by close(): without one ChatXAI builds two
+        # OpenAI clients, each with a transport of its own, and closes neither
+        self._http_client = DefaultHttpxClient()
+
         # Get the llm: one for every call, each request binds its model and max_tokens;
         # a stream asks for its usage, so its tokens are counted
-        self._llm = ChatXAI(model=UNBOUND_MODEL, api_key=apikey, temperature=0, stream_usage=True)
+        self._llm = ChatXAI(
+            model=UNBOUND_MODEL, api_key=apikey, temperature=0, stream_usage=True, http_client=self._http_client
+        )
 
     def close(self) -> None:
-        """Close the xAI client the chat opened."""
-        client = getattr(self._llm, 'root_client', None)
-        if client is not None:
-            client.close()
+        """Close the chat's own HTTP client, which both of ChatXAI's OpenAI clients send through."""
+        self._http_client.close()
