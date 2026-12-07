@@ -2970,11 +2970,11 @@ class TaskMetrics:
         Show a final tree's LLM counts on its control, once (R520), whether or not its pricing ran.
 
         When pricing ran, the tree is remembered with its figures
-        (\`\`_final_usage\`\`) and a late copy adds only its increase (\`\`_top_up\`\`).
+        (``_final_usage``) and a late copy adds only its increase (``_top_up``).
         When pricing failed, nothing of the billable bookkeeping is changed
         here: the tree is not remembered, so a late copy of it is claimed as a
         new tree, as it always was. Only for the counts shown, what this tree
-        showed is kept (\`\`_advisory_shown\`\`, for the closed-tree window) so
+        showed is kept (``_advisory_shown``, for the closed-tree window) so
         that new claim shows only its increase, never the counts twice.
 
         Args:
