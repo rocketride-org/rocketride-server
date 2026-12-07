@@ -707,6 +707,44 @@ test("a reload of a hidden preview while its FIRST build waits on the boot appro
 	assert.equal(no.last.state, 'error');
 });
 
+/** A registry answer for a dependency's package.json, as the module source gives it. */
+function registryAnswer(version: string): Response {
+	return new Response(JSON.stringify({ version }), { status: 200, headers: { 'content-type': 'application/json' } });
+}
+
+/** The dependencies a session settled, by package name ([] when none are settled yet). */
+function settledDeps(session: WebDevSession): string[] {
+	const deps = (session as unknown as { deps: { entries: ReadonlyMap<string, string> } | null }).deps;
+	return deps ? [...deps.entries.keys()] : [];
+}
+
+test("a package.json change that lands while a build settles the dependencies is not overwritten by the set settled from the old package.json: the build settles again from the new one", async (t) => {
+	const client = storeClient();
+	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => client);
+	const ws = await createWorkspace({ hostAppId: 'test.app', autoCommit: true, scope: { kind: 'team', teamId: 'deps-overwrite' } });
+	await ws.view.write('apps/daybook-ui/package.json', JSON.stringify({ dependencies: { 'left-pad': '^1' } }), 'editor');
+	const hidden = new WebDevSession(client, 'daybook', 'daybook-ui', 'Daybook', { hidden: true, adoptExternalChanges: false });
+	hidden.confirmNextBuild(async () => undefined);
+	const inner = hidden as unknown as ChangeInner;
+	inner.monaco = {};
+	inner.previewWindow = fakePreview().win;
+	// step: while the first registry read is out, package.json is saved with another dependency, and the bus announces it
+	let changed = false;
+	t.mock.method(globalThis, 'fetch', async (url: string | URL) => {
+		const text = String(url);
+		if (!text.endsWith('/package.json')) return new Response('', { status: 404 });
+		if (!changed) {
+			changed = true;
+			await ws.view.write('apps/daybook-ui/package.json', JSON.stringify({ dependencies: { 'is-odd': '^3' } }), 'editor');
+			inner.onFsChange(daybookStorePath('package.json'), 'editor');
+		}
+		return registryAnswer(text.includes('is-odd') ? '3.0.1' : '1.3.0');
+	});
+	await inner.queueBuild();
+	assert.deepEqual(settledDeps(hidden), ['is-odd'], 'the dependencies are those of the package.json now in the folder');
+	hidden.dispose();
+});
+
 test("a folder's Monaco models are lent only within one workspace: another team's same-named folder waits until that team's session lets go", async (t) => {
 	const client = storeClient();
 	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => client);

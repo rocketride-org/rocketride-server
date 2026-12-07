@@ -1345,10 +1345,20 @@ export class WebDevSession {
 				// refresh the registration meta from the SAME fresh read: in dev
 				// the workspace manifest is the truth for name/icon/settings too
 				if (!this.deps) {
+					// step: a package.json change adopted while the dependencies settle clears this.deps, and the set
+					// settled from the old package.json must not be kept over it: the next pass settles again
+					const manifest = `apps/${this.folder}/package.json`;
+					const before = this.workspace.view.version(manifest);
 					const pkg = await readAppPackage(this.folder, this.workspace.view).catch(() => ({}));
-					this.deps = await prepareDependencies(this.folder, this.scopeKey, pkg, scope, this.workspace.view);
+					const settled = await prepareDependencies(this.folder, this.scopeKey, pkg, scope, this.workspace.view);
+					if (this.workspace.view.version(manifest) !== before) {
+						this.unbuilt = true;
+						this.buildQueued = true;
+						return;
+					}
+					this.deps = settled;
 					this.depsPkg = pkg;
-					for (const problem of this.deps.problems) this.pushError(`[deps] ${problem}`);
+					for (const problem of settled.problems) this.pushError(`[deps] ${problem}`);
 					await this.refreshRegistrationMeta(pkg as Record<string, unknown>);
 				}
 				deps = this.deps;
