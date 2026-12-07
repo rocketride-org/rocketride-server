@@ -490,7 +490,7 @@ class _RecordingEmbeddings:
     built = []
 
     def __init__(self, model, **connection):
-        # The connection's arguments (the proxy URL, the placeholder key, the egress clients)
+        # The connection's key
         type(self).built.append(model)
         self.model = model
         self.embedding_ctx_length = 8191
@@ -509,7 +509,7 @@ def test_embedding_openai_embeds_each_call_with_its_own_model(monkeypatch):
     monkeypatch.setattr(module, 'OpenAIEmbeddings', _RecordingEmbeddings)
     _RecordingEmbeddings.built = []
     config = control_config('embedding_openai', {})
-    embedding = module.OpenAIEmbeddingWrapper('embedding_openai', config, {}, egress_credential())
+    embedding = module.OpenAIEmbeddingWrapper('embedding_openai', config, {}, 'sk-test')
     glb = SimpleNamespace(config=config, embedding=embedding)
     models = []
     for params in ({}, {'model': 'text-embedding-3-large'}, {}):
@@ -543,7 +543,7 @@ def test_embedding_openai_probes_a_cold_model_without_holding_up_a_built_one(mon
     module = importlib.import_module('nodes.embedding_openai.OpenAIEmbeddingWrapper')
     monkeypatch.setattr(module, 'OpenAIEmbeddings', _GatedEmbeddings)
     _GatedEmbeddings.built, _GatedEmbeddings.probing, _GatedEmbeddings.gate = [], threading.Event(), threading.Event()
-    wrapper = module.OpenAIEmbeddingWrapper('embedding_openai', {}, {}, egress_credential())
+    wrapper = module.OpenAIEmbeddingWrapper('embedding_openai', {}, {}, 'sk-test')
     wrapper.getVectorSize('text-embedding-3-small')
 
     # Two first calls of the large model; the first one's probe is held at the gate.
