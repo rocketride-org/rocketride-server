@@ -32,8 +32,10 @@ A connection changed later reaches the node when its IGlobal is next built.
 Nothing in the request is trusted for identity:
 
 1. The binding is looked up in the server's own record of the engine that carried the request, so an id another
-   engine holds, or one that has ended, names none. A request naming no binding is engine-level work, answered
-   only on an engine that drives itself and holds one control, as that control's own.
+   engine holds, or one that has ended, names none. A request naming no binding is engine-level work (a
+   self-driven source's IGlobals, a C++ node's endpoint), answered only on a private engine that holds exactly
+   one control, as that control's own: an endpoint-level client runs on the control's own connection for every
+   caller of that control.
 2. The node must be in the control's pipeline, and its declaration (``when`` included) must name the type.
 3. The row is the one chosen for the binding's caller: for the control's own caller (and work with no caller)
    the row the control's start chose; for any other caller the control admits, the choice ladder walked again
@@ -80,8 +82,8 @@ def _control_of(task: 'TaskEngine', arguments: Mapping[str, Any]) -> Tuple['Task
         ``(control, caller)``: the caller is None for a binding opened with no caller and for engine-level work.
 
     Raises:
-        ChannelRefused: ``no_binding`` for a binding this engine does not hold, engine-level work on an engine that
-            does not drive itself, or no control the server can name.
+        ChannelRefused: ``no_binding`` for a binding this engine does not hold, or engine-level work on an engine
+            that is shared or holds more than one control.
     """
     correlation_id = arguments.get('correlationId')
     if correlation_id:
@@ -89,8 +91,6 @@ def _control_of(task: 'TaskEngine', arguments: Mapping[str, Any]) -> Tuple['Task
         if control is None:
             raise _refused('no_binding', 'this request names no binding the server knows')
         return control, task.binding_caller(correlation_id)
-    if not bool(getattr(task, 'self_driven', False)):
-        raise _refused('no_binding', 'a credential is fetched inside a request, through its binding')
     control = task.binding_control(None)
     if control is None:
         raise _refused('no_binding', 'this engine-level request belongs to no control the server can name')

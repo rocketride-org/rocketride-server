@@ -210,10 +210,12 @@ async def test_a_binding_gets_its_controls_row_as_stored(keyring):
 
 
 @pytest.mark.asyncio
-async def test_engine_level_work_on_a_private_self_driven_engine_gets_its_one_controls_row(keyring):
+@pytest.mark.parametrize('self_driven', [True, False])
+async def test_engine_level_work_on_a_private_engine_gets_its_one_controls_row(keyring, self_driven):
+    """A self-driven source, or a C++ node's endpoint on a request-driven engine: the control's own row."""
     keyring.add('row-a', 'user', 'user-a', 'placeholder-a-key')
 
-    body = await _fetch(_engine(_control('row-a'), self_driven=True))
+    body = await _fetch(_engine(_control('row-a'), self_driven=self_driven))
 
     assert body['fields']['apikey'] == 'placeholder-a-key'
 
@@ -313,10 +315,12 @@ async def test_a_binding_another_engine_holds_names_none_on_this_one(keyring):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(('shared', 'self_driven'), [(False, False), (True, True)])
-async def test_engine_level_work_is_refused_unless_a_private_engine_drives_itself(keyring, shared, self_driven):
+@pytest.mark.parametrize(
+    ('shared', 'controls'), [(True, 1), (True, 2), (False, 2)], ids=['shared', 'shared-two', 'private-two']
+)
+async def test_engine_level_work_is_refused_on_a_shared_engine_or_one_holding_two_controls(keyring, shared, controls):
     keyring.add('row-a', 'user', 'user-a', 'placeholder-a-key')
-    engine = _engine(_control('row-a'), _control('row-a'), shared=shared, self_driven=self_driven)
+    engine = _engine(*[_control('row-a') for _ in range(controls)], shared=shared)
 
     with pytest.raises(RuntimeError, match=r'^credential\.get: no_binding: '):
         await _fetch(engine)
