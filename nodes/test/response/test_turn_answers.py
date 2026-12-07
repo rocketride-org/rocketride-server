@@ -172,11 +172,6 @@ def _anthropic_chat(monkeypatch, bodies):
         bodies.append(json.loads(request.content))
         return lib.Response(200, headers={'content-type': 'application/json'}, content=json.dumps(reply).encode())
 
-    monkeypatch.setattr(
-        lca,
-        '_get_default_httpx_client',
-        lambda **kw: lib.Client(transport=lib.MockTransport(transport), base_url=kw['base_url']),
-    )
     # The chat is built as the IGlobal builds it, from the control's view and the connection's
     # key; the model and its windows are the call's, resolved from the node's settings (the same view here)
     schema = rocketlib.getServiceSchema('llm_anthropic')
@@ -185,6 +180,8 @@ def _anthropic_chat(monkeypatch, bodies):
     spec = importlib.util.spec_from_file_location('_turn_llm_anthropic', NODES_SRC / 'llm_anthropic' / 'anthropic.py')
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
+    # The chat builds its own HTTP client; the stand-in answers every request it sends
+    monkeypatch.setattr(mod, 'DefaultHttpxClient', lambda **kw: lib.Client(transport=lib.MockTransport(transport)))
     return mod.Chat('llm_anthropic', view.restricted(refuse_params=True), {}, 'sk-ant-test'), view
 
 

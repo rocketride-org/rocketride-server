@@ -26,16 +26,11 @@ BUILT: list = []
 
 
 class _ChatAnthropic:
-    """Stand-in for the node's ChatAnthropic: records its arguments and the close of its SDK client."""
+    """Stand-in for the node's ChatAnthropic: records its arguments."""
 
     def __init__(self, **kwargs):
         self.kwargs = kwargs
-        self.closed = False
-        self._client = self
         BUILT.append(self)
-
-    def close(self):
-        self.closed = True
 
 
 def _iglobal(monkeypatch, server):
@@ -69,7 +64,7 @@ def test_the_key_is_fetched_once_and_the_client_closed_at_the_end(monkeypatch):
     assert [client.kwargs['api_key'] for client in BUILT] == [KEY]
 
     glb.endGlobal()
-    assert BUILT[0].closed, 'endGlobal closed the client'
+    assert BUILT[0].kwargs['http_client'].is_closed, "endGlobal closed the chat's own HTTP client"
 
 
 def test_a_refused_fetch_fails_begin_global(monkeypatch):
