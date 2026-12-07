@@ -221,6 +221,11 @@ def test_an_instance_asks_for_its_own_binding(channel):
     node = _Node()
     node.glb = SimpleNamespace(id='store_2', connConfig={})
     node._caller = freeze_caller({'controlId': 'c1', 'correlationId': 'cid-req'})
+    # The engine binds the IGlobal before beginInstance, and the wrapper is
+    # kept only once there is one to build it from: an instance that has
+    # none is answered uncached, so that a constructor's read cannot pin the
+    # unbound server for the whole binding
+    node.IGlobal = SimpleNamespace(server=_Global())
 
     assert isinstance(node.server, BindingServer)
     assert node.server is node.server, 'built once and kept, as the doors are'
@@ -358,7 +363,7 @@ def test_the_answer_is_masked_when_printed():
     """The first thing anyone does while debugging is print the object."""
     served = Credential({'type': 'postgres', 'fields': dict(FIELDS)})
 
-    assert repr(served) == '<Credential postgres fields=password,url>'
+    assert repr(served) == '<Credential postgres fields=apikey,password,url>'
     assert str(served) == repr(served)
     for secret in FIELDS.values():
         assert secret not in repr(served)
