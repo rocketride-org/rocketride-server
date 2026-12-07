@@ -432,7 +432,7 @@
 	//		of the shared "mistral" type (core/services.credentials.json), which
 	//		holds the API key. The node's config names none and holds no key:
 	//		each level (a person, a team, the workspace) chooses a connection
-	//		for the node, and the egress proxy writes its key into each request.
+	//		for the node, and the node fetches its key when the pipeline starts.
 	//
 	"credentials": { "type": "mistral" },
 	"legacy": {
