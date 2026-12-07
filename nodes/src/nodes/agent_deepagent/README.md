@@ -135,6 +135,14 @@ Off by default; enable it for determinism-critical pipelines. The guard
 counts real tool invocations only — internal/local reads (for example the
 wave agent's `memory.peek`) do not satisfy it.
 
+If a run fails with `require_tool_call is enabled but the agent produced an
+answer without invoking any tool`, the planning model answered in prose
+instead of calling a tool. Check that the tools or Subagent nodes are
+connected to this node, and that each one's description says when to use it;
+a delegation to a Subagent counts as a tool call. If the model still narrates,
+use a model with stronger tool calling, or turn the guard off when an answer
+without a tool call is acceptable.
+
 ## Notes
 
 ### Tool calling protocol
