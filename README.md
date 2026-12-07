@@ -158,12 +158,13 @@ Both clients read `ROCKETRIDE_URI` and `ROCKETRIDE_APIKEY` from the environment.
 
 ### With Docker
 
-Run the engine as a container on any machine with Docker. The key you set in `ROCKETRIDE_APIKEY` must start with `rr_`, and clients must send the same one:
+Run the engine as a container on any machine with Docker. The key must start with `rr_`, and clients must send the same one. Set it under both `RR_APIKEY` and `ROCKETRIDE_APIKEY` so the command works on current and upcoming engine images:
 
 ```bash
 docker run -d --name rocketride-engine --platform linux/amd64 \
   -p 127.0.0.1:5565:5565 \
   -v rocketride-data:/opt/data \
+  -e RR_APIKEY=rr_local \
   -e ROCKETRIDE_APIKEY=rr_local \
   -e ROCKETRIDE_URI=ws://127.0.0.1:5565 \
   ghcr.io/rocketride-org/rocketride-engine:latest
