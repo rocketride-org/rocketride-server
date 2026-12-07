@@ -464,11 +464,16 @@ public:
     ///	@param[in]	config
     ///		The configuration list the binding's frame carried, captured
     ///		with the key at setCaller; null when it carried none
+    ///	@param[in]	binding
+    ///		The binding whose request is BUILDING the slot, written onto
+    ///		the IGlobal for the length of beginGlobal so a credential
+    ///		asked for there is asked for by that request; empty for work
+    ///		the engine drives itself, which names no binding
     ///	@returns
     ///		The slot the binding holds until releaseSlot()
     //-----------------------------------------------------------------
-    ErrorOr<SlotPtr> acquireSlot(const SlotKey &key,
-                                 const py::object &config) noexcept;
+    ErrorOr<SlotPtr> acquireSlot(const SlotKey &key, const py::object &config,
+                                 const Text &binding = {}) noexcept;
 
     //-----------------------------------------------------------------
     /// @details
@@ -519,7 +524,7 @@ private:
     // Private API	: python-global.cpp
     //-----------------------------------------------------------------
     Error buildSlot(GlobalSlot &slot, const Text &controlId,
-                    json::Value connConfig) noexcept;
+                    json::Value connConfig, const Text &binding) noexcept;
     Error endSlot(GlobalSlot &slot) noexcept;
     void retireSlot(const SlotPtr &slot, const char *why) noexcept;
     void sweepIdle(Clock::time_point before) noexcept;

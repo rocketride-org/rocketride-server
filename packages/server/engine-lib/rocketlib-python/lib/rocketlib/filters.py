@@ -35,6 +35,7 @@ from .error import APERR, Ec
 from .config import CREDENTIAL_KEY, ConfigError, ConfigView, NodeInfo, resolveConfig
 from .doors import NodeFiles, NodeState
 from .gateway import NodeServer, node_server
+from .credentials import BindingServer
 
 if TYPE_CHECKING:
     from ai.common.schema import Doc, Question, Answer
@@ -246,8 +247,16 @@ class IEndpointBase:
             # account: the credential's resolved value from the node's config
             with self.server.http(account) as client:
                 listing = client.get('/v1/files').json()
+
+        A SELF-DRIVEN source (a scan, a listener) may ask for its credential
+        here: that is the control's own work, so the request names no
+        binding and the server answers it as engine-level work.
         """
-        return node_server
+        server = self.__dict__.get(_SERVER_KEY)
+        if server is None:
+            server = BindingServer(node_server, self)
+            self.__dict__[_SERVER_KEY] = server
+        return server
 
     @property
     def process(self) -> 'ProcessApi':
@@ -597,7 +606,7 @@ class IGlobalBase:
     @property
     def server(self) -> NodeServer:
         """
-        Clients aimed at the egress proxy, built here once per control (plan §5).
+        Clients aimed at the egress proxy, and this caller's credential (plan §5).
 
         ``beginGlobal`` is where a node builds its clients. A node whose
         service declares ``credentials`` gets a server bound to its
@@ -618,7 +627,21 @@ class IGlobalBase:
         # skips the key, so self.config never serves it
         conn_config = getattr(self.glb, 'connConfig', None)
         account = conn_config.get(CREDENTIAL_KEY) if isinstance(conn_config, Mapping) else None
-        return NodeServer(account) if isinstance(account, Mapping) else node_server
+        inner = NodeServer(account) if isinstance(account, Mapping) else node_server
+
+        # Wrapped, so credentials(type) can be asked for HERE: beginGlobal is
+        # where a node asks for its credential and keeps it. Built on first
+        # use and kept - but only once the control's own value is there to
+        # build it from, for the reason the instance's property gives: a read
+        # before that (a constructor's) is answered unbound and not kept
+        if inner is node_server:
+            return BindingServer(inner, self)
+
+        server = self.__dict__.get(_SERVER_KEY)
+        if server is None:
+            server = BindingServer(inner, self)
+            self.__dict__[_SERVER_KEY] = server
+        return server
 
     @property
     def process(self) -> 'ProcessApi':
@@ -1426,6 +1449,10 @@ _CALLER_KEY = '_rocketlib_caller'
 _STATE_KEY = '_rocketlib_state'
 _FILES_KEY = '_rocketlib_files'
 
+#: Where an instance keeps its server (``self.server``), built on first use
+#: and cached, on the same terms as the doors above
+_SERVER_KEY = '_rocketlib_server'
+
 
 class BindingLogger:
     """
@@ -1673,14 +1700,31 @@ class IInstanceBase:
         """
         Clients aimed at the egress proxy (plan §5); build them in ``beginGlobal`` and keep them there.
 
-        Unlike the storage doors it names no binding: it is the IGlobal's,
-        bound to the node's credential when it has one, which names the
-        control. A client made for one call is closed with it::
+        Everything the engine's own server offers answers through it, and
+        ``credentials(type)`` asks the server for this node's credential -
+        which a node calls in ``beginGlobal`` and keeps on the IGlobal. A
+        client made for one call is closed with it::
 
             with self.server.http(self.server.account) as client:
                 answer = client.post('/v1/lookup', json={'q': text}).json()
         """
-        return self.IGlobal.server if self.IGlobal is not None else node_server
+        # The engine builds this object and only THEN binds its IGlobal
+        # (python-instance.cpp), so a node that reads self.server in its own
+        # constructor has no IGlobal yet. Such a read is answered from the
+        # unbound server and NOT kept: caching it there would serve the
+        # unbound one for the rest of the binding, which is what the IGlobal
+        # exists to replace
+        if self.IGlobal is None:
+            return BindingServer(node_server, self)
+
+        server = self.__dict__.get(_SERVER_KEY)
+        if server is None:
+            # The engine handle rides with it: the ENGINE names the node and
+            # the binding for a credential request, so neither comes from
+            # anything node code passes
+            server = BindingServer(self.IGlobal.server, self)
+            self.__dict__[_SERVER_KEY] = server
+        return server
 
     def _bound_correlation_id(self) -> str:
         """
