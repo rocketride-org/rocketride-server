@@ -332,20 +332,30 @@ export class StagedFileSystem implements IWorkspaceFileSystem, WorkspaceFs {
 					this.notify();
 				}
 			} catch (err) {
+				// step: the pending changes could not be read; the view must not open as if
+				// nothing were pending (its first save would write over them, R450)
 				console.log('[workspace] staging rehydrate failed:', err);
+				this.restoreError = err instanceof Error ? err : new Error(String(err));
 			}
 		})();
 	}
 
+	/** Why rehydrating the persisted layers failed, if it did (R450); whenReady() rejects with it. */
+	private restoreError: Error | null = null;
+
 	/**
 	 * Resolves once persisted staged layers are rehydrated. The composition
 	 * root awaits this before the first consumer read, so a reloaded page
-	 * never briefly shows un-staged base state.
+	 * never briefly shows un-staged base state. Rejects when they could not be
+	 * read (R450): the workspace then shows an error, never an empty view whose
+	 * first save would write over the pending changes.
 	 *
 	 * @returns The rehydration promise (already-resolved when no store).
 	 */
 	whenReady(): Promise<void> {
-		return this.ready;
+		return this.ready.then(() => {
+			if (this.restoreError) throw this.restoreError;
+		});
 	}
 
 	// ── Mode control ─────────────────────────────────────────────────────

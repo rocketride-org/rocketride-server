@@ -24,12 +24,13 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { ConnectionManager, Documents } from 'shell';
 import type { RocketRideClient, WorkspaceBinding } from 'shell';
-import { StagingStore } from 'shared/modules/vfs/staging';
+import { StagingConflictError, StagingStore } from 'shared/modules/vfs/staging';
 import { createDocs, destroyDocs } from '../../../docs';
 import { fileDocument } from '../fileDocument';
 import { openWorkspaceFile } from './openWorkspaceFile';
-import { createWorkspace, documentsBinding, isWritable, stagingScopeKey } from './workspace';
+import { createWorkspace, documentsBinding, isWritable, STAGING_CHECK_TIMEOUT_MS, stagingScopeKey } from './workspace';
 import type { Workspace, WorkspaceScope } from './workspace';
+import type { Layer } from 'shared/modules/vfs/stagedFileSystem';
 
 const TEAM_A: WorkspaceScope = { kind: 'team', teamId: 'a' };
 const TEAM_B: WorkspaceScope = { kind: 'team', teamId: 'b' };
@@ -153,4 +154,121 @@ test("a card's .rrapp link opens the builder of its folder by the manifest id's 
 	} finally {
 		destroyDocs();
 	}
+});
+
+// =============================================================================
+// R450: staging never writes over pending changes it could not read or check
+// =============================================================================
+
+/** The in-memory store with its manifest reads made to fail or hang on demand, counting manifest reads and writes. */
+function flakyStore(): { client: RocketRideClient; set: (mode: 'ok' | 'fail' | 'hang') => void; manifestReads: () => number; manifestWrites: () => number } {
+	const base = storeClient() as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+	let mode: 'ok' | 'fail' | 'hang' = 'ok';
+	let reads = 0;
+	let writes = 0;
+	const client = {
+		...base,
+		fsReadJson: async (path: string) => {
+			if (path.endsWith('manifest.json')) {
+				reads += 1;
+				if (mode === 'fail') throw new Error('connection lost');
+				if (mode === 'hang') return new Promise(() => {});
+			}
+			return base.fsReadJson(path);
+		},
+		fsWriteJson: async (path: string, value: unknown) => {
+			if (path.endsWith('manifest.json')) writes += 1;
+			return base.fsWriteJson(path, value);
+		},
+	};
+	return { client: client as unknown as RocketRideClient, set: (next) => void (mode = next), manifestReads: () => reads, manifestWrites: () => writes };
+}
+
+/** One staged layer writing `content` to `path`. */
+function layer(id: string, path: string, content: string): Layer {
+	return { id, label: id, entries: new Map([[path, { kind: 'write', content, before: null, baseHash: null, stamp: 1 }]]) };
+}
+
+test('load() with the server unreachable throws, and nothing is written afterwards; a manifest proven absent loads as an empty store, as before (R450)', async (t) => {
+	const store = flakyStore();
+	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => store.client);
+	const first = new StagingStore('test.app', 'r450-load');
+	assert.equal(await first.load(), null, 'proven absent: nothing staged');
+	await first.persist([layer('kept', 'a.ts', 'pending')]);
+	const written = store.manifestWrites();
+
+	// step: a second tab opens while the server does not answer: the load fails, never reads as empty
+	const second = new StagingStore('test.app', 'r450-load');
+	store.set('fail');
+	await assert.rejects(second.load(), /could not be read from the server/);
+	await assert.rejects(second.persist([]), StagingConflictError, 'still unreachable: not checked, not written');
+	// step: the server answers again: the stored changes are not the ones this store saw (it saw none), so no overwrite
+	store.set('ok');
+	await assert.rejects(second.persist([]), /another tab or window/);
+	assert.equal(store.manifestWrites(), written, 'nothing was written after the failed load');
+	assert.deepEqual((await new StagingStore('test.app', 'r450-load').load())?.map((l) => l.id), ['kept'], 'the pending changes are intact');
+});
+
+test('an unverified store writes only over the manifest it last saw: a changed rev refuses with the reload sentence and writes nothing; an unchanged rev writes and the store is verified again (R450)', async (t) => {
+	const store = flakyStore();
+	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => store.client);
+	const mine = new StagingStore('test.app', 'r450-rev');
+	await mine.load();
+	await mine.persist([layer('mine', 'a.ts', 'one')]);
+	mine.markUnverified();
+	// step: another tab writes its own changes meanwhile
+	const other = new StagingStore('test.app', 'r450-rev');
+	await other.load();
+	await other.persist([layer('other', 'b.ts', 'two')]);
+	const written = store.manifestWrites();
+	await assert.rejects(mine.persist([layer('mine', 'a.ts', 'three')]), (err: Error) => err instanceof StagingConflictError && /Reload to take those changes/.test(err.message));
+	assert.equal(store.manifestWrites(), written, 'nothing written');
+	assert.deepEqual((await new StagingStore('test.app', 'r450-rev').load())?.map((l) => l.id), ['other'], "the other tab's changes stand");
+
+	// step: unchanged rev: the write goes through, and the store is verified again (no re-read before the next write)
+	other.markUnverified();
+	await other.persist([layer('other', 'b.ts', 'four')]);
+	const reads = store.manifestReads();
+	await other.persist([layer('other', 'b.ts', 'five')]);
+	assert.equal(store.manifestReads(), reads, 'verified again: the next persist does not re-read the stored rev');
+});
+
+test('a scope switch whose currency check gets no answer in time reopens the kept workspace with its layers, and its store writes only over what it last saw (R450)', async (t) => {
+	const store = flakyStore();
+	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => store.client);
+	const A: WorkspaceScope = { kind: 'team', teamId: 'r450-a' };
+	const B: WorkspaceScope = { kind: 'team', teamId: 'r450-b' };
+	const switchTo = (scope: WorkspaceScope) => createWorkspace({ hostAppId: 'test.app', autoCommit: false, scope });
+	const a = await switchTo(A);
+	await a.view.write('apps/demo/r450.ts', 'staged');
+	await switchTo(B);
+
+	// step: the server stops answering the manifest read: the switch back waits its limit, then reopens what it kept
+	store.set('hang');
+	const started = Date.now();
+	const back = await switchTo(A);
+	assert.ok(Date.now() - started >= STAGING_CHECK_TIMEOUT_MS - 50, 'it waited for the limit');
+	assert.equal(back.view, a.view, 'the kept workspace, not a rebuild');
+	assert.equal(back.view.changedPaths().has('apps/demo/r450.ts'), true, 'with its staged change');
+
+	// step: meanwhile another tab wrote team A's staging: the kept store, now unverified, does not write over it
+	store.set('ok');
+	const otherTab = new StagingStore('test.app', stagingScopeKey(A));
+	await otherTab.load();
+	await otherTab.persist([layer('other', 'apps/demo/other.ts', 'theirs')]);
+	await assert.rejects(back.view.write('apps/demo/r450.ts', 'more'), StagingConflictError);
+	assert.deepEqual((await new StagingStore('test.app', stagingScopeKey(A)).load())?.map((l) => l.id), ['other']);
+});
+
+test("first boot with the server unreachable fails the workspace (the host's error state), never opens an empty one that then writes over the pending changes (R450)", async (t) => {
+	const store = flakyStore();
+	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => store.client);
+	const scope: WorkspaceScope = { kind: 'team', teamId: 'r450-boot' };
+	const pending = new StagingStore('test.app', stagingScopeKey(scope));
+	await pending.load();
+	await pending.persist([layer('pending', 'apps/demo/p.ts', 'unsaved')]);
+	const written = store.manifestWrites();
+	store.set('fail');
+	await assert.rejects(createWorkspace({ hostAppId: 'test.app', autoCommit: false, scope }), /could not be read from the server/);
+	assert.equal(store.manifestWrites(), written, 'nothing written');
 });

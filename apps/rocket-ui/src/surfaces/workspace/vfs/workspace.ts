@@ -86,6 +86,9 @@ const DIR_MARKER = '.dirmarker';
  */
 const DEFAULT_WRITE_ORIGIN = 'workspace';
 
+/** The longest a scope switch waits to learn whether a kept workspace's staged state is still current (R450). */
+export const STAGING_CHECK_TIMEOUT_MS = 10_000;
+
 // =============================================================================
 // SCOPE — whose store tree the workspace is rooted in
 // =============================================================================
@@ -663,11 +666,19 @@ export function createWorkspace(options: { hostAppId: string; autoCommit: boolea
 		workspace = null;
 		activeScope = scope;
 		// step: not when another tab changed the scope's staged state
-		// meanwhile; the kept layers would erase it
+		// meanwhile (proven); the kept layers would erase it. When it cannot
+		// be told in time (the server not answering), the kept workspace is
+		// reopened with all its layers, its store unverified, so its next
+		// save writes only over the manifest it last saw (R450): a rebuild
+		// would need the same unanswered server
 		const kept = builtByScope.get(scopeKey);
-		if (kept && (await kept.staging.isCurrent())) {
-			workspace = await reopenWorkspace(kept.ws, options.autoCommit);
-			return workspace;
+		if (kept) {
+			const current = await kept.staging.checkCurrent(STAGING_CHECK_TIMEOUT_MS);
+			if (current !== 'changed') {
+				if (current === 'unknown') kept.staging.markUnverified();
+				workspace = await reopenWorkspace(kept.ws, options.autoCommit);
+				return workspace;
+			}
 		}
 		const base = new CachedVfs(createWorkspaceBackend(scope), { skipDirs: SKIP_DIRS });
 		// step: staged until rehydration settles — write-through cannot be

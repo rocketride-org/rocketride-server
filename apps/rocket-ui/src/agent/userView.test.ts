@@ -153,7 +153,7 @@ test("a view already open outside the chat's group is brought to the front where
 });
 
 test("the agent uses only its own team's open app: a session still open in another team is skipped, even for the same app id", async (t) => {
-	const client = { fsListDir: async () => ({ entries: [] }), getAccountInfo: () => null } as unknown as RocketRideClient;
+	const client = { fsListDir: async () => ({ entries: [] }), fsReadJson: async (path: string) => { throw new Error(`File not found: ${path}`); }, getAccountInfo: () => null } as unknown as RocketRideClient;
 	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => client);
 	const switchTo = (teamId: string) => createWorkspace({ hostAppId: 'test.app', autoCommit: true, scope: { kind: 'team', teamId } });
 	const { id, folder, name } = DAYBOOK.app;
@@ -185,7 +185,7 @@ test('an App Builder show_view opens names its FOLDER, never only the manifest i
 	assert.ok(docs.getState().documents['tool:apps/b/b-ui'], "the named folder's builder opened");
 
 	// step: a session is found by its folder alone, so the agent's folder never stands in for the user's
-	const client = { fsListDir: async () => ({ entries: [] }), getAccountInfo: () => null } as unknown as RocketRideClient;
+	const client = { fsListDir: async () => ({ entries: [] }), fsReadJson: async (path: string) => { throw new Error(`File not found: ${path}`); }, getAccountInfo: () => null } as unknown as RocketRideClient;
 	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => client);
 	const ws = await createWorkspace({ hostAppId: 'test.app', autoCommit: true, scope: { kind: 'team', teamId: 'by-folder' } });
 	const agents = new WebDevSession(client, 'b', 'a-ui', 'Imposter');
@@ -198,7 +198,7 @@ test('an App Builder show_view opens names its FOLDER, never only the manifest i
 });
 
 test("a builder the agent opened is held by its FOLDER: every session of that folder's document (a split, a re-scan) starts held, its first build asks the folder's boot approval before it reads the files, and a later session links the folder's approved build with no ask", async (t) => {
-	const client = { fsListDir: async () => ({ entries: [] }), getAccountInfo: () => null } as unknown as RocketRideClient;
+	const client = { fsListDir: async () => ({ entries: [] }), fsReadJson: async (path: string) => { throw new Error(`File not found: ${path}`); }, getAccountInfo: () => null } as unknown as RocketRideClient;
 	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => client);
 	const ws = await createWorkspace({ hostAppId: 'test.app', autoCommit: true, scope: { kind: 'team', teamId: 'held' } });
 	const asked: string[] = [];
@@ -273,7 +273,7 @@ function fakePreview(): { win: Window; linked: string[] } {
 type SessionInner = { monaco: unknown; previewWindow: Window | null; queueBuild(): Promise<void> };
 
 test("a builder restored from a by-folder key with no hold in memory (a page reload, a team switch and back) starts held: it builds nothing and says so until a live turn's approval reaches it, and the user's Reload preview makes it theirs", async (t) => {
-	const client = { fsListDir: async () => ({ entries: [] }), getAccountInfo: () => null } as unknown as RocketRideClient;
+	const client = { fsListDir: async () => ({ entries: [] }), fsReadJson: async (path: string) => { throw new Error(`File not found: ${path}`); }, getAccountInfo: () => null } as unknown as RocketRideClient;
 	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => client);
 	const ws = await createWorkspace({ hostAppId: 'test.app', autoCommit: true, scope: { kind: 'team', teamId: 'restored' } });
 	const NO_DESCRIPTOR = /has no src\/AppDescriptor\.ts/;
@@ -346,7 +346,7 @@ test('a builder document key is read as an open by folder only in the exact shap
 });
 
 test('two folders with the identical manifest id get distinct Monaco model URIs, keyed by folder, and two sessions of one folder share one model', async (t) => {
-	const client = { fsListDir: async () => ({ entries: [] }), getAccountInfo: () => null } as unknown as RocketRideClient;
+	const client = { fsListDir: async () => ({ entries: [] }), fsReadJson: async (path: string) => { throw new Error(`File not found: ${path}`); }, getAccountInfo: () => null } as unknown as RocketRideClient;
 	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => client);
 	await createWorkspace({ hostAppId: 'test.app', autoCommit: true, scope: { kind: 'team', teamId: 'models' } });
 	// step: a Monaco stand-in that keeps one model per URI, as the real one does
@@ -415,6 +415,13 @@ function storeClient(): RocketRideClient {
 			if (text === undefined) throw new Error(`File not found: ${path}`);
 			return text;
 		},
+		// step: the staging manifest, missing as the server says it (R450: a load proves absence, never infers it)
+		fsReadJson: async (path: string) => {
+			const text = files.get(path);
+			if (text === undefined) throw new Error(`File not found: ${path}`);
+			return JSON.parse(text);
+		},
+		fsWriteJson: async (path: string, value: unknown) => void files.set(path, JSON.stringify(value)),
 		fsReadMany: async (paths: string[]) => paths.map((path) => (files.has(path) ? { ok: true, data: new TextEncoder().encode(files.get(path)) } : { ok: false })),
 		fsWriteString: async (path: string, text: string) => void files.set(path, text),
 		fsStat: async (path: string) => (files.has(path) ? { type: 'file' } : null),
