@@ -243,6 +243,35 @@ MAX_CONNECTIONS_PER_ENGINE = 4
 #: (its header's objects and its payload's copy), each at most about the frame's own size.
 FRAME_CHARGE = 2
 
+#: Bytes charged per element of a frame's JSON header before it is decoded (an upper bound of what one costs as
+#: Python objects: a str object's head and its list or dict slot; the text's own bytes are charged beside), and per
+#: container (a list's or a dict's own object as it grows).
+DECODED_ELEMENT_BYTES = 64
+DECODED_CONTAINER_BYTES = 256
+
+
+def decoded_charge(raw: bytes) -> int:
+    """
+    An upper bound of what a frame's JSON header decodes to, counted at C speed before ``json.loads`` builds it (the outermost value counted as one more container).
+
+    The header is the frame up to its first newline (``decode_message``). Each element is counted by the separator
+    after it (a comma or a colon: one more for the last), each container by its bracket; the text's bytes are
+    counted once more for the strings built from it. A separator inside a string counts too, so it errs high. The
+    frame itself and its copies are charged before it is read (:data:`FRAME_CHARGE`).
+
+    Args:
+        raw: The frame's message, without its length prefix.
+
+    Returns:
+        Bytes to reserve before the header is decoded.
+    """
+    cut = raw.find(b'\n')
+    end = len(raw) if cut < 0 else cut
+    elements = raw.count(b',', 0, end) + raw.count(b':', 0, end) + 1
+    containers = raw.count(b'[', 0, end) + raw.count(b'{', 0, end) + 1
+    return end + DECODED_ELEMENT_BYTES * elements + DECODED_CONTAINER_BYTES * containers
+
+
 #: The refusal of a connection past :data:`MAX_CONNECTIONS_PER_ENGINE`.
 TOO_MANY_CONNECTIONS = 'this engine already holds the most connections to the doors it may'
 
@@ -1077,7 +1106,19 @@ class DoorsService:
                         charged = 0
                         await self._write(writer, written, _error(None, 'memory', FRAME_TOO_LARGE))
                         return
-                    header, data = decode_message(await reader.readexactly(length))
+                    raw = await reader.readexactly(length)
+                    # What the header decodes to, reserved before json.loads builds it (its objects can outweigh its
+                    # text several times over); one the pool cannot hold closes the connection, nothing decoded
+                    decoded = decoded_charge(raw)
+                    if not self._memory.reserve_parked(party, decoded):
+                        del raw
+                        self._memory.release_parked(party, charged)
+                        charged = 0
+                        await self._write(writer, written, _error(None, 'memory', FRAME_TOO_LARGE))
+                        return
+                    charged += decoded
+                    header, data = decode_message(raw)
+                    del raw
                 except (asyncio.IncompleteReadError, FrameError, ConnectionError, OSError):
                     if charged:
                         self._memory.release_parked(party, charged)

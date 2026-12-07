@@ -525,6 +525,49 @@ def test_a_bad_or_missing_hello_is_refused_and_the_connection_closed(tmp_path, f
     asyncio.run(run())
 
 
+@pytest.mark.parametrize(
+    'shape',
+    [
+        'small_ints',
+        'one_char_strings',
+        'empty_strings',
+        'floats',
+        'nested_lists',
+        'small_dicts',
+        'one_long_string',
+        'empty_containers',
+    ],
+)
+def test_what_a_header_decodes_to_is_charged_at_least_at_what_it_holds(shape):
+    # json.loads' objects can outweigh the header's text many times over (a list of one-character strings): the
+    # charge counted from the text before decoding is at least what decoding holds, for every worst shape
+    from ai.egress.doors.service import decoded_charge
+
+    n = 100_000
+    values = {
+        'small_ints': [1] * n,
+        'one_char_strings': ['a'] * n,
+        'empty_strings': [''] * n,
+        'floats': [0.123456789 + i for i in range(n)],
+        'nested_lists': [[[]] for _ in range(n // 2)],
+        'small_dicts': [{'a': i} for i in range(n // 4)],
+        'one_long_string': 'x' * (8 * n),
+        'empty_containers': [{} for _ in range(n // 2)],
+    }[shape]
+    raw = json.dumps({'command': 'gw.db.execute', 'arguments': {'params': values}}, separators=(',', ':')).encode()
+    del values
+    gc.collect()
+    tracemalloc.start()
+    try:
+        before = tracemalloc.get_traced_memory()[0]
+        decoded = json.loads(raw.decode('utf-8'))
+        held = tracemalloc.get_traced_memory()[0] - before
+        del decoded
+    finally:
+        tracemalloc.stop()
+    assert decoded_charge(raw) >= held, (shape, decoded_charge(raw), held)
+
+
 def test_an_engine_past_its_connection_cap_is_refused_at_its_hello(tmp_path):
     # An engine's connections are capped (its client keeps one): each holds frames, so their number bounds what the
     # listener holds for the engine; one past the cap is refused at its hello, and room comes back when one closes
@@ -576,7 +619,7 @@ def test_a_request_frame_is_charged_to_the_pool_until_answered_and_one_it_cannot
     # A frame's bytes are the listener's to hold from its length to its answer: reserved under the engine before its
     # payload is read (twice its length: the frame and what it decodes to) and given back once it is answered; one the
     # pool refuses is answered as memory and the connection closes, its bytes never read
-    from ai.egress.doors.service import FRAME_CHARGE, FRAME_TOO_LARGE
+    from ai.egress.doors.service import FRAME_CHARGE, FRAME_TOO_LARGE, decoded_charge
 
     async def run():
         rig = Rig(tmp_path)
@@ -609,8 +652,10 @@ def test_a_request_frame_is_charged_to_the_pool_until_answered_and_one_it_cannot
                 if any(call[0] == 'release' for call in calls):
                     break
                 await asyncio.sleep(0.01)
-            size = FRAME_CHARGE * (len(encode_message(opening)) - 4)
-            assert calls == [('reserve', calls[0][1], size), ('release', calls[0][1], size)]
+            message = encode_message(opening)[4:]
+            size, decoded = FRAME_CHARGE * len(message), decoded_charge(message)
+            party = calls[0][1]
+            assert calls == [('reserve', party, size), ('reserve', party, decoded), ('release', party, size + decoded)]
             assert calls[0][1].startswith('engine:')
 
             # The pool refuses the next frame: answered as memory, the connection closed
