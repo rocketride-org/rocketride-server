@@ -60,7 +60,7 @@ _Call your agents from any Python or TypeScript app with a few lines of code, no
 <table>
 <tr>
 <td width="50%" valign="top" align="left"><strong>Run it locally</strong><br/><br/>Connect your coding agent over MCP, or run the engine on your own machine from the CLI, an SDK or the IDE extension. Running locally needs no account.<br/><br/><a href="#quick-start"><strong>Quick Start →</strong></a></td>
-<td width="50%" valign="top" align="left"><strong>Shipping your first AI feature?</strong><br/><br/>Start from what you already know: a working pipeline in three steps, no model API key needed.<br/><br/><a href="#your-first-ai-feature"><strong>Start here →</strong></a></td>
+<td width="50%" valign="top" align="left"><strong>Building your first agent?</strong><br/><br/>Start from what you already know: a tested support-triage agent in three steps, with one Anthropic API key.<br/><br/><a href="#your-first-agent"><strong>Start here →</strong></a></td>
 </tr>
 <tr>
 <td valign="top" align="left"><strong>Want to contribute?</strong><br/><br/>Claim an issue with one comment, add a node in Python, or fix the docs you're reading.<br/><br/><a href="#contributing"><strong>Contributing →</strong></a></td>
@@ -137,7 +137,7 @@ pip install rocketride    # Python
 npm install rocketride    # TypeScript
 ```
 
-Both clients read `ROCKETRIDE_URI` and `ROCKETRIDE_APIKEY` from the environment. The Python client also reads a `.env` in the current folder; for TypeScript, start Node with `--env-file=.env`. [Your first AI feature](#your-first-ai-feature) has a complete Python example.
+Both clients read `ROCKETRIDE_URI` and `ROCKETRIDE_APIKEY` from the environment. The Python client also reads a `.env` in the current folder; for TypeScript, start Node with `--env-file=.env`. [Your first agent](#your-first-agent) has a complete Python example.
 
 ### In your IDE
 
@@ -171,49 +171,55 @@ docker run -d --name rocketride-engine --platform linux/amd64 \
 
 More: [Run the Engine in Docker](https://docs.rocketride.ai/operate/self-hosting/docker).
 
-## Your first AI feature
+## Your first agent
 
 _Whether you build web apps, integrate APIs, or run backend services, you already have the mental model._
 
 | You already know | Same idea in RocketRide |
 | :-- | :-- |
 | A route that receives a request | A **source node**: `webhook`, `chat`, or `dropper` (file drop) |
-| Middleware chained in order | **Nodes**, wired together on a canvas. Most are Python you can open and read |
+| Middleware chained in order | **Nodes**, wired together in the `.pipe` file. Agents are nodes too, and most nodes are Python you can open and read |
 | The response you return | A **response** node |
-| Config in git, like a Dockerfile | The `.pipe` file: plain JSON, diffable, reviewable |
+| Config in git, like a Dockerfile | The `.pipe` file: plain JSON, diffable, reviewable, and easy for a coding agent to write |
 | Calling a service from your app | The Python or TypeScript SDK: one call in, one result out |
 
-**Three steps, no model API key:**
+**Three steps, one Anthropic API key:**
 
 1. **Run it locally.** Follow the [Quick Start](#quick-start) and pick **Local** when asked. That's the whole install.
 
-2. **Open a working pipeline.** Open [`examples/document-processor.pipe`](examples/document-processor.pipe) in your IDE. Give it a PDF or an image and it pulls out the text (including text inside images), finds names, addresses and other personal data, and returns a cleaned copy. It runs on local models, so nothing leaves your machine. Press ▶ on the source node to start it. Its source is a `webhook`, so it waits for input — step 3 is how you send some.
+2. **Start from a tested agent.** [`examples/agent-templates/support-triage.pipe`](examples/agent-templates/support-triage.pipe) is a manager agent that reads a support ticket and hands it to a billing or a technical specialist agent, all on Claude. Put your key in the environment as `ROCKETRIDE_ANTHROPIC_KEY`; the pipeline reads it from there, so it never goes in the file.
 
-3. **Call it from your code.** The pipeline is now a function your service can call. Run it from the folder you opened in your IDE: the extension writes the engine's connection details into a `.env` there, and the SDK reads them automatically. Run it from anywhere else and the client falls back to RocketRide Cloud instead.
+3. **Call it from your code.**
 
    ```bash
-   pip install rocketride
+   pip install rocketride   # Python 3.10 or newer
+   export ROCKETRIDE_ANTHROPIC_KEY=<your Anthropic API key>
    ```
 
    ```python
    import asyncio
-   from rocketride import RocketRideClient
+   from rocketride import Question, RocketRideClient
 
 
    async def main():
        async with RocketRideClient() as client:
-           run = await client.use(filepath='examples/document-processor.pipe')
-           out = await client.send(
-               run['token'], 'Alice Smith, 12 Elm St, Springfield.', objinfo={'name': 'note.txt'}, mimetype='text/plain'
-           )
-           print(out)
-           await client.terminate(run['token'])
+           run = await client.use(filepath='examples/agent-templates/support-triage.pipe')
+           try:
+               question = Question()
+               question.addQuestion('I was charged twice this month.')
+               response = await client.chat(token=run['token'], question=question)
+               for answer in response.get('answers') or []:
+                   print(answer)  # starts with "Routed to: billing"
+           finally:
+               await client.terminate(run['token'])
 
 
    asyncio.run(main())
    ```
 
-   TypeScript works the same way: [`npm install rocketride`](https://www.npmjs.com/package/rocketride) · [SDK docs](https://docs.rocketride.ai/clients/typescript)
+   TypeScript works the same way: [`npm install rocketride`](https://www.npmjs.com/package/rocketride) · [SDK docs](https://docs.rocketride.ai/clients/typescript). The other agent templates (review loop, research assistant, nightly report, booking, lead qualification) run the same way.
+
+   No model key yet? [`examples/document-processor.pipe`](examples/document-processor.pipe) runs on local models: it reads a PDF or image, finds personal data and returns a cleaned copy.
 
 **Next steps, one at a time:**
 
@@ -239,7 +245,7 @@ _Whether you build web apps, integrate APIs, or run backend services, you alread
 
 ## Building Your First Pipe
 
-1. All pipelines are recognized with the `*.pipe` format. Each pipeline and its configuration are JSON objects - but the extension in your IDE will render within our visual builder canvas.
+1. All pipelines are recognized with the `*.pipe` format. Each pipeline and its configuration are JSON objects: write them by hand, have your coding agent write them over MCP, or edit them on the canvas in the IDE extension.
 
 2. All pipelines begin with a source node: _webhook_, _chat_, or _dropper_. For specific usage, examples, and inspiration on how to build pipelines, check out our [guides and documentation](https://docs.rocketride.ai/).
 
