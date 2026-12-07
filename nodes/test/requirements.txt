@@ -45,3 +45,4 @@ redis                       # tool_redis: real redis-py exceptions for unit test
 luxor-ai                    # tool_tenki: test_tool_tenki_sdk.py; the engine constraints pin it
 imageio-ffmpeg              # video_composer: test_ffmpeg_lookup.py; media_inspect: test_review_regressions.py
 python-arango               # graph_arango: test_arango_no_environment.py (brings PyJWT, which it also imports)
+llama-index-core            # agent_llamaindex: test_react_loop.py
