@@ -63,7 +63,7 @@ How each operation (``gw.db.<op>``, interface §2) maps onto it:
               read page by page within the caps. See :meth:`DatabaseBackend._cursor_open`.
 ============  ==================================================================
 
-One statement per call, on every path (review A3): the node's text is read by
+One statement per call, on every path: the node's text is read by
 :mod:`ai.common.database.statements` before anything is sent, and more than one
 statement, text the scanner does not fully understand, or a statement its
 rules refuse (one that ends a transaction or changes the door's bounds) is a
@@ -81,7 +81,7 @@ node's own transaction they are sent again before each of its statements.
 
 Behind a transaction pooler the server connection a unit runs on was another
 client's a moment before, and a session object outlives the transaction that
-made it (DA-12: a ``DECLARE ... WITH HOLD`` cursor, a temporary table, which
+made it (a ``DECLARE ... WITH HOLD`` cursor, a temporary table, which
 shadows a real one for an unqualified name since pg_temp comes first in the
 search_path, a prepared statement, a LISTEN, a session advisory lock), and
 so does a session-level SET (a search_path above all). So every unit and
@@ -89,12 +89,12 @@ transaction the door opens on PostgreSQL (an execute's unit, the node's
 begin, a read, an explain, a cursor) first states its transaction's
 isolation and DEFERRABLE (READ COMMITTED and NOT DEFERRABLE, or the node's
 begin modes; psycopg2's BEGIN took the session's defaults before any door
-statement, and RESET ALL leaves the running transaction's alone: Review
-327i M1) and resets the session's settings (:func:`_pg_session_reset`: RESET
+statement, and RESET ALL leaves the running transaction's alone) and
+resets the session's settings (:func:`_pg_session_reset`: RESET
 SESSION AUTHORIZATION, RESET ROLE, RESET ALL, then the settings a pooler
 tracks set back to the values the door's connection opened with, which
 RESET ALL would give the server connection's: so a node's session SET of
-TimeZone or application_name lasts one unit too, Review 327i L4), then pins
+TimeZone or application_name lasts one unit too), then pins
 its bounds, then clears the session's objects
 (:data:`~ai.common.database.statements.SESSION_CLEAR`), all in the message
 it sends first, before the node's first statement: no round trip more. A
@@ -119,10 +119,10 @@ handle of the target shares through the cache.
 On SQLite a progress handler interrupts a
 statement at its deadline, and every connection (the handle's and each
 cursor's) is confined to its own file by
-:func:`ai.egress.doors.sqlite_guard.guard` (review A1).
+:func:`ai.egress.doors.sqlite_guard.guard`.
 
 An operation has ONE deadline, its timeout from when it starts, however many
-statements it sends (review HIGH 1): on PostgreSQL every FETCH is sent under
+statements it sends: on PostgreSQL every FETCH is sent under
 the time LEFT of it (``SET LOCAL statement_timeout`` again before each,
 :meth:`DatabaseBackend._pg_time_left`), so no FETCH outlives its operation,
 and a bound the node's SQL lifted from inside the database (a function running
@@ -131,8 +131,8 @@ FETCH. A COMMIT is held to no statement_timeout at all: PostgreSQL disables it
 before it commits (finish_xact_command() before CommitTransactionCommand()), so
 deferred triggers run unbounded there, and only the gateway's watchdog ends
 them, armed under the commit's own bound (:data:`COMMIT_TIMEOUT`, on commit
-and on an execute of COMMIT alike; a cut commit's words name it: Egres,
-round 12, F2). Within one statement (a single FETCH, a COMMIT) the watchdog is the
+and on an execute of COMMIT alike; a cut commit's words name it). Within
+one statement (a single FETCH, a COMMIT) the watchdog is the
 backstop, through :meth:`DatabaseBackend.cancel`: the gate's cancel, then the
 socket closed under the operation and its gate with it, which the server's
 client check then ends (14+). Every FETCH means every one the door sends: the
@@ -140,8 +140,8 @@ door's own cursor's pages, a read's batches, and each FETCH a node's FETCH or
 MOVE becomes (its logical rows, a drain, an unwrapped cursor's one-row
 FETCHes), and the statements the door adds around a node's DECLARE.
 
-Every PostgreSQL connection goes through a gate of its own (W,
-:mod:`ai.egress.doors.pg_gate`): libpq connects to the gate on loopback, the
+Every PostgreSQL connection goes through a gate of its own
+(:mod:`ai.egress.doors.pg_gate`): libpq connects to the gate on loopback, the
 gate logs in to the target, and every row the server sends is framed by the
 gate before libpq reads a byte of it. The door arms each statement before it
 is sent (:meth:`DatabaseBackend._arm`) with the reply bytes it has left (the
@@ -152,7 +152,7 @@ Past the budget (1.5 wire bytes a reply byte) the row and every later row of
 the statement come NULL, and the gate flags it; a statement whose rows the
 process's byte pool could not take within its wait's bound (``RR_DOORS_POOL_WAIT``,
 or the deadline when it comes first) is flagged too. The door reads the flag
-right after the statement returns and before any row of it is read (E-C2),
+right after the statement returns and before any row of it is read,
 and refuses it: past the budget as an overflow in today's words; short of
 memory in words exact for where it stands (:meth:`DatabaseBackend._flagged_failure`):
 ``busy`` when nothing the node can see changed (the door's own read, or a
@@ -163,19 +163,19 @@ are bounded on every path, guarded or not, whatever a node swapped or forged
 under a cursor's name. Each refusal for memory is answered with class
 ``memory``, its words naming the limit that held it: the server's pool, or
 the pipeline's, the org's or the person's share (``memory`` rule 8). No
-operation is ever cancelled for memory (327, Round 4).
+operation is ever cancelled for memory.
 
 The text the driver gets is built from the scanner's own tokens
 (:func:`~ai.common.database.statements.driver_sql`), never through SQLAlchemy's
 ``text()``, which reads ``:name`` inside strings, comments and quoted
-identifiers as a bind of its own (review A3): psycopg2 gets ``%(pN)s`` at each
+identifiers as a bind of its own: psycopg2 gets ``%(pN)s`` at each
 ``$n`` and every other ``%`` doubled, sqlite3 ``?``. The text exactly as it
 goes on the wire (psycopg2's ``mogrify``; SQLite's text) is scanned again on
 every path and must be the one statement the door judged
 (:func:`~ai.common.database.statements.one_wire_statement`).
 
 Rows are read as they arrive, each checked against the caps before the next
-is fetched (review A5), by construction rather than by keyword:
+is fetched, by construction rather than by keyword:
 
 - PostgreSQL, on every path (execute, read, cursor), as
   :func:`~ai.common.database.statements.row_route` says: a query, and anything
@@ -188,7 +188,7 @@ is fetched (review A5), by construction rather than by keyword:
   must not contain data-modifying statements in WITH"): what remains is that
   libpq holds at most maxRows + 1 of its rows, each checked after; a
   statement with no rows by its grammar, or one row of a utility, as it is.
-- The SERVER bounds the bytes it sends (reviews A5, H1, H2), so no FETCH
+- The SERVER bounds the bytes it sends, so no FETCH
   of any size holds more than a cap, whatever the client's batch. A query is
   described first (``LIMIT 0``: its columns, nothing run), then read under a
   guard that renames its columns by position, sizes each row once, and sends
@@ -199,8 +199,8 @@ is fetched (review A5), by construction rather than by keyword:
     cap (the door refuses past :data:`MAX_RESULT_BYTES` of the reply's JSON,
     as it is written), and the door's own cursor and a node's own DECLARE
     (NO SCROLL), read page by page with no cap on the total:
-    :func:`~ai.common.database.statements.chunk_guard` (Egres, round 9; a
-    read's and execute's too since 327j D41, so their large rows are joined
+    :func:`~ai.common.database.statements.chunk_guard` (a
+    read's and execute's too, so their large rows are joined
     from parts and written with no str of them, as a cursor's are). No
     window, so the server holds the row it is sending and nothing ahead of
     it (a first FETCH that waits for one row). PostgreSQL keeps a FETCH's
@@ -216,19 +216,19 @@ is fetched (review A5), by construction rather than by keyword:
     than the cap. A node's FETCH and MOVE count logical rows
     (:meth:`DatabaseBackend._logical`), and a guarded cursor is read as the
     guard's only while its identity (pg_cursors' creation_time and
-    is_scrollable, read after the door's DECLARE) still matches (review A
-    H2). A cursor that locks rows, may be simply updatable (left unwrapped so
+    is_scrollable, read after the door's DECLARE) still matches. A cursor
+    that locks rows, may be simply updatable (left unwrapped so
     WHERE CURRENT OF works), is BINARY or SCROLL, or is declared with neither
     SCROLL nor NO SCROLL over a plan PostgreSQL lets scroll backward
     (:meth:`DatabaseBackend._declare_undeclared`; declaring it NO SCROLL makes
-    it fast): one row a FETCH, each bounded by its gate's budget (W);
+    it fast): one row a FETCH, each bounded by its gate's budget;
   - DML ... RETURNING cannot be described without running it: the RETURNING
     guard (:func:`~ai.common.database.statements.cumulative_guard`) sends no row
     past the one whose running size passes the cap; that one is sent whole,
     within its gate's budget.
   - Every PostgreSQL value of a type psycopg2 converts is read as raw text
     (:data:`_RAW_TEXT_OPTION`) and written from that text straight to the
-    reply's JSON (review M1, E-C9: :class:`_Plan`, the types decided once per
+    reply's JSON (:class:`_Plan`, the types decided once per
     result, from its description), counted as it is written and stopped at
     the cap, with no Python object kept per element (a numeric[] never
     becomes a list of Decimals, a json value never dicts): the same bytes as
@@ -245,7 +245,7 @@ is fetched (review A5), by construction rather than by keyword:
   values of up to that size each is held once.
 
 A statement over its timeout inside the node's own transaction answers
-``aborted`` on both dialects (review A9): PostgreSQL leaves the transaction
+``aborted`` on both dialects: PostgreSQL leaves the transaction
 aborted, and the SQLite handle records it as aborted (the interrupt may have
 rolled it back) and answers as PostgreSQL does until a rollback.
 
@@ -256,8 +256,8 @@ comment), bound as each driver takes them (above).
 A failure leaves as :class:`~ai.egress.doors.backend.DoorQueryFailure` with
 its kind (R10's errors by class, a database error as ``query`` in
 ``format_db_error``'s words); a connect or login failure as
-:class:`~ai.egress.doors.backend.DoorConnectFailure` in a fixed sentence
-(review A6). The door's own words, its log lines and its connect failures
+:class:`~ai.egress.doors.backend.DoorConnectFailure` in a fixed sentence.
+The door's own words, its log lines and its connect failures
 never carry the statement, a bound value, the target's URL, or the driver's
 connect text (host, address, port, role, database). A database error is the
 database's own sentence with the statement stripped, and that sentence may
@@ -403,7 +403,7 @@ _log = logging.getLogger(__name__)
 #: Transactions one binding (one pipe's request, ``Target.slot_key``) may have open at once in this server process,
 #: across its database handles (C13; the vector door counts its own in the same table). A ``begin`` past it answers
 #: ``busy`` (retryable: nothing was begun, nothing changed), never a refusal. Counted per binding, not per target,
-#: so the pipes of an org never share it (reviews HIGH 2, 14); a cursor holds none (it is bounded by its handle,
+#: so the pipes of an org never share it; a cursor holds none (it is bounded by its handle,
 #: MAX_OPEN_CURSORS_PER_HANDLE). The real limit is the pooler's server connections per database, which the door
 #: cannot read: so the default is what one hosted pooler instance gives a database, 3
 #: (k8s-apps/datacore/base/pooler.yaml: max_db_connections 3 PER INSTANCE; the 2 instances are not 6 for one
@@ -433,7 +433,7 @@ def max_open_transactions(environ: Any = os.environ) -> int:
 
 MAX_OPEN_TRANSACTIONS = max_open_transactions()
 
-#: A COMMIT's bound, in seconds (review HIGH 1; Egres, round 12, F2): what the gateway's watchdog cuts a commit
+#: A COMMIT's bound, in seconds: what the gateway's watchdog cuts a commit
 #: at, and what a cut commit's words name. PostgreSQL itself holds a COMMIT to no statement_timeout:
 #: finish_xact_command() disables it before CommitTransactionCommand(), so deferred triggers run unbounded there and
 #: only the watchdog's cancel ends them. The gateway's commit lane waits for a slot for the same (its ceiling,
@@ -442,7 +442,7 @@ COMMIT_TIMEOUT = MAX_EXECUTE_TIMEOUT
 
 #: How often, in milliseconds, the server checks that the door is still connected while a statement of the door's
 #: runs (``client_connection_check_interval``, PostgreSQL 14+, set ``SET LOCAL`` in every transaction the door runs;
-#: Status, 2026-12-05). The orphaned-statement case: the watchdog or a close cancels an operation, the gate's cancel
+#: probed). The orphaned-statement case: the watchdog or a close cancels an operation, the gate's cancel
 #: does not land, and the door shuts the socket after CANCEL_GRACE_SECONDS (2 s); the server then ends the statement
 #: at its next check, so within about 2 s + 2 s of the cancel. 2000: the same order as that grace, so the server's
 #: end follows the door's within one more grace; each check is one poll of the backend's socket while it runs a
@@ -481,7 +481,7 @@ DEFAULT_READ_TIMEOUT = 30.0
 EXPLAIN_TIMEOUT = 30.0
 SCHEMA_TIMEOUT = 60.0
 
-#: The whole of one schema reflection, every catalog query of every table, in seconds (review A14).
+#: The whole of one schema reflection, every catalog query of every table, in seconds.
 SCHEMA_TOTAL_SECONDS = 120.0
 
 #: How long a target's reflected schema is served from the cache, in seconds.
@@ -494,7 +494,7 @@ _CONNECT_TIMEOUT = 10
 _PROGRESS_STEPS = 1000
 
 #: Rows fetched from a PostgreSQL server-side cursor in one round trip at most; fewer when the bytes left hold
-#: fewer at the largest row seen. SQLite rows are fetched one at a time (review A5).
+#: fewer at the largest row seen. SQLite rows are fetched one at a time.
 _FETCH_BATCH = 500
 
 
@@ -503,7 +503,7 @@ def _key_bytes(columns: Optional[List[str]]) -> int:
     return sum(len(str(column)) + 4 for column in columns or [])
 
 
-#: A row larger than this, once read, makes every later fetch of that result one row (review A5), as the graph
+#: A row larger than this, once read, makes every later fetch of that result one row, as the graph
 #: and vector doors fetch: a full batch of rows this size is the whole cap.
 FETCH_ROW_THRESHOLD = MAX_RESULT_BYTES // _FETCH_BATCH
 
@@ -534,8 +534,8 @@ _WRAP_SAVEPOINT = 'rr_returning_wrap'
 #: The door's savepoint around the guarded DECLARE that replaces an undeclared cursor PostgreSQL made NO SCROLL.
 _REDECLARE_SAVEPOINT = 'rr_redeclare'
 
-#: Around a guarded DECLARE: the session's jit kept aside, then off; and after it, the prior value back (Egres,
-#: round 10). The planner fixes a plan's JIT when it plans it (the plan carries its jit flags, and the executor
+#: Around a guarded DECLARE: the session's jit kept aside, then off; and after it, the prior value back. The
+#: planner fixes a plan's JIT when it plans it (the plan carries its jit flags, and the executor
 #: compiles at its start, in the DECLARE), and the guard's set-returning function is estimated at 1,000 rows a
 #: call, which pushes the guard's cost past jit_above_cost on a query that has no JIT of its own (158.8 ms of JIT
 #: against a 6.8 ms query). Only that DECLARE sees jit off; the one case it changes is a query that would have had
@@ -549,22 +549,22 @@ _JIT_BACK = (
 
 #: Whether PostgreSQL lets a cursor scroll: SCROLL, or, declared with neither SCROLL nor NO SCROLL, its plan can
 #: scan backward (and it locks no row). pg_cursors lists the session's own open cursors; reading it needs no grant.
-#: The node owns the session's search_path, so every name and operator here is pg_catalog's, written so (review
-#: part 3, L1): an operator ``=`` of the node's own schema can never answer for the door.
+#: The node owns the session's search_path, so every name and operator here is pg_catalog's, written so:
+#: an operator ``=`` of the node's own schema can never answer for the door.
 _SCROLLABLE = 'SELECT is_scrollable FROM pg_catalog.pg_cursors WHERE name OPERATOR(pg_catalog.=) %(name)s'
 
-#: A node cursor's identity as the door checks it (review A H2, Status's addendum): the portal's creation_time (the
-#: start of the statement that made it, which a node cannot give a portal it opens later under the same name: Egres
-#: proved a same-message forge fails "cursor already exists") and its scrollability, read in a statement of its own
+#: A node cursor's identity as the door checks it: the portal's creation_time (the
+#: start of the statement that made it, which a node cannot give a portal it opens later under the same name: a
+#: same-message forge fails "cursor already exists") and its scrollability, read in a statement of its own
 #: after the door's DECLARE and again before a FETCH that follows any other statement (DatabaseBackend._verify).
-#: The time is read as text in one fixed form, in UTC to the microsecond (review part 3, L8), so a DateStyle or a
-#: TimeZone the node sets between the two reads never changes it; every name and operator is pg_catalog's (L1).
+#: The time is read as text in one fixed form, in UTC to the microsecond, so a DateStyle or a
+#: TimeZone the node sets between the two reads never changes it; every name and operator is pg_catalog's.
 _CURSOR_IDENTITY = (
     "SELECT pg_catalog.to_char(pg_catalog.timezone('UTC', creation_time), 'YYYY-MM-DD HH24:MI:SS.US'), is_scrollable "
     'FROM pg_catalog.pg_cursors WHERE name OPERATOR(pg_catalog.=) %(name)s'
 )
 
-#: The first server_version_num that refuses to rewind a NO SCROLL cursor (review A L1); before it, the door refuses
+#: The first server_version_num that refuses to rewind a NO SCROLL cursor; before it, the door refuses
 #: such a rewind itself, in PostgreSQL 15's words (_PG_SCAN_FORWARD).
 _NO_SCROLL_REWIND_REFUSED = 150000
 
@@ -572,7 +572,7 @@ _NO_SCROLL_REWIND_REFUSED = 150000
 _PG_SCAN_FORWARD = 'cursor can only scan forward'
 
 #: The operations that are the door's own reads: a statement of theirs the byte pool could not take in time
-#: answers busy (nothing the node can see changed), never timeout (E-C7).
+#: answers busy (nothing the node can see changed), never timeout.
 _READ_OPS = frozenset(('read', 'explain', 'schema', 'cursor_open', 'cursor_fetch', 'cursor_close'))
 
 
@@ -582,7 +582,7 @@ class _WrapRefused(Exception):
 
 class _Flagged(Exception):
     """
-    A FETCH of the door's own cursor that its gate cut (E-C2): :meth:`DatabaseBackend._cursor_fetch` closes the cursor.
+    A FETCH of the door's own cursor that its gate cut: :meth:`DatabaseBackend._cursor_fetch` closes the cursor.
 
     Attributes:
         flag: The gate's flag, ``over_cap`` or ``memory``.
@@ -602,22 +602,22 @@ def _rules_refused_wrapper(exc: BaseException) -> bool:
 #: Every session setting the door depends on, pinned first in every transaction the door runs (``SET LOCAL``
 #: only, which survives transaction pooling), from the one list (``statements.PINNED_SETTINGS``, where each is
 #: explained, and which settings are deliberately the node's own): the scanner reads ``'...'`` with backslash
-#: literal and the text as UTF-8 (review A3), and the shapers read intervals, dates, bytea and floats in the one
-#: format each expects, whatever a tenant set as its role's default (Doors Audit (a)).
+#: literal and the text as UTF-8, and the shapers read intervals, dates, bytea and floats in the one
+#: format each expects, whatever a tenant set as its role's default.
 _PG_PINNED = '; '.join(f'SET LOCAL {name} = {value}' for name, value in PINNED_SETTINGS)
 
 #: A transaction the door means to write in (a unit of execute, the node's own begun transaction) is read-write
 #: whatever the role's default_transaction_read_only: the first statement of the transaction, as PostgreSQL
-#: requires of it (Doors Audit (a)). The door's reads pin ``transaction_read_only = on`` instead.
+#: requires of it. The door's reads pin ``transaction_read_only = on`` instead.
 _PG_READ_WRITE = 'SET LOCAL transaction_read_only = off'
 
 #: No startup ``options`` are sent: PgBouncer refuses a client's ``options`` startup parameter unless it is
 #: configured to ignore it, which would end every door connection behind such a pooler. psycopg2 decides at the
-#: connect whether to quote values as E'...' and never looks again (Egres, the injection), so a session whose
+#: connect whether to quote values as E'...' and never looks again, so a session whose
 #: standard_conforming_strings is not on from the connect is REFUSED instead (_require_conforming_strings, as
 #: R10 does): with the server's default, on, nothing changes; a default set off (which the door's rules no longer
 #: let a node set) makes the door refuse the tenant's own sessions, and nothing is ever injected.
-#: Rod's decisions item 57 may reverse that loss where no such pooler stands between: then True, and every door
+#: Where no such pooler stands between, that loss may be reversed by setting this True: and every door
 #: connection starts with standard_conforming_strings on (a client's startup setting outranks the role's and the
 #: database's defaults), so a database whose default is off is served; the check still refuses a session reporting off.
 CONFORMING_STARTUP_OPTION = False
@@ -637,14 +637,14 @@ _DDL_WORDS = ('create', 'alter', 'drop')
 
 _CLOSED = 'This database handle is closed.'
 
-#: A connect or login failure, on the handle's connection or a cursor's (review A6): never the driver's text.
+#: A connect or login failure, on the handle's connection or a cursor's: never the driver's text.
 _CONNECT_FAILED = (
     'The database door could not connect to its database or log in to it. The server looks the connection up '
     'again on the next try.'
 )
 
-#: Work refused in a transaction a timeout aborted (SQLite's emulation of PostgreSQL's aborted state, review A9), or
-#: one whose statement's rows the doors' byte pool could not take in time (E-C7).
+#: Work refused in a transaction a timeout aborted (SQLite's emulation of PostgreSQL's aborted state), or
+#: one whose statement's rows the doors' byte pool could not take in time.
 _TRANSACTION_ABORTED = (
     'An earlier statement ran past its timeout (or its rows could not be read for want of memory on the server) and '
     'aborted the transaction on this handle: roll it back, then begin again.'
@@ -663,7 +663,7 @@ _ABORTED_COMMIT = (
     'committed. Begin again to retry.'
 )
 
-#: C13 as the database door answers it (reviews HIGH 2, 14): ``busy``, retryable, nothing begun.
+#: C13 as the database door answers it: ``busy``, retryable, nothing begun.
 _TRANSACTIONS_BUSY = (
     'This pipe already has {limit} transactions open on its doors, the most one pipe may hold at once '
     '(MAX_OPEN_TRANSACTIONS): nothing was begun, and its open transactions are unchanged. Commit or roll back one '
@@ -683,21 +683,21 @@ _CURSOR_ONE_ROW_TOO_LARGE = (
     'One row of the result is larger than {mib} MiB, the most one page may carry, so it cannot be returned; the '
     'cursor was closed.'
 )
-#: A cursor whose last fetch never handed its rows to the node (Doors Audit DA-24), after the words of what stopped
+#: A cursor whose last fetch never handed its rows to the node, after the words of what stopped
 #: it (the listener's, :meth:`DatabaseBackend.forfeit`, or :data:`_WHY_REPLY_FAILED`): it is never read on past them
 _CURSOR_REPLY_LOST = (
     'This cursor was closed because its last fetch did not reach the node with its rows: {why}. The database may '
     'already have moved the cursor past those rows, and a cursor cannot go back to them, so it is not read on past '
     'them: open the cursor again (it reads from the first row).'
 )
-#: What stopped a fetch's rows when the door itself failed after the database moved the cursor (DA-24).
+#: What stopped a fetch's rows when the door itself failed after the database moved the cursor.
 _WHY_REPLY_FAILED = 'the server failed while it built the reply'
 
 #: Why-gone records a backend keeps for cursors that ended, newest last, so a late fetch is told which.
 _GONE_KEPT = 16
 
-# The gate's words (W): a statement whose rows the doors' byte pool could not take within its wait's bound (the
-# gate's ``memory`` flag, E-C7; RR_DOORS_POOL_WAIT, or the operation's deadline when it comes first), and a gate
+# The gate's words: a statement whose rows the doors' byte pool could not take within its wait's bound (the
+# gate's ``memory`` flag; RR_DOORS_POOL_WAIT, or the operation's deadline when it comes first), and a gate
 # that died
 
 #: The gate's flag for a statement whose rows the byte pool could not take in time (pg_gate's FLAG_MEMORY).
@@ -714,15 +714,15 @@ _FLAG_MEMORY = 'memory'
 #:   counts aborted;
 #: - ``unknown``: a unit whose COMMIT was already sent: its outcome is not known, as a commit's timeout answers;
 #: - ``passed``: rows a MOVE (or the rows before a FETCH ABSOLUTE or RELATIVE) passed over that the pool could not
-#:   take in time: nothing of them is kept, so the node's transaction is never aborted for it (review part 3, M2);
-#: - ``cursor``: a door cursor's FETCH the pool could not take in time: the memory refusal, never a cursor failure
-#:   (D17). The cursor cannot stay open for a retry of the fetch: the database moved it past the rows the pool could
+#:   take in time: nothing of them is kept, so the node's transaction is never aborted for it;
+#: - ``cursor``: a door cursor's FETCH the pool could not take in time: the memory refusal, never a cursor failure.
+#:   The cursor cannot stay open for a retry of the fetch: the database moved it past the rows the pool could
 #:   not take (a FETCH is answered whole, and the gate keeps none of a cut one), and the door's cursor cannot go back
 #:   to them (it is not declared SCROLL; a re-DECLARE in a new transaction would read another snapshot, in another
 #:   order). So it is closed, and the words say to open it again; ``cursor_gone`` (not ``busy``: a retry of the same
 #:   fetch fails);
 #: - ``reply``: a read's result kept as JSON larger than its gate reserved for it, whose rest the pool could not take
-#:   before the reply was handed over (327j M3): nothing returned, ``busy``;
+#:   before the reply was handed over: nothing returned, ``busy``;
 #: - ``reply_ran``: the same for a statement that ran (a unit's RETURNING rows): nothing returned, and the words say
 #:   what it changed stands (``overflow``, the kind of a result not returned).
 _MEMORY_REFUSALS: Dict[str, Tuple[str, bool, str]] = {
@@ -796,7 +796,7 @@ def _memory_words(refusal: str, limit: Optional[str] = None) -> str:
     return short_of(limit, 'database', past=past) + tail
 
 
-#: What a refusal for a value too large for one reply says after its head (memory.LIMIT_OVERSIZE, 327j), by where the
+#: What a refusal for a value too large for one reply says after its head (memory.LIMIT_OVERSIZE), by where the
 #: node stands: never "try again" (no wait could serve it), and how to read it instead.
 _OVERSIZE_TAILS: Dict[str, str] = {
     'busy': ': read its large values in parts (a cursor, or substring() of the column), or select fewer columns. '
@@ -882,7 +882,7 @@ def _timeout_words(seconds: float, ceiling: Optional[float]) -> str:
     return f'The statement ran longer than its {seconds:g} s timeout and was cancelled{_ceiling_words(ceiling)}.'
 
 
-#: A statement cancelled by a close of its handle or the end of its call, not by its own time (DA-19).
+#: A statement cancelled by a close of its handle or the end of its call, not by its own time.
 _CANCELLED = (
     'The statement was cancelled before its own timeout, because its handle was closed or its call ended (not for '
     'its time)'
@@ -891,7 +891,7 @@ _CANCELLED = (
 
 def _cancelled_words(failure: DoorQueryFailure, closed: bool) -> DoorQueryFailure:
     """
-    A cancel's failure in words that say what happened (DA-19): the timeout's sentence only for a real deadline.
+    A cancel's failure in words that say what happened: the timeout's sentence only for a real deadline.
 
     Args:
         failure: The operation's failure.
@@ -917,7 +917,7 @@ def _cancelled_words(failure: DoorQueryFailure, closed: bool) -> DoorQueryFailur
 
 
 def _aborted_by_timeout(seconds: float, ceiling: Optional[float] = MAX_EXECUTE_TIMEOUT) -> str:
-    """A statement of the node's transaction cancelled at its timeout: the transaction is aborted (review A9)."""
+    """A statement of the node's transaction cancelled at its timeout: the transaction is aborted."""
     return (
         f'The statement ran longer than its {seconds:g} s timeout and was cancelled{_ceiling_words(ceiling)}, '
         'which aborted the transaction open on this handle: nothing more runs in it. Roll it back, then begin again.'
@@ -932,7 +932,7 @@ _SQLITE_FAILURE_ENDED_TRANSACTION = (
 
 def _not_a_cursor_query(exc: BaseException) -> DoorQueryFailure:
     """
-    A statement ``DECLARE ... CURSOR FOR`` refused (review A5): the rule, then the database's own words.
+    A statement ``DECLARE ... CURSOR FOR`` refused: the rule, then the database's own words.
 
     A ``query`` failure, as the database's refusal of a statement is: a
     query's own syntax error carries the same SQLSTATE, and a node (a model's
@@ -967,10 +967,10 @@ def _too_many_bytes() -> DoorQueryFailure:
 
 def _cursor_moved(failure: DoorQueryFailure, name: str, moved: int) -> DoorQueryFailure:
     """
-    A refused FETCH of a cursor read as written (review part 3, L6): its words, then that the cursor moved all the same.
+    A refused FETCH of a cursor read as written: its words, then that the cursor moved all the same.
 
     PostgreSQL moved the cursor over the rows the FETCH read whatever the
-    door made of them (E-C3), so the node is told where it stands.
+    door made of them, so the node is told where it stands.
     """
     rows = 'row' if moved == 1 else 'rows'
     return failure.reworded(
@@ -981,7 +981,7 @@ def _cursor_moved(failure: DoorQueryFailure, name: str, moved: int) -> DoorQuery
 
 def _json_too_large(family: str) -> DoorQueryFailure:
     """
-    The overflow of a json or jsonb value the door cannot write as it streams and will not parse whole (review part 3, M1).
+    The overflow of a json or jsonb value the door cannot write as it streams and will not parse whole.
 
     A value its streaming writer does not take as it stands is psycopg2's
     caster's: ``json.loads`` of the whole text, whose objects cost many times
@@ -999,7 +999,7 @@ def _json_too_large(family: str) -> DoorQueryFailure:
 
 
 def _schema_too_large() -> DoorQueryFailure:
-    """The overflow of a schema reflection past the byte cap (review A14)."""
+    """The overflow of a schema reflection past the byte cap."""
     return DoorQueryFailure(
         KIND_OVERFLOW,
         f'The schema is larger than {MAX_RESULT_BYTES // (1024 * 1024)} MiB (MAX_RESULT_BYTES), so none of it was '
@@ -1008,7 +1008,7 @@ def _schema_too_large() -> DoorQueryFailure:
 
 
 def _schema_too_slow() -> DoorQueryFailure:
-    """A schema reflection past its overall bound (review A14)."""
+    """A schema reflection past its overall bound."""
     return DoorQueryFailure(
         KIND_TIMEOUT,
         f'Reading the schema took longer than its {SCHEMA_TOTAL_SECONDS:g} s bound (SCHEMA_TOTAL_SECONDS) and was '
@@ -1062,7 +1062,7 @@ def _door_failure(
             message = GENERATED_QUERY_IN_TRANSACTION if kind == KIND_GENERATED_IN_TRANSACTION else str(exc)
             return DoorQueryFailure(kind, message)
     # Step 2: the database's: a cancelled statement is a timeout, a connection gone is lost (in the door's words,
-    # never the driver's or SQLAlchemy's: DA-5), anything else in the driver's words, stripped
+    # never the driver's or SQLAlchemy's), anything else in the driver's words, stripped
     if _is_db_failure(exc):
         if timed_out or _pg_code(exc) == _PG_QUERY_CANCELED:
             return DoorQueryFailure(KIND_TIMEOUT, _timeout_words(*timeout))
@@ -1073,7 +1073,7 @@ def _door_failure(
 
 
 #: A failure whose connection is gone (the database server closed it, a restart, the gate ended its session): the
-#: transaction open on the handle ended with it. The words for every operation, a rollback's among them (DA-5).
+#: transaction open on the handle ended with it. The words for every operation, a rollback's among them.
 #: A begin, unit or read whose connection waited in the transaction pooler for one of the database's server
 #: connections until the pooler's query_wait_timeout ended it (the gate saw PgBouncer's error, pg_gate.
 #: POOLER_WAIT_ENDED): nothing of it ran, so busy, in words naming the limit, never lost.
@@ -1092,7 +1092,7 @@ _CONNECTION_GONE = (
 
 def _connection_gone(exc: BaseException) -> bool:
     """
-    Whether a database failure is its connection going (DA-5), never the statement's own error.
+    Whether a database failure is its connection going, never the statement's own error.
 
     SQLAlchemy marks a disconnect it saw (``connection_invalidated``) and
     refuses a connection whose invalid transaction was not rolled back
@@ -1121,7 +1121,7 @@ def _connection_gone(exc: BaseException) -> bool:
 
 # ==== The open-transaction slots (C13), per binding ==========================
 #
-# Keyed by ``Target.slot_key``: the binding a handle works for (reviews HIGH 2, 14), the target's key only for a
+# Keyed by ``Target.slot_key``: the binding a handle works for, the target's key only for a
 # backend built with no binding.
 
 _slots_lock = threading.Lock()
@@ -1130,7 +1130,7 @@ _open_transactions: Dict[str, int] = {}
 
 def take_transaction_slot(key: str) -> None:
     """
-    Take one of a binding's open-transaction slots, or answer ``busy`` (reviews HIGH 2, 14).
+    Take one of a binding's open-transaction slots, or answer ``busy``.
 
     Args:
         key: The slots' key (``Target.slot_key``).
@@ -1225,7 +1225,7 @@ def _reflect(conn: Connection, deadline: float, limit: Callable[[float], None]) 
     with what it reads of each: the columns (here also whether each takes
     NULL), the primary key's columns and the foreign keys. The reflection as
     a whole stops at ``deadline`` (:data:`SCHEMA_TOTAL_SECONDS` from its
-    start) and at :data:`MAX_RESULT_BYTES` (review A14).
+    start) and at :data:`MAX_RESULT_BYTES`.
 
     Args:
         conn: The handle's connection.
@@ -1334,7 +1334,7 @@ def _starts_with_ddl(sql: str) -> bool:
 
 def _leaves_session_objects(statement: Statement) -> bool:
     """
-    Whether a node statement, by its own words, can leave a session object past its unit's COMMIT (DA-12).
+    Whether a node statement, by its own words, can leave a session object past its unit's COMMIT.
 
     A ``DECLARE ... WITH HOLD`` (a DECLARE the door cannot read counts too),
     a ``CREATE`` naming ``TEMP`` or ``TEMPORARY`` in its first words, a
@@ -1374,7 +1374,7 @@ def _pg_timeout_statement(timeout: float) -> str:
 
 def _pg_idle_statement(seconds: float) -> str:
     """
-    How long a door cursor's read-only transaction may sit idle, ``SET LOCAL`` (Rod's decisions item 7 (a)).
+    How long a door cursor's read-only transaction may sit idle, ``SET LOCAL`` (its life: :data:`MAX_CURSOR_SECONDS`).
 
     Past it PostgreSQL ends the session (``idle_in_transaction_session_timeout``),
     so a cursor no fetch or close ever reaches again still ends at its
@@ -1389,8 +1389,8 @@ def _pg_client_check_statement() -> str:
 
     So a statement whose client the door cut off (the watchdog's or a
     close's socket shut, after the gate's cancel did not land) is ended by
-    the server within :data:`CLIENT_CHECK_INTERVAL`, never run to its end
-    (Status, 2026-12-05). Sent only where the server takes it
+    the server within :data:`CLIENT_CHECK_INTERVAL`, never run to its end.
+    Sent only where the server takes it
     (:meth:`DatabaseBackend._checks_client`).
     """
     return f'SET LOCAL client_connection_check_interval = {int(CLIENT_CHECK_INTERVAL)}'
@@ -1463,7 +1463,7 @@ def _pg_session_reset(
     conn: Any, values: Optional[Dict[str, Optional[str]]] = None, modes: Optional[TransactionModes] = None
 ) -> str:
     """
-    The session reset for ``conn`` (:func:`~ai.common.database.statements.session_reset`, DA-12; Review 327i M1, L4).
+    The session reset for ``conn`` (:func:`~ai.common.database.statements.session_reset`).
 
     The transaction's isolation and DEFERRABLE first, then the RESETs, then
     the pooler-tracked settings set back to ``values``: the ones the door's
@@ -1490,13 +1490,13 @@ def _pg_session_reset(
     return session_reset(status, modes)
 
 
-#: Between a read's session reset and the read itself (Review 327i M1): the reset and the clear commit, so the read's
+#: Between a read's session reset and the read itself: the reset and the clear commit, so the read's
 #: rollback never undoes them (a leaked default isolation, a temporary table or a LISTEN would be back after every
 #: read until a unit committed on that server connection), and the read runs in a transaction of its own that begins
 #: here. In the one message: no round trip more. psycopg2 still holds a transaction open, and one is.
 _PG_RECOMMIT = 'COMMIT; BEGIN'
 
-#: A read's own transaction, stated whatever the session's defaults (Review 327i M1): its first statement.
+#: A read's own transaction, stated whatever the session's defaults: its first statement.
 _PG_READ_ONLY_TRANSACTION = 'SET TRANSACTION ISOLATION LEVEL READ COMMITTED, READ ONLY, NOT DEFERRABLE'
 
 
@@ -1504,7 +1504,7 @@ def _pg_read_only_statements(timeout: float, check: bool = False, reset: Optiona
     """
     PostgreSQL's statements that open a read's own READ ONLY transaction with its bounds and time limit.
 
-    One message, in two transactions (Review 327i M1): first, in the
+    One message, in two transactions: first, in the
     transaction psycopg2's BEGIN opened, the session reset (``reset``,
     :func:`_pg_session_reset`: the isolation stated, RESET ALL, the tracked
     settings set back) and :data:`SESSION_CLEAR`, committed
@@ -1639,7 +1639,7 @@ def _scalar_bytes(value: Any) -> int:
 
 def _shape_value(value: Any) -> Any:
     """
-    One value as the wire carries it to the node: the tagged-value codec alone (``encode_value``, review MEDIUM 7).
+    One value as the wire carries it to the node: the tagged-value codec alone (``encode_value``).
 
     The types ``self.database`` promises come back as they are: ``bytes``
     (a bytea's ``memoryview`` among them), ``Decimal``, ``datetime``,
@@ -1665,9 +1665,9 @@ def _shaped(values: Any, room: Optional[int] = None) -> Optional[Tuple[List[Any]
     """
     A converted row's values as the node gets them, and the bytes they take in the reply, in one pass.
 
-    The same values as ``encode_value(row)`` (review MEDIUM 7) and the same
+    The same values as ``encode_value(row)`` and the same
     size as :func:`_json_size` of them as a list, decided by each value's
-    class with no call for the common ones (Egres, round 8): a str, int,
+    class with no call for the common ones: a str, int,
     float, bool or None is its own encoded form (the codec passes those
     through), so it is sized where it stands, its JSON counted without
     writing it; a Decimal, datetime, date or time becomes its tag
@@ -1723,14 +1723,14 @@ def _shaped(values: Any, room: Optional[int] = None) -> Optional[Tuple[List[Any]
 
 class _Frags(list):
     """
-    A PostgreSQL row's values as their reply JSON, one UTF-8 fragment each (M1): what :func:`_as_row` joins into the
+    A PostgreSQL row's values as their reply JSON, one UTF-8 fragment each: what :func:`_as_row` joins into the
     row's bytes in the node's row mode.
     """
 
 
 class _Charged(list):
     """
-    A joined chunked row's column texts (DA-13), with what its first part reserved in the byte pool (``charge``).
+    A joined chunked row's column texts, with what its first part reserved in the byte pool (``charge``).
 
     The reader owns it: :meth:`_Rows.encode` lets each value go as it writes
     it, and the door moves ``charge`` to wherever the row's bytes live next
@@ -1740,7 +1740,7 @@ class _Charged(list):
     __slots__ = ('charge',)
 
 
-#: What a kept row (a RawJSON) holds beside its bytes, counted with them in the byte pool (DA-13).
+#: What a kept row (a RawJSON) holds beside its bytes, counted with them in the byte pool.
 _ROW_OBJECT_BYTES = 64
 
 
@@ -1754,14 +1754,14 @@ def _as_row(values: List[Any], size: int, columns: List[Any], entries: int, row_
     A shaped row in the node's row mode, and its bytes in the reply (``size`` and ``entries`` from the above).
 
     A PostgreSQL row (:class:`_Frags`) becomes its reply JSON's bytes, which
-    are what is kept, counted and answered (M1): ``[v,...]``, or
+    are what is kept, counted and answered: ``[v,...]``, or
     ``{"name":v,...}``. An object row with a duplicated column name holds
     fewer keys than values, as before (the last value wins, in the first
     one's place, as a dict does); it is sized as it is written.
 
     A row's fragments are joined ONCE, and the fragments let go (the list
     emptied) before its RawJSON is made, so a value is held at most twice at
-    any moment here (DA-13: the brackets were two whole copies, and the
+    any moment here (the brackets were two whole copies, and the
     caller's fragments a third).
     """
     if values.__class__ is _Frags:
@@ -1803,7 +1803,7 @@ def _as_row(values: List[Any], size: int, columns: List[Any], entries: int, row_
 
 def _reply_rows(rows: List[Any]) -> List[Any]:
     """
-    The rows of a reply as the listener takes them: a row kept as its reply bytes stays those bytes (M1).
+    The rows of a reply as the listener takes them: a row kept as its reply bytes stays those bytes.
 
     The listener frames a :class:`~ai.egress.doors.RawJSON` verbatim
     (``encode_message``) and pages it by its length (service ``_row_bytes``),
@@ -1814,7 +1814,7 @@ def _reply_rows(rows: List[Any]) -> List[Any]:
     return [RawJSON(row) if row.__class__ is bytes else row for row in rows]
 
 
-# ==== Reading PostgreSQL rows: each value from its text straight to its reply JSON (M1, E-C9) ===================
+# ==== Reading PostgreSQL rows: each value from its text straight to its reply JSON ===================
 #
 # psycopg2 converts each value as it reads a row (a numeric to a Decimal, an array to a list of them, json to dicts
 # and lists), and the Python form of some types is many times their text: a numeric[] of a million elements is about
@@ -1834,7 +1834,7 @@ _RAW_TEXT_OPTION: Dict[str, Any] = {'rr_raw_text': True}
 _OVER_CAP = object()
 
 #: The most text a value of a type the door has no text shaper for (:class:`_Plan`, ``caster``) is converted from by
-#: psycopg2's own caster, one value at a time: past it the value is refused as past the cap (E-C9). No type psycopg2
+#: psycopg2's own caster, one value at a time: past it the value is refused as past the cap. No type psycopg2
 #: or SQLAlchemy registers takes this path (each has a shaper); a type a deployment registers on its connections would.
 CASTER_TEXT_MAX = 1024 * 1024
 
@@ -1872,7 +1872,7 @@ _RAW_TYPES: Dict[FrozenSet[int], Any] = {}
 
 def _connection_casters(dbapi_cursor: Any) -> Dict[int, Any]:
     """
-    The typecasters registered on a cursor's connection, by type OID (Egres, round 8).
+    The typecasters registered on a cursor's connection, by type OID.
 
     SQLAlchemy's psycopg2 dialect registers uuid and uuid[] on every
     connection it opens, and hstore and its array where the extension is
@@ -1891,7 +1891,7 @@ def _connection_casters(dbapi_cursor: Any) -> Dict[int, Any]:
 
 def _raw_oids(connection: Optional[Dict[int, Any]] = None) -> List[int]:
     """
-    The types a node statement's cursor reads as raw text: every type psycopg2 would convert (M1, E-C9).
+    The types a node statement's cursor reads as raw text: every type psycopg2 would convert.
 
     The global typecasters' types, and those of ``connection``'s own (:func:`_connection_casters`). A type with
     no caster at all reaches the door as its text anyway (psycopg2's default).
@@ -1955,7 +1955,7 @@ def _probe_client_check(dbapi_connection: Any) -> Optional[bool]:
 
 def _require_conforming_strings(dbapi_connection: Any) -> None:
     """
-    Refuse a PostgreSQL session that reads a backslash in '...' as an escape (Egres, the injection).
+    Refuse a PostgreSQL session that reads a backslash in '...' as an escape.
 
     psycopg2 quotes a value as E'...' when the session's
     standard_conforming_strings was off at the connect, and never looks
@@ -2009,12 +2009,12 @@ class _Writer:
     One large value's reply JSON as it is written: its pieces joined a slice at a time, its UTF-8 bytes counted.
 
     Holds the output and at most :data:`_PIECES` pieces besides it, so no
-    Python object per element outlives its slice (M1). :meth:`put` answers
+    Python object per element outlives its slice. :meth:`put` answers
     False once the bytes pass ``room``: the writer stops there.
 
     Pieces are str, or, for a writer made with ``empty=b''``, UTF-8 bytes
     (:func:`_json_json_bytes`). With ``grow``, what the value is written
-    past ``allowance`` bytes is counted as it is written (327j H1): ``grow``
+    past ``allowance`` bytes is counted as it is written: ``grow``
     is called with ``rate`` times each step of it (at least
     :data:`~.charge.GROWTH_STEP`) before the writer goes on, and may raise to
     refuse the value.
@@ -2056,7 +2056,7 @@ class _Writer:
         return self.size <= self.room
 
     def _more(self) -> None:
-        """The value is written past what was counted for it: the next step counted first (327j H1)."""
+        """The value is written past what was counted for it: the next step counted first."""
         step = max(self.size - self._allowance, GROWTH_STEP)
         assert self._grow is not None
         self._grow(self._rate * step)
@@ -2153,7 +2153,7 @@ _NUMERIC_TEXT = re.compile(r'-?([0-9]++)(?:\.([0-9]++))?')
 
 def _decimal_text(text: str) -> str:
     """
-    ``str(Decimal(text))``, built from the text (review MEDIUM 1, E-C9): what ``{"$decimal": ...}`` carries.
+    ``str(Decimal(text))``, built from the text: what ``{"$decimal": ...}`` carries.
 
     ``str`` of a Decimal writes its digits as they are, in plain notation,
     unless the exponent is positive or the digits start more than six
@@ -2191,9 +2191,9 @@ def _text_json(text: str, room: int) -> Optional[str]:
     return encode_basestring(text)
 
 
-# ---- Large values from their UTF-8 bytes (327j H1) ------------------------------------------------------------
+# ---- Large values from their UTF-8 bytes ------------------------------------------------------------
 #
-# A chunked row's text, json and jsonb columns arrive as their UTF-8 bytes (each column its own buffer, M2) and are
+# A chunked row's text, json and jsonb columns arrive as their UTF-8 bytes (each column its own buffer) and are
 # written to their JSON from those bytes, with no str of the value: a str is 1, 2 or 4 bytes a character by its
 # widest one, so one emoji made a text's str and its JSON str four times its bytes each, and json's escaping made a
 # control character six. Bytes are what they are; what escaping adds is counted on them first, exactly.
@@ -2292,7 +2292,7 @@ def _text_json_owned(cell: List[Any], room: int, grow: Optional[Callable[[int], 
     The same bytes as ``encode_basestring(text).encode('utf-8')``, with no
     str of the value. Its size is known before a byte is written (its
     length, the quotes and what escaping adds, :func:`_escape_growth`): None
-    past ``room`` (327j H1: the cap was checked only once the escaped str
+    past ``room`` (the cap was checked only once the escaped str
     existed). What escaping adds is counted first (``grow``, at
     :data:`~.charge.ESCAPE_RATE`); the column's bytes are let go once written.
     """
@@ -2312,7 +2312,7 @@ def _text_json_owned(cell: List[Any], room: int, grow: Optional[Callable[[int], 
 
 
 #: A value at least this long as a str (a whole row's: one no guard sends in parts, a node's FETCH of its own cursor)
-#: is written from it a slice at a time, its cost on top of the gate's reservation counted first (327j H1).
+#: is written from it a slice at a time, its cost on top of the gate's reservation counted first.
 _LARGE_TEXT = 64 * 1024
 
 #: The bytes the gate reserved for a whole row per byte of its values' text (``pg_gate.RESERVE_FACTOR``): what a
@@ -2358,7 +2358,7 @@ def _str_cost(held: int, length: int) -> int:
     of the row (its input buffer, grown to the message, and the result
     psycopg2 reads, both kept until the next FETCH: :data:`_LIBPQ_COPIES`)
     beside what Python holds: measured, the read path held four times a
-    plain text's bytes against the gate's three (327j, the audit's H1).
+    plain text's bytes against the gate's three.
     """
     return max(0, held - _ROW_RESERVED * length)
 
@@ -2369,7 +2369,7 @@ _LIBPQ_COPIES = 2
 
 def _text_json_str(text: str, room: int, grow: Optional[Callable[[int], None]] = None) -> Optional[bytearray]:
     """
-    :func:`_text_json` of a large str (a whole row's value: the read path's), written as UTF-8 bytes (327j H1).
+    :func:`_text_json` of a large str (a whole row's value: the read path's), written as UTF-8 bytes.
 
     The same bytes as ``encode_basestring(text).encode('utf-8')``, with no
     escaped str and no whole UTF-8 copy: its size is counted first, a slice
@@ -2397,7 +2397,7 @@ def _utf8_shape(raw: Any) -> Tuple[int, int, int]:
     """
     A json value's characters, and the bytes a character of its str and of what it is written as, from its bytes.
 
-    Read before any str of it is made (327j H1, :func:`~.charge.json_text_cost`):
+    Read before any str of it is made (:func:`~.charge.json_text_cost`):
     the characters are its bytes less those that continue a character; its
     str is 4 bytes a character with a lead byte past U+FFFF, 2 past U+00FF,
     else 1; what its ``\\u`` escapes make may be wider.
@@ -2438,7 +2438,7 @@ def _bytea_json_bytes(raw: Any, room: int) -> Optional[bytes]:
     :func:`_bytea_json` from the hex text's bytes as the chunk guard's parts joined them, written as UTF-8 bytes.
 
     The same JSON, with no str of the hex text, no slice of it and no str of
-    the base64 (DA-13): the hex is read in place (a memoryview of the parts'
+    the base64: the hex is read in place (a memoryview of the parts'
     buffer), its bytes go straight to base64, and the base64 into the JSON.
     """
     if bytes(raw[:2]) != b'\\x':
@@ -2459,7 +2459,7 @@ def _bytea_json_owned(cell: List[Any], room: int) -> Optional[bytes]:
     """
     :func:`_bytea_json_bytes` of the one value in ``cell``, which it takes: the hex is let go once it is decoded.
 
-    The caller holds the value only in ``cell`` (DA-13), so the parts'
+    The caller holds the value only in ``cell``, so the parts'
     buffer is freed before the value's base64 is made: the hex, its bytes
     and its base64 are never all held at once. A text the hex shaper does
     not take (the escape output format) is put back in ``cell`` and
@@ -2502,7 +2502,7 @@ def _uuid_json(text: str) -> str:
 #: string's ``"`` and ``\`` escaped with a backslash (no other escape; psycopg2's parser does not read one across a
 #: newline, so neither does this). A string's body is written unrolled (runs of plain characters between escapes),
 #: with possessive repeats (Python 3.11 and later; the engine embeds 3.12): the whole text is checked with no
-#: backtracking state kept (Egres, round 10: the plain repeats held 27 times the text).
+#: backtracking state kept (plain repeats keep state that grows with the text).
 _HSTORE_BODY = r'[^"\\]*+(?:\\.[^"\\]*+)*+'
 _HSTORE_PAIR = f'"{_HSTORE_BODY}"=>(?:NULL|"{_HSTORE_BODY}")'
 #: One pair, its key and value (None for NULL) as groups, and its separator: the scan of an hstore with escapes.
@@ -2601,7 +2601,7 @@ class _JsonObject:
     member as it stands: the node reads the reply with ``json.loads``, which
     keeps the last value in the first one's place, exactly as psycopg2's
     caster did on develop, so the node's value is the same with nothing kept
-    per key here (review part 3, M1). The one case the codec must see is an
+    per key here. The one case the codec must see is an
     object whose every key is one tag (``{"$bytes": 1, "$bytes": 2}`` is one
     member to json.loads): it is escaped as a one-member object is.
 
@@ -2630,7 +2630,7 @@ def _json_string(token: str) -> str:
 
     A token whose every escape is the one json writes for its character
     (:data:`_JSON_CANONICAL_TEXT`) is its own JSON: it is never read and
-    written again (327j H1: the read and its escaped copy held twice the
+    written again (the read and its escaped copy held twice the
     token, four bytes a character past U+FFFF).
     """
     if '\\' not in token or _JSON_CANONICAL_TEXT.fullmatch(token) is not None:
@@ -2648,7 +2648,7 @@ _ESCAPE_WIDE2_TEXT = re.compile(r'\\u(?!00)')
 
 def _json_json_large(text: str, room: int, unique: bool, grow: Callable[[int], None]) -> Optional[str]:
     """
-    :func:`_json_json` of a large json str (a whole row's value: the read path's), its cost counted first (327j H1).
+    :func:`_json_json` of a large json str (a whole row's value: the read path's), its cost counted first.
 
     What it holds at most beyond the gate's reservation (:func:`_str_cost`):
     libpq's row, the str psycopg2 made, the tokenizer's copy of its largest
@@ -2699,8 +2699,8 @@ def _json_json(
         text: The value's text.
         room: The most bytes it may take.
         unique: jsonb (kept for the callers; json and jsonb are written alike now).
-        grow: Called as the JSON is written past ``allowance`` bytes, with ``rate`` times each step (327j H1,
-            :class:`_Writer`); None: nothing counted.
+        grow: Called as the JSON is written past ``allowance`` bytes, with ``rate`` times each step
+            (:class:`_Writer`); None: nothing counted.
         allowance: The bytes of JSON already counted.
         rate: What each byte past them costs.
 
@@ -2762,7 +2762,7 @@ def _json_json(
     return writer.text()
 
 
-#: :data:`_JSON_TOKEN` and :data:`_JSON_SPACE` over a value's UTF-8 bytes (327j H1).
+#: :data:`_JSON_TOKEN` and :data:`_JSON_SPACE` over a value's UTF-8 bytes.
 _JSON_TOKEN_BYTES = re.compile(_JSON_TOKEN.pattern.encode('ascii'))
 _JSON_SPACE_BYTES = re.compile(_JSON_SPACE.pattern.encode('ascii'))
 
@@ -2781,7 +2781,7 @@ def _json_json_bytes(raw: Any, room: int, grow: Optional[Callable[[int], None]] 
     """
     :func:`_json_json` of a json text's UTF-8 bytes whose escapes are all json's own (:data:`_JSON_CANONICAL`).
 
-    The same JSON, as UTF-8 bytes, with no str of the value (327j H1): a
+    The same JSON, as UTF-8 bytes, with no str of the value: a
     string is its own JSON as it stands (every escape in it is the one json
     writes), so it is copied, never read and written again; numbers, marks
     and literals are written as :func:`_json_json` writes them. What the
@@ -2855,7 +2855,7 @@ def _json_json_owned(
     cell: List[Any], room: int, unique: bool, grow: Optional[Callable[[int], None]] = None
 ) -> Optional[Any]:
     """
-    A json or jsonb value from the UTF-8 bytes in ``cell`` (a chunked row's column, which it takes) (327j H1).
+    A json or jsonb value from the UTF-8 bytes in ``cell`` (a chunked row's column, which it takes).
 
     Its escapes all json's own: from its bytes (:func:`_json_json_bytes`).
     Any other (a json text holding ``\\u00e9`` or ``\\/`` as the node wrote
@@ -2907,7 +2907,7 @@ _BRACKETS = str.maketrans('{}', '[]')
 #: (quoted or not, it fails to parse there): such an array is the array caster's, which refuses it as it did.
 _INFINITY_REFUSED = frozenset(('DATE', 'DATETIME', 'DATETIMETZ'))
 
-#: psycopg2's casters' names as SQL names a refusal gives (Doors Audit area G); any other is its caster's, lower-cased.
+#: psycopg2's casters' names as SQL names a refusal gives; any other is its caster's, lower-cased.
 _CAST_TYPES = {
     'DATE': 'date',
     'DATETIME': 'timestamp',
@@ -2961,7 +2961,7 @@ def _array_slices(text: str, start: int) -> Iterator[str]:
 
 def _array_json(text: str, room: int, plan: '_Plan', cursor: Any) -> Optional[str]:
     """
-    An array as the codec writes the list psycopg2's array caster builds: JSON lists, from the text (E-C9).
+    An array as the codec writes the list psycopg2's array caster builds: JSON lists, from the text.
 
     Every dimension and NULL element as psycopg2's parser reads them (its
     bounds, ``[1:2]=``, dropped as psycopg2 drops them), each element written
@@ -3085,7 +3085,7 @@ _UUID_OID, _UUID_ARRAY_OID = 2950, 2951
 
 class _Plan:
     """
-    How one column's values are written from their text (M1, E-C9): the family of its type, and its caster.
+    How one column's values are written from their text: the family of its type, and its caster.
 
     Attributes:
         family: ``int``, ``float``, ``bool``, ``decimal``, ``text``, ``bytea``, ``json``, ``jsonb``, ``uuid``,
@@ -3112,7 +3112,7 @@ class _Plan:
         it: the same bytes, or the same refusal, as before. With ``grow``
         (a whole row's value, the gate's reservation its charge), a large
         text or json is written with its cost beyond that reservation counted
-        first (327j H1): a text as UTF-8 bytes (:func:`_text_json_str`), a
+        first: a text as UTF-8 bytes (:func:`_text_json_str`), a
         json through :func:`_json_json_large`.
         """
         family = self.family
@@ -3137,7 +3137,7 @@ class _Plan:
             elif family == 'decimal':
                 written = _decimal_json(text)
             elif family == 'bytea':
-                # A chunked row's bytea arrives as the hex text's bytes (DA-13): written as UTF-8 bytes, no str made
+                # A chunked row's bytea arrives as the hex text's bytes: written as UTF-8 bytes, no str made
                 if text.__class__ is not str:
                     return _bytea_json_bytes(text, room)  # type: ignore[return-value]
                 return _bytea_json(text, room)
@@ -3162,13 +3162,13 @@ class _Plan:
         A text its shaper does not take as it stands: the caster's value through the codec (the same bytes, or refusal).
 
         Raises:
-            DoorQueryFailure: A json text past :data:`CASTER_TEXT_MAX` (M1).
+            DoorQueryFailure: A json text past :data:`CASTER_TEXT_MAX`.
         """
         del room
         # A column's text as bytes (a bytea's escape output format, a large json's): the caster reads the str it is
         if text.__class__ is not str:
             text = str(text, 'utf-8')
-        # The caster parses the whole text, json's at many times its size: never past CASTER_TEXT_MAX (M1)
+        # The caster parses the whole text, json's at many times its size: never past CASTER_TEXT_MAX
         family_of_json = self._json_family()
         if family_of_json is not None and len(text) > CASTER_TEXT_MAX:
             raise _json_too_large(family_of_json) from None
@@ -3187,7 +3187,7 @@ class _Plan:
 #: The plan of a value with no caster (psycopg2's str).
 _TEXT_PLAN = _Plan('text', None)
 
-#: The families whose values a chunked row answers as their UTF-8 bytes, written to JSON from them (327j H1).
+#: The families whose values a chunked row answers as their UTF-8 bytes, written to JSON from them.
 _BYTES_FAMILIES = frozenset(('text', 'json', 'jsonb'))
 
 
@@ -3238,7 +3238,7 @@ def _number(value: Any) -> Optional[int]:
 
     Raises:
         _PartsBroken: A value that is not a whole number ('', '1.0', any other text): no guard of this door's
-            sent it (a node forging the guard's columns), so the cursor is gone (review part 3, LOW).
+            sent it (a node forging the guard's columns), so the cursor is gone.
     """
     if value is None:
         return None
@@ -3248,7 +3248,7 @@ def _number(value: Any) -> Optional[int]:
         raise _PartsBroken() from None
 
 
-# ==== Chunked rows (Egres, round 9) =============================================
+# ==== Chunked rows =============================================
 #
 # The door's own cursor and a node's DECLARE read their rows under the chunk guard (statements.chunk_guard): no
 # window, so the server holds one row, never rows ahead. A row up to _CHUNK_BYTES comes whole; a larger one (up to
@@ -3295,7 +3295,7 @@ def _chunk_fetch_rows(count: int) -> int:
     return max(1, min(_CHUNK_FETCH, MAX_RESULT_BYTES // _chunk_row_wire(count)))
 
 
-#: The wire bytes one FETCH the door sizes is aimed at (review MEDIUM 1, W): each batch asks for no more rows than
+#: The wire bytes one FETCH the door sizes is aimed at: each batch asks for no more rows than
 #: this holds at the largest row seen so far, and no more than the session's work_mem holds (_Sizes): the door takes
 #: the smaller, so a node's ``SET LOCAL work_mem = '2GB'`` no longer widens the door's batch (work_mem itself stays
 #: the node's own, not bound, as on develop). 1 MiB: a batch of small rows is still hundreds of rows a round trip,
@@ -3315,7 +3315,7 @@ _ROW_FRAMES_PLAIN = 7 + 4 * 18 + 48
 
 
 def _framed(frames: int) -> int:
-    """The reply bytes ``frames`` wire bytes stand for at the gate's 1.5 wire bytes a reply byte (E-C6), rounded up."""
+    """The reply bytes ``frames`` wire bytes stand for at the gate's 1.5 wire bytes a reply byte, rounded up."""
     return -(-2 * frames // 3)
 
 
@@ -3356,9 +3356,9 @@ def _tuple_bytes(text: int, count: int) -> int:
 
 class _Sizes:
     """
-    What one cursor's rows have shown of their size, so each FETCH's result stays under work_mem (Egres, round 10).
+    What one cursor's rows have shown of their size, so each FETCH's result stays under work_mem.
 
-    And within :data:`BATCH_WIRE_BYTES` on the wire (review M1, W): each
+    And within :data:`BATCH_WIRE_BYTES` on the wire: each
     FETCH asks for the smaller of the two, so the work_mem a node sets for
     its own session never widens the door's batch.
 
@@ -3438,7 +3438,7 @@ class _PartsBroken(Exception):
 
 #: The longest text the guard's column lengths (``rr_lens``, int8[]) may be: one length a column, at most
 #: PostgreSQL's 1,664 columns, each at most the cap's digits or ``-1``, with its comma, and the braces. A longer one
-#: is no guard's of this door (a node forging the guard's columns): refused before it is parsed (review part 3, M4).
+#: is no guard's of this door (a node forging the guard's columns): refused before it is parsed.
 _MAX_LENGTHS_TEXT = 1664 * (len(str(MAX_RESULT_BYTES)) + 1) + 2
 
 
@@ -3462,7 +3462,7 @@ def _lengths(value: Any) -> List[int]:
 
 class _Parts:
     """
-    The parts of the one chunked row being read (Egres, round 9): at most one row's text, never more.
+    The parts of the one chunked row being read: at most one row's text, never more.
 
     Passing over (``keep`` False, or :meth:`discard` for the row being read):
     each part is counted and dropped, nothing decoded or joined, so the
@@ -3473,7 +3473,7 @@ class _Parts:
         got: The parts read of it.
         keep: Whether the rows it starts are joined (False: passed over).
         held: The bytes of the parts held to be joined: what the door settles its gate's reservation to beside
-            what it keeps (327, Round 4, M1).
+            what it keeps.
     """
 
     def __init__(self, keep: bool = True) -> None:
@@ -3482,11 +3482,11 @@ class _Parts:
         self.got = 0
         self.keep = keep
         self.held = 0
-        #: What the row being joined reserved in the byte pool at its first part (DA-13), given to it once whole
+        #: What the row being joined reserved in the byte pool at its first part, given to it once whole
         self.charge = 0
         self._joining = keep
         self._lengths: List[int] = []
-        # Each column's buffer (None for a NULL), the size the guard declares it (327j M2: one buffer for the row
+        # Each column's buffer (None for a NULL), the size the guard declares it (one buffer for the row
         # stayed alive while any column of it was unwritten), the column being filled, and where in it
         self._columns: List[Optional[bytearray]] = []
         self._column = 0
@@ -3505,7 +3505,7 @@ class _Parts:
         return self.parts - self.got
 
     def discard(self) -> None:
-        """Pass over the rest of the row being read (Status, round 9: its overflow is raised once it is read)."""
+        """Pass over the rest of the row being read (its overflow is raised once it is read)."""
         self._joining = False
         self._columns = []
         self.held = 0
@@ -3526,8 +3526,8 @@ class _Parts:
         None while the row is not whole. The parts are written into one
         buffer a column, each the size the guard's lengths declare it,
         allocated at the first part, so a row is never held as its parts and
-        their join at once (DA-13), and a column's buffer goes once it is
-        written to the reply, whatever the row's other columns (327j M2).
+        their join at once, and a column's buffer goes once it is
+        written to the reply, whatever the row's other columns.
 
         Args:
             part: The part's number (1 first).
@@ -3537,15 +3537,14 @@ class _Parts:
             raw: The positions of columns whose text is answered as its bytes (the column's own buffer, a
                 bytearray), not a str: a bytea's hex, written to JSON from its bytes (:func:`_bytea_json_owned`).
             on_start: Called at a kept row's first part with its column lengths, before its buffer is allocated:
-                the door reserves the row's cost there (DA-13); it may raise to refuse the row.
+                the door reserves the row's cost there; it may raise to refuse the row.
             utf8: The positions of columns answered as their bytes too, once checked to be UTF-8 as a str of
-                them is (327j H1): a text's, json's or jsonb's, written to JSON from its bytes.
+                them is (a text's, json's or jsonb's), written to JSON from its bytes.
 
         Raises:
             _PartsBroken: A part out of order, texts that do not add up to the lengths, or a guard column no guard
                 of this door's sends (a part count that is no whole number, a part that is no base64, texts that
-                are no UTF-8, lengths past the parts or the cap: a node forging the guard's columns, review part 3,
-                LOW).
+                are no UTF-8, lengths past the parts or the cap: a node forging the guard's columns).
         """
         try:
             return self._add(part, parts, lengths, chunk, raw, on_start, utf8)
@@ -3646,7 +3645,7 @@ _GUARD_WIDTH = {_PLAIN: 0, _FLAGGED: 1, _RUNNING: 2, _CHUNKED: 6}
 
 class _Rows:
     """
-    A PostgreSQL result read as the door reads every row (reviews A5, H2, M1), offered as the statement's own.
+    A PostgreSQL result read as the door reads every row, offered as the statement's own.
 
     Each row: the guard's columns stripped by position, a row the guard
     flagged (or whose running size passes the cap) read as
@@ -3688,9 +3687,9 @@ class _Rows:
             before_fetch: Called before each read from the driver with the reply bytes its rows' framing stands
                 for (:meth:`frames`): a server-side cursor's every FETCH (each round trip of a chunked fetch, the
                 parts that finish a row among them) is then sent under the time left of its operation
-                (:meth:`DatabaseBackend._pg_time_left`, review HIGH 1) and armed at the gate (W).
+                (:meth:`DatabaseBackend._pg_time_left`) and armed at the gate.
             after_fetch: Called after each read from the driver, before any row of it is read: the gate's flag
-                is looked at there (E-C2).
+                is looked at there.
         """
         self._result = result
         self._mode = mode
@@ -3703,23 +3702,23 @@ class _Rows:
         self.ended = False
         self._cursor = getattr(result, 'cursor', None)
         description = getattr(self._cursor, 'description', None)
-        # Each column's plan, decided once from the result's types (M1): the casters psycopg2 would have used, the
+        # Each column's plan, decided once from the result's types: the casters psycopg2 would have used, the
         # connection's own before the global ones (uuid, hstore). None (SQLite, a stand-in): every value as it is
         types = [column[1] for column in description][: len(description) - self._strip] if description else []
         casters: Dict[int, Any] = {}
         if types and self._cursor is not None:
             casters = {**_pg_casters(), **_connection_casters(self._cursor)}
         self._plans = [_plan(oid, casters.get(oid), casters) for oid in types]
-        # A chunked row's bytea columns are answered as their hex text's bytes, written to JSON from them (DA-13)
+        # A chunked row's bytea columns are answered as their hex text's bytes, written to JSON from them
         self._raw = {position for position, plan in enumerate(self._plans) if plan.family == 'bytea'}
-        # And its text, json and jsonb columns as their UTF-8 bytes, written to JSON with no str of them (327j H1)
+        # And its text, json and jsonb columns as their UTF-8 bytes, written to JSON with no str of them
         self._utf8 = {position for position, plan in enumerate(self._plans) if plan.family in _BYTES_FAMILIES}
         count = len(types) if types else max(0, len(names or ()))
         self._count = count
         self.fetch_rows = _chunk_fetch_rows(count)
         self.sizes = sizes if sizes is not None else _Sizes(count)
         #: Called at a chunked row's first part with the row's cost (:func:`~.charge.row_charge`), before a byte of it
-        #: is decoded: the door reserves it at the connection's gate, and may raise to refuse the row (DA-13)
+        #: is decoded: the door reserves it at the connection's gate, and may raise to refuse the row
         self.on_row: Optional[Callable[[int], None]] = None
 
     def _row_started(self, lengths: List[int]) -> None:
@@ -3735,7 +3734,7 @@ class _Rows:
 
     @property
     def parts(self) -> '_Parts':
-        """The chunked row being joined: its bytes in progress are part of what the door holds (327, Round 4, M1)."""
+        """The chunked row being joined: its bytes in progress are part of what the door holds."""
         return self._parts
 
     @property
@@ -3762,7 +3761,7 @@ class _Rows:
 
     def frames(self, rows: int) -> int:
         """
-        The reply bytes ``rows`` rows' wire framing stands for beside their values (W): what a FETCH is armed with.
+        The reply bytes ``rows`` rows' wire framing stands for beside their values: what a FETCH is armed with.
 
         Chunk-guarded: each row's whole wire size (:func:`_chunk_row_wire`):
         the guard bounds every row on the wire, so a batch the door sized is
@@ -3783,8 +3782,8 @@ class _Rows:
         Chunk-guarded: ``size`` rows on the wire, then, while a row is half
         read, its remaining parts (no more than :attr:`fetch_rows` a FETCH),
         so the rows returned are whole; none only at the result's end. Each
-        read from the driver is preceded by ``before_fetch`` (review HIGH 1)
-        and followed by ``after_fetch`` (E-C2).
+        read from the driver is preceded by ``before_fetch``
+        and followed by ``after_fetch``.
 
         Raises:
             _PartsBroken: The result ended inside a row, or a row's parts did not join.
@@ -3839,11 +3838,11 @@ class _Rows:
             if mode == _CHUNKED:
                 # A part of a chunked row; a whole row (or a flagged one) never comes inside another's parts. The
                 # guard's own columns are read by their types: every type psycopg2 converts reaches the door as its
-                # raw text (M1), so rr_part is '0', never 0, and '0' is a whole row (review part 3, H1)
+                # raw text, so rr_part is '0', never 0, and '0' is a whole row
                 part = _number(raw[-5])
                 if part is None:
                     # No guard of this door's sends rr_part NULL (a node forging the guard's columns): the cursor's
-                    # position is no row's (review part 3, LOW)
+                    # position is no row's
                     raise _PartsBroken()
                 if part:
                     self.sizes.parts = True
@@ -3881,10 +3880,10 @@ class _Rows:
 
     def _from_texts(self, texts: List[Any]) -> Any:
         """
-        A joined chunked row: its columns' texts, as psycopg2 reads the wire's for a raw column (M1).
+        A joined chunked row: its columns' texts, as psycopg2 reads the wire's for a raw column.
 
-        A :class:`_Charged` list, carrying the cost reserved at its first part
-        (DA-13), whose values :meth:`encode` lets go one by one as it writes
+        A :class:`_Charged` list, carrying the cost reserved at its first part,
+        whose values :meth:`encode` lets go one by one as it writes
         them.
         """
         charge, self._parts.charge = self._parts.charge, 0
@@ -3896,7 +3895,7 @@ class _Rows:
 
     def encode(self, values: Any, room: int) -> Optional[Tuple[_Frags, int]]:
         """
-        A row's values as the reply's JSON, one fragment a value, and the bytes of the row as a list (M1).
+        A row's values as the reply's JSON, one fragment a value, and the bytes of the row as a list.
 
         Each text by its column's plan (:meth:`_Plan.json`; no plan: a str's
         JSON string), a NULL ``null``, any value psycopg2 converted itself
@@ -3914,7 +3913,7 @@ class _Rows:
         if size > room:
             return None
         # A joined chunked row (_Charged) is this reader's own: each value is let go as it is written, so a value
-        # is never held as its text, its JSON and its bytes at once (DA-13)
+        # is never held as its text, its JSON and its bytes at once
         owned = values.__class__ is _Charged
         for position in range(len(values)):
             value = values[position]
@@ -3925,20 +3924,20 @@ class _Rows:
             else:
                 plan = plans[position] if position < len(plans) else _TEXT_PLAN
                 # A str is a text by its plan; a chunked row's bytea, text, json and jsonb come as their column's
-                # bytes (DA-13, 327j H1); any other value (a driver's own conversion: a bytea's memoryview among
+                # bytes; any other value (a driver's own conversion: a bytea's memoryview among
                 # them) goes through the codec
                 if value.__class__ is str or (value.__class__ is bytearray and owned):
                     try:
                         if value.__class__ is bytearray:
-                            # Handed over whole: the column's buffer goes once it is written (DA-13, M2)
+                            # Handed over whole: the column's buffer goes once it is written
                             cell = [value]
                             value = None
                             text = self._owned_json(cell, plan, room - size, cursor, values)
                         else:
-                            # A whole row's value (the gate reserved its row): a large one's cost counted first (H1)
+                            # A whole row's value (the gate reserved its row): a large one's cost counted first
                             text = plan.json(value, room - size, cursor, None if owned else self.on_row)
                     except (ValueError, OverflowError) as exc:
-                        # Doors Audit area G: a BC date or a huge interval, in the door's words (column, type)
+                        # A BC date or a huge interval, in the door's words (column, type)
                         failure = _unrepresentable(exc, (self.keys() + [''] * position)[position], plan)
                         if failure is None:
                             raise
@@ -3965,7 +3964,7 @@ class _Rows:
         A bytea from its hex (:func:`_bytea_json_owned`), a text
         (:func:`_text_json_owned`) and a json or jsonb
         (:func:`_json_json_owned`) from their UTF-8 bytes; what shaping one
-        costs beyond the row's charge (escaping, growth, 327j H1) is reserved
+        costs beyond the row's charge (escaping, growth) is reserved
         as the row's first part was (:attr:`on_row`) and added to the row's
         charge before the JSON is written. Any text its shaper does not take
         is the caster's, as before (:meth:`_Plan.exact`).
@@ -4012,7 +4011,7 @@ class _FetchedRows:
     #: A FETCH always returns rows.
     returns_rows = True
 
-    #: Its rows are shaped and sized already: :meth:`DatabaseBackend._collect` takes them as they are (nit 2).
+    #: Its rows are shaped and sized already: :meth:`DatabaseBackend._collect` takes them as they are.
     shaped = True
 
     def __init__(self, columns: List[str], rows: List[Any]) -> None:
@@ -4052,29 +4051,29 @@ class _Moved:
 @dataclass
 class _NodeCursor:
     """
-    A cursor a node DECLAREd on execute through this handle (reviews H2, H-b; Egres, round 9).
+    A cursor a node DECLAREd on execute through this handle.
 
     Attributes:
         guarded: Whether the door gave its query the chunk guard (not one that locks rows, may be simply
             updatable, is BINARY or SCROLL, or has no column).
         hold: WITH HOLD. PostgreSQL would keep it past its transaction, but the door clears the session before
-            the COMMIT and at every unit's start (DA-12), so it lives for its unit or transaction only, as the
+            the COMMIT and at every unit's start, so it lives for its unit or transaction only, as the
             others do, and is forgotten when that ends (:meth:`DatabaseBackend._settle`).
         suffix: The guard's internal names' suffix: a FETCH's result is read as guarded only when its columns are
-            exactly the guard's (H-b: a plpgsql CLOSE and OPEN can put another query under the same name).
+            exactly the guard's (a plpgsql CLOSE and OPEN can put another query under the same name).
         names: The query's own column names, by the describe.
         position: The logical rows the door has moved the cursor over (PostgreSQL's position, in source rows; one
             past the last once it ran off the end), for FETCH ABSOLUTE.
         ended: Whether a fetch ran off its end.
-        sizes: The sizes its rows have shown, for each FETCH's size (Egres, round 10; W).
+        sizes: The sizes its rows have shown, for each FETCH's size.
         verified: Whether the portal under its name is still the one the door declared, and no node statement has
-            run since but a FETCH or MOVE of it (Egres, round 11, nit 1; review A H2): set once the door's DECLARE
+            run since but a FETCH or MOVE of it: set once the door's DECLARE
             has read its identity (:attr:`created`), and again by a match of that identity re-read
             (:meth:`DatabaseBackend._verify`). A cursor cannot be swapped during its own FETCH ("cannot drop active
             portal"), so it stays verified across its own FETCHes and MOVEs, and its next FETCH asks for a batch
             at once. Cleared by :meth:`DatabaseBackend._unverify` before any other statement.
         created: pg_cursors.creation_time of the portal the door's DECLARE made (the start of that statement; a
-            node cannot reproduce it on a portal it opens later: Egres's proof, round 12): None when none was read.
+            node cannot reproduce it on a portal it opens later): None when none was read.
         scrollable: pg_cursors.is_scrollable of it, read with it (a second signal; the door's is NO SCROLL).
     """
 
@@ -4117,7 +4116,7 @@ def _signed_count(statement: Statement, index: int) -> Optional[int]:
 
 def _logical_steps(statement: Statement, plan: Any, position: int) -> Optional[Tuple[int, Optional[int]]]:
     """
-    A FETCH or MOVE on a guarded cursor as logical rows forward (Status, round 9): (rows passed over, rows after).
+    A FETCH or MOVE on a guarded cursor as logical rows forward: (rows passed over, rows after).
 
     ``position`` is the cursor's logical position. A count or ALL forward:
     (0, the count; None for ALL). NEXT, a bare FORWARD, no direction: (0,
@@ -4219,7 +4218,7 @@ class _Cursor:
         opened: When it opened (``_clock``), for :data:`MAX_CURSOR_SECONDS`.
         pending: Rows read from the database and shaped, not yet returned, with their sizes and what each holds in
             the byte pool: a page cut by bytes leaves its next rows here, so nothing is lost.
-        held: What the pending rows hold in the byte pool, counted at the cursor's gate between fetches (DA-13).
+        held: What the pending rows hold in the byte pool, counted at the cursor's gate between fetches.
     """
 
     id: str
@@ -4247,7 +4246,7 @@ def _discard(conn: Connection) -> None:
             pass
 
 
-# ==== Cancelling (review HIGH 1) ================================================
+# ==== Cancelling ================================================
 
 
 def _op_clock() -> float:
@@ -4358,13 +4357,13 @@ class DatabaseBackend:
             raise ValueError(f'The database door does not speak the {target.dialect} dialect.')
         self.dialect = target.dialect
         self._key = target.key
-        # The open-transaction slots count by the binding, not the target (reviews HIGH 2, 14)
+        # The open-transaction slots count by the binding, not the target
         self._slot_key = target.slot_key
-        # A probe's SQLite file is opened only if it is there, and its journal mode is left as it is (E15/P5)
+        # A probe's SQLite file is opened only if it is there, and its journal mode is left as it is
         self._probe = target.probe and self.dialect == 'sqlite'
-        # PostgreSQL: every connection goes through a gate of its own (W), which logs in with the target's DSN; its
+        # PostgreSQL: every connection goes through a gate of its own, which logs in with the target's DSN; its
         # reservations in the doors' byte pool count under the target's org, the person the binding acts for and
-        # the pipeline's owner, each capped (327, Round 4); one the target names none of is the gate's own
+        # the pipeline's owner, each capped; one the target names none of is the gate's own
         self._dsn = target.url
         self._party = target.org_id
         self._person = target.person
@@ -4391,8 +4390,8 @@ class DatabaseBackend:
             )
         except Exception:
             raise ValueError(f'The database door could not build a {self.dialect} engine for its target.') from None
-        # Step 3: every connect, the handle's and each cursor's, fails in a fixed sentence (review A6), and every
-        # connection opened is known to cancel (review HIGH 1)
+        # Step 3: every connect, the handle's and each cursor's, fails in a fixed sentence, and every
+        # connection opened is known to cancel
         event.listen(self._engine, 'do_connect', self._on_do_connect)
         event.listen(self._engine, 'connect', self._on_connect_known)
         self._init_operation_state()
@@ -4403,8 +4402,8 @@ class DatabaseBackend:
             event.listen(self._engine, 'begin', _sqlite_begin)
         else:
             # PostgreSQL: a connection reading backslashes as escapes is never used (the injection), each node
-            # statement's cursor reads raw text (M1), every statement is armed at its gate and its flag kept (W,
-            # E-C2), and a connection's gate closes with it
+            # statement's cursor reads raw text, every statement is armed at its gate and its flag kept,
+            # and a connection's gate closes with it
             event.listen(self._engine, 'connect', self._on_pg_connect)
             event.listen(self._engine, 'checkout', self._on_pg_checkout)
             event.listen(self._engine, 'before_cursor_execute', self._on_pg_cursor)
@@ -4418,7 +4417,7 @@ class DatabaseBackend:
         # Whether this handle holds one of the target's transaction slots, and whether DDL ran in its transaction
         self._holds_slot = False
         self._ddl_in_transaction = False
-        # SQLite: a timeout aborted the open transaction; everything but a rollback is refused until one (A9)
+        # SQLite: a timeout aborted the open transaction; everything but a rollback is refused until one
         self._aborted = False
         self._closed = False
         # The operation's timeout and its ceiling, which a cancelled statement's words name
@@ -4426,11 +4425,11 @@ class DatabaseBackend:
         # The handle's open cursors by id, and why the last few that ended did, oldest first
         self._cursors: Dict[str, _Cursor] = {}
         self._gone: Dict[str, DoorQueryFailure] = {}
-        # Cursors whose last fetch never reached the node (DA-24), by id, each with why: the listener names them from
+        # Cursors whose last fetch never reached the node, by id, each with why: the listener names them from
         # its loop (forfeit), and each closes as the handle's next operation starts, before it reads a row
         self._forfeits: Dict[str, DoorQueryFailure] = {}
         self._forfeit_lock = threading.Lock()
-        # The cursors a node DECLAREd on execute, by name: whether the door guarded each and whether it is held (H2)
+        # The cursors a node DECLAREd on execute, by name: whether the door guarded each and whether it is held
         self._node_cursors: Dict[str, _NodeCursor] = {}
         # Each connection's work_mem, read once (SHOW work_mem), by the connection's identity: each FETCH's bound
         self._work_mems: Dict[int, int] = {}
@@ -4483,9 +4482,9 @@ class DatabaseBackend:
             raise ValueError(f'"{op}" is not an operation of the database door')
         # Step 2: cursors past their life bound close first, whatever the operation, so their connections go. Any
         # operation but execute (which looks at its statement first) may run a node statement on the handle's
-        # connection that puts another query under a node cursor's name: none stays verified (nit 1)
+        # connection that puts another query under a node cursor's name: none stays verified
         self._reap_cursors()
-        # A cursor whose last page never reached the node closes before anything reads it on (DA-24)
+        # A cursor whose last page never reached the node closes before anything reads it on
         self._apply_forfeits()
         if op != 'execute':
             self._unverify()
@@ -4507,14 +4506,14 @@ class DatabaseBackend:
         with self._cancel_lock:
             self._op_seq += 1
             self._running = True
-            # M4: a cancel that came after the listener handed the operation over and before it started here is not
+            # A cancel that came after the listener handed the operation over and before it started here is not
             # lost: the operation starts cancelled (every statement it sends bounded to 1 ms, the grace and the
             # sever armed at once)
             pending = self._cancel_pending
             self._cancel_pending = False
             self._cancelled = pending
             self._interrupted = pending
-            # DA-19: a kept cancel (a close, a binding's end) is never the operation's own deadline
+            # A kept cancel (a close, a binding's end) is never the operation's own deadline
             self._cancel_closed = pending
             self._commit_sent = False
             self._finished.clear()
@@ -4526,24 +4525,24 @@ class DatabaseBackend:
         try:
             body = handler(self, args)
             try:
-                # E-C2's net: a statement the gate cut that no reader of the door's looked at (a catalog query of a
+                # A statement the gate cut that no reader of the door's looked at (a catalog query of a
                 # reflection) fails the operation; it is never answered as if its rows were whole
                 self._refuse_unseen_flag()
-                # DA-13: the reply's bytes stay counted until its frame is written, not to the operation's end
-                # 327j M3: never handed over with less counted than it keeps (refused in memory words instead)
+                # The reply's bytes stay counted until its frame is written, not to the operation's end
+                # Never handed over with less counted than it keeps (refused in memory words instead)
                 refusal = 'cursor' if op == 'cursor_fetch' else 'reply' if op in _READ_OPS else 'reply_ran'
                 self._hand_reply(self._reply_dbapi, self._kept + self._kept_extra + self._row_held, refusal=refusal)
                 charge, self._reply_charge = self._reply_charge, None
                 return (Reply.of(body, charge) if charge is not None else body), None
             except BaseException:
-                # DA-24: a cursor's fetch moved the cursor past the page it built; a failure before that page is
+                # A cursor's fetch moved the cursor past the page it built; a failure before that page is
                 # handed over closes the cursor, so its next fetch is told why and never answered the rows after it
                 self._lose_page(op, args, _WHY_REPLY_FAILED)
                 raise
         except DoorRefusal:
             raise
         except DoorQueryFailure as raised:
-            # A close's cancel says so (DA-19); the operation's own timeout after a pool wait is a memory refusal
+            # A close's cancel says so; the operation's own timeout after a pool wait is a memory refusal
             closed = getattr(self, '_cancel_closed', False)
             told = _cancelled_words(raised, closed) if closed else self._waited(raised)
             if told is raised:
@@ -4561,7 +4560,7 @@ class DatabaseBackend:
             raise failure from None
         finally:
             # Step 4: a transaction that ended, however it ended, gives its slot back; every gate gives back what
-            # the operation reserved in the byte pool but an open cursor's pending rows (DA-13); a reply that was
+            # the operation reserved in the byte pool but an open cursor's pending rows; a reply that was
             # never answered gives its bytes back; the gates of connections that closed during it close now (their
             # rows were handed over); then cancel() has nothing to do
             try:
@@ -4579,9 +4578,9 @@ class DatabaseBackend:
 
     def cancel(self) -> None:
         """
-        Interrupt the running operation from another thread (review HIGH 1; ``Backend.cancel``); never raises.
+        Interrupt the running operation from another thread (``Backend.cancel``); never raises.
 
-        Nothing runs: the cancel is kept (review M4), and the next operation
+        Nothing runs: the cancel is kept, and the next operation
         starts cancelled: the listener cancels an operation it has handed to
         a worker that has not started it yet (a close, a binding's end), and
         that cancel is not lost. Otherwise, once per operation: on
@@ -4591,7 +4590,7 @@ class DatabaseBackend:
         statement at its next few thousand steps (inside the operation's
         deadline block only, so a unit's rollback is never cut short), and
         nothing here touches the SQLite connection while a statement runs on
-        it (Egres, round 12, F1: a call into it from this thread deadlocked
+        it (a call into it from this thread deadlocked
         against the progress handler). If the operation has not returned
         within :data:`CANCEL_GRACE_SECONDS`, each PostgreSQL connection's
         socket is closed under it (:func:`_sever`) and its gate closed, both
@@ -4603,7 +4602,7 @@ class DatabaseBackend:
 
     def running_seq(self) -> Optional[int]:
         """
-        The running operation's sequence number, None when none runs: what a later cancel of it names (L4).
+        The running operation's sequence number, None when none runs: what a later cancel of it names.
 
         The watchdog reads it when it fires, on the listener's loop, and its
         cancel (:meth:`cancel_running`), on a thread of its own, cuts that
@@ -4614,7 +4613,7 @@ class DatabaseBackend:
 
     def cancel_running(self, seq: Optional[int] = None) -> None:
         """
-        Interrupt the operation running now, and nothing later: the watchdog's cancel (review M4's pair).
+        Interrupt the operation running now, and nothing later: the watchdog's cancel.
 
         The watchdog is armed only once its operation runs, but is disarmed
         on the listener's loop after the worker returns, so it can fire in
@@ -4622,8 +4621,8 @@ class DatabaseBackend:
         nothing for the handle's next operation, which a late watchdog must
         never cut. Its cancel runs on a thread of its own, which can start
         after its operation ended and the next one began: given ``seq``
-        (:meth:`running_seq` when it fired), it cuts that operation only
-        (review part 3, L4). Never raises.
+        (:meth:`running_seq` when it fired), it cuts that operation only.
+        Never raises.
 
         Args:
             seq: The operation to cut; None for whichever runs now.
@@ -4632,7 +4631,7 @@ class DatabaseBackend:
 
     def forfeit(self, op: str, args: Any, why: str) -> None:
         """
-        A reply that never reached the node: the cursor its fetch moved is closed, and its next fetch told why (DA-24).
+        A reply that never reached the node: the cursor its fetch moved is closed, and its next fetch told why.
 
         The listener calls it from its loop when it cannot hand over a reply
         this backend returned: the frame was not written (the node's
@@ -4671,11 +4670,11 @@ class DatabaseBackend:
             keep: True to keep it for the next operation (a close, a binding's
                 end); False to drop it (the watchdog's, which only a running
                 operation can earn).
-            seq: The operation to cut, None for whichever runs: another running answers nothing (L4).
+            seq: The operation to cut, None for whichever runs: another running answers nothing.
         """
         try:
             # Step 1: the running operation, once; a close's cancel kept first, so one that comes before the start
-            # is not lost (review M4); one named for an operation that ended cuts nothing (L4)
+            # is not lost; one named for an operation that ended cuts nothing
             with self._cancel_lock:
                 if not self._running:
                     self._cancel_pending = self._cancel_pending or keep
@@ -4687,7 +4686,7 @@ class DatabaseBackend:
                     return
                 self._cancelled = True
                 self._interrupted = True
-                # DA-19: a kept cancel is a close's or a binding's end, the watchdog's is the deadline: told apart
+                # A kept cancel is a close's or a binding's end, the watchdog's is the deadline: told apart
                 self._cancel_closed = keep
                 seq = self._op_seq
             # Step 2: the database's cancel, then the grace and the sever
@@ -4701,7 +4700,7 @@ class DatabaseBackend:
         Cancel operation ``seq``'s statements on PostgreSQL, then, past the grace, close its sockets under it.
 
         SQLite: nothing (its progress handler stops the statement, and no call
-        goes into a connection a statement runs on: F1). Never raises.
+        goes into a connection a statement runs on). Never raises.
         """
         try:
             if self.dialect != 'postgresql':
@@ -4779,7 +4778,7 @@ class DatabaseBackend:
         """
         # Step 1: the arguments, all checked before anything is sent
         statement = parse_statement(_sql_arg(args), self.dialect)
-        # A node cursor stays verified only through its own FETCHes and MOVEs (Egres, round 11, nit 1)
+        # A node cursor stays verified only through its own FETCHes and MOVEs
         fetched = statement.first_keyword in ('fetch', 'move') and len(statement) > 1
         self._unverify(statement.name(len(statement) - 1) if fetched else None)
 
@@ -4805,7 +4804,7 @@ class DatabaseBackend:
         row_mode = _row_mode_arg(args)
         max_rows = _max_rows_arg(args, DEFAULT_EXECUTE_ROWS)
         # A write (every execute but a bare transaction verb, backend.WRITE_DEADLINE): the node's own timeout, held
-        # to the door's ceiling only while WRITE_DEADLINE names one (Rod's decisions item 4 (c): none)
+        # to the door's ceiling only while WRITE_DEADLINE names one (it names none)
         timeout = _timeout_arg(args, DEFAULT_EXECUTE_TIMEOUT, WRITE_DEADLINE)
         self._timeout = (timeout, WRITE_DEADLINE)
         ddl = statement.first_keyword in _DDL_WORDS
@@ -4868,14 +4867,14 @@ class DatabaseBackend:
                 in_transaction=False,
             )
             body = self._collect(result, row_mode, max_rows, conn)
-            # A statement the gate cut that no reader looked at fails the unit before its commit (E-C2's net)
+            # A statement the gate cut that no reader looked at fails the unit before its commit
             self._refuse_unseen_flag()
             # A statement that can leave a session object past the commit (a held cursor, a temporary table, a
             # prepared statement, a LISTEN) has it cleared first, so nothing of it sits on the pooled server
-            # connection (DA-12); its unit pays this one round trip, every other unit none
+            # connection; its unit pays this one round trip, every other unit none
             if self.dialect == 'postgresql' and _leaves_session_objects(statement):
                 conn.exec_driver_sql(SESSION_CLEAR)
-            # The unit's commit goes out as the block ends: from here a memory failure never says rolled back (L2)
+            # The unit's commit goes out as the block ends: from here a memory failure never says rolled back
             self._commit_sent = True
             return body
 
@@ -4888,7 +4887,7 @@ class DatabaseBackend:
         As R10 does, a failure leaves the transaction open for the caller, and
         an overflow fails the statement while what it wrote stays in the
         transaction until the caller rolls it back. A timeout aborts the
-        transaction, on both dialects (review A9): PostgreSQL's own aborted
+        transaction, on both dialects: PostgreSQL's own aborted
         state, and on SQLite the handle's record of it (the interrupt may
         have rolled the transaction back), so the next statement can never
         run, and commit, outside it.
@@ -4967,9 +4966,9 @@ class DatabaseBackend:
 
         It runs as ``read`` does, so a plan that fails inside the caller's
         transaction rolls back only its own savepoint and the earlier writes
-        stay (B7). A failure is the answer, never an error; R10's refusals (a
+        stay. A failure is the answer, never an error; R10's refusals (a
         generated statement in a transaction, an aborted transaction) are,
-        and so is a connect failure (review A6: its fixed sentence, never the
+        and so is a connect failure (its fixed sentence, never the
         driver's text inside a success).
         """
         # Step 1: the arguments; the plan's time limit is the door's own
@@ -5019,7 +5018,7 @@ class DatabaseBackend:
 
         A reflection stops at :data:`SCHEMA_TOTAL_SECONDS` as a whole (each
         catalog query also at :data:`SCHEMA_TIMEOUT`) and at
-        :data:`MAX_RESULT_BYTES`, each refusal naming its bound (review A14).
+        :data:`MAX_RESULT_BYTES`, each refusal naming its bound.
         """
         # Step 1: the arguments; the reflection's time limits are the door's own
         names = _tables_arg(args)
@@ -5041,7 +5040,7 @@ class DatabaseBackend:
             if cached is None:
                 with self._pc.connection() as conn, self._time_limit(SCHEMA_TOTAL_SECONDS):
                     cached = _reflect(conn, deadline, self._schema_limit(conn, clear=True))
-                # A catalog query the gate cut is never cached (E-C2's net, before the cache, not after it)
+                # A catalog query the gate cut is never cached (looked at before the cache, not after it)
                 self._refuse_unseen_flag()
                 _schema_store(self._key, generation, cached)
             return _pick_tables(cached, names)
@@ -5058,9 +5057,9 @@ class DatabaseBackend:
             conn: The connection the reflection runs on.
             clear: The reflection opens its own transaction (outside the
                 node's): the first bound's message carries the session reset
-                (:meth:`_session_reset`) and :data:`SESSION_CLEAR` (DA-12),
+                (:meth:`_session_reset`) and :data:`SESSION_CLEAR`,
                 committed before the reflection's own READ COMMITTED
-                transaction begins (:data:`_PG_RECOMMIT`, Review 327i M1), so
+                transaction begins (:data:`_PG_RECOMMIT`), so
                 no search_path or temporary table an earlier client of the
                 pooled server connection left hides a table from it.
 
@@ -5083,14 +5082,14 @@ class DatabaseBackend:
 
     def _begin(self, args: Dict[str, Any]) -> Dict[str, Any]:
         """
-        Open the handle's transaction, within its binding's cap on open transactions (C13, reviews HIGH 2, 14).
+        Open the handle's transaction, within its binding's cap on open transactions (C13).
 
         Past the cap it answers ``busy`` (:func:`take_transaction_slot`):
         nothing was begun, retryable. On PostgreSQL the transaction's first
         statement pins how the node's text is read (:data:`_PG_PINNED`), as
         every transaction the door runs does, and the same message resets the
         session's settings before the pins (:func:`_pg_session_reset`) and
-        clears its objects after them (:data:`SESSION_CLEAR`, DA-12).
+        clears its objects after them (:data:`SESSION_CLEAR`).
 
         The transaction's modes (area J item 1): ``isolation`` (``read
         committed``, ``repeatable read``, ``serializable``; ``read uncommitted``
@@ -5134,7 +5133,7 @@ class DatabaseBackend:
         read-write (:data:`_PG_READ_WRITE`, whatever the role's default); the
         session reset, headed by the transaction's isolation and DEFERRABLE
         (the node's, else READ COMMITTED and NOT DEFERRABLE, whatever the
-        session's defaults: Review 327i M1); the pins; the client check where
+        session's defaults); the pins; the client check where
         the server takes it; :data:`SESSION_CLEAR`. Every statement
         before the clear is a SET, which takes no snapshot, so the modes are
         set before any query, as PostgreSQL requires; the clear takes the
@@ -5148,7 +5147,7 @@ class DatabaseBackend:
         Returns:
             The message.
         """
-        # READ ONLY or read-write first; the isolation and DEFERRABLE head the reset (Review 327i M1), named or not
+        # READ ONLY or read-write first; the isolation and DEFERRABLE head the reset, named or not
         parts = ['SET TRANSACTION READ ONLY' if modes.read_only else _PG_READ_WRITE]
         parts += [self._session_reset(conn, modes), _PG_PINNED]
         if self._checks_client(conn):
@@ -5256,16 +5255,16 @@ class DatabaseBackend:
           here, to ``no_transaction_work``, never ``no_transaction``.
 
         A commit of an aborted transaction is rolled back and answers
-        ``aborted_commit`` on both dialects (review A9): the door refuses
+        ``aborted_commit`` on both dialects: the door refuses
         every statement that commits by itself (:mod:`.statements`), so
         nothing of it is in the database, whatever was written in it. On
         SQLite the handle's record of the abort says so; a rollback clears it
         (and on PostgreSQL after a statement the gate could not read for want
-        of memory, which the door counts as aborting it, E-C7).
+        of memory, which the door counts as aborting it).
 
         A COMMIT's bound is :data:`COMMIT_TIMEOUT`, on ``commit`` and on an
         execute of COMMIT alike (the gateway's watchdog cuts it there), and a
-        cut commit's words name exactly that bound (Egres, round 12, F2).
+        cut commit's words name exactly that bound.
         PostgreSQL holds a COMMIT to no statement_timeout
         (finish_xact_command() disables it before CommitTransactionCommand()),
         so deferred triggers run unbounded there: only the watchdog's cancel
@@ -5278,11 +5277,11 @@ class DatabaseBackend:
             if commit:
                 raise DoorQueryFailure(KIND_ABORTED_COMMIT, _ABORTED_COMMIT)
             return {'inTransaction': self._pc.in_transaction}
-        # Step 2: a PostgreSQL COMMIT and its bound (review HIGH 1; F2): the words of a cut name the bound that
+        # Step 2: a PostgreSQL COMMIT and its bound: the words of a cut name the bound that
         # applied. The SET LOCAL before it bounds nothing of the COMMIT itself (PostgreSQL disables
         # statement_timeout before it commits, so deferred triggers run under the watchdog's cancel alone); it
         # sends the client check, so a COMMIT whose client the door cut off is ended by the server. The same message
-        # clears the session (DA-12), so a cursor the node declared WITH HOLD is closed before the COMMIT would
+        # clears the session, so a cursor the node declared WITH HOLD is closed before the COMMIT would
         # materialise it and a temporary table does not sit on the pooled server connection: no round trip more. An
         # aborted transaction takes nothing (R10 rolls it back below; the rollback ends what the transaction made)
         if commit and self.dialect == 'postgresql' and self._pc.in_transaction:
@@ -5294,7 +5293,7 @@ class DatabaseBackend:
                     bound = f'{bound}; {_pg_client_check_statement()}' if check else bound
                     conn.exec_driver_sql(f'{bound}; {SESSION_CLEAR}')
         # Step 3: R10's finish; PostgreSQL's aborted transaction is rolled back there and refused. From a commit's
-        # sending on, a memory failure never says rolled back (review part 3, L2)
+        # sending on, a memory failure never says rolled back
         if commit:
             self._commit_sent = True
         try:
@@ -5333,7 +5332,7 @@ class DatabaseBackend:
         is open (R10, under the handle's lock); one cursor per handle
         (:data:`MAX_OPEN_CURSORS_PER_HANDLE`), and none of the binding's C13
         transaction slots, so concurrent reads of an org never wait on each
-        other's transactions (reviews HIGH 2, 14); its life is
+        other's transactions; its life is
         :data:`MAX_CURSOR_SECONDS` from the open.
 
         Raises:
@@ -5359,11 +5358,11 @@ class DatabaseBackend:
                     'hold at once (MAX_OPEN_CURSORS_PER_HANDLE): read it to its end or close it first.'
                 )
             # Step 3: the cursor's own connection and transaction; any failure gives the connection back. A
-            # cursor holds none of the binding's transaction slots (reviews HIGH 2, 14): one per handle bounds it
+            # cursor holds none of the binding's transaction slots: one per handle bounds it
             conn: Optional[Connection] = None
             try:
-                # The cursor's own connection: a connect failure leaves the handle and its transaction as they are
-                # (review A6 follow-up), so the listener drops the DSN and keeps the handle
+                # The cursor's own connection: a connect failure leaves the handle and its transaction as they are,
+                # so the listener drops the DSN and keeps the handle
                 try:
                     conn = self._engine.connect()
                 except DoorConnectFailure:
@@ -5413,7 +5412,7 @@ class DatabaseBackend:
         # estimated at 1,000 rows a call, which would put JIT on a query that has none; the transaction holds only
         # this cursor) and reads the session's work_mem, each FETCH's bound
         if self.dialect == 'postgresql':
-            # Its life (Rod's decisions item 7 (a)): the server ends the cursor's transaction once it sits idle past
+            # Its life: the server ends the cursor's transaction once it sits idle past
             # MAX_CURSOR_SECONDS, whether or not a fetch or a close ever comes; each fetch sets what is left. All in
             # the one round trip, SHOW work_mem last (its answer is the batch's)
             setups = _pg_read_only_statements(timeout, check=self._checks_client(conn), reset=self._session_reset(conn))
@@ -5439,11 +5438,11 @@ class DatabaseBackend:
         page's first, so nothing is lost or cut. ``done`` is true once the
         result is read to its end: at once when the page's FETCH came back
         short, else on the next fetch (an empty page). No row past a full page
-        is read to learn the end (DA-13: that row was read whole, shaped and
+        is read to learn the end (that row was read whole, shaped and
         kept uncounted between fetches). The cursor then closes and gives its
         connection back.
 
-        What it holds is counted in the byte pool (DA-13): each row from its
+        What it holds is counted in the byte pool: each row from its
         first part, at its measured cost (:func:`~.charge.row_charge`); the
         page's rows are handed to the reply (:class:`~.charge.Reply`), counted
         until its frame is written; rows a byte cut left pending stay counted
@@ -5454,8 +5453,8 @@ class DatabaseBackend:
                 or the database failed mid-fetch, which closes it);
                 ``overflow`` for a single row over the byte cap (closes it).
         """
-        # Step 1: the cursor and the page's bound: its timeout, never past the cursor's life (Rod's decisions item
-        # 7 (a): MAX_CURSOR_SECONDS from its open)
+        # Step 1: the cursor and the page's bound: its timeout, never past the cursor's life
+        # (MAX_CURSOR_SECONDS from its open)
         cursor = self._cursor_of(args)
         limit = _page_rows_arg(args)
         self._timeout = (cursor.timeout, MAX_TIMEOUT)
@@ -5464,18 +5463,18 @@ class DatabaseBackend:
         rows: List[Any] = []
         size = 0
         done = False
-        # What the cursor's pending rows hold stays counted at its gate; the page is counted as it fills (DA-13)
+        # What the cursor's pending rows hold stays counted at its gate; the page is counted as it fills
         dbapi = _dbapi_of(cursor.conn)
         self._pending_held = cursor.held
-        # Whether this fetch has read rows from the database: the cursor is past them from then on (DA-24)
+        # Whether this fetch has read rows from the database: the cursor is past them from then on
         moved = False
         emitted = getattr(cursor.result, 'emitted', 0)
         try:
             with self._time_limit(max(0.001, min(cursor.timeout, life))):
                 while True:
                     # Step 2: rows from the database when none are pending, never past the page. Each FETCH is sent
-                    # under what is left of this fetch's timeout, itself never past the cursor's life (review HIGH
-                    # 1, Rod's 7 (a)); a page that fills to maxRows tells the end on the next fetch (DA-13)
+                    # under what is left of this fetch's timeout, itself never past the cursor's life; a
+                    # page that fills to maxRows tells the end on the next fetch
                     if not cursor.pending:
                         if len(rows) >= limit:
                             break
@@ -5490,15 +5489,15 @@ class DatabaseBackend:
                         moved = True
                         entries = _entry_bytes(cursor.columns)
                         encode = getattr(cursor.result, 'encode', None)
-                        # By index, so nothing (enumerate's reused tuple) keeps a row once it is let go (DA-13)
+                        # By index, so nothing (enumerate's reused tuple) keeps a row once it is let go
                         for index in range(len(batch)):
                             raw = batch[index]
                             batch[index] = None
-                            # Its cost, reserved at its first part (a chunked row's), and what shaping it added
-                            # (327j H1); moved to the pending row
+                            # Its cost, reserved at its first part (a chunked row's), and what shaping it added,
+                            # moved to the pending row
                             charged = raw if raw.__class__ is _Charged else None
                             # A row whose reply JSON passes the cap is never kept: it can never be sent (the guard
-                            # sent it as NULLs, or its JSON passed the cap as it was written, M1)
+                            # sent it as NULLs, or its JSON passed the cap as it was written)
                             if raw is _OVER_CAP:
                                 shaped = None
                             elif encode is not None:
@@ -5543,14 +5542,14 @@ class DatabaseBackend:
                     shaped = None
                     size += row_size
                 # Step 4b: a cursor left open ends on the server at its life's end, even if no fetch comes again:
-                # its read-only transaction may sit idle no longer than what is left of it (Rod's 7 (a))
+                # its read-only transaction may sit idle no longer than what is left of it
                 if not done and self.dialect == 'postgresql':
                     left = MAX_CURSOR_SECONDS - (_clock() - cursor.opened)
                     cursor.conn.exec_driver_sql(_pg_idle_statement(left))
         except DoorQueryFailure as refused:
             # A refusal once this fetch has read rows (a value the reply cannot carry, a json text too large for its
             # caster, a gate gone between a row's parts): the database has moved the cursor past rows the node never
-            # gets, so it is never read on (DA-24, 327j cursors M1). It closes, which frees the handle's cursor slot
+            # gets, so it is never read on. It closes, which frees the handle's cursor slot
             # for the cursor the words suggest, and its next fetch is told why. One the step's own check raised
             # (its one row too large) closed it already. A refusal before anything was read leaves it as it was
             if cursor.id not in self._cursors or not (moved or getattr(cursor.result, 'emitted', 0) != emitted):
@@ -5564,7 +5563,7 @@ class DatabaseBackend:
                 return {'rows': _reply_rows(rows), 'done': False}
             raise
         except _Flagged as flagged:
-            # A FETCH the gate cut (E-C2): the cursor moved over rows none of which is read, so it is never read
+            # A FETCH the gate cut: the cursor moved over rows none of which is read, so it is never read
             # again; the rows this page holds were read whole before it and are answered
             if flagged.flag == _FLAG_MEMORY:
                 failure: DoorQueryFailure = _memory_failure('cursor', self._memory_limit)
@@ -5572,7 +5571,7 @@ class DatabaseBackend:
                 failure = DoorQueryFailure(
                     KIND_OVERFLOW, _CURSOR_ONE_ROW_TOO_LARGE.format(mib=MAX_RESULT_BYTES // 1048576)
                 )
-            # The cursor closes whatever the hand-over does: it is past rows no later fetch may skip (DA-24)
+            # The cursor closes whatever the hand-over does: it is past rows no later fetch may skip
             try:
                 handed = self._hand_reply(dbapi, self._page_held, refuse=False)
             finally:
@@ -5618,21 +5617,21 @@ class DatabaseBackend:
                 handed = self._hand_reply(dbapi, self._page_held, refuse=False)
             finally:
                 self._close_cursor(cursor, gone)
-            # DA-19: a fetch a cancel cut (the watchdog's, a close's, a binding's end) is answered as that, the cursor
+            # A fetch a cancel cut (the watchdog's, a close's, a binding's end) is answered as that, the cursor
             # named closed: never as a page with done false on a cursor already closed (its rows read so far go with
             # it, as a timeout's do). The fetch's own timeout and the cursor's life bound answer as they did
             if kind == KIND_TIMEOUT:
                 raise (gone if waited is not None else DoorQueryFailure(KIND_TIMEOUT, message)) from None
             # Rows this page already holds were read whole (a fetch only runs with none pending, so nothing read
             # is lost): they are answered, and the next fetch is told why the cursor is gone; never with less
-            # counted than they hold (327j M3: the pool could not take the rest, so none is answered)
+            # counted than they hold (the pool could not take the rest, so none is answered)
             if rows and handed:
                 return {'rows': _reply_rows(rows), 'done': False}
             raise (gone if waited is not None else DoorQueryFailure(KIND_CURSOR_GONE, message)) from None
-        # Step 6: the page's bytes to the reply, counted until its frame is written (DA-13); read to its end, the
+        # Step 6: the page's bytes to the reply, counted until its frame is written; read to its end, the
         # cursor closes itself and its connection. The reply is built before the cursor is left open: the cursor is
         # already past these rows, so a failure building it (a MemoryError, say) closes the cursor, and the next
-        # fetch is told so, never answered the rows after a page the node never got (Doors Audit DA-24). A failure
+        # fetch is told so, never answered the rows after a page the node never got. A failure
         # after this, in call() or in the listener, closes it the same way (_lose_page, forfeit)
         try:
             self._hand_reply(dbapi, self._page_held, refusal='cursor')
@@ -5701,7 +5700,7 @@ class DatabaseBackend:
 
     def _lose_page(self, op: str, args: Dict[str, Any], why: str) -> None:
         """
-        A fetch's page that will not be handed over (DA-24): its cursor is closed in words that say so. Never raises.
+        A fetch's page that will not be handed over: its cursor is closed in words that say so. Never raises.
 
         Args:
             op: The operation; only ``cursor_fetch`` moves a cursor.
@@ -5714,7 +5713,7 @@ class DatabaseBackend:
 
     def _lose_cursor(self, cursor_id: str, failure: DoorQueryFailure) -> None:
         """
-        A cursor whose last page never reached the node, closed, its next fetch told ``failure`` (DA-24). Never raises.
+        A cursor whose last page never reached the node, closed, its next fetch told ``failure``. Never raises.
 
         One still open is closed. One closed already keeps the cause it
         closed for, unless it was read to its end, whose words would say every
@@ -5753,7 +5752,7 @@ class DatabaseBackend:
         # gate ends with it, and gives back what the pending rows held)
         cursor.pending.clear()
         cursor.held = 0
-        # A row half read lets go of its buffer now (DA-13): an exception's traceback may keep the reader a while,
+        # A row half read lets go of its buffer now: an exception's traceback may keep the reader a while,
         # and what the row reserved goes back at the operation's end
         parts = getattr(cursor.result, 'parts', None)
         if isinstance(parts, _Parts):
@@ -5864,9 +5863,9 @@ class DatabaseBackend:
         On PostgreSQL, open a unit of execute: read-write (:data:`_PG_READ_WRITE`), then the door's bounds (:func:`_pg_bounds`).
 
         The unit's first statement, so read-write may still be set whatever
-        the role's default_transaction_read_only (Doors Audit (a)); then, in
+        the role's default_transaction_read_only; then, in
         the same message, the session reset (:func:`_pg_session_reset`), the
-        bounds and :data:`SESSION_CLEAR` (DA-12), so nothing an earlier
+        bounds and :data:`SESSION_CLEAR`, so nothing an earlier
         client of the pooled server connection left, a setting or an object,
         is seen by the node's statement.
         """
@@ -5876,7 +5875,7 @@ class DatabaseBackend:
 
     def _refuse_if_aborted(self) -> None:
         """
-        Refuse work in a SQLite transaction a timeout aborted, as PostgreSQL refuses it (review A9).
+        Refuse work in a SQLite transaction a timeout aborted, as PostgreSQL refuses it.
 
         Raises:
             TransactionAbortedError: The handle's transaction is aborted; only a rollback (or a commit, refused) ends it.
@@ -5897,7 +5896,7 @@ class DatabaseBackend:
         paging: bool = False,
     ) -> Any:
         """
-        Send the statement with its values, its rows bounded by construction (reviews A3, A5, H1, H2).
+        Send the statement with its values, its rows bounded by construction.
 
         1. How its rows are read. SQLite: as it is (rows one at a time).
            PostgreSQL, on every path (execute, read, cursor), as
@@ -5908,7 +5907,7 @@ class DatabaseBackend:
              :meth:`_describe`), then through the server-side cursor under
              :func:`~ai.common.database.statements.chunk_guard` (no window, every
              row on the wire bounded, a large row sent in parts), on every path
-             (327j D41: a read's and execute's query were read under the
+             (a read's and execute's query were read under the
              cumulative null guard, each large row whole);
            - DML ... RETURNING: wrapped with the cumulative guard and ``LIMIT
              max_rows + 1`` (:func:`~ai.common.database.statements.returning_statement`;
@@ -5926,13 +5925,13 @@ class DatabaseBackend:
              before the doors.
 
            Every row of every one of them reaches libpq through its
-           connection's gate (W), armed before it is sent with the reply bytes
+           connection's gate, armed before it is sent with the reply bytes
            left (:meth:`_arm`): the RETURNING guard's crossing row, a row of a
            cursor the door left as written (fetched one at a time: FOR UPDATE
            / SHARE, simply updatable, BINARY, SCROLL, or not declared through
            this handle), CALL's, SHOW's: past the budget, the row comes NULL
            and the statement flagged, and the door refuses it before any row
-           of it is read (E-C2). Under the chunk guard no row on the wire
+           of it is read. Under the chunk guard no row on the wire
            passes a chunk, and a row over the cap comes as NULLs.
         2. The driver's text and values from the scanner's tokens
            (:func:`~ai.common.database.statements.driver_sql`), checked as they go
@@ -5992,13 +5991,13 @@ class DatabaseBackend:
             # The query's columns first (LIMIT 0: nothing of it runs), then the query under the chunk guard; a query
             # of no column needs none
             names, types = self._describe(conn, statement, params, read_path=read_path, in_transaction=in_transaction)
-            # Every query (a read's, execute's and the door cursor's: 327j H1, D41) under the chunk guard: its large
+            # Every query (a read's, execute's and the door cursor's) under the chunk guard: its large
             # rows come in parts, from which their JSON is written with no str of them, so each path holds what a
             # door cursor's page holds (2.0x a text's bytes, 3.0x a json's), not psycopg2's str of a whole row beside
             # libpq's two copies of it. The replies are the same bytes. The result's cap is the reply's own: the
             # door refuses past 64 MiB of the JSON the node gets (the cumulative guard refused past 64 MiB of the
             # values' text). One row is still sized by its text here (the chunk guard), so a bytea whose hex passes
-            # 64 MiB (above about 32 MiB of data) is refused, as on develop (F69 sizes it by its reply)
+            # 64 MiB (above about 32 MiB of data) is refused, as on develop
             if names:
                 sent = chunked_query(
                     statement,
@@ -6011,7 +6010,7 @@ class DatabaseBackend:
                 mode = _CHUNKED
         elif route == ROWS_DECLARE and not read_path:
             declared = declare_plan(statement)
-            # Neither SCROLL nor NO SCROLL: as PostgreSQL itself makes it (Status, round 9, ruling 1)
+            # Neither SCROLL nor NO SCROLL: as PostgreSQL itself makes it
             if declared is not None and declared.wrapped and declared.scroll is None:
                 result, described = self._declare_undeclared(
                     conn, statement, params, declared, suffix, in_transaction=in_transaction
@@ -6047,19 +6046,19 @@ class DatabaseBackend:
         if guarded:
             conn.exec_driver_sql(f'SAVEPOINT {_WRAP_SAVEPOINT}')
         # Step 3: sent; DECLARE's refusal names the rule, the rules' refusal of the wrapper is retried unwrapped. A
-        # guarded DECLARE is planned with JIT off, and the prior value is back the statement after (Egres, round 10:
-        # the plan's JIT is fixed when it is planned)
+        # guarded DECLARE is planned with JIT off, and the prior value is back the statement after (the
+        # plan's JIT is fixed when it is planned)
         bracketed = route == ROWS_DECLARE and sent is not statement
         if bracketed:
             sql = f'{_JIT_OFF}; {sql}'
-        # Armed at its gate (W): the reply bytes left, and the framing of the rows it may carry
+        # Armed at its gate: the reply bytes left, and the framing of the rows it may carry
         rows_framed = max_rows + 1 if route == ROWS_RETURNING else 1
         self._arm_next(
             'keep', _framed(rows_framed * (_ROW_FRAMES_PLAIN if route == ROWS_RETURNING else _ROW_FRAMES_MAX))
         )
         try:
             result = conn.exec_driver_sql(sql, values, execution_options=options)
-            # The gate's flag of it, before anything else is sent and before any row is read (E-C2); a server-side
+            # The gate's flag of it, before anything else is sent and before any row is read; a server-side
             # cursor's first row came in the same call (SQLAlchemy's first FETCH)
             flag = self._gate_flag(_dbapi_of(conn))
             flag_rows = self._gate_flagged_rows(_dbapi_of(conn))
@@ -6087,33 +6086,33 @@ class DatabaseBackend:
         # The plain cursor holds the wrapper's rows already: its savepoint is let go at once
         if guarded:
             conn.exec_driver_sql(f'RELEASE SAVEPOINT {_WRAP_SAVEPOINT}')
-        # Step 4: a statement the gate cut is refused before any row of it is read (E-C2): its rows came NULL. The
-        # result is let go first (review A L2)
+        # Step 4: a statement the gate cut is refused before any row of it is read: its rows came NULL. The
+        # result is let go first
         if flag is not None:
             _close_result(result)
             result = None
             raise self._flagged_failure(flag, own_read=read_path, in_transaction=in_transaction, moved=flag_rows > 0)
-        # Step 5: the handle remembers the cursors the node declared and closed on execute (H2): a declared one
+        # Step 5: the handle remembers the cursors the node declared and closed on execute: a declared one
         # with the guard's suffix, its own columns and its identity, so each FETCH can tell it is still the guard's
         if not read_path:
             self._note_cursors(conn, statement, declared, suffix, described, in_transaction=in_transaction)
-        # Step 6: every PostgreSQL row is read as raw text and written as the reply's JSON (M1); a server-side
-        # cursor's every FETCH is sent under what is left of the operation's deadline (review HIGH 1), armed at its
-        # gate (W), and its flag looked at before any row of it is read (E-C2); SQLite's as they come
+        # Step 6: every PostgreSQL row is read as raw text and written as the reply's JSON; a server-side
+        # cursor's every FETCH is sent under what is left of the operation's deadline, armed at its
+        # gate, and its flag looked at before any row of it is read; SQLite's as they come
         if self.dialect == 'postgresql':
             before: Optional[Callable[[int], None]] = None
             after: Optional[Callable[[], None]] = None
             if route == ROWS_CURSOR:
-                # Whether a batch of this statement's rows was handed to the door yet (327j H1, below)
+                # Whether a batch of this statement's rows was handed to the door yet (below)
                 handed = [paging]
 
                 def bounded(frames: int) -> None:
                     # Before each FETCH psycopg2 sends for the named cursor: the time left, the last batch's rows
-                    # consumed (the reservation down to what the operation holds: kept, parts, page; M1), then its
+                    # consumed (the reservation down to what the operation holds: kept, parts, page), then its
                     # arm. Not before the first of a statement's own: SQLAlchemy's first FETCH (in the execute) left
-                    # its rows in its buffer, unread, and they are held until the door has written them (327j H1: the
-                    # settle gave a whole large row back before it was shaped; the read held four times its bytes
-                    # against nothing counted). A door cursor's rows of an earlier operation are its own (paging)
+                    # its rows in its buffer, unread, and they are held until the door has written them (the
+                    # settle would give a whole large row back before it was shaped, leaving its copies uncounted).
+                    # A door cursor's rows of an earlier operation are its own (paging)
                     self._pg_time_left(conn)
                     if handed[0]:
                         self._gate_settle(_dbapi_of(conn), rows.parts)
@@ -6121,7 +6120,7 @@ class DatabaseBackend:
                     self._arm(conn, 'keep', frames)
 
                 def looked() -> None:
-                    # After it, before any row of it is read: the gate's flag (E-C2). A FETCH after the first: rows
+                    # After it, before any row of it is read: the gate's flag. A FETCH after the first: rows
                     # of the statement have moved already
                     cut = self._gate_flag(_dbapi_of(conn))
                     if cut is not None:
@@ -6133,7 +6132,7 @@ class DatabaseBackend:
             rows = _Rows(result, mode, names if mode != _PLAIN else None, before_fetch=before, after_fetch=after)
             if mode in (_CHUNKED, _FLAGGED):
                 rows.sizes.work_mem = self._work_mem(conn)
-            # A chunked row's cost reserved at its first part (DA-13)
+            # A chunked row's cost reserved at its first part
             rows.on_row = self._row_hook(conn, paging=paging, read_path=read_path, in_transaction=in_transaction)
             return rows
         return result
@@ -6149,7 +6148,7 @@ class DatabaseBackend:
         in_transaction: bool,
     ) -> Tuple[Any, List[str]]:
         """
-        A node's DECLARE with neither SCROLL nor NO SCROLL, as PostgreSQL itself makes it (Status, round 9, ruling 1).
+        A node's DECLARE with neither SCROLL nor NO SCROLL, as PostgreSQL itself makes it.
 
         PostgreSQL makes such a cursor scrollable when its plan can scan
         backward and it locks no row, and answers a backward FETCH of it;
@@ -6161,7 +6160,7 @@ class DatabaseBackend:
            query and starts its executor; it runs none of it.
         2. Reads ``pg_cursors.is_scrollable`` of it, in the same transaction.
         3. Scrollable: keeps it as written. It is read one row a FETCH, each
-           row through its gate's budget (W), as a SCROLL cursor is, and
+           row through its gate's budget, as a SCROLL cursor is, and
            backward fetches work as on develop: an undeclared cursor
            PostgreSQL would let scroll is fetched a row at a time through the
            door; declaring it NO SCROLL makes it fast.
@@ -6181,7 +6180,7 @@ class DatabaseBackend:
         # Step 1: as written
         result = self._send_node(conn, statement, params, in_transaction=in_transaction)
         # Step 2: what PostgreSQL made of it. Each statement the door adds here is sent under what is left of the
-        # operation's deadline (review HIGH 1), as every FETCH is: the DECLARE as written may have planned a
+        # operation's deadline, as every FETCH is: the DECLARE as written may have planned a
         # function that lifted the bound
         self._pg_time_left(conn)
         probe = conn.exec_driver_sql(_SCROLLABLE, {'name': declared.cursor})
@@ -6287,10 +6286,10 @@ class DatabaseBackend:
 
     def _unverify(self, keep: Optional[str] = None) -> None:
         """
-        Before a node statement: every node cursor but ``keep`` is no longer verified (Egres, round 11, nit 1).
+        Before a node statement: every node cursor but ``keep`` is no longer verified.
 
         Any statement but a FETCH or MOVE of a cursor can run a function that
-        CLOSEs and OPENs a refcursor under the same name (H-b), and a FETCH
+        CLOSEs and OPENs a refcursor under the same name, and a FETCH
         of one cursor can run such a function for another; so each node
         cursor's next FETCH re-reads its identity first (:meth:`_verify`),
         but the one cursor this statement FETCHes or MOVEs, which no
@@ -6306,7 +6305,7 @@ class DatabaseBackend:
 
     def _identity(self, conn: Connection, name: str, *, in_transaction: bool) -> Tuple[Any, Optional[bool]]:
         """
-        A node cursor's identity: pg_cursors' creation_time and is_scrollable of the portal under its name (H2).
+        A node cursor's identity: pg_cursors' creation_time and is_scrollable of the portal under its name.
 
         A statement of its own, after the statement that declared the cursor
         (never in the DECLARE's message), under what is left of the
@@ -6326,11 +6325,11 @@ class DatabaseBackend:
         Before a guarded cursor's first FETCH since another statement ran: is it still the portal the door declared?
 
         Its identity re-read (:meth:`_identity`) and compared with the one
-        read after the door's DECLARE (review A H2, the addendum): the same
+        read after the door's DECLARE: the same
         creation_time and is_scrollable, and it is verified (its next FETCH
         asks for a batch at once); anything else, and the guard's reading is
         dropped for good: the cursor is read as written, one row a FETCH,
-        through the gate's budget (W). A node that forged the guard's columns
+        through the gate's budget. A node that forged the guard's columns
         on a cursor it opened again fails here, whatever its columns.
         """
         created, scrollable = self._identity(conn, name, in_transaction=in_transaction)
@@ -6356,7 +6355,7 @@ class DatabaseBackend:
         A cursor no DECLARE of this handle opened (a function's refcursor, a
         DECLARE the door could not read) is not remembered: a FETCH from it is
         read one row at a time. A guarded one keeps the guard's suffix and
-        the query's columns (H-b), and its identity, read once its DECLARE
+        the query's columns, and its identity, read once its DECLARE
         has run (:meth:`_identity`): verified from there, so its first FETCH
         asks for a batch at once; one whose identity cannot be read is never
         read as the guard's.
@@ -6380,7 +6379,7 @@ class DatabaseBackend:
 
     def _refuse_rewind(self, conn: Connection, statement: Statement, state: _NodeCursor) -> None:
         """
-        On a server before 15, refuse a FETCH or MOVE that would rewind a cursor the door declared NO SCROLL (L1).
+        On a server before 15, refuse a FETCH or MOVE that would rewind a cursor the door declared NO SCROLL.
 
         PostgreSQL 15 refuses to rewind a NO SCROLL cursor (FIRST past the
         first row, ABSOLUTE to or before where it stands); 14 and earlier
@@ -6410,7 +6409,7 @@ class DatabaseBackend:
         self, conn: Connection, statement: Statement, max_rows: int, *, read_path: bool, in_transaction: bool
     ) -> Any:
         """
-        A node's FETCH, its rows read within the caps whatever its count (reviews H2, H-a, H-b; Egres, round 9).
+        A node's FETCH, its rows read within the caps whatever its count.
 
         - A cursor the node declared through this handle and the door guarded
           (:func:`~ai.common.database.statements.declare_statement`: the chunk
@@ -6426,15 +6425,15 @@ class DatabaseBackend:
           no longer matches): sent one row at a time, a count or ALL as
           FETCHes of one row in its direction (correctness: where it stands
           is always known). Each row on the wire is bounded by its gate's
-          budget (W): the reply bytes left, at 1.5 wire bytes each; past it
+          budget: the reply bytes left, at 1.5 wire bytes each; past it
           the row comes NULL and flagged, and the FETCH answers ``overflow``
-          before any row of it is read (E-C2), the cursor one row on (E-C3).
+          before any row of it is read, the cursor one row on.
 
-        Every row is written as the reply will carry it (its JSON, H-a, M1),
+        Every row is written as the reply will carry it (its JSON),
         and the read stops at the cap; each is written once, and carried to
         :meth:`_collect` as written (:class:`_FetchedRows`). Every FETCH goes
         through :meth:`_send_fetch`, under what is left of the operation's
-        deadline (review HIGH 1).
+        deadline.
 
         Returns:
             The rows, read as one result.
@@ -6473,7 +6472,7 @@ class DatabaseBackend:
                 return _FetchedRows(columns, kept)
             self._refuse_rewind(conn, statement, state)
             # A move _logical_steps does not take (a backward one) is sent as written; its rows are read as the
-            # guard's only once the cursor's identity is checked, as every guarded FETCH's are (review part 3, M4):
+            # guard's only once the cursor's identity is checked, as every guarded FETCH's are:
             # column names alone never make a portal the door's
             if state.guarded and not state.verified:
                 self._verify(conn, plan.cursor, state, in_transaction=in_transaction)
@@ -6489,7 +6488,7 @@ class DatabaseBackend:
             guarded = state is not None and state.guarded
             result = self._send_fetch(conn, text, read_path, in_transaction, frames=_framed(_ROW_FRAMES_MAX))
             try:
-                # Step 2: the gate's flag before any row is read (E-C2): the FETCH moved its row (E-C3)
+                # Step 2: the gate's flag before any row is read: the FETCH moved its row
                 flag = self._gate_flag(_dbapi_of(conn))
                 if flag is not None:
                     moved = bool(rows) or self._gate_flagged_rows(_dbapi_of(conn)) > 0
@@ -6499,11 +6498,11 @@ class DatabaseBackend:
                     if state is None:
                         raise failure
                     # The rows the FETCH moved: its tag's count, never the one NULL row the gate let through; the
-                    # refusal says the cursor moved (review part 3, L6)
+                    # refusal says the cursor moved
                     moved = self._gate_flagged_count(_dbapi_of(conn), result.rowcount)
                     state.position += moved
                     raise _cursor_moved(failure, plan.cursor, moved)
-                # Read as the guard's only while its columns are the guard's (H-b)
+                # Read as the guard's only while its columns are the guard's
                 own = guarded and state is not None and list(result.keys()) == state.guard_names()
                 reader = _Rows(result, _CHUNKED, state.names) if own and state is not None else _Rows(result)
                 reader.on_row = self._row_hook(conn, paging=False, read_path=read_path, in_transaction=in_transaction)
@@ -6511,8 +6510,8 @@ class DatabaseBackend:
                 columns = columns if columns is not None else reader.keys()
             finally:
                 _close_result(result)
-            # Step 3: each row written as the reply carries it, the cap checked as it is reached (H-a); the
-            # connection's reservation then set down to what the operation keeps (H2)
+            # Step 3: each row written as the reply carries it, the cap checked as it is reached; the
+            # connection's reservation then set down to what the operation keeps
             size = self._keep(fetched, rows, columns, size, reader)
             self._gate_settle(_dbapi_of(conn))
             if plan.one_row or len(fetched) < 1:
@@ -6521,19 +6520,19 @@ class DatabaseBackend:
 
     def _keep(self, fetched: List[Any], rows: List[Any], columns: Optional[List[str]], size: int, reader: Any) -> int:
         """
-        Add each row fetched to ``rows`` as the reply's JSON, sized, the cap checked as it is reached (H-a, M1).
+        Add each row fetched to ``rows`` as the reply's JSON, sized, the cap checked as it is reached.
 
         Each row is written once (:meth:`_Rows.encode`), and kept as its
         fragments and their size, which :meth:`_collect` takes as they are
-        (:attr:`_FetchedRows.shaped`; Egres, round 11, nit 2). A row past the
-        cap is let go before the refusal is raised (review A L2): nothing
+        (:attr:`_FetchedRows.shaped`). A row past the
+        cap is let go before the refusal is raised: nothing
         the traceback keeps holds it.
         """
-        # By index, each row let go as it is written (DA-13); a chunked row's cost stays counted with what is kept
+        # By index, each row let go as it is written; a chunked row's cost stays counted with what is kept
         for index in range(len(fetched)):
             row = fetched[index]
             fetched[index] = None
-            # Its cost at its first part and what shaping it added (327j H1), read once it is written
+            # Its cost at its first part and what shaping it added, read once it is written
             charged = row if row.__class__ is _Charged else None
             shaped = None if row is _OVER_CAP else reader.encode(row, MAX_RESULT_BYTES - size)
             row = None
@@ -6555,10 +6554,10 @@ class DatabaseBackend:
         self, conn: Connection, statement: Statement, state: _NodeCursor, *, read_path: bool, in_transaction: bool
     ) -> Any:
         """
-        A node's MOVE over a guarded cursor, in logical rows (Status, round 9): a raw MOVE would stop inside a row.
+        A node's MOVE over a guarded cursor, in logical rows: a raw MOVE would stop inside a row.
 
         The same moves as a FETCH (:func:`_logical_steps`), the rows passed
-        over and not kept (each FETCH in the gate's pass mode, E-C4); its
+        over and not kept (each FETCH in the gate's pass mode); its
         count is PostgreSQL's MOVE count in logical rows (the rows a count or
         ALL moved over; 1 or 0 for a one-row direction). A backward MOVE is
         sent as written, for PostgreSQL's own refusal of it on a NO SCROLL
@@ -6606,18 +6605,18 @@ class DatabaseBackend:
         has its identity re-read first (:meth:`_verify`): a match asks for a
         batch at once; a mismatch, and the cursor is read as written, one row
         a FETCH, through the gate, from then on. Kept rows are held to
-        ``max_rows + 1`` and the byte cap (H-a); a cap passed while a later
+        ``max_rows + 1`` and the byte cap; a cap passed while a later
         row of the FETCH is half read drains that row (:meth:`_drain`), so
         the cursor stays open at a row's end. Rows passed over (``keep``
         False: a MOVE, the rows before a FETCH ABSOLUTE or RELATIVE) hold
         nothing: each such FETCH goes in the gate's pass mode (every column
-        over 1 KiB NULL, never flagged, E-C4), a chunked row's parts are
+        over 1 KiB NULL, never flagged), a chunked row's parts are
         counted, never joined (a NULL part among them), and nothing is done
         with a whole row (:data:`_PASSED`), so the memory is one FETCH's and
         no result cap applies. The cursor's logical position follows.
 
-        A FETCH the gate cut (E-C2) is refused before any row of it is read:
-        on a cursor read as written, one row on (E-C3); on a guarded one,
+        A FETCH the gate cut is refused before any row of it is read:
+        on a cursor read as written, one row on; on a guarded one,
         whose rows on the wire are not its logical rows, where it stands is
         not known, so it is closed and named (in the node's transaction, a
         cut for memory aborts the transaction, and the cursor goes with it).
@@ -6649,7 +6648,7 @@ class DatabaseBackend:
                 elif wanted is not None and done >= wanted:
                     break
                 else:
-                    # A cursor another statement may have swapped is looked at first (H2); then a batch, or one row
+                    # A cursor another statement may have swapped is looked at first; then a batch, or one row
                     # once it is known not to be the guard's
                     if state.guarded and not state.verified:
                         self._verify(conn, plan.cursor, state, in_transaction=in_transaction)
@@ -6665,13 +6664,13 @@ class DatabaseBackend:
                     frames=frames,
                 )
                 try:
-                    # The gate's flag before any row is read (E-C2)
+                    # The gate's flag before any row is read
                     flag = self._gate_flag(_dbapi_of(conn))
                     if flag is not None:
                         if not keep and flag == _FLAG_MEMORY:
                             # Rows passed over (a MOVE's, those before a FETCH ABSOLUTE) that waited for the pool
                             # past the deadline: the pool's wait is never the node's transaction's, which stays
-                            # open (review part 3, M2); the cursor alone answers for it
+                            # open; the cursor alone answers for it
                             failure = _memory_failure('passed', self._memory_limit)
                         else:
                             moved = done > 0 or self._gate_flagged_rows(_dbapi_of(conn)) > 0
@@ -6679,7 +6678,7 @@ class DatabaseBackend:
                                 flag, own_read=read_path, in_transaction=in_transaction, moved=moved
                             )
                         if not state.guarded:
-                            # The rows the FETCH moved: its tag's count, never the one NULL row let through (M1)
+                            # The rows the FETCH moved: its tag's count, never the one NULL row let through
                             moved = self._gate_flagged_count(_dbapi_of(conn), result.rowcount)
                             state.position += moved
                             raise _cursor_moved(failure, plan.cursor, moved)
@@ -6710,12 +6709,12 @@ class DatabaseBackend:
                         size = self._keep(fetched, rows, columns, size, reader)
                     except DoorQueryFailure:
                         # Past the cap with a later row of the FETCH half read: that row is read to its end and
-                        # dropped, so the cursor stands at a row's end and stays open (Status, round 9, fix A)
+                        # dropped, so the cursor stands at a row's end and stays open
                         if parts.open:
                             self._drain(conn, plan, state, parts, fetch_rows, read_path, in_transaction)
                         raise
                 # The batch is consumed: the reservation set down to what the operation holds (its kept rows and a
-                # chunked row's parts in progress; 0 passed over, M1)
+                # chunked row's parts in progress; 0 passed over)
                 self._gate_settle(_dbapi_of(conn), parts)
                 if emitted < ask:
                     # Its end: PostgreSQL's position is past the last row
@@ -6772,14 +6771,14 @@ class DatabaseBackend:
             finally:
                 _close_result(result)
             state.position += len(passed)
-            # Its parts dropped: nothing of them stays reserved (H2)
+            # Its parts dropped: nothing of them stays reserved
             self._gate_settle(_dbapi_of(conn))
             if emitted < ask and parts.open:
                 raise _PartsBroken()
 
     def _close_unplaced(self, conn: Connection, name: str, failure: DoorQueryFailure) -> None:
         """
-        A guarded node cursor a FETCH the gate cut moved by rows on the wire the door could not read: closed (E-C3).
+        A guarded node cursor a FETCH the gate cut moved by rows on the wire the door could not read: closed.
 
         Its rows on the wire are not its logical rows (a large row comes in
         parts), so where it stands is not known: it is forgotten and closed,
@@ -6805,7 +6804,7 @@ class DatabaseBackend:
 
     def _close_inside_row(self, conn: Connection, name: str, exc: BaseException) -> None:
         """
-        A node's cursor the door left inside a chunked row (Status, round 9): closed and forgotten, never reused.
+        A node's cursor the door left inside a chunked row: closed and forgotten, never reused.
 
         Raises:
             DoorQueryFailure: Naming the cursor, in the kind of the door's own failure (``cursor_gone`` for parts
@@ -6844,12 +6843,12 @@ class DatabaseBackend:
 
         Every such FETCH (a logical row's, a drain's, an unwrapped cursor's
         one row) is sent under what is left of its operation's deadline
-        (:meth:`_pg_time_left`, review HIGH 1), so a node's FETCH the door
+        (:meth:`_pg_time_left`), so a node's FETCH the door
         splits into many FETCHes is bounded as one statement, and cut at
-        once after :meth:`cancel`; and armed at its gate (W): ``pass`` for
+        once after :meth:`cancel`; and armed at its gate: ``pass`` for
         rows the door passes over (a MOVE's, the rows before a FETCH
         ABSOLUTE, a drain: each column over 1 KiB comes NULL, nothing
-        flagged, E-C4), ``keep`` with the reply bytes left otherwise.
+        flagged), ``keep`` with the reply bytes left otherwise.
         """
         self._check_wire(conn, text, None, 'fetch', read_path=read_path, in_transaction=in_transaction)
         self._pg_time_left(conn)
@@ -6860,31 +6859,31 @@ class DatabaseBackend:
         self, conn: Connection, sql: str, values: Any, keyword: str, *, read_path: bool, in_transaction: bool
     ) -> Any:
         """
-        Scan the text exactly as the driver will send it: one statement, the one judged, the path's rules (A3).
+        Scan the text exactly as the driver will send it: one statement, the one judged, the path's rules.
 
         PostgreSQL with values: psycopg2's ``mogrify`` of the text, the values
         quoted in place as psycopg2 sends them (no round trip). Otherwise the
         text itself: psycopg2 sends text with no values as written, and
         sqlite3 binds its values apart from the text. The rules are the ones
-        the statement was judged by on its path (Egres's A3 residual: a value
-        that continued a string put a session lock on the wire).
+        the statement was judged by on its path, so a value that continues a string
+        never carries anything onto the wire the rules did not see.
 
         A bound list of :data:`~ai.egress.doors.prequote.PREQUOTE_ELEMENTS`
         elements or more is first written by the door itself, in chunks that
         give up the interpreter and look at the deadline, into the bytes
-        psycopg2 would write (:func:`~ai.egress.doors.prequote.prequote_values`,
-        DA-11): psycopg2's one C call on a frame-sized list held the
-        interpreter, and every other tenant's door call, for 19.5 s. Those
+        psycopg2 would write (:func:`~ai.egress.doors.prequote.prequote_values`):
+        psycopg2's one C call on a frame-sized list holds the
+        interpreter, and every other door call with it, while it runs. Those
         values are the ones returned and sent: the same bytes, written apart.
 
         The check mogrifies :func:`~ai.common.database.statements.wire_check_values`
         of the values (each bound list of only numbers, bools and NULLs stood
         in for by one element: its length cannot change the statement's
-        shape, and a frame-sized ``int[]`` was some 20 million tokens to
-        scan). The writing and the scan run to the operation's deadline
+        shape, and scanning it whole would cost time in its length). The
+        writing and the scan run to the operation's deadline
         (:attr:`_pg_deadline`, on :func:`_op_clock`): past it the operation
         answers ``timeout`` in its ordinary words; nothing was sent, so no
-        transaction changed (Doors Audit (b), Status).
+        transaction changed.
 
         Args:
             conn: The connection the statement goes on.
@@ -6902,7 +6901,7 @@ class DatabaseBackend:
             DoorQueryFailure: ``timeout``: the check ran past the operation's deadline (nothing was sent).
         """
         wire: Any = sql
-        # The session reads '...' as the scanner did, or nothing is sent on it (Egres, the injection)
+        # The session reads '...' as the scanner did, or nothing is sent on it
         if self.dialect == 'postgresql':
             _require_conforming_strings(conn.connection.dbapi_connection)
         if self.dialect == 'postgresql' and values is not None:
@@ -6943,17 +6942,17 @@ class DatabaseBackend:
 
     def _batch(self, rows_left: int, size: int, largest: int, seen: int) -> int:
         """
-        How many rows the next fetch may ask the driver for (review A5).
+        How many rows the next fetch may ask the driver for.
 
         For a result whose bytes the server bounds as a whole (the cumulative
         guard: a read, execute, RETURNING), so the batch decides only round
-        trips (review H2: the R386 residual is gone). SQLite: one, so every
+        trips (the R386 residual is gone). SQLite: one, so every
         row is checked before the next is read. PostgreSQL, as the graph and
         vector doors fetch: one until a row is seen, and one for good once any
         row passed :data:`FETCH_ROW_THRESHOLD`; else no more rows than the
         bytes left hold at the largest row seen so far, at most
         :data:`_FETCH_BATCH`, the rows left and :data:`BATCH_WIRE_BYTES`
-        at that row (W).
+        at that row.
 
         Args:
             rows_left: Rows the result may still take, one past its cap included.
@@ -6971,7 +6970,7 @@ class DatabaseBackend:
 
     def _page_batch(self, rows_left: int, result: Any) -> int:
         """
-        How many rows on the wire the door's cursor may fetch next (Egres, round 9).
+        How many rows on the wire the door's cursor may fetch next.
 
         A chunk-guarded result (:class:`_Rows`): at most its
         :attr:`_Rows.fetch_rows` (one FETCH's wire bytes within the cap,
@@ -7000,7 +6999,7 @@ class DatabaseBackend:
 
         PostgreSQL's bound for the block's first statements is the ``SET
         LOCAL statement_timeout`` sent as it starts; :meth:`_pg_time_left`
-        sends it again with what is left of the same deadline (review HIGH 1).
+        sends it again with what is left of the same deadline.
         Each gate's waits for the byte pool end at the same deadline, for a
         statement the door arms and one it does not (psycopg2's BEGIN, the
         first FETCH of a server-side cursor SQLAlchemy sends itself).
@@ -7017,7 +7016,7 @@ class DatabaseBackend:
 
     def _pg_time_left(self, conn: Connection) -> None:
         """
-        Before a PostgreSQL FETCH: bound it by what is left of its operation's deadline (review HIGH 1).
+        Before a PostgreSQL FETCH: bound it by what is left of its operation's deadline.
 
         Every FETCH would otherwise run under the whole timeout the
         operation's first ``SET LOCAL`` gave, afresh (an operation of many
@@ -7047,26 +7046,26 @@ class DatabaseBackend:
 
     def _init_operation_state(self) -> None:
         """
-        The state an operation's deadline, the gates and :meth:`cancel` keep (review HIGH 1, W).
+        The state an operation's deadline, the gates and :meth:`cancel` keep.
 
         ``_live``: every PostgreSQL DB-API connection the engine opened that
         may still be open (the handle's and each cursor's), pruned as new
         ones come; ``_gates``: each one's gate, by the connection's identity;
         ``_closed_gates``: the gates of connections that closed while the
         operation ran, closed at its end, so its reply's rows are still
-        handed over from them (DA-13, :meth:`_close_gate`);
+        handed over from them (:meth:`_close_gate`);
         ``_running`` and ``_finished``: whether an operation runs, and an
         event set when none does; ``_op_seq``: which one; ``_cancelled``: it
         was cancelled (SQLite's progress handler stops it);
         ``_cancel_pending``: a cancel that found no operation running, kept
-        for the next (review M4); ``_commit_sent``: the running unit's COMMIT
+        for the next; ``_commit_sent``: the running unit's COMMIT
         went out; ``_pg_deadline``: the deadline every PostgreSQL FETCH is
         bounded by (:meth:`_pg_time_left`); ``_kept``: the reply bytes the
         operation keeps so far, which each arm leaves out; ``_page_held``:
         the bytes of the door cursor's page being read (its rows so far),
-        which the gate's reservation is settled to beside ``_kept`` (M1);
+        which the gate's reservation is settled to beside ``_kept``;
         ``_arm_spec``: the arm the door set for the next statement;
-        ``_op_flag``: a gate's flag no reader has refused yet (E-C2's net);
+        ``_op_flag``: a gate's flag no reader has refused yet;
         ``_memory_limit``: the limit that held the operation's latest memory
         refusal at a gate (``memory`` rule 8), which its words name.
         """
@@ -7084,7 +7083,7 @@ class DatabaseBackend:
         self._pg_deadline: Optional[float] = None
         self._kept = 0
         self._page_held = 0
-        # DA-13: what the operation's kept rows hold beyond their bytes (their charge at their first part), the
+        # What the operation's kept rows hold beyond their bytes (their charge at their first part), the
         # rows charged and not yet placed, the running cursor's pending rows, the connection the reply's rows were
         # counted at, and the reply's charge taken so far
         self._kept_extra = 0
@@ -7095,7 +7094,7 @@ class DatabaseBackend:
         self._arm_spec: Optional[Tuple[str, int]] = None
         self._op_flag: Optional[str] = None
         self._memory_limit = LIMIT_POOL
-        # The running operation's waits in the byte pool, every gate of it together (327j L2, _begin_gates)
+        # The running operation's waits in the byte pool, every gate of it together (_begin_gates)
         self._wait_budget = WaitBudget()
         self._op_reads = False
         # The node's transaction's modes (begin's isolation, READ ONLY, DEFERRABLE), and whether nothing of the
@@ -7103,7 +7102,7 @@ class DatabaseBackend:
         self._tx_modes = TransactionModes()
         self._tx_fresh = False
 
-    # ---- The gates (W) ------------------------------------------------------------
+    # ---- The gates ------------------------------------------------------------
 
     def _gate_of(self, dbapi: Any) -> Any:
         """The gate a DB-API connection goes through, or None (SQLite, a stand-in with none)."""
@@ -7111,7 +7110,7 @@ class DatabaseBackend:
 
     def _gate_flag(self, dbapi: Any) -> Optional[str]:
         """
-        The gate's flag of the last statement on a connection: None, ``over_cap`` or ``memory`` (E-C2).
+        The gate's flag of the last statement on a connection: None, ``over_cap`` or ``memory``.
 
         A ``memory`` flag also keeps the limit that held the rows
         (``_memory_limit``, :meth:`~.pg_gate.Gate.memory_limit`), which the
@@ -7125,10 +7124,10 @@ class DatabaseBackend:
 
     def _gate_flagged_count(self, dbapi: Any, rowcount: Any) -> int:
         """
-        The rows a statement the gate flagged moved: its CommandComplete count (E-C3), else the driver's ``rowcount``.
+        The rows a statement the gate flagged moved: its CommandComplete count, else the driver's ``rowcount``.
 
         After a flag the gate forwards one NULL row of the cycle and drops the
-        rest (review part 2, M1), and psycopg2's ``rowcount`` for rows is the
+        rest, and psycopg2's ``rowcount`` for rows is the
         rows received (``PQntuples``), not the rows the statement moved; the
         gate reads the count from the statement's tag.
 
@@ -7150,7 +7149,7 @@ class DatabaseBackend:
 
     def _gate_settle(self, dbapi: Any, parts: Optional['_Parts'] = None) -> None:
         """
-        After a batch is consumed: the connection's reservation set down to what the operation actually holds (M1).
+        After a batch is consumed: the connection's reservation set down to what the operation actually holds.
 
         What it holds (:meth:`_held`): the reply bytes it keeps (:attr:`_kept`,
         0 for rows passed over), a chunked row's parts in progress
@@ -7166,12 +7165,12 @@ class DatabaseBackend:
         gate = self._gate_of(dbapi)
         if gate is None:
             return
-        # The connection the operation's rows are counted at: the reply's bytes are handed over from it (DA-13)
+        # The connection the operation's rows are counted at: the reply's bytes are handed over from it
         self._reply_dbapi = dbapi
         try:
             gate.settle(self._held(parts))
             # A row reserved whole at its first part and still arriving pays for its next parts from its reservation
-            # (DA-13): the room it holds beyond its buffer, so it never waits in line for its own parts
+            #: the room it holds beyond its buffer, so it never waits in line for its own parts
             prepay = getattr(gate, 'prepay', None)
             if prepay is not None:
                 arriving = parts is not None and parts.open and self._row_held > 0
@@ -7182,7 +7181,7 @@ class DatabaseBackend:
 
     def _held(self, parts: Optional['_Parts'] = None) -> int:
         """
-        The bytes the running operation holds (327, Round 4, M1; DA-13).
+        The bytes the running operation holds.
 
         Kept reply bytes and what their chunked rows cost beyond them, the
         rows charged at their first part and not yet placed, the cursor's
@@ -7207,7 +7206,7 @@ class DatabaseBackend:
 
     def _row_hook(self, conn: Any, *, paging: bool, read_path: bool, in_transaction: bool) -> Callable[[int], None]:
         """
-        What a chunked reader calls at a row's first part with the row's cost: reserved at the connection's gate (DA-13).
+        What a chunked reader calls at a row's first part with the row's cost: reserved at the connection's gate.
 
         The wait is the pool's (its line, its ceiling, the operation's
         deadline). Past it the row is refused as a gate's memory flag is:
@@ -7239,7 +7238,7 @@ class DatabaseBackend:
 
     def _hand_reply(self, dbapi: Any, size: int, *, refuse: bool = True, refusal: str = 'reply') -> bool:
         """
-        Move ``size`` of what a connection's gate holds to the reply's charge, counted until its frame is written (DA-13).
+        Move ``size`` of what a connection's gate holds to the reply's charge, counted until its frame is written.
 
         Nothing for no size or no gate. The bytes stay counted under the
         same org, person and owner (:meth:`~.pg_gate.Gate.hand_over`); what
@@ -7248,7 +7247,7 @@ class DatabaseBackend:
         operation still hands its rows over from its gate, kept aside until
         the operation's end (:meth:`_close_gate`).
 
-        Never with less counted than ``size`` (327j M3): rows the gate
+        Never with less counted than ``size``: rows the gate
         reserved less for than the door keeps of them (a small row's JSON
         escaped to six times its wire bytes, which the gate reserved at
         three) are topped up first, through the pool, beside a cursor's
@@ -7336,12 +7335,12 @@ class DatabaseBackend:
 
     def _arm(self, conn: Any, mode: str = 'keep', frames: int = 0) -> None:
         """
-        Arm a connection's gate for the statement about to be sent (W): the reply bytes left, the mode, the deadline.
+        Arm a connection's gate for the statement about to be sent: the reply bytes left, the mode, the deadline.
 
         The reply bytes left are :data:`MAX_RESULT_BYTES` less what the
         operation keeps so far (:attr:`_kept`), and ``frames``: the bytes
         the rows' wire framing stands for, so the gate (which charges wire
-        bytes against 1.5 times the reply bytes, E-C6) never cuts a row the
+        bytes against 1.5 times the reply bytes) never cuts a row the
         reply's own check would take; the reply's own check still decides,
         as before.
 
@@ -7349,7 +7348,7 @@ class DatabaseBackend:
         the handle was idle) answers ``lost`` before anything is sent on it,
         once: the gate is closed and let go, and the SQLAlchemy connection
         over it is invalidated, so the next call opens a new connection with
-        a gate of its own (review part 3, M3). A transaction open on the
+        a gate of its own. A transaction open on the
         handle ended with the connection.
 
         Args:
@@ -7394,7 +7393,7 @@ class DatabaseBackend:
         At an operation's start: every gate's pool waits from here share the operation's one budget (rule 3); never raises.
 
         The operation is the door's call (:meth:`call`), which owns one
-        :class:`~.memory.WaitBudget` (327j L2): every statement and FETCH it
+        :class:`~.memory.WaitBudget`: every statement and FETCH it
         sends, on the handle's connection and its cursors' (one opened during
         the operation too, :meth:`_connect_gated`), and the door's own
         reservation of each chunked row (:meth:`_row_hook`), wait at most
@@ -7422,7 +7421,7 @@ class DatabaseBackend:
         The limit that held the running operation's waits in the byte pool when they took its timeout (rule 3), else None.
 
         They took it when they took at least half of ``seconds``, the time
-        the statement had (:func:`~.memory.waits_took_timeout`, 327j L1); a
+        the statement had (:func:`~.memory.waits_took_timeout`); a
         shorter wait leaves the statement's own timeout words. Read from the
         operation's budget, and across its gates, those that closed during it
         too (a cursor's, closed with it): the longest names it.
@@ -7450,7 +7449,7 @@ class DatabaseBackend:
         :func:`_aborted_by_timeout` inside the node's transaction), for the
         operation's timeout (:attr:`_timeout`); its kind stays. An operation
         whose waits in the byte pool's line took less than half that time
-        keeps them exactly (327j L1, :func:`~.memory.waits_took_timeout`):
+        keeps them exactly (:func:`~.memory.waits_took_timeout`):
         it was slow, not starved.
 
         Args:
@@ -7478,7 +7477,7 @@ class DatabaseBackend:
         """
         At an operation's end: every gate gives back what the operation reserved in the byte pool; never raises.
 
-        But an open cursor's pending rows (DA-13): its gate keeps what they
+        But an open cursor's pending rows: its gate keeps what they
         hold (:attr:`_Cursor.held`) until a fetch takes them or the cursor
         closes. The reply's bytes were handed over before (:meth:`_hand_reply`).
         """
@@ -7500,12 +7499,12 @@ class DatabaseBackend:
         self, flag: str, *, own_read: bool, in_transaction: bool, moved: bool = True
     ) -> DoorQueryFailure:
         """
-        What a statement the gate cut answers (E-C2): its rows came NULL, and none of them is ever read as a row.
+        What a statement the gate cut answers: its rows came NULL, and none of them is ever read as a row.
 
         ``over_cap``: past the reply's cap, in today's words for it
         (``overflow``). ``memory``: the byte pool could not take its rows
         within its wait's bound (``RR_DOORS_POOL_WAIT``, or the deadline
-        first), answered exactly for where the node stands (327, Round 4), as
+        first), answered exactly for where the node stands, as
         a memory refusal (class ``memory``, :data:`_MEMORY_REFUSALS`) whose
         words name the limit that held it (``_memory_limit``, the gate's):
 
@@ -7518,7 +7517,7 @@ class DatabaseBackend:
           (``moved`` False);
         - inside the node's transaction: what the statement did stays in it,
           so ``aborted`` (roll back, begin again), and the handle counts the
-          transaction aborted as a timeout leaves it (A9: only a rollback
+          transaction aborted as a timeout leaves it (only a rollback
           ends it);
         - otherwise (a unit whose rows had begun to move): ``timeout``, its
           unit rolled back, nothing committed.
@@ -7544,7 +7543,7 @@ class DatabaseBackend:
 
     def _refuse_flagged(self, conn: Connection, *, own_read: bool, in_transaction: bool) -> None:
         """
-        Right after a statement returned, before any row of it is read: refuse it if its gate cut it (E-C2).
+        Right after a statement returned, before any row of it is read: refuse it if its gate cut it.
 
         Raises:
             DoorQueryFailure: :meth:`_flagged_failure`'s.
@@ -7558,7 +7557,7 @@ class DatabaseBackend:
 
     def _refuse_unseen_flag(self) -> None:
         """
-        E-C2's net: a statement of the operation its gate cut that no reader looked at fails it (never answered whole).
+        The net: a statement of the operation its gate cut that no reader looked at fails it (never answered whole).
 
         Where its rows stood is not known here, so it is never answered
         ``busy`` unless it was the door's own read (:meth:`_flagged_failure`).
@@ -7577,11 +7576,11 @@ class DatabaseBackend:
         Rows come from the driver in batches :meth:`_batch` sizes (one at a
         time on SQLite), so no more than the caps allow is ever held. A
         PostgreSQL row is written as the reply's JSON as it is read
-        (:meth:`_Rows.encode`) and kept as those bytes (M1). The result is
+        (:meth:`_Rows.encode`) and kept as those bytes. The result is
         closed before this returns or raises: a server-side cursor's CLOSE
         runs inside its transaction. Once it is closed (its rows freed in
         the driver), the connection's gate sets its reservation down to what
-        the operation keeps (:meth:`_gate_settle`, H2).
+        the operation keeps (:meth:`_gate_settle`).
 
         Args:
             result: The SQLAlchemy result.
@@ -7602,13 +7601,13 @@ class DatabaseBackend:
         # Step 2: the rows as they arrive, one past the row cap at most, each within the byte cap
         columns = list(result.keys())
         entries = _entry_bytes(columns)
-        # A node's FETCH carries its rows written and sized already (_keep): they are never written again (nit 2)
+        # A node's FETCH carries its rows written and sized already (_keep): they are never written again
         preshaped = getattr(result, 'shaped', False) is True
         encode = getattr(result, 'encode', None)
         rows: List[Any] = []
         size = largest = 0
         try:
-            # A chunk-guarded result (a read's query, D41) is fetched as the door's cursor fetches: rows on the wire,
+            # A chunk-guarded result (a read's query) is fetched as the door's cursor fetches: rows on the wire,
             # within one FETCH's wire bytes and the session's work_mem, its large rows joined from their parts
             chunked = getattr(result, 'chunked', False) is True
             while True:
@@ -7616,18 +7615,18 @@ class DatabaseBackend:
                     want = self._page_batch(max_rows + 1 - len(rows), result)
                 else:
                     want = self._batch(max_rows + 1 - len(rows), size, largest, len(rows))
-                    # Its result kept under the session's work_mem as well, at the largest row seen (Egres, round 10)
+                    # Its result kept under the session's work_mem as well, at the largest row seen
                     sizes = getattr(result, 'sizes', None)
                     if sizes is not None and sizes.work_mem and largest:
                         want = max(1, min(want, sizes.rows_for(largest)))
                 batch = result.fetchmany(want)
-                # By index, so nothing (enumerate's reused tuple) keeps a row once it is let go (DA-13)
+                # By index, so nothing (enumerate's reused tuple) keeps a row once it is let go
                 for index in range(len(batch)):
                     raw = batch[index]
                     batch[index] = None
                     if len(rows) >= max_rows:
                         raise _too_many_rows(max_rows)
-                    # Its cost, reserved at its first part (a chunked row's), and what shaping it added (327j H1):
+                    # Its cost, reserved at its first part (a chunked row's), and what shaping it added:
                     # kept with the row, beside its bytes
                     charged = raw if raw.__class__ is _Charged else None
                     # The values past the room left (the guard's flag, the reply's JSON as it is written): refused
@@ -7640,7 +7639,7 @@ class DatabaseBackend:
                         shaped = encode(raw, MAX_RESULT_BYTES - size)
                     else:
                         shaped = _shaped(raw, MAX_RESULT_BYTES - size)
-                    # Review A L2: the row is let go as soon as it is written, and before a refusal, so nothing keeps it
+                    # The row is let go as soon as it is written, and before a refusal, so nothing keeps it
                     raw = None
                     charge = charged.charge if charged is not None else 0
                     charged = None
@@ -7676,7 +7675,7 @@ class DatabaseBackend:
         ``params``: None, or an array of values for ``$1..$n``, read from the wire and bound as the dialect takes them.
 
         An object (a dict), at the top or inside a list, is refused in words
-        naming its placeholder (Review 327i L7): no driver binds one (on
+        naming its placeholder: no driver binds one (on
         develop psycopg2 refused it with "can't adapt type 'dict'", sqlite3
         with "type 'dict' is not supported"), and the node's JSON goes as text
         (``$1::jsonb`` with the object written as a JSON string), as the
@@ -7703,7 +7702,7 @@ class DatabaseBackend:
         """
         After an operation: a transaction that ended gives its slot back, its DDL drops the cached schema, and its
         cursors are forgotten, WITH HOLD ones too: PostgreSQL closed the others with it, and the door closes a held
-        one before its COMMIT or at the start of the next unit (:data:`SESSION_CLEAR`, DA-12).
+        one before its COMMIT or at the start of the next unit (:data:`SESSION_CLEAR`).
         """
         if self._pc.in_transaction:
             return
@@ -7723,7 +7722,7 @@ class DatabaseBackend:
         Set up a new SQLite connection: the OSS pragmas (§7.7), the guard, SQLAlchemy's transactions, the deadline.
 
         It runs for every connection of the engine: the handle's and each
-        cursor's alike (review A1).
+        cursor's alike.
 
         Args:
             dbapi_connection: The sqlite3 connection.
@@ -7732,7 +7731,7 @@ class DatabaseBackend:
         # Step 1: no implicit BEGIN or COMMIT from the driver: _sqlite_begin sends the BEGIN
         dbapi_connection.isolation_level = None
         # Step 2: WAL, a 5 s wait on a locked database, foreign keys enforced. A probe changes nothing of the
-        # file: its journal mode stays as it is (review E15/P5)
+        # file: its journal mode stays as it is
         cursor = dbapi_connection.cursor()
         try:
             if not self._probe:
@@ -7754,7 +7753,7 @@ class DatabaseBackend:
         Its server_version_num is kept (no round trip: psycopg2 holds it from
         the connect), and, the first time this process meets the target's
         server at 14 or later, whether it takes the client check is probed
-        (:func:`_probe_client_check`; Status, 2026-12-05).
+        (:func:`_probe_client_check`).
         """
         _require_conforming_strings(dbapi_connection)
         version = _server_version(dbapi_connection)
@@ -7763,7 +7762,7 @@ class DatabaseBackend:
             live = {id(dbapi) for dbapi in self._live if not _dbapi_closed(dbapi)}
         self._server_versions = {key: value for key, value in self._server_versions.items() if key in live}
         self._server_versions[id(dbapi_connection)] = version
-        # The pooler-tracked settings the connection opened with: what every unit's reset sets back (Review 327i L4)
+        # The pooler-tracked settings the connection opened with: what every unit's reset sets back
         values = getattr(self, '_session_values', {})
         self._session_values = {key: value for key, value in values.items() if key in live}
         self._session_values[id(dbapi_connection)] = _opening_values(dbapi_connection)
@@ -7778,7 +7777,7 @@ class DatabaseBackend:
 
     def _session_reset(self, conn: Connection, modes: Optional[TransactionModes] = None) -> str:
         """
-        The session reset for one of this handle's connections (:func:`_pg_session_reset`; Review 327i M1, L4).
+        The session reset for one of this handle's connections (:func:`_pg_session_reset`).
 
         The pooler-tracked settings are set back to the values the connection
         opened with (read at its connect, :meth:`_on_pg_connect`), so each
@@ -7830,7 +7829,7 @@ class DatabaseBackend:
         self, conn: Any, cursor: Any, statement: Any, parameters: Any, context: Any, executemany: bool
     ) -> None:
         """
-        Before a statement runs on PostgreSQL: a node statement's cursor reads raw text (M1); every one is armed (W).
+        Before a statement runs on PostgreSQL: a node statement's cursor reads raw text; every one is armed.
 
         Raw text: every type psycopg2 converts, the global typecasters' and
         the connection's own (uuid, uuid[] and hstore, which SQLAlchemy
@@ -7855,7 +7854,7 @@ class DatabaseBackend:
     def _on_pg_executed(
         self, conn: Any, cursor: Any, statement: Any, parameters: Any, context: Any, executemany: bool
     ) -> None:
-        """After a statement returned: the gate's flag of it, kept for the operation's net (E-C2, :meth:`call`)."""
+        """After a statement returned: the gate's flag of it, kept for the operation's net (:meth:`call`)."""
         flag = self._gate_flag(_dbapi_of(conn))
         if flag is not None:
             self._op_flag = flag
@@ -7892,7 +7891,7 @@ class DatabaseBackend:
         A connection that closes while an operation runs (a read's reset that
         failed discards it, after its rows were read) may still owe those rows
         to the operation's reply: its gate is kept aside, found by
-        :meth:`_hand_reply`, and closed at the operation's end (DA-13).
+        :meth:`_hand_reply`, and closed at the operation's end.
         """
         held = False
         with self._cancel_lock:
@@ -7919,13 +7918,13 @@ class DatabaseBackend:
 
     def _on_do_connect(self, dialect: Any, connection_record: Any, cargs: Any, cparams: Any) -> Any:
         """
-        Open a DB-API connection; a failure leaves as :class:`DoorConnectFailure` in a fixed sentence (review A6).
+        Open a DB-API connection; a failure leaves as :class:`DoorConnectFailure` in a fixed sentence.
 
         The driver's connect text names the host, its address, the port, the
         role and the database: it never reaches a log line or a reply. The
         listener drops the target's cached DSN on this failure.
 
-        PostgreSQL: through a gate of its own (W, :func:`~.pg_gate.open_gate`):
+        PostgreSQL: through a gate of its own (:func:`~.pg_gate.open_gate`):
         the gate logs in to the target with its DSN, and libpq connects to the
         gate on loopback with the gate's parameters and the door's own
         (``connect_timeout``, ``client_encoding``, ``options``). The gate is
@@ -7937,7 +7936,7 @@ class DatabaseBackend:
 
         A probe's SQLite file is opened by :func:`~.backend.sqlite_probe_uri`
         (``mode=rw``), which never creates it: a file removed after the
-        probe's resolver saw it stays removed (review E15/P5).
+        probe's resolver saw it stays removed.
 
         Args:
             dialect: SQLAlchemy's dialect, whose ``connect`` opens the connection.
@@ -7969,7 +7968,7 @@ class DatabaseBackend:
 
     def _connect_gated(self, dialect: Any, cparams: Dict[str, Any]) -> Any:
         """
-        A PostgreSQL connection through a gate of its own (W): the gate opened, then libpq connected to it.
+        A PostgreSQL connection through a gate of its own: the gate opened, then libpq connected to it.
 
         Raises:
             DoorConnectFailure: The gate could not open, or libpq could not connect through it (fixed sentence).
@@ -8009,11 +8008,11 @@ class DatabaseBackend:
         if self._deadline is not None:
             gate.arm_default(None, deadline=self._deadline)
         with self._cancel_lock:
-            # A closed connection's gate still kept under an identity Python gave the new one goes closed (H1)
+            # A closed connection's gate still kept under an identity Python gave the new one goes closed
             stale = self._gates.get(id(dbapi))
             self._gates[id(dbapi)] = gate
             running = self._running
-        # A connection opened mid-operation (a cursor's) waits on the operation's own budget (327j L2)
+        # A connection opened mid-operation (a cursor's) waits on the operation's own budget
         if running:
             self._begin_gate(gate)
         if stale is not None and stale is not gate:
@@ -8042,7 +8041,7 @@ class DatabaseBackend:
 
         SQLite keeps none: its cancel is the progress handler's flag alone, and
         nothing may call into a SQLite connection from another thread while a
-        statement runs on it (Egres, round 12, F1).
+        statement runs on it.
         """
         if self.dialect != 'postgresql':
             return
@@ -8052,7 +8051,7 @@ class DatabaseBackend:
             live = {id(dbapi) for dbapi in self._live}
             dropped = [gate for key, gate in self._gates.items() if key not in live]
             self._gates = {key: gate for key, gate in self._gates.items() if key in live}
-        # A gate let go here is closed, never just forgotten: its close gives back all it holds (review part 2, H1)
+        # A gate let go here is closed, never just forgotten: its close gives back all it holds
         for gate in dropped:
             try:
                 gate.close()
@@ -8106,7 +8105,7 @@ def _timeout_arg(args: Dict[str, Any], default: float, ceiling: Optional[float])
 
     The ceiling is :data:`~ai.egress.doors.backend.WRITE_DEADLINE` for an
     ``execute`` (None: the node's own timeout, held to nothing of the
-    door's; Rod's decisions item 4 (c)) and :data:`MAX_TIMEOUT` for a
+    door's) and :data:`MAX_TIMEOUT` for a
     ``read``; a statement cancelled at it is told so in words naming both
     (:func:`_timeout_words`).
     """
@@ -8115,7 +8114,7 @@ def _timeout_arg(args: Dict[str, Any], default: float, ceiling: Optional[float])
         return default if ceiling is None else min(default, ceiling)
     if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not timeout > 0:
         raise ValueError('"timeout" must be a number of seconds above 0')
-    # A whole number past what a float holds (10**400 is valid JSON) is a refusal, never an OverflowError (A13)
+    # A whole number past what a float holds (10**400 is valid JSON) is a refusal, never an OverflowError
     try:
         seconds = float(timeout)
     except OverflowError:

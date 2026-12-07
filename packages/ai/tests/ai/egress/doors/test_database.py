@@ -164,7 +164,7 @@ def _call(backend, op, **args):
 
 
 def _decoded(body):
-    """A reply body with its rows kept as their JSON (RawJSON, M1) read back as the node will read them."""
+    """A reply body with its rows kept as their JSON (RawJSON) read back as the node will read them."""
     if isinstance(body, dict) and isinstance(body.get('rows'), list):
         return {**body, 'rows': [json.loads(row) if isinstance(row, RawJSON) else row for row in body['rows']]}
     return body
@@ -234,7 +234,7 @@ def test_the_sqlite_connection_has_the_oss_pragmas(door):
         assert cursor.execute('PRAGMA foreign_keys').fetchone() == (1,)
     finally:
         raw.close()
-    # Through the door, a pragma off the guard's allowlist is refused (A1)
+    # Through the door, a pragma off the guard's allowlist is refused
     assert _failure(door, 'execute', sql='PRAGMA journal_mode').kind == KIND_QUERY
 
 
@@ -341,7 +341,7 @@ def test_a_timeout_not_a_positive_number_is_refused(door):
 
 
 def test_a_timeout_past_its_ceiling_is_held_to_it():
-    # A read's ceiling and the execute ceiling are named apart, each one line for Rod's answer
+    # A read's ceiling and the execute ceiling are named apart, each one line to change
     ceiling = database.MAX_TIMEOUT
     assert database._timeout_arg({'timeout': ceiling + 1}, 30.0, ceiling) == ceiling
     assert database._timeout_arg({'timeout': float('inf')}, 30.0, ceiling) == ceiling
@@ -350,7 +350,7 @@ def test_a_timeout_past_its_ceiling_is_held_to_it():
     assert (
         database._timeout_arg({'timeout': 10_000}, 300.0, database.MAX_EXECUTE_TIMEOUT) == database.MAX_EXECUTE_TIMEOUT
     )
-    # A write's has none of the door's while WRITE_DEADLINE is None (Rod's decisions item 4 (c)): the node's own
+    # A write's has none of the door's while WRITE_DEADLINE is None, by decision: the node's own
     assert database.WRITE_DEADLINE is None
     assert database._timeout_arg({'timeout': 10_000}, 300.0, None) == 10_000.0
     assert database._timeout_arg({}, 300.0, None) == 300.0
@@ -359,7 +359,7 @@ def test_a_timeout_past_its_ceiling_is_held_to_it():
 
 
 def test_a_writes_statement_timeout_is_the_nodes_own_held_to_nothing_of_the_doors(monkeypatch):
-    # Rod's decisions item 4 (c): execute sends the node's own timeout, past the read ceiling; PostgreSQL's own
+    # By decision, execute sends the node's own timeout, past the read ceiling; PostgreSQL's own
     # maximum is the only bound on the number
     conn = _PgConn()
     _postgres_backend(conn).call('execute', {'sql': 'UPDATE t SET a = 1', 'timeout': 3600}, None)
@@ -380,7 +380,7 @@ def test_a_writes_statement_timeout_is_the_nodes_own_held_to_nothing_of_the_door
 
 
 def test_a_timeout_too_large_for_a_float_is_a_refusal_not_an_overflow_error(door):
-    # A13: 10**400 is valid JSON; float() of it raised OverflowError, which the listener took for a transport failure
+    # 10**400 is valid JSON; float() of it raised OverflowError, which the listener took for a transport failure
     with pytest.raises(ValueError, match='timeout'):
         database._timeout_arg({'timeout': 10**400}, 30.0, database.MAX_TIMEOUT)
     for op in ('read', 'execute', 'cursor_open'):
@@ -498,7 +498,7 @@ def test_a_read_in_the_transaction_is_read_only_and_leaves_the_earlier_writes(do
 
 
 def test_a_failed_explain_in_the_transaction_leaves_the_earlier_writes(door, db_path):
-    # B7: the plan runs in a savepoint; its failure rolls back only itself
+    # The plan runs in a savepoint; its failure rolls back only itself
     _call(door, 'begin')
     _call(door, 'execute', sql="INSERT INTO t VALUES (1, 'a')")
     answer = _call(door, 'explain', sql='SELECT * FROM missing')
@@ -592,7 +592,7 @@ def test_an_aborted_commit_travels_as_its_kind(door, monkeypatch):
 
 
 def test_the_begin_cap_answers_busy_for_the_fourth_transaction_of_a_binding(handles, monkeypatch):
-    # Reviews HIGH 2, 14: the cap is the binding's (Target.holder), and past it the begin is busy (retryable,
+    # The cap is the binding's (Target.holder), and past it the begin is busy (retryable,
     # nothing begun), never a refusal. A cap of 3 here (the default is the hosted pooler's 6,
     # max_open_transactions): the fourth transaction of a binding is the first past it
     monkeypatch.setattr(database, 'MAX_OPEN_TRANSACTIONS', 3)
@@ -834,16 +834,16 @@ def test_anything_else_is_not_a_door_failure():
 
 
 #: The door's bounds before a PostgreSQL statement with a 5 s limit.
-#: Every setting the door pins comes first (statements.PINNED_SETTINGS, Doors Audit (a)), then the time limit.
+#: Every setting the door pins comes first (statements.PINNED_SETTINGS), then the time limit.
 BOUNDS_5 = f'{database._PG_PINNED}; SET LOCAL statement_timeout = 5000'
 
-#: A unit of execute opens read-write, whatever the role's default, then its bounds (Doors Audit (a)), then clears the
-#: session of what an earlier client of the pooled server connection left (DA-12), in the same message.
+#: A unit of execute opens read-write, whatever the role's default, then its bounds, then clears the
+#: session of what an earlier client of the pooled server connection left, in the same message.
 UNIT_5 = f'SET LOCAL transaction_read_only = off; {SESSION_RESET}; {BOUNDS_5}; {SESSION_CLEAR}'
 
 
 def _unit_5(conn):
-    """UNIT_5 for a connection whose driver reports its client settings (the reset sets them back, DA-12)."""
+    """UNIT_5 for a connection whose driver reports its client settings (the reset sets them back)."""
     return f'SET LOCAL transaction_read_only = off; {database._pg_session_reset(conn)}; {BOUNDS_5}; {SESSION_CLEAR}'
 
 
@@ -968,7 +968,7 @@ def _own_options(options, conn):
 
 #: The guards' marks in a statement's text: the RETURNING guard's cap; the null guard's cap (cumulative); the chunk
 #: guard's chunk and cap.
-#: Every operator of the door's own SQL is OPERATOR(pg_catalog.<op>), parenthesised (Doors Audit DA-1).
+#: Every operator of the door's own SQL is OPERATOR(pg_catalog.<op>), parenthesised.
 _CUMULATIVE_CAP = re.compile(
     r'\(rr_g\.rr_total_\w+ OPERATOR\(pg_catalog\.-\) rr_g\.rr_row_\w+\) OPERATOR\(pg_catalog\.<=\) (\d+)'
 )
@@ -1003,7 +1003,7 @@ def _server_guard(statement, rows):
     What PostgreSQL sends for ``statement`` over ``rows`` under the door's guards.
 
     The guard's own columns come as their text, exactly as the door's cursor reads them on a real PostgreSQL (every
-    type psycopg2 converts is read raw: review part 3, H1), so the suite cannot disagree with the server again.
+    type psycopg2 converts is read raw), so the suite cannot disagree with the server again.
 
     Returns:
         The rows, and the columns' names (None for a statement no guard wraps: the test's own).
@@ -1163,7 +1163,7 @@ def test_the_postgres_time_limit_is_set_local_in_milliseconds():
 
 
 def test_the_postgres_bounds_pin_how_the_text_is_read_then_the_limit():
-    # A3: the scanner reads '...' with backslash literal and the text as UTF-8; the server must read it the same
+    # The scanner reads '...' with backslash literal and the text as UTF-8; the server must read it the same
     assert database._pg_bounds(5) == BOUNDS_5
     assert all(part.startswith('SET LOCAL ') for part in BOUNDS_5.split('; '))
 
@@ -1180,7 +1180,7 @@ def test_a_postgres_read_in_the_transaction_is_made_read_only_by_set_local_only(
 def test_a_postgres_read_outside_a_transaction_opens_a_read_only_one_with_its_exact_timeout():
     statements = database._read_only_statements(0.25)
     # The helper hands whole seconds (0 here); the door's PostgreSQL statements keep the read's own 250 ms
-    # Review 327i M1: the reset and the clear committed first (so the read's rollback never undoes them), then the
+    # The reset and the clear committed first (so the read's rollback never undoes them), then the
     # read's own transaction, stated whatever the session's defaults, and its bounds: one message
     assert statements['postgresql'](None, 0) == (
         [
@@ -1240,14 +1240,14 @@ def test_a_postgres_execute_in_the_transaction_gets_the_bounds_unless_the_transa
     aborted = _PgConn(transaction_status=3)
     _postgres_backend(aborted, in_transaction=True).call('execute', {'sql': 'ROLLBACK TO SAVEPOINT s'}, None)
     assert aborted.sent == []
-    # A9: any other statement in an aborted transaction is refused as aborted before anything is sent
+    # Any other statement in an aborted transaction is refused as aborted before anything is sent
     with pytest.raises(DoorQueryFailure) as caught:
         _postgres_backend(aborted, in_transaction=True).call('execute', {'sql': 'UPDATE t SET x = 1'}, None)
     assert caught.value.kind == KIND_ABORTED and aborted.sent == []
 
 
 def test_a_postgres_timeout_inside_the_transaction_answers_aborted():
-    # A9: PostgreSQL leaves the transaction aborted after a cancelled statement; the answer says so
+    # PostgreSQL leaves the transaction aborted after a cancelled statement; the answer says so
     cancelled = _driver_error('canceling statement due to statement timeout', pgcode='57014')
     conn = _PgConn(fail=cancelled)
     with pytest.raises(DoorQueryFailure) as caught:
@@ -1261,7 +1261,7 @@ def test_a_postgres_timeout_inside_the_transaction_answers_aborted():
 
 
 def test_a_commit_r10_refuses_after_writes_in_an_aborted_transaction_is_aborted_commit(door, monkeypatch):
-    # A9: R10 says "work may be in the database" once anything was written; the door refuses every statement that
+    # R10 says "work may be in the database" once anything was written; the door refuses every statement that
     # commits by itself, so the rolled-back transaction committed nothing: aborted_commit on both dialects
     def refused(self, *, commit):
         self._trans = None
@@ -1275,7 +1275,7 @@ def test_a_commit_r10_refuses_after_writes_in_an_aborted_transaction_is_aborted_
 
 
 def test_postgres_connections_ask_for_utf8_as_a_connect_parameter(db_path, monkeypatch):
-    # A3: client_encoding is a connect parameter (PgBouncer restores it per client), never a session SET
+    # client_encoding is a connect parameter (PgBouncer restores it per client), never a session SET
     seen = {}
 
     def capture(url, **kwargs):
@@ -1286,10 +1286,10 @@ def test_postgres_connections_ask_for_utf8_as_a_connect_parameter(db_path, monke
     with pytest.raises(ValueError):
         DatabaseBackend(_target(db_path, dialect='postgresql', url='postgresql://u:p@h/db'))
     # And no startup options (PgBouncer refuses a client's ``options``): standard_conforming_strings is read at the
-    # connect and a session with it off refused (the injection, Egres; _require_conforming_strings)
+    # connect and a session with it off refused (_require_conforming_strings)
     assert seen['connect_args'] == {'connect_timeout': database._CONNECT_TIMEOUT, 'client_encoding': 'UTF8'}
 
-    # Rod's decisions item 57: CONFORMING_STARTUP_OPTION True serves a database whose default is off, where no
+    # CONFORMING_STARTUP_OPTION True serves a database whose default is off, where no
     # pooler refuses the option; the check still refuses a session reporting off
     seen.clear()
     monkeypatch.setattr(database, 'CONFORMING_STARTUP_OPTION', True)
@@ -1327,7 +1327,7 @@ def test_a_cursor_reads_its_result_in_pages_of_max_rows_and_closes_at_the_end(do
     _rows_into(door, 7)
     opened = _call(door, 'cursor_open', sql='SELECT id FROM t WHERE id > $1 ORDER BY id', params=[0])
     assert opened['columns'] == ['id'] and opened['cursorId']
-    # A cursor holds no transaction slot (reviews HIGH 2, 14)
+    # A cursor holds no transaction slot
     assert _slots(door) == 0
     pages = _read_all(door, opened['cursorId'], 3)
     assert pages == [[{'id': 1}, {'id': 2}, {'id': 3}], [{'id': 4}, {'id': 5}, {'id': 6}], [{'id': 7}]]
@@ -1342,7 +1342,7 @@ def test_a_page_that_fills_to_max_rows_tells_the_end_on_the_next_fetch(door):
     opened = _call(door, 'cursor_open', sql='SELECT id FROM t ORDER BY id', rowMode='array')
     first = _call(door, 'cursor_fetch', cursorId=opened['cursorId'], maxRows=3)
     assert first == {'rows': [[1], [2], [3]], 'done': False}
-    # DA-13: no row past a full page is read to learn the end (it was read whole and kept uncounted): the end is
+    # No row past a full page is read to learn the end (it was read whole and kept uncounted): the end is
     # the next fetch's, an empty page
     assert _call(door, 'cursor_fetch', cursorId=opened['cursorId'], maxRows=3) == {
         'rows': [[4], [5], [6]],
@@ -1432,7 +1432,7 @@ def test_a_second_cursor_on_a_handle_is_refused(door):
 
 
 def test_any_number_of_concurrent_reads_of_one_org_proceed(door, handles):
-    # Failing first (reviews HIGH 2, 14): a cursor took one of the target's three slots, and the default scope @org
+    # Failing first: a cursor took one of the target's three slots, and the default scope @org
     # is one target for the whole org, so the fourth concurrent rocketride_sql read anywhere in it was REFUSED
     _rows_into(door, 3)
     readers = [handles(key=door._key, holder=f'e1:pipe-{n}') for n in range(2 * database.MAX_OPEN_TRANSACTIONS + 1)]
@@ -1624,13 +1624,13 @@ def _postgres_cursor_backend(conn):
 
 
 def _chunked(sql, count=1):
-    """The text the door's cursor sends for ``sql``: the query under the chunk guard (Egres, round 9)."""
+    """The text the door's cursor sends for ``sql``: the query under the chunk guard."""
     return chunk_guard(f'({sql})', count, cap=database.MAX_RESULT_BYTES, chunk=database._CHUNK_BYTES, suffix='sfx')
 
 
 def _whole(sql, count=1):
     """
-    The text a read or execute sends for ``sql``: the query under the chunk guard, as the door's cursor's (327j D41).
+    The text a read or execute sends for ``sql``: the query under the chunk guard, as the door's cursor's.
 
     A read's and execute's large rows come in parts, written from their bytes, as a cursor's do; the whole result's
     cap is the reply's own (the door refuses past 64 MiB of its JSON).
@@ -1638,7 +1638,7 @@ def _whole(sql, count=1):
     return _chunked(sql, count)
 
 
-#: The bound the door sends before every FETCH: what is left of the operation's deadline (review HIGH 1).
+#: The bound the door sends before every FETCH: what is left of the operation's deadline.
 _TIME_LEFT = re.compile(r'SET LOCAL statement_timeout = (\d+)$')
 
 
@@ -1662,16 +1662,16 @@ def test_a_postgres_cursor_is_a_read_only_transaction_and_a_server_side_cursor_w
     backend = _postgres_cursor_backend(conn)
     opened = backend._cursor_open({'sql': 'SELECT a FROM t WHERE b = $1', 'params': [5], 'timeout': 12})
     # The transaction's first statement makes it READ ONLY, then the door's bounds: SET LOCAL only (PgBouncer).
-    # The same round trip plans the cursor's transaction without JIT (round 10), sets its life (the server ends its
-    # transaction once idle past MAX_CURSOR_SECONDS, Rod's decisions item 7 (a)) and reads the session's work_mem
-    # (Review 327i M1: the reset and the clear committed first, then the cursor's own transaction stated in full)
+    # The same round trip plans the cursor's transaction without JIT, sets its life (the server ends its
+    # transaction once idle past MAX_CURSOR_SECONDS) and reads the session's work_mem
+    # (the reset and the clear committed first, then the cursor's own transaction stated in full)
     assert conn.sent == [
         f'{database._pg_session_reset(conn)}; {SESSION_CLEAR}; {database._PG_RECOMMIT}; '
         f'{database._PG_READ_ONLY_TRANSACTION}; {BOUNDS_5.replace("5000", "12000")}; SET LOCAL jit = off; '
         f'SET LOCAL idle_in_transaction_session_timeout = {int(MAX_CURSOR_SECONDS * 1000)}; SHOW work_mem'
     ]
     # The query's columns first (LIMIT 0, H-c), then psycopg2's named cursor, on the statement alone (DECLARE ...
-    # WITHOUT HOLD inside the transaction), its query under the chunk guard (Egres, round 9), read as raw text
+    # WITHOUT HOLD inside the transaction), its query under the chunk guard, read as raw text
     assert database._PG_CURSOR_OPTIONS == {'stream_results': True}
     assert conn.executed == [
         ('SELECT * FROM (SELECT a FROM t WHERE b = %(p1)s) AS rr_q LIMIT 0', {'p1': 5}, {}),
@@ -1679,13 +1679,13 @@ def test_a_postgres_cursor_is_a_read_only_transaction_and_a_server_side_cursor_w
         (_chunked('SELECT a FROM t WHERE b = %(p1)s').replace("'%s'", "'%%s'"), {'p1': 5}, {'stream_results': True}),
     ]
     assert conn.raw == [False, True]
-    # A3: the text as psycopg2 puts it on the wire was scanned first, the describe's and the query's
+    # The text as psycopg2 puts it on the wire was scanned first, the describe's and the query's
     assert conn.mogrified == [
         'SELECT * FROM (SELECT a FROM t WHERE b = 5) AS rr_q LIMIT 0',
         _chunked('SELECT a FROM t WHERE b = 5'),
     ]
     assert not any('HOLD' in statement.upper() for statement in conn.sent)
-    # It holds no transaction slot (reviews HIGH 2, 14)
+    # It holds no transaction slot
     assert database._open_transactions.get('pg-cursor-target') is None
     # Fetches read the same result; the end closes the result and the connection
     assert _decoded(backend._cursor_fetch({'cursorId': opened['cursorId'], 'maxRows': 2})) == {
@@ -1704,7 +1704,7 @@ def test_a_postgres_open_past_the_read_ceiling_is_held_to_it():
     conn = _PgCursorConn([])
     backend = _postgres_cursor_backend(conn)
     opened = backend._cursor_open({'sql': 'SELECT a FROM t', 'timeout': 900})
-    # The setup batch ends with the cursor's own lines (jit off, its life, SHOW work_mem) since round 11; the
+    # The setup batch ends with the cursor's own lines (jit off, its life, SHOW work_mem); the
     # ceiling is in it
     assert f'SET LOCAL statement_timeout = {int(database.MAX_TIMEOUT * 1000)};' in conn.sent[-1]
     backend._cursor_close({'cursorId': opened['cursorId']})
@@ -1712,7 +1712,7 @@ def test_a_postgres_open_past_the_read_ceiling_is_held_to_it():
 
 
 def test_a_postgres_cursor_fetch_holds_no_more_than_the_cap_on_the_wire(monkeypatch):
-    # A5, and Egres's round 9: a FETCH asks for as many rows as the cap holds at the largest row the guard lets on
+    # A FETCH asks for as many rows as the cap holds at the largest row the guard lets on
     # the wire (a part's base64, or a whole row of a chunk), never the page's maxRows. A cap of 1000 holds one
     monkeypatch.setattr(database, 'MAX_RESULT_BYTES', 1000)
     conn = _PgCursorConn([('x' * 90,)] * 30)
@@ -1724,7 +1724,7 @@ def test_a_postgres_cursor_fetch_holds_no_more_than_the_cap_on_the_wire(monkeypa
     backend._cursor_close({'cursorId': opened['cursorId']})
 
 
-# ==== A1: each SQLite connection reaches its own file and nothing else ===============
+# ==== Each SQLite connection reaches its own file and nothing else ===============
 
 
 def _other_owners_file(tmp_path):
@@ -1793,7 +1793,7 @@ def test_the_allowed_pragmas_and_the_schema_still_work(door):
 
 
 def test_a_table_named_pragma_docs_is_the_owners_and_is_read(door):
-    # Failing first (A1 follow-up): every pragma_ name was denied; only a real pragma's is now
+    # Failing first: every pragma_ name was denied; only a real pragma's is now
     _call(door, 'execute', sql='CREATE TABLE pragma_docs (x TEXT)')
     _call(door, 'execute', sql="INSERT INTO pragma_docs VALUES ('mine')")
     assert _call(door, 'read', sql='SELECT x FROM pragma_docs')['rows'] == [{'x': 'mine'}]
@@ -1818,7 +1818,7 @@ def test_every_connection_the_engine_opens_is_guarded(handles, monkeypatch):
     _call(backend, 'cursor_close', cursorId=opened['cursorId'])
 
 
-# ==== A3: one statement per call, and the statements no path takes ==================
+# ==== One statement per call, and the statements no path takes ==================
 
 
 @pytest.mark.parametrize(
@@ -1831,7 +1831,7 @@ def test_every_connection_the_engine_opens_is_guarded(handles, monkeypatch):
         ('execute', {'sql': 'SELECT 1; DELETE FROM t'}),
     ],
 )
-def test_the_reviews_chains_are_refused_before_anything_runs(door, db_path, op, args):
+def test_chained_statements_are_refused_before_anything_runs(door, db_path, op, args):
     _call(door, 'execute', sql="INSERT INTO t VALUES (1, 'a')")
     with pytest.raises(StatementError, match='exactly one'):
         door.call(op, args, None)
@@ -1867,7 +1867,7 @@ def test_transaction_control_is_refused_on_the_read_paths(door, db_path, sql):
 
 @pytest.mark.parametrize('sql', ['COMMIT', 'ROLLBACK', 'END', '/* x */ commit;'])
 def test_a_bare_commit_or_rollback_through_execute_is_the_doors_own(door, db_path, sql):
-    # On execute a bare one is the door's own commit or rollback (d9551fbb68): with no transaction open, the door's
+    # On execute a bare one is the door's own commit or rollback: with no transaction open, the door's
     # own answer, no_transaction; inside one, it ends it, by the door's commit or rollback
     assert _failure(door, 'execute', sql=sql).kind == KIND_NO_TRANSACTION
     _call(door, 'begin')
@@ -1949,7 +1949,7 @@ def test_postgres_chains_are_refused_before_anything_is_sent(pg_read_only, op, a
         'SET standard_conforming_strings = off',
         "SET client_encoding = 'GBK'",
         "SET NAMES 'GBK'",
-        # Every setting the door pins (Doors Audit (a)): what its shapers read
+        # Every setting the door pins: what its shapers read
         'SET IntervalStyle = sql_standard',
         "SET LOCAL DateStyle = 'SQL, DMY'",
         'SET bytea_output = escape',
@@ -1976,7 +1976,7 @@ def test_postgres_statements_that_change_the_bounds_are_refused_before_anything_
 
 
 def test_every_pinned_setting_is_in_every_transactions_set_local_batch():
-    # Doors Audit (a): a tenant can set any of them as its role's default (ALTER ROLE CURRENT_USER SET ...), which
+    # A tenant can set any of them as its role's default (ALTER ROLE CURRENT_USER SET ...), which
     # every door session of that tenant inherits; each is pinned first in every transaction, from the one list
     expected = {
         'standard_conforming_strings': 'on',
@@ -1985,7 +1985,7 @@ def test_every_pinned_setting_is_in_every_transactions_set_local_batch():
         'DateStyle': "'ISO, MDY'",
         'bytea_output': "'hex'",
         'extra_float_digits': '1',
-        # What PostgreSQL's BEGIN reads for the next caller's transaction (Review 327i M1)
+        # What PostgreSQL's BEGIN reads for the next caller's transaction
         'default_transaction_isolation': "'read committed'",
         'default_transaction_read_only': 'off',
         'default_transaction_deferrable': 'off',
@@ -2012,7 +2012,7 @@ def test_every_pinned_setting_is_in_every_transactions_set_local_batch():
     conn = _PgConn()
     _postgres_backend(conn).call('execute', {'sql': 'UPDATE t SET a = 1', 'timeout': 5}, None)
     assert conn.sent[0].startswith('SET LOCAL transaction_read_only = off; ')
-    # A read's own transaction begins after its committed reset and clear, READ ONLY in its first statement (327i M1)
+    # A read's own transaction begins after its committed reset and clear, READ ONLY in its first statement
     read_own = f'; {database._PG_RECOMMIT}; {database._PG_READ_ONLY_TRANSACTION}; '
     assert read_own in database._pg_read_only_statements(5)[0]
     assert database._pg_joined_read_only_statements(5)[0].startswith('SET LOCAL transaction_read_only = on; ')
@@ -2046,8 +2046,8 @@ def _wire_checked(values):
 
 
 def test_the_wire_recheck_stands_in_one_element_for_a_list_of_numbers():
-    # Doors Audit (b): a frame-sized int[] was some 20 million tokens to scan; its length cannot change the shape.
-    # DA-11: a list that large is written by the door (prequote), and the re-check reads its one-element stand-in
+    # A frame-sized int[] is a great many tokens to scan, and its length cannot change the shape.
+    # A list that large is written by the door (prequote), and the re-check reads its one-element stand-in
     big = list(range(1_000_000))
     given, took = _wire_checked({'p1': big})
     assert [{key: value.getquoted() for key, value in check.items()} for check in given] == [{'p1': b'ARRAY[0]'}]
@@ -2067,7 +2067,7 @@ def test_the_wire_recheck_stands_in_one_element_for_a_list_of_numbers():
 
 
 def test_a_wire_recheck_past_the_operations_deadline_is_a_timeout_and_nothing_is_sent(monkeypatch):
-    # Doors Audit (b), Status: no refusal for length; the scan yields and looks at the deadline, and past it the
+    # No refusal for length: the scan yields and looks at the deadline, and past it the
     # operation answers its ordinary timeout (nothing was sent, so no transaction changed)
     long_text = 'SELECT ' + ', '.join(['1'] * 30_000)
     conn = _PgConn()
@@ -2100,7 +2100,7 @@ def test_a_wire_recheck_past_the_operations_deadline_is_a_timeout_and_nothing_is
     ],
 )
 def test_forged_guard_columns_answer_cursor_gone_never_an_uncaught_value_error(column, forged):
-    # LOW (review part 3): a node forging the guard's columns under a guarded cursor's name met int('') and
+    # A node forging the guard's columns under a guarded cursor's name met int('') and
     # base64's own errors, a server error; every one is _PartsBroken now, which the cursor paths answer cursor_gone
     reader, result, sent = _chunked_reader([('y' * 30,)], cap=100, chunk=10)
     first = list(sent[0])
@@ -2132,14 +2132,14 @@ def test_a_door_cursor_whose_guard_columns_are_forged_answers_cursor_gone():
 
 def test_the_transaction_level_advisory_lock_and_other_settings_are_still_sent(pg_read_only):
     # The mutation pair of the refusals above
-    # (work_mem is bound since Status's D12: a planner setting stands in for "another setting")
+    # (work_mem is bound now: a planner setting stands in for "another setting")
     for sql in ('SELECT pg_advisory_xact_lock(1)', 'SET search_path TO app', 'SET LOCAL enable_seqscan = off'):
         conn = _PgConn(rows=[(1,)] if sql.startswith('SELECT') else None)
         _postgres_backend(conn).call('execute', {'sql': sql}, None)
         assert _last_query(conn) == (_whole(sql) if sql.startswith('SELECT') else sql)
 
 
-# ==== A5: rows are checked as they arrive ===========================================
+# ==== Rows are checked as they arrive ===========================================
 
 #: 500 rows of about 620 bytes each, counting how many SQLite produced through tick().
 WIDE = (
@@ -2162,7 +2162,7 @@ def _ticking(backend):
 
 @pytest.mark.parametrize('op', ['read', 'execute'])
 def test_sqlite_rows_are_read_one_at_a_time_and_checked_as_they_come(handles, monkeypatch, op):
-    # The review's input (500 rows of zeroblob(100000000)) at a scale a test can hold: the cap stops the read
+    # A wide input (500 rows of zeroblob(100000000)) at a scale a test can hold: the cap stops the read
     # at the row that crosses it, never a batch of 500 rows later
     monkeypatch.setattr(database, 'MAX_RESULT_BYTES', 1000)
     backend = handles()
@@ -2197,7 +2197,7 @@ def test_a_row_whose_values_alone_pass_the_cap_is_never_shaped(door, monkeypatch
     assert shaped == [bytes(10)]
 
 
-#: The review's inputs (A5) that the first-keyword test sent to the plain cursor, which buffered the whole result.
+#: The inputs that the first-keyword test sent to the plain cursor, which buffered the whole result.
 UNSTREAMED_QUERIES = [
     "(SELECT repeat('x', 1048576) FROM generate_series(1, 100000))",
     '(SELECT a FROM t) UNION ALL (SELECT a FROM u)',
@@ -2216,7 +2216,7 @@ def test_every_postgres_query_goes_through_a_server_side_cursor(pg_read_only, op
     conn = _PgConn(rows=[(1,)])
     _postgres_backend(conn).call(op, {'sql': sql}, None)
     assert conn.options[-1] == {'no_parameters': True, 'stream_results': True}
-    # H2: under the cumulative guard, so the server sends nothing past the row that passes the cap
+    # Under the cumulative guard, so the server sends nothing past the row that passes the cap
     assert _last_query(conn) == _whole(sql)
     # The result is closed before the transaction ends: a named cursor's CLOSE runs inside it
     assert conn.results[-1].closed is True
@@ -2250,7 +2250,7 @@ def test_postgres_statements_with_no_rows_are_sent_as_they_are(pg_read_only):
 
 @pytest.mark.parametrize('sql', ['SHOW search_path', 'EXPLAIN SELECT 1'])
 def test_a_postgres_read_of_show_or_explain_returns_its_rows_as_before(pg_read_only, sql):
-    # Proxy's audit: DECLARE refuses SHOW and EXPLAIN, which a read took before the doors; they route as no rows
+    # DECLARE refuses SHOW and EXPLAIN, which a read took before the doors; they route as no rows
     conn = _PgConn(rows=[('x',)])
     assert _decoded(_postgres_backend(conn).call('read', {'sql': sql}, None)[0])['rows'] == [{'a': 'x'}]
     assert conn.sent[-1] == sql and conn.options[-1] == {'no_parameters': True}
@@ -2290,12 +2290,12 @@ class _PgNodeCursorConn(_PgConn):
             self.sent.append(statement)
             self.params.append(parameters)
             return _PgResult([(self.scrollable,)], ['is_scrollable'])
-        # The cursor's identity (H2): a portal's creation_time is its DECLARE's (one later each), and its scrollability
+        # The cursor's identity: a portal's creation_time is its DECLARE's (one later each), and its scrollability
         if statement == database._CURSOR_IDENTITY:
             self.sent.append(statement)
             self.params.append(parameters)
             return _PgResult([(f'created-{self.created}', self.scrollable)], ['creation_time', 'is_scrollable'])
-        # A guarded DECLARE comes with the door's JIT bracket in front (Egres, round 10)
+        # A guarded DECLARE comes with the door's JIT bracket in front
         declared = statement[len(database._JIT_OFF) + 2 :] if statement.startswith(database._JIT_OFF) else statement
         if execution_options is None or not declared.upper().startswith(('DECLARE', 'FETCH')):
             return super().exec_driver_sql(statement, parameters, execution_options)
@@ -2345,7 +2345,7 @@ def test_a_nodes_declare_gets_the_chunk_guard_and_the_handle_remembers_it():
     backend = _declare(conn)
     statement = parse_statement(JOINED)
     plan = declare_plan(statement)
-    # Status, round 9, ruling 1: declared as written first; PostgreSQL made it NO SCROLL (a join cannot scan
+    # Declared as written first; PostgreSQL made it NO SCROLL (a join cannot scan
     # backward), so the query is described, and, in a savepoint, the cursor is closed and declared again under the
     # chunk guard, NO SCROLL: PostgreSQL's own semantics, read in batches
     describe = f'SELECT * FROM ({statement.text[statement.span(plan.query)[0] :]}) AS rr_q LIMIT 0'
@@ -2361,7 +2361,7 @@ def test_a_nodes_declare_gets_the_chunk_guard_and_the_handle_remembers_it():
         f'RELEASE SAVEPOINT rr_redeclare; {database._JIT_BACK}',
         database._CURSOR_IDENTITY,
     ]
-    # Review HIGH 1 on the port: each statement the door adds after the DECLARE as written (the probe, the describe,
+    # Each statement the door adds after the DECLARE as written (the probe, the describe,
     # the savepoint that closes and declares again) goes under what is left of the operation's deadline, as every
     # FETCH does: the DECLARE may have planned a function that lifted the bound
     for added in (database._SCROLLABLE, describe, f'SAVEPOINT rr_redeclare; CLOSE "c"; {database._JIT_OFF}'):
@@ -2373,7 +2373,7 @@ def test_a_nodes_declare_gets_the_chunk_guard_and_the_handle_remembers_it():
         'DECLARE c NO SCROLL CURSOR FOR SELECT CASE WHEN (rr_u_sfx.rr_part_sfx OPERATOR(pg_catalog.=) 0)'
     )
     assert ' OVER (' not in expected.text
-    # Its identity read after it (review A H2): verified from there
+    # Its identity read after it: verified from there
     assert backend._node_cursors['c'] == database._NodeCursor(
         guarded=True, hold=False, suffix='sfx', names=['a'], verified=True
     )
@@ -2381,7 +2381,7 @@ def test_a_nodes_declare_gets_the_chunk_guard_and_the_handle_remembers_it():
 
 
 def test_a_simply_updatable_cursor_is_left_as_written_and_fetched_one_row_at_a_time():
-    # Status's ruling: UPDATE ... WHERE CURRENT OF works on a simply updatable cursor without FOR UPDATE, and the
+    # UPDATE ... WHERE CURRENT OF works on a simply updatable cursor without FOR UPDATE, and the
     # guard's wrap would break it; such a cursor (or one the door cannot place) is sent as written
     sql = 'DECLARE c CURSOR FOR SELECT a FROM t WHERE a > 0 ORDER BY a'
     conn = _PgNodeCursorConn(rows=[(n,) for n in range(5)])
@@ -2405,7 +2405,7 @@ def test_a_nodes_fetch_reads_its_count_in_batches_and_strips_the_guard():
     backend = _declare(conn)
     body = _decoded(backend.call('execute', {'sql': 'FETCH 10 FROM c'}, None)[0])
     assert body['columns'] == ['a'] and body['rows'] == [{'a': n} for n in range(10)]
-    # One row first (its columns show the cursor is still the guarded query, H-b); then the rest of the count
+    # One row first (its columns show the cursor is still the guarded query); then the rest of the count
     assert conn.fetches == [(True, 1), (True, 9)]
     # The mutation pair: a one-row direction is one logical row, its guard columns stripped as well
     assert _decoded(backend.call('execute', {'sql': 'FETCH NEXT FROM c'}, None)[0])['rows'] == [{'a': 10}]
@@ -2455,7 +2455,7 @@ def test_close_and_the_transactions_end_forget_the_nodes_cursors():
     assert set(backend._node_cursors) == {'h'}
     backend.call('execute', {'sql': 'DECLARE d CURSOR FOR SELECT a FROM t'}, None)
     # The transaction ends: a cursor WITHOUT HOLD went with it, and a held one does not outlive it either: the next
-    # unit's or transaction's opening message clears the session (DA-12, Status's ruling), CLOSE ALL among it
+    # unit's or transaction's opening message clears the session, CLOSE ALL among it
     backend._pc.in_transaction = False
     backend._settle()
     assert set(backend._node_cursors) == set()
@@ -2552,12 +2552,12 @@ def test_a_postgres_read_asks_for_one_row_then_only_what_the_bytes_left_hold(pg_
 
 
 #: A statement whose rows the RETURNING guard bounds as a whole (the batch's rule, :meth:`DatabaseBackend._batch`): a
-#: read's and execute's queries are chunk-guarded and fetched as the door's cursor is (327j D41)
+#: read's and execute's queries are chunk-guarded and fetched as the door's cursor is
 _RETURNING = 'INSERT INTO t (a) VALUES (1) RETURNING a'
 
 
 def test_a_postgres_batch_is_bounded_by_the_bytes_left_at_the_largest_row(pg_read_only, monkeypatch):
-    # Failing first (Egres's re-audit, A5-i): batches grew with the rows seen (1, 1, 2, 4 ...), whatever their
+    # Failing first: batches grew with the rows seen (1, 1, 2, 4 ...), whatever their
     # size; 256 small rows earned a FETCH of 256. Now: the bytes left over the largest row seen, at most 500
     monkeypatch.setattr(database, 'MAX_RESULT_BYTES', 10_000)
     monkeypatch.setattr(database, 'FETCH_ROW_THRESHOLD', 5_000)
@@ -2572,7 +2572,7 @@ def test_a_postgres_batch_is_bounded_by_the_bytes_left_at_the_largest_row(pg_rea
 def test_a_reads_fetches_are_sized_as_the_door_cursors_one_row_first_then_within_one_fetchs_wire(
     pg_read_only, monkeypatch
 ):
-    # 327j D41: a read's query is chunk-guarded; its FETCHes are the door cursor's (_page_batch): one row before
+    # A read's query is chunk-guarded; its FETCHes are the door cursor's (_page_batch): one row before
     # any is seen, then no more than one FETCH's wire bytes and the session's work_mem hold at the largest row seen
     monkeypatch.setattr(database, 'MAX_RESULT_BYTES', 10_000)
     conn = _PgConn(rows=[('x' * 990,)] * 30)
@@ -2603,7 +2603,7 @@ def test_one_row_past_the_threshold_makes_every_later_fetch_one_row(pg_read_only
 
 
 def test_a_door_cursor_page_that_fits_is_one_fetch_and_reads_no_row_past_it(monkeypatch):
-    # Egres, rounds 8 and 9: no lookahead, so no FETCH of one row first; DA-13: the FETCH that fills a page takes no
+    # No lookahead, so no FETCH of one row first; and the FETCH that fills a page takes no
     # row past it (that row was read whole to learn the end, and kept uncounted): the end is told by a FETCH that
     # comes back short, or by the next page's
     conn = _PgCursorConn([(f'{n}',) for n in range(3_500)])
@@ -2616,10 +2616,10 @@ def test_a_door_cursor_page_that_fits_is_one_fetch_and_reads_no_row_past_it(monk
         read.extend(row['a'] for row in page['rows'])
         if page['done']:
             break
-    # The first page: one row (no size seen yet: Egres, round 10), then the page's 999; every later page one FETCH;
+    # The first page: one row (no size seen yet), then the page's 999; every later page one FETCH;
     # the last FETCH comes back short (500 of 1000), so the last page says done at once
     assert pages[0] == [1, 999]
-    # conn.asked is a running total: the cursor's first FETCH is one row since round 11 (work_mem sizing)
+    # conn.asked is a running total: the cursor's first FETCH is one row (work_mem sizing)
     assert pages[1] == [1, 999, 1_000] and pages[2] == [1, 999, 1_000, 1_000]
     assert pages[3] == [1, 999, 1_000, 1_000, 1_000]
     assert read == [f'{n}' for n in range(3_500)] and len(pages) == 4
@@ -2655,7 +2655,7 @@ def test_a_door_cursor_reads_a_total_far_past_the_cap_to_its_end_with_every_row(
 
 
 def test_a_sqlite_row_whose_values_together_pass_the_cap_is_refused_before_it_is_shaped(door, monkeypatch):
-    # A5-iv: each value is within SQLite's length limit; the row is not. It is refused as it is read, before it is
+    # Each value is within SQLite's length limit; the row is not. It is refused as it is read, before it is
     # copied into JSON (this held before; SQLite builds the row before Python sees it, so it is held once)
     monkeypatch.setattr(database, 'MAX_RESULT_BYTES', 1_000)
     shaped = []
@@ -2675,7 +2675,7 @@ def test_a_sqlite_row_whose_values_together_pass_the_cap_is_refused_before_it_is
     assert shaped == [bytes(1)]
 
 
-# ---- A5-ii: the RETURNING wrapper's bytes are bounded on the server ---------------
+# ---- The RETURNING wrapper's bytes are bounded on the server ---------------
 
 
 def _wrapped(sql, limit):
@@ -2717,7 +2717,7 @@ def test_the_first_returning_row_past_the_cap_is_an_overflow(monkeypatch):
     assert rows == [{'a': 1}, {'a': 2}, {'a': 3}]
 
 
-#: Egres's H1 input: a RETURNING column named rr_returning, beside a large one.
+#: A RETURNING column named rr_returning, beside a large one.
 SHADOW = (
     "INSERT INTO t(id) SELECT g FROM generate_series(1, 25000) g RETURNING 'x' AS rr_returning, "
     "repeat('x', 100000000) AS big"
@@ -2725,8 +2725,8 @@ SHADOW = (
 
 
 def test_a_returning_column_named_like_the_cte_cannot_shadow_the_row_the_guard_measures():
-    # Failing first (H1): the guard measured rr_returning::text, which named the 'x' column, not the row, so a
-    # 100 MB column passed as one byte. The row is measured as (rr_q.*)::text: rr_q is the CTE's alias in the
+    # Failing first: the guard measured rr_returning::text, which named the 'x' column, not the row, so a
+    # large column passed as one byte. The row is measured as (rr_q.*)::text: rr_q is the CTE's alias in the
     # guard's FROM, and PostgreSQL resolves name.* to a range variable before any column of that name
     conn = _PgConn(rows=[('x', 'big', '10', '10')], keys=['rr_returning', 'big', 'rr_row_sfx', 'rr_total_sfx'])
     body = _decoded(_postgres_backend(conn).call('execute', {'sql': SHADOW}, None)[0])
@@ -2738,7 +2738,7 @@ def test_a_returning_column_named_like_the_cte_cannot_shadow_the_row_the_guard_m
 
 
 def test_a_column_named_like_a_guard_column_is_the_nodes_own():
-    # H1: the guard's columns carry a per-call random suffix, read by position; a node's column named like one
+    # The guard's columns carry a per-call random suffix, read by position; a node's column named like one
     # (here the old fixed names) is answered as its own, and the guard's WHERE reads the subquery's own names
     assert database.guard_suffix() == 'sfx'
     conn = _PgConn(rows=[(5, 6, '9', '9')], keys=['rr_row_bytes', 'rr_total_bytes', 'rr_row_sfx', 'rr_total_sfx'])
@@ -2760,16 +2760,16 @@ def _real_guard_suffix():
     return statements.guard_suffix()
 
 
-# ---- The A3 residual: a value that continues a string, and queries run from text ------
+# ---- A value that continues a string, and queries run from text ------
 
 
-#: Egres's input 1: after the newline, psycopg2's quoted value continues the E string, and its \' escapes.
+#: After the newline, psycopg2's quoted value continues the E string, and its \' escapes.
 CONTINUED = "SELECT E'a'\n$1 AS a"
 LOCK_VALUE = "\\', pg_catalog.pg_advisory_lock(77) AS z --"
 
 
 def test_a_placeholder_on_the_line_after_a_string_is_refused_before_anything_is_sent(pg_read_only):
-    # Failing first (Egres, A3 residual): the session lock ran as code and outlived the read's rollback
+    # Failing first: the session lock ran as code and outlived the read's rollback
     for op in ('read', 'execute', 'cursor_open'):
         conn = _PgConn(rows=[(1,)])
         with pytest.raises(StatementError, match='on the line after a string'):
@@ -2783,7 +2783,7 @@ def test_a_placeholder_on_the_line_after_a_string_is_refused_before_anything_is_
 
 def test_the_wire_text_is_judged_by_the_rules_on_every_path(pg_read_only):
     # The backstop: whatever puts a session lock on the wire (a driver's quoting the door did not foresee), the
-    # rules see it there; here the stand-in's mogrify answers Egres's wire text
+    # rules see it there; here the stand-in's mogrify answers that wire text
     wire = "SELECT E'a'\n'\\'', pg_catalog.pg_advisory_lock(77) AS z --' AS a"
     for op, in_transaction in (('read', False), ('execute', False), ('execute', True)):
         conn = _PgConn(rows=[(1,)])
@@ -2801,7 +2801,7 @@ def test_the_wire_text_is_judged_by_the_rules_on_every_path(pg_read_only):
 
 
 def test_a_query_run_from_text_is_refused_on_every_path(door):
-    # Failing first (Egres, input 2): query_to_xml ran SELECT pg_advisory_lock(1), which the rules never saw
+    # Failing first: query_to_xml ran SELECT pg_advisory_lock(1), which the rules never saw
     sql = "SELECT query_to_xml('SELECT pg_advisory_lock(1)', true, true, '')"
     for op in ('read', 'execute', 'explain', 'cursor_open'):
         with pytest.raises(StatementError, match=r'query_to_xml\(\): it runs a query given as text'):
@@ -2811,13 +2811,13 @@ def test_a_query_run_from_text_is_refused_on_every_path(door):
         _call(door, 'read', sql="SELECT table_to_xml('t', true, true, '')")
 
 
-# ==== A3: the driver's text is built from the scanner's tokens =====================
+# ==== The driver's text is built from the scanner's tokens =====================
 
-#: Egres's payload (pg_inject.py): through text(), ':b1' in the string became a bind and three statements ran.
+#: Through text(), ':b1' in the string became a bind and three statements ran.
 PAYLOAD = '; COMMIT; CREATE TEMP TABLE pwn_a3(x int); --'
 
 
-def test_the_reviews_injection_is_one_value_on_sqlite(door):
+def test_a_payload_with_a_bind_name_in_a_string_is_one_value_on_sqlite(door):
     # Failing first: text() read ':b1' inside the string as a bind
     result = _call(door, 'read', sql="SELECT ':b1' AS a, $1 AS b", params=[PAYLOAD])
     assert result['rows'] == [{'a': ':b1', 'b': PAYLOAD}]
@@ -2898,7 +2898,7 @@ def test_every_path_scans_the_text_it_sends(door, monkeypatch):
     _call(door, 'begin')
     _call(door, 'execute', sql='UPDATE t SET name = $1', params=['b'])
     _call(door, 'rollback')
-    # Each with the rules of the path it was judged on (the A3 residual)
+    # Each with the rules of the path it was judged on
     assert checked == [
         ('INSERT INTO t (name) VALUES (?)', 'insert', False, False),
         ('SELECT name FROM t WHERE name = ?', 'select', True, False),
@@ -2908,7 +2908,7 @@ def test_every_path_scans_the_text_it_sends(door, monkeypatch):
     ]
 
 
-# ==== A5: SQLite's values are held to the byte cap ===================================
+# ==== SQLite's values are held to the byte cap ===================================
 
 
 def test_a_sqlite_value_past_the_byte_cap_is_refused_by_sqlite_itself(handles, monkeypatch):
@@ -2924,7 +2924,7 @@ def test_a_sqlite_value_past_the_byte_cap_is_refused_by_sqlite_itself(handles, m
     assert _call(backend, 'read', sql='SELECT length(zeroblob(900)) AS n')['rows'] == [{'n': 900}]
 
 
-# ==== A6: a connect failure is a fixed sentence =======================================
+# ==== A connect failure is a fixed sentence =======================================
 
 #: What libpq says when a login fails: the host, its address, the port and the role.
 LIBPQ_TEXT = (
@@ -2962,12 +2962,12 @@ def test_a_connect_failure_is_a_fixed_sentence_on_every_path(handles, monkeypatc
     for leak in LEAKS:
         assert leak not in str(caught.value) and leak not in caplog.text
     assert _slots(backend) == 0 and backend.in_transaction is False
-    # A6 follow-up: only a cursor's own connection leaves the handle intact; the handle's own connection does not
+    # Only a cursor's own connection leaves the handle intact; the handle's own connection does not
     assert caught.value.handle_intact is (op == 'cursor_open')
 
 
 def test_a_cursors_own_connect_failure_leaves_the_handle_and_its_transaction(door, db_path, monkeypatch):
-    # Failing first (Egres's A6 follow-up): a role's password rotated while the handle's session lives; the cursor's
+    # Failing first: a role's password rotated while the handle's session lives; the cursor's
     # new connection fails to log in, and the listener unhooked the handle, rolling back its healthy transaction
     _call(door, 'begin')
     _call(door, 'execute', sql="INSERT INTO t VALUES (1, 'a')")
@@ -2986,7 +2986,7 @@ def test_a_cursors_own_connect_failure_leaves_the_handle_and_its_transaction(doo
     assert _raw_count(db_path) == 1
 
 
-# ==== A9: a timeout inside the transaction aborts it, on SQLite as on PostgreSQL ========
+# ==== A timeout inside the transaction aborts it, on SQLite as on PostgreSQL ========
 
 ENDLESS_INSERT = 'INSERT INTO t (name) WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) SELECT x FROM c'
 
@@ -3034,7 +3034,7 @@ def test_a_timed_out_select_inside_the_transaction_aborts_it_and_its_writes_neve
     assert _raw_count(db_path) == 0
 
 
-# ==== A14: the schema's bounds ======================================================
+# ==== The schema's bounds ======================================================
 
 
 def test_a_schema_past_the_byte_cap_is_an_overflow_naming_it(door, monkeypatch):
@@ -3115,9 +3115,9 @@ def test_a_bare_begin_through_execute_takes_the_bindings_transaction_slot(handle
         _call(one, 'execute', sql='ROLLBACK')
 
 
-# ---- The injection: a session reading backslashes as escapes (Egres, live on PG 18.6) ------------------
+# ---- The injection: a session reading backslashes as escapes ------------------
 
-#: Egres's value: with the role's default off, psycopg2 quoted it as E'\'', ... and the pinned SET LOCAL made the
+#: With the role's default off, psycopg2 quoted it as E'\'', ... and the pinned SET LOCAL made the
 #: server read \' as a quote, so current_user ran.
 INJECTION_VALUE = "\\', current_user AS injected --"
 
@@ -3151,11 +3151,11 @@ def test_every_postgres_connection_is_checked_at_its_connect_and_each_checkout(d
     database._require_conforming_strings(SimpleNamespace(get_parameter_status=lambda name: 'on'))
 
 
-# ---- H-a: every FETCH row sized as the reply carries it ---------------------------------------------
+# ---- Every FETCH row sized as the reply carries it ---------------------------------------------
 
 
 def test_a_fetch_of_jsonb_or_arrays_from_an_unguarded_cursor_stops_at_the_cap(monkeypatch):
-    # Failing first (Egres): _fetch counted only text and bytes, so each 1 MB jsonb (a dict) or float8 array (a
+    # Failing first: _fetch counted only text and bytes, so each 1 MB jsonb (a dict) or float8 array (a
     # list) counted 0 and FETCH ALL gathered every row. Here a simply updatable cursor (one row at a time)
     monkeypatch.setattr(database, 'MAX_RESULT_BYTES', 10_000)
     for value in ({'a': 'x' * 1000}, [0.5] * 300):
@@ -3172,14 +3172,14 @@ def test_a_fetch_of_jsonb_or_arrays_from_an_unguarded_cursor_stops_at_the_cap(mo
     assert len(body[0]['rows']) == 5
 
 
-# ---- H-b: a guarded cursor's result is read as guarded only when its columns are the guard's -----------
+# ---- A guarded cursor's result is read as guarded only when its columns are the guard's -----------
 
 
 def test_a_cursor_swapped_under_its_name_is_read_unguarded_one_row_at_a_time(monkeypatch):
-    # Failing first (Egres): DO $$ DECLARE r refcursor := 'c'; BEGIN CLOSE r; OPEN r FOR SELECT repeat(...) AS big,
+    # Failing first: DO $$ DECLARE r refcursor := 'c'; BEGIN CLOSE r; OPEN r FOR SELECT repeat(...) AS big,
     # 1 AS ahead ...; END $$ put another query under the name: the door stripped (big, ahead) as its own columns,
     # read ahead = 1, and asked for 500 rows of it. That DO is a statement of its own: the cursor's identity is read
-    # again before its next FETCH (review A H2), and the portal is a later one: read as written, one row a FETCH
+    # again before its next FETCH, and the portal is a later one: read as written, one row a FETCH
     monkeypatch.setattr(database, 'MAX_RESULT_BYTES', 10_000)
     conn = _PgNodeCursorConn(rows=[('a',)] * 3)
     backend = _declare(conn)
@@ -3208,8 +3208,8 @@ def test_a_cursor_swapped_under_its_name_is_read_unguarded_one_row_at_a_time(mon
 
 
 def test_an_over_cap_row_comes_as_nulls_and_its_flag_and_is_refused(pg_read_only, monkeypatch):
-    # Failing first (Egres): the crossing row was sent whole, and psycopg2 converted it (a 4 GB UCS-4 string, 4.2 GB
-    # of floats, 14.5 GB of Decimals) before any check. Now the server sends it as NULLs and the flag
+    # Failing first: the crossing row was sent whole, and psycopg2 converted it
+    # before any check. Now the server sends it as NULLs and the flag
     monkeypatch.setattr(database, 'MAX_RESULT_BYTES', 1000)
     conn = _PgConn(rows=[('x' * 400,), ('y' * 400,), ('z' * 400,), ('w' * 400,)])
     with pytest.raises(DoorQueryFailure) as caught:
@@ -3220,8 +3220,8 @@ def test_an_over_cap_row_comes_as_nulls_and_its_flag_and_is_refused(pg_read_only
     assert sent == _whole('SELECT a FROM t') and 'OFFSET 0' in sent and 'AS rr_q(rr_1_sfx)' in sent
     assert 'WHERE' not in sent.split('OFFSET 0')[-1]
     # A row over the cap by itself is sent as NULLs: its data never goes on the wire. The whole result's cap is the
-    # reply's own, checked by the door as each row is written (327j D41: the cumulative guard's running size was the
-    # values' text). One row is still sized by its text, so a bytea past 64 MiB of hex is refused (F69)
+    # reply's own, checked by the door as each row is written (the cumulative guard's running size was the
+    # values' text). One row is still sized by its text, so a bytea past 64 MiB of hex is refused
     assert 'rr_u_sfx.rr_row_sfx OPERATOR(pg_catalog.<=) 1000' in sent
     conn = _PgConn(rows=[('x' * 10,), ('y' * 1200,), ('z' * 10,)])
     with pytest.raises(DoorQueryFailure) as caught:
@@ -3267,7 +3267,7 @@ def test_only_a_node_statements_cursor_reads_raw_text(monkeypatch):
     assert registered == [cursor]
 
 
-# ---- The read's per-value work: decided per column type, shaped and sized in one pass (Egres, performance) ----
+# ---- The read's per-value work: decided per column type, shaped and sized in one pass ----
 
 
 class _Counted:
@@ -3311,7 +3311,7 @@ _STAND_IN_TYPES = (16, 23, 25, 1184, 1700, 1231, 3802, 17)
 
 
 def test_every_type_psycopg2_converts_is_read_raw(monkeypatch):
-    # Review M1, E-C9: every type psycopg2 would convert reaches the door as its text, the scalar ones included, and
+    # Every type psycopg2 would convert reaches the door as its text, the scalar ones included, and
     # is written from it; none is converted by psycopg2 before the door has counted it
     monkeypatch.setattr(database, '_CASTERS', {oid: _Caster(str) for oid in _STAND_IN_TYPES})
     assert database._raw_oids() == sorted(_STAND_IN_TYPES)
@@ -3319,7 +3319,7 @@ def test_every_type_psycopg2_converts_is_read_raw(monkeypatch):
 
 
 def test_the_read_does_per_value_work_only_where_a_type_needs_it(monkeypatch):
-    # Egres's table (int4, text, numeric, timestamptz, bool) under the cumulative guard's flag, read as raw text.
+    # A table (int4, text, numeric, timestamptz, bool) under the cumulative guard's flag, read as raw text.
     # Counts, not times: the time is printed for a reader, never asserted. An int, a text, a numeric and a bool are
     # written from their text with no caster and no json call; a timestamptz through its caster (one small object,
     # the codec's exact form)
@@ -3343,7 +3343,7 @@ def test_the_read_does_per_value_work_only_where_a_type_needs_it(monkeypatch):
     assert counted.calls == len(rows)
     assert casters[1184].seen == ['2024-01-02 03:04:05+00'] * len(rows)
     assert all(casters[oid].seen == [] for oid in (16, 23, 25, 1700))
-    # The same bytes as the wire's codec, then json (review MEDIUM 7: the codec alone)
+    # The same bytes as the wire's codec, then json (the codec alone)
     for n, (frags, size) in enumerate(out[:50]):
         expected = [n, f'name {n}', Decimal(f'{n}.25'), stamp, n % 7 == 0]
         written = database._as_row(frags, size, [], 0, 'array')[0]
@@ -3452,8 +3452,8 @@ def test_a_texts_json_size_is_json_escaped_utf8_exactly_a_slice_at_a_time(monkey
 
 @pytest.mark.parametrize('tail', ['é', '\x01'], ids=['past ASCII', 'escaped'])
 def test_a_large_texts_json_size_is_counted_with_no_copy_of_it(tail):
-    # Failing first (Egres, round 8): a 57 MiB text with one character past ASCII was escaped whole and encoded
-    # whole only to be counted, 687 MiB at the peak (12x). Now a slice at a time: the peak is a slice's copies
+    # Failing first: a large text with one character past ASCII was escaped whole and encoded
+    # whole only to be counted. Now a slice at a time: the peak is a slice's copies
     text = 'x' * 50_000_000 + tail * 1_000_000
     tracemalloc.start()
     try:
@@ -3467,9 +3467,9 @@ def test_a_large_texts_json_size_is_counted_with_no_copy_of_it(tail):
 
 
 def test_a_connections_own_types_are_read_raw_and_written_with_no_caster_called(monkeypatch):
-    # Failing first (Egres, round 8): SQLAlchemy registers uuid, uuid[] and hstore on the CONNECTION, not globally;
+    # Failing first: SQLAlchemy registers uuid, uuid[] and hstore on the CONNECTION, not globally;
     # the raw set held only the global types. Now the cursor's raw typecaster covers every type psycopg2 would convert,
-    # the connection's own included (review M1), and each is written from its text: no caster runs for them
+    # the connection's own included, and each is written from its text: no caster runs for them
     import psycopg2.extensions as extensions
 
     monkeypatch.setattr(database, '_CASTERS', {oid: _Caster(str) for oid in _STAND_IN_TYPES})
@@ -3499,11 +3499,11 @@ def test_a_connections_own_types_are_read_raw_and_written_with_no_caster_called(
     assert reader.encode(read, size - 1) is None
 
 
-# ---- Egres, round 9: the chunk guard (no window; large rows in parts; logical rows) ------------------------------
+# ---- The chunk guard (no window; large rows in parts; logical rows) ------------------------------
 
 
 def _rows_of(rows):
-    """A reader's rows as tuples: a joined chunked row is a list the reader owns (DA-13), a whole row a tuple."""
+    """A reader's rows as tuples: a joined chunked row is a list the reader owns, a whole row a tuple."""
     return [tuple(row) if isinstance(row, list) else row for row in rows]
 
 
@@ -3515,7 +3515,7 @@ def _chunked_reader(rows, *, cap, chunk, count=1):
 
 
 def test_a_large_rows_parts_are_joined_exactly_null_and_empty_kept_apart(monkeypatch):
-    # Failing first (Egres, round 9): a row was sent whole whatever its size, and the paging window held 1000 of
+    # Failing first: a row was sent whole whatever its size, and the paging window held 1000 of
     # them ahead. Now a row past the chunk comes in parts cut by bytes (here 7: a two-byte character and an escape
     # cut in two), joined into each column's text exactly; NULL (-1), '' (0) and a row of only those stay apart
     rows = [
@@ -3540,7 +3540,7 @@ def test_a_large_rows_parts_are_joined_exactly_null_and_empty_kept_apart(monkeyp
 
 
 def test_a_row_at_the_chunk_is_sent_whole_and_one_at_the_cap_in_parts():
-    # Status: a row of exactly the chunk (64 KiB then, 32 KiB now) and one of exactly the cap; one byte past each
+    # A row of exactly the chunk (64 KiB then, 32 KiB now) and one of exactly the cap; one byte past each
     reader, _, sent = _chunked_reader([('x' * 10,), ('y' * 11,), ('z' * 100,), ('w' * 101,)], cap=100, chunk=10)
     assert [row[2] for row in sent if row[2] in ('0', '1')] == ['0', '1', '1', '0']
     assert [row[1] for row in sent] == ['f'] * (1 + 2 + 10) + ['t']
@@ -3548,7 +3548,7 @@ def test_a_row_at_the_chunk_is_sent_whole_and_one_at_the_cap_in_parts():
 
 
 def test_a_fetch_holds_no_more_than_the_cap_on_the_wire_when_rows_alternate_tiny_and_huge(monkeypatch):
-    # Status: the FETCH bound holds when tiny and huge rows alternate: every row on the wire is at most a part's
+    # The FETCH bound holds when tiny and huge rows alternate: every row on the wire is at most a part's
     # base64 (or a whole row of a chunk), so a FETCH of _chunk_fetch_rows rows is within the cap, the reader holding
     # one large row's parts at a time
     monkeypatch.setattr(database, 'MAX_RESULT_BYTES', 100_000)
@@ -3574,7 +3574,7 @@ def test_a_fetch_holds_no_more_than_the_cap_on_the_wire_when_rows_alternate_tiny
 
 
 def test_a_nodes_fetch_and_move_count_logical_rows(monkeypatch):
-    # Status: FETCH n, NEXT, ABSOLUTE, RELATIVE and MOVE move by logical rows (a chunked row's parts are one row);
+    # FETCH n, NEXT, ABSOLUTE, RELATIVE and MOVE move by logical rows (a chunked row's parts are one row);
     # MOVE's count is in logical rows; a backward move goes to PostgreSQL as written (NO SCROLL: it refuses it)
     monkeypatch.setattr(database, '_CHUNK_BYTES', 5)
     rows = [('r0',), ('big1' + 'x' * 20,), ('r2',), ('big3' + 'y' * 30,), ('r4',), ('r5',), ('r6',), ('r7',)]
@@ -3607,7 +3607,7 @@ def test_a_nodes_fetch_and_move_count_logical_rows(monkeypatch):
 
 
 def test_a_nodes_cursor_left_inside_a_row_is_closed_and_named(monkeypatch):
-    # Status: a cursor an error leaves inside a chunked row is never reused at that position: closed and named.
+    # A cursor an error leaves inside a chunked row is never reused at that position: closed and named.
     # Here the row's parts come out of order (a cursor swapped mid-row would read the same)
     monkeypatch.setattr(database, '_CHUNK_BYTES', 5)
     conn = _PgNodeCursorConn(rows=[('r0',), ('big1' + 'x' * 20,)])
@@ -3675,7 +3675,7 @@ def _compact(value):
 
 
 def test_uuid_arrays_and_hstores_are_written_from_their_text_as_the_codec_writes_psycopg2s_values():
-    # Status, round 9, under review MEDIUM 7 (327), and review M1: self.database rows carry their types, so the node
+    # self.database rows carry their types, so the node
     # gets what the codec makes of the casters' values (a uuid[] a list of the uuids' texts, an hstore an object),
     # written straight from the wire text: letter case, NULL elements, nested arrays, the hstore's key order, its
     # quoting and escapes, characters json escapes. Through the node's decode and the tool layer (sanitize_value),
@@ -3719,8 +3719,8 @@ def test_uuid_arrays_and_hstores_are_written_from_their_text_as_the_codec_writes
 
 @pytest.mark.parametrize('mib', [8, 32, 60])
 def test_uuid_arrays_of_megabytes_are_answered_where_the_reply_fits(mib, monkeypatch):
-    # Review M1: a uuid[] is written from its text with nothing kept per uuid (failing first, psycopg2's caster
-    # built about 256 bytes a uuid, 378 MiB for 58 MiB; the round-10 list of strings held 2.5 times the text). Its
+    # A uuid[] is written from its text with nothing kept per uuid (failing first, psycopg2's caster
+    # built an object a uuid, and a later list of strings held a copy of each). Its
     # reply is the text and two quotes a uuid: 8, 32 and 60 MiB of text are answered within the 64 MiB cap
     size = mib * 1048576
     count = size // 37
@@ -3747,9 +3747,9 @@ def test_uuid_arrays_of_megabytes_are_answered_where_the_reply_fits(mib, monkeyp
 
 
 def test_an_hstore_is_written_pair_by_pair_with_no_dict_and_no_four_times_bound():
-    # Review M1 and review A's call (3): an hstore reached the node as its dict, so it was held to four times the cap
+    # An hstore reached the node as its dict, so it was held to four times the cap
     # (_SHAPE_FALLBACK) by an estimate of the dict, which refused about 1.3 million short pairs whose reply would fit
-    # the cap. Written pair by pair from its text, it holds the output and one slice of pieces: the residual is gone
+    # the cap. Written pair by pair from its text, it holds the output and one slice of pieces, so no such refusal
     pairs = 1_500_000
     text = ', '.join(f'"{n}"=>"v"' for n in range(pairs))
     assert pairs * 192 + len(text) > 4 * database.MAX_RESULT_BYTES
@@ -3767,11 +3767,11 @@ def test_an_hstore_is_written_pair_by_pair_with_no_dict_and_no_four_times_bound(
     assert len(json.loads(database._hstore_json(long, 200_000))) == 100
 
 
-# ---- Status, round 9, ruling 1: an undeclared cursor as PostgreSQL itself makes it ----------------------------
+# ---- An undeclared cursor as PostgreSQL itself makes it ----------------------------
 
 
 def test_an_undeclared_cursor_postgresql_lets_scroll_is_kept_as_written_and_scrolls_backward():
-    # Failing first (round 9 design (d)): every undeclared cursor was declared NO SCROLL, so a node's backward FETCH
+    # Failing first: every undeclared cursor was declared NO SCROLL, so a node's backward FETCH
     # over a table scan, which develop answered, was refused. Now PostgreSQL decides: a plan that can scan
     # backward (pg_cursors.is_scrollable) keeps the DECLARE as written, read one row a FETCH
     conn = _PgNodeCursorConn(rows=[(n,) for n in range(10)])
@@ -3822,7 +3822,7 @@ def test_an_undeclared_cursor_outside_a_transaction_block_answers_postgresqls_ow
 
 
 def test_a_failing_redeclare_leaves_the_node_the_cursor_it_declared():
-    # Status: a guarded DECLARE that fails (after the CLOSE) is rolled back to its savepoint and the node's DECLARE
+    # A guarded DECLARE that fails (after the CLOSE) is rolled back to its savepoint and the node's DECLARE
     # sent as written again: the node has what it would have had, a cursor, read one row at a time
     conn = _PgNodeCursorConn(rows=[(n,) for n in range(3)])
     conn.declare_fails = [None, _driver_error('out of memory', pgcode='53200')]
@@ -3837,7 +3837,7 @@ def test_a_failing_redeclare_leaves_the_node_the_cursor_it_declared():
     assert _decoded(backend.call('execute', {'sql': 'FETCH 2 FROM c'}, None)[0])['rows'] == [{'a': 0}, {'a': 1}]
 
 
-# ---- W: every PostgreSQL row through its connection's gate (327; review A H1, H2, M1, M2, M4, L1, L2) --------------
+# ---- Every PostgreSQL row through its connection's gate --------------
 
 #: A cursor the door leaves as written (FOR UPDATE): read one row a FETCH.
 UPDATE_CURSOR = 'DECLARE c CURSOR FOR SELECT a FROM t FOR UPDATE'
@@ -3850,7 +3850,7 @@ def _cut_fetches(statement):
 
 class _Gate:
     """
-    A connection's gate as the door uses it (W, pg_gate.Gate): its arms, its flag, release, cancel and close, recorded.
+    A connection's gate as the door uses it (pg_gate.Gate): its arms, its flag, release, cancel and close, recorded.
 
     ``flag`` is what :meth:`flagged` answers: a flag, or a callable given the last statement sent on its connection.
     ``count`` is what :meth:`flagged_count` answers (the flagged statement's tag count, or None); ``settles``
@@ -3910,7 +3910,7 @@ class _Gate:
 
 
 def _gate_on(backend, conn, gate=None):
-    """Put a stand-in gate under a stand-in connection, as the door's connect does (W)."""
+    """Put a stand-in gate under a stand-in connection, as the door's connect does."""
     gate = gate or _Gate()
     gate._conn = conn
     backend._gates[id(conn.connection.dbapi_connection)] = gate
@@ -3921,7 +3921,7 @@ class _GatedNodeConn(_PgNodeCursorConn):
     """
     A node-cursor stand-in whose statements go through SQLAlchemy's events as the engine's do: each one armed at its
     gate (recorded in ``armed`` with its statement), and a FETCH sent in pass mode answered as the gate answers it:
-    every column over 1 KiB NULL (E-C4).
+    every column over 1 KiB NULL.
     """
 
     def __init__(self, rows):
@@ -3960,7 +3960,7 @@ def _gated_declare(rows, sql=JOINED):
 
 
 def test_a_guarded_cursor_whose_rows_the_gate_nulled_answers_too_large_and_never_yields_a_row_of_nulls():
-    # E-C2: past its budget the gate sends every later row of the FETCH as NULLs of the same width, the guard's own
+    # Past its budget the gate sends every later row of the FETCH as NULLs of the same width, the guard's own
     # columns among them, and flags the FETCH. The door reads the flag before any row and refuses: overflow, in the
     # words an over-cap row always had. On a guarded cursor the rows on the wire are not its logical rows (a large row
     # comes in parts), so where it stands is not known: it is closed and named, never read again at a wrong place
@@ -3971,7 +3971,7 @@ def test_a_guarded_cursor_whose_rows_the_gate_nulled_answers_too_large_and_never
         backend.call('execute', {'sql': 'FETCH 5 FROM c'}, None)
     assert caught.value.kind == KIND_OVERFLOW and str(database._too_many_bytes()) in str(caught.value)
     assert '"c"' in str(caught.value) and 'c' not in backend._node_cursors and conn.sent[-1] == 'CLOSE "c"'
-    # The mutation pair: the same rows read with no flag looked at are no guard's either (review part 3, LOW: a NULL
+    # The mutation pair: the same rows read with no flag looked at are no guard's either (a NULL
     # rr_part is none a guard sends): never a row of NULLs, the cursor closed and named as one left inside a row,
     # not the overflow the flag answers
     conn, backend, gate = _gated_declare([(n,) for n in range(30)])
@@ -3982,9 +3982,9 @@ def test_a_guarded_cursor_whose_rows_the_gate_nulled_answers_too_large_and_never
 
 
 def test_an_unwrapped_cursors_row_past_the_gates_budget_is_refused_and_the_cursor_counted_one_row_on():
-    # Review A H1, M2 under W: a cursor read as written (FOR UPDATE here) is fetched one row a FETCH, each armed with
+    # A cursor read as written (FOR UPDATE here) is fetched one row a FETCH, each armed with
     # the reply bytes left and one row's framing, keep, under the operation's deadline; a row past it comes NULL and
-    # flagged: overflow, before the row is read, and the cursor has moved that row (E-C3)
+    # flagged: overflow, before the row is read, and the cursor has moved that row
     conn, backend, gate = _gated_declare([('x' * 10,)] * 5, UPDATE_CURSOR)
     gate.flag = _cut_fetches
     failure = _failure(backend, 'execute', sql='FETCH 2 FROM c')
@@ -3999,9 +3999,9 @@ def test_an_unwrapped_cursors_row_past_the_gates_budget_is_refused_and_the_curso
 
 
 def test_a_flagged_fetch_moves_the_cursor_by_its_tags_count_not_the_rows_libpq_received():
-    # Review part 2, M1, the door's side: past a flag the gate forwards at most one NULL row of the cycle and drops
+    # The door's side: past a flag the gate forwards at most one NULL row of the cycle and drops
     # the rest, so the driver's rowcount (the rows libpq received) is not what the FETCH moved. The position counts
-    # the rows the statement's tag says it moved (E-C3, gate.flagged_count): here 1, while the driver saw none
+    # the rows the statement's tag says it moved (gate.flagged_count): here 1, while the driver saw none
     conn, backend, gate = _gated_declare([('x' * 10,)] * 5, UPDATE_CURSOR)
     gate.flag, gate.count = _cut_fetches, 1
     sent = conn.exec_driver_sql
@@ -4022,7 +4022,7 @@ def test_a_flagged_fetch_moves_the_cursor_by_its_tags_count_not_the_rows_libpq_r
 
 
 def test_each_batch_sets_the_reservation_down_to_the_reply_bytes_the_operation_keeps():
-    # Review part 2, H2, the door's side: once a statement's rows are consumed the gate keeps three times what the
+    # The door's side: once a statement's rows are consumed the gate keeps three times what the
     # operation keeps and gives the rest back, so rows passed over (a MOVE, the rows before a FETCH ABSOLUTE) hold
     # nothing between batches and a MOVE over any number of rows never fills the pool
     rows = [(f'r{n}',) for n in range(6)]
@@ -4042,7 +4042,7 @@ def test_each_batch_sets_the_reservation_down_to_the_reply_bytes_the_operation_k
 
 
 def test_each_fetch_is_armed_with_the_reply_bytes_the_operation_has_left():
-    # W: a FETCH is armed with the cap less what the operation keeps so far, plus what its rows' framing stands for
+    # A FETCH is armed with the cap less what the operation keeps so far, plus what its rows' framing stands for
     # (the guard bounds each row on the wire, so a batch the door sized is never cut by the gate)
     conn, backend, gate = _gated_declare([('x' * 100,)] * 50)
     body = backend.call('execute', {'sql': 'FETCH 50 FROM c'}, None)[0]
@@ -4064,7 +4064,7 @@ def test_each_fetch_is_armed_with_the_reply_bytes_the_operation_has_left():
 
 
 def test_rows_the_door_passes_over_go_in_pass_mode_so_a_row_of_any_size_is_moved_over(monkeypatch):
-    # E-C4: a MOVE, and the rows before a FETCH ABSOLUTE, are not kept: each FETCH for them goes in the gate's pass
+    # A MOVE, and the rows before a FETCH ABSOLUTE, are not kept: each FETCH for them goes in the gate's pass
     # mode, every column over 1 KiB NULL and nothing flagged, the guard's own small columns intact. A row far past
     # the cap (here 200 KB in parts of 2,000 bytes, each part's base64 over 1 KiB, so every part's chunk comes NULL)
     # is moved over with the right position, and the FETCH NEXT after it returns the next row
@@ -4091,7 +4091,7 @@ def test_rows_the_door_passes_over_go_in_pass_mode_so_a_row_of_any_size_is_moved
 
 
 def test_a_door_cursors_fetch_the_gate_cut_closes_it_and_a_short_pool_answers_its_open_busy():
-    # E-C2 on the door's own cursor, and E-C7's busy: a statement whose rows the byte pool could not take before the
+    # On the door's own cursor: a statement whose rows the byte pool could not take before the
     # deadline comes flagged ``memory``; the open (the door's own read, nothing the node can see changed) is busy; a
     # page's FETCH closes the cursor with words naming memory; past the budget, the one-row-too-large words
     conn = _PgCursorConn([(n,) for n in range(10)])
@@ -4107,7 +4107,7 @@ def test_a_door_cursors_fetch_the_gate_cut_closes_it_and_a_short_pool_answers_it
         {'a': 0},
         {'a': 1},
     ]
-    # A page's FETCH the gate cut: no row past the last page was read (DA-13), so the page has none to answer; the
+    # A page's FETCH the gate cut: no row past the last page was read, so the page has none to answer; the
     # cursor is closed, and the next fetch is told why, in the same words and class (memory), naming the limit
     # the gate recorded (the pipeline's owner here)
     gate.flag = 'memory'
@@ -4135,10 +4135,10 @@ def test_a_door_cursors_fetch_the_gate_cut_closes_it_and_a_short_pool_answers_it
 
 
 def test_a_statement_the_byte_pool_could_not_take_is_busy_for_a_read_and_aborts_the_nodes_transaction(pg_read_only):
-    # E-C7, Round 4: busy for the door's own read and for a unit no row of which moved (it is rolled back: nothing
+    # Busy for the door's own read and for a unit no row of which moved (it is rolled back: nothing
     # the node can see changed); a unit whose rows had begun to move answers timeout (rolled back); inside the
     # node's transaction the statement answers aborted and the handle counts the transaction aborted until a
-    # rollback (A9)
+    # rollback
     conn = _PgConn(rows=[(1,)])
     backend = _postgres_backend(conn)
     gate = _gate_on(backend, conn)
@@ -4175,10 +4175,10 @@ def test_a_statement_the_byte_pool_could_not_take_is_busy_for_a_read_and_aborts_
 
 
 def test_a_postgres_connection_goes_through_a_gate_of_its_own(monkeypatch, caplog):
-    # W, item 1: libpq connects to the gate with the gate's parameters and the door's own (its connect_timeout
+    # libpq connects to the gate with the gate's parameters and the door's own (its connect_timeout
     # covering the gate's whole login, client_encoding); the target's DSN goes to the gate alone, and the gate's
     # reservations count under the target's org. A gate that cannot open, or a libpq that cannot connect through it,
-    # is the fixed connect sentence (review A6), never the gate's words or a host
+    # is the fixed connect sentence, never the gate's words or a host
     from ai.egress.doors import pg_gate
 
     opened = []
@@ -4214,7 +4214,7 @@ def test_a_postgres_connection_goes_through_a_gate_of_its_own(monkeypatch, caplo
         cparams = {'host': 'pg-tenant.internal', 'password': 'secret', 'client_encoding': 'UTF8', 'connect_timeout': 10}
         dbapi = backend._on_do_connect(dialect, None, [], cparams)
         # The gate's reservations count under the target's org, the person the binding acts for and the pipeline's
-        # owner (327 Round 4)
+        # owner
         assert opened[0][0] == (url, database._CONNECT_TIMEOUT, 'org-9', 'user/alice', 'team/deployers')
         assert connected == [
             {
@@ -4256,7 +4256,7 @@ def test_a_postgres_connection_goes_through_a_gate_of_its_own(monkeypatch, caplo
 
 
 def test_a_guarded_cursors_identity_is_read_after_its_declare_and_again_after_any_other_statement():
-    # Review A H2 (Status's addendum, Round 2 "D"): the door reads pg_cursors' creation_time and is_scrollable of the
+    # The door reads pg_cursors' creation_time and is_scrollable of the
     # cursor it declared, in a statement of its own after the DECLARE; the cursor stays verified across its own
     # FETCHes and MOVEs, and after any other statement its identity is read again before a batch is asked of it
     conn = _PgNodeCursorConn(rows=[(n,) for n in range(100)])
@@ -4283,7 +4283,7 @@ def test_a_guarded_cursors_identity_is_read_after_its_declare_and_again_after_an
 
 
 def test_a_cursor_whose_identity_changed_is_read_as_written_whatever_its_columns():
-    # Review A H2 (ii): the node reopens the cursor's name with the guard's exact column names (rr_part = 0, a small
+    # The node reopens the cursor's name with the guard's exact column names (rr_part = 0, a small
     # rr_row, real values of any size): the one-row look passed and the next FETCH asked for 999 rows. Its portal is
     # a later one (a statement of its own opened it), so its creation_time is not the door's: read as written, one
     # row a FETCH through the gate, every column the node's own, nothing stripped, for good
@@ -4298,7 +4298,7 @@ def test_a_cursor_whose_identity_changed_is_read_as_written_whatever_its_columns
     assert body['columns'] == names and body['rows'] == [['forged', 'f', '0', None, None, None, '5']] * 3
     assert conn.fetches[-3:] == [(True, 1)] * 3 and backend._node_cursors['c'].guarded is False
     # The mutation pair: the same forged rows under the door's own portal (an identity that did not change: which
-    # PostgreSQL never gives a portal opened later, Egres's proof) would be read as the guard's, stripped
+    # PostgreSQL never gives a portal opened later) would be read as the guard's, stripped
     conn = _PgNodeCursorConn(rows=[(n,) for n in range(30)])
     backend = _declare(conn)
     backend.call('execute', {'sql': 'FETCH 1 FROM c'}, None)
@@ -4309,7 +4309,7 @@ def test_a_cursor_whose_identity_changed_is_read_as_written_whatever_its_columns
 
 
 def test_a_cancel_before_the_operation_starts_is_kept_and_the_operation_starts_cancelled(monkeypatch):
-    # Review A M4: a close's cancel that lands after the listener handed the operation over and before the worker
+    # A close's cancel that lands after the listener handed the operation over and before the worker
     # started it found nothing running and was lost; the close then waited the whole operation. It is kept now, and
     # the operation starts cancelled: every statement under 1 ms, the gate's cancel sent, the grace and sever armed
     monkeypatch.setattr(database, '_op_clock', lambda: 100.0)
@@ -4365,7 +4365,7 @@ def test_the_watchdog_cancels_with_cancel_running(monkeypatch):
 
 
 def test_a_cancel_goes_through_the_gate_and_the_sever_closes_it(monkeypatch):
-    # W, item 9: Backend.cancel() sends the gate's cancel (the database's own key, on a fresh connection), never
+    # Backend.cancel() sends the gate's cancel (the database's own key, on a fresh connection), never
     # psycopg2's; past the grace the socket is shut and the gate closed, both sides
     severed = []
     monkeypatch.setattr(database, '_sever', severed.append)
@@ -4400,7 +4400,7 @@ def test_a_cancel_goes_through_the_gate_and_the_sever_closes_it(monkeypatch):
 def test_a_memory_flag_is_answered_exactly_for_where_the_node_stands(
     commit_sent, own_read, in_transaction, moved, kind, words
 ):
-    # 327 Round 4, rule 2: each state its own words, and each words naming the pool's ceiling; a memory refusal
+    # Each state its own words, and each words naming the pool's ceiling; a memory refusal
     # (class memory) whatever the state
     backend = _postgres_backend(_PgConn())
     backend._commit_sent = commit_sent
@@ -4447,7 +4447,7 @@ def test_a_memory_refusal_names_the_limit_its_gate_recorded(limit, refusal, verb
             'memory', own_read=False, in_transaction=refusal == 'aborted', moved=refusal != 'busy'
         )
         assert str(failure) == words and failure.error_class == 'memory'
-    # The mutation pair: Status's wording of the cursor's tail, word for word, whatever the limit
+    # The mutation pair: the cursor's tail, word for word, whatever the limit
     if refusal == 'cursor':
         assert words.endswith(
             'This is temporary: open the cursor again (it reads from the first row) and ask again. It was closed '
@@ -4471,7 +4471,7 @@ def test_a_flag_whose_rows_the_gate_could_not_count_is_never_answered_busy_outsi
 
 
 def test_settle_holds_the_kept_bytes_a_chunked_rows_parts_in_progress_and_the_cursor_page():
-    # 327 Round 4, M1: the reservation after each batch is what the door actually holds
+    # The reservation after each batch is what the door actually holds
     conn = _PgConn()
     backend = _postgres_backend(conn)
     gate = _gate_on(backend, conn)
@@ -4479,12 +4479,12 @@ def test_settle_holds_the_kept_bytes_a_chunked_rows_parts_in_progress_and_the_cu
     parts = database._Parts()
     piece = base64.b64encode(b'x' * 300).decode()
     assert parts.add(1, 3, '{900}', piece) is None and parts.add(2, 3, '{900}', piece) is None
-    # DA-13: the row's buffer is the size the guard declares, allocated at its first part, so all of it is held
+    # The row's buffer is the size the guard declares, allocated at its first part, so all of it is held
     assert parts.open and parts.held == 900
     backend._kept, backend._page_held = 1000, 50
     backend._gate_settle(dbapi, parts)
     assert gate.settles[-1] == 1000 + 50 + 900
-    # A row charged at its first part (DA-13) is held at its charge, never its parts as well
+    # A row charged at its first part is held at its charge, never its parts as well
     backend._row_held = 5000
     backend._gate_settle(dbapi, parts)
     assert gate.settles[-1] == 1000 + 50 + 5000
@@ -4502,7 +4502,7 @@ def test_settle_holds_the_kept_bytes_a_chunked_rows_parts_in_progress_and_the_cu
 
 
 def test_a_door_cursors_fetch_counts_its_page_before_each_fetch():
-    # 327 Round 4, M1: the page path never set _kept, so its rows were settled away; the page is held now
+    # The page path never set _kept, so its rows were settled away; the page is held now
     conn = _PgCursorConn([(n,) for n in range(10)])
     backend = _postgres_cursor_backend(conn)
     _gate_on(backend, conn)
@@ -4526,7 +4526,7 @@ def test_a_door_cursors_fetch_counts_its_page_before_each_fetch():
 
 
 def test_a_late_cancel_cuts_the_operation_it_was_named_for_and_never_the_next():
-    # Review part 3, L4: the watchdog's cancel runs on a thread of its own and could land on the next operation; it
+    # The watchdog's cancel runs on a thread of its own and could land on the next operation; it
     # names the operation it fired for, and one that ended takes nothing with it
     backend = _postgres_backend(_PgConn())
     assert backend.running_seq() is None
@@ -4540,7 +4540,7 @@ def test_a_late_cancel_cuts_the_operation_it_was_named_for_and_never_the_next():
 
 
 def test_a_gate_that_died_while_its_handle_was_idle_answers_lost_once_and_the_next_call_reconnects():
-    # Review part 3, M3: a gate that died between operations left the handle answering aborted for ever (nothing
+    # A gate that died between operations left the handle answering aborted for ever (nothing
     # was sent, so nothing invalidated). The dead gate is let go and the connection over it invalidated: lost, once
     conn, backend, gate = _gated_declare([(n,) for n in range(5)])
     invalidated = []
@@ -4555,20 +4555,20 @@ def test_a_gate_that_died_while_its_handle_was_idle_answers_lost_once_and_the_ne
 
 
 def test_a_move_whose_rows_waited_for_the_pool_never_aborts_the_nodes_transaction():
-    # Review part 3, M2: rows a MOVE passes over are kept by nobody; a pool wait past the deadline for them is never
+    # Rows a MOVE passes over are kept by nobody; a pool wait past the deadline for them is never
     # the node's transaction's: it stays open, and the cursor alone answers for it
     conn, backend, gate = _gated_declare([(f'r{n}',) for n in range(6)])
     gate.flag = lambda statement: 'memory' if statement.startswith('FETCH') and gate.mode == 'pass' else None
     failure = _failure(backend, 'execute', sql='MOVE 3 FROM c')
     assert failure.kind == KIND_TIMEOUT and 'not affected' in str(failure) and backend._aborted is False
-    # The mutation pair: a kept FETCH's rows cut for memory in the transaction still abort it (E-C7)
+    # The mutation pair: a kept FETCH's rows cut for memory in the transaction still abort it
     conn, backend, gate = _gated_declare([(f'r{n}',) for n in range(6)])
     gate.flag = lambda statement: 'memory' if statement.startswith('FETCH') else None
     assert _failure(backend, 'execute', sql='FETCH 2 FROM c').kind == KIND_ABORTED and backend._aborted is True
 
 
 def test_a_backward_fetch_reads_the_guards_columns_only_once_the_cursors_identity_is_checked():
-    # Review part 3, M4: a move _logical_steps does not take (FETCH PRIOR) is sent as written and was read as the
+    # A move _logical_steps does not take (FETCH PRIOR) is sent as written and was read as the
     # guard's on its column names alone; now its identity is read first, and a portal the node opened again under
     # the name is read as written, every column its own
     conn = _PgNodeCursorConn(rows=[(n,) for n in range(30)])
@@ -4594,8 +4594,8 @@ def test_a_backward_fetch_reads_the_guards_columns_only_once_the_cursors_identit
 
 
 def test_the_cursor_lookups_are_pg_catalogs_whatever_the_search_path_and_the_time_is_one_fixed_text():
-    # Review part 3, L1: the node owns search_path, so an operator = of its own schema could answer the identity
-    # lookup; every name and operator is pg_catalog's. L8: creation_time read as text in one fixed form, in UTC to
+    # The node owns search_path, so an operator = of its own schema could answer the identity
+    # lookup; every name and operator is pg_catalog's. creation_time is read as text in one fixed form, in UTC to
     # the microsecond, so a DateStyle (DMY, say) or a TimeZone the node sets between the two reads never changes it
     for sql in (database._SCROLLABLE, database._CURSOR_IDENTITY):
         assert 'FROM pg_catalog.pg_cursors WHERE name OPERATOR(pg_catalog.=) %(name)s' in sql
@@ -4605,13 +4605,13 @@ def test_the_cursor_lookups_are_pg_catalogs_whatever_the_search_path_and_the_tim
 
 
 def test_the_guards_own_columns_arrive_as_text_and_are_read_by_their_types():
-    # Review part 3, H1: every type psycopg2 converts is read as raw text (M1), the guard's own int4 and bool among
+    # Every type psycopg2 converts is read as raw text, the guard's own int4 and bool among
     # them, so a whole row's rr_part is '0', not 0: read as a true string it entered the parts and broke every
     # chunk-guarded read on a real PostgreSQL. Whole rows, a row in parts and a row past the cap, all as text
     reader, _, sent = _chunked_reader([('a',), ('y' * 30,), ('z' * 200,)], cap=100, chunk=10)
     assert all(isinstance(value, str) for row in sent for value in row[-6:-4])
     assert _rows_of(reader.fetchmany(100)) == [('a',), ('y' * 30,), database._OVER_CAP]
-    # Review part 3, M4: the lengths are bounded before they are parsed; a guard's own always fit
+    # The lengths are bounded before they are parsed; a guard's own always fit
     with pytest.raises(database._PartsBroken):
         database._lengths('{' + '1,' * database._MAX_LENGTHS_TEXT + '1}')
     with pytest.raises(database._PartsBroken):
@@ -4620,7 +4620,7 @@ def test_the_guards_own_columns_arrive_as_text_and_are_read_by_their_types():
 
 
 def test_a_json_value_with_a_key_twice_or_a_long_number_streams_and_reads_as_develops_caster_read_it():
-    # Review part 3, M1: a json object with a key twice (or a number of 4,000+ digits) fell back to psycopg2's
+    # A json object with a key twice (or a number of 4,000+ digits) fell back to psycopg2's
     # caster, json.loads of the whole text at many times its size. Now it streams with nothing kept per key, and the
     # node's json.loads of the reply gives exactly what the caster gave on develop: the last value in the first
     # key's place; a long whole number its digits (read, or refused past Python's limit, as the caster did)
@@ -4651,7 +4651,7 @@ def test_a_json_value_with_a_key_twice_or_a_long_number_streams_and_reads_as_dev
 @pytest.mark.parametrize(
     ('family', 'text'),
     [
-        # Review part 3's two hostile texts, scaled from 21,000,000 elements to 1,000,000 so the test runs in
+        # Two hostile texts of 1,000,000 elements, a size at which the test runs in
         # seconds: the bound is per text byte, so the scale does not change what it shows. Each has a short id:
         # pytest puts the test's id in the environment (PYTEST_CURRENT_TEST), and Windows refuses a variable past
         # 32,767 characters, so a text as its own id errors there before the test runs
@@ -4660,8 +4660,8 @@ def test_a_json_value_with_a_key_twice_or_a_long_number_streams_and_reads_as_dev
     ],
 )
 def test_a_hostile_json_value_is_written_in_memory_bounded_by_its_text(family, text):
-    # Review part 3, M1 (Status): these forced json.loads of the whole text, about 20x its size in Python lists
-    # (1,000,000 empty lists alone are some 56 MB); written as it streams, the peak stays within a few times the text
+    # Failing first: these forced json.loads of the whole text, many times its size in Python lists;
+    # written as it streams, the peak stays within a few times the text
     plan = database._Plan(family, lambda value, cursor: pytest.fail('the caster parsed the hostile value'))
     tracemalloc.start()
     try:
@@ -4675,7 +4675,7 @@ def test_a_hostile_json_value_is_written_in_memory_bounded_by_its_text(family, t
 
 
 def test_before_postgresql_15_a_rewind_of_a_cursor_the_door_declared_no_scroll_is_refused_in_15s_words():
-    # Review A L1: PostgreSQL 14 and earlier rewind a NO SCROLL cursor (FIRST, ABSOLUTE to or before where it
+    # PostgreSQL 14 and earlier rewind a NO SCROLL cursor (FIRST, ABSOLUTE to or before where it
     # stands), 15 refuses; on 14 the door's count of where it stands went stale. Below 15 the door answers 15's own
     # sentence and sends nothing; from 15 the move goes as written, for PostgreSQL's own refusal
     for version, refused in ((140000, True), (150000, False)):
@@ -4702,7 +4702,7 @@ def test_before_postgresql_15_a_rewind_of_a_cursor_the_door_declared_no_scroll_i
 
 
 def test_a_row_past_the_cap_is_let_go_before_the_refusal(monkeypatch):
-    # Review A L2: the over-cap row stayed alive in the traceback after the refusal. Now nothing the traceback keeps
+    # The over-cap row stayed alive in the traceback after the refusal. Now nothing the traceback keeps
     # (every frame's locals, the lists and tuples in them) holds the row or its text
     monkeypatch.setattr(database, 'MAX_RESULT_BYTES', 1000)
     big = 'L2' * 1000
@@ -4735,7 +4735,7 @@ def test_a_row_past_the_cap_is_let_go_before_the_refusal(monkeypatch):
 
 
 def test_a_batch_is_held_to_its_wire_bytes_whatever_work_mem_the_node_set():
-    # Review A M1 (the wire half): SET LOCAL work_mem = '2GB' made each FETCH ask for 1000 rows of 32 KiB. The door
+    # The wire half: SET LOCAL work_mem = '2GB' made each FETCH ask for 1000 rows of 32 KiB. The door
     # takes the smaller of work_mem's rows and BATCH_WIRE_BYTES' at the largest row seen; work_mem stays unbound
     sizes = database._Sizes(1, work_mem=2 * 1024**3)
     sizes.seen(32_000)
@@ -4749,7 +4749,7 @@ def test_a_batch_is_held_to_its_wire_bytes_whatever_work_mem_the_node_set():
 
 
 def test_a_cut_commit_names_the_bound_that_applied(monkeypatch):
-    # Egres, round 12, F2: a COMMIT the watchdog cut at its 3 s bound said 300 s (the door's ceiling beside it). A
+    # Failing first: a COMMIT the watchdog cut at its 3 s bound said 300 s (the door's ceiling beside it). A
     # COMMIT's bound is COMMIT_TIMEOUT on commit and on an execute of COMMIT alike (the watchdog's for it), and its
     # words name exactly that bound, nothing else
     monkeypatch.setattr(database, 'COMMIT_TIMEOUT', 3)
@@ -4772,7 +4772,7 @@ def test_a_cut_commit_names_the_bound_that_applied(monkeypatch):
 
 
 def test_cancel_never_calls_into_a_sqlite_connection_a_statement_runs_on(door, monkeypatch):
-    # Egres, round 12, F1: cancel() read total_changes on the SQLite connection a statement ran on, holding its lock:
+    # Failing first: cancel() read total_changes on the SQLite connection a statement ran on, holding its lock:
     # the GIL against SQLite's connection mutex, with the progress handler waiting for the GIL, deadlocked the
     # process. cancel() now only sets the flag the progress handler polls; a deadlock fails here at the join, never
     # hangs the run
@@ -4802,7 +4802,7 @@ def test_cancel_never_calls_into_a_sqlite_connection_a_statement_runs_on(door, m
     assert _call(door, 'read', sql='SELECT 1 AS one')['rows'] == [{'one': 1}]
 
 
-# ---- Status, round 9, fix A: an overflow never closes a cursor; fix B: a MOVE holds no row ------------------------
+# ---- An overflow never closes a cursor, and a MOVE holds no row ------------------------
 
 
 def _numbered(count, size=1000):
@@ -4811,7 +4811,7 @@ def _numbered(count, size=1000):
 
 
 def test_an_overflow_with_a_later_row_half_read_drains_it_and_leaves_the_cursor_open(monkeypatch):
-    # Failing first (Status): the cap passed while a later row of the same FETCH was half read closed the cursor.
+    # Failing first: the cap passed while a later row of the same FETCH was half read closed the cursor.
     # Now that row's parts are read to its end and dropped: the overflow is answered, the cursor stays open at a
     # row's end, and the next FETCH returns the row after
     monkeypatch.setattr(database, 'MAX_RESULT_BYTES', 100_000)
@@ -4852,7 +4852,7 @@ def test_an_over_cap_row_before_a_half_read_row_leaves_the_cursor_open(monkeypat
 
 
 def test_a_move_over_more_than_the_cap_holds_no_row(monkeypatch):
-    # Status, fix B: a MOVE passes rows over: a chunked row's parts are counted, never joined, and no caster runs on
+    # A MOVE passes rows over: a chunked row's parts are counted, never joined, and no caster runs on
     # a whole row; the memory held is one FETCH's, and no result cap applies since nothing is returned
     monkeypatch.setattr(database, 'MAX_RESULT_BYTES', 100_000)
     monkeypatch.setattr(database, '_CHUNK_BYTES', 100)
@@ -4880,7 +4880,7 @@ def test_a_move_over_more_than_the_cap_holds_no_row(monkeypatch):
     assert joined == [1]
 
 
-# ---- BINARY cursors, LIMIT cursors, CURRENT OF ... RETURNING (Egres's LOWs) -----------------------------
+# ---- BINARY cursors, LIMIT cursors, CURRENT OF ... RETURNING -----------------------------
 
 
 def test_a_binary_cursor_is_left_as_written_and_fetched_one_row_at_a_time():
@@ -4901,7 +4901,7 @@ def test_update_where_current_of_with_returning_is_sent_as_written(pg_read_only)
     assert conn.sent[-1] == sql and body['rows'] == [{'a': 1}]
 
 
-# ==== Review HIGH 1: one deadline per operation, and cancel() ==========================
+# ==== One deadline per operation, and cancel() ==========================
 
 
 class _SlowFetches(_PgConn):
@@ -4927,10 +4927,10 @@ class _SlowFetches(_PgConn):
 
 def test_every_postgres_fetch_is_sent_under_the_time_left_of_its_operation(pg_read_only, monkeypatch):
     # Failing first: each FETCH ran under the operation's whole timeout afresh, so a read of many FETCHes had no
-    # bound at all (Status: pg_sleep(299) a row over 400 rows, about 33 hours). Each FETCH now gets what is left
+    # bound at all. Each FETCH now gets what is left
     now = [100.0]
     monkeypatch.setattr(database, '_op_clock', lambda: now[0])
-    # One row a FETCH (a read's query is chunk-guarded, fetched as the door's cursor is: 327j D41)
+    # One row a FETCH (a read's query is chunk-guarded, fetched as the door's cursor is)
     monkeypatch.setattr(DatabaseBackend, '_page_batch', lambda self, rows_left, result: 1)
     conn = _SlowFetches(now, 2.0, rows=[(1,), (2,), (3,), (4,)])
     body = _decoded(_postgres_backend(conn).call('read', {'sql': 'SELECT a FROM t', 'timeout': 5}, None)[0])
@@ -4965,7 +4965,7 @@ def test_a_cursor_fetch_is_bounded_by_its_timeout_across_all_its_fetches(monkeyp
         {'a': 2},
     ]
     # Each fetch is one operation: its FETCHes share its 4 s (the second has 1 s left), and the next fetch has its own;
-    # a full page reads no row past it (DA-13)
+    # a full page reads no row past it
     assert _decoded(backend._cursor_fetch({'cursorId': opened['cursorId'], 'maxRows': 2}))['rows'] == [
         {'a': 3},
         {'a': 4},
@@ -4978,7 +4978,7 @@ def test_a_cursor_fetch_is_bounded_by_its_timeout_across_all_its_fetches(monkeyp
 
 
 def test_a_cursor_lives_at_most_its_bound_from_its_open_on_the_server_too(monkeypatch):
-    # Rod's decisions item 7 (a): MAX_CURSOR_SECONDS from the open. Failing first: a fetch near the end ran its whole
+    # MAX_CURSOR_SECONDS from the open. Failing first: a fetch near the end ran its whole
     # timeout past it, and a cursor no fetch reached again held its read transaction until the handle closed idle
     life = [5000.0]
     monkeypatch.setattr(database, '_clock', lambda: life[0])
@@ -5160,7 +5160,7 @@ def test_cancel_stops_a_running_sqlite_statement_and_the_handle_stays_usable(doo
     # Stopped long before its 300 s, as a timeout
     assert not thread.is_alive() and outcome['failure'].kind == KIND_TIMEOUT
     # The mutation pair: the next operation is not cancelled; a cancel with nothing running is kept for the next
-    # operation only (review A M4: one that lands before the operation starts is not lost), and the one after it is
+    # operation only (one that lands before the operation starts is not lost), and the one after it is
     # not cancelled
     assert _call(door, 'read', sql='SELECT 1 AS one')['rows'] == [{'one': 1}]
     door.cancel()
@@ -5173,7 +5173,7 @@ def test_cancel_stops_a_running_sqlite_statement_and_the_handle_stays_usable(doo
 
 def test_every_postgres_connection_the_engine_opens_is_known_to_cancel_and_no_sqlite_one(door):
     # PostgreSQL: the handle's connection, and a cursor's own; a closed one is let go (with its gate) when the next
-    # one opens. SQLite: none is kept, so nothing calls into a SQLite connection from another thread (F1)
+    # one opens. SQLite: none is kept, so nothing calls into a SQLite connection from another thread
     _call(door, 'cursor_open', sql='SELECT id FROM t')
     assert door._live == []
     backend = _postgres_backend(_PgConn())
@@ -5186,7 +5186,7 @@ def test_every_postgres_connection_the_engine_opens_is_known_to_cancel_and_no_sq
     cursor.closed = 1
     backend._on_connect_known(later, None)
     assert backend._live == [handle, later] and set(backend._gates) == {id(handle)}
-    # A gate let go is closed, never just forgotten: its close gives back all it holds (review part 2, H1); the
+    # A gate let go is closed, never just forgotten: its close gives back all it holds; the
     # mutation pair: the live connection's gate stays open
     assert cursor_gate.closes == 1 and handle_gate.closes == 0
 
@@ -5201,8 +5201,8 @@ def _ticking_fetches(conn, now, seconds):
 
 
 def test_a_nodes_fetch_the_door_splits_shares_one_deadline_across_its_fetches(monkeypatch):
-    # Review HIGH 1 on the ported cursor: a node's FETCH 10 of a guarded cursor is FETCH FORWARD 1 then 9 on the
-    # wire (logical rows, round 9); failing first, each went under the execute's whole timeout afresh. Each is now
+    # A node's FETCH 10 of a guarded cursor is FETCH FORWARD 1 then 9 on the
+    # wire (logical rows); failing first, each went under the execute's whole timeout afresh. Each is now
     # sent under what is left of the one deadline: 2 s a FETCH of a 5 s timeout leaves 3 s for the second
     now = [100.0]
     monkeypatch.setattr(database, '_op_clock', lambda: now[0])
@@ -5237,7 +5237,7 @@ def test_a_nodes_fetch_the_door_splits_shares_one_deadline_across_its_fetches(mo
 
 def test_a_drains_fetches_share_the_overflowing_operations_deadline(monkeypatch):
     # Fix A's drain reads the half-read row's remaining parts after the overflow: those FETCHes are the same
-    # operation's, under what is left of its deadline (review HIGH 1)
+    # operation's, under what is left of its deadline
     now = [100.0]
     monkeypatch.setattr(database, '_op_clock', lambda: now[0])
     monkeypatch.setattr(database, 'MAX_RESULT_BYTES', 100_000)
@@ -5259,7 +5259,7 @@ def test_a_drains_fetches_share_the_overflowing_operations_deadline(monkeypatch)
 
 
 def test_cancel_ends_a_loop_of_fetches_at_its_next_fetch(monkeypatch):
-    # Review HIGH 1 with the port: a node's FETCH the door reads as many FETCHes, or a door cursor's page, kept
+    # A node's FETCH the door reads as many FETCHes, or a door cursor's page, kept
     # going after cancel() whenever psycopg2's cancel found nothing running between two FETCHes. Once cancelled,
     # every later FETCH of the operation goes under 1 ms, and the server ends it at once
     monkeypatch.setattr(database, '_op_clock', lambda: 100.0)
@@ -5285,7 +5285,7 @@ def test_cancel_ends_a_loop_of_fetches_at_its_next_fetch(monkeypatch):
 
 
 def test_a_verified_node_cursors_next_fetch_asks_for_its_batch_at_once():
-    # Egres, round 11, nit 1: every node FETCH 1000 went out as FETCH FORWARD 1 then 999, the one-row look (H-b: a
+    # Failing first: every node FETCH 1000 went out as FETCH FORWARD 1 then 999, the one-row look (for a
     # cursor swapped under its name between two FETCHes) taken even when nothing could have swapped it. A cursor
     # whose last FETCH answered the guard's columns, with no node statement since but its own FETCH or MOVE, asks
     # for its batch at once
@@ -5299,7 +5299,7 @@ def test_a_verified_node_cursors_next_fetch_asks_for_its_batch_at_once():
     assert body['rows'] == [{'a': n} for n in range(25, 35)]
     assert conn.fetches == [(True, 1), (True, 9), (True, 10), (True, 5), (True, 10)]
     # The mutation pair: any other node statement between (here a SELECT, which can run a function that CLOSEs and
-    # OPENs the cursor's name) clears the mark, and the next FETCH reads the cursor's identity first (H2)
+    # OPENs the cursor's name) clears the mark, and the next FETCH reads the cursor's identity first
     backend.call('execute', {'sql': 'SELECT 1 AS one'}, None)
     assert backend._node_cursors['c'].verified is False
     reads = conn.sent.count(database._CURSOR_IDENTITY)
@@ -5328,8 +5328,8 @@ def test_a_node_statement_clears_every_other_cursors_mark():
 
 
 def test_a_nodes_fetch_writes_each_row_once(monkeypatch):
-    # Egres, round 11, nit 2: _keep shaped each row to size it against the cap, and _collect shaped it again for the
-    # reply. Now the row is carried written, with its size: one _Rows.encode a row (review M1)
+    # Failing first: _keep shaped each row to size it against the cap, and _collect shaped it again for the
+    # reply. Now the row is carried written, with its size: one _Rows.encode a row
     real = database._Rows.encode
     counted = []
     monkeypatch.setattr(
@@ -5358,7 +5358,7 @@ def test_a_nodes_fetch_writes_each_row_once(monkeypatch):
     assert len(counted) == 3
 
 
-# ==== Review MEDIUM 7: rows carry the types the API promises ==============================
+# ==== Rows carry the types the API promises ==============================
 
 
 #: What a PostgreSQL driver hands the door for bytea, numeric, date, timestamptz, time, jsonb, int[] and text[].
@@ -5406,7 +5406,7 @@ def test_a_sqlite_blob_comes_back_as_bytes(door):
     assert row == {'b': {'$bytes': 'AP8='}, 'f': 1.5, 's': 'é', 'z': None}
 
 
-# ---- Egres, round 10: each FETCH's result under work_mem; JIT off for the guarded DECLARE -------------------------
+# ---- Each FETCH's result under work_mem; JIT off for the guarded DECLARE -------------------------
 
 
 def test_work_mem_is_read_once_a_connection_in_shows_units():
@@ -5438,8 +5438,8 @@ def _budget_rows(text, count=1):
 
 
 def test_a_door_cursors_fetches_stay_under_work_mem_but_the_one_that_meets_a_larger_row(monkeypatch):
-    # Egres, round 10 (Status's ruling): PostgreSQL keeps a FETCH's whole result in the portal's store under
-    # work_mem and spills past it (65 files, 2.6 GB for 2,000 x 1 MiB). Each FETCH asks for no more rows than
+    # PostgreSQL keeps a FETCH's whole result in the portal's store under
+    # work_mem and spills past it to temporary files. Each FETCH asks for no more rows than
     # work_mem holds at the largest row seen; the first is one row. Here 200 rows of 1,000 bytes, then 50 of 9,000:
     # every FETCH's result is within work_mem but the one that meets the first 9,000-byte row (the residual)
     monkeypatch.setattr(database, '_DEFAULT_WORK_MEM', 200_000)
@@ -5506,13 +5506,13 @@ def test_a_reads_batches_stay_under_work_mem(pg_read_only, monkeypatch):
 
 
 def test_a_guarded_declare_is_planned_with_jit_off_and_the_prior_value_back_right_after():
-    # Egres, round 10: the guard's set-returning function is estimated at 1,000 rows a call, which put JIT on a
+    # The guard's set-returning function is estimated at 1,000 rows a call, which put JIT on a
     # query that has none (158.8 ms against 6.8 ms). A plan's JIT is fixed when it is planned: only the guarded
     # DECLARE sees jit off, and the statement right after it puts the node's value back
     conn = _PgNodeCursorConn(rows=[(1,)])
     sql = 'DECLARE c NO SCROLL CURSOR FOR SELECT t.a FROM t JOIN u USING (id)'
     backend = _declare(conn, sql)
-    # The DECLARE's bracket, then (since review A H2) the cursor's identity read under the time left
+    # The DECLARE's bracket, then the cursor's identity read under the time left
     declared = next(index for index, sent in enumerate(conn.sent) if database._JIT_OFF in sent)
     assert conn.sent[declared].startswith(f'{database._JIT_OFF}; DECLARE c NO SCROLL CURSOR FOR SELECT CASE')
     assert conn.sent[declared + 1] == database._JIT_BACK and backend._node_cursors['c'].guarded is True
@@ -5549,7 +5549,7 @@ def test_the_hstore_check_is_the_same_without_possessive_repeats(monkeypatch):
     assert [read(text) for text in texts] == shaped and shaped.count(None) == 3, shaped
 
 
-# ---- Status, 2026-12-05: the server checks its client (client_connection_check_interval, PostgreSQL 14+) --------
+# ---- The server checks its client (client_connection_check_interval, PostgreSQL 14+) --------
 
 
 #: The client check every door transaction carries where the server takes it.
@@ -5564,7 +5564,7 @@ def _checking(backend, conn, version=140000, taken=True, monkeypatch=None):
 
 
 def test_every_door_transaction_on_postgresql_14_or_later_sets_the_client_check(pg_read_only, monkeypatch):
-    # Failing first (Status, 2026-12-05): a statement the watchdog or a close cut off (its socket shut after
+    # Failing first: a statement the watchdog or a close cut off (its socket shut after
     # psycopg2's cancel did not land) ran on the server to its end. Every transaction the door runs sets the client
     # check in the round trip of its other bounds, so the server ends such a statement within the interval
     assert database.CLIENT_CHECK_INTERVAL == 2000
@@ -5687,12 +5687,12 @@ def test_the_client_check_is_probed_once_a_target_and_its_version_read_once_a_co
     assert old.executed == [] and database._client_check_taken == {} and backend._server_versions[id(old)] == 130000
 
 
-# ---- Review MEDIUM 7 on the chunked paths: a row joined from parts carries the types a whole row does ----------
+# ---- On the chunked paths, a row joined from parts carries the types a whole row does ----------
 
 
 def test_a_chunked_rows_values_shape_as_the_same_row_whole(monkeypatch):
     # A row past the chunk is joined from its parts into each column's text, and each text written by its column's
-    # plan (review M1): what the node gets is what the same row gives whole (review MEDIUM 7): a numeric's tag, an
+    # plan: what the node gets is what the same row gives whole: a numeric's tag, an
     # int, a bytea's $bytes, a uuid[] as the list of its texts and an hstore as its object, no caster called
     uuids = '{' + ','.join(_uuid_text(n) for n in range(3)) + '}'
     casters = {
@@ -5804,7 +5804,7 @@ def _live_direct(sql: str) -> None:
 
 
 def test_live_postgres_dml_returning_on_a_view_with_rules_is_answered(live_pg_backend):
-    # Status's ruling: PostgreSQL refuses the RETURNING wrapper for the view's multi-statement DO INSTEAD rule; the
+    # PostgreSQL refuses the RETURNING wrapper for the view's multi-statement DO INSTEAD rule; the
     # door sends the statement again unwrapped, in a fresh unit and, inside the node's transaction, past a savepoint
     backend, schema = live_pg_backend
     sql = f'INSERT INTO {schema}.v VALUES ($1) RETURNING a'
@@ -5818,7 +5818,7 @@ def test_live_postgres_dml_returning_on_a_view_with_rules_is_answered(live_pg_ba
 
 
 def test_live_postgres_where_current_of_works_on_a_nodes_simply_updatable_cursor(live_pg_backend):
-    # Status's ruling: DECLARE c CURSOR FOR SELECT * FROM t WHERE ..., FETCH, then UPDATE t ... WHERE CURRENT OF c,
+    # DECLARE c CURSOR FOR SELECT * FROM t WHERE ..., FETCH, then UPDATE t ... WHERE CURRENT OF c,
     # all through the door: the cursor is left as written (the guard's wrap would make it no simple scan of t)
     backend, schema = live_pg_backend
     _call(backend, 'execute', sql=f'INSERT INTO {schema}.base SELECT g FROM generate_series(1, 5) g')
@@ -5844,7 +5844,7 @@ def _end_session(admin, gate) -> None:
     assert not gate.alive
 
 
-#: Twenty rows of 1000 bytes: the reply the DA-13 end-of-session tests count.
+#: Twenty rows of 1000 bytes: the reply the end-of-session tests count.
 _TWENTY_ROWS = "SELECT pg_catalog.repeat('x', 1000) AS v FROM pg_catalog.generate_series(1, 20)"
 
 
@@ -5870,7 +5870,7 @@ def _counted_reply(body, before: int) -> None:
 def test_live_postgres_a_reply_stays_counted_when_the_database_ends_the_session_before_its_hand_over(
     live_pg_backend, live_pg_admin, monkeypatch, op
 ):
-    # Egres on the gate's end (DA-13): the database ended the door's session after the operation had its rows
+    # Failing first, the gate's end: the database ended the door's session after the operation had its rows
     # and before they were handed to the reply. The gate's own end gave every byte back, so the hand-over moved
     # nothing and the reply was answered with nothing counted for its rows
     from ai.egress.doors.memory import MEMORY
@@ -5948,7 +5948,7 @@ def live_pg_admin():
         admin.close()
 
 
-#: A tenant's hostile role defaults for every setting the door pins (Doors Audit (a), proven on PostgreSQL 18.3):
+#: A tenant's hostile role defaults for every setting the door pins (as on PostgreSQL 18.3):
 #: under sql_standard or postgres_verbose psycopg2 read '-1 day 02:03:04' as +1 day.
 HOSTILE_ROLE_DEFAULTS = {
     'IntervalStyle': 'sql_standard',
@@ -6021,11 +6021,11 @@ def _dsn_with_option(dsn, option):
 
 
 def test_live_postgres_a_role_default_off_injects_nothing(live_pg_admin):
-    # Egres, live on PG 18.6: with the role's standard_conforming_strings off by default, psycopg2 quoted the value
+    # Failing first, on PG 18.6: with the role's standard_conforming_strings off by default, psycopg2 quoted the value
     # as E'\'', ... at the connect and current_user ran. The door connects with it on (or refuses the session).
     # What the injection needs is a session reporting off from its connect (psycopg2 reads it then, never again);
     # a role default and a startup setting give the session exactly that, so the door's own URL carries the setting
-    # (-c standard_conforming_strings=off) and the shared role is never ALTERed (Status, round 11)
+    # (-c standard_conforming_strings=off) and the shared role is never ALTERed
     _, dsn = live_pg_admin
     url = _dsn_with_option(dsn, '-c standard_conforming_strings=off')
     backend = DatabaseBackend(
@@ -6044,7 +6044,7 @@ def test_live_postgres_a_role_default_off_injects_nothing(live_pg_admin):
 
 
 def test_live_postgres_a_cursor_swapped_under_its_name_is_read_unguarded(live_pg_backend):
-    # H-b, written for Egres's live server: plpgsql's CLOSE and OPEN on a refcursor named 'c' put another query
+    # On a live server: plpgsql's CLOSE and OPEN on a refcursor named 'c' put another query
     # under the guarded cursor's name; its columns are no longer the guard's, so it is read whole, one row at a time
     backend, schema = live_pg_backend
     # The swap is a function made on a direct connection (the door makes none on PostgreSQL), called in the transaction
@@ -6063,7 +6063,7 @@ def test_live_postgres_a_cursor_swapped_under_its_name_is_read_unguarded(live_pg
 @pytest.mark.parametrize('limit', ['LIMIT 10', 'OFFSET 1', 'FETCH FIRST 3 ROWS ONLY'])
 @pytest.mark.parametrize('ordered', [False, True])
 def test_live_postgres_where_current_of_works_on_a_limited_cursor(live_pg_backend, limit, ordered):
-    # Egres's LOW: PostgreSQL's search for the cursor's position steps through a Limit; such a cursor is left as
+    # PostgreSQL's search for the cursor's position steps through a Limit; such a cursor is left as
     # written. And UPDATE ... WHERE CURRENT OF ... RETURNING is sent as written, answering its one row. Ordered:
     # by an indexed column read through its index (a Sort would make PostgreSQL itself refuse CURRENT OF, 24000,
     # whatever the door does: that is not a door case)
@@ -6085,7 +6085,7 @@ def test_live_postgres_where_current_of_works_on_a_limited_cursor(live_pg_backen
 
 
 def test_live_postgres_the_guards_cost_at_most_twice_the_raw_read(live_pg_backend, live_pg_admin):
-    # Status: the paging lookahead was about 100x the raw read on 25,000 rows (a max frame recomputed per row);
+    # Failing first: the paging lookahead was about 100x the raw read on 25,000 rows (a max frame recomputed per row);
     # the sum frame slides in constant time. Target: within 2x of raw on a 25,000-row, 5-column read
     backend, schema = live_pg_backend
     admin, _ = live_pg_admin
@@ -6114,7 +6114,7 @@ def test_live_postgres_the_guards_cost_at_most_twice_the_raw_read(live_pg_backen
 
 
 def test_live_postgres_an_operations_fetches_together_stop_at_its_deadline(live_pg_backend):
-    # Review HIGH 1 (a), failing first: every FETCH had the whole timeout afresh, so FETCH ALL of 20 rows of 0.3 s
+    # Failing first: every FETCH had the whole timeout afresh, so FETCH ALL of 20 rows of 0.3 s
     # each ran 6 s under a 1 s timeout. A BINARY cursor is read one FETCH a row (never wrapped)
     backend, _ = live_pg_backend
     _call(backend, 'begin')
@@ -6126,13 +6126,13 @@ def test_live_postgres_an_operations_fetches_together_stop_at_its_deadline(live_
     started = time.monotonic()
     failure = _failure(backend, 'execute', sql='FETCH ALL FROM c', timeout=1)
     elapsed = time.monotonic() - started
-    # A timeout in the node's transaction aborts it (A9), at the operation's deadline, not 6 s later
+    # A timeout in the node's transaction aborts it, at the operation's deadline, not 6 s later
     assert failure.kind == KIND_ABORTED and elapsed < 3, elapsed
     _call(backend, 'rollback')
 
 
 def test_live_postgres_a_function_that_lifts_the_timeout_is_held_to_the_deadline(live_pg_backend):
-    # Review HIGH 1 (b), failing first: rr_t() sets statement_timeout to 0 for the transaction, so every FETCH after
+    # Failing first: rr_t() sets statement_timeout to 0 for the transaction, so every FETCH after
     # the first had no bound at all, and the read below never ended
     backend, schema = live_pg_backend
     # Made on a direct connection: the door makes no function on PostgreSQL
@@ -6192,7 +6192,7 @@ def test_live_postgres_cancel_stops_a_running_statement(live_pg_backend):
 
 @pytest.mark.parametrize('op', ['read', 'execute', 'cursor'])
 def test_live_postgres_rows_carry_the_types_the_api_promises(live_pg_backend, op):
-    # Review MEDIUM 7, failing first: a bytea came back as '<memory at 0x...>', numeric as a float, dates as
+    # Failing first: a bytea came back as '<memory at 0x...>', numeric as a float, dates as
     # strings, json and arrays as text
     backend, _ = live_pg_backend
     sql = (
@@ -6222,7 +6222,7 @@ def test_live_postgres_rows_carry_the_types_the_api_promises(live_pg_backend, op
 
 
 def test_a_wait_the_pooler_ended_is_busy_naming_the_limit_never_lost(monkeypatch):
-    # Status's ruling: past the database's server connections a transaction waits in PgBouncer, which sends
+    # Past the database's server connections a transaction waits in PgBouncer, which sends
     # 'query_wait_timeout' and closes; libpq says only that the connection closed. The gate saw the pooler's word
     psycopg2 = pytest.importorskip('psycopg2')
     closed = OperationalError('BEGIN', {}, psycopg2.OperationalError('server closed the connection unexpectedly'))
@@ -6267,7 +6267,7 @@ def test_the_pooler_ending_a_wait_is_read_from_a_held_gate_or_one_let_go():
 
 
 def test_the_transaction_bound_is_one_pooler_instances_figure_and_three_by_default():
-    # Status's ruling: what one hosted pooler instance gives a database (max_db_connections 3 PER INSTANCE; a
+    # What one hosted pooler instance gives a database (max_db_connections 3 PER INSTANCE; a
     # client's connection lands on one instance), unless the deployment says otherwise
     assert database.DEFAULT_OPEN_TRANSACTIONS == 3
     assert database.max_open_transactions({}) == database.DEFAULT_OPEN_TRANSACTIONS
@@ -6331,12 +6331,12 @@ def _temp_written(admin):
 def test_live_postgres_the_cursor_paths_hold_no_row_ahead_and_their_fetches_stay_under_work_mem(
     live_pg_backend, live_pg_admin
 ):
-    # Egres, round 9 (HIGH): the paging window held 1000 whole rows ahead before the first came back (a 300 s first
-    # FETCH). The chunk guard holds the row it sends. Round 10: PostgreSQL keeps each FETCH's whole result in the
-    # portal's store and spilled it past work_mem (65 files, 2.6 GB for 2,000 x 1 MiB); each FETCH is now sized
+    # Failing first: the paging window held 1000 whole rows ahead before the first came back. The chunk guard
+    # holds the row it sends. And PostgreSQL keeps each FETCH's whole result in the
+    # portal's store and spilled it past work_mem to temporary files; each FETCH is now sized
     # under the session's work_mem (untouched). The door's sessions run with temp_file_limit 8 MB for this test where
     # the role may set it (a superuser's setting: it rides the door's own URL, -c temp_file_limit=8192, and the role
-    # the suite shares is never ALTERed, Status, round 11), so a spill of the old size fails it; and the database's
+    # the suite shares is never ALTERed), so a spill of the old size fails it; and the database's
     # temp counts do not move over the door's read and a node's MOVE ALL. The rows are one size, so the residual (the
     # FETCH that meets a larger row) never comes
     backend, _ = live_pg_backend
@@ -6398,7 +6398,7 @@ def test_live_postgres_the_cursor_paths_hold_no_row_ahead_and_their_fetches_stay
 
 
 def test_live_postgres_only_the_guarded_declare_is_planned_without_jit(live_pg_backend, live_pg_admin):
-    # Egres, round 10: the guard's set-returning function is estimated at 1,000 rows a call, which put JIT on a
+    # The guard's set-returning function is estimated at 1,000 rows a call, which put JIT on a
     # query with none of its own (158.8 ms against 6.8 ms). A plan's JIT is fixed when it is planned (the plan
     # carries its jit flags; the executor compiles from them): the door turns jit off around the guarded DECLARE
     # alone and puts the node's value back right after. Here the node's transaction forces JIT on every plan
@@ -6453,7 +6453,7 @@ def test_live_postgres_only_the_guarded_declare_is_planned_without_jit(live_pg_b
 
 
 def test_live_postgres_a_nodes_query_runs_once_a_row_under_the_chunk_guard(live_pg_backend):
-    # Status, round 9: the node's query is evaluated once per source row: a sequence's nextval() in a cursor whose
+    # The node's query is evaluated once per source row: a sequence's nextval() in a cursor whose
     # rows are chunked (40 kB each, past the 32 KiB chunk) leaves no gap and no repeat
     backend, schema = live_pg_backend
     _call(backend, 'execute', sql=f'CREATE SEQUENCE {schema}.s')
@@ -6473,10 +6473,10 @@ def test_live_postgres_a_nodes_query_runs_once_a_row_under_the_chunk_guard(live_
 
 
 def test_live_postgres_chunked_rows_read_byte_identical_to_whole_rows(live_pg_backend, monkeypatch):
-    # Status, round 9: each column's text joined from parts and read by its own caster is the value the whole row
+    # Each column's text joined from parts and read by its own caster is the value the whole row
     # gives: bytea, arrays (NULL and '' elements, quotes, backslashes), a composite, json, jsonb, numeric, NULL and
     # '', characters cut between parts, uuid and uuid[] (SQLAlchemy's casters), timestamptz, bool. A 16-byte chunk
-    # cuts nearly every row; the read (the cumulative guard) sends every row whole. Under review MEDIUM 7 both carry
+    # cuts nearly every row; the read (the cumulative guard) sends every row whole. Both carry
     # the codec's types (a bytea as $bytes, no more a memoryview's repr), so the rows compare as they come
     backend, _ = live_pg_backend
     monkeypatch.setattr(database, '_CHUNK_BYTES', 16)
@@ -6496,7 +6496,7 @@ def test_live_postgres_chunked_rows_read_byte_identical_to_whole_rows(live_pg_ba
 
 
 def test_live_postgres_an_undeclared_cursor_scrolls_as_postgresql_makes_it(live_pg_backend):
-    # Status, round 9, ruling 1, on a live server: a cursor declared with neither SCROLL nor NO SCROLL is what
+    # On a live server, a cursor declared with neither SCROLL nor NO SCROLL is what
     # PostgreSQL makes it. Over a plan that can scan backward (a sorted subquery) it scrolls, as on develop; over
     # one that cannot (an aggregate over a join) it is NO SCROLL, and the door reads it under the chunk guard
     backend, schema = live_pg_backend
@@ -6517,7 +6517,7 @@ def test_live_postgres_an_undeclared_cursor_scrolls_as_postgresql_makes_it(live_
         _call(backend, 'execute', sql='FETCH BACKWARD 1 FROM g')
     assert 'scan forward' in str(caught.value)
     _call(backend, 'rollback')
-    # WITH HOLD, outside the node's transaction: it lives for its one call (DA-12, Status's ruling: the door clears
+    # WITH HOLD, outside the node's transaction: it lives for its one call (the door clears
     # the session before the unit's commit, so a held cursor never sits on a pooled server connection)
     _call(
         backend,
@@ -6567,7 +6567,7 @@ def _cut_off_write(backend, admin, schema, marker):
 
 
 def test_live_postgres_a_write_whose_client_is_gone_is_ended_by_the_server(live_pg_backend, live_pg_admin):
-    # Status, 2026-12-05, failing first: a statement the door cut off (the watchdog's or a close's socket shut, after
+    # Failing first: a statement the door cut off (the watchdog's or a close's socket shut, after
     # psycopg2's cancel did not land) ran on the server to its end or its own timeout; for a write (WRITE_DEADLINE
     # None) that could be days. Every door transaction now sets client_connection_check_interval (14+), so the
     # server ends it within the interval
@@ -6646,13 +6646,13 @@ _CANCELLED_AT_TIMEOUT = 'canceling statement due to statement timeout'
 
 
 def test_a_statements_timeout_after_its_rows_waited_for_the_pool_is_a_memory_refusal_naming_the_limit():
-    # Doors Audit: callers the full pool held were told "The statement ran longer than its 30 s timeout": the wait
+    # Failing first: callers the full pool held were told "The statement ran longer than its 30 s timeout": the wait
     # used its time. The kind stays the timeout's; the class and the words are the pool's, naming the limit (a
     # cursor's fetch: test_pool_wait_per_operation, live)
     op, sql, ceiling = 'execute', 'UPDATE t SET a = 1', database.WRITE_DEADLINE
     cancelled = _driver_error(_CANCELLED_AT_TIMEOUT, pgcode='57014')
     backend = _postgres_backend(_PgConn(fail=cancelled))
-    # 327j L1: the waits took at least half of the statement's time (3.5 s of 7)
+    # The waits took at least half of the statement's time (3.5 s of 7)
     gate = _WaitedGate(3.5, 'org')
     backend._gates = {1: gate}
     failure = _failure(backend, op, sql=sql, timeout=7)
@@ -6665,7 +6665,7 @@ def test_a_statements_timeout_after_its_rows_waited_for_the_pool_is_a_memory_ref
     # The door began the operation on its gate: one budget of waits for all of it
     assert gate.begun == 1
     # The mutation pairs: an operation that never waited, and one whose wait took less than half its time (a slow
-    # statement, not a starved one: 327j L1), keep the timeout's own words and class exactly
+    # statement, not a starved one), keep the timeout's own words and class exactly
     for waited in (0.0, 0.4, 3.49):
         backend = _postgres_backend(_PgConn(fail=cancelled))
         backend._gates = {1: _WaitedGate(waited, 'org')}
@@ -6684,7 +6684,7 @@ def test_a_timeout_inside_the_transaction_after_a_pool_wait_is_aborted_in_the_po
     assert words == database._waited_words('aborted', 'person', 5, database.WRITE_DEADLINE), words
     assert words.startswith("Your share of the server's memory for database door results was in use")
     assert 'aborted the transaction open on this handle' in words and 'Roll it back, then begin again.' in words
-    # The mutation pair: no wait, the timeout's own words (A9)
+    # The mutation pair: no wait, the timeout's own words
     backend = _postgres_backend(_PgConn(fail=cancelled), in_transaction=True)
     backend._gates = {1: _WaitedGate(0.0)}
     failure = _failure(backend, 'execute', sql='SELECT pg_sleep(10)', timeout=5)
@@ -6712,7 +6712,7 @@ def test_a_timeout_after_a_commit_was_sent_and_a_pool_wait_says_the_outcome_is_n
     backend._gates = {1: _WaitedGate(2.6, 'org')}
     backend._closed_gates = {2: _WaitedGate(3.0, 'person')}
     assert backend._pool_wait_limit(5.0) == 'person'
-    # And none when the longest took less than half the statement's time (327j L1)
+    # And none when the longest took less than half the statement's time
     assert backend._pool_wait_limit(7.0) is None
     backend._gates, backend._closed_gates = {1: SimpleNamespace(close=lambda: None)}, {}
     assert backend._pool_wait_limit(5.0) is None
