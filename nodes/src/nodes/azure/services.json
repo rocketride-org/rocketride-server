@@ -192,7 +192,9 @@
 	//
 	"credentials": {
 		"type": "azure_blob",
-		"properties": ["azure_blob.endpoint", "azure_blob.account", "azure_blob.accountKey", "azure_blob.caCertificate", "azure_blob.verifyCertificate", "azure_blob.scopes"]
+		"properties": ["azure_blob.endpoint", "azure_blob.account", "azure_blob.accountKey", "azure_blob.caCertificate", "azure_blob.verifyCertificate", "azure_blob.scopes"],
+		"matches": { "account": "parameters.account" },
+		"scopes": [{ "field": "containers" }]
 	},
 	"legacy": {
 		"profiles": {},
