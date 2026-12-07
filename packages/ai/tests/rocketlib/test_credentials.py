@@ -122,7 +122,12 @@ def test_a_refusal_carries_the_servers_own_sentence(channel, monkeypatch):
     with pytest.raises(CredentialRefused) as raised:
         _server().credentials('postgres')
 
-    assert 'not_declared' in str(raised.value)
+    # The code is parsed out of the shape the server refuses in, and the
+    # MESSAGE is the server's sentence alone - a node author printing it
+    # should not read the wire format back
+    assert raised.value.code == 'not_declared'
+    assert str(raised.value) == 'this node declares no postgres credential'
+    assert not isinstance(raised.value, CredentialUnavailable), 'the server refused; it was asked'
 
 
 def test_with_no_node_to_ask_for_nothing_is_sent(channel):
@@ -131,6 +136,7 @@ def test_with_no_node_to_ask_for_nothing_is_sent(channel):
         BindingServer(_Global(), None).credentials('postgres')
 
     assert 'beginGlobal' in str(raised.value), 'the message says where it may be called'
+    assert raised.value.code == 'no_node', 'the engine says which of the two this is'
     assert channel == []
 
 
@@ -142,9 +148,10 @@ def test_a_channel_failure_is_told_apart_from_a_refusal(channel, monkeypatch):
 
     monkeypatch.setattr(doors_module, '_send', broken)
 
-    with pytest.raises(CredentialUnavailable):
+    with pytest.raises(CredentialUnavailable) as raised:
         _server().credentials('postgres')
 
+    assert raised.value.code == 'no_channel'
     # And it is still a CredentialRefused, so one except catches both
     assert issubclass(CredentialUnavailable, CredentialRefused)
 
@@ -378,23 +385,77 @@ def test_the_stand_in_serves_what_the_test_named():
 
     assert isinstance(served, Credential), 'the real type, so a node cannot be written to a fake one'
     assert served['fields']['url'] == FIELDS['url']
-    assert server.calls == [('postgres', ['read'])]
+    assert server.fetches == [('postgres', ('read',))]
 
 
 def test_the_stand_in_refuses_a_type_the_test_did_not_name():
-    """As the server refuses a type the node does not declare."""
-    with pytest.raises(CredentialRefused):
+    """With the server's own code for it: no connection of this type in this run."""
+    with pytest.raises(CredentialRefused) as raised:
         StandInServer({'postgres': FIELDS}).credentials('mysql')
 
+    assert raised.value.code == 'unavailable'
 
-def test_the_stand_in_can_refuse_everything_in_the_servers_words():
-    """For the test that covers the refusal path."""
-    server = StandInServer({'postgres': FIELDS}, refuse='credential.get: unavailable: the keyring did not answer')
+
+def test_the_stand_in_refuses_the_next_fetch_in_the_servers_words():
+    """For the test that covers the refusal path, with the code a node branches on."""
+    server = StandInServer({'postgres': FIELDS})
+    server.refuse('postgres', 'unavailable', 'the keyring did not answer')
 
     with pytest.raises(CredentialRefused) as raised:
         server.credentials('postgres')
+    assert raised.value.code == 'unavailable'
+    assert 'keyring' in str(raised.value)
 
-    assert 'unavailable' in str(raised.value)
+    # Queued one at a time, so a node that retries is served on the second
+    # try - which is how a test drives a retry without patching anything
+    assert server.credentials('postgres')['fields']['url'] == FIELDS['url']
+    assert len(server.fetches) == 2
+
+
+def test_a_refusal_carries_the_code_a_node_branches_on():
+    """The sentence is for a person and may be reworded; the code is what code tests."""
+    refused = CredentialRefused('this node declares no mysql credential', 'not_declared')
+
+    assert refused.code == 'not_declared'
+    assert str(refused) == 'this node declares no mysql credential'
+    # And one that carried none reads as empty rather than raising
+    assert CredentialRefused('something went wrong').code == ''
+
+
+@pytest.mark.parametrize(
+    'text',
+    [
+        'the data channel is closed',
+        'credential.get: timeout',
+        'timeout: credential.get: unavailable',
+        'state.get: unavailable: a different door entirely',
+    ],
+)
+def test_text_that_is_not_the_servers_refusal_shape_is_not_read_as_a_refusal(text, monkeypatch):
+    """Nothing was asked, so there is nothing the server refused.
+
+    The door hands a refusal and a dead channel to us as the same exception
+    carrying only text, so the telling apart is done on the shape. Anything
+    else must fall to CredentialUnavailable rather than being mined for a
+    word that happens to sit between two colons.
+    """
+
+    def broken(command, arguments):
+        raise doors_module.DoorError(text)
+
+    monkeypatch.setattr(doors_module, '_send', broken)
+
+    with pytest.raises(CredentialUnavailable) as raised:
+        _server().credentials('postgres')
+
+    assert raised.value.code == 'no_channel'
+    assert str(raised.value) == text, 'the whole text is kept: it is all there is to say'
+
+
+def test_the_engines_own_refusals_say_which_of_the_two_they_are():
+    """Nothing was asked, so there is no server code to carry: the engine sets its own."""
+    assert issubclass(CredentialUnavailable, CredentialRefused)
+    assert CredentialUnavailable('no node', 'no_node').code == 'no_node'
 
 
 def test_the_stand_in_has_nothing_a_node_was_not_given():

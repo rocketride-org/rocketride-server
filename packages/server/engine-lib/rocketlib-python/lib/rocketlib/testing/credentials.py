@@ -31,6 +31,14 @@ exactly as it would in an engine, and this answers from what the test set up::
     node.server = StandInServer({'postgres': {'url': 'postgres://localhost/x'}})
     node.beginGlobal()
     assert node.pool.url == 'postgres://localhost/x'
+    assert node.server.fetches == [('postgres', ())]
+
+and the refusal path, with the code a node branches on::
+
+    node.server.refuse('postgres', 'unavailable', 'the keyring did not answer')
+    with pytest.raises(CredentialRefused) as raised:
+        node.beginGlobal()
+    assert raised.value.code == 'unavailable'
 
 It hands back the REAL ``Credential`` and raises the REAL
 ``CredentialRefused``, rather than a dict and a bespoke error: a node written
@@ -45,9 +53,12 @@ company the first time the contract changed.
 
 from __future__ import annotations
 
-from typing import Any, Mapping
+import threading
+from typing import Any, Dict, Iterable, List, Mapping, Tuple
 
 from ..credentials import Credential, CredentialRefused
+
+__all__ = ['StandInServer']
 
 
 class StandInServer:
@@ -57,32 +68,62 @@ class StandInServer:
     Any other attribute raises ``AttributeError``, so a node reaching for a
     client this stand-in does not provide fails in the test rather than
     quietly getting a mock that answers everything.
+
+    Args:
+        grants: Credential type -> the fields to serve for it. A type the test
+            did not name is refused, as the server refuses a connection the
+            component does not have.
+
+    Attributes:
+        fetches: Every ``credentials`` call, as ``(type, scopes)``, in order:
+            a test can assert that the node asked once, in ``beginGlobal``,
+            rather than once per request.
     """
 
-    __slots__ = ('_fields', '_refuse', 'calls')
+    def __init__(self, grants: Mapping[str, Mapping[str, Any]] | None = None) -> None:
+        self._grants: Dict[str, Dict[str, Any]] = {str(name): dict(values) for name, values in (grants or {}).items()}
+        self._refusals: Dict[str, List[Tuple[str, str]]] = {}
+        self._lock = threading.Lock()
+        self.fetches: List[Tuple[str, Tuple[str, ...]]] = []
 
-    def __init__(self, fields: Mapping[str, Mapping[str, Any]] | None = None, refuse: str = '') -> None:
+    def refuse(self, type: str, code: str, message: str = 'This connection may not be used') -> None:  # noqa: A002 - the node author's word
         """
+        The next fetch of ``type`` is refused with ``code``.
+
+        Call it more than once to queue several, which is how a test drives a
+        node that retries: each fetch takes the next queued refusal, and once
+        they run out the grant is served.
+
         Args:
-            fields: Credential type -> the fields to serve for it. A type the
-                test did not name is refused, as the server refuses a type the
-                node does not declare.
-            refuse: A sentence to refuse EVERY request with, for the test that
-                wants the refusal path. The node should see the server's own
-                words, so pass the sentence you want it to read.
+            type: The credential type to refuse.
+            code: The refusal in a word, as the server's own codes:
+                ``not_declared`` (the node is not in the pipeline, or its form
+                declares no such type), ``unavailable`` (no connection of this
+                type in this run, or one that is gone, inactive or unreadable),
+                ``no_binding`` (the request names no binding this engine knows)
+                or ``internal``.
+            message: The sentence the node reads. The node should see the
+                server's own words, so pass the one you want it to read.
         """
-        self._fields = {str(name): dict(values) for name, values in (fields or {}).items()}
-        self._refuse = refuse
-        #: Every call, as ``(type, scopes)``, in order: a test can assert that
-        #: the node asked once, in beginGlobal, rather than per request.
-        self.calls: list[tuple[str, list[str]]] = []
+        with self._lock:
+            self._refusals.setdefault(str(type), []).append((str(code), str(message)))
 
-    def credentials(self, type, scopes=()):  # noqa: A002 - the node author's word
-        """Serve what the test set up for ``type``, or refuse as the server would."""
+    def credentials(self, type, scopes: Iterable[str] = ()):  # noqa: A002 - the node author's word
+        """Serve the grant for ``type``, or raise the next queued refusal."""
         type = str(type)
-        self.calls.append((type, [str(scope) for scope in (scopes or ())]))
-        if self._refuse:
-            raise CredentialRefused(self._refuse)
-        if type not in self._fields:
-            raise CredentialRefused(f'credential.get: not_declared: this node declares no {type} credential')
-        return Credential({'type': type, 'fields': self._fields[type]})
+        with self._lock:
+            self.fetches.append((type, tuple(str(scope) for scope in (scopes or ()))))
+            queued = self._refusals.get(type)
+            if queued:
+                code, message = queued.pop(0)
+                raise CredentialRefused(message, code)
+            if type not in self._grants:
+                # The server's own code and sentence for this: no_binding
+                # means a binding the server does not know, which is a
+                # different thing and not what a test naming no grant means
+                raise CredentialRefused('the node has no connection of this type in this run', 'unavailable')
+            return Credential({'type': type, 'fields': self._grants[type]})
+
+    async def credentials_async(self, type, scopes: Iterable[str] = ()):  # noqa: A002 - the node author's word
+        """The asyncio form of :meth:`credentials`."""
+        return self.credentials(type, scopes)

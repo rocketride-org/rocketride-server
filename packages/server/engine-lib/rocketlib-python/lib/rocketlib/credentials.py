@@ -59,6 +59,31 @@ from typing import Any, Iterator, Mapping
 CREDENTIAL_GET = 'credential.get'
 
 
+def _refusal(message: str) -> 'CredentialRefused':
+    """
+    Tell a server REFUSAL apart from a failure to ask at all.
+
+    The door hands both to us as one exception carrying only text, so the
+    telling apart is done on the shape the server refuses in::
+
+        credential.get: <code>: <sentence>
+
+    The sentence is fixed text and quotes no value. Anything that is not that
+    shape was not a refusal - a timeout, the channel's own error, no channel
+    at all - and becomes ``CredentialUnavailable``: nothing was asked, so
+    there is nothing the server refused. The whole text is kept as that
+    exception's message, because for those cases it is all there is to say.
+
+    Args:
+        message: The door's text.
+    """
+    parts = message.split(': ', 2)
+    if len(parts) == 3 and parts[0] == CREDENTIAL_GET:
+        code, sentence = parts[1], parts[2]
+        return CredentialRefused(sentence, code)
+    return CredentialUnavailable(message, 'no_channel')
+
+
 def _frozen(value: Any) -> Any:
     """
     A credential's value, read-only all the way down.
@@ -89,7 +114,21 @@ class CredentialRefused(RuntimeError):
 
     One exception, so a node author writes one ``except``. The message is the
     server's and quotes no value.
+
+    ``code`` is the refusal in a word, for a node that has to BRANCH on why
+    rather than only report it - a form that does not declare the type reads
+    differently from a connection that is momentarily unavailable. The
+    sentence is for a person and may be reworded; the code is what code
+    should test. It is the empty string when the refusal carried none.
+
+    Args:
+        message: The server's own sentence.
+        code: The refusal in a word, if the refusal carried one.
     """
+
+    def __init__(self, message: str, code: str = '') -> None:
+        super().__init__(message)
+        self.code = code
 
 
 class CredentialUnavailable(CredentialRefused):
@@ -98,9 +137,13 @@ class CredentialUnavailable(CredentialRefused):
     A subclass, so a node that catches ``CredentialRefused`` still catches
     this, and one that wants to tell them apart can. The two cases: the
     credential call was made where there is no node to ask for (outside
-    ``beginGlobal`` on an IGlobal, with no instance), and the channel to the
-    server failed. Neither is retried here: a node that wants to retry says
-    so itself, where it knows what it is holding.
+    ``beginGlobal`` on an IGlobal, with no instance), which is ``no_node``,
+    and the channel to the server failed, which is ``no_channel``. Neither is
+    retried here: a node that wants to retry says so itself, where it knows
+    what it is holding.
+
+    These two codes are the ENGINE's own: nothing was asked, so there is no
+    server refusal to carry one.
     """
 
 
@@ -235,7 +278,7 @@ class BindingServer:
         try:
             body, _data = _send(CREDENTIAL_GET, arguments)
         except DoorError as exc:
-            raise CredentialUnavailable(str(exc)) from None
+            raise _refusal(str(exc)) from None
         return Credential(body)
 
     def _request(self, type: str, scopes: list) -> dict:
@@ -272,7 +315,8 @@ class BindingServer:
             raise CredentialUnavailable(
                 'a credential can be asked for while a node global is being built '
                 '(beginGlobal), from a node instance, or from a self-driven '
-                "source's beginEndpoint - this call has none of those"
+                "source's beginEndpoint - this call has none of those",
+                'no_node',
             )
 
         arguments = {'type': type, 'scopes': scopes, 'node': node}

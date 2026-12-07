@@ -858,10 +858,17 @@ class NodeServer:
 CREDENTIAL_GET: str
 
 class CredentialRefused(RuntimeError):
-    """The server did not serve a credential; the message is the server's own sentence."""
+    """The server did not serve a credential; the message is the server's own sentence.
+
+    ``code`` is the refusal in a word, for a node that branches on why: the
+    sentence is for a person and may be reworded, the code is what code tests.
+    """
+
+    code: str
+    def __init__(self, message: str, code: str = ...) -> None: ...
 
 class CredentialUnavailable(CredentialRefused):
-    """The request could not be made: no node to ask for, or the channel failed."""
+    """The request could not be made: ``no_node`` to ask for, or ``no_channel``."""
 
 class Credential(Mapping[str, Any]):
     """What the server served: a read-only mapping, with ``fields`` and ``type`` as attributes too."""
