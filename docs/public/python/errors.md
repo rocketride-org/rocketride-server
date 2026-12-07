@@ -1,5 +1,6 @@
 ---
 title: Error Handling
+description: "What the RocketRide Python SDK raises, when it raises it, and how to catch each error so a failed pipeline run does not go unnoticed."
 sidebar_position: 9
 ---
 

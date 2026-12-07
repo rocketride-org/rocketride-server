@@ -1,5 +1,6 @@
 ---
 title: WebSocket protocol
+description: "The RocketRide engine's native WebSocket protocol: connection, message format, lanes by MIME type, keepalive and timeouts, for debugging or custom clients."
 sidebar_label: WebSocket
 ---
 

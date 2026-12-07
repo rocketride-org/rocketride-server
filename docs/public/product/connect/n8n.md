@@ -1,5 +1,6 @@
 ---
 title: n8n
+description: "Connect RocketRide and n8n in both directions: trigger n8n workflows from a pipeline or agent tool, and call a RocketRide pipeline from an n8n workflow."
 sidebar_position: 4
 ---
 

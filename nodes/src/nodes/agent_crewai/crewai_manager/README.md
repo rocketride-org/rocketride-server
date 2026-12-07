@@ -1,5 +1,6 @@
 ---
 title: CrewAI Manager
+description: "A CrewAI manager node: it delegates a task to connected CrewAI subagents, assembles a crew, and combines their outputs, and it can be called as a tool."
 date: 2026-03-02
 sidebar_position: 4
 ---

@@ -1,5 +1,6 @@
 ---
 title: Webhook
+description: "Webhook source node: an HTTP POST endpoint that accepts files or data from external tools and scripts and starts the pipeline on each request."
 date: 2026-04-09
 sidebar_position: 1
 ---
@@ -18,7 +19,44 @@ After the pipeline starts, the Project Log displays the webhook URL and public a
 
 | Lane in | Lane out                                  | Description                         |
 | ------- | ----------------------------------------- | ----------------------------------- |
-| -       | `data`, `text`, `audio`, `video`, `image` | Data received from the HTTP request |
+| -       | `tags`, `text`, `json`, `audio`, `video`, `image`, `questions` | Data received from the HTTP request, on the lane that matches its content type |
+
+## Example
+
+A webhook that sends each incoming question to an LLM and returns the answer. The
+[Webhook Pipeline](/examples/webhook-pipeline) walkthrough runs this end to end,
+including the request you send to the endpoint.
+
+```json
+{
+  "project_id": "webhook-example",
+  "source": "source_1",
+  "components": [
+    { "id": "source_1", "provider": "webhook", "config": {} },
+    {
+      "id": "llm_1",
+      "provider": "llm_openai",
+      "config": { "profile": "openai-4o-mini", "apikey": "${ROCKETRIDE_OPENAI_API_KEY}" },
+      "input": [{ "lane": "questions", "from": "source_1" }]
+    },
+    {
+      "id": "target_1",
+      "provider": "response_answers",
+      "config": {},
+      "input": [{ "lane": "answers", "from": "llm_1" }]
+    }
+  ]
+}
+```
+
+## Choosing between the webhook sources
+
+| You want | Use |
+| -------- | --- |
+| Another program to POST files or data | **Webhook** (this page) |
+| People to type questions in a browser | [Chat](/nodes/webhook/chat) |
+| People to drop files in a browser | [Drag & Drop](/nodes/webhook/dropper) |
+| A client to call tools directly, with no data lanes | [Tools](/nodes/webhook/tools) |
 
 ## Configuration
 

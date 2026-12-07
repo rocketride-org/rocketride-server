@@ -1,5 +1,6 @@
 ---
 title: Glossary
+description: "Definitions of the terms used across the RocketRide docs, including pipeline, component, provider, data lane, agent, tool, engine and task."
 ---
 
 # Glossary
