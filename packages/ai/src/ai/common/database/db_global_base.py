@@ -57,6 +57,8 @@ the reflected schema. A connection belongs to one pipe's instance
 reflect the schema, and closes it when the reflection is done.
 """
 
+import contextlib
+import os
 import re
 import threading
 
@@ -471,7 +473,13 @@ class DatabaseGlobalBase(IGlobalBase, ABC):
 
         Surfaces driver/provider error messages verbatim so the user can see
         exactly what went wrong (wrong password, unreachable host, etc.).
+
+        The probe's engine is disposed of when the probe ends, and so are the
+        certificate and key files it wrote for the driver (the paths a node
+        records in ``_pem_files``), whether the probe passed or failed.
         """
+        engine = None
+        written = len(self.__dict__.get('_pem_files', ()))
         try:
             # Step 1: the connection params, read exactly as beginGlobal reads them
             raw = self.config
@@ -493,6 +501,15 @@ class DatabaseGlobalBase(IGlobalBase, ABC):
         except Exception as e:
             warning(self._format_db_error(e))
             return
+        finally:
+            # Step 3: the probe's engine and the files it wrote end with it; a client key is never left on disk
+            if engine is not None:
+                engine.dispose()
+            files = self.__dict__.get('_pem_files') or []
+            for path in files[written:]:
+                with contextlib.suppress(OSError):
+                    os.remove(path)
+            del files[written:]
 
     def _create_engine(self, url: str, **kwargs: Any) -> Engine:
         """Return an engine for ``url`` that pools no connection.

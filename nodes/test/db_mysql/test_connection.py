@@ -68,7 +68,8 @@ def _node(module, server, logical_type='db_mysql', failure=None):
     class _Global(module.IGlobal):
         def _create_engine(self, url, **kwargs):
             self.recorded = kwargs
-            return _Engine(url, failure)
+            self.created = _Engine(url, failure)
+            return self.created
 
         @property
         def server(self):
@@ -262,6 +263,31 @@ def test_a_failed_start_disposes_of_its_engine_and_removes_its_files(module, roo
 
     assert len(written) == 2 and not any(os.path.exists(path) for path in written), 'the key is not left on disk'
     assert node.engine is None and '_pem_files' not in node.__dict__
+
+
+def test_a_probe_disposes_of_its_engine_and_removes_its_files(module, root_ca, monkeypatch):
+    from rocketlib.testing.credentials import StandInServer
+
+    cert, key = _certificate('writer', ca=False)
+    unreachable = ConnectionRefusedError('the database cannot be reached')
+    node = _node(module, StandInServer({'mysql': _fields(root_ca, sslcert=cert, sslkey=key)}), failure=unreachable)
+    warned = []
+    monkeypatch.setattr(importlib.import_module('ai.common.database.db_global_base'), 'warning', warned.append)
+    written = []
+    pem_file = node._pem_file
+
+    def recorded(pem):
+        written.append(pem_file(pem))
+        return written[-1]
+
+    node._pem_file = recorded
+
+    node.validateConfig()
+
+    assert warned, 'the failed probe is reported'
+    assert node.created.disposed, 'the probe engine is disposed of'
+    assert len(written) == 2 and not any(os.path.exists(path) for path in written), 'the key is not left on disk'
+    assert not node.__dict__.get('_pem_files')
 
 
 def test_a_connection_with_no_tls_mode_connects_without_tls(module, root_ca):
