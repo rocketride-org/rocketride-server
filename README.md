@@ -88,7 +88,7 @@ For Cursor, follow [Connect a Client](https://docs.rocketride.ai/connect/mcp/htt
 | **Multi-Agent Workflows**         | The native `agent_rocketride` agent plans, calls tools and hands tasks to other agents. CrewAI, LangChain, LlamaIndex and Deep Agents run as nodes next to it when you already use them.                                                                                                    |
 | **Coding Agent Ready**            | RocketRide auto-detects your coding agent: Claude, Cursor, and more. Build, modify, and deploy agents through natural language.                                                                                                  |
 | **High-Performance C++ Runtime**  | Native multithreading purpose-built for the throughput demands of AI and data workloads. No bottlenecks, no compromises for production scale.                                                                                        |
-| **Rocket Builder**                | Drag, connect, and configure nodes visually, no boilerplate. Real-time observability tracks token usage, LLM calls, latency, and execution. Agents are saved as portable `.pipe` JSON, version-controllable, shareable, and runnable anywhere. |
+| **Rocket Builder**                | Drag, connect, and configure nodes visually, no boilerplate. Real-time observability tracks token usage, LLM calls, latency, and execution. Pipelines are portable `.pipe` JSON, version-controllable, shareable, and runnable anywhere. |
 | **Zero Dependency Headaches**     | Python environments, C++ toolchains, Java/Tika, and all node dependencies managed automatically. Clone, build, run, no manual setup.                                                                                                |
 | **One-Click Deploy**              | Run on Docker, on-prem, or [RocketRide Cloud](https://cloud.rocketride.ai/). Production-ready architecture from day one, not retrofitted from a demo.                                                                               |
 
@@ -188,7 +188,7 @@ _Whether you build web apps, integrate APIs, or run backend services, you alread
 
 1. **Run it locally.** Follow the [Quick Start](#quick-start) and pick **Local** when asked. That's the whole install.
 
-2. **Start from a tested agent.** [`examples/agent-templates/support-triage.pipe`](examples/agent-templates/support-triage.pipe) is a manager agent that reads a support ticket and hands it to a billing or a technical specialist agent, all on Claude. Put your key in the environment as `ROCKETRIDE_ANTHROPIC_KEY`; the agent's `.pipe` file reads it from there, so the key never goes in the file.
+2. **Start from a tested agent.** [`examples/agent-templates/support-triage.pipe`](examples/agent-templates/support-triage.pipe) is a manager agent that reads a support ticket and hands it to a billing or a technical specialist agent, all on Claude. Put your key in the environment as `ROCKETRIDE_ANTHROPIC_KEY`; the pipeline reads it from there, so it never goes in the file.
 
    The template's `apikey` line is for engines that read a model key from the pipeline. Where the engine takes the key from a connection instead, delete that line and choose a connection for the `llm_1` node in Settings > Agent Connections.
 
@@ -232,7 +232,7 @@ _Whether you build web apps, integrate APIs, or run backend services, you alread
 
 **Next steps, one at a time:**
 
-- **Add a model.** Drop an `llm_*` node between the source and the response and add one API key. Same file, now with an LLM in the loop.
+- **Add a model.** Drop an `llm_*` node between the source and the response and add one API key. Same pipeline, now with an LLM in the loop.
 - **Search by meaning.** [`examples/rag-pipeline.pipe`](examples/rag-pipeline.pipe) is the standard "ask questions about my documents" pattern. Needs one LLM key and a vector database ([Qdrant](https://qdrant.tech/) can run locally).
 - **Give it tools.** An **agent** node is an LLM allowed to call other nodes in a loop until it's done. [`examples/agent-workflow.pipe`](examples/agent-workflow.pipe) shows the shape.
 
@@ -254,7 +254,7 @@ _Whether you build web apps, integrate APIs, or run backend services, you alread
 
 ## How an agent is built
 
-1. Every agent lives in a `.pipe` file: the agent node, its model, memory and tools, and how they are wired, as plain JSON. Write it by hand, have your coding agent write it over MCP, or edit it on the canvas in the IDE extension.
+1. You build an agent as a pipeline: a `.pipe` file that holds the agent node, its model, memory and tools, and how they are wired, as plain JSON. Write it by hand, have your coding agent write it over MCP, or edit it on the canvas in the IDE extension.
 
 2. Every `.pipe` file begins with a source node: _webhook_, _chat_, or _dropper_. For examples and guides on building agents, see the [documentation](https://docs.rocketride.ai/).
 
@@ -266,7 +266,7 @@ _Whether you build web apps, integrate APIs, or run backend services, you alread
 
 4. Run it from the canvas with the ▶ button on the source node, or from the `Connection Manager`.
 
-5. Deploy your agents - pick the path that fits:
+5. Deploy the pipeline - pick the path that fits:
 
    - **Docker** - Download the RocketRide server image and create a container. Requires [Docker](https://docs.docker.com/get-docker/) to be installed.
 
@@ -284,11 +284,11 @@ _Whether you build web apps, integrate APIs, or run backend services, you alread
 
    - **RocketRide Cloud** - Skip the setup and ship straight to [managed hosting](https://cloud.rocketride.ai/). Same portable `.pipe` file, zero infrastructure to run, from prototype to production. [Get started](https://cloud.rocketride.ai/)
 
-6. Run your agents as standalone processes or call them from your existing [Python](https://docs.rocketride.ai/clients/python) and [TypeScript/JS](https://docs.rocketride.ai/clients/typescript) applications utilizing our SDK.
+6. Run your pipelines as standalone processes or call them from your existing [Python](https://docs.rocketride.ai/clients/python) and [TypeScript/JS](https://docs.rocketride.ai/clients/typescript) applications utilizing our SDK.
 
 ## Observability
 
-Select a running agent for in-depth analytics. Trace call trees, token usage, memory consumption, and more to tune your agents before scaling and deploying. Find the models and tools that fit your task best.
+Select a running pipeline for in-depth analytics. Trace call trees, token usage, memory consumption, and more to tune your agents before scaling and deploying. Find the models and tools that fit your task best.
 
 <p align="center">
   <img src="docs/public/assets/tracing.gif" alt="Agent observability and tracing">
@@ -407,7 +407,7 @@ Docker, on-premises, or a local process in your IDE. Full control, full data res
 </tr>
 <tr>
 <td valign="top" align="left"><strong>Runs anywhere</strong><br/><br/>Docker, on-premises, bare metal, or local. Scale out to a cluster with the Helm chart when you need to.</td>
-<td valign="top" align="left"><strong>The same C++ engine</strong><br/><br/>Identical multithreaded runtime and execution semantics as Cloud. Move an agent between them anytime.</td>
+<td valign="top" align="left"><strong>The same C++ engine</strong><br/><br/>Identical multithreaded runtime and execution semantics as Cloud. Move a pipeline between them anytime.</td>
 </tr>
 </table>
 
