@@ -96,17 +96,20 @@ def test_the_test_connection_lists_the_tenant_and_database_the_test_node_names()
     assert 'secretFields' not in connection
 
 
-def test_the_node_source_reads_no_key_no_server_and_no_environment():
-    """No config, environment or file read of a key or a server anywhere in the node's code."""
+def test_the_node_reads_its_key_and_server_from_the_connection_alone():
+    """The key and the address come from the fetched connection: never from the node's config, the environment or a file."""
     source = '\n'.join(path.read_text(encoding='utf-8') for path in sorted(NODE.glob('*.py')))
 
     for read in (
-        r"""\[\s*['"](apikey|token|password|host|port|ssl)['"]\s*\]""",
-        r"""\.get\(\s*['"](apikey|token|password|host|port|ssl)['"]""",
+        # the node's own config, which is where the key and the server used to live
+        r"""config\s*\[\s*['"](apikey|token|password|host|port|ssl)['"]""",
+        r"""config\.get\(\s*['"](apikey|token|password|host|port|ssl)['"]""",
         r'os\.environ|getenv|ROCKETRIDE_CHROMA',
         r'\bopen\(',
     ):
         assert not re.search(read, source), read
+    # What it does read them from
+    assert re.search(r'creds\.fields|fields\s*=\s*creds\.fields', source)
     assert not (NODE / 'mode.py').exists()
 
 

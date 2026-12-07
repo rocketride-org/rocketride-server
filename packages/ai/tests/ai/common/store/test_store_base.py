@@ -482,10 +482,14 @@ class _ClosingStore(_FakeStore):
 
 
 class _ConnectedGlobal(StoreGlobalBase):
-    """A converted store node: one client per caller, its collection chosen per call."""
+    """A converted store node: one client per caller, built from the connection the server serves."""
 
     serverName = 'qdrant'
     CREDENTIAL_TYPE = 'qdrant'
+
+    # The engine's base makes ``server`` a read-only property built from the
+    # control's config; naming it here lets the test put its stand-in there
+    server = None
 
     def __init__(self, store=None):
         self.built = 0
@@ -591,6 +595,8 @@ def test_a_node_that_names_no_type_fetches_nothing_and_opens_on_no_client():
 
     g.store_for(_call(g))
 
+    # No client of the base's, and the store was opened on none: nothing was fetched,
+    # which is what a node whose secret is a configuration field expects
     assert g.client is None
     assert g.opened_on is None
-    assert not hasattr(g, 'server')
+    assert g.opened is True
