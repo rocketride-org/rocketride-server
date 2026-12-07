@@ -45,11 +45,11 @@
   <a href="https://github.com/rocketride-org/rocketride-server/blob/develop/LICENSE"><img src="https://img.shields.io/badge/License-MIT-41b6e6" alt="MIT License"></a>
 </p>
 
-<img src="docs/public/assets/pipeline-example.png" alt="Build and run agents and the steps they use inside your IDE" width="100%">
+<img src="docs/public/assets/agent-example.png" alt="Build and run AI agents inside your IDE: an agent with memory, tools and a second agent on the canvas" width="100%">
 
 _Wire agents to the models, tools and data steps they use, run them, and trace each step, right where you write code._
 
-<img src="docs/public/assets/sdk-example.png" alt="Call RocketRide from Python or TypeScript with the SDK" width="100%">
+<img src="docs/public/assets/sdk-agent-example.png" alt="Call an agent from Python or TypeScript with the SDK" width="100%">
 
 _Call your agents from any Python or TypeScript app with a few lines of code, no infrastructure glue required._
 
@@ -188,7 +188,7 @@ _Whether you build web apps, integrate APIs, or run backend services, you alread
 
 1. **Run it locally.** Follow the [Quick Start](#quick-start) and pick **Local** when asked. That's the whole install.
 
-2. **Start from a tested agent.** [`examples/agent-templates/support-triage.pipe`](examples/agent-templates/support-triage.pipe) is a manager agent that reads a support ticket and hands it to a billing or a technical specialist agent, all on Claude. Put your key in the environment as `ROCKETRIDE_ANTHROPIC_KEY`; the pipeline reads it from there, so it never goes in the file.
+2. **Start from a tested agent.** [`examples/agent-templates/support-triage.pipe`](examples/agent-templates/support-triage.pipe) is a manager agent that reads a support ticket and hands it to a billing or a technical specialist agent, all on Claude. Put your key in the environment as `ROCKETRIDE_ANTHROPIC_KEY`; the agent's `.pipe` file reads it from there, so the key never goes in the file.
 
    The template's `apikey` line is for engines that read a model key from the pipeline. Where the engine takes the key from a connection instead, delete that line and choose a connection for the `llm_1` node in Settings > Agent Connections.
 
@@ -232,7 +232,7 @@ _Whether you build web apps, integrate APIs, or run backend services, you alread
 
 **Next steps, one at a time:**
 
-- **Add a model.** Drop an `llm_*` node between the source and the response and add one API key. Same pipeline, now with an LLM in the loop.
+- **Add a model.** Drop an `llm_*` node between the source and the response and add one API key. Same file, now with an LLM in the loop.
 - **Search by meaning.** [`examples/rag-pipeline.pipe`](examples/rag-pipeline.pipe) is the standard "ask questions about my documents" pattern. Needs one LLM key and a vector database ([Qdrant](https://qdrant.tech/) can run locally).
 - **Give it tools.** An **agent** node is an LLM allowed to call other nodes in a loop until it's done. [`examples/agent-workflow.pipe`](examples/agent-workflow.pipe) shows the shape.
 
@@ -241,7 +241,7 @@ _Whether you build web apps, integrate APIs, or run backend services, you alread
 
 | Term | What it means here |
 | :-- | :-- |
-| **Pipeline** | A request handler built from steps, saved as a `.pipe` JSON file |
+| **Pipeline (`.pipe`)** | The JSON file that defines an agent or a workflow: its nodes and how they are wired |
 | **Node** | One step. Providers (OpenAI, Anthropic…), tools (GitHub, Slack…), stores, parsers |
 | **Embedding** | Turning text into a list of numbers so "similar meaning" becomes "nearby numbers" |
 | **Vector database** | A store that finds records by meaning instead of exact match |
@@ -252,21 +252,21 @@ _Whether you build web apps, integrate APIs, or run backend services, you alread
 
 </details>
 
-## Building Your First Pipe
+## How an agent is built
 
-1. All pipelines are recognized with the `*.pipe` format. Each pipeline and its configuration are JSON objects: write them by hand, have your coding agent write them over MCP, or edit them on the canvas in the IDE extension.
+1. Every agent lives in a `.pipe` file: the agent node, its model, memory and tools, and how they are wired, as plain JSON. Write it by hand, have your coding agent write it over MCP, or edit it on the canvas in the IDE extension.
 
-2. All pipelines begin with a source node: _webhook_, _chat_, or _dropper_. For specific usage, examples, and inspiration on how to build pipelines, check out our [guides and documentation](https://docs.rocketride.ai/).
+2. Every `.pipe` file begins with a source node: _webhook_, _chat_, or _dropper_. For examples and guides on building agents, see the [documentation](https://docs.rocketride.ai/).
 
-3. Connect input lanes and output lanes by type to properly wire your pipeline. Some nodes like agents or LLMs can be invoked as tools for use by a parent node as shown below:
+3. Connect input and output lanes by type. An agent gets its model, memory and tools through its own connections, and one agent can call another as a tool. Below, a Discord bot feeds an agent that has memory and Google Sheets, Mem0, Slack and Gmail tools, and hands work to a second agent with its own tools through the Pipeline Tool:
 
    <p align="center">
-     <img src="docs/public/assets/first_pipe.gif" alt="Pipeline canvas example" width="100%">
+     <img src="docs/public/assets/agent-canvas.png" alt="Canvas: a Discord agent with memory and tools that hands work to a second agent" width="100%">
    </p>
 
-4. You can run a pipeline from the canvas by pressing the ▶ button on the source node or from the `Connection Manager` directly.
+4. Run it from the canvas with the ▶ button on the source node, or from the `Connection Manager`.
 
-5. Deploy your pipelines - pick the path that fits:
+5. Deploy your agents - pick the path that fits:
 
    - **Docker** - Download the RocketRide server image and create a container. Requires [Docker](https://docs.docker.com/get-docker/) to be installed.
 
@@ -282,16 +282,16 @@ _Whether you build web apps, integrate APIs, or run backend services, you alread
 
    - **Local Deployment** - Download your preferred runtime as a standalone process from the **Deploy** page in the `Connection Manager`.
 
-   - **RocketRide Cloud** - Skip the setup and ship straight to [managed hosting](https://cloud.rocketride.ai/). Same portable pipeline JSON, zero infrastructure to run, from prototype to production. [Get started](https://cloud.rocketride.ai/)
+   - **RocketRide Cloud** - Skip the setup and ship straight to [managed hosting](https://cloud.rocketride.ai/). Same portable `.pipe` file, zero infrastructure to run, from prototype to production. [Get started](https://cloud.rocketride.ai/)
 
-6. Run your pipelines as standalone processes or integrate them into your existing [Python](https://docs.rocketride.ai/clients/python) and [TypeScript/JS](https://docs.rocketride.ai/clients/typescript) applications utilizing our SDK.
+6. Run your agents as standalone processes or call them from your existing [Python](https://docs.rocketride.ai/clients/python) and [TypeScript/JS](https://docs.rocketride.ai/clients/typescript) applications utilizing our SDK.
 
 ## Observability
 
-Selecting running pipelines allows for in-depth analytics. Trace call trees, token usage, memory consumption, and more to optimize your pipelines before scaling and deploying. Find the models, agents, and tools best fit for your task.
+Select a running agent for in-depth analytics. Trace call trees, token usage, memory consumption, and more to tune your agents before scaling and deploying. Find the models and tools that fit your task best.
 
 <p align="center">
-  <img src="docs/public/assets/tracing.gif" alt="Pipeline observability and tracing">
+  <img src="docs/public/assets/tracing.gif" alt="Agent observability and tracing">
 </p>
 
 ## Documentation
@@ -354,11 +354,11 @@ _Let us handle the infrastructure, or own every layer._
 
 <div align="center">
 
-### Run pipelines, not infrastructure.
+### Run agents, not infrastructure.
 
 <p>
 <strong>With RocketRide Cloud, offload the complex, heavy lifting of production AI.</strong><br/>
-Build your pipeline once, in the same portable <code>.pipe</code> format, and we run it, scale it, and keep it fast. No servers, no ops, no rewrite from prototype to production.
+Build your agent once, in the same portable <code>.pipe</code> format, and we run it, scale it, and keep it fast. No servers, no ops, no rewrite from prototype to production.
 </p>
 
 </div>
@@ -366,7 +366,7 @@ Build your pipeline once, in the same portable <code>.pipe</code> format, and we
 <table>
 <tr>
 <td width="50%" valign="top" align="left"><strong>A fraction of the cost</strong><br/><br/>Our model server runs your AI workloads far more efficiently, so you pay a fraction of what standard hosting costs.</td>
-<td width="50%" valign="top" align="left"><strong>Collaborate as a team</strong><br/><br/>Work together on shared pipelines. Your whole team builds, runs, and iterates in one place.</td>
+<td width="50%" valign="top" align="left"><strong>Collaborate as a team</strong><br/><br/>Work together on shared agents. Your whole team builds, runs, and iterates in one place.</td>
 </tr>
 <tr>
 <td valign="top" align="left"><strong>No-hassle infra</strong><br/><br/>We handle everything: servers, scaling, upgrades, uptime. Nothing to provision, nothing to operate.</td>
@@ -376,7 +376,7 @@ Build your pipeline once, in the same portable <code>.pipe</code> format, and we
 
 <br/>
 
-Connecting takes two lines. Same portable pipeline JSON, now hosted for you:
+Connecting takes two lines. The same `.pipe` file, now hosted for you:
 
 ```bash
 ROCKETRIDE_URI=https://api.rocketride.ai
@@ -407,7 +407,7 @@ Docker, on-premises, or a local process in your IDE. Full control, full data res
 </tr>
 <tr>
 <td valign="top" align="left"><strong>Runs anywhere</strong><br/><br/>Docker, on-premises, bare metal, or local. Scale out to a cluster with the Helm chart when you need to.</td>
-<td valign="top" align="left"><strong>The same C++ engine</strong><br/><br/>Identical multithreaded runtime and execution semantics as Cloud. Move a pipeline between them anytime.</td>
+<td valign="top" align="left"><strong>The same C++ engine</strong><br/><br/>Identical multithreaded runtime and execution semantics as Cloud. Move an agent between them anytime.</td>
 </tr>
 </table>
 
@@ -424,7 +424,7 @@ ROCKETRIDE_APIKEY=rr_local
   <a href="#quick-start"><strong>Quick Start</strong></a> &nbsp;&nbsp;·&nbsp;&nbsp; <a href="https://docs.rocketride.ai/operate/self-hosting">Read the On-Prem docs</a>
 </p>
 
-<p align="center">Ready to ship? Deploy your pipeline on <a href="https://cloud.rocketride.ai/">RocketRide Cloud</a>, or run on-prem, free.</p>
+<p align="center">Ready to ship? Deploy your agent on <a href="https://cloud.rocketride.ai/">RocketRide Cloud</a>, or run on-prem, free.</p>
 
 ## Contributors
 
