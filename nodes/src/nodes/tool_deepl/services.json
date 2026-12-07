@@ -47,7 +47,7 @@
 	//
 	"description": [
 		"Exposes DeepL translation and AI rephrasing as agent tools. Translates text into a target language or rewrites it in a chosen style or tone via the DeepL API, returning the result plus the detected source language.",
-		"The API key is the node's DeepL connection's (Agent Connections), which the egress proxy writes into each request. The connection's region picks the API: Pro (api.deepl.com) or Free (api-free.deepl.com); a DeepL API Free key, ending :fx, needs a connection of the Free region."
+		"The API key is the node's DeepL connection's (Agent Connections): the node fetches its key when the pipeline starts. The connection's region picks the API: Pro (api.deepl.com) or Free (api-free.deepl.com); a DeepL API Free key, ending :fx, needs a connection of the Free region."
 	],
 	"lanes": {},
 	//
@@ -121,7 +121,7 @@
 	//		api-free.deepl.com). The node's config names none and holds no key,
 	//		and the node no longer picks the host from the key: each level (a
 	//		person, a team, the workspace) chooses a connection for the node, and
-	//		the egress proxy writes its key into each request to its region.
+	//		the node fetches its key when the pipeline starts.
 	//
 	"credentials": { "type": "deepl" },
 	//
