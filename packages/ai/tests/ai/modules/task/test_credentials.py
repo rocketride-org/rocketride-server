@@ -374,10 +374,10 @@ def test_a_block_declaring_a_type_of_its_own_is_read_for_its_type_and_scopes_onl
     )
 
 
-def test_a_type_the_proxy_cannot_serve_is_refused_saying_why():
-    types = CredentialTypes(refused={'qdrant': 'Credential type qdrant needs the aws-sigv4 signer'})
+def test_a_type_the_server_cannot_read_is_refused_saying_why():
+    types = CredentialTypes(refused={'qdrant': 'Credential type qdrant names a field twice'})
 
-    with pytest.raises(ValueError, match='cannot serve: .*aws-sigv4'):
+    with pytest.raises(ValueError, match='cannot read: .*names a field twice'):
         credential_decl(SERVICE, SCHEMA, types)
 
 
@@ -393,7 +393,7 @@ def _breaking(**changes: Any) -> Dict[str, Any]:
     'service, error',
     [
         ({'credentials': [BLOCK, BLOCK]}, 'at most one credential'),
-        (_breaking(type='nosuch'), 'no credential type the egress proxy knows'),
+        (_breaking(type='nosuch'), 'no credential type the server knows'),
         (_breaking(type='Qdrant'), 'lowercase'),
         (_breaking(scopes=['Read.All']), 'lowercase'),
         (_breaking(scopes=[{'field': 'access', 'map': {'readonly': ['Bad-Name'], 'write': []}}]), 'lowercase'),

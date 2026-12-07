@@ -191,14 +191,9 @@ def test_an_aws_pipe_names_a_custom_url_ahead_of_the_public_endpoint():
 
 
 def test_the_custom_url_warning_steers_to_an_interface_endpoint_the_connection_takes():
-    # R357: the warning never steers into a refusal. An S3 interface endpoint's bucket host is taken as an
-    # S3 connection's endpoint now (AwsSigV4.check_origin, Proxy's b4b21ce24f), so the warning names it as
-    # the endpoint to choose, with no "not taken yet" clause
-    from ai.egress.signers.aws_sigv4 import AwsSigV4
-
+    # The warning never steers into a refusal: an S3 interface endpoint's bucket host is an S3 connection's
+    # endpoint, so the warning names it as the endpoint to choose, with no "not taken yet" clause
     url = 'https://bucket.vpce-0123-abcd.s3.us-east-1.vpce.amazonaws.com'
-    AwsSigV4().check_origin(url, {})
-
     config = _saved('aws', {'region': 'us-east-1', 'url': url, 'accessKey': 'k', 'secretKey': 's'}, ['b/*'])
     result, _ = _convert('aws', config)
     (message,) = [m for m in _messages(result.warnings) if 'this pipe sent its requests to' in m]

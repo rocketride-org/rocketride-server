@@ -38,7 +38,7 @@ block beside ``properties``, which references a shared credential type
 or declares a type only that node uses: the same block with the type's own
 members (``label``, ``properties``, ``origin``, ``auth`` ...) beside
 ``type`` and ``scopes``. The engine is the one parser of a type; this module
-reads only the block's ``type``, which must be one the egress proxy serves
+reads only the block's ``type``, which must be one the server knows
 (``ai.egress.credential_types``), and ``scopes``: fixed names, field values
 (a collection) and field maps (the names listed for an enum field's current
 value). Fixed names and map values are short names and travel in the label;
@@ -302,7 +302,7 @@ class CredentialDecl:
     What a node's service says of its credential: the type it references or declares, and what it asks of it.
 
     Attributes:
-        type: The credential type: one the egress proxy serves.
+        type: The credential type: one the server knows.
         scopes: Fixed names, field values and field maps, in declaration order.
         rule: What the type's scopes field takes, which every target the
             node's config names must fit; None when the type has no scopes
@@ -482,8 +482,8 @@ def credential_decl(
 
     Raises:
         ValueError: The block breaks a rule: not one object (a node has at
-            most one credential), a type the egress proxy does not serve
-            (with the reason, for a declared type it cannot), a name that
+            most one credential), a type the server does not know (with
+            the reason, for a declared type it cannot read), a name that
             cannot travel in a label, a fixed name or map value the type's
             scopes field does not take (rule 3), a scope field on a type
             with no scopes field (its targets could never be allowed), or a
@@ -502,15 +502,15 @@ def credential_decl(
     if not isinstance(block, Mapping):
         raise ValueError(f'"{CREDENTIALS_BLOCK}" is one object (a node has at most one credential)')
 
-    # Step 2: the type, which the egress proxy must serve, and what its
+    # Step 2: the type, which the server must know, and what its
     # scopes field takes: each fixed name and map value is checked against it
     kind = _short_name(block.get('type'), f'"{CREDENTIALS_BLOCK}.type"')
     table = types if types is not None else credential_types()
     if kind not in table:
         refusal = table.refusal(kind)
         if refusal is not None:
-            raise ValueError(f'"{CREDENTIALS_BLOCK}.type" is {kind!r}, which the egress proxy cannot serve: {refusal}')
-        raise ValueError(f'"{CREDENTIALS_BLOCK}.type" is {kind!r}, which is no credential type the egress proxy knows')
+            raise ValueError(f'"{CREDENTIALS_BLOCK}.type" is {kind!r}, which the server cannot read: {refusal}')
+        raise ValueError(f'"{CREDENTIALS_BLOCK}.type" is {kind!r}, which is no credential type the server knows')
     rule = scope_rule((schemas if schemas is not None else load_credential_types()).get(kind), kind)
 
     # Step 3: the scopes, each a fixed name, a field value or a field map.
