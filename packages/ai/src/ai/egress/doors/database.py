@@ -4417,7 +4417,7 @@ class DatabaseBackend:
             event.listen(self._engine, 'connect', self._on_sqlite_connect)
             event.listen(self._engine, 'begin', _sqlite_begin)
         else:
-            # PostgreSQL: a connection reading backslashes as escapes is never used (the injection), each node
+            # PostgreSQL: a connection reading backslashes as escapes is never used (a quoting mismatch), each node
             # statement's cursor reads raw text, every statement is armed at its gate and its flag kept,
             # and a connection's gate closes with it
             event.listen(self._engine, 'connect', self._on_pg_connect)
@@ -7765,7 +7765,7 @@ class DatabaseBackend:
 
     def _on_pg_connect(self, dbapi_connection: Any, connection_record: Any) -> None:
         """
-        A new PostgreSQL connection: refused unless its session reads '...' with backslash literal (the injection).
+        A new PostgreSQL connection: refused unless its session reads '...' with backslash literal (a quoting mismatch otherwise).
 
         Its server_version_num is kept (no round trip: psycopg2 holds it from
         the connect), and, the first time this process meets the target's

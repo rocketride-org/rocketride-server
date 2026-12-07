@@ -3116,11 +3116,11 @@ def test_a_bare_begin_through_execute_takes_the_bindings_transaction_slot(handle
         _call(one, 'execute', sql='ROLLBACK')
 
 
-# ---- The injection: a session reading backslashes as escapes ------------------
+# ---- A session reading backslashes as escapes ------------------
 
 #: With the role's default off, psycopg2 quoted it as E'\'', ... and the pinned SET LOCAL made the
 #: server read \' as a quote, so current_user ran.
-INJECTION_VALUE = "\\', current_user AS injected --"
+QUOTED_VALUE = "\\', current_user AS other --"
 
 
 @pytest.mark.parametrize('op', ['read', 'execute', 'cursor_open'])
@@ -3128,13 +3128,13 @@ def test_a_session_reading_backslashes_as_escapes_is_never_used(pg_read_only, op
     conn = _PgConn(rows=[(1,)])
     conn.status = 'off'
     with pytest.raises(DoorRefusal, match='standard_conforming_strings is off'):
-        _postgres_backend(conn).call(op, {'sql': 'SELECT $1 AS a', 'params': [INJECTION_VALUE]}, None)
+        _postgres_backend(conn).call(op, {'sql': 'SELECT $1 AS a', 'params': [QUOTED_VALUE]}, None)
     assert conn.options == [] and conn.mogrified == []
     # The mutation pair: a session that reads them literally sends the value as one value
     conn = _PgConn(rows=[(1,)])
     backend = _postgres_backend(conn)
-    body = backend.call(op, {'sql': 'SELECT $1 AS a', 'params': [INJECTION_VALUE]}, None)[0]
-    assert conn.params[-1] == {'p1': INJECTION_VALUE}
+    body = backend.call(op, {'sql': 'SELECT $1 AS a', 'params': [QUOTED_VALUE]}, None)[0]
+    assert conn.params[-1] == {'p1': QUOTED_VALUE}
     if op == 'cursor_open':
         backend._cursor_close({'cursorId': body['cursorId']})
 
@@ -4652,7 +4652,7 @@ def test_a_json_value_with_a_key_twice_or_a_long_number_streams_and_reads_as_dev
 @pytest.mark.parametrize(
     ('family', 'text'),
     [
-        # Two hostile texts of 1,000,000 elements, a size at which the test runs in
+        # Two worst-case texts of 1,000,000 elements, a size at which the test runs in
         # seconds: the bound is per text byte, so the scale does not change what it shows. Each has a short id:
         # pytest puts the test's id in the environment (PYTEST_CURRENT_TEST), and Windows refuses a variable past
         # 32,767 characters, so a text as its own id errors there before the test runs
@@ -4660,10 +4660,10 @@ def test_a_json_value_with_a_key_twice_or_a_long_number_streams_and_reads_as_dev
         pytest.param('jsonb', '[' + '[],' * 1_000_000 + '9' * 4001 + ']', id='jsonb-1e6-lists-then-4001-digits'),
     ],
 )
-def test_a_hostile_json_value_is_written_in_memory_bounded_by_its_text(family, text):
+def test_a_worst_case_json_value_is_written_in_memory_bounded_by_its_text(family, text):
     # Failing first: these forced json.loads of the whole text, many times its size in Python lists;
     # written as it streams, the peak stays within a few times the text
-    plan = database._Plan(family, lambda value, cursor: pytest.fail('the caster parsed the hostile value'))
+    plan = database._Plan(family, lambda value, cursor: pytest.fail('the caster parsed the worst-case value'))
     tracemalloc.start()
     try:
         written = plan.json(text, len(text) + 16, None)
@@ -5949,7 +5949,7 @@ def live_pg_admin():
         admin.close()
 
 
-#: A tenant's hostile role defaults for every setting the door pins (as on PostgreSQL 18.3):
+#: A tenant's role defaults set against every setting the door pins (as on PostgreSQL 18.3):
 #: under sql_standard or postgres_verbose psycopg2 read '-1 day 02:03:04' as +1 day.
 HOSTILE_ROLE_DEFAULTS = {
     'IntervalStyle': 'sql_standard',
@@ -5965,7 +5965,7 @@ PINNED_PROBE = (
 )
 
 
-def test_live_hostile_role_defaults_never_change_what_the_door_reads_or_whether_it_writes(live_pg_admin):
+def test_live_role_defaults_against_the_pins_never_change_what_the_door_reads_or_whether_it_writes(live_pg_admin):
     admin, dsn = live_pg_admin
 
     def session(key):
@@ -5982,21 +5982,21 @@ def test_live_hostile_role_defaults_never_change_what_the_door_reads_or_whether_
             for name, value in HOSTILE_ROLE_DEFAULTS.items():
                 cur.execute(f'ALTER ROLE CURRENT_USER SET {name} = %s', (value,))
         # A new session inherits every one of them; the door's pins win in each of its transactions
-        hostile = session('live:pin-hostile')
+        defaulted = session('live:pin-defaults')
         try:
-            assert _call(hostile, 'read', sql=PINNED_PROBE)['rows'] == expected
+            assert _call(defaulted, 'read', sql=PINNED_PROBE)['rows'] == expected
             row = expected[0]
             assert decode_value(row['f']) == 0.1 and str(decode_value(row['d'])) == '2024-03-04'
             # psycopg2's timedelta, as the codec writes it (its text): minus one day plus 2:03:04, never +1 day
             assert decode_value(row['i']) == '-1 day, 2:03:04'
             assert decode_value(row['b']) == b'\xde\xad\xbe\xef'
             # A unit of execute writes whatever default_transaction_read_only says (it opens read-write)
-            _call(hostile, 'execute', sql='CREATE TEMP TABLE rr_pin_written AS SELECT 1 AS a')
+            _call(defaulted, 'execute', sql='CREATE TEMP TABLE rr_pin_written AS SELECT 1 AS a')
             # The mutation pair: the node's own SQL cannot change a pinned setting either
             with pytest.raises(StatementError):
-                _call(hostile, 'execute', sql='SET IntervalStyle = sql_standard')
+                _call(defaulted, 'execute', sql='SET IntervalStyle = sql_standard')
         finally:
-            hostile.close()
+            defaulted.close()
     finally:
         with admin.cursor() as cur:
             for name in HOSTILE_ROLE_DEFAULTS:
@@ -6024,22 +6024,22 @@ def _dsn_with_option(dsn, option):
 def test_live_postgres_a_role_default_off_injects_nothing(live_pg_admin):
     # Failing first, on PG 18.6: with the role's standard_conforming_strings off by default, psycopg2 quoted the value
     # as E'\'', ... at the connect and current_user ran. The door connects with it on (or refuses the session).
-    # What the injection needs is a session reporting off from its connect (psycopg2 reads it then, never again);
+    # What a quoting mismatch needs is a session reporting off from its connect (psycopg2 reads it then, never again);
     # a role default and a startup setting give the session exactly that, so the door's own URL carries the setting
     # (-c standard_conforming_strings=off) and the shared role is never ALTERed
     _, dsn = live_pg_admin
     url = _dsn_with_option(dsn, '-c standard_conforming_strings=off')
     backend = DatabaseBackend(
-        Target(key='live:injection', kind='org', owner_id='o', org_id='o', dialect='postgresql', url=url)
+        Target(key='live:quoting', kind='org', owner_id='o', org_id='o', dialect='postgresql', url=url)
     )
     try:
         try:
-            rows = _call(backend, 'read', sql='SELECT $1 AS a', params=[INJECTION_VALUE])['rows']
+            rows = _call(backend, 'read', sql='SELECT $1 AS a', params=[QUOTED_VALUE])['rows']
         except DoorRefusal as refused:
             # The session reports off from its connect: it is never used
             assert 'standard_conforming_strings is off' in str(refused)
         else:
-            assert rows == [{'a': INJECTION_VALUE}]
+            assert rows == [{'a': QUOTED_VALUE}]
     finally:
         backend.close()
 

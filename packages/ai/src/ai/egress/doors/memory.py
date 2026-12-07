@@ -65,7 +65,7 @@ The rules (all of them):
    keeps its place ahead of every later request sharing its org or its
    person, so its own party's small rows never overtake it; it never holds
    back a request that shares neither and fits, so one identity's large
-   row never stalls another tenant's rows. The pipeline's owner is no such
+   row never stalls another caller's rows. The pipeline's owner is no such
    party: a published pipeline is called from many orgs, and its
    owner's cap still bounds what it holds. Nor is a holder that holds bytes
    already ever held back: it is mid-statement, and finishing frees what it

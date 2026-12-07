@@ -33,7 +33,7 @@ inet_server_port()).
 
 One large ``collect()`` value is decoded in Python. At 1M and 4M elements the
 process's peak growth stays under 512 MiB, the operation ends within its
-timeout plus 10 s, and another tenant's reads stay under 2.5 s.
+timeout plus 10 s, and another caller's reads stay under 2.5 s.
 
 Live: ``RR_AUDIT_GRAPH_DSN_A`` and ``RR_AUDIT_GRAPH_DSN_B`` (two tenants' AGE
 databases on one server, NOSUPERUSER roles with the provisioner's grants, a
@@ -106,7 +106,7 @@ def _peak() -> int:
 
 @pytest.mark.parametrize('count', [1_000_000, 4_000_000])
 def test_one_large_collect_is_bounded_in_memory_and_time_and_never_stalls_another_tenant(count):
-    """Peak under 512 MiB, the operation ends within its timeout + 10 s, another tenant's worst read under 2.5 s."""
+    """Peak under 512 MiB, the operation ends within its timeout + 10 s, another caller's worst read under 2.5 s."""
     a, b = _door('RR_AUDIT_GRAPH_DSN_A'), _door('RR_AUDIT_GRAPH_DSN_B')
     b.call('query', {'cypher': 'RETURN 1', 'graph': 'g_audit'}, None)
     latencies, done = [], threading.Event()
@@ -150,7 +150,7 @@ def test_one_large_collect_is_bounded_in_memory_and_time_and_never_stalls_anothe
     assert outcome == 'answered' or shaped_refusal, f'collect({count}) of plain values was not answered: {outcome}'
     assert grew < 512 * 2**20, f'one collect() of {count} grew the server process {grew / 2**20:.0f} MiB'
     assert took < timeout + 10, f'the operation ran {took:.0f}s against its {timeout}s timeout'
-    assert worst < 2.5, f"another tenant's read waited {worst:.1f}s"
+    assert worst < 2.5, f"another caller's read waited {worst:.1f}s"
 
 
 def test_an_annotated_value_over_one_mib_is_refused_in_words_before_it_is_parsed():

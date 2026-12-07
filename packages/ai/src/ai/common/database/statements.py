@@ -1647,7 +1647,7 @@ def one_wire_statement(
     tokens; a bound array of millions of strings is that many). Every
     :data:`WIRE_YIELD_TOKENS` tokens it gives up the interpreter to any
     other thread waiting for it and looks at ``deadline``: a long check takes
-    its own operation's time, never another tenant's, and none is refused
+    its own operation's time, never another caller's, and none is refused
     for its length.
 
     Args:
@@ -3021,7 +3021,7 @@ def _changes_bounds(statement: Statement) -> Optional[str]:
     account = _changes_account(statement)
     if account is not None:
         return account
-    # Step 1b: the server's default of a bound setting is every later session's (the injection:
+    # Step 1b: the server's default of a bound setting is every later session's (a quoting mismatch:
     # standard_conforming_strings off by default makes psycopg2 quote for the other lexing)
     if first == 'alter' and statement.word(1) in _ALTER_DEFAULTS:
         return _alters_bound_default(statement)
@@ -3166,7 +3166,7 @@ def _call_refusal(sql: str, tokens: Iterable[Tuple[int, int, int]], nested: bool
 
 
 #: Whether set_config whose first argument is not one plain string literal is refused on every path: its setting
-#: could be a bound one the door cannot read (the standard_conforming_strings injection). A loss only for a dynamic
+#: could be a bound one the door cannot read (a standard_conforming_strings mismatch). A loss only for a dynamic
 #: setting name; a later decision may reverse it: then False, and only a literal naming a bound setting is
 #: refused (a dynamic name then reaches the server, where a bound one is still overridden by the door's SET LOCAL
 #: pins in every transaction and refused at the connect if it outlives one).

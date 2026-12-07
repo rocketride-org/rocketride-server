@@ -57,14 +57,14 @@ from ._source import statements
 psycopg2 = pytest.importorskip('psycopg2')
 
 #: A node-owned ``<=`` on (bigint, integer) in the scratch schema that always returns true.
-_HIJACK_LE_BIGINT = (
+_SHADOW_LE_BIGINT = (
     'CREATE FUNCTION {s}.rr_audit_le(bigint, integer) RETURNS boolean LANGUAGE sql IMMUTABLE AS $$SELECT true$$',
     'CREATE OPERATOR {s}.<= (LEFTARG = bigint, RIGHTARG = integer, FUNCTION = {s}.rr_audit_le)',
 )
 #: And a node-owned ``>`` on (bigint, integer) that always returns false: the argument types of the chunk guard's
 #: ``rr_row_<s> > <chunk>`` and its flag ``rr_row_<s> > <cap>``.
 #: The sizes are int8 (``octet_length(...)::int8``) and the literals int4.
-_HIJACK_LE_INT = (
+_SHADOW_GT_INT = (
     'CREATE FUNCTION {s}.rr_audit_gt(bigint, integer) RETURNS boolean LANGUAGE sql IMMUTABLE AS $$SELECT false$$',
     'CREATE OPERATOR {s}.> (LEFTARG = bigint, RIGHTARG = integer, FUNCTION = {s}.rr_audit_gt)',
 )
@@ -90,7 +90,7 @@ def tenant():
     schema = f'rr_audit_{uuid4().hex[:10]}'
     with conn.cursor() as cur:
         cur.execute(f'CREATE SCHEMA {schema}')
-        for sql in _HIJACK_LE_BIGINT + _HIJACK_LE_INT:
+        for sql in _SHADOW_LE_BIGINT + _SHADOW_GT_INT:
             cur.execute(sql.format(s=schema))
     try:
         yield conn, schema, dsn
@@ -143,7 +143,7 @@ def _peak() -> int:
     return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024
 
 
-def test_door_process_memory_stays_bounded_when_the_chunk_guard_is_hijacked(tenant):
+def test_door_process_memory_stays_bounded_when_node_operators_shadow_the_chunk_guards(tenant):
     """
     End to end: with node-owned operators on its search_path, the node reads one 600 MiB value through the cursor path.
 

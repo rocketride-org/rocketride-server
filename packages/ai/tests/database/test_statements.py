@@ -475,7 +475,7 @@ def test_dml_where_current_of_with_returning_is_sent_as_written(sql):
     assert row_route(parse_statement(sql.replace('CURRENT OF c', 'a = 2'))) == ROWS_RETURNING
 
 
-# ==== The injection: the settings that change how a literal is lexed ===========================================
+# ==== The settings that change how a literal is lexed ==========================================================
 
 
 @pytest.mark.parametrize('name', ['standard_conforming_strings', 'backslash_quote', 'escape_string_warning'])
@@ -785,7 +785,7 @@ def test_a_bound_list_of_numbers_is_stood_in_for_by_one_element_and_others_are_k
     values = {'p1': big, 'p2': [[1.5, 2.5], [3.5, 4.5]], 'p3': ['a', "b'; DROP TABLE t; --"], 'p4': 'x', 'p5': (1, 2)}
     checked = wire_check_values(values)
     assert checked['p1'] == [0] and checked['p2'] == [[1.5]] and checked['p5'] == (1,)
-    # The pair: strings (in a list or alone) are never stood in for, so a hostile one is still read on the wire
+    # The pair: strings (in a list or alone) are never stood in for, so any one is still read on the wire
     assert checked['p3'] == values['p3'] and checked['p4'] == 'x'
     assert wire_check_values([big, None, True])[0] == [0] and wire_check_values(None) is None
     assert wire_check_values([[], [None, True]]) == [[], [None]]
@@ -939,7 +939,7 @@ def test_a_returning_column_named_like_the_guards_columns_never_meets_them():
     assert len(row) > len('rr_row_') + 8 and len(total) > len('rr_total_') + 8
 
 
-# ==== The driver's text (the bind injection) =====================================
+# ==== The driver's text (a bind name inside a literal) ===========================
 
 
 @pytest.mark.parametrize('name, sql, params, postgres, sqlite, sqlite_values', BINDS, ids=[case[0] for case in BINDS])
@@ -1380,8 +1380,8 @@ def test_live_postgres_refuses_what_the_scanner_finds_unterminated(live_postgres
             cur.execute(sql)
 
 
-def test_live_postgres_runs_the_injection_as_one_statement(live_postgres):
-    # The injection through driver_sql: the payload is one value, the temp table is never made
+def test_live_postgres_runs_a_bind_name_in_a_literal_as_one_value(live_postgres):
+    # Through driver_sql: the payload is one value, the temp table is never made
     _, conn = live_postgres
     statement = parse_statement("SELECT ':b1' AS a, $1 AS b")
     text, values = driver_sql(statement, [PAYLOAD], 'postgresql')
