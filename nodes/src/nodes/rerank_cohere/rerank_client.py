@@ -129,7 +129,7 @@ class RerankClient:
 
         # The node calls the SDK synchronously only, so it builds the sync client alone
         self._http_client = httpx.Client(timeout=REQUEST_TIMEOUT)
-        self._client = CohereClient(api_key=apikey, httpx_client=self._http_client)
+        self._client = CohereClient(api_key=apikey, base_url='https://api.cohere.com', httpx_client=self._http_client)
 
     def close(self) -> None:
         """Close the httpx client the SDK sends through."""

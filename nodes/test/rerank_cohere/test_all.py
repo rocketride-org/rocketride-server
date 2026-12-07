@@ -304,7 +304,9 @@ class TestRerankClient:
         """The SDK gets the connection's key and an httpx client with Cohere's own timeout."""
         with patch.object(_rerank_client_mod, 'CohereClient') as mock_client_cls:
             client = RerankClient('rerank_cohere', {}, _KEY)
-        mock_client_cls.assert_called_once_with(api_key=_KEY, httpx_client=client._http_client)
+        mock_client_cls.assert_called_once_with(
+            api_key=_KEY, base_url='https://api.cohere.com', httpx_client=client._http_client
+        )
         assert client._http_client.timeout.read == _rerank_client_mod.REQUEST_TIMEOUT
         client.close()
         assert client._http_client.is_closed
