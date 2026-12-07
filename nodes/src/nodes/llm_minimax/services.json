@@ -84,6 +84,22 @@
 	//		connection's (see "credentials"), not the node's.
 	//
 	"propertyDefinitions": {
+		"llm_minimax.apikey": {
+			"base": "llm.cloud.apikey",
+			"title": "API key",
+			"description": "The key the provider issued for this connection.",
+			"required": true
+		},
+		"llm_minimax.region": {
+			"type": "string",
+			"title": "Region",
+			"description": "Which MiniMax API the key belongs to: International (api.minimax.io) or China mainland (api.minimaxi.com).",
+			"enum": [
+				["global", "International"],
+				["china", "China (mainland)"]
+			],
+			"default": "global"
+		},
 		"llm_minimax.customModel": {
 			"param": true,
 			"tool": false,
@@ -213,14 +229,18 @@
 	],
 	//
 	// Optional:
-	//		The connection this node reaches MiniMax with: a keyring connection
-	//		of the shared "minimax" type (core/services.credentials.json), which
-	//		holds the API key and its region (International, api.minimax.io, or
-	//		China, api.minimaxi.com). The node's config names none and holds no
-	//		key: each level (a person, a team, the workspace) chooses a connection
-	//		for the node, and the node fetches its key when the pipeline starts.
+	//		The fields of this node's MiniMax connection: its API key and the
+	//		region whose API the key belongs to. They are this node's own
+	//		fields, defined above; the API key is written on the shared LLM API
+	//		key definition. The node reads them with
+	//		self.server.credentials('minimax') when the pipeline starts.
 	//
-	"credentials": { "type": "minimax" },
+	"credentials": {
+		"type": "minimax",
+		"label": "MiniMax",
+		"description": "The MiniMax API, with an API key.",
+		"properties": ["llm_minimax.apikey", "llm_minimax.region"]
+	},
 	//
 	// Optional:
 	//		Test configuration for automated node testing. "profiles" lists
