@@ -49,9 +49,9 @@ class IGlobal(IGlobalBase):
 
         bag = self.IEndpoint.endpoint.bag
 
-        # The node's GMI Cloud connection; an empty endpoint host is the serverless API
+        # The node's GMI Cloud connection; an empty or blank endpoint host is the serverless API
         creds = self.server.credentials('gmi')
-        deployment = creds.fields.get('deployment') or 'api'
+        deployment = (creds.fields.get('deployment') or '').strip() or 'api'
 
         self._chat = Chat(self.config.node.provider, self.config, bag, creds.fields['apikey'], deployment)
 

@@ -33,16 +33,6 @@ _CONFIG = {'model': 'deepseek-ai/DeepSeek-V3-0324'}
 _KEY = 'sk-test-connection-key'  # gitleaks:allow
 
 
-class _Client:
-    """The SDK client a recorded ``ChatOpenAI`` holds: records its close."""
-
-    def __init__(self):
-        self.closed = False
-
-    def close(self):
-        self.closed = True
-
-
 class _ChatOpenAI:
     """Stand-in for LangChain's ``ChatOpenAI``: records what it was built with."""
 
@@ -50,7 +40,6 @@ class _ChatOpenAI:
 
     def __init__(self, **kwargs):
         self.kwargs = kwargs
-        self.root_client = _Client()
         _ChatOpenAI.built.append(self)
 
 
@@ -77,7 +66,19 @@ def test_the_key_is_fetched_once_reaches_the_client_and_the_client_is_closed_at_
     assert server.fetches == [(_TYPE, ())], 'one fetch, in beginGlobal'
     assert llm.kwargs['api_key'] == _KEY
     assert llm.kwargs['base_url'] == 'https://my-deployment.gmi-serving.com/v1'
-    assert llm.root_client.closed, 'endGlobal closed the client'
+    assert llm.kwargs['http_client'].is_closed, 'endGlobal closed the client'
+
+
+@pytest.mark.parametrize('deployment', ['', '   '])
+def test_an_empty_or_blank_deployment_is_the_serverless_api(monkeypatch, deployment):
+    server = StandInServer({_TYPE: {'apikey': _KEY, 'deployment': deployment}})
+    node = _node(monkeypatch, server)
+
+    node.beginGlobal()
+    (llm,) = _ChatOpenAI.built
+    node.endGlobal()
+
+    assert llm.kwargs['base_url'] == 'https://api.gmi-serving.com/v1'
 
 
 def test_a_refused_fetch_fails_begin_global(monkeypatch):
