@@ -6,6 +6,8 @@ RocketRide is an open source AI meta-harness with an enterprise-grade runtime bu
 
 Use RocketRide when building AI pipelines (document processing, RAG, agents, data integration) or when building apps on the RocketRide platform (React UIs on the platform shell, often embedding pipelines).
 
+To build an agent, write a pipeline that wires an `agent_rocketride` node to exactly one LLM node, one `memory_internal` node and any tool nodes. CrewAI, LangChain, LlamaIndex and Deep Agents agents are nodes too (they take an LLM and tools, no memory), and one agent can call another agent as a tool. ROCKETRIDE_PIPELINES.md, section "Control Connections & Invoke", has the wiring rules; tested agents to start from are in https://github.com/rocketride-org/rocketride-server/tree/develop/examples/agent-templates.
+
 ## Documentation
 
 Full docs: `.rocketride/docs/`
