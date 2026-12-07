@@ -32,7 +32,7 @@ from typing import Any, Dict
 
 from ai.common.chat import ChatBase, UNBOUND_MODEL
 from langchain_openai import ChatOpenAI
-from openai import OpenAI, APIError, AuthenticationError, RateLimitError, APIConnectionError
+from openai import OpenAI, APIError, AuthenticationError, DefaultHttpxClient, RateLimitError, APIConnectionError
 
 
 class _ResponsesChatOpenAI(ChatOpenAI):
@@ -49,9 +49,12 @@ class _ResponsesChatOpenAI(ChatOpenAI):
 
 class Chat(ChatBase):
     """
-        Create an OpenAI chat bot.
+    Create an OpenAI chat bot.
 
-    One ``ChatOpenAI`` and one raw ``OpenAI`` client, both built from the    connection's key; the model, its output window and the temperature are the    call's (``call_kwargs``), so one chat serves every model.
+    One ``ChatOpenAI`` and one raw ``OpenAI`` client, both built from the
+    connection's key on the chat's own HTTP client; the model, its output
+    window and the temperature are the call's (``call_kwargs``), so one chat
+    serves every model.
     """
 
     # Reasoning-capable models route through the OpenAI Responses API so we can
@@ -74,16 +77,18 @@ class Chat(ChatBase):
         # Init the base
         super().__init__(provider, connConfig, bag)
 
+        # The chat's own HTTP client, closed by close(): without one LangChain hands every
+        # chat on the same URL one shared client.
+        self._http_client = DefaultHttpxClient()
+
         # Raw client for the Responses API path (reasoning models), and the
         # LangChain object every other request binds its values onto
-        self._raw_client = OpenAI(api_key=apikey)
-        self._llm = ChatOpenAI(model=UNBOUND_MODEL, api_key=apikey)
+        self._raw_client = OpenAI(api_key=apikey, http_client=self._http_client)
+        self._llm = ChatOpenAI(model=UNBOUND_MODEL, api_key=apikey, http_client=self._http_client, openai_proxy=None)
 
     def close(self) -> None:
-        """Close the OpenAI clients the chat opened."""
-        for client in (self._raw_client, getattr(self._llm, 'root_client', None)):
-            if client is not None:
-                client.close()
+        """Close the chat's own HTTP client, which every client of the chat sends through."""
+        self._http_client.close()
 
     def call_kwargs(self) -> Dict[str, Any]:
         """
@@ -105,10 +110,10 @@ class Chat(ChatBase):
         Reasoning models take turns on the Responses API, stateless
         (store=False), so their encrypted reasoning rides back in the
         conversation between tool calls. One client serves every reasoning
-        model: it is built from the same key and kept in the keyed
-        cache, and the turn binds the call's model and output window
-        (``call_kwargs``; the Responses payload takes ``max_completion_tokens``
-        as its ``max_output_tokens``).
+        model: it is built from the same key on the chat's own HTTP client
+        (closed by ``close``) and kept in the keyed cache, and the turn binds
+        the call's model and output window (``call_kwargs``; the Responses
+        payload takes ``max_completion_tokens`` as its ``max_output_tokens``).
         """
         if not self.call.reasoning:
             return self._llm
@@ -121,6 +126,8 @@ class Chat(ChatBase):
                 reasoning={'summary': 'auto'},
                 include=['reasoning.encrypted_content'],
                 store=False,
+                http_client=self._http_client,
+                openai_proxy=None,
             )
 
         return self._keyed_handle('responses_turn', build)
