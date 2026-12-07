@@ -8,6 +8,7 @@ import os
 import shutil
 import sys
 import tempfile
+import unicodedata
 import time
 from pathlib import Path
 from typing import Callable, Optional
@@ -1135,7 +1136,12 @@ class FilesystemStore(IStore):
         Returns:
             The path of its lock file (the lock folder is created when missing).
         """
-        relative = full_path.relative_to(self._root_path).as_posix()
+        # The key is the path folded to one spelling (Unicode NFC, then case-folded): on a case-insensitive volume
+        # (Windows, macOS by default) 'a.json' and 'A.JSON' are one file, and the resolved path keeps the caller's
+        # spelling for a file that does not exist yet (and on macOS for one that does), so unfolded keys would give
+        # one file two locks. Folding on a case-sensitive volume only makes two files share a lock: they wait for
+        # each other, and nothing is lost
+        relative = unicodedata.normalize('NFC', full_path.relative_to(self._root_path).as_posix()).casefold()
         folder = self._root_path / _LOCK_DIR
         folder.mkdir(exist_ok=True)
         return folder / f'{hashlib.sha256(relative.encode("utf-8")).hexdigest()}.lock'

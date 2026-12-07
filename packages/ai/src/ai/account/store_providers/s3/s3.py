@@ -51,6 +51,14 @@ except ImportError:  # pragma: no cover - boto3 not installed; S3 is unusable an
 TRANSIENT_ERRORS: tuple = (ConnectionError, TimeoutError) + _BOTO_TRANSIENT
 
 
+class _Attempts:
+    """What one call of a conditional put knows across its retries: whether an earlier attempt may have landed."""
+
+    def __init__(self) -> None:
+        """No attempt has failed in transit yet."""
+        self.maybe_landed = False
+
+
 class S3Store(IStore):
     """
     AWS S3 storage implementation.
@@ -329,12 +337,6 @@ class S3Store(IStore):
                 ) from e
             raise StorageError(f'Failed to write file {filename} to S3: {e}') from e
 
-    @retry(
-        stop=stop_after_attempt(STORE_MAX_RETRY_ATTEMPTS),
-        wait=wait_exponential(multiplier=1, min=1),
-        retry=retry_if_exception_type(TRANSIENT_ERRORS + (_ConditionalConflictError,)),
-        reraise=True,
-    )
     async def write_bytes_if_absent(self, filename: str, data: bytes) -> bool:
         """
         Create an object holding ``data`` only when none has the key, atomically.
@@ -347,12 +349,29 @@ class S3Store(IStore):
         the write) is retried, as the S3 API says to. An S3-compatible endpoint
         holds the guarantee only when it implements conditional writes.
 
+        A transient failure is retried, and the attempt that failed may have
+        landed: a 412 to a LATER attempt of this same call is then read back
+        (``_retried_own_write``), and exactly this call's bytes in place are
+        this call's create. A 412 to the first attempt is always another
+        writer's object, whatever it holds: of two callers with equal bytes,
+        one creates and the other gets False.
+
         Returns:
             True when this call created the object; False when one was already there.
 
         Raises:
             StorageError: If the write fails for any other reason.
         """
+        return await self._write_bytes_if_absent(filename, data, _Attempts())
+
+    @retry(
+        stop=stop_after_attempt(STORE_MAX_RETRY_ATTEMPTS),
+        wait=wait_exponential(multiplier=1, min=1),
+        retry=retry_if_exception_type(TRANSIENT_ERRORS + (_ConditionalConflictError,)),
+        reraise=True,
+    )
+    async def _write_bytes_if_absent(self, filename: str, data: bytes, attempts: '_Attempts') -> bool:
+        """One attempt of ``write_bytes_if_absent`` (the retry runs it again with the same ``attempts`` note)."""
         try:
             # 1. The conditional put: S3 itself decides between racing writers
             client = self._get_client()
@@ -362,12 +381,15 @@ class S3Store(IStore):
                     client.put_object, Bucket=self._bucket, Key=key, Body=bytes(data), IfNoneMatch='*'
                 )
             except Exception as e:
-                # 2. 412: an object has the key and is left as it is; 409: try again
+                # 2. 412: an object has the key and is left as it is, unless an earlier attempt of THIS call may
+                #    have put it there; 409: try again; a transport failure: try again, noting it may have landed
                 status, code = self._error_status(e)
                 if status == 412 or code == 'PreconditionFailed':
-                    return False
+                    return attempts.maybe_landed and await self._retried_own_write(key, data) is not None
                 if status == 409 or code == 'ConditionalRequestConflict':
                     raise self._ConditionalConflictError(f'Conditional write of {filename} conflicted') from e
+                if isinstance(e, TRANSIENT_ERRORS):
+                    attempts.maybe_landed = True
                 raise
             return True
 
@@ -379,12 +401,6 @@ class S3Store(IStore):
         except Exception as e:
             raise StorageError(f'Failed to create file {filename} in S3: {e}') from e
 
-    @retry(
-        stop=stop_after_attempt(STORE_MAX_RETRY_ATTEMPTS),
-        wait=wait_exponential(multiplier=1, min=1),
-        retry=retry_if_exception_type(TRANSIENT_ERRORS + (_ConditionalConflictError,)),
-        reraise=True,
-    )
     async def write_object_if_version(self, filename: str, data: bytes, expected_version: str) -> str:
         """
         Replace the object with ``data`` only while its ETag is ``expected_version``; an absent key is a mismatch.
@@ -396,11 +412,13 @@ class S3Store(IStore):
         ``write_file_atomic`` there is no existence check first and no
         recreate. A 409 ConditionalRequestConflict is retried, as the S3 API
         says to. A transient failure is retried like this store's other
-        writes: when the first attempt had landed, the retry finds the new ETag
-        and answers a mismatch, never an overwrite (``FileStore`` then reads
-        the object back and takes exactly its own bytes as the write done). An
-        S3-compatible endpoint holds the guarantee only when it implements
-        conditional writes.
+        writes, and the attempt that failed may have landed: the retry then
+        finds the new ETag and is refused. Only then, a 412 to a LATER attempt
+        of this same call, is the object read back (``_retried_own_write``):
+        exactly this call's bytes in place are this call's write, and their
+        ETag is answered. A 412 to the first attempt is always a mismatch,
+        whatever the object holds. An S3-compatible endpoint holds the
+        guarantee only when it implements conditional writes.
 
         Returns:
             The new ETag, without its quotes (as ``read_file_with_metadata`` answers it).
@@ -409,6 +427,18 @@ class S3Store(IStore):
             VersionMismatchError: If the key is absent or at another ETag; nothing was written.
             StorageError: If the write fails for any other reason.
         """
+        return await self._write_object_if_version(filename, data, expected_version, _Attempts())
+
+    @retry(
+        stop=stop_after_attempt(STORE_MAX_RETRY_ATTEMPTS),
+        wait=wait_exponential(multiplier=1, min=1),
+        retry=retry_if_exception_type(TRANSIENT_ERRORS + (_ConditionalConflictError,)),
+        reraise=True,
+    )
+    async def _write_object_if_version(
+        self, filename: str, data: bytes, expected_version: str, attempts: '_Attempts'
+    ) -> str:
+        """One attempt of ``write_object_if_version`` (the retry runs it again with the same ``attempts`` note)."""
         try:
             # 1. The conditional put: S3 itself decides between racing writers
             client = self._get_client()
@@ -422,10 +452,18 @@ class S3Store(IStore):
                 # From S3's parsed answer only (status and code), never from the message text, which can hold a
                 # key that merely contains '404' (the text match _is_no_such_key_error falls back to)
                 status, code = self._error_status(e)
-                if status in (404, 412) or code in ('PreconditionFailed', 'NoSuchKey', 'NotFound'):
+                if status == 412 or code == 'PreconditionFailed':
+                    # An earlier attempt of THIS call that failed in transit may have landed: its bytes are its write
+                    own = await self._retried_own_write(key, data) if attempts.maybe_landed else None
+                    if own is not None:
+                        return own
+                    raise VersionMismatchError(filename=filename, expected_version=expected_version) from e
+                if status == 404 or code in ('NoSuchKey', 'NotFound'):
                     raise VersionMismatchError(filename=filename, expected_version=expected_version) from e
                 if status == 409 or code == 'ConditionalRequestConflict':
                     raise self._ConditionalConflictError(f'Conditional write of {filename} conflicted') from e
+                if isinstance(e, TRANSIENT_ERRORS):
+                    attempts.maybe_landed = True
                 raise
             return str(response.get('ETag', '')).strip('"')
 
@@ -436,6 +474,27 @@ class S3Store(IStore):
             raise
         except Exception as e:
             raise StorageError(f'Failed to write file {filename} to S3: {e}') from e
+
+    async def _retried_own_write(self, key: str, data: bytes) -> Optional[str]:
+        """
+        After a refused retry of a conditional put: the object's ETag when it holds exactly ``data``, else None.
+
+        Called only when an earlier attempt of the same call failed in transit
+        (``_Attempts.maybe_landed``) and a later one was refused with 412: that
+        refusal may be over this call's own first attempt. The object holding
+        exactly the bytes this call sent is this call's write. A failed read is
+        None (the refusal stands).
+        """
+        try:
+
+            def _read() -> tuple:
+                response = self._get_client().get_object(Bucket=self._bucket, Key=key)
+                return response['Body'].read(), str(response.get('ETag', '')).strip('"')
+
+            stored, etag = await asyncio.to_thread(_read)
+        except Exception:
+            return None
+        return etag if stored == bytes(data) else None
 
     @staticmethod
     def _error_status(e: Exception) -> tuple:

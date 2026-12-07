@@ -29,6 +29,7 @@ from unittest.mock import MagicMock, Mock
 
 import pytest
 
+from ai.account.file_store import FileStore
 from ai.account.models import RequestContext
 from ai.account.store import Store, StorageError, StorageNotFoundError
 from ai.account.store_providers.s3 import S3Store
@@ -199,6 +200,96 @@ async def test_s3_conditional_write_over_another_etag_or_no_object_is_a_mismatch
     with pytest.raises(VersionMismatchError):
         await s3_store.write_object_if_version('f.json', b'{}', 'old')
     assert s3_mock.put_object.call_count == 1, 'no second, unconditional put'
+
+
+@pytest.fixture
+def instant_retries(monkeypatch):
+    """Tenacity's backoff without its waits."""
+
+    async def instant_sleep(seconds):
+        pass
+
+    monkeypatch.setattr(asyncio, 'sleep', instant_sleep)
+
+
+def _stored(data: bytes, etag: str = '"landed"') -> dict:
+    """A get_object answer holding ``data``."""
+    return {'Body': Mock(read=Mock(return_value=data)), 'ETag': etag}
+
+
+@pytest.mark.asyncio
+async def test_s3_a_412_to_a_retry_after_a_lost_answer_over_this_calls_own_bytes_is_its_write(
+    s3_store, s3_mock, instant_retries
+):
+    """The first attempt landed but its answer was lost; the retry is refused over it: those exact bytes are the write."""
+    s3_mock.put_object.side_effect = [ConnectionError('reset'), _s3_client_error(412, 'PreconditionFailed')]
+    s3_mock.get_object.return_value = _stored(b'{"n": 2}')
+    assert await s3_store.write_object_if_version('f.json', b'{"n": 2}', 'old') == 'landed'
+
+    s3_mock.put_object.side_effect = [ConnectionError('reset'), _s3_client_error(412, 'PreconditionFailed')]
+    assert await s3_store.write_bytes_if_absent('f.json', b'{"n": 2}') is True
+
+
+@pytest.mark.asyncio
+async def test_s3_a_412_to_a_first_attempt_is_a_mismatch_even_over_equal_bytes_and_other_bytes_after_a_retry_too(
+    s3_store, s3_mock, instant_retries
+):
+    """No attempt failed in transit: equal bytes there are another writer's. After one did, only exact bytes count."""
+    from ai.account.store import VersionMismatchError
+
+    s3_mock.get_object.return_value = _stored(b'{"n": 2}')
+    s3_mock.put_object.side_effect = _s3_client_error(412, 'PreconditionFailed')
+    with pytest.raises(VersionMismatchError):
+        await s3_store.write_object_if_version('f.json', b'{"n": 2}', 'old')
+    assert await s3_store.write_bytes_if_absent('f.json', b'{"n": 2}') is False
+    s3_mock.get_object.assert_not_called()
+
+    s3_mock.get_object.return_value = _stored(b'{"n": 3}')
+    s3_mock.put_object.side_effect = [ConnectionError('reset'), _s3_client_error(412, 'PreconditionFailed')]
+    with pytest.raises(VersionMismatchError):
+        await s3_store.write_object_if_version('f.json', b'{"n": 2}', 'old')
+
+
+def _azure_file_store(azure_store):
+    """A FileStore over the Azure store and its mocked SDK."""
+    return FileStore(Store(azure_store), 'user-1', RequestContext.internal('test'))
+
+
+@pytest.mark.asyncio
+async def test_azure_two_creates_of_the_same_bytes_give_one_success_and_one_mismatch(azure_store, azure_mocks):
+    """The blob already there holds equal bytes: the second create is still refused (a create-once claim)."""
+    import json
+
+    from ai.account.store import VersionMismatchError
+
+    _, mock_blob = azure_mocks
+    payload = json.dumps({'rev': 'same'}, indent=2).encode('utf-8')
+    mock_blob.upload_blob.side_effect = [None, Exception('BlobAlreadyExists')]
+    mock_blob.download_blob.return_value = SimpleNamespace(
+        readall=lambda: payload, properties=SimpleNamespace(etag='"e1"')
+    )
+    fs = _azure_file_store(azure_store)
+
+    assert (await fs.put_json_with_version('m.json', {'rev': 'same'}, if_version=None))[1] == 'e1'
+    with pytest.raises(VersionMismatchError):
+        await fs.put_json_with_version('m.json', {'rev': 'same'}, if_version=None)
+
+
+@pytest.mark.asyncio
+async def test_azure_a_stale_version_write_of_the_same_bytes_is_a_mismatch(azure_store, azure_mocks):
+    import json
+
+    from ai.account.store import VersionMismatchError
+
+    _, mock_blob = azure_mocks
+    payload = json.dumps({'n': 2}, indent=2).encode('utf-8')
+    mock_blob.upload_blob.side_effect = Exception('ConditionNotMet')
+    mock_blob.download_blob.return_value = SimpleNamespace(
+        readall=lambda: payload, properties=SimpleNamespace(etag='"e2"')
+    )
+
+    with pytest.raises(VersionMismatchError):
+        await _azure_file_store(azure_store).put_json('m.json', {'n': 2}, if_version='e1')
 
 
 @pytest.mark.asyncio

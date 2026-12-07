@@ -1297,10 +1297,10 @@ class FileStore:
         Raises:
             VersionMismatchError: The condition did not hold (the file is at
                 another version, absent when a version was given, or present
-                when None was) and the file does not hold exactly these bytes;
-                nothing was written. It names ``path`` and no version. A
-                refusal over exactly these bytes (a retried request whose
-                first attempt landed) is the write done.
+                when None was); nothing was written. It names ``path`` and no
+                version. It holds even when the file already holds exactly
+                these bytes: a create is a create-once claim, and a version
+                is the caller's view, not the content's.
             StorageError: If the value is not serialisable, exceeds
                 MAX_CHUNK_SIZE, the path is open for writing here, or the
                 write fails.
@@ -1328,53 +1328,39 @@ class FileStore:
                 await self._store.write_object(full_path, payload)
                 return len(payload), None
             if if_version is None:
+                # A refusal is final here: the create is a create-once claim, so of two callers with the same bytes
+                # exactly one succeeds (a backend that retries its own request settles that itself, S3's)
                 if not await self._store.write_bytes_if_absent(full_path, payload):
-                    # A backend that retried a create whose first attempt landed finds its own bytes there
-                    # (S3 after a lost answer): exactly these bytes are this write done, not another writer's file
-                    landed = await self._holding(full_path, payload)
-                    if landed is None:
-                        raise VersionMismatchError(path)
-                    return len(payload), landed or None
-                landed = await self._holding(full_path, payload)
-                return len(payload), landed or None
+                    raise VersionMismatchError(path)
+                return len(payload), await self._version_of(full_path, payload)
             if not isinstance(if_version, str) or not if_version:
                 raise StorageError(f'A JSON write condition is a version string or None, not {if_version!r}: {path}')
             try:
                 version = await self._store.write_object_if_version(full_path, payload, if_version)
             except VersionMismatchError:
-                # As for the create: a retried write whose first attempt landed is refused over its own bytes
-                landed = await self._holding(full_path, payload)
-                if landed is None:
-                    # The backend's error names the physical path and the stored version: the caller gets neither
-                    raise VersionMismatchError(path) from None
-                return len(payload), landed or None
+                # The backend's error names the physical path and the stored version: the caller gets neither
+                raise VersionMismatchError(path) from None
             return len(payload), version or None
         finally:
             self._write_locks.discard(full_path)
 
-    async def _holding(self, full_path: str, payload: bytes) -> Optional[str]:
+    async def _version_of(self, full_path: str, payload: bytes) -> Optional[str]:
         """
-        Whether the file holds exactly ``payload`` now, read back once: its version when it does, None when it does not.
+        The version of the file this call just created, when a read-back shows it still holds exactly ``payload``.
 
-        Used twice. After a create, whose backend write answers no version:
-        the version under which the file holds these very bytes (a later write
-        conditioned on it can only replace these bytes). After a refused
-        create or conditional write: a backend that retried a request whose
-        first attempt landed (S3 after a lost answer) is refused over the
-        caller's own bytes, and those bytes in place are the write done. A
-        refusal over another writer's byte-identical document reads as done
-        too, which loses nothing: the file holds exactly what the caller
-        wrote. A failed read, or other bytes, is None.
-
-        Returns:
-            The version ('' when the backend gave none) when the file holds ``payload``; None otherwise.
+        ``write_bytes_if_absent`` answers no version. A read-back holding these
+        very bytes names a version under which the file holds them: a later
+        write conditioned on it can only replace these bytes. Anything else
+        (another writer replaced them already, or the read failed) is None.
+        Only ever after a create that succeeded, never to turn a refusal into
+        a success.
         """
         try:
             content, version = await self._store.read_file_with_metadata(full_path)
         except StorageError:
             return None
         # The payload is ASCII (_json_payload), so every backend's text decoding of it is the payload itself
-        return (version or '') if content == payload.decode('ascii') else None
+        return version if version and content == payload.decode('ascii') else None
 
     async def create_json(self, path: str, value: Any) -> bool:
         """

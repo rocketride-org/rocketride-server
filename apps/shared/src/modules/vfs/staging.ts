@@ -374,7 +374,7 @@ export class StagingStore implements IStagingStore {
 	 * (verifyBeforeWrite), because the server cannot check it atomically:
 	 * - a store holding a version never needs to: the backend refuses the
 	 *   write or delete when the manifest moved on;
-	 * - an unverified store holding none does (R450);
+	 * - an unverified store holding none does;
 	 * - a verified store holding none does when this server has versions (an
 	 *   answer came back without one, so the next write would be unconditional);
 	 *   against a server without them it writes as before.

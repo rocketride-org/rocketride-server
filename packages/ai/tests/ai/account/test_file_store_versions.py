@@ -384,39 +384,47 @@ async def test_lock_files_live_outside_the_users_tree_and_survive_a_delete():
         shutil.rmtree(root, ignore_errors=True)
 
 
-class _LandsThenRefuses(MemoryStore):
-    """A backend that retried a request whose first attempt landed: it stores the bytes, then answers a refusal."""
+@pytest.mark.asyncio
+async def test_two_creates_of_the_same_bytes_give_one_success_and_one_mismatch(fs):
+    """A create is a create-once claim: equal bytes from the second caller are no claim of their own."""
+    _, version = await fs.put_json_with_version(PATH, {'rev': 'same'}, if_version=None)
+    assert version is not None
 
-    async def write_object_if_version(self, filename, data, expected_version):
-        """Store the bytes at the version, then refuse as the retry would."""
-        await super().write_object_if_version(filename, data, expected_version)
-        raise VersionMismatchError(filename=filename, expected_version=expected_version)
-
-    async def write_bytes_if_absent(self, filename, data):
-        """Create the file, then answer that one was there, as the retry would."""
-        await super().write_bytes_if_absent(filename, data)
-        return False
+    with pytest.raises(VersionMismatchError):
+        await fs.put_json_with_version(PATH, {'rev': 'same'}, if_version=None)
 
 
 @pytest.mark.asyncio
-async def test_a_refusal_over_the_callers_own_bytes_is_the_write_done_and_other_bytes_still_refuse():
-    """S3 retries a conditional put after a lost answer: the retry is refused over the first attempt's own bytes."""
-    fs = FileStore(Store(_LandsThenRefuses()), 'user-1', RequestContext.internal('test'))
+async def test_a_stale_version_write_of_the_same_bytes_is_a_mismatch(fs):
+    """A version is the caller's view, not the content's: equal bytes written at a version since moved on are refused."""
+    await fs.put_json(PATH, {'n': 1})
+    _, stale = await fs.get_json_with_version(PATH)
+    await fs.put_json(PATH, {'n': 2}, if_version=stale)
 
-    _, created = await fs.put_json_with_version(PATH, {'n': 1}, if_version=None)
-    assert created == (await fs.get_json_with_version(PATH))[1]
-    _, written = await fs.put_json_with_version(PATH, {'n': 2}, if_version=created)
-    assert (await fs.get_json_with_version(PATH)) == ({'n': 2}, written)
+    with pytest.raises(VersionMismatchError):
+        await fs.put_json(PATH, {'n': 2}, if_version=stale)
 
-    # Another writer's bytes in place are a real conflict
-    plain = FileStore(Store(MemoryStore()), 'user-1', RequestContext.internal('test'))
-    await plain.put_json(PATH, {'who': 'other'})
-    _, theirs = await plain.get_json_with_version(PATH)
-    await plain.put_json(PATH, {'who': 'other again'})
-    with pytest.raises(VersionMismatchError):
-        await plain.put_json(PATH, {'who': 'mine'}, if_version=theirs)
-    with pytest.raises(VersionMismatchError):
-        await plain.put_json(PATH, {'who': 'mine'}, if_version=None)
+
+@pytest.mark.asyncio
+async def test_the_case_spellings_of_one_path_take_one_lock_file():
+    """On a case-insensitive volume 'a.json' and 'A.JSON' are one file: a lock per spelling would let two writers in.
+
+    The resolved path keeps the caller's spelling for a file that does not exist yet (and on macOS for one that
+    does), so the lock key is folded; on a case-sensitive volume a fold only makes two files wait for each other.
+    """
+    root = tempfile.mkdtemp()
+    try:
+        istore = FilesystemStore(f'filesystem://{root}')
+        spellings = ['d/a.json', 'd/A.JSON', 'D/a.Json']
+        assert len({istore._lock_path(istore._get_full_path(path)) for path in spellings}) == 1, 'a file not yet there'
+        await istore.write_object('d/a.json', b'{}')
+        assert len({istore._lock_path(istore._get_full_path(path)) for path in spellings}) == 1, 'a file that is there'
+        # A different name keeps its own lock
+        assert istore._lock_path(istore._get_full_path('d/b.json')) != istore._lock_path(
+            istore._get_full_path('d/a.json')
+        )
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
 
 
 @pytest.mark.asyncio

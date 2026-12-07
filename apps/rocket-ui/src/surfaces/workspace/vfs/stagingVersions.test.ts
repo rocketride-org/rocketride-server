@@ -146,7 +146,7 @@ async function storedIds(scope: string): Promise<string[] | undefined> {
 /** Whether an error is the staging refusal with the sentences a person reads. */
 const refusedWithReload = (err: unknown): boolean => err instanceof StagingConflictError && /changed in another tab or window since this one last read them/.test(err.message) && /Reload to take those changes/.test(err.message);
 
-test("a writer that lands between an unverified store's re-read and its write is refused, never overwritten (the window R450's check left open)", async (t) => {
+test("a writer that lands between an unverified store's re-read and its write is refused, never overwritten (the window the rev re-read left open)", async (t) => {
 	const store = versionedStore();
 	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => store.client);
 	const mine = new StagingStore('test.app', 'versions-reread');
