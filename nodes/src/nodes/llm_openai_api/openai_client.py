@@ -2,12 +2,11 @@
 OpenAI-compatible API binding for the ChatLLM.
 
 Reaches any server with the OpenAI API (Featherless, Together, Groq, Ollama, a
-server of your own, ...) through the egress proxy, on the connection its
-caller's levels chose: the llm_openai_api service declares an
+server of your own, ...) on the node's connection, which the IGlobal fetches
+when the pipeline starts: the llm_openai_api service declares an
 ``openai_compatible`` credential (the connection holds the server's URL and
-its key) and the llm_nebius preset a ``nebius`` one. The client is aimed at
-the connection's proxy URL with a placeholder key, and the proxy sends each
-request to the connection's server with its key written in.
+its key) and the llm_nebius preset a ``nebius`` one (its key; the Nebius API
+is ``NEBIUS_URL``).
 """
 
 import re
@@ -16,11 +15,12 @@ from typing import Any, Dict, Iterator, Tuple
 
 from pydantic import PrivateAttr
 from rocketlib import warning
-from ai.common.chat import ChatBase, UNBOUND_MODEL
-from ai.common.egress_chat import EgressChat
-from ai.egress.client import Credential
+from ai.common.chat import KEYLESS_API_KEY, ChatBase, UNBOUND_MODEL
 from langchain_openai import ChatOpenAI as _LangChainChatOpenAI
 from openai import APIError, APIStatusError, AuthenticationError, RateLimitError, APIConnectionError
+
+#: The Nebius Token Factory API, which the llm_nebius preset reaches.
+NEBIUS_URL = 'https://api.tokenfactory.nebius.com/v1'
 
 # The parameter name as a word of its own: `temperature`, 'temperature', temperature=0.0.
 _TEMPERATURE_WORD = re.compile(r'\btemperature\b', re.IGNORECASE)
@@ -183,21 +183,20 @@ class ChatOpenAI(_LangChainChatOpenAI):
         yield from chunks
 
 
-class Chat(EgressChat, ChatBase):
+class Chat(ChatBase):
     """
     Create an OpenAI-compatible API chat bot on the node's connection.
 
-    One ``ChatOpenAI`` aimed at the egress proxy for the node's connection; the
+    One ``ChatOpenAI`` on the connection's server, built from its key; the
     model, its output window and the temperature are the call's
-    (``call_kwargs``). The chat holds no key: the proxy writes the
-    connection's own in.
+    (``call_kwargs``).
     """
 
     _llm: ChatOpenAI
 
     SUPPORTS_NATIVE_TOOLS = True
 
-    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any], credential: Credential):
+    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any], apikey: str, base_url: str):
         """
         Initialize the OpenAI-compatible chat bot.
 
@@ -205,19 +204,26 @@ class Chat(EgressChat, ChatBase):
             provider: The node's logical type (llm_openai_api, or the llm_nebius preset).
             connConfig: The control's resolved configuration.
             bag: The endpoint bag.
-            credential: The node's connection at the egress proxy
-                (``self.server.credential()`` in the IGlobal); its ``url`` is
-                the server's API base at the proxy.
+            apikey: The key of the node's connection, fetched by the IGlobal; empty for a
+                server that takes no key.
+            base_url: The server's API base: the connection's URL, or ``NEBIUS_URL``.
         """
         # Init the base
         super().__init__(provider, connConfig, bag)
 
-        # The connection and the two clients every SDK client sends through
-        self._egress_begin(credential)
-
         # Get the llm: one client for every call, each request binds its
-        # model, max_tokens and temperature (call_kwargs)
-        self._llm = ChatOpenAI(model=UNBOUND_MODEL, **self._chat_openai_kwargs())
+        # model, max_tokens and temperature (call_kwargs); a server that takes
+        # no key is sent a dummy one, as the SDK requires a key; a stream asks
+        # for its usage, so its tokens are counted
+        self._llm = ChatOpenAI(
+            model=UNBOUND_MODEL, api_key=apikey or KEYLESS_API_KEY, base_url=base_url, stream_usage=True
+        )
+
+    def close(self) -> None:
+        """Close the OpenAI client the chat opened."""
+        client = getattr(self._llm, 'root_client', None)
+        if client is not None:
+            client.close()
 
     def call_kwargs(self) -> Dict[str, Any]:
         """
