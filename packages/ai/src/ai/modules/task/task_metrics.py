@@ -935,7 +935,9 @@ class TaskMetrics:
         # it adds is booked then (_top_up), never dropped
         self._final_usage: Dict[int, TraceUsage] = {}
         # The shown figures of the controls a report pruned (F75): (shown, shown_custom, advisory) by key, the
-        # most recent last, taken back when the control's entry is made again (_control)
+        # most recent last, taken back when the control's entry is made again (_control). Keyed by the control's
+        # key alone because that key is minted once per control, at random (mint_control_id, at its creation in
+        # TaskServer), and never made again for another holder
         self._carried_shown: 'OrderedDict[str, Tuple[Dict[str, float], Dict[str, float], Dict[str, int]]]' = (
             OrderedDict()
         )

@@ -3729,7 +3729,9 @@ def test_a_released_control_held_again_shows_figures_that_never_go_down(
     tm.merge_subprocess_metrics(_ended(tm, _tree_copy(2, {_LLM_INPUT: 50}, gpu_ms=200.0)))
 
     assert tm.control_advisory('a') == {_LLM_INPUT: 750}
-    assert tm.control_tokens('a')['total'] >= tokens_before
+    # The carried figures plus the new tree's own (200 ms of GPU: 1.0 token), never the old tree's again
+    assert tokens_before == 1.0
+    assert tm.control_tokens('a')['total'] == tokens_before + 1.0
 
 
 def test_the_figures_carried_for_pruned_controls_are_bounded(fake_psutil, no_gpu, monkeypatch):
