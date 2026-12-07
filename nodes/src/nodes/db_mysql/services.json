@@ -215,7 +215,8 @@
 	//
 	"credentials": {
 		"type": "mysql",
-		"properties": ["mysql.host", "mysql.port", "mysql.user", "mysql.password", "mysql.readUser", "mysql.readPassword", "mysql.sslmode", "mysql.sslrootcert", "mysql.sslcert", "mysql.sslkey", "mysql.sslpassword", "mysql.scopes"]
+		"properties": ["mysql.host", "mysql.port", "mysql.user", "mysql.password", "mysql.readUser", "mysql.readPassword", "mysql.sslmode", "mysql.sslrootcert", "mysql.sslcert", "mysql.sslkey", "mysql.sslpassword", "mysql.scopes"],
+		"scopes": ["write", { "field": "database" }]
 	},
 	"legacy": {
 		"selector": "profile",

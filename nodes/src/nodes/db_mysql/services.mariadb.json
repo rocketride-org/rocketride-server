@@ -218,6 +218,7 @@
 	//
 	"credentials": {
 		"type": "mariadb",
-		"properties": ["mariadb.host", "mariadb.port", "mariadb.user", "mariadb.password", "mariadb.readUser", "mariadb.readPassword", "mariadb.sslmode", "mariadb.sslrootcert", "mariadb.sslcert", "mariadb.sslkey", "mariadb.sslpassword", "mariadb.scopes"]
+		"properties": ["mariadb.host", "mariadb.port", "mariadb.user", "mariadb.password", "mariadb.readUser", "mariadb.readPassword", "mariadb.sslmode", "mariadb.sslrootcert", "mariadb.sslcert", "mariadb.sslkey", "mariadb.sslpassword", "mariadb.scopes"],
+		"scopes": ["write", { "field": "database" }]
 	}
 }
