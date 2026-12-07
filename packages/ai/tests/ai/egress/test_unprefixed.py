@@ -37,9 +37,10 @@ import pytest
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 
+from ai.connections.upstream import create_upstream_client
 from ai.egress.core import ProxyCore
 from ai.egress.credential_types import CredentialTypeError, parse_type
-from ai.egress.http_relay import create_http_app, create_upstream_client
+from ai.egress.http_relay import create_http_app
 from ai.egress.identity import EngineRef, Grant, IdentityError
 from ai.egress.label import Label
 

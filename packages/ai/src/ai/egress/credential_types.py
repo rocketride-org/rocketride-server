@@ -1322,7 +1322,7 @@ def check_connection_origin(origin: Any) -> Optional[str]:
 
     Where the origin may lead (no metadata or link-local address, a private
     one only where allowed, TLS to a public one) is checked when the proxy
-    connects, at the address it connects to (``http_relay._PublicBackend``).
+    connects, at the address it connects to (``ai.connections.upstream._PublicBackend``).
 
     Args:
         origin: The field's value.

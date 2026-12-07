@@ -43,10 +43,11 @@ from httpx_ws import WebSocketDisconnect, WebSocketUpgradeError, connect_ws
 from websockets.sync.client import connect as ws_connect
 from websockets.sync.server import serve as ws_serve
 
+from ai.connections.upstream import create_upstream_client
 from ai.egress import core as core_module
 from ai.egress import ws_relay
 from ai.egress.core import ProxyCore
-from ai.egress.http_relay import create_http_app, create_upstream_client
+from ai.egress.http_relay import create_http_app
 from ai.egress.identity import CachedIdentity, EngineRef, Grant, IdentityError
 from ai.egress.label import Label
 from ai.egress.ws_relay import CUTS_KEPT, SocketCuts, install_websocket_relay, sendable_close_code

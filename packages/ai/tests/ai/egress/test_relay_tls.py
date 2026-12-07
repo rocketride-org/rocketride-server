@@ -45,13 +45,13 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
+from ai.connections.upstream import create_upstream_client
 from ai.egress.credential_types import parse_type, pem_problem, tls_field_problem
 from ai.egress.http_relay import (
     MAX_TLS_CLIENTS,
     Refused,
     TlsClients,
     create_http_app,
-    create_upstream_client,
     unreachable_cause,
 )
 from ai.egress.identity import EngineRef, Grant

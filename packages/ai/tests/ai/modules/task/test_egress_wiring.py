@@ -884,8 +884,9 @@ def test_two_holders_through_the_real_relay_and_the_real_identity():
     from fastapi import FastAPI
     from fastapi.responses import JSONResponse, StreamingResponse
 
+    from ai.connections.upstream import create_upstream_client
     from ai.egress.core import ProxyCore
-    from ai.egress.http_relay import create_http_app, create_upstream_client
+    from ai.egress.http_relay import create_http_app
     from ai.egress.identity import CachedIdentity
     from ai.egress.label import Label
     from ai.egress.task_identity import STATE_NONE, TaskIdentity, binding_refusals, unbound_accepted
