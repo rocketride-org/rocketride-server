@@ -525,6 +525,108 @@ def test_a_bad_or_missing_hello_is_refused_and_the_connection_closed(tmp_path, f
     asyncio.run(run())
 
 
+def test_an_engine_past_its_connection_cap_is_refused_at_its_hello(tmp_path):
+    # An engine's connections are capped (its client keeps one): each holds frames, so their number bounds what the
+    # listener holds for the engine; one past the cap is refused at its hello, and room comes back when one closes
+    from ai.egress.doors.service import MAX_CONNECTIONS_PER_ENGINE, TOO_MANY_CONNECTIONS
+
+    hello = {'seq': 0, 'command': 'gw.hello', 'arguments': {'token': 'token-1'}}
+
+    async def connect(port):
+        reader, writer = await asyncio.open_connection('127.0.0.1', port)
+        writer.write(encode_message(hello))
+        await writer.drain()
+        length = frame_length(await reader.readexactly(4))
+        return reader, writer, decode_message(await reader.readexactly(length))[0]
+
+    async def run():
+        rig = Rig(tmp_path)
+        server = await asyncio.start_server(rig.service.serve, '127.0.0.1', 0)
+        port = server.sockets[0].getsockname()[1]
+        held = []
+        try:
+            for _ in range(MAX_CONNECTIONS_PER_ENGINE):
+                reader, writer, reply = await connect(port)
+                assert reply['success'] is True
+                held.append(writer)
+            reader, writer, reply = await connect(port)
+            assert reply['success'] is False and reply['body']['error']['message'] == TOO_MANY_CONNECTIONS
+            assert await reader.read(1) == b''
+            writer.close()
+            # One closes: a new connection is taken
+            held.pop().close()
+            for _ in range(50):
+                await asyncio.sleep(0.01)
+                if len(next(iter(rig.service._connections.values()), ())) < MAX_CONNECTIONS_PER_ENGINE:
+                    break
+            reader, writer, reply = await connect(port)
+            assert reply['success'] is True
+            held.append(writer)
+        finally:
+            for writer in held:
+                writer.close()
+            server.close()
+
+    asyncio.run(run())
+
+
+def test_a_request_frame_is_charged_to_the_pool_until_answered_and_one_it_cannot_hold_closes_the_connection(
+    tmp_path, monkeypatch
+):
+    # A frame's bytes are the listener's to hold from its length to its answer: reserved under the engine before its
+    # payload is read (twice its length: the frame and what it decodes to) and given back once it is answered; one the
+    # pool refuses is answered as memory and the connection closes, its bytes never read
+    from ai.egress.doors.service import FRAME_CHARGE, FRAME_TOO_LARGE
+
+    async def run():
+        rig = Rig(tmp_path)
+        memory = rig.service._memory
+        calls = []
+        reserve, release = memory.reserve_parked, memory.release_parked
+        monkeypatch.setattr(
+            memory,
+            'reserve_parked',
+            lambda party, size, **kw: calls.append(('reserve', party, size)) or reserve(party, size, **kw),
+        )
+        monkeypatch.setattr(
+            memory,
+            'release_parked',
+            lambda party, size, **kw: calls.append(('release', party, size)) or release(party, size, **kw),
+        )
+        server = await asyncio.start_server(rig.service.serve, '127.0.0.1', 0)
+        port = server.sockets[0].getsockname()[1]
+        opening = {
+            'seq': 1,
+            'command': 'gw.open',
+            'arguments': {'instance': 'i1', 'correlationId': 'c1', 'door': 'database'},
+        }
+        try:
+            replies = await _exchange(
+                port, [{'seq': 0, 'command': 'gw.hello', 'arguments': {'token': 'token-1'}}, opening]
+            )
+            assert replies[1]['success'] is True
+            for _ in range(50):
+                if any(call[0] == 'release' for call in calls):
+                    break
+                await asyncio.sleep(0.01)
+            size = FRAME_CHARGE * (len(encode_message(opening)) - 4)
+            assert calls == [('reserve', calls[0][1], size), ('release', calls[0][1], size)]
+            assert calls[0][1].startswith('engine:')
+
+            # The pool refuses the next frame: answered as memory, the connection closed
+            monkeypatch.setattr(memory, 'reserve_parked', lambda party, size, **kw: False)
+            replies = await _exchange(
+                port, [{'seq': 0, 'command': 'gw.hello', 'arguments': {'token': 'token-1'}}, opening]
+            )
+            assert replies[1]['success'] is False
+            assert replies[1]['body']['error'] == {'class': 'memory', 'message': FRAME_TOO_LARGE}
+            assert replies[-1] is None
+        finally:
+            server.close()
+
+    asyncio.run(run())
+
+
 # ==== Opening ====================================================================
 
 

@@ -235,6 +235,20 @@ HELLO_TIMEOUT = 10.0
 #: Requests one connection may have in flight at once; a further frame waits to be read.
 MAX_IN_FLIGHT = 32
 
+#: Connections one engine may hold to the listener at once: its client keeps one and reconnects when it drops, so
+#: a few allow a reconnect while the old one closes. A hello past it is refused.
+MAX_CONNECTIONS_PER_ENGINE = 4
+
+#: What a request frame is charged at in the byte pool, per byte of it: the frame as read, and what it decodes to
+#: (its header's objects and its payload's copy), each at most about the frame's own size.
+FRAME_CHARGE = 2
+
+#: The refusal of a connection past :data:`MAX_CONNECTIONS_PER_ENGINE`.
+TOO_MANY_CONNECTIONS = 'this engine already holds the most connections to the doors it may'
+
+#: The refusal of a request frame the byte pool cannot hold; the connection closes, its bytes unread.
+FRAME_TOO_LARGE = "the doors' memory cannot hold this request now; send it again, or a smaller one"
+
 #: Threads the doors build and call their backends on: the doors' OWN pool, never the proxy's default one,
 #: which name resolution uses (connect, the HTTP and gRPC relays), so a stalled database never stalls DNS
 #: (review A4).
@@ -1039,22 +1053,43 @@ class DoorsService:
             except IdentityError as error:
                 await self._write(writer, written, _error(seq, 'refused', str(error)))
                 return
-            self._connections.setdefault(engine.engine_id, set()).add(writer)
+            mine = self._connections.setdefault(engine.engine_id, set())
+            if len(mine) >= MAX_CONNECTIONS_PER_ENGINE:
+                await self._write(writer, written, _error(seq, 'refused', TOO_MANY_CONNECTIONS))
+                engine = None
+                return
+            mine.add(writer)
             await self._write(writer, written, {'seq': seq, 'success': True, 'message': '', 'body': {}})
 
-            # Step 3: each request runs as its own task, at most MAX_IN_FLIGHT at once
+            # Step 3: each request runs as its own task, at most MAX_IN_FLIGHT at once. A frame is charged to the byte
+            # pool, under its engine, from its length (read first) until its request is answered, so what the frames
+            # of every connection hold is held within the pool; one the pool cannot hold closes the connection with
+            # its bytes unread
             gate = asyncio.Semaphore(MAX_IN_FLIGHT)
+            party = f'engine:{engine.engine_id}'
             while True:
-                try:
-                    header, data = await read_frame(reader, MAX_FRAME)
-                except (asyncio.IncompleteReadError, FrameError, ConnectionError, OSError):
-                    return
                 await gate.acquire()
+                charged = 0
+                try:
+                    length = frame_length(await reader.readexactly(4), MAX_FRAME)
+                    charged = FRAME_CHARGE * length
+                    if not self._memory.reserve_parked(party, charged):
+                        charged = 0
+                        await self._write(writer, written, _error(None, 'memory', FRAME_TOO_LARGE))
+                        return
+                    header, data = decode_message(await reader.readexactly(length))
+                except (asyncio.IncompleteReadError, FrameError, ConnectionError, OSError):
+                    if charged:
+                        self._memory.release_parked(party, charged)
+                    gate.release()
+                    return
                 task = asyncio.ensure_future(self._serve_one(engine, header, data, writer, written))
+                del header, data
                 self._tasks.add(task)
 
-                def done(finished: asyncio.Task) -> None:
+                def done(finished: asyncio.Task, charged: int = charged) -> None:
                     self._tasks.discard(finished)
+                    self._memory.release_parked(party, charged)
                     gate.release()
 
                 task.add_done_callback(done)
