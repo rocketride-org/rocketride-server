@@ -218,7 +218,7 @@ def test_a_database_refusal_mid_fetch_pins_nothing_after_it(case):
                     pytest.skip('run with RR_DOORS_POOL_WAIT=0.5 (read when the pool is built), in its own process')
                 hold = Holder('org-p', person='other', owner='user/other')
                 assert MEMORY.try_reserve(hold, min(MEMORY.cap, MEMORY.capacity) - 40 * _MIB)
-            # One value past the party's cap cannot pass the 64 MiB result cap at the floor pool (cap 288 MiB): it is
+            # One value past the party's cap cannot pass the 64 MiB result cap at the floor pool (cap 384 MiB): it is
             # refused at the wire, before any of it reaches Python
             _measure(
                 f'database, {case}',

@@ -38,7 +38,7 @@ sample the pool (``memory.MEMORY``) throughout:
 - after each, the pool is back to zero.
 
 Run in its own process with the pool at its floor so the caps bind:
-``RR_DOORS_MEMORY_BYTES=1`` (1,152 MiB; caps 288 MiB). Live: ``RR_TEST_PG_DSN``.
+``RR_DOORS_MEMORY_BYTES=1`` (1,536 MiB; caps 384 MiB). Live: ``RR_TEST_PG_DSN``.
 """
 
 from __future__ import annotations

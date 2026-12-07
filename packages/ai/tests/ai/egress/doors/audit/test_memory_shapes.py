@@ -191,7 +191,7 @@ def test_concurrent_cursor_pages_of_many_orgs_stay_within_the_pool():
     """
     Twelve bindings of twelve orgs fetch 50 MB rows through cursors at once, the pool at its floor.
 
-    The pool (``RR_DOORS_MEMORY_BYTES``, set to its floor of 1,152 MiB for
+    The pool (``RR_DOORS_MEMORY_BYTES``, set to its floor of 1,536 MiB for
     this run: set it in the environment BEFORE the process starts) is the
     process bound the design states. Every cursor_fetch page is charged to
     the pool, so twelve operations at once stay within it. Run alone:
