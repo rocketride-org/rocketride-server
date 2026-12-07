@@ -235,6 +235,10 @@ def _built_by_its_package(name: str, mod: Any, modules: Dict[str, Any]) -> bool:
     builtin function under a parent without that attribute. Both read exactly
     like what a package builds.
 
+    A cffi extension registers its ``lib`` object (a ``_cffi_backend.Lib``,
+    not a module) the same way (``pygit2._libgit2.lib``): it is one when it
+    carries its own name and is its parent's attribute.
+
     Args:
         name: The module's name in ``sys.modules``.
         mod: The module.
@@ -243,7 +247,8 @@ def _built_by_its_package(name: str, mod: Any, modules: Dict[str, Any]) -> bool:
     Returns:
         True for a module its package built.
     """
-    if not issubclass(type(mod), types.ModuleType) or getattr(mod, '__name__', None) != name:
+    cffi_lib = type(mod).__module__ == '_cffi_backend' and type(mod).__name__ == 'Lib'
+    if not (issubclass(type(mod), types.ModuleType) or cffi_lib) or getattr(mod, '__name__', None) != name:
         return False
     parent_name, _, leaf = name.rpartition('.')
     parent = modules.get(parent_name)
@@ -252,7 +257,11 @@ def _built_by_its_package(name: str, mod: Any, modules: Dict[str, Any]) -> bool:
     held = getattr(parent, leaf, _MISSING)
     if held is mod:
         return True
-    return held is _MISSING and any(isinstance(value, types.BuiltinFunctionType) for value in vars(mod).values())
+    return (
+        held is _MISSING
+        and not cffi_lib
+        and any(isinstance(value, types.BuiltinFunctionType) for value in vars(mod).values())
+    )
 
 
 def put_back(before: Dict[str, Any], leaks: List[Tuple[str, str]]) -> None:

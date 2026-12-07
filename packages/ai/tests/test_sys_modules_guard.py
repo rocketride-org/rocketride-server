@@ -85,6 +85,22 @@ class TestRules:
         filled.clear_cache = len
         assert guard.changes({}, {**modules, 'torch._C.autograd_compiler': filled}) == []
 
+    def test_a_cffi_lib_its_package_registered_is_no_leak_and_one_not_on_its_parent_is(self):
+        # pygit2's first import registers its cffi Lib object (not a module) at pygit2._libgit2.lib
+        Lib = type('Lib', (), {'__module__': '_cffi_backend'})
+        package, ext = types.ModuleType('pygit2'), types.ModuleType('pygit2._libgit2')
+        package.__file__, ext.__file__ = '/x/pygit2/__init__.py', '/x/pygit2/_libgit2.pyd'
+        lib = Lib()
+        lib.__name__ = 'pygit2._libgit2.lib'
+        ext.lib = lib
+        modules = {'pygit2': package, 'pygit2._libgit2': ext}
+        assert guard.changes({}, {**modules, 'pygit2._libgit2.lib': lib}) == []
+        other = Lib()
+        other.__name__ = 'pygit2._libgit2.other'
+        assert [n for n, _w in guard.changes({}, {**modules, 'pygit2._libgit2.other': other})] == [
+            'pygit2._libgit2.other'
+        ]
+
     def test_a_hand_built_stand_in_under_a_first_imported_package_is_still_a_leak(self):
         modules = self._package()
         real_dnn = types.ModuleType('torch._C.dnn')
