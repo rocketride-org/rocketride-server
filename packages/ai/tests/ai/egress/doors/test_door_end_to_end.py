@@ -171,7 +171,7 @@ def _shape(kind: str, row_bytes: int) -> Tuple[int, str]:
 
 
 class _OrgResolver(TargetResolver):
-    """Every org's target is the live database (test_fairness_frame_path's resolver, one DSN)."""
+    """Every org's target is the live database (one DSN for all of them)."""
 
     def __init__(self, dsn: str) -> None:
         super().__init__(environ={}, root=lambda: '.')
