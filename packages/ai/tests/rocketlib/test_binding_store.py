@@ -14,8 +14,12 @@ skip goes and nothing else here changes.
 from __future__ import annotations
 
 import threading
+import time
 
 import pytest
+
+import rocketlib
+from pathlib import Path
 
 from rocketlib import IInstanceBase
 from rocketlib.testing import BindingEnded, FakeBinding
@@ -296,6 +300,103 @@ def test_a_keep_racing_end_is_closed_or_refused_never_left_open(binding):
 
 
 # ---------------------------------------------------------------------------
+# end(): the failure paths review found
+# ---------------------------------------------------------------------------
+
+
+def test_a_raising_end_instance_LOOKUP_still_closes_and_clears(binding):
+    """An instance can expose endInstance through a property that raises; the teardown still runs."""
+
+    class _Hostile:
+        @property
+        def endInstance(self):
+            raise RuntimeError('even looking me up fails')
+
+    client = _Closable()
+    binding.keep('client', client)
+    binding._instance = _Hostile()
+
+    with pytest.raises(RuntimeError, match='looking me up'):
+        binding.end()
+
+    assert client.closed, 'the lookup is inside the cleanup boundary, so the values are still closed'
+    assert binding.ended
+
+
+def test_a_close_whose_lookup_raises_does_not_spare_the_others(binding):
+    """`close` can be a property that raises: the values after it are still closed."""
+
+    class _HostileClose:
+        @property
+        def close(self):
+            raise RuntimeError('the close lookup failed')
+
+    first, hostile, last = _Closable(), _HostileClose(), _Closable()
+    binding.keep('a', first)
+    binding.keep('b', hostile)
+    binding.keep('c', last)
+
+    with pytest.raises(RuntimeError, match='close lookup failed'):
+        binding.end()
+
+    assert first.closed and last.closed, 'the lookup is inside the per-value try'
+    assert binding.ended
+
+
+def test_a_value_kept_from_inside_a_close_is_closed_not_dropped(binding):
+    """The edge the sweep goes round for: a close() that keeps something new."""
+    late = _Closable()
+
+    class _KeepsOnClose:
+        def __init__(self):
+            self.closed = False
+
+        def close(self):
+            self.closed = True
+            binding.keep('late', late)
+
+    first = _KeepsOnClose()
+    binding.keep('first', first)
+
+    binding.end()
+
+    assert first.closed
+    assert late.closed, 'kept during the sweep, so the sweep went round and closed it'
+    assert binding.ended
+
+
+def test_only_one_caller_runs_the_end_hook_and_the_others_wait(binding):
+    """Two threads ending one binding: the hook runs once and nothing closes under it."""
+    hook_calls = []
+    entered = threading.Event()
+    seen_inside = []
+    client = _Closable()
+    binding.keep('client', client)
+
+    def slow_end():
+        hook_calls.append(1)
+        entered.set()
+        # While this hook runs, the entries must still be here: a second
+        # end() must not have closed them underneath it
+        time.sleep(0.2)
+        seen_inside.append(binding.get('client'))
+
+    binding._instance.endInstance = slow_end
+
+    second = threading.Thread(target=binding.end)
+    first = threading.Thread(target=binding.end)
+    first.start()
+    entered.wait(5)
+    second.start()
+    first.join(10)
+    second.join(10)
+
+    assert len(hook_calls) == 1, 'the nodes end hook runs exactly once'
+    assert seen_inside == [client], 'the entries were still readable throughout the hook'
+    assert client.closed and binding.ended
+
+
+# ---------------------------------------------------------------------------
 # the wiring
 # ---------------------------------------------------------------------------
 
@@ -313,6 +414,14 @@ def test_the_property_refuses_rather_than_inventing_a_store():
     """With nothing attached and no engine, `self.binding` says so instead of handing back something empty."""
     with pytest.raises(NotImplementedError):
         _Instance().binding
+
+
+def test_the_public_stub_declares_binding():
+    """Type checkers read the .pyi, not the module, so an attribute missing there is invisible to them."""
+    stub = Path(rocketlib.__file__).with_name('__init__.pyi').read_text(encoding='utf-8')
+    instance_base = stub.split('class IInstanceBase:')[1]
+
+    assert 'def binding(' in instance_base, 'IInstanceBase.binding is missing from rocketlib/__init__.pyi'
 
 
 def test_the_propertys_error_is_an_attribute_error_too():

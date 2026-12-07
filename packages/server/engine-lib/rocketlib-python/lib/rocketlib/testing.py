@@ -20,6 +20,12 @@ import threading
 
 from .filters import _BINDING_KEY
 
+#: How many times the teardown goes round closing values that arrived while it
+#: was closing. A node that keeps a new value from inside every close() would
+#: otherwise spin for ever; after this many rounds the store is ended, which
+#: refuses any further keep, and whatever arrived last is still closed
+_SWEEP_ROUNDS = 8
+
 
 class BindingEnded(RuntimeError):
     """A per-binding store used after its binding ended.
@@ -62,6 +68,11 @@ class FakeBinding:
         self._instance = instance
         self._kept: Dict[str, Any] = {}
         self._lock = threading.RLock()
+
+        #: One caller owns the teardown; a second end() waits here rather than
+        #: running the node's end hook again or closing entries the first
+        #: hook still holds
+        self._end_lock = threading.Lock()
         self._ended = False
 
         #: What the engine would hold for the binding itself - a fetched
@@ -136,63 +147,96 @@ class FakeBinding:
         """
         End the binding, in the engine's order, whatever goes wrong.
 
-        1. the engine's own copies go, before the node runs, so a node cannot
-           act with a credential on its way out;
+        1. the engine's own copies go, including the credentials memo, before
+           the node runs, so a node cannot act with a credential on its way out;
         2. the node's ``endInstance`` runs, with the kept entries still
            readable, so a flush in an end hook meets a live client;
         3. ``close()`` is attempted on every kept value that has one, each
-           independently;
+           independently, INCLUDING values kept while the sweep runs;
         4. the entries are cleared and the store is ended.
 
-        Steps 3 and 4 ALWAYS run. If the node's ``endInstance`` raises, the
-        request's values are still closed and still cleared - otherwise a
-        credential, or a client built from one, would outlive the request on
-        exactly the path where the node misbehaved. If one value's ``close()``
-        raises, the rest are still closed.
+        Steps 3 and 4 ALWAYS run. If the node's ``endInstance`` raises - or if
+        merely LOOKING IT UP raises, which an instance with a property can do -
+        the values are still closed and cleared: a credential, or a client
+        built from one, outliving the request is worst on exactly the path
+        where the node misbehaved. If one value's ``close()`` raises, or if
+        looking up its ``close`` raises, the rest are still closed.
 
         The first error is re-raised once the teardown is complete. When both
-        the node and a ``close()`` fail, the NODE's error is the one raised:
-        it is the cause, and a close failing afterwards is usually its
-        consequence.
+        the node and a ``close()`` fail, the NODE's error is raised: it is the
+        cause, and a close failing afterwards is usually its consequence.
 
-        The store is not yet ended while ``endInstance`` runs, so a node may
-        keep something new in its end hook; step 3 closes that too. A ``keep``
-        from a worker thread racing this either lands before step 3 and is
-        closed, or finds the store ended and is refused. Nothing stays open.
+        ONE CALLER OWNS THE TEARDOWN. A second thread calling ``end()`` waits
+        for the first to finish, rather than running the hook again or closing
+        entries while the first hook still holds them. The engine does the
+        same: releaseBindingOf waits on another thread's end, and the node's
+        endInstance runs exactly once.
+
+        A node may ``keep`` something new while ``endInstance`` runs, since the
+        store is not ended yet, and may even do so from inside a ``close()``.
+        Either way the sweep takes it: it takes the entries, closes them, and
+        goes round again while new ones arrive, bounded, before ending the
+        store - so nothing is cleared without being closed. Once the store is
+        ended a keep is refused.
 
         Calling it twice is not an error: the engine ends a binding once.
         """
-        with self._lock:
-            if self._ended:
-                return
-            self._engine_held.clear()
-
-        first_error: Optional[BaseException] = None
-        end_instance = getattr(self._instance, 'endInstance', None) if self._instance is not None else None
-        try:
-            if callable(end_instance):
-                end_instance()
-        except BaseException as exc:  # noqa: BLE001 - the node's failure must not skip the teardown
-            first_error = exc
-        finally:
+        with self._end_lock:
             with self._lock:
-                # A snapshot, because the node may have kept something new in
-                # its end hook, and because a close() that re-enters keep()
-                # on this thread would otherwise mutate the dict mid-iteration
-                for value in list(self._kept.values()):
-                    close = getattr(value, 'close', None)
-                    if not callable(close):
-                        continue
-                    try:
-                        close()
-                    except BaseException as exc:  # noqa: BLE001 - every value gets its turn
-                        if first_error is None:
-                            first_error = exc
-                self._kept.clear()
-                self._ended = True
+                if self._ended:
+                    return
+                self._engine_held.clear()
+
+            first_error: Optional[BaseException] = None
+            try:
+                # Resolved INSIDE the boundary: an instance can expose
+                # endInstance through a property, and a lookup that raises
+                # must get the same cleanup as a call that raises
+                end_instance = getattr(self._instance, 'endInstance', None) if self._instance is not None else None
+                if callable(end_instance):
+                    end_instance()
+            except BaseException as exc:  # noqa: BLE001 - the node's failure must not skip the teardown
+                first_error = exc
+            finally:
+                first_error = self._close_and_end(first_error)
 
         if first_error is not None:
             raise first_error
+
+    def _close_and_end(self, first_error: Optional[BaseException]) -> Optional[BaseException]:
+        """Close everything kept, including what arrives mid-sweep, then end the store."""
+        for _ in range(_SWEEP_ROUNDS):
+            with self._lock:
+                pending = list(self._kept.values())
+                self._kept.clear()
+            if not pending:
+                break
+            first_error = self._close_each(pending, first_error)
+
+        # The door closes HERE, so nothing can arrive after it; then whatever
+        # arrived during the last round is closed rather than dropped. A value
+        # kept from inside a close() after this point is refused
+        with self._lock:
+            self._ended = True
+            leftover = list(self._kept.values())
+            self._kept.clear()
+        return self._close_each(leftover, first_error)
+
+    @staticmethod
+    def _close_each(values, first_error: Optional[BaseException]) -> Optional[BaseException]:
+        """close() every value that has one; the first failure is remembered and none is skipped."""
+        for value in values:
+            try:
+                # The LOOKUP is inside the try as well: close can be a property
+                # that raises, and that must not skip the values after it nor
+                # replace an earlier error
+                close = getattr(value, 'close', None)
+                if callable(close):
+                    close()
+            except BaseException as exc:  # noqa: BLE001 - every value gets its turn
+                if first_error is None:
+                    first_error = exc
+        return first_error
 
     @property
     def ended(self) -> bool:

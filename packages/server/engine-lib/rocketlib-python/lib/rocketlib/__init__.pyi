@@ -983,6 +983,20 @@ class IInstanceBase:
     @property
     def files(self) -> NodeFiles: ...
     @property
+    def binding(self) -> Any:
+        """What this request keeps: the per-binding store (design section 7.2).
+
+        keep/get/drop/keep_once, and the engine ends it with the request. The
+        only sanctioned holder for a credential or a client built from one: an
+        attribute of the instance is not, because a node that keeps a
+        reference to itself keeps that attribute alive past the request.
+
+        Raises BindingUnavailable outside a running engine with nothing
+        attached. It is an AttributeError as well as a NotImplementedError, so
+        hasattr is simply False out there.
+        """
+        ...
+    @property
     def server(self) -> NodeServer:
         """Clients aimed at the egress proxy (plan §5); build them in beginGlobal and keep them there."""
         ...
