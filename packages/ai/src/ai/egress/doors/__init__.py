@@ -51,6 +51,7 @@ pages of at most :data:`PAGE_BYTES` (``gw.page``).
 from __future__ import annotations
 
 import json
+import re
 import struct
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -196,6 +197,43 @@ def encode_parts(header: Dict[str, Any], data: Optional[bytes] = None) -> List[b
     return parts
 
 
+#: How deep a frame's JSON header may nest (lists and objects inside each other). A door request nests a few levels;
+#: a deeper header is refused before json.loads, whose recursion it would otherwise exhaust.
+MAX_HEADER_DEPTH = 64
+
+#: A JSON string in the header's bytes (its escapes included), and every byte but a bracket.
+_JSON_STRING = re.compile(rb'"(?:[^"\\]|\\.)*"')
+_NOT_BRACKETS = bytes(b for b in range(256) if b not in b'[]{}')
+
+
+def header_too_deep(text: bytes, limit: int = MAX_HEADER_DEPTH) -> bool:
+    """
+    Whether a JSON header's lists and objects nest deeper than ``limit``, read from its bytes.
+
+    A header with no more than ``limit`` brackets cannot. Otherwise its strings are dropped and every byte but a
+    bracket, and the innermost pairs (``[]``, ``{}``) are taken out ``limit`` times, each pass at C speed: brackets
+    left over nest deeper. Text that is not well formed is left to ``json.loads`` to refuse.
+
+    Args:
+        text: The header's bytes.
+        limit: The deepest nesting allowed.
+
+    Returns:
+        True when the header nests deeper than ``limit``.
+    """
+    if text.count(b'[') + text.count(b'{') <= limit:
+        return False
+    brackets = _JSON_STRING.sub(b'', text).translate(None, _NOT_BRACKETS)
+    for _ in range(limit):
+        if not brackets:
+            return False
+        inner = brackets.replace(b'[]', b'').replace(b'{}', b'')
+        if inner == brackets:
+            return False
+        brackets = inner
+    return bool(brackets)
+
+
 def decode_message(raw: bytes) -> Tuple[Dict[str, Any], Optional[bytes]]:
     """
     Split one frame's message into its JSON header and its binary payload.
@@ -207,17 +245,22 @@ def decode_message(raw: bytes) -> Tuple[Dict[str, Any], Optional[bytes]]:
         ``(header, data)``; ``data`` is None when the message carries none.
 
     Raises:
-        FrameError: The header is not a JSON object.
+        FrameError: The header is not a JSON object, nests deeper than :data:`MAX_HEADER_DEPTH`, or could not be
+            decoded at all (its recursion or its memory ran out).
     """
     # Step 1: the first newline ends the JSON
     cut = raw.find(b'\n')
     text, data = (raw, None) if cut < 0 else (raw[:cut], raw[cut + 1 :])
 
-    # Step 2: a JSON object, nothing else
+    # Step 2: a JSON object of a bounded depth, nothing else; whatever stops the decoder is a refusal of the frame
+    if header_too_deep(text):
+        raise FrameError(f'a door message nests deeper than {MAX_HEADER_DEPTH} levels')
     try:
         header = json.loads(text.decode('utf-8'))
     except (UnicodeDecodeError, ValueError):
         raise FrameError('a door message is not JSON') from None
+    except (RecursionError, MemoryError):
+        raise FrameError('a door message could not be decoded') from None
     if not isinstance(header, dict):
         raise FrameError('a door message is not a JSON object')
     return header, data

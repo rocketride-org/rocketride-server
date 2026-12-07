@@ -37,6 +37,7 @@ import asyncio
 import gc
 import json
 import threading
+import struct
 import tracemalloc
 from collections import deque
 from types import SimpleNamespace
@@ -536,6 +537,10 @@ def test_a_bad_or_missing_hello_is_refused_and_the_connection_closed(tmp_path, f
         'small_dicts',
         'one_long_string',
         'empty_containers',
+        'astral_strings',
+        'one_long_astral_string',
+        'bmp_strings',
+        'ascii_beside_one_emoji',
     ],
 )
 def test_what_a_header_decodes_to_is_charged_at_least_at_what_it_holds(shape):
@@ -553,19 +558,233 @@ def test_what_a_header_decodes_to_is_charged_at_least_at_what_it_holds(shape):
         'small_dicts': [{'a': i} for i in range(n // 4)],
         'one_long_string': 'x' * (8 * n),
         'empty_containers': [{} for _ in range(n // 2)],
+        # Wide characters: the decoded str holds 4 (past the BMP) or 2 (past Latin-1) bytes a character
+        'astral_strings': ['\U0001f600' * 4] * (n // 4),
+        'one_long_astral_string': '\U0001f600' * (2 * n),
+        'bmp_strings': ['\u4e2d' * 4] * (n // 4),
+        'ascii_beside_one_emoji': 'x' * (8 * n) + '\U0001f600',
     }[shape]
-    raw = json.dumps({'command': 'gw.db.execute', 'arguments': {'params': values}}, separators=(',', ':')).encode()
+    raw = json.dumps(
+        {'command': 'gw.db.execute', 'arguments': {'params': values}}, separators=(',', ':'), ensure_ascii=False
+    ).encode('utf-8')
     del values
     gc.collect()
     tracemalloc.start()
     try:
+        # The decoded text and what json.loads builds from it, at their peak together (decode_message's step)
         before = tracemalloc.get_traced_memory()[0]
+        tracemalloc.reset_peak()
         decoded = json.loads(raw.decode('utf-8'))
-        held = tracemalloc.get_traced_memory()[0] - before
+        peak = tracemalloc.get_traced_memory()[1] - before
         del decoded
     finally:
         tracemalloc.stop()
-    assert decoded_charge(raw) >= held, (shape, decoded_charge(raw), held)
+    assert decoded_charge(raw) >= peak, (shape, decoded_charge(raw), peak)
+
+
+async def _frame_rig(tmp_path):
+    """A rig and its listener on a port: ``(rig, server, port)``."""
+    rig = Rig(tmp_path)
+    server = await asyncio.start_server(rig.service.serve, '127.0.0.1', 0)
+    return rig, server, server.sockets[0].getsockname()[1]
+
+
+async def _closed(reader) -> bool:
+    """Whether the listener closed the connection (EOF within a few seconds)."""
+    try:
+        return await asyncio.wait_for(reader.read(1), 5) == b''
+    except ConnectionError:
+        return True
+
+
+def _settles(memory, level):
+    """Wait until the pool is back at ``level``: True when it is."""
+
+    async def wait():
+        for _ in range(300):
+            if memory.used == level:
+                return True
+            await asyncio.sleep(0.01)
+        return memory.used == level
+
+    return wait()
+
+
+def test_a_header_nested_past_the_bound_closes_its_connection_and_gives_its_charge_back(tmp_path):
+    # A request whose header nests deeper than json.loads can recurse: refused before it is decoded, the connection
+    # closed, the frame's charge given back (it escaped with its charge pinned before)
+    from ai.egress.doors import MAX_HEADER_DEPTH
+
+    async def run():
+        rig, server, port = await _frame_rig(tmp_path)
+        memory = rig.service._memory
+        try:
+            level = memory.used
+            reader, writer = await _linked(port)
+            deep = b'{"seq":1,"command":"gw.open","arguments":' + b'[' * 100_000 + b']' * 100_000 + b'}'
+            writer.write(struct.pack('>I', len(deep)) + deep)
+            await writer.drain()
+            assert await _closed(reader)
+            assert await _settles(memory, level)
+            # Just inside the bound, the frame is decoded and answered
+            reader, writer = await _linked(port)
+            nested = '[' * (MAX_HEADER_DEPTH - 3) + ']' * (MAX_HEADER_DEPTH - 3)
+            frame = {
+                'seq': 2,
+                'command': 'gw.open',
+                'arguments': {'instance': 'i1', 'correlationId': 'c1', 'door': 'database'},
+            }
+            body = json.dumps(frame)[:-2] + ', "x": ' + nested + '}}'
+            writer.write(struct.pack('>I', len(body)) + body.encode())
+            await writer.drain()
+            length = frame_length(await reader.readexactly(4))
+            assert decode_message(await reader.readexactly(length))[0]['seq'] == 2
+            writer.close()
+        finally:
+            server.close()
+
+    asyncio.run(run())
+
+
+def test_a_hello_nested_past_the_bound_is_a_clean_close(tmp_path):
+    # The hello is decoded before any token is proven: a deep one closes the connection, and the listener's serve
+    # returns rather than raising
+    async def run():
+        rig = Rig(tmp_path)
+        served = []
+
+        async def serve(reader, writer):
+            try:
+                await rig.service.serve(reader, writer)
+                served.append('returned')
+            except BaseException as error:  # noqa: BLE001 - what the listener let escape is the finding
+                served.append(type(error).__name__)
+
+        server = await asyncio.start_server(serve, '127.0.0.1', 0)
+        port = server.sockets[0].getsockname()[1]
+        try:
+            reader, writer = await asyncio.open_connection('127.0.0.1', port)
+            deep = b'{"seq":0,"command":"gw.hello","arguments":' + b'[' * 20_000 + b']' * 20_000 + b'}'
+            writer.write(struct.pack('>I', len(deep)) + deep)
+            await writer.drain()
+            assert await _closed(reader)
+            for _ in range(100):
+                if served:
+                    break
+                await asyncio.sleep(0.01)
+            assert served == ['returned']
+        finally:
+            server.close()
+
+    asyncio.run(run())
+
+
+def test_a_frame_announced_and_never_sent_gives_its_charge_back_at_its_read_timeout(tmp_path, monkeypatch):
+    # Its length is read and its charge taken; the payload never comes: at the read timeout the charge goes back and
+    # the connection closes
+    import ai.egress.doors.service as doors_service
+
+    monkeypatch.setattr(doors_service, 'FRAME_READ_TIMEOUT', 0.2)
+
+    async def run():
+        rig, server, port = await _frame_rig(tmp_path)
+        memory = rig.service._memory
+        try:
+            level = memory.used
+            reader, writer = await _linked(port)
+            writer.write(struct.pack('>I', 1_000_000))
+            await writer.drain()
+            for _ in range(100):
+                if memory.used > level:
+                    break
+                await asyncio.sleep(0.01)
+            assert memory.used == level + doors_service.FRAME_CHARGE * 1_000_000, 'charged while it waits'
+            assert await _closed(reader)
+            assert await _settles(memory, level)
+        finally:
+            server.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    'raised', [ValueError, KeyError, RuntimeError, MemoryError, RecursionError, ZeroDivisionError, OSError, TypeError]
+)
+def test_whatever_the_decode_step_raises_the_pool_returns_to_its_level(tmp_path, monkeypatch, raised):
+    # Property: every exception type out of the decode step, the frame's charges and slots all go back
+    import ai.egress.doors.service as doors_service
+
+    def decode(raw):
+        raise raised('from the decode step')
+
+    async def run():
+        rig, server, port = await _frame_rig(tmp_path)
+        memory = rig.service._memory
+        try:
+            level = memory.used
+            reader, writer = await _linked(port)
+            monkeypatch.setattr(doors_service, 'decode_message', decode)
+            frame = encode_message(_opening(1))
+            writer.write(frame)
+            await writer.drain()
+            assert await _closed(reader)
+            assert await _settles(memory, level)
+        finally:
+            server.close()
+
+    asyncio.run(run())
+
+
+def test_an_engines_requests_in_flight_are_bounded_across_its_connections(tmp_path, monkeypatch):
+    # In flight is bounded per ENGINE, across its connections, a closed one's requests included until they end: an
+    # engine that reconnects and sends more never runs past the bound
+    import ai.egress.doors.service as doors_service
+
+    monkeypatch.setattr(doors_service, 'MAX_IN_FLIGHT_PER_ENGINE', 2)
+
+    async def run():
+        rig, server, port = await _frame_rig(tmp_path)
+        links = []
+        try:
+            reader, writer = await _linked(port)
+            links.append(writer)
+            # Three handles (a handle runs one call at a time), each blocking in its backend
+            handles = []
+            for seq, instance in enumerate(('i1', 'i2', 'i3'), start=1):
+                opening = {
+                    'seq': seq,
+                    'command': 'gw.open',
+                    'arguments': {'instance': instance, 'correlationId': 'c1', 'door': 'database'},
+                }
+                handles.append((await _asked(reader, writer, opening))['body']['handle'])
+
+            def block(seq, handle):
+                return encode_message(
+                    {'seq': seq, 'command': 'gw.db.block', 'arguments': {'correlationId': 'c1', 'handle': handle}}
+                )
+
+            writer.write(block(10, handles[0]) + block(11, handles[1]))
+            await writer.drain()
+            # A second connection of the same engine (the first one dropped, say) sends another
+            other_reader, other = await _linked(port)
+            links.append(other)
+            other.write(block(12, handles[2]))
+            await other.drain()
+            await asyncio.sleep(0.3)
+            assert len(rig.blocked) == 2, 'the third waits for a slot of its engine'
+            rig.gate.set()
+            for _ in range(300):
+                if len(rig.blocked) == 3:
+                    break
+                await asyncio.sleep(0.01)
+            assert len(rig.blocked) == 3
+        finally:
+            rig.gate.set()
+            for writer in links:
+                writer.close()
+            server.close()
+
+    asyncio.run(run())
 
 
 def test_past_an_engines_connection_cap_its_oldest_connection_closes_and_the_new_one_is_served(tmp_path):

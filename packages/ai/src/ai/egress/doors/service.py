@@ -239,6 +239,14 @@ MAX_IN_FLIGHT = 32
 #: the engine's oldest connection and is taken: honest work never meets the cap.
 MAX_CONNECTIONS_PER_ENGINE = 4
 
+#: Requests one engine may have in flight at once, across all its connections, closed ones included until their
+#: requests end: an engine that reconnects in a loop never piles up requests past it.
+MAX_IN_FLIGHT_PER_ENGINE = MAX_CONNECTIONS_PER_ENGINE * MAX_IN_FLIGHT
+
+#: Seconds a request's payload has to arrive once its length is read and its charge taken: a frame announced and
+#: never sent gives its charge back then, and its connection closes.
+FRAME_READ_TIMEOUT = 60.0
+
 #: What a request frame is charged at in the byte pool, per byte of it: the frame as read, and what it decodes to
 #: (its header's objects and its payload's copy), each at most about the frame's own size.
 FRAME_CHARGE = 2
@@ -248,6 +256,14 @@ FRAME_CHARGE = 2
 #: container (a list's or a dict's own object as it grows).
 DECODED_ELEMENT_BYTES = 64
 DECODED_CONTAINER_BYTES = 256
+
+#: And a fixed allowance per header: the decoder's own objects beside what it builds.
+DECODED_FIXED_BYTES = 4096
+
+
+#: A UTF-8 lead byte of a character past the BMP (a str of 4 bytes a character), and of one past Latin-1 (2).
+_UTF8_ASTRAL = re.compile(b'[\xf0-\xf4]')
+_UTF8_WIDE = re.compile(b'[\xc4-\xdf\xe0-\xef]')
 
 
 def decoded_charge(raw: bytes) -> int:
@@ -269,7 +285,17 @@ def decoded_charge(raw: bytes) -> int:
     end = len(raw) if cut < 0 else cut
     elements = raw.count(b',', 0, end) + raw.count(b':', 0, end) + 1
     containers = raw.count(b'[', 0, end) + raw.count(b'{', 0, end) + 1
-    return end + DECODED_ELEMENT_BYTES * elements + DECODED_CONTAINER_BYTES * containers
+    # The header's text decoded, and the strings built from it, at the widest character it holds: a 4-byte UTF-8
+    # sequence makes a str of 4 bytes a character, a 3-byte one (or a 2-byte one past Latin-1) of 2
+    if _UTF8_ASTRAL.search(raw, 0, end):
+        width = 4
+    elif _UTF8_WIDE.search(raw, 0, end):
+        width = 2
+    else:
+        width = 1
+    return (
+        DECODED_FIXED_BYTES + 2 * width * end + DECODED_ELEMENT_BYTES * elements + DECODED_CONTAINER_BYTES * containers
+    )
 
 
 #: The refusal of a request frame the byte pool cannot hold; the connection closes, its bytes unread.
@@ -955,8 +981,9 @@ class DoorsService:
         # served across every engine within each engine's share
         self._line = _Line(workers, self._max_operations, max_probe_operations)
         self._commit_line = _Line(commit_workers, self._max_commits)
-        # Each engine's connections, oldest first (a dict keeps insertion order)
+        # Each engine's connections, oldest first (a dict keeps insertion order), and its in-flight slots across them
         self._connections: Dict[str, Dict[asyncio.StreamWriter, None]] = {}
+        self._engine_slots: Dict[str, asyncio.Semaphore] = {}
         self._operations: Dict[str, int] = {}
         self._tasks: Set[asyncio.Task] = set()
         self._stopped = False
@@ -1094,45 +1121,62 @@ class DoorsService:
             # of every connection hold is held within the pool; one the pool cannot hold closes the connection with
             # its bytes unread
             gate = asyncio.Semaphore(MAX_IN_FLIGHT)
-            party = f'engine:{engine.engine_id}'
+            slots = self._engine_slots.setdefault(engine.engine_id, asyncio.Semaphore(MAX_IN_FLIGHT_PER_ENGINE))
+            # Charged under the engine's org (the party its door work counts under) and the engine itself as owner, so
+            # one org's frames, from any number of its engines, stay within the org's share of the pool
+            task_engine = self._engine_of(engine.engine_id) if self._engine_of is not None else None
+            party = str(getattr(task_engine, 'org_id', '') or '') or f'engine:{engine.engine_id}'
+            owner = f'engine:{engine.engine_id}'
             while True:
                 await gate.acquire()
+                await slots.acquire()
                 charged = 0
+                handed = False
                 try:
-                    length = frame_length(await reader.readexactly(4), MAX_FRAME)
-                    charged = FRAME_CHARGE * length
-                    if not self._memory.reserve_parked(party, charged):
-                        charged = 0
+                    # Every exit before the request is handed on (a refusal, a timeout, a dropped connection, a
+                    # cancel, any exception) gives back its charge and its slots in the finally below
+                    try:
+                        length = frame_length(await reader.readexactly(4), MAX_FRAME)
+                    except (asyncio.IncompleteReadError, FrameError, ConnectionError, OSError):
+                        return
+                    if not self._memory.reserve_parked(party, FRAME_CHARGE * length, owner=owner):
                         await self._write(writer, written, _error(None, 'memory', FRAME_TOO_LARGE))
                         return
-                    raw = await reader.readexactly(length)
+                    charged = FRAME_CHARGE * length
+                    try:
+                        raw = await asyncio.wait_for(reader.readexactly(length), FRAME_READ_TIMEOUT)
+                    except (asyncio.TimeoutError, asyncio.IncompleteReadError, ConnectionError, OSError):
+                        return
                     # What the header decodes to, reserved before json.loads builds it (its objects can outweigh its
                     # text several times over); one the pool cannot hold closes the connection, nothing decoded
                     decoded = decoded_charge(raw)
-                    if not self._memory.reserve_parked(party, decoded):
-                        del raw
-                        self._memory.release_parked(party, charged)
-                        charged = 0
+                    if not self._memory.reserve_parked(party, decoded, owner=owner):
                         await self._write(writer, written, _error(None, 'memory', FRAME_TOO_LARGE))
                         return
                     charged += decoded
-                    header, data = decode_message(raw)
+                    try:
+                        header, data = decode_message(raw)
+                    except FrameError:
+                        return
                     del raw
-                except (asyncio.IncompleteReadError, FrameError, ConnectionError, OSError):
-                    if charged:
-                        self._memory.release_parked(party, charged)
-                    gate.release()
-                    return
-                task = asyncio.ensure_future(self._serve_one(engine, header, data, writer, written))
-                del header, data
-                self._tasks.add(task)
+                    task = asyncio.ensure_future(self._serve_one(engine, header, data, writer, written))
+                    handed = True
+                    del header, data
+                    self._tasks.add(task)
 
-                def done(finished: asyncio.Task, charged: int = charged) -> None:
-                    self._tasks.discard(finished)
-                    self._memory.release_parked(party, charged)
-                    gate.release()
+                    def done(finished: asyncio.Task, charged: int = charged) -> None:
+                        self._tasks.discard(finished)
+                        self._memory.release_parked(party, charged, owner=owner)
+                        slots.release()
+                        gate.release()
 
-                task.add_done_callback(done)
+                    task.add_done_callback(done)
+                finally:
+                    if not handed:
+                        if charged:
+                            self._memory.release_parked(party, charged, owner=owner)
+                        slots.release()
+                        gate.release()
         finally:
             # The connection goes; its handles stay the engine's, for its next connection
             if engine is not None:
