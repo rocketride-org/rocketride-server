@@ -136,9 +136,9 @@ VS Code extension runs one, or see [Run the engine in Docker](/operate/self-host
 and set `ROCKETRIDE_URI`, `ROCKETRIDE_APIKEY` and `ROCKETRIDE_ANTHROPIC_KEY`.
 On engines that read a model key from the pipeline, the key is read from the
 environment and sent with the pipeline. Where the engine takes a model node's
-key from a connection instead, delete the `apikey` line and choose a connection
-for the node in Settings > Agent Connections; `ROCKETRIDE_ANTHROPIC_KEY` then
-only switches the model tests on.
+key from a connection instead, remove the `{'apikey': ...}` value so the entry
+reads `model: {}` and choose a connection for the node in Settings > Agent
+Connections; `ROCKETRIDE_ANTHROPIC_KEY` then only switches the model tests on.
 
 A run of this file against a local engine, with a small Claude model answering the
 two model questions, printed `5 passed`. With one wire pointed at a node that
@@ -204,8 +204,9 @@ Node logic is Python, so it can be unit-tested directly. Nodes also have a
 ## When a test fails
 
 Start with the earliest node whose output is wrong or empty, because errors
-downstream are usually consequences. Re-run with `pipelineTraceLevel='summary'`
-and read the trace. See [Debug a pipeline](/guides/debugging) and
+downstream are usually consequences. Re-run with `pipelineTraceLevel='full'`
+to read each node's output (text is cut at 2,000 characters); `summary` only
+shows sizes. See [Debug a pipeline](/guides/debugging) and
 [Observability](/guides/observability).
 
 ## Keep pipelines in code
