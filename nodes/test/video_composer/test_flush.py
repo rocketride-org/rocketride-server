@@ -222,6 +222,18 @@ def test_a_failed_encode_fails_the_flush(monkeypatch):
 
     # The frames were taken by the encode; nothing was written
     _frame(inst, b'a')
-    with pytest.raises(RuntimeError, match=r"encoding 1 frame\(s\) into 'clip.mp4' failed"):
+    with pytest.raises(RuntimeError, match=r"encoding 1 frame\(s\) into 'clip.mp4' gave no video"):
         inst.flush()
     assert (encoded, videos) == ([[b'a']], [])
+
+
+def test_a_failed_encode_raises_its_cause(monkeypatch):
+    """The real encode refuses an out-of-range CRF before running ffmpeg; the flush error names it."""
+    inst, _, videos = _composer(monkeypatch)
+    monkeypatch.delattr(inst, '_encode_video')
+    inst._codec, inst._crf, inst._fps = 'libx264', 99, 1.0
+
+    _frame(inst, b'a')
+    with pytest.raises(RuntimeError, match=r'crf 99 is out of range \[0, 51\]'):
+        inst.flush()
+    assert videos == []

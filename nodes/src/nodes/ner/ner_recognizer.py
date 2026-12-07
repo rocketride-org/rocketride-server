@@ -79,6 +79,9 @@ class NERRecognizer:
                 - score: Confidence score
                 - start: Start position in text
                 - end: End position in text
+
+        Raises:
+            Exception: The model call's own error, logged and re-raised.
         """
         if not text or not text.strip():
             return []
