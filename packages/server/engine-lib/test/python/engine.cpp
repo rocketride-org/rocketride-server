@@ -84,3 +84,60 @@ TEST_CASE("python::an error keeps its location after the next exception") {
     REQUIRE(first.location().function() == "first_fn");
     REQUIRE(second.location().function() == "other_fn");
 }
+
+TEST_CASE("python::an exception that cannot be read is still reported") {
+    // Reading these exceptions raises a second error inside the noexcept
+    // handler; each must come back as an error, not end the process
+    auto raise = [](const char *code) {
+        return callPython(localfcn()->Error {
+            py::exec(code);
+            return {};
+        });
+    };
+
+    // Each raises from a function, so the traceback gives a real location
+    auto check = [](const Error &ccode, const char *type) {
+        REQUIRE(ccode == Ec::Exception);
+        const std::string message =
+            std::string("The Python exception ") + type + " could not be read";
+        REQUIRE(ccode.message() == message.c_str());
+        REQUIRE(ccode.location().function() == "fail");
+        REQUIRE(ccode.location().line() > 0);
+    };
+
+    SECTION("its __str__ raises") {
+        check(raise("class BadStr(Exception):\n"
+                    "    def __str__(self):\n"
+                    "        raise RuntimeError('broken __str__')\n"
+                    "def fail():\n"
+                    "    raise BadStr()\n"
+                    "fail()\n"),
+              "BadStr");
+    }
+
+    SECTION("a formatted exception's code is not a number") {
+        check(raise("def fail():\n"
+                    "    e = Exception('formatted')\n"
+                    "    setattr(e, '__formatted', True)\n"
+                    "    e.code = 'not a number'\n"
+                    "    raise e\n"
+                    "fail()\n"),
+              "Exception");
+    }
+
+    SECTION("an APERR's ec is not a number") {
+        check(raise("class APERR(Exception):\n"
+                    "    ec = 'not a number'\n"
+                    "def fail():\n"
+                    "    raise APERR()\n"
+                    "fail()\n"),
+              "APERR");
+    }
+
+    // No Python error is left set, and the interpreter is still usable
+    REQUIRE_NO_ERROR(callPython(localfcn()->Error {
+        REQUIRE(PyErr_Occurred() == nullptr);
+        py::exec("x = 1\n");
+        return {};
+    }));
+}

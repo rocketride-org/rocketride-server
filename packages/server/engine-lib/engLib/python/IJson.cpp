@@ -67,8 +67,8 @@ py::object getPythonValue(const json::Value &val) noexcept(false) {
 ///         }
 ///     works as you would expect
 //-------------------------------------------------------------
-void setJsonValue(json::Value &target,
-                  const py::object &value) noexcept(false) {
+static void setJsonValueDepth(json::Value &target, const py::object &value,
+                              size_t depth) noexcept(false) {
     if (value.is(py::none()))
         target = json::Value();
     else if (py::isinstance<py::str>(value))
@@ -84,6 +84,8 @@ void setJsonValue(json::Value &target,
     else if (py::isinstance<IJson>(value))
         target = *value.cast<IJson>().getJsonValue();
     else if (py::isinstance<py::dict>(value)) {
+        checkJsonDepth(depth, SetJsonValueStackLimit);
+
         // Set it as an object
         target = json::Value(json::objectValue);
 
@@ -101,12 +103,14 @@ void setJsonValue(json::Value &target,
             if (py::isinstance<IJson>(val))
                 objectValue = val.cast<json::Value>();
             else
-                setJsonValue(objectValue, val);
+                setJsonValueDepth(objectValue, val, depth + 1);
 
             // Insert the key-value pair into the object
             target[key.cast<std::string>()] = objectValue;
         }
     } else if (py::isinstance<py::list>(value)) {
+        checkJsonDepth(depth, SetJsonValueStackLimit);
+
         // Set it as an array
         target = json::Value(json::arrayValue);
 
@@ -123,12 +127,17 @@ void setJsonValue(json::Value &target,
             if (py::isinstance<IJson>(val))
                 arrayValue = item.cast<json::Value>();
             else
-                setJsonValue(arrayValue, val);
+                setJsonValueDepth(arrayValue, val, depth + 1);
 
             // Append it
             target.append(arrayValue);
         }
     } else
         throw std::invalid_argument("Unsupported value type");
+}
+
+void setJsonValue(json::Value &target,
+                  const py::object &value) noexcept(false) {
+    setJsonValueDepth(target, value, 0);
 }
 }  // namespace engine::python

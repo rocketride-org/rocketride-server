@@ -1698,7 +1698,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                          })
         .PYBIND_FUNCTION(fromDict, [](Entry &entry, py::dict dict) {
             json::Value jval = pyjson::dictToJson(dict);
-            Entry::__fromJson(entry, jval, true);
+            if (auto ccode = Entry::__fromJson(entry, jval, true)) throw ccode;
         });
 
     //-------------------------------------------------------------
