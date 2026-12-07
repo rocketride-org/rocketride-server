@@ -608,13 +608,25 @@ async function stashForScopeSwitch(outgoing: Workspace): Promise<void> {
  * @param kept - The scope's workspace from before.
  * @returns The workspace service, ready for its first read.
  */
-async function reopenWorkspace(kept: Workspace, autoCommit: boolean): Promise<Workspace> {
+async function reopenWorkspace(kept: Workspace, autoCommit: boolean, walkLimitMs?: number): Promise<Workspace> {
 	const view = kept.view;
-	view.invalidate();
-	try {
-		await view.refresh();
-	} catch (err) {
-		console.log('[workspace] scope switch: re-walking the tree failed:', err);
+	const walk = (): Promise<void> =>
+		view.refresh().catch((err) => {
+			console.log('[workspace] scope switch: re-walking the tree failed:', err);
+		});
+	if (walkLimitMs === undefined) {
+		view.invalidate();
+		await walk();
+	} else {
+		// step: the server was not answering (R450): the switch waits for the re-walk only up to the
+		// limit. Until a fresh listing lands, the tree is the one this workspace had (refresh swaps it
+		// in whole) and cached contents are kept, not cleared; the walk goes on and adopts the fresh
+		// tree when it completes
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const limit = new Promise<void>((resolve) => {
+			timer = setTimeout(resolve, walkLimitMs);
+		});
+		await Promise.race([walk(), limit]).finally(() => clearTimeout(timer));
 	}
 	const pendingBlocksAuto = autoCommit && view.hasPendingChanges();
 	const effectiveAuto = autoCommit && !pendingBlocksAuto;
@@ -676,7 +688,7 @@ export function createWorkspace(options: { hostAppId: string; autoCommit: boolea
 			const current = await kept.staging.checkCurrent(STAGING_CHECK_TIMEOUT_MS);
 			if (current !== 'changed') {
 				if (current === 'unknown') kept.staging.markUnverified();
-				workspace = await reopenWorkspace(kept.ws, options.autoCommit);
+				workspace = await reopenWorkspace(kept.ws, options.autoCommit, current === 'unknown' ? STAGING_CHECK_TIMEOUT_MS : undefined);
 				return workspace;
 			}
 		}

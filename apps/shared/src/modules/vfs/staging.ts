@@ -345,11 +345,14 @@ export class StagingStore implements IStagingStore {
 	 * - proven absent while this store last saw a rev: another tab committed or
 	 *   discarded those changes, so writing would bring stale layers back: refused.
 	 * When writable, the store is verified again. Otherwise nothing is written.
+	 * Before a delete (sweep), a manifest proven absent is always fine: there
+	 * is nothing left to delete.
 	 *
 	 * @param client - The connected client.
+	 * @param deleting - True before a sweep: an absent manifest is then fine whatever this store last saw.
 	 * @throws StagingConflictError when the stored changes moved on, or could not be checked.
 	 */
-	private async verifyBeforeWrite(client: RocketRideClient): Promise<void> {
+	private async verifyBeforeWrite(client: RocketRideClient, deleting = false): Promise<void> {
 		let stored: string | null | undefined;
 		try {
 			stored = (await client.fsReadJson<ManifestFile>(this.manifestPath()))?.rev;
@@ -359,7 +362,7 @@ export class StagingStore implements IStagingStore {
 			}
 			stored = null;
 		}
-		const writable = stored === null ? typeof this.seenRev !== 'string' : stored !== undefined && stored === this.seenRev;
+		const writable = stored === null ? deleting || typeof this.seenRev !== 'string' : stored !== undefined && stored === this.seenRev;
 		if (!writable) {
 			throw new StagingConflictError('Your pending workspace changes were changed in another tab or window since this one last read them, so this change was not saved over them. Reload to take those changes; your edits here stay open until you reload.');
 		}
@@ -375,12 +378,39 @@ export class StagingStore implements IStagingStore {
 	}
 
 	/**
+	 * Whether this store can vouch for the manifest it last saw (R450).
+	 *
+	 * @returns False after a failed load or a currency check with no answer, until a write or check verifies it again.
+	 */
+	isVerified(): boolean {
+		return this.verified;
+	}
+
+	/**
+	 * Checks, in this store's turn, that the stored manifest is still the one
+	 * it last saw, before a caller drops what it holds for a delete (R450: a
+	 * discard checks before it drops its layers, so a refusal keeps them).
+	 * Does nothing on a verified store.
+	 *
+	 * @throws StagingConflictError when the stored changes moved on, or could not be checked.
+	 */
+	verify(): Promise<void> {
+		const run = this.chain.then(async () => {
+			if (!this.verified) await this.verifyBeforeWrite(this.client(), true);
+		});
+		this.chain = run.catch(() => undefined);
+		return run;
+	}
+
+	/**
 	 * Whether the stored manifest is still the one this store last loaded or
 	 * wrote, once its own pending writes are done, answered within a time limit
 	 * (R450): 'current'; 'changed' when another writer changed or deleted it
 	 * (proven); 'unknown' when it could not be told (no answer in time, or a
-	 * read error that does not prove the manifest absent). Waiting on it never
-	 * holds up this store's later writes past the time limit.
+	 * read error that does not prove the manifest absent). The time limit runs
+	 * from the call, so a write still in the queue cannot delay the answer;
+	 * the queue moves on at the answer or the deadline, so a read the server
+	 * never answers cannot hold later saves.
 	 *
 	 * @param timeoutMs - The longest wait for the answer.
 	 * @returns The answer.
@@ -396,18 +426,20 @@ export class StagingStore implements IStagingStore {
 			}
 			return rev !== undefined && rev === this.seenRev ? 'current' : 'changed';
 		};
-		const run = this.chain.then(() => {
-			let timer: ReturnType<typeof setTimeout> | undefined;
-			const limit = new Promise<StagingCurrentness>((resolve) => {
-				timer = setTimeout(() => resolve('unknown'), timeoutMs);
-			});
-			return Promise.race([check(), limit]).finally(() => clearTimeout(timer));
+		// step: the caller's deadline starts now, whatever the queue holds. The check runs in its turn
+		// behind earlier writes; the queue moves on when it answers or at the deadline, whichever is
+		// first: a check only reads, so a later write may pass one that never answered, and must,
+		// or a read the server never answers would hold every later save of this store for good
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const limit = new Promise<StagingCurrentness>((resolve) => {
+			timer = setTimeout(() => resolve('unknown'), timeoutMs);
 		});
-		this.chain = run.then(
+		const answer = Promise.race([this.chain.then(check), limit]).finally(() => clearTimeout(timer));
+		this.chain = answer.then(
 			() => undefined,
 			() => undefined
 		);
-		return run;
+		return answer;
 	}
 
 	/** Writes a blob unless this session already knows it exists. */
@@ -429,6 +461,9 @@ export class StagingStore implements IStagingStore {
 		// step: same settle-recovered tail as persist()
 		const run = this.chain.then(async () => {
 			const client = this.client();
+			// step: an unverified store deletes only the manifest it last saw (R450): a delete
+			// would otherwise take another tab's newer changes with it
+			if (!this.verified) await this.verifyBeforeWrite(client, true);
 			try {
 				await client.fsDelete(this.manifestPath());
 			} catch {

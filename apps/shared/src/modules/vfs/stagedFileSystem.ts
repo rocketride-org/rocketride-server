@@ -159,6 +159,10 @@ export interface IStagingStore {
 	persist(layers: readonly Layer[]): Promise<void>;
 	/** Deletes the entire staging tree (nothing left to persist). */
 	sweep(): Promise<void>;
+	/** Whether the store can vouch for the stored state it last saw (R450); absent counts as verified. */
+	isVerified?(): boolean;
+	/** Checks, in the store's turn, that an unverified store's stored state has not moved on, before layers are dropped for a delete (R450). */
+	verify?(): Promise<void>;
 	/**
 	 * Best-effort removal of unreferenced blobs. The store derives the
 	 * referenced set by scanning its own manifest (content hashes are
@@ -519,6 +523,21 @@ export class StagedFileSystem implements IWorkspaceFileSystem, WorkspaceFs {
 			await this.staging.persist(this.layerStack);
 		}
 		this.notify();
+	}
+
+	/**
+	 * Sweeps the store after a commit or an undo spent every layer. The files are already written by
+	 * then, so a sweep an unverified store refuses (R450: another tab stored newer pending changes)
+	 * leaves those stored changes in place and does not fail the commit; any other failure propagates.
+	 */
+	private async sweepAfterSpent(): Promise<void> {
+		if (!this.staging) return;
+		try {
+			await this.staging.sweep();
+		} catch (err) {
+			if (!(err instanceof Error && err.name === 'StagingConflictError')) throw err;
+			console.log("[workspace] commit done; the stored pending changes were not deleted because another tab or window changed them since this one read them:", err.message);
+		}
 	}
 
 	/** Best-effort GC — failures only leave orphans for the next load(). */
@@ -1507,6 +1526,15 @@ export class StagedFileSystem implements IWorkspaceFileSystem, WorkspaceFs {
 	 */
 	discard(path?: string): Promise<void> {
 		if (path !== undefined) return this.discardPath(path);
+		// step: an unverified store (R450) checks first that the stored changes are still the ones it
+		// saw, so a refusal (another tab wrote newer ones) keeps every layer here and deletes nothing
+		const staging = this.staging;
+		if (staging?.verify && staging.isVerified && !staging.isVerified()) return staging.verify().then(() => this.discardAll());
+		return this.discardAll();
+	}
+
+	/** discard() with no path: drops every pending layer in its turn, then sweeps the store when nothing is left. */
+	private discardAll(): Promise<void> {
 		const foreseen = this.staged(this.pendingLayers(), true);
 		const sweep: Sweep = { upTo: this.mutations };
 		this.waiting(sweep, true);
@@ -1817,7 +1845,7 @@ export class StagedFileSystem implements IWorkspaceFileSystem, WorkspaceFs {
 				await this.persistAndNotify();
 				await this.gcBestEffort();
 			} else {
-				if (this.staging) await this.staging.sweep();
+				await this.sweepAfterSpent();
 				this.notify();
 			}
 		}
@@ -1911,7 +1939,7 @@ export class StagedFileSystem implements IWorkspaceFileSystem, WorkspaceFs {
 		this.layerStack = this.layerStack.filter((l) => !undoing.includes(l));
 		this.shape += 1;
 		if (this.layerStack.length === 0 && this.staging) {
-			await this.staging.sweep();
+			await this.sweepAfterSpent();
 			this.notify();
 		} else {
 			await this.persistAndNotify();

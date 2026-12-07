@@ -161,9 +161,17 @@ test("a card's .rrapp link opens the builder of its folder by the manifest id's 
 // =============================================================================
 
 /** The in-memory store with its manifest reads made to fail or hang on demand, counting manifest reads and writes. */
-function flakyStore(): { client: RocketRideClient; set: (mode: 'ok' | 'fail' | 'hang') => void; manifestReads: () => number; manifestWrites: () => number } {
+function flakyStore(): {
+	client: RocketRideClient;
+	set: (mode: 'ok' | 'fail' | 'hang' | 'hang-all') => void;
+	hangWrites: (on: boolean) => void;
+	manifestReads: () => number;
+	manifestWrites: () => number;
+} {
 	const base = storeClient() as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
-	let mode: 'ok' | 'fail' | 'hang' = 'ok';
+	// 'hang' stops answering manifest reads; 'hang-all' also directory listings
+	let mode: 'ok' | 'fail' | 'hang' | 'hang-all' = 'ok';
+	let writesHang = false;
 	let reads = 0;
 	let writes = 0;
 	const client = {
@@ -172,16 +180,23 @@ function flakyStore(): { client: RocketRideClient; set: (mode: 'ok' | 'fail' | '
 			if (path.endsWith('manifest.json')) {
 				reads += 1;
 				if (mode === 'fail') throw new Error('connection lost');
-				if (mode === 'hang') return new Promise(() => {});
+				if (mode === 'hang' || mode === 'hang-all') return new Promise(() => {});
 			}
 			return base.fsReadJson(path);
 		},
+		fsListDir: async (dir: string) => {
+			if (mode === 'hang-all') return new Promise(() => {});
+			return base.fsListDir(dir);
+		},
 		fsWriteJson: async (path: string, value: unknown) => {
-			if (path.endsWith('manifest.json')) writes += 1;
+			if (path.endsWith('manifest.json')) {
+				if (writesHang) return new Promise(() => {});
+				writes += 1;
+			}
 			return base.fsWriteJson(path, value);
 		},
 	};
-	return { client: client as unknown as RocketRideClient, set: (next) => void (mode = next), manifestReads: () => reads, manifestWrites: () => writes };
+	return { client: client as unknown as RocketRideClient, set: (next) => void (mode = next), hangWrites: (on) => void (writesHang = on), manifestReads: () => reads, manifestWrites: () => writes };
 }
 
 /** One staged layer writing `content` to `path`. */
@@ -276,11 +291,14 @@ test('a scope switch whose currency check gets no answer in time reopens the kep
 	await a.view.write('apps/demo/r450.ts', 'staged');
 	await switchTo(B);
 
-	// step: the server stops answering the manifest read: the switch back waits its limit, then reopens what it kept
-	store.set('hang');
+	// step: the server stops answering the manifest read AND the directory listings: the switch back waits
+	// its check limit, then the re-walk up to the same limit, and reopens what it kept with its tree
+	store.set('hang-all');
 	const started = Date.now();
 	const back = await switchTo(A);
-	assert.ok(Date.now() - started >= STAGING_CHECK_TIMEOUT_MS - 50, 'it waited for the limit');
+	const took = Date.now() - started;
+	assert.ok(took >= STAGING_CHECK_TIMEOUT_MS - 50, 'it waited for the check limit');
+	assert.ok(took < 2 * STAGING_CHECK_TIMEOUT_MS + 2_000, 'and returned although the listings never answered');
 	assert.equal(back.view, a.view, 'the kept workspace, not a rebuild');
 	assert.equal(back.view.changedPaths().has('apps/demo/r450.ts'), true, 'with its staged change');
 
@@ -291,6 +309,44 @@ test('a scope switch whose currency check gets no answer in time reopens the kep
 	await otherTab.persist([layer('other', 'apps/demo/other.ts', 'theirs')]);
 	await assert.rejects(back.view.write('apps/demo/r450.ts', 'more'), StagingConflictError);
 	assert.deepEqual((await new StagingStore('test.app', stagingScopeKey(A)).load())?.map((l) => l.id), ['other']);
+});
+
+test("a currency check's time limit runs from the call: a write still in the store's queue cannot delay the answer (R450)", async (t) => {
+	const store = flakyStore();
+	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => store.client);
+	const staging = new StagingStore('test.app', 'r450-deadline');
+	await staging.load();
+	store.hangWrites(true);
+	void staging.persist([layer('stuck', 'a.ts', 'x')]).catch(() => undefined);
+	const started = Date.now();
+	assert.equal(await staging.checkCurrent(200), 'unknown');
+	assert.ok(Date.now() - started < 2_000, 'answered within its limit although the write ahead of it never finished');
+});
+
+test('discard on an unverified store whose stored changes another tab replaced refuses, keeps every layer here and deletes nothing; a commit that spends every layer does not delete them either (R450)', async (t) => {
+	const store = flakyStore();
+	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => store.client);
+	const scope: WorkspaceScope = { kind: 'team', teamId: 'r450-discard' };
+	const switchTo = (to: WorkspaceScope) => createWorkspace({ hostAppId: 'test.app', autoCommit: false, scope: to });
+	await (await switchTo(scope)).view.write('apps/demo/mine.ts', 'mine');
+	// step: away and back while the manifest read fails: the check cannot tell, so the kept workspace reopens unverified
+	await switchTo({ kind: 'team', teamId: 'r450-discard-away' });
+	store.set('fail');
+	const ws = await switchTo(scope);
+	store.set('ok');
+	// step: another tab replaces the stored pending changes
+	const otherTab = new StagingStore('test.app', stagingScopeKey(scope));
+	await otherTab.load();
+	await otherTab.persist([layer('other', 'apps/demo/other.ts', 'theirs')]);
+
+	await assert.rejects(ws.view.discard(), StagingConflictError);
+	assert.equal(ws.view.changedPaths().has('apps/demo/mine.ts'), true, 'the layers stay here');
+	assert.deepEqual((await new StagingStore('test.app', stagingScopeKey(scope)).load())?.map((l) => l.id), ['other'], "the other tab's changes stay stored");
+
+	// step: commit all spends every layer; the files are written, the other tab's stored changes are not deleted
+	const result = await ws.policy.commitAll();
+	assert.equal(result.conflicts.length, 0);
+	assert.deepEqual((await new StagingStore('test.app', stagingScopeKey(scope)).load())?.map((l) => l.id), ['other']);
 });
 
 test("first boot with the server unreachable fails the workspace (the host's error state), never opens an empty one that then writes over the pending changes (R450)", async (t) => {
