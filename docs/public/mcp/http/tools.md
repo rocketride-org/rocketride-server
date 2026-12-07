@@ -26,8 +26,8 @@ is not offered (see its entry). This page is the full reference; the
 - **Timeouts.** Read-side engine calls are budgeted at 30 seconds; the
   execution tools (`run_pipeline`, `run_dropper_pipe`, `send_data`,
   `send_files`, `terminate`) get 120 seconds per engine call.
-- **Per-caller identity.** Tools act as the account behind your credential,
-  your store, your deployments, your environment variables, your run logs.
+- **Per-caller identity.** Tools act as the account behind your credential and use
+  that account's store, deployments, environment variables and run logs.
 - **Pipelines are inline-only.** Every `pipeline` parameter takes the pipeline
   JSON itself (a `{"pipeline": {...}}` wrapper is auto-unwrapped). File paths
   are rejected; the client reads its own `.pipe` file and sends the contents.
@@ -385,8 +385,8 @@ Register an inline pipeline as the next version of its project.
   a bare team id is refused).
 - **Returns:** `{ok, artifact}`: `artifact.version` is the new version
   number, plus `deployment` when `deploy_to` was given.
-- **Notable:** every call registers a new version, so it is not idempotent,
-  after a timeout, call `deploy_versions` before retrying.
+- **Notable:** every call registers a new version, so it is not idempotent.
+  After a timeout, call `deploy_versions` before retrying.
 
 ### deploy_list
 
@@ -475,7 +475,7 @@ chapters and console output but empty traces.
 
 ### log_chapters
 
-List the recorded runs (chapters) for a pipeline, begin/end times, outcome,
+List the recorded runs (chapters) for a pipeline: begin/end times, outcome,
 and each chapter's `beginSeq`. Works for past and live runs.
 
 - **Parameters:** `projectId`, `source` (strings, required); `teamId`

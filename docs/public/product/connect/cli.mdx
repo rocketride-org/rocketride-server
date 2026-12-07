@@ -9,7 +9,7 @@ import { SiPython, SiTypescript } from 'react-icons/si';
 
 The `rocketride` command-line tool sets up a workspace, starts pipelines,
 streams files through them, manages the engine's file store, profiles running
-pipelines, and deploys pipelines and apps; the same operations the
+pipelines, and deploys pipelines and apps: the same operations the
 [SDKs](/clients/typescript) expose, from a terminal. It ships with both the
 [TypeScript](/clients/typescript) and [Python](/clients/python) clients, so
 installing the Python package puts `rocketride` on your path, and the Node
@@ -212,7 +212,7 @@ same on Windows shells. Files must contain a JSON object, either the pipeline
 config itself or the `{ "pipeline": { ... } }` wrapper that `.pipe` files use;
 a file that cannot be read or parsed is reported as invalid.
 
-The engine checks structure and component references only, duplicate ids,
+The engine checks structure and component references only: duplicate ids,
 unknown `input`/`control` lanes, dangling `from` references, a `source` that
 names no component. Provider availability and lane compatibility are runtime
 concerns and are not reported here.
@@ -398,7 +398,7 @@ The top-level `viewport` array carries the same
 `{"path", "kind", "old", "new"}` shape as a config change and is populated only
 under `--include-layout`; `summary.viewport_changes` is its length.
 
-`--markdown` emits a compact, PR-comment-friendly report, a one-line summary,
+`--markdown` emits a compact, PR-comment-friendly report: a one-line summary,
 bullet lists for nodes and edges, and a table for config changes (with `|`,
 backticks, and control, bidi, zero-width and non-ASCII space characters escaped so
 untrusted values can't break, reorder or hide anything in the comment):

@@ -139,5 +139,5 @@ On a non-loopback bind, OAuth tokens are refused until
 of accepting every token. API-key auth is unaffected.
 
 **Do widgets work on my server?**
-Only after the widget bundles are built (`./builder mcp-widgets:build`), see
+Only after the widget bundles are built (`./builder mcp-widgets:build`); see
 [Resources & Widgets](/connect/mcp/http/resources-and-widgets#widgets).

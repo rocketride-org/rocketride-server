@@ -28,7 +28,7 @@ are credentials and appear nowhere in the log system).
 
 ## The DVR session — `open_event_stream()`
 
-Opens a **DVR session** over one source continuum; the recommended way to consume
+Opens a **DVR session** over one source continuum. It is the recommended way to consume
 a run log. The session thinks in *positions* on the timeline; storage details
 (segments, keyframes, deltas) are invisible and every event it delivers is fully
 reconstructed.
@@ -69,7 +69,7 @@ session.close_event_stream()  # dispose
 plus a sliding window of the 50 most recently closed; any older trace is still
 reachable by seeking to a position inside its lifetime. `get_trace(trace_id)`
 resolves a trace by its begin event's continuum seq (pass the trace's own
-`beginSeq` from its `get_traces` summary, not the chapter's); the permanent identity (slot
+`beginSeq` from its `get_traces` summary, not the chapter's). That seq is the permanent identity (slot
 ids recycle; `beginSeq` never does). Hosts that own a live subscription feed
 arriving events to the session via `ingest_live(event)`; while pinned, arrival
 paces delivery.
@@ -116,7 +116,7 @@ while True:
         break
 ```
 
-Every event carries the continuum stamps in its **body**; the only place they
+Every event carries the continuum stamps in its **body**, the only place they
 exist: `body['eventTime']` (epoch seconds, stamped once at engine ingress) and
 `body['logSeq']` (catalog-seeded, a fresh stream starts at 1 and continues from
 the recorded `lastSeq + 1` across runs and restarts; strictly monotonic):
@@ -125,7 +125,7 @@ protocol bookkeeping and says nothing about the continuum.
 
 ## `segment()`
 
-Fetches one segment's raw JSONL bytes, chunked by byte offset; the bulk replay
+Fetches one segment's raw JSONL bytes, chunked by byte offset. This is the bulk replay
 path. The server hands over the immutable segment content as-is, in
 **whole-line-aligned chunks** (every response ends on a newline, so each chunk
 parses standalone). Repeat with the returned `nextOffset` until `final`. The
