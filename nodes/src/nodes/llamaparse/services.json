@@ -31,6 +31,26 @@
 	//		its config's.
 	//
 	"propertyDefinitions": {
+		"llamaparse.region": {
+			"type": "string",
+			"title": "Region",
+			"description": "The region whose LlamaParse API this connection uses.",
+			"default": "na",
+			"enum": [["na", "North America"], ["eu", "Europe (EU)"]]
+		},
+		"llamaparse.apikey": {
+			"type": "string",
+			"title": "API key",
+			"description": "The key the provider issued for this connection.",
+			"secret": true,
+			"required": true
+		},
+		"llamaparse.customEndpoint": {
+			"type": "string",
+			"title": "Custom endpoint (optional)",
+			"description": "The provider's API at another address: a self-hosted or private deployment, a regional endpoint, or an emulator, such as https://api.example.internal. Empty, the provider's usual endpoint. The connection's key is sent there.",
+			"format": "url"
+		},
 		"llamaparse.lvm_model": {
 			"param": true,
 			"tool": false,
@@ -125,25 +145,15 @@
 	],
 	//
 	// Optional:
-	//		The connection this node reaches LlamaParse with: a keyring connection
-	//		of the shared "llamaparse" type (core/services.credentials.json), which
-	//		holds the API key and names the region (North America or the EU). The
-	//		node's config names none and holds no key: each level (a person, a
-	//		team, the workspace) chooses a connection for the node, and the node
-	//		fetches its key when the pipeline starts.
+	//     The fields of this node's own llamaparse connection, defined above;
+	//     beginGlobal reads them with self.server.credentials('llamaparse')
 	//
-	"credentials": { "type": "llamaparse" },
-	//
-	// Optional:
-	//		A pipe saved with a key converts: the key is dropped with a warning (a
-	//		person chooses a connection for the node). A base_url in the advanced
-	//		JSON block cannot be read by the converter (the block is text); the
-	//		validator warns on it and the call refuses it, naming the region to
-	//		choose, or for another address the connection's Custom endpoint
-	//		(options.py). The block stays a parameter and plain text: a
-	//		parameter cannot be "secret" (services.cpp), so the keys LlamaParse
-	//		takes in it are unmasked in the UI (R459 moves them to a connection).
-	//
+	"credentials": {
+		"type": "llamaparse",
+		"label": "LlamaParse",
+		"description": "The LlamaParse API (LlamaCloud), with an API key.",
+		"properties": ["llamaparse.apikey", "llamaparse.region", "llamaparse.customEndpoint"]
+	},
 	"legacy": {
 		"selector": "profile",
 		"default": "default",
