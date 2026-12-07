@@ -96,7 +96,7 @@ class Chat(ChatBase):
         """
         super().__init__(provider, connConfig, bag)
 
-        self._client = genai.Client(api_key=apikey)
+        self._client = genai.Client(api_key=apikey, vertexai=False)
 
     def close(self) -> None:
         """Close the google-genai client the chat opened."""
