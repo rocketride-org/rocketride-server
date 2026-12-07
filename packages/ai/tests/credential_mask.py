@@ -65,7 +65,11 @@ def mask_report(report: Any) -> None:
     Args:
         report: A ``pytest.TestReport``.
     """
-    if report.longrepr is not None:
+    if isinstance(report.longrepr, tuple) and len(report.longrepr) == 3:
+        # A skip's (path, line, reason): pytest's summary reads it as that tuple, so only its reason is masked
+        path, line, reason = report.longrepr
+        report.longrepr = (path, line, mask_credentials(str(reason)))
+    elif report.longrepr is not None:
         text = str(report.longrepr)
         masked = mask_credentials(text)
         if masked != text:

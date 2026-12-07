@@ -79,6 +79,15 @@ def test_a_failure_report_and_its_captured_output_are_masked():
     assert 'doors_audit_t1_rw:***@' in str(report.longrepr)
 
 
+def test_a_skip_keeps_its_path_line_reason_tuple_with_the_reason_masked():
+    # pytest's -rs summary reads a skip's longrepr as (path, line, reason): a string there crashes the whole summary
+    report = _report(('t.py', 3, f'Skipped: set the DSN (e.g. {DSN})'))
+    mask_report(report)
+    path, line, reason = report.longrepr
+    assert (path, line) == ('t.py', 3)
+    assert 's3cr3t-Pa55' not in reason and 'doors_audit_t1_rw:***@' in reason
+
+
 def test_a_report_with_no_credential_keeps_its_own_representation():
     class _Repr:
         def __str__(self):
