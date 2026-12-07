@@ -929,6 +929,11 @@ class TaskMetrics:
         # was not the engine's last (node code can forge one, R327), and what
         # it adds is booked then (_top_up), never dropped
         self._final_usage: Dict[int, TraceUsage] = {}
+        # The LLM counts a tree whose pricing failed already showed on its
+        # control, with when (R520): its late copy is claimed as a new tree, and
+        # shows only what it adds (_finalize_advisory). Forgotten after the
+        # closed-tree window, as _final_usage is
+        self._advisory_shown: Dict[int, Tuple[float, Dict[str, int]]] = {}
         # What the sink has already posted per resource, so the engine owner's
         # cumulative debit never charges a caller's request a second time
         self._attributed: Dict[str, float] = {}
@@ -2833,7 +2838,37 @@ class TaskMetrics:
             # Last, after everything billable, and whether or not pricing could run (the rates can fail to
             # read): the LLM tokens it reported, shown on its control as usage not charged (R520). It skips
             # what it cannot read and never raises
-            self._add_advisory(control, usage.counters)
+            self._finalize_advisory(trace_id, control, usage)
+
+    def _finalize_advisory(self, trace_id: int, control: ControlUsage, usage: TraceUsage) -> None:
+        """
+        Show a final tree's LLM counts on its control, once (R520), whether or not its pricing ran.
+
+        When pricing ran, the tree is remembered with its figures
+        (\`\`_final_usage\`\`) and a late copy adds only its increase (\`\`_top_up\`\`).
+        When pricing failed, nothing of the billable bookkeeping is changed
+        here: the tree is not remembered, so a late copy of it is claimed as a
+        new tree, as it always was. Only for the counts shown, what this tree
+        showed is kept (\`\`_advisory_shown\`\`, for the closed-tree window) so
+        that new claim shows only its increase, never the counts twice.
+
+        Args:
+            trace_id: The engine's bare traceId.
+            control: The tree's control.
+            usage: The tree as it was made final.
+        """
+        now = time.time()
+        # A late copy can arrive only within the closed-tree window: older baselines are forgotten
+        for forgotten in [
+            key for key, (at, _counts) in self._advisory_shown.items() if now - at >= CONST_CLOSED_TREE_SECONDS
+        ]:
+            del self._advisory_shown[forgotten]
+        counts = self._advisory_counts(usage.counters)
+        _at, shown = self._advisory_shown.pop(trace_id, (now, {}))
+        self._add_advisory(control, {name: count - shown.get(name, 0) for name, count in counts.items()})
+        if trace_id not in self._final_usage:
+            # Pricing failed: no figures were remembered for a late copy to top up from
+            self._advisory_shown[trace_id] = (now, {**shown, **{n: max(c, shown.get(n, 0)) for n, c in counts.items()}})
 
     def _top_up(self, trace_id: int, bucket: Dict[str, Any]) -> None:
         """

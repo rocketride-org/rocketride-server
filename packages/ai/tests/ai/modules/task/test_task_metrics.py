@@ -3661,6 +3661,49 @@ def test_a_tree_whose_pricing_fails_still_shows_its_llm_counts(fake_psutil, no_g
     assert tm.control_advisory('a') == {_LLM_INPUT: 700}
 
 
+def _fail_rates_then_restore(monkeypatch):
+    """The rates fail to read until the returned callable restores them."""
+    account = sys.modules['ai.account'].account
+    good = account.get_billing_rates.return_value
+    monkeypatch.setattr(account, 'get_billing_rates', MagicMock(side_effect=RuntimeError('rates unreachable')))
+    return lambda: monkeypatch.setattr(account, 'get_billing_rates', MagicMock(return_value=good))
+
+
+def test_a_pricing_failure_then_a_late_copy_bills_what_it_billed_before_this_change(fake_psutil, no_gpu, monkeypatch):
+    """Pins the billed amounts of that path as they are without R520 (the same test passes on the base's code).
+
+    Pricing fails when the tree is made final (600 ms of GPU): nothing is
+    billed and the tree is not remembered. Its late copy (800 ms) is claimed
+    as a new tree and, made final, bills its whole figure once: 4 tokens.
+    """
+    monkeypatch.setattr(task_metrics, 'error', lambda *a, **k: None)
+    tm, _, posts = _engine_metrics(fake_psutil, {1: 'a'})
+    tm.merge_subprocess_metrics(_gpu_copy(1, 600.0, closed=True))
+    restore = _fail_rates_then_restore(monkeypatch)
+    tm.end_tree(1)
+    assert [post for post in posts if post[1]] == []
+
+    restore()
+    tm.merge_subprocess_metrics(_gpu_copy(1, 800.0, closed=True))
+    tm.end_tree(1)
+    assert [post for post in posts if post[1]] == [('a', {'tokens': 4.0}, 0)]
+
+
+def test_a_pricing_failure_then_a_late_copy_shows_the_llm_counts_once(fake_psutil, no_gpu, monkeypatch):
+    """CodeRabbit (#3781, Aa9Ie): the late copy, claimed as a new tree, shows only what it adds to the counts already shown."""
+    monkeypatch.setattr(task_metrics, 'error', lambda *a, **k: None)
+    tm, _, _posts = _engine_metrics(fake_psutil, {1: 'a'})
+    tm.merge_subprocess_metrics(_tree_copy(1, {_LLM_INPUT: 700}, gpu_ms=600.0))
+    restore = _fail_rates_then_restore(monkeypatch)
+    tm.end_tree(1)
+    assert tm.control_advisory('a') == {_LLM_INPUT: 700}
+
+    restore()
+    tm.merge_subprocess_metrics(_tree_copy(1, {_LLM_INPUT: 800, _LLM_OUTPUT: 20}, gpu_ms=800.0))
+    tm.end_tree(1)
+    assert tm.control_advisory('a') == {_LLM_INPUT: 800, _LLM_OUTPUT: 20}
+
+
 @pytest.mark.parametrize('report_between', [False, True], ids=['re-held-before-a-report', 'pruned-by-a-report'])
 def test_a_released_control_held_again_continues_or_restarts_by_whether_a_report_pruned_it(
     fake_psutil, no_gpu, monkeypatch, report_between

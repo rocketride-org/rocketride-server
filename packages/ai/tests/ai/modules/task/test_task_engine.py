@@ -5286,6 +5286,25 @@ def test_a_running_engines_counts_are_read_from_its_metrics():
     metrics.control_advisory.assert_called_once_with('ctrl-a')
 
 
+def test_a_status_routed_to_a_control_a_restart_moved_carries_none_of_this_engines_counts():
+    """CodeRabbit (#3781, Aa9Ia): the live projection takes the control's own guarded counts, so a moved control sees none."""
+    from ai.modules.task.task_control import TaskControl
+
+    t = _ending_task(0)
+    metrics = MagicMock()
+    metrics.control_advisory.return_value = {'llm.input:openai:gpt-4o': 1500}
+    t._task_metrics = metrics
+    control = TaskControl()
+    control.key = 'ctrl-a'
+    control.task = t
+    control.engine_starting = False
+    t._server.control_by_key = lambda key: control
+
+    assert t._project_status('ctrl-a', {'tokens': {}})['advisoryUsage'] == {'llm.input:openai:gpt-4o': 1500}
+    control.moved_to = SimpleNamespace(key='enginehash:new')
+    assert t._project_status('ctrl-a', {'tokens': {}})['advisoryUsage'] == {}
+
+
 async def test_a_launch_that_fails_to_start_never_shows_the_last_runs_shares(monkeypatch):
     """R234: the last run's shares go at the top of start_task, before any status or await, so a launch that
     fails on its way up (here at the engine spawn) leaves no previous charges on show.

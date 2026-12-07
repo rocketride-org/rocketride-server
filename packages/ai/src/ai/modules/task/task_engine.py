@@ -4822,7 +4822,7 @@ class TaskEngine(DAPBase):
             body,
             self.shared,
             tokens=self.control_tokens(key) if self.shared else None,
-            advisory=self.control_advisory(key),
+            advisory=control.own_advisory(),
         )
 
     async def _run_log_for(self, key: str) -> Optional[RunLogWriter]:
