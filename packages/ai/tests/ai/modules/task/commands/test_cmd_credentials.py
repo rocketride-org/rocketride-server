@@ -37,7 +37,6 @@ with a fake keyring, then once with the OSS file keyring.
 
 from __future__ import annotations
 
-import asyncio
 import base64
 import dataclasses
 import json
@@ -54,7 +53,6 @@ from ai.egress import credentials_file
 from ai.egress.credentials_file import CredentialsFileError, FileKeyringBackend
 from ai.egress.keyring import AccountRef, KeyringAdmin, ScopeEdit, keyring_backend, secret_fields, set_keyring_backend
 from ai.common.scopes import target_refusal
-from ai.modules.task import task_credentials
 from ai.modules.task.commands import cmd_credentials
 from ai.modules.task.commands.cmd_credentials import (
     NOT_YOUR_LEVEL,
@@ -1194,7 +1192,7 @@ async def test_each_change_leaves_one_receipt_of_ids_and_names_never_a_value(key
 
 @pytest.mark.asyncio
 async def test_a_write_that_stood_leaves_its_receipt_when_a_later_step_fails(keyring, monkeypatch):
-    """R76: the entry follows the keyring's write, before the proxy's forget, a read-back or a later level can fail."""
+    """The entry follows the keyring's write, before a read-back or a later level can fail."""
     entries: List[str] = []
 
     async def audit(user_id, source, reason, request_data=None, response_data=None, org_id=None):
@@ -1202,21 +1200,7 @@ async def test_a_write_that_stood_leaves_its_receipt_when_a_later_step_fails(key
 
     monkeypatch.setattr(account, 'audit', audit)
 
-    # Step 1: the request is cancelled while the proxy's forget runs, after an update
-    # and a delete stood (a forget that FAILS is only warned of: the command answers)
-    class _Cancelled(_EgressServer):
-        def egress_forget_row(self, row_id: str) -> None:
-            raise asyncio.CancelledError
-
-    conn = _egress_conn(_Cancelled(keyring))
-    with pytest.raises(asyncio.CancelledError):
-        await _call(conn, 'update', credentialId='own', status='disabled')
-    with pytest.raises(asyncio.CancelledError):
-        await _call(conn, 'delete', credentialId='own')
-    assert [reason for reason, _ in entries] == ['credentials_update', 'credentials_delete']
-
-    # Step 2: a new row the keyring no longer lists when read back still leaves its receipt
-    entries.clear()
+    # A new row the keyring no longer lists when read back still leaves its receipt
     held = keyring.get
     monkeypatch.setattr(keyring, 'get', lambda row_id: None if row_id.startswith('new-') else held(row_id))
     with pytest.raises(RuntimeError, match='no longer lists it'):
@@ -1920,12 +1904,6 @@ ARANGO_URL = 'https://arango.example.com:8529'
     'fields, secrets, field, said',
     [
         (
-            {'url': ARANGO_URL, 'user': 'ro:ot'},
-            {'password': PASSWORD},
-            'fields.user',
-            'The arangoish connection\'s user holds a ":", which the user of a Basic credential cannot hold',
-        ),
-        (
             {'url': ARANGO_URL, 'user': 'root'},
             {'password': PASSWORD, 'token': APIKEY},
             'fields',
@@ -1938,12 +1916,12 @@ ARANGO_URL = 'https://arango.example.com:8529'
             'The arangoish connection holds none of user or token: a connection holds exactly one of them',
         ),
     ],
-    ids=['user holding a colon', 'both groups', 'neither group'],
+    ids=['both groups', 'neither group'],
 )
 async def test_a_connection_its_placements_could_never_write_is_refused_in_the_form(
     keyring, monkeypatch, fields, secrets, field, said
 ):
-    """A Basic user holding ":", and a connection holding none or two of its type's oneOf groups, are refused as saved."""
+    """A connection holding none, or two, of its type's oneOf groups is refused as saved."""
     _serve_arangoish(monkeypatch)
 
     with pytest.raises(TaskError) as refused:
@@ -1951,7 +1929,6 @@ async def test_a_connection_its_placements_could_never_write_is_refused_in_the_f
     assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, field)
     assert said in str(refused.value)
     _no_secret(str(refused.value))
-    assert 'ro:ot' not in str(refused.value)
     assert keyring.created == []
 
 
@@ -1980,15 +1957,18 @@ async def test_a_connection_holding_one_way_in_is_kept_and_an_update_keeps_it_to
     ]
 
     # A token beside the user it keeps: both groups. Its fields without the user, the password it
-    # keeps (read by name only): neither. A new user holding ":": refused, naming the field
+    # keeps (read by name only): neither. The key comes with each, as a changed field needs it
     for arguments, field, said in (
         (
             {'secretFields': {'token': ROTATED}, 'destination': {'url': ARANGO_URL}},
             'fields',
             'holds user and token together',
         ),
-        ({'fields': {'url': ARANGO_URL}}, 'fields', 'holds none of user or token'),
-        ({'fields': {'url': ARANGO_URL, 'user': 'ro:ot'}}, 'fields.user', 'user holds a ":"'),
+        (
+            {'fields': {'url': ARANGO_URL}, 'secretFields': {'password': ROTATED}, 'destination': {'url': ARANGO_URL}},
+            'fields',
+            'holds none of user or token',
+        ),
     ):
         with pytest.raises(TaskError) as refused:
             await _call(conn, 'update', credentialId='new-2', **arguments)
@@ -2101,38 +2081,6 @@ async def test_s3_keeps_its_own_region_field_whatever_it_holds(keyring):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    'endpoint, said',
-    [
-        # A bucket's own virtual host on AWS: its name in the path would be a key prefix in that bucket
-        ('https://my-bucket.s3.us-east-1.amazonaws.com', "a bucket's own host"),
-        # A path on AWS's own domains could name a bucket the rules never judged
-        ('https://s3.us-east-1.amazonaws.com/tenant', 'holds a path'),
-        # Another store's path prefix is plain segments: no escape, no dot segment
-        ('http://minio.lan:9000/te%2Fnant', 'not plain segments'),
-        ('http://minio.lan:9000/tenant/..', 'not plain segments'),
-    ],
-)
-async def test_an_s3_endpoint_its_requests_could_not_be_judged_under_is_refused_when_saved(keyring, endpoint, said):
-    # R344 O5: the proxy's own origin check, run as the connection is saved, never left to the first run's 400
-    fields = {'endpoint': endpoint, 'region': 'us-east-1', 'accessKeyId': 'AKIA0'}
-    with pytest.raises(TaskError) as refused:
-        await _call(
-            _conn(), 'create', **_create_args(type='s3', fields=fields, secretFields={'secretAccessKey': APIKEY})
-        )
-    assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, 'fields.endpoint')
-    assert said in str(refused.value)
-    assert keyring.created == []
-    _no_secret(str(refused.value))
-
-    # The same refused on an update
-    keyring.add('own-s3', ORG, 'user', USER, provider='s3')
-    with pytest.raises(TaskError) as refused:
-        await _call(_conn(), 'update', credentialId='own-s3', fields=fields)
-    assert refused.value.field == 'fields.endpoint'
-
-
-@pytest.mark.asyncio
 async def test_a_store_behind_a_reverse_proxy_at_a_path_is_saved_with_it(keyring):
     # MinIO or Ceph at https://host/s3: the signer sends the path in front of the bucket, which the rules judge after it
     fields = {'endpoint': 'http://minio.lan:9000/tenant/s3', 'region': 'us-east-1', 'accessKeyId': 'AKIA0'}
@@ -2149,33 +2097,6 @@ async def test_a_store_behind_a_reverse_proxy_at_a_path_is_saved_with_it(keyring
         destination=fields,
     )
     assert keyring.rows['own-s3'].fields['endpoint'] == 'http://minio.lan:9000/tenant/s3'
-
-
-@pytest.mark.asyncio
-async def test_an_azure_blob_endpoint_is_its_service_root_or_an_emulators_account_path(keyring):
-    secret = {'accountKey': 'a2V5'}
-    for name, endpoint in (
-        ('cloud', 'https://acct.blob.core.windows.net'),
-        ('azurite', 'http://127.0.0.1:10000/acct'),
-    ):
-        fields = {'endpoint': endpoint, 'account': 'acct'}
-        await _call(_conn(), 'create', **_create_args(type='azure_blob', name=name, fields=fields, secretFields=secret))
-    assert [created['fields']['endpoint'] for created in keyring.created] == [
-        'https://acct.blob.core.windows.net',
-        'http://127.0.0.1:10000/acct',
-    ]
-
-    # Another account's path on an emulator, or a container in front of every request's
-    for endpoint in ('http://127.0.0.1:10000/other', 'https://acct.blob.core.windows.net/photos'):
-        with pytest.raises(TaskError) as refused:
-            await _call(
-                _conn(),
-                'create',
-                **_create_args(
-                    type='azure_blob', name='bad', fields={'endpoint': endpoint, 'account': 'acct'}, secretFields=secret
-                ),
-            )
-        assert refused.value.field == 'fields.endpoint', endpoint
 
 
 @pytest.mark.asyncio
@@ -2264,41 +2185,10 @@ async def test_create_is_refused_when_the_session_changes_during_the_role_check(
 
 
 @pytest.mark.asyncio
-async def test_create_writes_nothing_when_the_session_changes_while_the_flow_checks_the_key(keyring, monkeypatch):
-    # The flow's key check runs on a worker thread after the role check: a
-    # session that changes while it runs adds nothing (CodeRabbit on #3675)
-    conn = _conn()
-    checked = []
-
-    async def check_then_sign_in_again(kind, secrets):
-        checked.append(kind)
-        conn._account_info = _info(user='user-2')
-
-    monkeypatch.setattr(cmd_credentials, '_check_flow_secret', check_then_sign_in_again)
-    with pytest.raises(PermissionError) as refused:
-        await _call(conn, 'create', **_create_args())
-    assert str(refused.value) == SESSION_CHANGED
-    assert checked == ['qdrant'] and keyring.created == []
-
-
-@pytest.mark.asyncio
-async def test_create_writes_once_the_flow_has_checked_the_key_for_an_unchanged_session(keyring, monkeypatch):
-    checked = []
-
-    async def check(kind, secrets):
-        checked.append(kind)
-
-    monkeypatch.setattr(cmd_credentials, '_check_flow_secret', check)
-    await _call(_conn(), 'create', **_create_args())
-    assert checked == ['qdrant'] and len(keyring.created) == 1
-
-
-@pytest.mark.asyncio
 async def test_update_parses_no_key_when_the_session_changes_while_the_row_is_looked_up(keyring, monkeypatch):
     # The row lookup authorizes against the session taken before it: one that
-    # changes meanwhile has no key parsed and changes nothing (CodeRabbit on #3675)
+    # changes meanwhile changes nothing
     conn = _conn()
-    checked = []
     changeable = conn._credentials_changeable
 
     async def look_up_then_sign_in_again(*args, **kwargs):
@@ -2306,11 +2196,7 @@ async def test_update_parses_no_key_when_the_session_changes_while_the_row_is_lo
         conn._account_info = _info(user='user-2')
         return row
 
-    async def check(kind, secrets):
-        checked.append(kind)
-
     monkeypatch.setattr(conn, '_credentials_changeable', look_up_then_sign_in_again)
-    monkeypatch.setattr(cmd_credentials, '_check_flow_secret', check)
     with pytest.raises(PermissionError) as refused:
         await _call(
             conn,
@@ -2320,9 +2206,9 @@ async def test_update_parses_no_key_when_the_session_changes_while_the_row_is_lo
             destination={'url': 'https://own.example.com'},
         )
     assert str(refused.value) == NOT_YOURS_TO_CHANGE
-    assert checked == [] and keyring.updated == []
+    assert keyring.updated == []
 
-    # an unchanged session: the key is checked, then the row changed
+    # an unchanged session: the row is changed
     await _call(
         _conn(),
         'update',
@@ -2330,7 +2216,7 @@ async def test_update_parses_no_key_when_the_session_changes_while_the_row_is_lo
         secretFields={'apikey': 'rotated-key-value'},
         destination={'url': 'https://own.example.com'},
     )
-    assert checked == ['qdrant'] and len(keyring.updated) == 1
+    assert len(keyring.updated) == 1
 
 
 # =============================================================================
@@ -2339,28 +2225,12 @@ async def test_update_parses_no_key_when_the_session_changes_while_the_row_is_lo
 
 
 @pytest.mark.asyncio
-async def test_testing_a_usable_credential_says_it_is_not_available_yet(keyring, monkeypatch):
-    # A type that declares no test (qdrant has one since R261, so this one is given none)
-    served = credential_types()
-    qdrant = dataclasses.replace(served.get('qdrant'), test=None, test_list=None)
-    untested = SimpleNamespace(get=lambda name: qdrant if name == 'qdrant' else served.get(name))
-    monkeypatch.setattr(cmd_credentials, 'credential_types', lambda: untested)
+async def test_testing_a_usable_credential_says_it_is_not_available(keyring):
+    # No type has a Test: a node reaches its provider itself, with its fields
     body = await _call(_conn(), 'test', credentialId='home-team')
 
-    # No catalog test yet: `available` is False, so `ok` is no verdict on the credential
-    assert body == {'ok': False, 'available': False, 'message': 'Testing is not available for qdrant yet'}
-
-
-@pytest.mark.asyncio
-async def test_testing_on_a_server_with_no_egress_proxy_says_it_cannot_be_tested_here(keyring):
-    # qdrant declares a test; this server runs no proxy, so no verdict on the credential either
-    body = await _call(_conn(), 'test', credentialId='home-team')
-
-    assert body == {
-        'ok': False,
-        'available': False,
-        'message': 'This server runs no egress proxy, so a connection cannot be tested here',
-    }
+    # `available` is False, so `ok` is no verdict on the credential
+    assert body == {'ok': False, 'available': False, 'message': 'Testing is not available for qdrant'}
 
 
 @pytest.mark.asyncio
@@ -2379,190 +2249,6 @@ async def test_an_admin_of_another_team_tests_that_teams_credential(keyring):
     assert body['available'] is False
     # One listing per team in reach, each for the session's org and person
     assert [arguments['team_id'] for name, arguments in keyring.calls if name == 'usable'] == [HOME, OTHER_TEAM]
-
-
-class _Tester:
-    """A server stand-in whose egress proxy runs a Test: each call recorded, its audit line said once."""
-
-    def __init__(self) -> None:
-        self.calls: List[Tuple[str, str, List[str], bool]] = []
-        self.release: Optional[Any] = None
-        # None: each Test's guard is released as it ends; a list: held there, as a lingering worker holds it
-        self.held: Optional[List[Any]] = None
-
-    @property
-    def _egress(self) -> '_Tester':
-        return self
-
-    async def test_connection(self, provider, row_id, targets=(), *, listing=False, audit=None, release=None, needs=()):
-        self.calls.append((provider, row_id, list(targets), listing))
-        self.needs = list(needs)
-        audit('connection test: HEAD /alpha 200')
-        try:
-            if self.release is not None:
-                await self.release.wait()
-            return {'ok': True, 'available': True, 'message': 'passed', 'results': []}
-        finally:
-            # As the service does: the guard goes when the Test no longer holds the connection
-            if self.held is None:
-                release()
-            else:
-                self.held.append(release)
-
-
-@pytest.fixture
-def testable(monkeypatch):
-    """The qdrant type declares a test and a listing test, as a type that has them is served."""
-    probe = SimpleNamespace(method='HEAD')
-
-    async def no_services():
-        return {'services': {}}
-
-    monkeypatch.setattr(cmd_credentials.services_catalog, 'get_definitions', no_services)
-    monkeypatch.setattr(
-        cmd_credentials,
-        'credential_types',
-        lambda: SimpleNamespace(get=lambda name: SimpleNamespace(test=probe, test_list=probe) if name else None),
-    )
-
-
-def _tester_conn(server: _Tester) -> Tuple[CredentialsCommands, List[str]]:
-    """A connection whose server is ``server``, and the debug lines it says."""
-    conn, said = _egress_conn(server), []
-    conn.debug_message = said.append
-    return conn, said
-
-
-@pytest.mark.asyncio
-async def test_a_test_runs_for_the_targets_named_else_the_connections_own_and_its_lines_are_egress_lines(
-    keyring, testable
-):
-    keyring.rows['own'] = dataclasses.replace(keyring.rows['own'], scopes=('alpha', 'beta'))
-    server = _Tester()
-    conn, said = _tester_conn(server)
-
-    named = await _call(conn, 'test', credentialId='own', scopes=['gamma'])
-    own = await _call(conn, 'test', credentialId='own')
-
-    assert named == own == {'ok': True, 'available': True, 'message': 'passed', 'results': []}
-    assert server.calls == [('qdrant', 'own', ['gamma'], False), ('qdrant', 'own', ['alpha', 'beta'], False)]
-    assert said == ['[egress] connection test: HEAD /alpha 200'] * 2
-
-
-@pytest.mark.asyncio
-async def test_the_connections_own_scopes_are_tested_less_the_names_its_nodes_declare(keyring, testable, monkeypatch):
-    # Status's review, item 4: "read" and "points_read" are scope names, no target a request may name
-    async def definitions():
-        return {'services': {'qdrant_node': {}, 'other_node': {}}}
-
-    asked = []
-
-    def names(type_name, providers):
-        asked.append((type_name, sorted(providers)))
-        return frozenset({'read', 'points_read'})
-
-    monkeypatch.setattr(cmd_credentials.services_catalog, 'get_definitions', definitions)
-    monkeypatch.setattr(cmd_credentials, 'declared_names', names)
-    keyring.rows['own'] = dataclasses.replace(keyring.rows['own'], scopes=('read', 'points_read', 'docs'))
-    server = _Tester()
-    conn, _ = _tester_conn(server)
-
-    await _call(conn, 'test', credentialId='own')
-    # Targets named by the caller are a node's own, tested as given
-    await _call(conn, 'test', credentialId='own', scopes=['read'])
-
-    assert server.calls == [('qdrant', 'own', ['docs'], False), ('qdrant', 'own', ['read'], False)]
-    assert asked == [('qdrant', ['other_node', 'qdrant_node'])]
-
-
-def test_declared_names_are_every_fixed_and_mapped_name_of_the_types_nodes(monkeypatch):
-    decls = {
-        'reader': task_credentials.CredentialDecl('qdrant', ('read', task_credentials.ScopeField('collection'))),
-        'mapped': task_credentials.CredentialDecl(
-            'qdrant', (task_credentials.ScopeMap('access', (('ro', ('points_read',)), ('rw', ('points_write',)))),)
-        ),
-        'other': task_credentials.CredentialDecl('s3', ('admin',)),
-        'none': None,
-    }
-
-    def decl(provider):
-        if provider == 'broken':
-            raise ValueError('a loader rule')
-        return decls[provider]
-
-    monkeypatch.setattr(task_credentials, 'service_credential', decl)
-    names = task_credentials.declared_names('qdrant', [*decls, 'broken'])
-    assert names == {'read', 'points_read', 'points_write'}
-
-
-@pytest.mark.asyncio
-async def test_the_guard_is_held_until_the_service_releases_it_after_a_lingering_worker(keyring, testable):
-    # R357: a gRPC Test's worker thread can outlive the answer; a second Test waits for it to end
-    server = _Tester()
-    server.held = []
-    conn, _ = _tester_conn(server)
-
-    first = await _call(conn, 'test', credentialId='own')
-    busy = await _call(conn, 'test', credentialId='own')
-    (release,) = server.held
-    release()
-    again = await _call(conn, 'test', credentialId='own')
-    # The guard is module state: the last Test's goes too, so no later test finds it held
-    server.held[-1]()
-
-    assert first['ok'] and again['ok']
-    assert busy == {'ok': False, 'available': False, 'message': 'A test of this connection is already running'}
-    assert len(server.calls) == 2
-
-
-@pytest.mark.asyncio
-async def test_a_pattern_among_the_targets_runs_the_listing_test_with_none(keyring, testable):
-    server = _Tester()
-    conn, _ = _tester_conn(server)
-
-    await _call(conn, 'test', credentialId='own', scopes=['alpha', 'docs-*'])
-
-    assert server.calls == [('qdrant', 'own', [], True)]
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize('scopes', ['alpha', [''], [3], {'a': 1}])
-async def test_scopes_that_are_not_a_list_of_names_are_refused(keyring, testable, scopes):
-    with pytest.raises(TaskError, match='scopes is a list of the target names to test'):
-        await _call(_tester_conn(_Tester())[0], 'test', credentialId='own', scopes=scopes)
-
-
-@pytest.mark.asyncio
-async def test_a_second_test_of_a_connection_while_one_runs_is_told_so(keyring, testable):
-    server = _Tester()
-    server.release = asyncio.Event()
-    conn, _ = _tester_conn(server)
-
-    first = asyncio.ensure_future(_call(conn, 'test', credentialId='own'))
-    while not server.calls:
-        await asyncio.sleep(0)
-    second = await _call(conn, 'test', credentialId='own')
-    other = asyncio.ensure_future(_call(conn, 'test', credentialId='home-team'))
-    while len(server.calls) < 2:
-        await asyncio.sleep(0)
-    server.release.set()
-
-    assert second == {'ok': False, 'available': False, 'message': 'A test of this connection is already running'}
-    assert (await first)['ok'] and (await other)['ok']
-    # Done, the connection is testable again
-    server.release = None
-    assert (await _call(conn, 'test', credentialId='own'))['ok']
-
-
-@pytest.mark.asyncio
-async def test_a_server_with_no_egress_proxy_has_no_test(keyring, testable):
-    body = await _call(_egress_conn(SimpleNamespace(_egress=None)), 'test', credentialId='own')
-
-    assert body == {
-        'ok': False,
-        'available': False,
-        'message': 'This server runs no egress proxy, so a connection cannot be tested here',
-    }
 
 
 # =============================================================================
@@ -4609,112 +4295,6 @@ async def test_a_server_with_no_egress_proxy_still_deletes_and_updates(keyring, 
     assert (await _call(conn, 'update', credentialId='own', status='disabled'))['status'] == 'disabled'
     assert await _call(conn, 'delete', credentialId='own') == {'id': 'own'}
     assert 'own' not in keyring.rows
-
-
-@pytest.mark.asyncio
-async def test_a_login_type_is_tested_though_it_declares_no_test(keyring, monkeypatch):
-    # postgres item 14: a login type's Test is the protocol's own (a login and SELECT 1 per database)
-    async def no_services():
-        return {'services': {}}
-
-    monkeypatch.setattr(cmd_credentials.services_catalog, 'get_definitions', no_services)
-    login = SimpleNamespace(test=None, test_list=None, protocol='postgres')
-    monkeypatch.setattr(cmd_credentials, 'credential_types', lambda: SimpleNamespace(get=lambda name: login))
-    keyring.rows['own'] = dataclasses.replace(keyring.rows['own'], scopes=('write', 'sales'))
-    server = _Tester()
-    conn, _said = _tester_conn(server)
-
-    answer = await _call(conn, 'test', credentialId='own')
-
-    assert answer['available'] is True and server.calls == [('qdrant', 'own', ['write', 'sales'], False)]
-    # a type with neither a test nor a protocol still has none
-    plain = SimpleNamespace(test=None, test_list=None, protocol=None)
-    monkeypatch.setattr(cmd_credentials, 'credential_types', lambda: SimpleNamespace(get=lambda name: plain))
-    assert (await _call(conn, 'test', credentialId='own'))['available'] is False
-
-
-@pytest.mark.asyncio
-async def test_a_login_types_database_named_with_pattern_characters_is_tested_as_a_database(keyring, monkeypatch):
-    # A login type runs no listing test: report[2026] is a database to log in to, and app beside it is tested too
-    async def no_services():
-        return {'services': {}}
-
-    monkeypatch.setattr(cmd_credentials.services_catalog, 'get_definitions', no_services)
-    login = SimpleNamespace(test=None, test_list=None, protocol='postgres')
-    monkeypatch.setattr(cmd_credentials, 'credential_types', lambda: SimpleNamespace(get=lambda name: login))
-    keyring.rows['own'] = dataclasses.replace(keyring.rows['own'], scopes=('write', 'app', 'report[2026]'))
-    server = _Tester()
-    conn, _said = _tester_conn(server)
-
-    await _call(conn, 'test', credentialId='own')
-    await _call(conn, 'test', credentialId='own', scopes=['logs_*'])
-
-    assert server.calls == [
-        ('qdrant', 'own', ['write', 'app', 'report[2026]'], False),
-        ('qdrant', 'own', ['logs_*'], False),
-    ]
-
-
-@pytest.mark.asyncio
-async def test_a_test_run_for_a_node_carries_what_it_needs_and_a_node_of_another_type_is_refused(keyring, monkeypatch):
-    # store_postgres needs pgvector: a Test run for it fails a database without it. The catalog is
-    # the engine's resolved schema, which carries a block's scopes and never its needs; the needs are
-    # the service's as authored, read as a run's loader reads them (service_credential)
-    async def services():
-        return {
-            'services': {
-                'store_like': {'credentials': {'type': 'qdrant', 'scopes': ['write']}},
-                'other_like': {'credentials': {'type': 'openai'}},
-            }
-        }
-
-    authored = {
-        'store_like': task_credentials.CredentialDecl('qdrant', needs=('pgvector',)),
-        'other_like': task_credentials.CredentialDecl('openai'),
-    }
-    monkeypatch.setattr(cmd_credentials.services_catalog, 'get_definitions', services)
-    monkeypatch.setattr(cmd_credentials, 'service_credential', lambda provider: authored.get(provider))
-    probe = SimpleNamespace(method='HEAD')
-    served = SimpleNamespace(test=probe, test_list=probe, protocol='postgres')
-    monkeypatch.setattr(cmd_credentials, 'credential_types', lambda: SimpleNamespace(get=lambda name: served))
-    server = _Tester()
-    conn, _said = _tester_conn(server)
-
-    await _call(conn, 'test', credentialId='own', scopes=['alpha'], node='store_like')
-    assert server.needs == ['pgvector']
-    await _call(conn, 'test', credentialId='own', scopes=['alpha'])
-    assert server.needs == []
-
-    # Each refused request runs no Test: the tester's calls do not grow, checked after each one
-    for node in ('other_like', 'missing', 'Not A Name'):
-        before = len(server.calls)
-        with pytest.raises(TaskError) as refused:
-            await _call(conn, 'test', credentialId='own', node=node)
-        assert refused.value.field == 'node'
-        assert len(server.calls) == before, node
-
-    # A service whose block breaks a loader rule is refused in the loader's words, as a run refuses the node
-    def breaking(provider):
-        raise ValueError('"credentials.needs" is a list of what the node needs of its database, each once: pgvector')
-
-    monkeypatch.setattr(cmd_credentials, 'service_credential', breaking)
-    before = len(server.calls)
-    with pytest.raises(TaskError) as refused:
-        await _call(conn, 'test', credentialId='own', scopes=['alpha'], node='store_like')
-    assert refused.value.field == 'node' and 'The services.json of store_like declares its credential wrongly' in str(
-        refused.value
-    )
-    assert len(server.calls) == before
-    monkeypatch.setattr(cmd_credentials, 'service_credential', lambda provider: authored.get(provider))
-
-    # pgvector on a connection whose protocol cannot have it (MySQL): refused as a run's loader refuses it, never passed
-    served.protocol = 'mysql'
-    before = len(server.calls)
-    with pytest.raises(TaskError) as refused:
-        await _call(conn, 'test', credentialId='own', scopes=['alpha'], node='store_like')
-    assert refused.value.field == 'node'
-    assert 'node needs pgvector, which only a postgres connection has, not a qdrant one' in str(refused.value)
-    assert len(server.calls) == before
 
 
 # =============================================================================

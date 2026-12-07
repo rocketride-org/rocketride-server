@@ -3657,6 +3657,15 @@ class TaskServer(DAPBase):
         enabled = settings.get('enabled', True)
         if not isinstance(enabled, bool):
             raise EgressStartError('the "egress.enabled" setting must be true or false')
+
+        # The keyring is the connections' store, whatever the egress setting: nodes read their connections
+        # through the credential call, which needs it
+        self._register_default_keyring()
+
+        # Settings of the removed egress proxy, which no longer apply: said once, never silently ignored
+        for removed in ('allow_private', 'refused_ranges'):
+            if removed in settings:
+                warning(f'The "egress.{removed}" setting no longer applies: the egress proxy is removed')
         if not enabled:
             debug('The egress service is turned off by the server config')
             return
@@ -3667,7 +3676,6 @@ class TaskServer(DAPBase):
         try:
             from ai.egress.service import EgressService
 
-            self._register_default_keyring()
             service = EgressService(
                 host=settings.get('host') or '127.0.0.1',
                 ports=settings.get('ports') or None,

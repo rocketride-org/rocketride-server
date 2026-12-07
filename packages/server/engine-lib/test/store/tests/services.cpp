@@ -925,10 +925,12 @@ TEST_CASE("store::Services::credentialTypes") {
         CHECK(merged["properties"][1]["path"] == "key");
         CHECK(merged["properties"][2]["path"] == "region");
 
-        // Each node's schema carries the merged form
+        // Each node's schema carries the merged form, once it is built
         auto def = IServices::getServiceDefinition((Text) "fxmergb");
         REQUIRE(def);
-        CHECK((*def)->serviceSchema["credentials"]["properties"].size() == 3u);
+        auto built = **def;
+        REQUIRE_NO_ERROR(IServices::buildSchema(built));
+        CHECK(built.serviceSchema["credentials"]["properties"].size() == 3u);
     }
 
     SECTION(
@@ -965,7 +967,7 @@ TEST_CASE("store::Services::credentialTypes") {
                            "oneOf": [["region"], ["key"]] })js")}});
         const auto ccode = IServices::loadServices(root, (Text) "*");
         REQUIRE_ERROR(ccode, Ec::InvalidParam,
-                      "The credential type fxoneof names its \"oneOf\" groups");
+                      "The credential type fxoneof names its \"oneOf\" groups (compared in order)");
     }
 
     SECTION("a form's own rules") {
@@ -1011,6 +1013,66 @@ TEST_CASE("store::Services::credentialTypes") {
             CHECK(refusal(ccode).contains(one.refused));
             CHECK_FALSE(IServices::getServiceDefinition((Text) "fxbadnode"));
         }
+    }
+
+    SECTION("a node's local definition is laid over the global one, not in place of it") {
+        // The node overrides only fxg.host's title: the global type and required flag stay
+        const auto root = writeFixture(
+            "credential-forms-overlay",
+            {{"core/services.fields.json",
+              R"js({ "propertyDefinitions": {
+                   "fxg.host": { "type": "string", "title": "Host", "required": true } } })js"},
+             {"fx_o/services.json",
+              R"js({ "protocol": "fxoverlay://", "title": "Fx Overlay", "properties": [],
+                   "propertyDefinitions": { "fxg.host": { "title": "Server" } },
+                   "credentials": { "type": "fxoverlay", "properties": ["fxg.host"] } })js"}});
+        REQUIRE_NO_ERROR(IServices::loadServices(root, (Text) "*"));
+        const auto types = credentialTypes();
+        const auto &host = types["fxoverlay"]["properties"][0];
+        CHECK(host["title"] == "Server");
+        CHECK(host["type"] == "string");
+        CHECK(host["required"] == true);
+    }
+
+    SECTION("a merged form is checked whole: a oneOf member another form requires") {
+        const auto root = writeFixture(
+            "credential-forms-merged-oneof",
+            {{"fx_a/services.json",
+              formNode("fxmoa", "Fx A",
+                       R"js({ "type": "fxmergedoneof", "properties": ["fxf.key", "fxf.region"],
+                           "oneOf": [["key"], ["region"]] })js")},
+             {"fx_b/services.json",
+              formNode("fxmob", "Fx B",
+                       R"js({ "type": "fxmergedoneof",
+                           "properties": ["fxf.key", { "base": "fxf.region", "required": true }] })js")}});
+        const auto ccode = IServices::loadServices(root, (Text) "*");
+        REQUIRE(ccode);
+        // The region field itself differs between the two forms, which is refused first
+        CHECK(refusal(ccode).contains("fxmergedoneof"));
+        CHECK(refusal(ccode).contains("fx_a"));
+        CHECK(refusal(ccode).contains("fx_b"));
+        CHECK_FALSE(credentialTypes().isMember("fxmergedoneof"));
+    }
+
+    SECTION("a shared type that is no object, or a regions entry that is none, is refused, never read") {
+        const auto root = writeFixture(
+            "credential-forms-shared-text",
+            {{"core/services.credentials.json",
+              R"js({ "credentials": { "fxtext": "not an object" } })js"}});
+        const auto ccode = IServices::loadServices(root, (Text) "*");
+        REQUIRE_ERROR(ccode, Ec::InvalidParam, "The credential type fxtext");
+        CHECK(refusal(ccode).contains("is not an object"));
+
+        const auto regions = writeFixture(
+            "credential-forms-bad-regions",
+            {{"core/services.credentials.json",
+              R"js({ "propertyDefinitions": {
+                    "fxs.apikey": { "type": "string", "title": "API key", "secret": true } },
+                  "credentials": { "fxbadregions": { "label": "Bad", "properties": ["fxs.apikey"],
+                    "regions": [42] } } })js"}});
+        const auto refused = IServices::loadServices(regions, (Text) "*");
+        REQUIRE_ERROR(refused, Ec::InvalidParam, "The credential type fxbadregions");
+        CHECK(refusal(refused).contains("\"regions\" entry that is not an object"));
     }
 
     SECTION(

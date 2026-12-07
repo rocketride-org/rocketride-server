@@ -172,6 +172,7 @@ static bool isTypeName(const std::string &name) noexcept {
 ///		The block, or the shared file's type, as authored
 //-------------------------------------------------------------------------
 static Text checkFormShape(const json::Value &decl) {
+    if (!decl.isObject()) return "is not an object";
     if (decl.isMember("label") &&
         (!decl["label"].isString() || decl["label"].asString().empty()))
         return "has a \"label\" that is not non-empty text";
@@ -448,7 +449,7 @@ static Error mergeForm(json::Value &into, const json::Value &form,
         if (!into.isMember("oneOf"))
             into["oneOf"] = form["oneOf"];
         else if (!(into["oneOf"] == form["oneOf"]))
-            return conflict("names its \"oneOf\" groups");
+            return conflict("names its \"oneOf\" groups (compared in order)");
     }
     if (!into.isMember("description") && form.isMember("description"))
         into["description"] = form["description"];
@@ -2408,6 +2409,58 @@ Error IServices::registerFactories(const ServiceDefinition &def) noexcept {
 
 //-------------------------------------------------------------------------
 /// @details
+///		Every field definition of a resolved form by its path, at any depth:
+///		root fields, a group's children and the leaves a selector's branches
+///		hold (each branch's own, and any hoisted to its parent)
+//-------------------------------------------------------------------------
+static void collectByPath(const json::Value &properties,
+                          std::vector<std::pair<Text, const json::Value *>> &found) {
+    for (const auto &property : properties) {
+        if (property.isMember("path"))
+            found.emplace_back(property.lookup<Text>("path"), &property);
+        if (property.isMember("properties") && property["properties"].isArray())
+            collectByPath(property["properties"], found);
+        if (property.isMember("enum") && property["enum"].isObject())
+            for (const auto &branch : property["enum"].getMemberNames()) {
+                const auto &fields = property["enum"][branch]["properties"];
+                if (fields.isArray()) collectByPath(fields, found);
+            }
+    }
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		What is wrong with a form merged from several nodes' forms, which
+///		each passed alone: two different definitions of one path anywhere in
+///		it, or a "oneOf" member that a field merged in from another form
+///		requires
+///	@param[in] form
+///		The merged form
+//-------------------------------------------------------------------------
+static Text checkMergedForm(const json::Value &form) {
+    std::vector<std::pair<Text, const json::Value *>> found;
+    collectByPath(form["properties"], found);
+    for (size_t one = 0; one < found.size(); ++one)
+        for (size_t other = one + 1; other < found.size(); ++other)
+            if (found[one].first == found[other].first &&
+                !(*found[one].second == *found[other].second))
+                return _ts("defines the field \"", found[one].first,
+                           "\" twice, differently");
+    if (form.isMember("oneOf")) {
+        std::vector<Text> required;
+        collectRequiredNames(form["properties"], required);
+        for (const auto &group : form["oneOf"])
+            for (const auto &member : group)
+                if (std::find(required.begin(), required.end(),
+                              Text{member.asString()}) != required.end())
+                    return _ts("has a \"oneOf\" that names $", member.asString(),
+                               ", a field another form requires");
+    }
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
 ///		Checks a call's custom services' credential blocks against the
 ///		registered types: a form one declares names a type no registered
 ///		node or shared file declares, and no other of them declares; a
@@ -2482,8 +2535,18 @@ Error IServices::settleCredentialTypes(Scan &scan) {
         context.privateFields = scan.fields;
         const auto &local = def.serviceDefinition["propertyDefinitions"];
         if (local.isObject())
-            for (const auto &field : local.getMemberNames())
-                context.privateFields[field] = local[field];
+            for (const auto &field : local.getMemberNames()) {
+                // Laid over the global definition, local members winning, as
+                // lookupField does once the walk's definitions are registered
+                const auto global = scan.fields.find(field);
+                if (global != scan.fields.end() && global->second.isObject() &&
+                    local[field].isObject()) {
+                    auto merged = global->second;
+                    merged.merge(local[field]);
+                    context.privateFields[field] = _mv(merged);
+                } else
+                    context.privateFields[field] = local[field];
+            }
 
         const auto name = block.lookup<Text>("type");
         auto resolved = resolveCredentialType(context, name, block);
@@ -2499,6 +2562,13 @@ Error IServices::settleCredentialTypes(Scan &scan) {
             return ccode;
         givers[name].push_back(describeService(def));
     }
+
+    // Step 1b: a form merged from several nodes' forms is checked whole
+    for (const auto &[name, type] : settled)
+        if (givers[name].size() > 1)
+            if (auto wrong = checkMergedForm(type.schema))
+                return APERR(Ec::InvalidParam, "The credential type", name,
+                             "merged from", joinNames(givers[name]), wrong);
 
     // Step 2 (transition): the shared file's type for a type no node
     // declares yet, resolved against the walk's global definitions
@@ -2527,6 +2597,13 @@ Error IServices::settleCredentialTypes(Scan &scan) {
         // default (a node's own form declares that field itself)
         const auto &regions = decl["regions"];
         if (regions.isArray() && !regions.empty()) {
+            for (const auto &region : regions)
+                if (!region.isObject() || !region["id"].isString() ||
+                    !region["label"].isString())
+                    return APERR(Ec::InvalidParam, "The credential type", name,
+                                 "in", definitionPath,
+                                 "has a \"regions\" entry that is not an object "
+                                 "with an id and a label");
             json::Value options{json::arrayValue};
             for (const auto &region : regions) {
                 json::Value option{json::arrayValue};

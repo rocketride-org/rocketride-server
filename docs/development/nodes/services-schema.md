@@ -248,13 +248,18 @@ token as before; one without a map loses it, with its secret notice.
 `"credentials": { "type": "<type>" }` makes the node hold no key in its
 config: in `beginGlobal` it reads the fields of the connection the caller's
 levels chose with the credential call (`self.server.credentials(type)`) and
-builds its own client. The type itself (its fields, scopes and where its key
-goes) is defined once, in `nodes/src/nodes/core/services.credentials.json`, but
-it is pinned in several tests, and a change that misses one fails the gate.
+builds its own client. The node declares the type's form itself, in the same
+block: `"properties"` (the fields its connection holds, as any service's
+properties are written), and optionally `"label"`, `"description"` and
+`"oneOf"`. Every node that names the same type declares the same fields: the
+engine merges the forms and refuses a field two of them define differently. A
+field's short name is what the node reads from the fields it is handed. The
+type is pinned in several tests, and a change that misses one fails the gate.
 Change a type, or convert a node onto a new one, in one pass over:
 
-1. `nodes/src/nodes/core/services.credentials.json`: the type and any type-level
-   property definitions.
+1. The node's own `"credentials"` block, and every other node's block that names
+   the same type. `nodes/src/nodes/core/services.credentials.json` still holds the
+   form of a type no node declares yet; a node's form replaces it.
 2. `packages/ai/tests/ai/egress/credential_types.json`: the engine-resolved
    snapshot (sorted keys, fields expanded, an engine-added `region` field after
    the type's own); `packages/ai/tests/rocketlib/test_credential_types.py`

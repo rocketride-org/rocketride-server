@@ -836,8 +836,9 @@ class DatabaseGlobalBase(IGlobalBase, ABC):
             password = urllib.parse.quote_plus(params['password'])
             return f"mysql+pymysql://{params['user']}:{password}@{params['host']}/{params['database']}"
 
-        A node that reaches its database only through its connection has no
-        DSN and raises ``RuntimeError(NO_CONNECTION)``.
+        A node that reaches its database through its connection builds the
+        DSN from the connection it fetched (``self.server.credentials(type)``)
+        and raises ``RuntimeError(NO_CONNECTION)`` only when it has none.
         """
 
     # ------------------------------------------------------------------

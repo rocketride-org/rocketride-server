@@ -48,6 +48,8 @@ import secrets
 import threading
 from typing import Any, Dict, Mapping, Optional, Tuple
 
+from rocketlib import warning
+
 from .core import DEFAULT_WORKERS, ProxyCore, ProxyCoreError
 from .task_identity import TaskIdentity
 
@@ -108,14 +110,15 @@ class EgressService:
             hosted: True on the hosted server.
 
         Raises:
-            ValueError: ``ports`` names a listener this service does not open,
-                or ``host`` is neither a loopback nor a wildcard address.
+            ValueError: ``host`` is neither a loopback nor a wildcard address.
         """
-        # Step 1: only the listeners this service opens may be configured
+        # Step 1: a port named for a listener this service does not open (one the removed proxy opened, kept in
+        # an older config) is ignored with a warning, never a server that does not start
         configured = dict(ports or {})
         unknown = sorted(set(configured) - set(LISTENERS))
         if unknown:
-            raise ValueError(f'The egress service opens no {", ".join(unknown)} listener')
+            warning(f'The egress service opens no {", ".join(unknown)} listener: those ports are ignored')
+            configured = {name: port for name, port in configured.items() if name in LISTENERS}
 
         self._hosted = hosted
         self._host = host
