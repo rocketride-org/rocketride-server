@@ -1,6 +1,5 @@
 ---
 title: Usage Guide
-description: "How to create, run, debug, deploy and monitor RocketRide pipelines in VS Code, including connection modes and cloud or custom server setup."
 date: 2026-03-02
 sidebar_position: 3
 ---

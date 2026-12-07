@@ -1,6 +1,5 @@
 ---
 title: Webhook
-description: "Webhook source node: an HTTP POST endpoint that accepts files or data from external tools and scripts and starts the pipeline on each request."
 date: 2026-04-09
 sidebar_position: 1
 ---
