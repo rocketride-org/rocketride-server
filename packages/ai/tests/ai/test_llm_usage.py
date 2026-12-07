@@ -49,7 +49,7 @@ def test_folding_sums_the_counts_per_provider_and_drops_every_model_id():
 
 def test_a_model_or_provider_past_the_length_bound_is_the_providers_overflow():
     """The model is a per-call value of any length: a name's parts take at most CONST_LLM_LABEL_MAX characters."""
-    assert CONST_LLM_LABEL_MAX == 128
+    assert CONST_LLM_LABEL_MAX == 112
     fits = 'm' * CONST_LLM_LABEL_MAX
     assert llm_usage_name('llm.input', 'openai', fits) == f'llm.input:openai:{fits}'
     assert llm_usage_name('llm.input', 'openai', fits + 'x') == 'llm.input:openai:other'
@@ -57,3 +57,12 @@ def test_a_model_or_provider_past_the_length_bound_is_the_providers_overflow():
     assert llm_usage_name('llm.input', 'p' * 200, 'gpt-4o') == 'llm.input:other:gpt-4o'
     # A name built elsewhere with a long model is bound the same way when it is booked
     assert llm_model_name_within({}, 'llm.output:deepseek:' + 'x' * 10_000) == 'llm.output:deepseek:other'
+
+
+def test_the_longest_name_fits_what_the_engine_writes():
+    """CodeRabbit (#3781, AaL6B): both parts at the bound still make a name the engine books (its CONST_NAME_MAX)."""
+    from ai.web.metrics.metrics import CONST_NAME_MAX
+
+    longest = llm_usage_name('llm.cache_write', 'p' * CONST_LLM_LABEL_MAX, 'm' * CONST_LLM_LABEL_MAX)
+    assert longest.endswith('m' * CONST_LLM_LABEL_MAX)
+    assert len(longest) <= CONST_NAME_MAX

@@ -3645,6 +3645,22 @@ def test_a_late_copy_with_a_count_that_is_not_a_number_still_books_its_gpu(fake_
     assert tm.control_advisory('a') == {_LLM_INPUT: 600, _LLM_OUTPUT: 50}
 
 
+def test_a_tree_whose_pricing_fails_still_shows_its_llm_counts(fake_psutil, no_gpu, monkeypatch):
+    """CodeRabbit (#3781, AaL6E): the rates cannot be read when the tree is final; its LLM counts are shown all the same."""
+    errors = []
+    monkeypatch.setattr(task_metrics, 'error', errors.append)
+    tm, _, _posts = _engine_metrics(fake_psutil, {1: 'a'})
+    tm.merge_subprocess_metrics(_tree_copy(1, {_LLM_INPUT: 700}, gpu_ms=600.0))
+    monkeypatch.setattr(
+        sys.modules['ai.account'].account, 'get_billing_rates', MagicMock(side_effect=RuntimeError('rates unreachable'))
+    )
+
+    tm.end_tree(1)
+
+    assert len(errors) == 1 and 'rates unreachable' in errors[0]
+    assert tm.control_advisory('a') == {_LLM_INPUT: 700}
+
+
 def test_a_private_owner_is_never_debited_the_rounding_of_its_callers_usage(fake_psutil, no_gpu, monkeypatch):
     """CodeRabbit (#3750, APKhc): 0.05 tokens of GPU posted to a caller leave the owner's GPU line at zero.
 

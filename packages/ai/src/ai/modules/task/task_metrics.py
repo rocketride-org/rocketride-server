@@ -2817,20 +2817,23 @@ class TaskMetrics:
         if usage is None:
             return
         control = self._control(usage)
-        priced = self._trace_priced(usage)
-        tokens = self._by_resource(priced)
-        self.usage_sink.post(usage, tokens, requests=0)
-        self._show(control, usage, priced)
-        self._attribute_posted(usage, tokens)
-        # Its final split figures stay with its control for the reports to come
-        for name in CONST_SPLIT_TIMERS:
-            control.closed[name] = control.closed.get(name, 0.0) + float(usage.timers.get(name, 0.0))
-        self._remember_closed(trace_id)
-        # A copy of its own, so nothing else that holds the accumulator moves it
-        self._final_usage[trace_id] = replace(usage, timers=dict(usage.timers), counters=dict(usage.counters))
-        # Last, once everything billable is booked and the tree remembered: the LLM tokens it reported,
-        # shown on its control as usage not charged (R520)
-        self._add_advisory(control, usage.counters)
+        try:
+            priced = self._trace_priced(usage)
+            tokens = self._by_resource(priced)
+            self.usage_sink.post(usage, tokens, requests=0)
+            self._show(control, usage, priced)
+            self._attribute_posted(usage, tokens)
+            # Its final split figures stay with its control for the reports to come
+            for name in CONST_SPLIT_TIMERS:
+                control.closed[name] = control.closed.get(name, 0.0) + float(usage.timers.get(name, 0.0))
+            self._remember_closed(trace_id)
+            # A copy of its own, so nothing else that holds the accumulator moves it
+            self._final_usage[trace_id] = replace(usage, timers=dict(usage.timers), counters=dict(usage.counters))
+        finally:
+            # Last, after everything billable, and whether or not pricing could run (the rates can fail to
+            # read): the LLM tokens it reported, shown on its control as usage not charged (R520). It skips
+            # what it cannot read and never raises
+            self._add_advisory(control, usage.counters)
 
     def _top_up(self, trace_id: int, bucket: Dict[str, Any]) -> None:
         """

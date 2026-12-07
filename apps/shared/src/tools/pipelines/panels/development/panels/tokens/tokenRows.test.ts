@@ -90,8 +90,8 @@ test('usageRows: models sorted by label; a model name with colons stays whole', 
 
 test('usageRows: a name of another form is its own row, so nothing the server sends is hidden', () => {
 	assert.deepEqual(usageRows({ 'llm.reasoning:openai:o3': 4, pages: 2 }), [
-		{ id: 'usage:llm.reasoning:openai:o3', label: 'llm.reasoning:openai:o3', parts: [{ name: 'count', count: 4 }] },
-		{ id: 'usage:pages', label: 'pages', parts: [{ name: 'count', count: 2 }] },
+		{ id: 'usage:other:llm.reasoning:openai:o3', label: 'llm.reasoning:openai:o3', parts: [{ name: 'count', count: 4 }] },
+		{ id: 'usage:other:pages', label: 'pages', parts: [{ name: 'count', count: 2 }] },
 	]);
 });
 
@@ -125,4 +125,11 @@ test('usageRows: a provider overflow is one row of its own', () => {
 test('breakableLabel: a model id gets a break after each separator, so it wraps inside the label column', () => {
 	assert.equal(breakableLabel('openai · ft:gpt-4o:acme'), 'openai · ft:\u200bgpt-\u200b4o:\u200bacme');
 	assert.equal(breakableLabel('deepseek').includes('\u200b'), false);
+	// An id with no separator at all still breaks, every 24 characters
+	assert.equal(breakableLabel('x'.repeat(60)), 'x'.repeat(24) + '\u200b' + 'x'.repeat(24) + '\u200b' + 'x'.repeat(12));
+});
+
+test('usageRows: a raw name never shares a row id with a grouped row', () => {
+	const ids = usageRows({ 'llm.input:openai:gpt-4o': 5, 'llm:openai:gpt-4o': 2 }).map((row) => row.id);
+	assert.equal(new Set(ids).size, ids.length);
 });

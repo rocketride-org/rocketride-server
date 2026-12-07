@@ -356,6 +356,24 @@ def test_every_holder_sees_only_its_own_measured_counts_the_engines_owner_includ
     assert counts['ctrl-a']['llm.input:openai:gpt-4o'] == 1500
 
 
+def test_a_moved_control_shows_none_of_the_engine_it_moved_off():
+    """CodeRabbit (#3781, AXx4s): a restart moved the spec; the engine it left is not its run, so no counts of it are shown."""
+    task = SimpleNamespace(
+        dormant_reason=None,
+        state=None,
+        is_live=True,
+        shared=False,
+        control_advisory=lambda key: {'llm.input:openai:gpt-4o': 1500},
+    )
+    control = TaskControl()
+    control.key = 'ctrl-a'
+    control.task = task
+    control.engine_starting = False
+    assert control.own_advisory() == {'llm.input:openai:gpt-4o': 1500}
+    control.moved_to = SimpleNamespace(key='enginehash:new')
+    assert control.own_advisory() is None
+
+
 def test_project_status_expands_the_notes_placeholders_with_the_controls_own_address():
     """The engine stores notes as emitted; two controls of one owner holding one
     private engine under different addresses each see their own door.

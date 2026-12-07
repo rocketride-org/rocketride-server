@@ -420,14 +420,14 @@ def try_anthropic_native_chat_stream(
 
 
 def _compat_provider(chat: Any) -> str:
-    """The provider an OpenAI-compatible call is named for: the node that made it, else its model's package, else openai."""
+    """The provider an OpenAI-compatible call is named for: the node that made it, else its model's package, else '' (unknown)."""
     named = getattr(chat, 'usage_provider', '')
     if named:
         return str(named)
     try:
-        return llm_provider_name(chat._llm_for()) or 'openai'
+        return llm_provider_name(chat._llm_for())
     except Exception:
-        return 'openai'
+        return ''
 
 
 def try_openai_compat_reasoning_stream(

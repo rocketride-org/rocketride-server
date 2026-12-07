@@ -35,9 +35,11 @@ CONST_LLM_MODEL_NAMES_MAX = 64
 #: The most characters the provider or the model part of a name may take. The
 #: model is a per-call value with no length limit of its own
 #: (``validate_model_name`` checks its characters only); a longer one is
-#: counted under its provider's overflow, ``other``, so 64 names stay small
-#: and the engine never refuses the name as too long (``CONST_NAME_MAX``)
-CONST_LLM_LABEL_MAX = 128
+#: counted under its provider's overflow, ``other``, so 64 names stay small.
+#: 112 keeps the longest whole name, ``llm.cache_write:<112>:<112>`` (241
+#: characters), inside the engine's 256 (``ai.web.metrics``'s
+#: ``CONST_NAME_MAX``), so the engine never refuses one as too long
+CONST_LLM_LABEL_MAX = 112
 
 #: The model part of the overflow name
 _OTHER = 'other'

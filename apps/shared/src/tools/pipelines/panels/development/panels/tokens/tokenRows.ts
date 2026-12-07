@@ -138,7 +138,8 @@ export function usageRows(usage: Record<string, number> | undefined): UsageRow[]
 			row.counts[llm[1]] = (row.counts[llm[1]] ?? 0) + count;
 			models.set(key, row);
 		} else {
-			others.push({ id: `usage:${name}`, label: name, parts: [{ name: 'count', count }] });
+			// Their own id namespace: a raw name never shares a React key with a grouped row
+			others.push({ id: `usage:other:${name}`, label: name, parts: [{ name: 'count', count }] });
 		}
 	}
 	const grouped = [...models.entries()]
@@ -160,8 +161,11 @@ export function usageRows(usage: Record<string, number> | undefined): UsageRow[]
  * The break is a zero-width space, so nothing visible changes.
  *
  * @param label - The row's label.
- * @returns The label with a zero-width space after each `:`, `/`, `.`, `-`, `_` and `@`.
+ * @returns The label with a zero-width space after each `:`, `/`, `.`, `-`, `_` and `@`, and every 24
+ *   characters of a run that has none (an id with no separator at all).
  */
 export function breakableLabel(label: string): string {
-	return label.replace(/([:/.\-_@])/g, '$1\u200b');
+	return label
+		.replace(/([:/.\-_@])/g, '$1\u200b')
+		.replace(/([^:/.\-_@\s\u200b]{24})(?=[^:/.\-_@\s\u200b])/g, '$1\u200b');
 }

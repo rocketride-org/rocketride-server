@@ -2018,7 +2018,15 @@ class TaskControl:
         return self.task.control_tokens(self.key)
 
     def own_advisory(self) -> Optional[Dict[str, int]]:
-        """What was measured for this control on its engine, private or shared (R520); None when nothing is kept."""
+        """
+        What was measured for this control on its engine, private or shared (R520); None when nothing is kept.
+
+        A control a restart moved holds no engine of its spec yet: the engine
+        it moved off is not its run any more, so nothing of it is shown (as
+        ``status_view`` shows a moved control).
+        """
+        if self.moved:
+            return None
         return self.task.control_advisory(self.key)
 
     def _author_status(self, body: Dict[str, Any]) -> None:
