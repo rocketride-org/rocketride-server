@@ -24,8 +24,11 @@
 # ------------------------------------------------------------------------------
 # This class controls the data shared between all threads for the task
 # ------------------------------------------------------------------------------
+import os
+
 from typing import Any, Dict, Mapping
 
+from ai.common.database.tls import libpq_connect_args, pem_file
 from ai.common.store import StoreGlobalBase
 
 # How long the login may take, in seconds
@@ -64,19 +67,35 @@ class IGlobal(StoreGlobalBase):
     CREDENTIAL_TYPE = 'postgres'
 
     def _build_client(self, creds: Any) -> Any:
-        """Take the login from the connection: its server, its user and its TLS mode, on the node's database."""
+        """Take the login from the connection: its server, its user and its TLS settings, on the node's database."""
         fields = creds.fields
-        return Login(
-            {
-                'host': fields['host'],
-                'port': fields['port'],
-                'user': fields['user'],
-                'password': fields['password'],
-                'dbname': self.config['database'],
-                'sslmode': fields.get('sslmode') or 'prefer',
-                'connect_timeout': CONNECT_TIMEOUT,
-            }
-        )
+        params: Dict[str, Any] = {
+            'host': fields['host'],
+            'port': fields['port'],
+            'user': fields['user'],
+            'password': fields['password'],
+            'dbname': self.config['database'],
+            'connect_timeout': CONNECT_TIMEOUT,
+        }
+        # Its TLS settings, and the libpq fallbacks pinned, as every node on a postgres connection reads them
+        params.update(libpq_connect_args(fields, self._pem_file))
+        return Login(params)
+
+    def _pem_file(self, pem: str) -> str:
+        """Write a certificate or key the connection holds to a file for libpq; endGlobal removes it."""
+        path = pem_file(pem, prefix='rr-pgvector-')
+        self.__dict__.setdefault('_pem_files', []).append(path)
+        return path
+
+    def endGlobal(self) -> None:
+        """Close the stores and the login (the base does), then remove the certificate files written for it."""
+        super().endGlobal()
+        for path in self.__dict__.pop('_pem_files', []):
+            try:
+                os.remove(path)
+            except OSError:
+                # A file already gone is gone; nothing else can be done with it
+                pass
 
     def _open_store(self, logical_type: str, config: Mapping, bag: Dict[str, Any], client: Any = None):
         """Return the driver's Store on a session of its own, opened with the caller's login."""
