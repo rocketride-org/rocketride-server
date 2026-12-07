@@ -139,15 +139,7 @@
 	// Required:
 	//		Defines the properties shown in the pipeline builder side panel, in order
 	//
-	"properties": [
-		"reducto.parse_mode",
-		"reducto.Contains_Handwritten_Text",
-		"reducto.Contains_Non_English_Text",
-		"reducto.Summarize_Text",
-		"reducto.options",
-		"reducto.advanced_options",
-		"reducto.experimental_options"
-	],
+	"properties": ["reducto.parse_mode", "reducto.Contains_Handwritten_Text", "reducto.Contains_Non_English_Text", "reducto.Summarize_Text", "reducto.options", "reducto.advanced_options", "reducto.experimental_options"],
 	//
 	// Optional:
 	//		The fields of this node's Reducto connection: its API key, and its
@@ -169,9 +161,6 @@
 				"parse_mode": false
 			}
 		},
-		"dropped": [
-			"advanced_documentation",
-			"api_key"
-		]
+		"dropped": ["advanced_documentation", "api_key"]
 	}
 }

@@ -47,12 +47,7 @@
 	// Optional:
 	//		Description of this driver
 	//
-	"description": [
-		"A component that connects to Mistral AI's advanced language models for natural language processing. ",
-		"Supports a wide range of models from large (256K context) to small (32K context), including specialized ",
-		"models for reasoning and technical tasks. Features high-quality chat completions with robust error handling ",
-		"and automatic token management."
-	],
+	"description": ["A component that connects to Mistral AI's advanced language models for natural language processing. ", "Supports a wide range of models from large (256K context) to small (32K context), including specialized ", "models for reasoning and technical tasks. Features high-quality chat completions with robust error handling ", "and automatic token management."],
 	//
 	// Optional:
 	//		The icon is the icon to display in the UI for this node
@@ -767,13 +762,7 @@
 				}
 			}
 		},
-		"dropped": [
-			"apikey",
-			"capabilities",
-			"deprecated",
-			"migration",
-			"modelSource"
-		],
+		"dropped": ["apikey", "capabilities", "deprecated", "migration", "modelSource"],
 		"renamed": {
 			"custom.model": "customModel"
 		}

@@ -7,11 +7,7 @@
 	"node": "python",
 	"path": "nodes.landing_ai.parse",
 	"prefix": "landing_ai_parse",
-	"description": [
-		"Parses documents with Landing.ai Agentic Document Extraction (ADE), ",
-		"extracting clean Markdown text and structured tables from PDFs, images, ",
-		"and spreadsheets using the DPT-2 model."
-	],
+	"description": ["Parses documents with Landing.ai Agentic Document Extraction (ADE), ", "extracting clean Markdown text and structured tables from PDFs, images, ", "and spreadsheets using the DPT-2 model."],
 	"icon": "landing_ai.svg",
 	"documentation": "https://docs.rocketride.ai/nodes/landing_ai/parse",
 	"lanes": {
@@ -29,7 +25,10 @@
 			"title": "Region",
 			"description": "The region whose Landing.ai API this connection uses.",
 			"default": "production",
-			"enum": [["production", "US (production)"], ["eu", "EU (eu-west-1)"]]
+			"enum": [
+				["production", "US (production)"],
+				["eu", "EU (eu-west-1)"]
+			]
 		},
 		"landing_ai.apikey": {
 			"type": "string",
@@ -43,9 +42,7 @@
 			"title": "Model",
 			"description": "ADE parse model to use.",
 			"default": "dpt-2-latest",
-			"enum": [
-				["dpt-2-latest", "DPT-2 (latest)"]
-			],
+			"enum": [["dpt-2-latest", "DPT-2 (latest)"]],
 			"param": true,
 			"tool": false
 		}

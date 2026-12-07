@@ -47,12 +47,7 @@
 	// Optional:
 	//		Description of this driver
 	//
-	"description": [
-		"A component that connects to OpenAI's vision-capable models for image analysis, ",
-		"OCR, visual understanding, and scene description. Supports GPT-4.1 and GPT-4o model families ",
-		"with multimodal capabilities. Features robust error handling, automatic image processing, ",
-		"and flexible prompt configuration for a wide range of vision use cases."
-	],
+	"description": ["A component that connects to OpenAI's vision-capable models for image analysis, ", "OCR, visual understanding, and scene description. Supports GPT-4.1 and GPT-4o model families ", "with multimodal capabilities. Features robust error handling, automatic image processing, ", "and flexible prompt configuration for a wide range of vision use cases."],
 	//
 	// Optional:
 	//		The icon is the icon to display in the UI for this node
@@ -148,41 +143,27 @@
 			"enum": {
 				"gpt-4.1": {
 					"title": "GPT-4.1",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 1047576 }
-					]
+					"properties": [{ "name": "modelTotalTokens", "type": "constant", "default": 1047576 }]
 				},
 				"gpt-4.1-mini": {
 					"title": "GPT-4.1-mini",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 1047576 }
-					]
+					"properties": [{ "name": "modelTotalTokens", "type": "constant", "default": 1047576 }]
 				},
 				"gpt-4.1-nano": {
 					"title": "GPT-4.1-nano",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 1047576 }
-					]
+					"properties": [{ "name": "modelTotalTokens", "type": "constant", "default": 1047576 }]
 				},
 				"gpt-4o": {
 					"title": "GPT-4o",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 }
-					]
+					"properties": [{ "name": "modelTotalTokens", "type": "constant", "default": 128000 }]
 				},
 				"gpt-4o-mini": {
 					"title": "GPT-4o-mini",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 }
-					]
+					"properties": [{ "name": "modelTotalTokens", "type": "constant", "default": 128000 }]
 				},
 				"custom": {
 					"title": "Custom model",
-					"properties": [
-						"llm_vision_openai.customModel",
-						"llm_vision_openai.custom.modelTotalTokens",
-						"llm_vision_openai.custom.modelOutputTokens"
-					]
+					"properties": ["llm_vision_openai.customModel", "llm_vision_openai.custom.modelTotalTokens", "llm_vision_openai.custom.modelOutputTokens"]
 				}
 			}
 		},

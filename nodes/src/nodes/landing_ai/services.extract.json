@@ -7,11 +7,7 @@
 	"node": "python",
 	"path": "nodes.landing_ai.extract",
 	"prefix": "landing_ai_extract",
-	"description": [
-		"Extracts structured fields from parsed Markdown using Landing.ai ADE and a ",
-		"JSON Schema you upload. Runs downstream of Landing.ai Parse, consuming the ",
-		"Markdown it produces and emitting the extracted key-value data."
-	],
+	"description": ["Extracts structured fields from parsed Markdown using Landing.ai ADE and a ", "JSON Schema you upload. Runs downstream of Landing.ai Parse, consuming the ", "Markdown it produces and emitting the extracted key-value data."],
 	"icon": "landing_ai.svg",
 	"documentation": "https://docs.rocketride.ai/nodes/landing_ai/extract",
 	"lanes": {
@@ -29,7 +25,10 @@
 			"title": "Region",
 			"description": "The region whose Landing.ai API this connection uses.",
 			"default": "production",
-			"enum": [["production", "US (production)"], ["eu", "EU (eu-west-1)"]]
+			"enum": [
+				["production", "US (production)"],
+				["eu", "EU (eu-west-1)"]
+			]
 		},
 		"landing_ai.apikey": {
 			"type": "string",

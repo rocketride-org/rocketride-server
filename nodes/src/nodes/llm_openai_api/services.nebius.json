@@ -47,10 +47,7 @@
 	// Optional:
 	//		Description of this driver
 	//
-	"description": [
-		"Connects to Nebius Token Factory's OpenAI-compatible inference API.",
-		"Hosts open models (Llama, Qwen, DeepSeek) for reasoning, generation, and tool-calling. This is a branded preset of the generic OpenAI-Compatible API node, so it shares the same implementation; it reaches Nebius Token Factory only, through a Nebius connection."
-	],
+	"description": ["Connects to Nebius Token Factory's OpenAI-compatible inference API.", "Hosts open models (Llama, Qwen, DeepSeek) for reasoning, generation, and tool-calling. This is a branded preset of the generic OpenAI-Compatible API node, so it shares the same implementation; it reaches Nebius Token Factory only, through a Nebius connection."],
 	//
 	// Optional:
 	//		The icon is the icon to display in the UI for this node
@@ -120,29 +117,19 @@
 			"enum": {
 				"meta-llama/Llama-3.3-70B-Instruct": {
 					"title": "Llama 3.3 70B Instruct",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 131072 }
-					]
+					"properties": [{ "name": "modelTotalTokens", "type": "constant", "default": 131072 }]
 				},
 				"Qwen/Qwen3-235B-A22B": {
 					"title": "Qwen3 235B",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 131072 }
-					]
+					"properties": [{ "name": "modelTotalTokens", "type": "constant", "default": 131072 }]
 				},
 				"deepseek-ai/DeepSeek-V3": {
 					"title": "DeepSeek V3",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 131072 }
-					]
+					"properties": [{ "name": "modelTotalTokens", "type": "constant", "default": 131072 }]
 				},
 				"custom": {
 					"title": "Custom model",
-					"properties": [
-						"llm_openai_api.customModel",
-						"llm_openai_api.custom.modelTotalTokens",
-						"llm_openai_api.custom.modelOutputTokens"
-					]
+					"properties": ["llm_openai_api.customModel", "llm_openai_api.custom.modelTotalTokens", "llm_openai_api.custom.modelOutputTokens"]
 				}
 			}
 		}

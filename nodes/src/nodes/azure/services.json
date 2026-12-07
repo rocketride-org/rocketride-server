@@ -42,20 +42,13 @@
 	//		Capabilities are flags that change the behavior of the underlying
 	//		engine
 	//
-	"capabilities": [
-		"internal",
-		"network"
-	],
+	"capabilities": ["internal", "network"],
 	//
 	// Optional:
 	//		Supported actions - if not specified, no actions are supported
 	//		engine
 	//
-	"actions": [
-		"export",
-		"delete",
-		"download"
-	],
+	"actions": ["export", "delete", "download"],
 	//
 	// Required:
 	//		The prefix map when added/removed when convertting URLs <=> paths
@@ -65,14 +58,7 @@
 	// Optional:
 	//		Description to of this driver
 	//
-	"description": [
-		"A source component that reads data from Azure blobs. It enables ",
-		"ingestion of files and documents stored in Azure for further processing within ",
-		"the pipeline. It fetches its Azure Blob Storage connection when the pipeline ",
-		"starts and reaches the storage account directly; the ",
-		"component supports secure and scalable access to cloud-hosted data across ",
-		"various formats."
-	],
+	"description": ["A source component that reads data from Azure blobs. It enables ", "ingestion of files and documents stored in Azure for further processing within ", "the pipeline. It fetches its Azure Blob Storage connection when the pipeline ", "starts and reaches the storage account directly; the ", "component supports secure and scalable access to cloud-hosted data across ", "various formats."],
 	//
 	//	Optional:
 	//		Displayed on the user interface
@@ -89,9 +75,7 @@
 	//		and what it produces
 	//
 	"lanes": {
-		"_source": [
-			"tags"
-		]
+		"_source": ["tags"]
 	},
 	"input": [
 		{
@@ -184,9 +168,7 @@
 		"source.mode",
 		{
 			"name": "parameters",
-			"properties": [
-				"azure.account"
-			]
+			"properties": ["azure.account"]
 		},
 		"azure.containers",
 		"azure.stateKey",
@@ -223,12 +205,7 @@
 		"renamed": {
 			"accountName": "parameters.account"
 		},
-		"dropped": [
-			"accountKey",
-			"endpointSuffix",
-			"exclude.path",
-			"include.path"
-		],
+		"dropped": ["accountKey", "endpointSuffix", "exclude.path", "include.path"],
 		// Where the pipe's requests went is named, so its connection is chosen for that account.
 		// accountName is renamed, not dropped, so its key is plain: read inside the parameters
 		// group, which the schema still declares; endpointSuffix is dropped, at its old path

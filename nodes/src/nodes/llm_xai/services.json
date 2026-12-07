@@ -47,14 +47,7 @@
 	// Optional:
 	//		Description of this driver
 	//
-	"description": [
-		"A component that integrates with xAI's Grok language models for intelligent text generation ",
-		"and analysis. Designed for advanced natural language understanding, it supports a wide range ",
-		"of use cases including question answering, summarization, and conversational AI. With a focus ",
-		"on reasoning and accuracy, this component provides access to cutting-edge capabilities from xAI, ",
-		"enabling rich, context-aware responses for enterprise and technical applications. Configuration ",
-		"options allow flexible deployment within secure and performance-optimized pipelines."
-	],
+	"description": ["A component that integrates with xAI's Grok language models for intelligent text generation ", "and analysis. Designed for advanced natural language understanding, it supports a wide range ", "of use cases including question answering, summarization, and conversational AI. With a focus ", "on reasoning and accuracy, this component provides access to cutting-edge capabilities from xAI, ", "enabling rich, context-aware responses for enterprise and technical applications. Configuration ", "options allow flexible deployment within secure and performance-optimized pipelines."],
 	//
 	// Optional:
 	//		The icon is the icon to display in the UI for this node
@@ -462,13 +455,7 @@
 				}
 			}
 		},
-		"dropped": [
-			"apikey",
-			"capabilities",
-			"deprecated",
-			"migration",
-			"modelSource"
-		],
+		"dropped": ["apikey", "capabilities", "deprecated", "migration", "modelSource"],
 		"renamed": {
 			"custom.model": "customModel"
 		}

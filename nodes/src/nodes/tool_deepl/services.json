@@ -45,10 +45,7 @@
 	// Optional:
 	//		Description of this node shown in the pipeline builder.
 	//
-	"description": [
-		"Exposes DeepL translation and AI rephrasing as agent tools. Translates text into a target language or rewrites it in a chosen style or tone via the DeepL API, returning the result plus the detected source language.",
-		"The API key is the node's DeepL connection's (Agent Connections): the node fetches its key when the pipeline starts. The connection's region picks the API: Pro (api.deepl.com) or Free (api-free.deepl.com); a DeepL API Free key, ending :fx, needs a connection of the Free region."
-	],
+	"description": ["Exposes DeepL translation and AI rephrasing as agent tools. Translates text into a target language or rewrites it in a chosen style or tone via the DeepL API, returning the result plus the detected source language.", "The API key is the node's DeepL connection's (Agent Connections): the node fetches its key when the pipeline starts. The connection's region picks the API: Pro (api.deepl.com) or Free (api-free.deepl.com); a DeepL API Free key, ending :fx, needs a connection of the Free region."],
 	"lanes": {},
 	//
 	//	Test configuration for automated node testing. "connection" is the
@@ -85,7 +82,10 @@
 			"title": "Region",
 			"description": "Which DeepL API the key belongs to: Free for a DeepL API Free key (one ending :fx), Pro for any other.",
 			"default": "pro",
-			"enum": [["pro", "Pro"], ["free", "Free"]]
+			"enum": [
+				["pro", "Pro"],
+				["free", "Free"]
+			]
 		},
 		"targetLang": {
 			"param": true,

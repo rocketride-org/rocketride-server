@@ -47,15 +47,7 @@
 	// Optional:
 	//		Description of this driver
 	//
-	"description": [
-		"A component that connects to OpenAI's latest GPT models for advanced natural language ",
-		"processing. It supports tasks such as text generation, summarization, question ",
-		"answering, and chat-based interactions. With access to state-of-the-art language ",
-		"models like GPT-5.4, GPT-5, GPT-4o, and GPT-4o-mini, this component enables ",
-		"high-quality, context-aware responses and creative text generation. Configurable with ",
-		"API keys and deployment options, it allows seamless integration into AI-driven ",
-		"workflows with scalable performance and enhanced multimodal capabilities."
-	],
+	"description": ["A component that connects to OpenAI's latest GPT models for advanced natural language ", "processing. It supports tasks such as text generation, summarization, question ", "answering, and chat-based interactions. With access to state-of-the-art language ", "models like GPT-5.4, GPT-5, GPT-4o, and GPT-4o-mini, this component enables ", "high-quality, context-aware responses and creative text generation. Configurable with ", "API keys and deployment options, it allows seamless integration into AI-driven ", "workflows with scalable performance and enhanced multimodal capabilities."],
 	//
 	// Optional:
 	//		The icon is the icon to display in the UI for this node
@@ -1451,14 +1443,7 @@
 				}
 			}
 		},
-		"dropped": [
-			"apikey",
-			"capabilities",
-			"deprecated",
-			"deprecatedBy",
-			"migration",
-			"modelSource"
-		],
+		"dropped": ["apikey", "capabilities", "deprecated", "deprecatedBy", "migration", "modelSource"],
 		"renamed": {
 			"custom.model": "customModel"
 		}

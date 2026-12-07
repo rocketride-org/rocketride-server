@@ -47,15 +47,7 @@
 	// Optional:
 	//		Description of this driver
 	//
-	"description": [
-		"A component that integrates with Anthropic's Claude models for natural ",
-		"language understanding and generation. It enables tasks such as ",
-		"summarization, question answering, content generation, and conversational ",
-		"AI. Configurable with model selection and prompt settings, the component ",
-		"provides access to Claude's advanced language capabilities with a strong focus ",
-		"on safety, alignment, and reliability. Ideal for enterprise-grade workflows requiring ",
-		"trustworthy AI outputs."
-	],
+	"description": ["A component that integrates with Anthropic's Claude models for natural ", "language understanding and generation. It enables tasks such as ", "summarization, question answering, content generation, and conversational ", "AI. Configurable with model selection and prompt settings, the component ", "provides access to Claude's advanced language capabilities with a strong focus ", "on safety, alignment, and reliability. Ideal for enterprise-grade workflows requiring ", "trustworthy AI outputs."],
 	//
 	// Optional:
 	//		The icon is the icon to display in the UI for this node
@@ -301,11 +293,7 @@
 				},
 				"custom": {
 					"title": "Custom model",
-					"properties": [
-						"llm_anthropic.customModel",
-						"llm_anthropic.custom.modelTotalTokens",
-						"llm_anthropic.custom.modelOutputTokens"
-					]
+					"properties": ["llm_anthropic.customModel", "llm_anthropic.custom.modelTotalTokens", "llm_anthropic.custom.modelOutputTokens"]
 				}
 			}
 		},
@@ -604,14 +592,7 @@
 				}
 			}
 		},
-		"dropped": [
-			"apikey",
-			"capabilities",
-			"deprecated",
-			"deprecatedBy",
-			"migration",
-			"modelSource"
-		],
+		"dropped": ["apikey", "capabilities", "deprecated", "deprecatedBy", "migration", "modelSource"],
 		"renamed": {
 			"custom.model": "customModel"
 		}

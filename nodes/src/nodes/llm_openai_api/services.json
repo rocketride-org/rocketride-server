@@ -47,13 +47,7 @@
 	// Optional:
 	//		Description of this driver
 	//
-	"description": [
-		"A component that connects to any OpenAI-compatible API endpoint for language model ",
-		"inference. Supports custom base URLs for providers like Featherless, Together, Groq, ",
-		"Ollama, LM Studio, vLLM, and any other OpenAI SDK-compatible service, your own server ",
-		"included. Choose an OpenAI-compatible connection (the server's URL and its API key) and ",
-		"set the model name."
-	],
+	"description": ["A component that connects to any OpenAI-compatible API endpoint for language model ", "inference. Supports custom base URLs for providers like Featherless, Together, Groq, ", "Ollama, LM Studio, vLLM, and any other OpenAI SDK-compatible service, your own server ", "included. Choose an OpenAI-compatible connection (the server's URL and its API key) and ", "set the model name."],
 	//
 	// Optional:
 	//		The icon is the icon to display in the UI for this node
@@ -125,12 +119,7 @@
 	// Required:
 	//		Defines the properties shown in the pipeline builder side panel, in order
 	//
-	"properties": [
-		"llm_openai_api.model",
-		"llm_openai_api.modelTotalTokens",
-		"llm_openai_api.modelOutputTokens",
-		"llm_openai_api.temperature"
-	],
+	"properties": ["llm_openai_api.model", "llm_openai_api.modelTotalTokens", "llm_openai_api.modelOutputTokens", "llm_openai_api.temperature"],
 	//
 	// Optional:
 	//		The fields of this node's OpenAI-compatible server connection: the

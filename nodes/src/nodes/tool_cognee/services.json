@@ -9,11 +9,7 @@
 	"prefix": "cognee",
 	"icon": "cognee.svg",
 	"documentation": "https://docs.rocketride.ai/nodes/tool_cognee",
-	"description": [
-		"Persistent semantic memory backed by a Cognee server, exposed as three agent tools. ",
-		"Remember plain text, recall memory results while requesting references, and check background processing. The knowledge graph captures semantic relationships; it is not an AST, import graph, or call graph.",
-		"The server's URL and its API key, if it takes one, are the node's Cognee connection's (Agent Connections): the node fetches them when the pipeline starts."
-	],
+	"description": ["Persistent semantic memory backed by a Cognee server, exposed as three agent tools. ", "Remember plain text, recall memory results while requesting references, and check background processing. The knowledge graph captures semantic relationships; it is not an AST, import graph, or call graph.", "The server's URL and its API key, if it takes one, are the node's Cognee connection's (Agent Connections): the node fetches them when the pipeline starts."],
 	"tile": ["Dataset: ${parameters.cognee.dataset}"],
 	"lanes": {},
 	//
@@ -93,14 +89,7 @@
 			"maximum": 600
 		}
 	},
-	"properties": [
-		"type",
-		"cognee.dataset",
-		"cognee.allow_dataset_override",
-		"cognee.search_type",
-		"cognee.top_k",
-		"cognee.request_timeout"
-	],
+	"properties": ["type", "cognee.dataset", "cognee.allow_dataset_override", "cognee.search_type", "cognee.top_k", "cognee.request_timeout"],
 	//
 	// Optional:
 	//		The fields of this node's Cognee connection: where the server
