@@ -168,7 +168,7 @@ _Whether you build web apps, integrate APIs, or run backend services, you alread
    export ROCKETRIDE_ANTHROPIC_KEY=<your Anthropic API key>
    ```
 
-   Run it from the root of a clone of this repository. The IDE's **Local** engine writes `ROCKETRIDE_URI` and `ROCKETRIDE_APIKEY` to `.env`; for Docker, export `ROCKETRIDE_URI=ws://localhost:5565` and `ROCKETRIDE_APIKEY=rr_local`.
+   Open the clone as the IDE workspace and run it from the clone's root. The IDE's **Local** engine writes `ROCKETRIDE_URI` and `ROCKETRIDE_APIKEY` to `.env`; for Docker, export `ROCKETRIDE_URI=ws://localhost:5565` and `ROCKETRIDE_APIKEY=rr_local`.
 
    ```python
    import asyncio
@@ -191,7 +191,7 @@ _Whether you build web apps, integrate APIs, or run backend services, you alread
    asyncio.run(main())
    ```
 
-   TypeScript works the same way ([SDK docs](https://docs.rocketride.ai/clients/typescript)).
+   TypeScript works the same way, except it does not read `.env`: export `ROCKETRIDE_URI` and `ROCKETRIDE_APIKEY` first, or it connects to Cloud ([SDK docs](https://docs.rocketride.ai/clients/typescript)).
 
    No model key yet? [`examples/document-processor.pipe`](examples/document-processor.pipe) runs on local models: it reads a PDF or image, finds personal data and returns the text with that data anonymized.
 

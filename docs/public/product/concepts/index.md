@@ -143,7 +143,9 @@ None of these are fixed by a runtime alone, but you can only fix what you can
 see. In RocketRide, every node in a run, agents included, writes to the same
 run log. Start the run with `pipelineTraceLevel` set to `metadata`, `summary`
 or `full` and each step is also traced on a live event stream; at `full`, text
-payloads are cut to their first 2,000 bytes, and tool inputs and outputs to 2,048 characters of JSON.
+payloads are cut to their first 2,000 bytes, and SDK tool call inputs and outputs
+to 2,048 characters of JSON. Tool calls an agent makes inside a run are traced
+without that cut.
 See [Observability](/guides/observability).
 
 ## Putting it together
