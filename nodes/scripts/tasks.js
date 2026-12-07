@@ -445,12 +445,13 @@ function makeRunPytestAction(options = {}) {
 			} else if (mode === 'list-skipped') {
 				extraArgs.push(`--list-skipped=${options.listSkipped}`);
 			} else {
-				// Parallel execution via pytest-xdist: the machine's core count when the
-				// flag is not set, a number or 'auto' when it is, each held to
-				// MAX_TEST_WORKERS (scripts/lib/test-workers.js); 'off'/'0' disables xdist.
+				// Parallel execution via pytest-xdist: 'auto' when the flag is not set, a
+				// number or 'auto' when it is, each held to MAX_TEST_WORKERS
+				// (scripts/lib/test-workers.js: a number capped, 'auto' through
+				// --maxprocesses unless one is given); 'off'/'0' disables xdist.
 				const parallelVal = cappedWorkers(options.pytestParallel ?? 'auto').trim().toLowerCase();
 				if (parallelVal && parallelVal !== 'off' && parallelVal !== '0') {
-					extraArgs.push('-n', parallelVal);
+					extraArgs.push(...capXdistArgs(['-n', parallelVal], extraArgs));
 					// Honor @pytest.mark.xdist_group (set in conftest._params): heavy
 					// tests (requiresHardware) share lanes, each lane on one worker, so
 					// they don't OOM-crash workers. The marker is ignored under other

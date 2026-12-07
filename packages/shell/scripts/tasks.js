@@ -50,7 +50,7 @@ const {
 	saveSourceHash,
 	setState,
 	exists,
-	MAX_TEST_WORKERS,
+	NODE_TEST_CONCURRENCY_ARGS,
 } = require('../../../scripts/lib');
 
 // Paths
@@ -236,14 +236,7 @@ function makeTestRunAction() {
 
 			await execCommand(
 				'node',
-				[
-					'--import',
-					'tsx',
-					'--test',
-					`--test-concurrency=${MAX_TEST_WORKERS}`,
-					'--test-reporter=spec',
-					...testFiles,
-				],
+				['--import', 'tsx', '--test', ...NODE_TEST_CONCURRENCY_ARGS, '--test-reporter=spec', ...testFiles],
 				{
 					task,
 					cwd: APP_ROOT,

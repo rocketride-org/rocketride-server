@@ -53,7 +53,7 @@ const {
 	formatSyncStats,
 	stat,
 	absolutizeImageLinks,
-	MAX_TEST_WORKERS,
+	NODE_TEST_CONCURRENCY_ARGS,
 } = require('../../../scripts/lib');
 
 // Paths
@@ -438,7 +438,7 @@ function makeTestAction() {
 					'--import',
 					tsxLoader,
 					'--test',
-					`--test-concurrency=${MAX_TEST_WORKERS}`,
+					...NODE_TEST_CONCURRENCY_ARGS,
 					'--test-reporter=spec',
 					...testFiles,
 				],
