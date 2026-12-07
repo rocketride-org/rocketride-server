@@ -69,6 +69,19 @@
 	//		dictionaries and ignores the simple-mode switches.
 	//
 	"propertyDefinitions": {
+		"reducto.apikey": {
+			"type": "string",
+			"title": "API key",
+			"description": "The key the provider issued for this connection.",
+			"secret": true,
+			"required": true
+		},
+		"reducto.customEndpoint": {
+			"type": "string",
+			"title": "Custom endpoint (optional)",
+			"description": "The provider's API at another address: a self-hosted or private deployment, a regional endpoint, or an emulator, such as https://api.example.internal. Empty, the provider's usual endpoint. The connection's key is sent there.",
+			"format": "url"
+		},
 		"reducto.parse_mode": {
 			"param": true,
 			"type": "boolean",
@@ -137,13 +150,15 @@
 	],
 	//
 	// Optional:
-	//		The connection this node reaches Reducto with: a keyring connection
-	//		of the shared "reducto" type (core/services.credentials.json), which
-	//		holds the API key. The node's config names none and holds no key:
-	//		each level (a person, a team, the workspace) chooses a connection
-	//		for the node, and the node fetches its key when the pipeline starts.
+	//		The fields of this node's Reducto connection: its API key, and its
+	//		endpoint when it is not Reducto's usual one. They are this node's
+	//		own fields, defined above; beginGlobal reads them with
+	//		self.server.credentials('reducto').
 	//
-	"credentials": { "type": "reducto" },
+	"credentials": {
+		"type": "reducto",
+		"properties": ["reducto.apikey", "reducto.customEndpoint"]
+	},
 	"legacy": {
 		"selector": "profile",
 		"default": "default",
