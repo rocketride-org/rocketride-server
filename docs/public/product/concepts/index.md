@@ -29,7 +29,7 @@ and [Advanced agents](/guides/advanced-agents).
 Pipelines execute on a multithreaded **C++ engine** (the runtime). It loads the `.pipe`
 definition, instantiates the nodes, and streams data through the graph. Each run
 executes in its own operating-system process, and every node in it writes to
-the same run log, so each step lands on one timeline. The same engine runs
+the same run log, so the whole run lands on one timeline. The same engine runs
 locally, on-premises, and on RocketRide Cloud. A run that stops is started
 again, not resumed: the engine keeps no checkpoints. See
 [Runtime & engine](/concepts/runtime-engine).
@@ -54,9 +54,9 @@ write to external systems. See [Nodes](/concepts/nodes).
 ### Data and documents
 
 Some nodes give agents data to work with: vector stores, embedding models,
-preprocessors, OCR, NER and PII anonymization. An agent can call them as tools,
-or they can run as steps before and after it, for example to retrieve documents
-for a question (RAG). See the [RAG pipeline](/examples/rag-pipeline) and
+preprocessors, OCR, NER and PII anonymization. An agent can call vector stores as tools.
+The others run as steps before and after the agent, for example to retrieve
+documents for a question (RAG), or behind a Pipeline Tool the agent calls. See the [RAG pipeline](/examples/rag-pipeline) and
 [Document extraction](/examples/document-extraction) examples.
 
 ## Talking to the engine
@@ -104,7 +104,7 @@ that pauses a run to wait for a person's approval.
 | Runs          | One agent's loop, or a team of agents in one framework              | Several agents, plus the models, tools and data steps they use                                         |
 | Examples      | Claude Code, Codex, a CrewAI or LangChain agent, `agent_rocketride` | RocketRide running `agent_rocketride` and CrewAI, LangChain, LlamaIndex or Deep Agents agents together |
 | Which agents  | Agents built with that harness or framework                         | Agents from different frameworks in one run, calling each other as tools                               |
-| What you see  | That harness's own logs and output                                  | Every node's steps on one run log                                                                      |
+| What you see  | That harness's own logs and output                                  | One run log for every node, with step traces when the run sets `pipelineTraceLevel`                                                                      |
 | Where it runs | Wherever that agent runs                                            | One engine, on your machine, your servers or RocketRide Cloud                                          |
 
 Others use the term with a different scope, and it helps to know which one a
@@ -139,8 +139,9 @@ and sorted the failures into 14 modes in three groups:
 
 None of these are fixed by a runtime alone, but you can only fix what you can
 see. In RocketRide, every node in a run, agents included, writes to the same
-run log, and each step's input and output is sent on a live event stream. Step
-data arrives when the run is started with `pipelineTraceLevel` set to `full`.
+run log. Start the run with `pipelineTraceLevel` set to `metadata`, `summary`
+or `full` and each step is also traced on a live event stream; at `full`, text
+payloads are cut to their first 2,000 characters.
 See [Observability](/guides/observability).
 
 ## Putting it together
