@@ -16,7 +16,7 @@ RocketRide follows [Semantic Versioning](https://semver.org/)
 - PATCH for backward-compatible bug fixes.
 
 The repository produces five independently versioned packages: the server, the
-TypeScript client, the Python client, the MCP client and the VS Code extension.
+TypeScript client, the Python client, the MCP client and the VS Code extension. The n8n community node (`n8n-nodes-rocketride`) is released separately on `n8n-nodes-vX.Y.Z` tags.
 Each has its own version.
 
 ## Where changes are recorded
@@ -24,7 +24,7 @@ Each has its own version.
 Every release is in the
 [CHANGELOG](https://github.com/rocketride-org/rocketride-server/blob/develop/CHANGELOG.md),
 which follows Keep a Changelog. Changes that are not released yet are listed
-under Unreleased. The same notes are published as the body of each GitHub
+under Unreleased. The same notes are published as the body of each stable GitHub
 release. Pipelines can change between releases, so check the CHANGELOG before
 you upgrade an engine that runs pipelines you depend on.
 

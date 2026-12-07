@@ -8,6 +8,8 @@ description: What you can take with you and what is tied to where you run. Rocke
 RocketRide is MIT licensed. You can read, run, modify and ship the engine, the
 SDKs and the nodes. See the
 [LICENSE](https://github.com/rocketride-org/rocketride-server/blob/develop/LICENSE).
+Third-party components bundled with the engine keep their own licenses; see
+[NOTICE](https://github.com/rocketride-org/rocketride-server/blob/develop/NOTICE).
 
 ## What is portable
 
@@ -33,19 +35,19 @@ RocketRide Cloud adds things a self-hosted engine does not have:
 - Developer-id registration for publishing apps, which is Cloud only. A
   self-hosted server registers nothing.
 
-Pipelines do not need any of these to run.
+A pipeline that uses the Cloud database nodes (`rocketride_sql`, `rocketride_vector`, `rocketride_graph`) does: on a self-hosted engine with no database broker it fails at start, so switch those nodes to connection-configured ones such as `db_postgres` or a vector store node. Other pipelines need none of these to run.
 
 ## How to leave Cloud
 
 1. Keep your pipelines in your own repository.
 2. Start an engine; see [self-hosting](/operate/self-hosting) and
    [Docker](/operate/self-hosting/docker).
-3. Point your client at it by setting `ROCKETRIDE_URI`.
+3. Point your client at it: set `ROCKETRIDE_URI`, and change or remove any `uri` your code passes to the client, which takes precedence over the variable.
 4. Set model keys and other credentials where your pipelines read them. Depending
    on the node and the engine, that is the environment of the engine you run, a
    value your client sends, or a connection you choose for the node in Settings >
    Agent Connections.
-5. Copy out any data you kept in Cloud databases.
+5. Copy out any data you kept in Cloud databases. [Export](/operate/cloud-databases#export) has the steps and limits (vector `get` reads at most 10,000 chunks of a document).
 
 ## What is not portable
 

@@ -95,13 +95,13 @@ For Cursor, follow [Connect a Client](https://docs.rocketride.ai/connect/mcp/htt
 
 **Do I need a server?** Yes. Pipelines, and the agents in them, run in the RocketRide engine, a separate process your app talks to through the Python or TypeScript SDK. You do not set it up by hand for development: the VS Code extension starts a local engine for you. On a server it is one `docker run` command (see [Self-hosting](https://docs.rocketride.ai/operate/self-hosting/docker)), or use RocketRide Cloud.
 
-**Agents.** The native agent node, `agent_rocketride`, plans, calls tools, reads the results and plans again until it is done. It can be required to pass a check tool before it answers, and it can hand tasks to other agents, nested several levels deep. The `agent_crewai`, `agent_langchain`, `agent_llamaindex` and `agent_deepagent` nodes run those frameworks inside a pipeline when you already use them ([what each does and where it stops](https://docs.rocketride.ai/guides/framework-agents)). What agents do not do yet: resume a run after the engine stops, or pause a run to wait for a person. See [How agents run](https://docs.rocketride.ai/concepts/how-agents-run) and [Human approval and review loops](https://docs.rocketride.ai/guides/human-in-the-loop).
+**Agents.** The native agent node, `agent_rocketride`, plans, calls tools, reads the results and plans again until it is done. It can be required to pass a check tool after its last change before it answers, and it can hand tasks to other agents, nested several levels deep. The `agent_crewai`, `agent_langchain`, `agent_llamaindex` and `agent_deepagent` nodes run those frameworks inside a pipeline when you already use them ([what each does and where it stops](https://docs.rocketride.ai/guides/framework-agents)). What agents do not do yet: resume a run after the engine stops, or pause a run to wait for a person. See [How agents run](https://docs.rocketride.ai/concepts/how-agents-run) and [Human approval and review loops](https://docs.rocketride.ai/guides/human-in-the-loop).
 
-**Portable, not locked in.** A pipeline is a plain JSON `.pipe` file or a Python dict. The same format runs in the VS Code extension, on your own engine and on RocketRide Cloud. The code is MIT licensed and self-hosts with Docker. A pipeline describes RocketRide components, so it does not run inside another framework. See [Portability and licensing](https://docs.rocketride.ai/operate/portability).
+**Portable, not locked in.** A pipeline is a plain JSON `.pipe` file or a Python dict. The same format runs in the VS Code extension, on your own engine and on RocketRide Cloud. Nodes tied to one side, such as the Cloud database nodes, need a swap when you move. The code is MIT licensed and self-hosts with Docker. A pipeline describes RocketRide components, so it does not run inside another framework. See [Portability and licensing](https://docs.rocketride.ai/operate/portability).
 
 **Testing.** Pipelines are data, so you can build them in Python and test them with pytest: structure and diff checks need no engine, and behavior tests run against a local engine. See [Test your pipelines](https://docs.rocketride.ai/guides/testing-pipelines).
 
-**Debugging.** The engine core is C++, but most nodes are written in Python. You can read and change a node's code, and watch each step of a run live with the `on_sse` callback on `chat()` or with flow events. See [Debug a pipeline](https://docs.rocketride.ai/guides/debugging).
+**Debugging.** The engine core is C++, but most nodes are written in Python. You can read and change a node's code, and watch each step of a run live with flow events (start the run with `pipelineTraceLevel`); the `on_sse` callback on `chat()` shows what nodes send while they work. See [Debug a pipeline](https://docs.rocketride.ai/guides/debugging).
 
 **Scheduled runs.** A deployed pipeline can run on a cron schedule (`rocketride deploy schedule set`). See the [CLI reference](https://docs.rocketride.ai/connect/cli).
 
@@ -337,7 +337,7 @@ ROCKETRIDE_APIKEY=your-api-key
 
 <p>
 <strong>Run the very same engine yourself, wherever your data lives.</strong><br/>
-Docker, on-premises, or a local process in your IDE. Full control, full data residency, and portable pipelines. The <code>.pipe</code> format you build on Cloud runs on your own hardware (see <a href="https://docs.rocketride.ai/operate/portability">Portability and licensing</a>).
+Docker, on-premises, or a local process in your IDE. Full control, full data residency, and portable pipelines. The <code>.pipe</code> format you build on Cloud runs on your own hardware; pipelines that use Cloud databases need a different store node there (see <a href="https://docs.rocketride.ai/operate/portability">Portability and licensing</a>).
 </p>
 
 </div>

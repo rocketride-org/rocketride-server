@@ -50,7 +50,7 @@ yet? Build one visually with the [RocketRide IDE extension](https://docs.rocketr
 { name: 'input.txt', path: '', result_types: { text: 'text' }, text: ['Hello, pipeline!\n\n'], objectId: '...' }
 ```
 
-The result sits under the name of the lane it came out of (`text`, `answers`, `documents`, and so on); `result_types` lists those keys. Pass a `mimetype` that matches the data (`'text/plain'` for text; it is the fourth argument): without it the data is sent as `application/octet-stream`, may reach no node, and you get an object with no result key and no error. If a node fails while processing the data, `send()` still returns an object, with the failure under an `error` key, so check for it. `send()` throws `PipeException` only when the server rejects opening, writing to or closing the pipe. For a `chat` source, use `client.chat()`, which returns the answer in `answers`.
+The result sits under the name of the lane it came out of (`text`, `answers`, `documents`, and so on); `result_types` lists those keys. Pass a `mimetype` that matches the data (`'text/plain'` for text; it is the fourth argument): without it the data is sent as `application/octet-stream`, may reach no node, and you get an object with no result key and no error. If a node fails while processing the data, `send()` usually still returns an object, with the failure under an `error` key, so check for it. `send()` throws `PipeException` when the server rejects opening, writing to or closing the pipe, which includes a node failing on a `text/plain` body (the engine passes that body on when the pipe closes), or, when you pass an `onSSE` callback, when subscribing to its events fails. For a `chat` source, use `client.chat()`, which returns the answer in `answers`.
 
 The SDK ships complete type definitions, runs in Node.js and the browser, includes
 the `rocketride` [CLI](https://docs.rocketride.ai/connect/cli), and covers the full
@@ -71,8 +71,8 @@ other agents. See [How agents run](https://docs.rocketride.ai/concepts/how-agent
 
 - **It needs an engine.** Pipelines run in the RocketRide engine, a separate process this SDK talks to. The VS Code extension starts a local one for you, a server runs it with one `docker run` command, or use RocketRide Cloud.
 - **Agents.** `agent_rocketride` plans, calls tools and hands tasks to other agents. It cannot yet resume a run after the engine stops, pause for a person, or keep a conversation without the history you send.
-- **Portable.** A pipeline is plain JSON (a `.pipe` file or an object in your code), MIT licensed, and runs on Cloud or your own engine.
-- **Testable and debuggable.** Build pipelines in code and test them; most nodes are Python, and the `onSSE` callback and flow events show each step of a run.
+- **Portable.** A pipeline is plain JSON (a `.pipe` file or an object in your code), MIT licensed, and runs on Cloud or your own engine, except nodes tied to one side (Cloud database nodes need Cloud; local-file and `remote` nodes do not run on Cloud).
+- **Testable and debuggable.** Build pipelines in code and test them; most nodes are Python, flow events show each step of a run that sets `pipelineTraceLevel`, and the `onSSE` callback shows what nodes send while they work.
 
 The full list, with links, is in the [project README](https://github.com/rocketride-org/rocketride-server#what-you-should-know-before-choosing-rocketride).
 
