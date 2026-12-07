@@ -29,6 +29,7 @@ const SITE_WHEN = [
 		'the Python and TypeScript SDKs, or your IDE.',
 	'- You want to run CrewAI, LangChain, LlamaIndex or Deep Agent agents as nodes in one pipeline.',
 	'- You want to build AI agents: an agent is a pipeline with an agent node (`agent_rocketride`, ' +
+		'which also needs a memory node such as `memory_internal`, ' +
 		'or a CrewAI, LangChain, LlamaIndex or Deep Agents node) wired to a model and tools, ' +
 		'and agents can call other agents as tools.',
 ];

@@ -59,7 +59,7 @@ _Drop pipelines into any Python or TypeScript app with a few lines of code, no i
 
 <table>
 <tr>
-<td width="50%" valign="top" align="left"><strong>Run it locally</strong><br/><br/>Connect your coding agent over MCP, or run the engine on your own machine with the IDE extension or Docker and drive it from the CLI or an SDK. Running locally needs no account.<br/><br/><a href="#quick-start"><strong>Quick Start →</strong></a></td>
+<td width="50%" valign="top" align="left"><strong>Run it locally</strong><br/><br/>Run the engine on your own machine with the IDE extension or Docker and drive it from your coding agent over MCP, the CLI or an SDK. Running locally needs no account.<br/><br/><a href="#quick-start"><strong>Quick Start →</strong></a></td>
 <td width="50%" valign="top" align="left"><strong>Shipping your first AI feature?</strong><br/><br/>Start from what you already know: a working pipeline in three steps, with one Anthropic API key.<br/><br/><a href="#your-first-agent"><strong>Start here →</strong></a></td>
 </tr>
 <tr>

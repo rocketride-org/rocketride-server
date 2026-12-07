@@ -54,7 +54,7 @@ write to external systems. See [Nodes](/concepts/nodes).
 ### Data and documents
 
 Some nodes give agents data to work with: vector stores, embedding models,
-preprocessors, OCR, NER and PII anonymization. An agent can call vector stores as tools.
+preprocessors, OCR, NER and PII anonymization. An agent can call most vector stores as tools.
 The others run as steps before and after the agent, for example to retrieve
 documents for a question (RAG), or behind a Pipeline Tool the agent calls. See the [RAG pipeline](/examples/rag-pipeline) and
 [Document extraction](/examples/document-extraction) examples.
@@ -69,6 +69,8 @@ You start and feed pipelines through one of two protocols:
   [TypeScript](/clients/typescript) and [Python](/clients/python) SDKs speak it for you:
   `use()` to start a pipeline, `send()`/`pipe()` to stream data, `chat()` for conversational
   flows, `terminate()` to stop.
+
+A running pipeline with a `webhook` source also takes data over HTTP POST. See the [webhook pipeline](/examples/webhook-pipeline) example.
 
 ## How you build
 
@@ -104,7 +106,7 @@ that pauses a run to wait for a person's approval.
 | Runs          | One agent's loop, or a team of agents in one framework              | Several agents, plus the models, tools and data steps they use                                         |
 | Examples      | Claude Code, Codex, a CrewAI or LangChain agent, `agent_rocketride` | RocketRide running `agent_rocketride` and CrewAI, LangChain, LlamaIndex or Deep Agents agents together |
 | Which agents  | Agents built with that harness or framework                         | Agents from different frameworks in one run, calling each other as tools                               |
-| What you see  | That harness's own logs and output                                  | One run log for every node, with step traces when the run sets `pipelineTraceLevel`                                                                      |
+| What you see  | That harness's own logs and output                                  | One run log for every node, with step traces when the run sets `pipelineTraceLevel` above `none`                                                                      |
 | Where it runs | Wherever that agent runs                                            | One engine, on your machine, your servers or RocketRide Cloud                                          |
 
 Others use the term with a different scope, and it helps to know which one a
@@ -141,7 +143,7 @@ None of these are fixed by a runtime alone, but you can only fix what you can
 see. In RocketRide, every node in a run, agents included, writes to the same
 run log. Start the run with `pipelineTraceLevel` set to `metadata`, `summary`
 or `full` and each step is also traced on a live event stream; at `full`, text
-payloads are cut to their first 2,000 characters.
+payloads are cut to their first 2,000 bytes, and tool inputs and outputs to 2,048 characters of JSON.
 See [Observability](/guides/observability).
 
 ## Putting it together
