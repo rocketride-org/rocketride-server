@@ -31,21 +31,14 @@ class IGlobal(IGlobalBase):
     """
     Global handler for the Kimi (Moonshot) LLM node.
 
-    The node holds no key: its service declares a ``moonshot`` credential, so
-    the server resolves the connection its caller's levels chose (which names
-    the region), and the chat reaches the Moonshot AI API through the egress
-    proxy, which writes the connection's key into each request.
+    The node fetches its ``moonshot`` connection (the key and its region)
+    when the pipeline starts and builds the chat from it.
     """
 
     chat: Optional[ChatBase] = None
 
     def beginGlobal(self):
-        """
-        Build the control's chat on the node's connection at the egress proxy.
-
-        Raises:
-            GatewayError: This engine has no egress proxy, or the node has no connection.
-        """
+        """Fetch the node's Moonshot AI connection and build the chat from its key and region."""
         from depends import depends  # type: ignore
 
         # Load the requirements
@@ -57,14 +50,15 @@ class IGlobal(IGlobalBase):
         # Get our bag
         bag = self.IEndpoint.endpoint.bag
 
-        # The connection's URL and label at the proxy; no key is in either
-        credential = self.server.credential()
+        # The node's Moonshot AI connection; one with no region is International
+        creds = self.server.credentials('moonshot')
+        region = creds.fields.get('region') or 'global'
 
         # Get this nodes config
         config = self.config
 
         # Get a chat to interface
-        self._chat = Chat(self.config.node.provider, config, bag, credential)
+        self._chat = Chat(self.config.node.provider, config, bag, creds.fields['apikey'], region)
 
     def endGlobal(self):
         """Close the chat's clients and let it go."""
