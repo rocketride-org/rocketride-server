@@ -83,20 +83,6 @@ class _StubTable:
         return '\n'.join([' | '.join(map(str, row)) for row in data])
 
 
-_STUB_NAMES = (
-    'rocketlib',
-    'rocketlib.types',
-    'ai',
-    'ai.common',
-    'ai.common.schema',
-    'ai.common.table',
-    'ai.common.config',
-    'ai.common.utils',
-    'neo4j',
-    'neo4j.exceptions',
-)
-
-
 def _install_stubs() -> None:
     rocketlib = types.ModuleType('rocketlib')
     rocketlib.IInstanceBase = _StubBase
@@ -172,15 +158,18 @@ def _install_stubs() -> None:
 
 @contextmanager
 def _scoped_stubs() -> Iterator[None]:
-    saved = {name: sys.modules.get(name) for name in _STUB_NAMES}
+    # The whole module map, not only the stubbed names: what loads inside the window (ai.common.tool_args,
+    # ai.common.graph, ai.common.config_utils, nodes.graph_neo4j.*) is built against the stubs, so it leaves with them
+    # and every later test of the worker sees the real modules
+    saved = dict(sys.modules)
     _install_stubs()
     try:
         yield
     finally:
+        for name in [name for name in sys.modules if name not in saved]:
+            del sys.modules[name]
         for name, module in saved.items():
-            if module is None:
-                sys.modules.pop(name, None)
-            else:
+            if sys.modules.get(name) is not module:
                 sys.modules[name] = module
 
 
@@ -203,11 +192,12 @@ def _load_node():
         pkg.IGlobal = iglobal
         sys.modules['nodes.graph_neo4j'] = pkg
         iinstance = _load_from_path('nodes.graph_neo4j.IInstance', _NODE_DIR / 'IInstance.py')
-        return iglobal, iinstance
+        # Taken inside the window: after it, the name holds the real module again
+        return iglobal, iinstance, sys.modules['ai.common.graph']
 
 
-_glb_mod, mod = _load_node()
-graph_base = sys.modules['ai.common.graph']
+# The test's own copies, kept alive by these names once the window has put the real modules back
+_glb_mod, mod, graph_base = _load_node()
 
 
 # ---------------------------------------------------------------------------

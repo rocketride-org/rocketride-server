@@ -149,6 +149,7 @@ from .backend import (
     wire_length,
 )
 from . import RawJSON
+from .agtype_json import Fallback, OverBound, row_json
 from .charge import Charge, Reply
 from .memory import (
     LIMIT_OVERSIZE,
@@ -987,7 +988,7 @@ def _annotated_tokens(text: str) -> int:
     return min(2 * separators + 2, MAX_AGTYPE_TOKENS + 1024)
 
 
-def _shaping_bound(values: Sequence[Any]) -> int:
+def _shaping_bound(values: Sequence[Any], *, parse: bool = True) -> int:
     """
     The most one row's shaping holds at once, from its values' agtype text, before a byte of it is decoded.
 
@@ -1001,14 +1002,17 @@ def _shaping_bound(values: Sequence[Any]) -> int:
     or a colon inside a string counts too, which errs high). Counted with
     ``str.count``: a pass over the text in C, before any object is made.
 
-    An annotated value (``::vertex`` ...) is parsed by the vendored ANTLR
-    grammar, whose tokens and tree hold far more than the objects: up to
-    about 340 MiB for one value at the token bound, against about 23 MiB
-    the objects' count gives. Such a value is
-    bounded by :data:`ANTLR_TOKEN_BYTES` a token instead, when that is more.
+    On the old path (the writer's fallback) an annotated value (``::vertex`` ...)
+    is parsed by the vendored ANTLR grammar, whose tokens and tree hold far
+    more than the objects: up to about 340 MiB for one value at the token
+    bound, against about 38 MiB the objects' count gives. Such a
+    value is bounded by :data:`ANTLR_TOKEN_BYTES` a
+    token instead, when that is more (``parse``).
 
     Args:
         values: The row's values as the cursor gave them (agtype text, or None for NULL).
+        parse: The values may go to the ANTLR parse (the old path); False for the writer's own annotated parse, which
+            builds the objects only.
 
     Returns:
         Bytes.
@@ -1024,8 +1028,13 @@ def _shaping_bound(values: Sequence[Any]) -> int:
             + SHAPING_ENTRY * text.count(':')
             + SHAPING_CONTAINER * opens
         )
-        total += max(objects, ANTLR_TOKEN_BYTES * _annotated_tokens(text))
+        total += max(objects, ANTLR_TOKEN_BYTES * _annotated_tokens(text)) if parse else objects
     return total
+
+
+def _text_bound(text: str) -> int:
+    """What the writer's parse of an annotated value holds (:func:`_shaping_bound`, the objects: it uses no ANTLR)."""
+    return _shaping_bound([text], parse=False)
 
 
 def _raw_row(row: Any) -> RawJSON:
@@ -1182,18 +1191,57 @@ def _collect_rows(
                     on_received(wire_length(values))
                 if over:
                     raise _over_bytes()
-                bound = _shaping_bound(values) if shaping is not None else 0
-                if shaping is not None:
-                    shaping(bound, cost + _framing(size - 2), 0)
+                # What the row's shaping reserved, in steps, before each was written
+                before = cost + _framing(size - 2)
+                reserved = [0]
+
+                def grow(more: int, before: int = before, reserved: List[int] = reserved) -> None:
+                    if shaping is not None and more > 0:
+                        shaping(more, before, 0)
+                        reserved[0] += more
+
+                def grow_writer(more: int, grow: Callable[[int], None] = grow) -> None:
+                    try:
+                        grow(more)
+                    except PoolWaitFailure:
+                        raise
+                    except DoorMemoryFailure as failure:
+                        if failure.kind != KIND_OVERFLOW:
+                            raise
+                        # Too large for what the writer holds: the old path's own bound decides (it answers a row
+                        # its bound fits, as it always did, and refuses one it does not in these same words)
+                        raise OverBound('more than one operation may hold') from None
+
                 if check is not None:
                     check()
-                row = encode_rows([decode_row(plan, values, check=check)])[0]
-                del values
+                row = None
                 if raw:
-                    row = _raw_row(row)
-                    row_size = len(row) + 1
-                else:
-                    row_size = _row_size(row)
+                    try:
+                        # The row's JSON written from its text, no Python objects of its values
+                        row = row_json(
+                            plan.columns or [],
+                            values,
+                            grow=grow_writer,
+                            room=MAX_RESULT_BYTES - size - 1,
+                            over=_over_bytes,
+                            bound=_text_bound,
+                            check=check,
+                        )
+                    except Fallback as why:
+                        # Not sure of the answer (each trigger pinned): the old path gives it, its reply or its error
+                        _log.debug('graph door: a row is shaped the old way (%s)', why)
+                if row is None:
+                    if shaping is not None and reserved[0] > 1:
+                        # What the text writer reserved goes back first (its output is dropped), all but a byte, so the
+                        # old path's bound is asked for on its own
+                        shaping(reserved[0], before, 1)
+                        reserved[0] = 1
+                    grow(_shaping_bound(values))
+                    row = encode_rows([decode_row(plan, values, check=check)])[0]
+                    if raw:
+                        row = _raw_row(row)
+                del values
+                row_size = len(row) + 1 if raw else _row_size(row)
                 size += row_size
                 large = large or row_size > FETCH_ROW_THRESHOLD
                 if size > MAX_RESULT_BYTES:
@@ -1201,7 +1249,7 @@ def _collect_rows(
                 rows.append(row)
                 if shaping is not None:
                     framing = _framing(size - 2) - _framing(size - 2 - row_size)
-                    shaping(bound, cost + _framing(size - 2 - row_size), row_size - 1 + ROW_OVERHEAD + framing)
+                    shaping(reserved[0], before, row_size - 1 + ROW_OVERHEAD + framing)
                 cost += row_size - 1 + ROW_OVERHEAD
             if kept is not None:
                 # What the rows kept cost the pool until their frame is written: their reply bytes, and the slice of

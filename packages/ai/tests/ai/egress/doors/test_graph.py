@@ -43,12 +43,13 @@ import sys
 import threading
 import time
 from types import SimpleNamespace
+from typing import List
 from uuid import uuid4
 
 import pytest
 
 from ai.common.graph.age import FirewallConfig, TranslateMode, translate
-from ai.egress.doors import RawJSON, graph
+from ai.egress.doors import RawJSON, agtype_json, graph
 from ai.egress.doors.backend import (
     KIND_BUSY,
     KIND_OVERFLOW,
@@ -722,8 +723,9 @@ _SHAPES = {
 
 @pytest.mark.parametrize('shape', sorted(_SHAPES))
 def test_what_the_door_reserves_covers_what_shaping_and_the_reply_hold(shape):
-    # Measured: tracemalloc's peak while the rows are shaped is within what the door has reserved then (the
-    # rows kept and the row's shaping bound), and the peak while the reply is framed and written is within its charge
+    # Measured: tracemalloc's peak while the rows are shaped is within what the door has reserved then
+    # (the rows kept, what each row's shaping reserved in its steps, and the row's text, which the gate's reservation
+    # of its wire bytes holds), and the peak while the reply is framed and written is within its charge
     import gc
     import tracemalloc
 
@@ -733,11 +735,14 @@ def test_what_the_door_reserves_covers_what_shaping_and_the_reply_hold(shape):
     columns, wire_rows = _SHAPES[shape]
     plan = SimpleNamespace(columns=columns)
     masters = [[text.encode('utf-8') for text in row] for row in wire_rows]
+    # The row's text, held on the gate's reservation of its wire bytes while it is shaped
+    wire = max(sum(sys.getsizeof(b.decode('utf-8')) for b in row) for row in masters)
     # The agtype grammar's caches (one per process) warmed first: not a reply's memory
     for row in wire_rows:
         graph.decode_row(plan, list(row))
     queue = list(range(len(masters)))
     most = [0]
+    row_reserved = [0]
 
     def fetch(count):
         taken, queue[:] = queue[:count], queue[count:]
@@ -745,7 +750,10 @@ def test_what_the_door_reserves_covers_what_shaping_and_the_reply_hold(shape):
 
     def shaping(bound, kept, cost):
         if not cost:
-            most[0] = max(most[0], kept + bound)
+            row_reserved[0] += bound
+            most[0] = max(most[0], kept + row_reserved[0] + wire)
+        else:
+            row_reserved[0] = 0
 
     tracemalloc.start()
     try:
@@ -771,33 +779,40 @@ def test_what_the_door_reserves_covers_what_shaping_and_the_reply_hold(shape):
     assert kept < 32 * 1024, (shape, left, kept)
 
 
-def test_a_row_whose_shaping_the_pool_cannot_hold_is_refused_before_it_is_decoded(monkeypatch):
-    # The bound is reserved before a byte of the row is decoded: a pool with room for the reply but not for the
-    # shaping of its one large value refuses it busy (nothing kept yet), and nothing stays counted
+def _never_written(monkeypatch) -> List[int]:
+    """Count the plain values the text writer starts on (what a refusal before writing must leave at zero)."""
+    started: List[int] = []
+    real = agtype_json._plain
+    monkeypatch.setattr(agtype_json, '_plain', lambda *a, **k: started.append(1) or real(*a, **k))
+    return started
+
+
+def test_a_row_whose_shaping_the_pool_cannot_hold_is_refused_before_it_is_written(monkeypatch):
+    # Each step of a row's shaping is reserved before it is written (twice what it writes, first its text's
+    # length): a pool with room for the reply but not for the first step refuses it busy, nothing of it written,
+    # and nothing stays counted
     big = [(_age_list(50_000),)]
     roomy = DoorMemory(256 * 1024 * 1024, 1.0)
     _pooled(monkeypatch, roomy, ('cypher(', big))
     body, _ = GraphBackend(TARGET).call('query', _READ, None)
     cost = _cost(body['rows'])
     release_reply(body)
-    bound = graph._shaping_bound([big[0][0]])
-    assert bound > 2 * cost
-    # Room for the reply (cost), not for its shaping (bound): another holder has the rest of the pool
-    capacity = 10 * (cost + bound)
+    first = 2 * len(big[0][0])
+    assert first > cost
+    # Room for the reply (cost), not for the first step: another holder has the rest of the pool
+    capacity = 10 * (cost + first)
     pool = DoorMemory(capacity, 1.0)
     other = Holder('o-other', person='user/b', owner='team/b')
-    assert pool.try_reserve(other, capacity - (cost + bound // 2))
+    assert pool.try_reserve(other, capacity - (cost + (first - cost) // 2))
     _pooled(monkeypatch, pool, ('cypher(', big))
-    decoded = []
-    real = graph.decode_row
-    monkeypatch.setattr(graph, 'decode_row', lambda *a, **k: decoded.append(1) or real(*a, **k))
+    started = _never_written(monkeypatch)
     with pytest.raises(DoorQueryFailure) as info:
         GraphBackend(TARGET).call('query', _READ, None)
     assert info.value.error_class == 'memory' and info.value.kind == KIND_BUSY
-    assert decoded == [] and pool.used == other.held
+    assert started == [] and pool.used == other.held
 
 
-# ==== A value too large to shape in one reply =================================
+# ==== A large value is answered; the too-large refusal stays only for what cannot fit ======
 
 
 def _floor_pool() -> DoorMemory:
@@ -827,28 +842,66 @@ def _watched(monkeypatch, pool, *rules):
     )
 
 
-def test_four_million_ints_in_one_collect_at_the_floor_pool_are_refused_before_they_are_decoded(monkeypatch):
-    # UNWIND range(1, 4000000) AS i RETURN collect(i), as AGE writes it: at the floor pool
-    # its shaping bound passes one operation's largest reservation, so the door refuses it before decoding (memory
-    # class, overflow, read it in parts) and nothing is held. Were the bound within it, the row would be shaped
-    # within its charge: the test asserts which the bound gives
+def test_four_million_ints_at_the_floor_pool_are_answered_within_what_is_held(monkeypatch):
+    # UNWIND range(1, 4000000) AS i RETURN collect(i), as AGE writes it. On the old path its
+    # shaping bound passed one operation's largest reservation and it was refused; written from its text it is
+    # answered at the floor pool, and what shaping really holds (tracemalloc, beside the text the gate's wire
+    # reservation holds) stays within what the pool counted, with 32 MiB to spare at most
+    import gc
+    import tracemalloc
+
     text = '[' + ', '.join(str(i) for i in range(1, 4_000_000)) + ']'
-    bound = graph._shaping_bound([text])
+    assert graph._shaping_bound([text]) > OPERATION_CEILING
     pool = _floor_pool()
     assert pool.cap == OPERATION_CEILING
-    refused = bound > OPERATION_CEILING
-    assert refused, (bound, OPERATION_CEILING)
     _watched(monkeypatch, pool, ('cypher(', [(text,)]))
-    decoded = []
-    real = graph.decode_row
-    monkeypatch.setattr(graph, 'decode_row', lambda *a, **k: decoded.append(1) or real(*a, **k))
-    with pytest.raises(DoorQueryFailure) as info:
-        GraphBackend(TARGET).call('query', {'cypher': 'UNWIND range(1, 4000000) AS i RETURN collect(i) AS c'}, None)
-    failure = info.value
-    assert isinstance(failure, DoorMemoryFailure) and failure.error_class == 'memory' and failure.kind == KIND_OVERFLOW
-    assert str(failure) == graph.SHAPE_TOO_LARGE.format(held_by=short_of(LIMIT_OVERSIZE, 'graph'))
-    assert 'LIMIT and SKIP' in str(failure) and not any(ch.isdigit() for ch in str(failure))
-    assert decoded == [] and pool.used == 0 and _WatchedGate.most == 0
+    backend = GraphBackend(TARGET)
+    gc.collect()
+    tracemalloc.start()
+    try:
+        base = tracemalloc.get_traced_memory()[0]
+        body, _ = backend.call('query', {'cypher': 'UNWIND range(1, 4000000) AS i RETURN collect(i) AS c'}, None)
+        held = tracemalloc.get_traced_memory()[1] - base
+    finally:
+        tracemalloc.stop()
+    (row,) = body['rows']
+    assert bytes(row[:16]) == b'{"c":[1,2,3,4,5,' and bytes(row[-10:]) == b',3999999]}'
+    assert held <= _WatchedGate.most + 32 * 1024 * 1024, (held, _WatchedGate.most)
+    assert _WatchedGate.most < OPERATION_CEILING // 2
+    assert body.charge.size == pool.used == _cost(body['rows'])
+    release_reply(body)
+    assert pool.used == 0
+
+
+@pytest.mark.slow
+def test_a_forty_mib_ascii_property_holding_a_windows_path_is_answered_at_the_floor_pool(monkeypatch):
+    # A ~40 MiB ASCII string holding C:\\users (an escaped backslash before a u, no \u escape) is answered by the old
+    # path's bound at the floor pool. The writer charged 8 bytes a character for any text with the two characters \u
+    # in it, so it refused the value as too large to shape; it now charges what it holds (3 bytes a character), the
+    # value is answered, and what shaping really holds (tracemalloc, beside the text the gate's wire reservation
+    # holds) stays within what the pool counted, with 32 MiB to spare at most. Allocates about 200 MiB
+    import gc
+    import tracemalloc
+
+    text = '"' + 'a' * (40 * 1024 * 1024) + ' C:\\\\users"'
+    assert agtype_json._widths(text) == agtype_json._ASCII
+    pool = _floor_pool()
+    _watched(monkeypatch, pool, ('cypher(', [(text,)]))
+    backend = GraphBackend(TARGET)
+    gc.collect()
+    tracemalloc.start()
+    try:
+        base = tracemalloc.get_traced_memory()[0]
+        body, _ = backend.call('query', _READ, None)
+        held = tracemalloc.get_traced_memory()[1] - base
+    finally:
+        tracemalloc.stop()
+    (row,) = body['rows']
+    tail = b' C:\\\\users"}'
+    assert bytes(row[-len(tail) :]) == tail and len(row) == len(text) + len('{"name":}')
+    assert held <= _WatchedGate.most + 32 * 1024 * 1024, (held, _WatchedGate.most)
+    release_reply(body)
+    assert pool.used == 0
 
 
 class _OwnCapGate(PoolGate):
@@ -862,17 +915,15 @@ class _OwnCapGate(PoolGate):
 
 
 @pytest.mark.parametrize('pool_answer', ['refused past the cap', 'refused, its own cap'])
-def test_a_shaping_bound_past_the_partys_cap_is_refused_before_decoding_however_the_pool_answers(
+def test_a_shaping_step_past_the_partys_cap_is_refused_before_writing_however_the_pool_answers(
     monkeypatch, pool_answer
 ):
-    # A bound within one operation's ceiling but past this pool's cap is refused by the pool as oversize
-    # (memory.LIMIT_OVERSIZE, which it never grants), and the door answers it as too large to shape, before decoding,
+    # A row's shaping step past this pool's cap is refused by the pool as oversize
+    # (memory.LIMIT_OVERSIZE, which it never grants), and the door answers it as too large to shape, before writing,
     # with nothing held. The mutation pair: a refusal held by an ordinary limit is a wait that ran out (busy), never
     # "too large"
     big = [(_age_list(50_000),)]
-    bound = graph._shaping_bound([big[0][0]])
-    assert bound < OPERATION_CEILING
-    pool = DoorMemory(bound // 2, 1.0)
+    pool = DoorMemory(len(big[0][0]), 1.0)
     gate_class = PoolGate if pool_answer == 'refused past the cap' else _OwnCapGate
     monkeypatch.setattr(graph, '_open_gate', lambda dsn, **kwargs: gate_class(pool, dsn, **kwargs))
     monkeypatch.setattr(
@@ -880,12 +931,10 @@ def test_a_shaping_bound_past_the_partys_cap_is_refused_before_decoding_however_
         '_driver_connect',
         lambda dsn, **kwargs: FakeConnection([('cypher(', big), ('extversion', [(AGE_VERSION,)])], dsn, kwargs),
     )
-    decoded = []
-    real = graph.decode_row
-    monkeypatch.setattr(graph, 'decode_row', lambda *a, **k: decoded.append(1) or real(*a, **k))
+    started = _never_written(monkeypatch)
     with pytest.raises(DoorQueryFailure) as info:
         GraphBackend(TARGET).call('query', _READ, None)
-    assert decoded == [] and pool.used == 0
+    assert started == [] and pool.used == 0
     if pool_answer == 'refused, its own cap':
         assert isinstance(info.value, graph.PoolWaitFailure) and info.value.kind == KIND_BUSY, repr(info.value)
         assert str(info.value) == memory_words('graph', 'org')
@@ -894,39 +943,31 @@ def test_a_shaping_bound_past_the_partys_cap_is_refused_before_decoding_however_
     assert str(info.value) == graph.SHAPE_TOO_LARGE.format(held_by=short_of(LIMIT_OVERSIZE, 'graph'))
 
 
-def test_a_value_just_under_the_shaping_bound_is_shaped_at_the_floor_pool_within_what_is_held(monkeypatch):
-    # The mutation pair: a collect() of ints whose shaping bound is just under one operation's largest reservation
-    # is answered whole at the floor pool, and what shaping really holds (tracemalloc) stays within what the pool
-    # counted then, with 32 MiB to spare at most for what it does not see
-    import gc
-    import tracemalloc
-
-    count = int(OPERATION_CEILING / 110)
-    text = '[' + ', '.join(str(i) for i in range(1, count + 1)) + ']'
-    bound = graph._shaping_bound([text])
-    while bound > OPERATION_CEILING:
-        count = int(count * 0.98)
-        text = '[' + ', '.join(str(i) for i in range(1, count + 1)) + ']'
-        bound = graph._shaping_bound([text])
-    assert 0.9 * OPERATION_CEILING < bound <= OPERATION_CEILING, (bound, OPERATION_CEILING)
+def test_a_value_that_falls_back_keeps_the_old_bound_and_its_refusal_at_the_floor_pool(monkeypatch):
+    # The refusal stays only for what truly cannot fit: a value the writer is not sure of (here a large map out of
+    # AGE's order with a repeated key) takes the old path, whose shaping bound passes one operation's largest
+    # reservation at the floor pool: refused as too large before it is decoded, nothing held. Its twin in AGE's
+    # order, which the writer is sure of, is answered
+    entries = 1_500_000
+    repeated = '{' + ', '.join(f'"k{i}": {i}' for i in range(entries)) + ', "k0": 0}'
+    assert graph._shaping_bound([repeated]) > OPERATION_CEILING
     pool = _floor_pool()
-    _watched(monkeypatch, pool, ('cypher(', [(text,)]))
-    backend = GraphBackend(TARGET)
-    gc.collect()
-    tracemalloc.start()
-    try:
-        base = tracemalloc.get_traced_memory()[0]
-        # The call's own deadline is the door's longest: shaping a value this size takes about half the 30-second
-        # default on an idle machine, and this test is about what shaping holds, not how fast it runs
-        cypher = {'cypher': 'UNWIND range(1, n) AS i RETURN collect(i) AS c', 'timeout': graph.MAX_GRAPH_TIMEOUT}
-        body, _ = backend.call('query', cypher, None)
-        held = tracemalloc.get_traced_memory()[1] - base
-    finally:
-        tracemalloc.stop()
-    (row,) = _rows(body)
-    assert len(row['c']) == count and row['c'][-1] == count
-    assert held <= _WatchedGate.most + 32 * 1024 * 1024, (held, _WatchedGate.most)
-    assert body.charge.size == pool.used == _cost(body['rows'])
+    _watched(monkeypatch, pool, ('cypher(', [(repeated,)]))
+    decoded = []
+    real = graph.decode_row
+    monkeypatch.setattr(graph, 'decode_row', lambda *a, **k: decoded.append(1) or real(*a, **k))
+    with pytest.raises(DoorQueryFailure) as info:
+        GraphBackend(TARGET).call('query', _READ, None)
+    assert isinstance(info.value, DoorMemoryFailure) and info.value.kind == KIND_OVERFLOW, repr(info.value)
+    assert str(info.value) == graph.SHAPE_TOO_LARGE.format(held_by=short_of(LIMIT_OVERSIZE, 'graph'))
+    assert decoded == [] and pool.used == 0
+    del repeated
+    ordered = '{' + ', '.join(f'"k{i}": {i}' for i in range(entries)) + '}'
+    _watched(monkeypatch, pool, ('cypher(', [(ordered,)]))
+    # A map of 1,500,000 entries is shaped near the door's largest: the call takes the door's longest deadline
+    body, _ = GraphBackend(TARGET).call('query', {**_READ, 'timeout': graph.MAX_GRAPH_TIMEOUT}, None)
+    (row,) = body['rows']
+    assert bytes(row[:20]) == b'{"name":{"k0":0,"k1"' and decoded == []
     release_reply(body)
     assert pool.used == 0
 
@@ -972,6 +1013,59 @@ def test_an_annotated_value_at_its_token_bound_is_held_within_what_is_charged(mo
         sampler.join()
     held = max(high[0], process.memory_info().rss) - before
     charged = _WatchedGate.most + 3 * wire
+    assert held <= charged + 32 * 1024 * 1024, (held, charged)
+    (row,) = _rows(body)
+    assert len(row['name']['properties']['l']) == count
+    release_reply(body)
+    assert pool.used == 0
+
+
+def test_an_annotated_value_that_falls_back_at_its_token_bound_is_held_within_what_is_charged(monkeypatch):
+    # The annotated bound, on the writer's fallback: a ::vertex whose properties hold nested one-element lists close
+    # enough to the token bound that the writer's parse leaves it to the old path, whose ANTLR parse holds most for this
+    # shape (about 340 MiB of the process for 0.6 MiB of text). The fallback's bound counts the parse, and what the
+    # whole process holds over the call stays within what the door reserved and the gate's reservation of its wire
+    # bytes, with 32 MiB to spare
+    import gc
+
+    import psutil
+
+    from ai.common.graph.age.decode import MAX_AGTYPE_TOKENS
+
+    count = (MAX_AGTYPE_TOKENS - 512) // 4
+    props = '{"l": [' + ', '.join('[1]' for _ in range(count)) + ']}'
+    text = f'{{"id": 1, "label": "Person", "properties": {props}}}::vertex'
+    del props
+    wire = len(text.encode('utf-8'))
+    pool = _floor_pool()
+    _watched(monkeypatch, pool, ('cypher(', [(text,)]))
+    fell: List[int] = []
+    real = graph.decode_row
+    monkeypatch.setattr(graph, 'decode_row', lambda *a, **k: fell.append(1) or real(*a, **k))
+    backend = GraphBackend(TARGET)
+    backend.call('info', {}, None)
+    gc.collect()
+    process = psutil.Process()
+    before = process.memory_info().rss
+    high = [before]
+    done = threading.Event()
+
+    def sample() -> None:
+        while not done.is_set():
+            high[0] = max(high[0], process.memory_info().rss)
+            time.sleep(0.001)
+
+    sampler = threading.Thread(target=sample, daemon=True)
+    sampler.start()
+    try:
+        # The door's longest deadline, as the test above: the parse at the token bound takes about half the default
+        body, _ = backend.call('query', {**_READ, 'timeout': graph.MAX_GRAPH_TIMEOUT}, None)
+    finally:
+        done.set()
+        sampler.join()
+    held = max(high[0], process.memory_info().rss) - before
+    charged = _WatchedGate.most + 3 * wire
+    assert fell == [1], 'the value did not take the old path'
     assert held <= charged + 32 * 1024 * 1024, (held, charged)
     (row,) = _rows(body)
     assert len(row['name']['properties']['l']) == count
@@ -2114,12 +2208,9 @@ def test_a_failed_execute_frees_its_prepared_statement_and_strips_the_echo(conne
 def test_a_row_that_will_not_decode_frees_its_prepared_statement(connect, monkeypatch):
     # Failing first: only DoorQueryFailure freed it, so a decode failure left _rr_age_<hex> prepared on the
     # session until the next door transaction's reset
-    def broken(plan, values):
-        raise ValueError('not agtype')
-
-    monkeypatch.setattr(graph, 'decode_row', broken)
     cypher = 'MATCH (n:Person) WHERE n.name = $name RETURN n'
-    made = connect(('EXECUTE _rr_age_', [('"Ann"',)]))
+    # A value that is not agtype: neither path decodes it (the writer falls back to the old one, which refuses it)
+    made = connect(('EXECUTE _rr_age_', [('{"bad"',)]))
     with pytest.raises(DoorQueryFailure):
         GraphBackend(TARGET).call('query', {'cypher': cypher, 'params': {'name': 'Ann'}}, None)
     log = made[0].ops()
