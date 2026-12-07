@@ -57,11 +57,12 @@ the dictionaries instead.
 
 ## Authentication
 
-The node has no `api_key` field and holds no key. Its service declares a `reducto`
+The node's configuration has no `api_key` field. Its service declares a `reducto`
 credential, so the key is the one held by an **Agent Connections** connection of the
 Reducto type: add one in Settings → Agent Connections with your Reducto API key, then
-choose it for the node (for yourself, your team or the workspace). The node fetches its
-key when the pipeline starts. The connection reaches Reducto's US platform (`https://platform.reducto.ai`)
+choose it for the node (for yourself, your team or the workspace). The node fetches the
+key from its connection when the pipeline starts and keeps it in memory for the run.
+The connection reaches Reducto's US platform (`https://platform.reducto.ai`)
 unless its **Custom endpoint** names another: the EU or AU platform, or a Reducto of your
 own. `REDUCTO_BASE_URL` is no longer read by the node: set the address as the Custom
 endpoint of the node's Reducto connection. While the variable is set in the engine's
