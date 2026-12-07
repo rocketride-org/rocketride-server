@@ -84,6 +84,85 @@
 	//		names match the MySQL definition (same package, same IGlobal).
 	//
 	"propertyDefinitions": {
+		"mariadb.host": {
+			"type": "string",
+			"title": "Host",
+			"description": "The database server's host name or address, such as db.example.com.",
+			"required": true
+		},
+		"mariadb.port": {
+			"type": "integer",
+			"title": "Port",
+			"description": "The port the database server listens on.",
+			"minimum": 1,
+			"maximum": 65535,
+			"required": true
+		},
+		"mariadb.user": {
+			"type": "string",
+			"title": "User",
+			"description": "The database user this connection logs in as to read and write.",
+			"required": true
+		},
+		"mariadb.password": {
+			"type": "string",
+			"title": "Password",
+			"description": "That user's password. Leave it empty for a database that lets that user in without one (trust authentication).",
+			"secret": true,
+			"trim": false
+		},
+		"mariadb.readUser": {
+			"type": "string",
+			"title": "Read-only user",
+			"description": "A database user that can only read. A node allowed to read and not write logs in as this user, never as the one above; without it, such a node cannot log in."
+		},
+		"mariadb.readPassword": {
+			"type": "string",
+			"title": "Read-only password",
+			"description": "The read-only user's password.",
+			"secret": true,
+			"trim": false
+		},
+		"mariadb.sslmode": {
+			"type": "string",
+			"title": "TLS",
+			"description": "How the connection to the database is protected, as libpq's sslmode names it. A hosted server always uses verify-full to a database on a public address.",
+			"default": "prefer",
+			"enum": [["disable", "Disable"], ["allow", "Allow"], ["prefer", "Prefer"], ["require", "Require"], ["verify-ca", "Verify CA"], ["verify-full", "Verify full"]]
+		},
+		"mariadb.sslrootcert": {
+			"type": "string",
+			"title": "Root certificate",
+			"description": "The PEM certificate of a CA (issuer) trusted beside the usual ones, such as a cloud provider's own (Amazon RDS, Cloud SQL, Supabase). verify-ca and verify-full check the database's certificate against it, and require with a CA becomes verify-ca; prefer, allow and disable do not use it, except where a hosted server makes them verify-full. Only verify-full also checks the host name. At most 64 KB.",
+			"format": "textarea"
+		},
+		"mariadb.sslcert": {
+			"type": "string",
+			"title": "Client certificate (optional)",
+			"description": "The PEM certificate (with any intermediate certificates) the connection logs in with, for a database that asks for a client certificate (libpq's sslcert). Give the client key below with it. Used over TLS only: sslmode disable and allow cannot carry it. At most 64 KB.",
+			"format": "textarea"
+		},
+		"mariadb.sslkey": {
+			"type": "string",
+			"title": "Client key (optional)",
+			"description": "The client certificate's private key, PEM, as issued (libpq's sslkey); an encrypted key takes its password below. It is kept in the server's keyring and never leaves the server. At most 32 KB.",
+			"format": "textarea",
+			"secret": true
+		},
+		"mariadb.sslpassword": {
+			"type": "string",
+			"title": "Client key password (optional)",
+			"description": "The password of an encrypted client key (libpq's sslpassword). Leave it empty for a key that is not encrypted.",
+			"secret": true,
+			"trim": false
+		},
+		"mariadb.scopes": {
+			"type": "array",
+			"title": "Access and databases",
+			"description": "What this connection may do, read and/or write (read logs in as the read-only user, write as the user), and the databases it may log in to. With none listed it logs in as no one.",
+			"item": { "name": "scope", "type": "string", "title": "Access or database" },
+			"default": []
+		},
 		"mysql.db_description": {
 			"type": "string",
 			"format": "textarea",
@@ -133,18 +212,11 @@
 	],
 	//
 	// Optional:
-	//		The connection this node reaches MariaDB with: a keyring connection
-	//		of the shared "mariadb" type (core/services.credentials.json), which
-	//		holds the server's address, its user and password and the databases
-	//		it may open. The node's config names none: each level (a person, a
-	//		team, the workspace) chooses one for the node, and the node fetches
-	//		it when the pipeline starts and logs in to MariaDB with it. "write"
-	//		is the tier it asks for; the database is its scope, so the
-	//		connection must allow it. The database user's own grants are the
-	//		real boundary. No legacy block: no pipe was ever saved with this node.
+	//     The fields of this node's own mariadb connection, defined above;
+	//     beginGlobal reads them with self.server.credentials('mariadb')
 	//
 	"credentials": {
 		"type": "mariadb",
-		"scopes": ["write", { "field": "database" }]
+		"properties": ["mariadb.host", "mariadb.port", "mariadb.user", "mariadb.password", "mariadb.readUser", "mariadb.readPassword", "mariadb.sslmode", "mariadb.sslrootcert", "mariadb.sslcert", "mariadb.sslkey", "mariadb.sslpassword", "mariadb.scopes"]
 	}
 }
