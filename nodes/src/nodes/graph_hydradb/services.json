@@ -54,6 +54,25 @@
 	//		connection's (see "credentials" below), never the node's.
 	//
 	"propertyDefinitions": {
+		"hydradb.apikey": {
+			"type": "string",
+			"title": "API key",
+			"description": "The key the provider issued for this connection.",
+			"secret": true,
+			"required": true
+		},
+		"hydradb.customEndpoint": {
+			"type": "string",
+			"title": "Custom endpoint (optional)",
+			"description": "The provider's API at another address: a self-hosted or private deployment, a regional endpoint, or an emulator, such as https://api.example.internal. Empty, the provider's usual endpoint. The connection's key is sent there.",
+			"format": "url"
+		},
+		"hydradb.caCertificate": {
+			"type": "string",
+			"title": "CA certificate (optional)",
+			"description": "The PEM certificate of the CA that issued a private HydraDB deployment's certificate (its Custom endpoint's), as REQUESTS_CA_BUNDLE gave it before. It is trusted beside the usual trusted roots, never instead of them. A self-signed certificate is given here as its own CA. At most 64 KB. A CA set for the whole deployment (RR_EGRESS_CA_BUNDLE) needs no field here.",
+			"format": "textarea"
+		},
 		"hydradb.database": {
 			"type": "string",
 			"title": "Database",
@@ -87,44 +106,11 @@
 	"properties": ["hydradb.database", "hydradb.collection", "hydradb.max_results"],
 	//
 	// Optional:
-	//		The connection this node reaches HydraDB with: a keyring connection
-	//		of the shared "hydradb" type (core/services.credentials.json), which
-	//		holds the API key and, for a private deployment, its endpoint. The
-	//		node's config names none and holds no key: each level (a person, a
-	//		team, the workspace) chooses a connection for the node, and the
-	//		egress proxy writes its key into each request. The type has no
-	//		scopes: the database and the collection travel in a form field, a
-	//		JSON body or a query, where the proxy cannot judge them, so the
-	//		collection stays a per-call parameter with no perCall entry.
+	//     The fields of this node's own hydradb connection, defined above;
+	//     beginGlobal reads them with self.server.credentials('hydradb')
 	//
-	"credentials": { "type": "hydradb" },
-	"legacy": {
-		"selector": "profile",
-		"default": "default",
-		"profiles": {
-			"default": {
-				"collection": "default"
-			}
-		},
-		// The key and the endpoint left the node for its connection. The endpoint
-		// is named. The key's value never is: a rule on it would echo the key
-		"dropped": ["api_key", "base_url"],
-		"warn": [
-			// R121 entry 4, option (a): the notice names the account variable the
-			// key's field was wired to. It hangs on the key, which every pipe saved
-			// before the conversion holds (the field was required: the key or the
-			// variable's marker) and no current pipe does; a secret rule names
-			// nothing of it. The database, which current pipes keep, would tell
-			// every current pipe too (legacy.warn reads current configs, R322)
-			{
-				"key": "api_key",
-				"secret": true,
-				"message": "graph_hydradb no longer holds a HydraDB key: the key this pipe used, its own or one read from the variable ROCKETRIDE_GRAPH_HYDRADB_APIKEY, is not read. Create a HydraDB connection with that key and choose it for this node (Settings > Agent Connections)"
-			},
-			{
-				"key": "base_url",
-				"message": "this pipe reached HydraDB at {value}, which graph_hydradb no longer holds: its HydraDB connection names the endpoint now. For a private deployment, set that address as the connection's Custom endpoint (Settings > Agent Connections); left empty, the connection reaches https://api.hydradb.com. An http:// address is reached exactly as written: the node no longer follows a redirect from it to https (that would leave the connection), so give the deployment's https:// address"
-			}
-		]
+	"credentials": {
+		"type": "hydradb",
+		"properties": ["hydradb.apikey", "hydradb.customEndpoint", "hydradb.caCertificate"]
 	}
 }
