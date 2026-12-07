@@ -355,10 +355,18 @@ def test_frames_mode_sorts_the_list_into_the_filter_chain():
 
 @pytest.mark.parametrize(
     'fps, expected',
-    [(1.0, 'fps=1'), (0.2, 'fps=1/5'), (1 / 0.6, 'fps=5/3'), (1 / 2.5, 'fps=2/5'), (1.5, 'fps=3/2')],
+    [
+        (1.0, 'fps=1'),
+        (0.2, 'fps=1/5'),
+        (1 / 0.6, 'fps=5/3'),
+        (1 / 2.5, 'fps=2/5'),
+        (1.5, 'fps=3/2'),
+        (1 / 1500, 'fps=1/1500'),
+        (1 / 3600, 'fps=1/3600'),
+    ],
 )
 def test_interval_mode_hands_ffmpeg_the_exact_rate(fps, expected):
-    """A fractional interval is not rounded: 0.6 s and 2.5 s keep their own rate (#3858)."""
+    """A fractional interval is not rounded (#3858), and a long one keeps its rate: 3600 s is not fps=0."""
     assert _vf(_extractor([], fps=fps)) == f'{expected},showinfo'
 
 

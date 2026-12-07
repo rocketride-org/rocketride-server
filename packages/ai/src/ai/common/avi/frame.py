@@ -162,8 +162,9 @@ class VideoFrameExtractor(AVIReader):
         # Determine fps setting
         self._fps = config.get('fps', 1.0)
 
-        # The exact rate as a ratio ffmpeg parses: a 0.6 s interval is fps=5/3, 2.5 s is fps=2/5
-        fps_string = f'fps={Fraction(self._fps).limit_denominator(1000)}'
+        # The exact rate as a ratio ffmpeg parses: 0.6 s is fps=5/3, 2.5 s fps=2/5, 3600 s fps=1/3600;
+        # the bound keeps every interval up to 10^6 s with three decimals exact
+        fps_string = f'fps={Fraction(self._fps).limit_denominator(1_000_000)}'
 
         # Common ffmpeg args. -ss after the input is an OUTPUT seek: the filters below
         # still see every frame from the start of the video, and the frames before the
