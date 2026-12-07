@@ -74,7 +74,8 @@ class IGlobal(StoreGlobalBase):
             'port': fields['port'],
             'user': fields['user'],
             'password': fields['password'],
-            'dbname': self.config['database'],
+            # Trimmed, as the store reads it, so the session opens the database the node names
+            'dbname': (self.config['database'] or '').strip(),
             'connect_timeout': CONNECT_TIMEOUT,
         }
         # Its TLS settings, and the libpq fallbacks pinned, as every node on a postgres connection reads them
