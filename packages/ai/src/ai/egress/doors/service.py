@@ -235,8 +235,10 @@ HELLO_TIMEOUT = 10.0
 #: Requests one connection may have in flight at once; a further frame waits to be read.
 MAX_IN_FLIGHT = 32
 
-#: Connections one engine may hold to the listener at once: its client keeps one and reconnects when it drops, so
-#: a few allow a reconnect while the old one closes. A hello past it is refused.
+#: Connections one engine may hold to the listener at once. An engine's client keeps ONE (one gateway per engine
+#: process, every binding's requests multiplexed on it by seq) and opens another only when that one dropped, so
+#: any older connection is one it no longer uses (closed, or not yet seen closed here). A hello past the cap closes
+#: the engine's oldest connection and is taken: honest work never meets the cap.
 MAX_CONNECTIONS_PER_ENGINE = 4
 
 #: What a request frame is charged at in the byte pool, per byte of it: the frame as read, and what it decodes to
@@ -271,9 +273,6 @@ def decoded_charge(raw: bytes) -> int:
     containers = raw.count(b'[', 0, end) + raw.count(b'{', 0, end) + 1
     return end + DECODED_ELEMENT_BYTES * elements + DECODED_CONTAINER_BYTES * containers
 
-
-#: The refusal of a connection past :data:`MAX_CONNECTIONS_PER_ENGINE`.
-TOO_MANY_CONNECTIONS = 'this engine already holds the most connections to the doors it may'
 
 #: The refusal of a request frame the byte pool cannot hold; the connection closes, its bytes unread.
 FRAME_TOO_LARGE = "the doors' memory cannot hold this request now; send it again, or a smaller one"
@@ -959,7 +958,8 @@ class DoorsService:
         # served across every engine within each engine's share
         self._line = _Line(workers, self._max_operations, max_probe_operations)
         self._commit_line = _Line(commit_workers, self._max_commits)
-        self._connections: Dict[str, Set[asyncio.StreamWriter]] = {}
+        # Each engine's connections, oldest first (a dict keeps insertion order)
+        self._connections: Dict[str, Dict[asyncio.StreamWriter, None]] = {}
         self._operations: Dict[str, int] = {}
         self._tasks: Set[asyncio.Task] = set()
         self._stopped = False
@@ -1082,12 +1082,14 @@ class DoorsService:
             except IdentityError as error:
                 await self._write(writer, written, _error(seq, 'refused', str(error)))
                 return
-            mine = self._connections.setdefault(engine.engine_id, set())
-            if len(mine) >= MAX_CONNECTIONS_PER_ENGINE:
-                await self._write(writer, written, _error(seq, 'refused', TOO_MANY_CONNECTIONS))
-                engine = None
-                return
-            mine.add(writer)
+            # At the cap, the engine's oldest connection closes (its client uses only its newest): its serve loop
+            # ends on the closed reader and its requests in flight lose their replies; its handles stay the engine's
+            mine = self._connections.setdefault(engine.engine_id, {})
+            while len(mine) >= MAX_CONNECTIONS_PER_ENGINE:
+                oldest = next(iter(mine))
+                del mine[oldest]
+                oldest.close()
+            mine[writer] = None
             await self._write(writer, written, {'seq': seq, 'success': True, 'message': '', 'body': {}})
 
             # Step 3: each request runs as its own task, at most MAX_IN_FLIGHT at once. A frame is charged to the byte
@@ -1139,7 +1141,7 @@ class DoorsService:
             if engine is not None:
                 mine = self._connections.get(engine.engine_id)
                 if mine is not None:
-                    mine.discard(writer)
+                    mine.pop(writer, None)
                     if not mine:
                         del self._connections[engine.engine_id]
             writer.close()

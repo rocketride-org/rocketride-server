@@ -568,19 +568,24 @@ def test_what_a_header_decodes_to_is_charged_at_least_at_what_it_holds(shape):
     assert decoded_charge(raw) >= held, (shape, decoded_charge(raw), held)
 
 
-def test_an_engine_past_its_connection_cap_is_refused_at_its_hello(tmp_path):
-    # An engine's connections are capped (its client keeps one): each holds frames, so their number bounds what the
-    # listener holds for the engine; one past the cap is refused at its hello, and room comes back when one closes
-    from ai.egress.doors.service import MAX_CONNECTIONS_PER_ENGINE, TOO_MANY_CONNECTIONS
+def test_past_an_engines_connection_cap_its_oldest_connection_closes_and_the_new_one_is_served(tmp_path):
+    # An engine's connections are capped (its client keeps one and reconnects only when it dropped): each holds frames,
+    # so their number bounds what the listener holds for the engine. A hello past the cap is never refused, which
+    # would fail honest work: the oldest connection closes and the new one is taken and served
+    from ai.egress.doors.service import MAX_CONNECTIONS_PER_ENGINE
 
     hello = {'seq': 0, 'command': 'gw.hello', 'arguments': {'token': 'token-1'}}
+    opening = {
+        'seq': 1,
+        'command': 'gw.open',
+        'arguments': {'instance': 'i1', 'correlationId': 'c1', 'door': 'database'},
+    }
 
-    async def connect(port):
-        reader, writer = await asyncio.open_connection('127.0.0.1', port)
-        writer.write(encode_message(hello))
+    async def send(reader, writer, frame):
+        writer.write(encode_message(frame))
         await writer.drain()
         length = frame_length(await reader.readexactly(4))
-        return reader, writer, decode_message(await reader.readexactly(length))[0]
+        return decode_message(await reader.readexactly(length))[0]
 
     async def run():
         rig = Rig(tmp_path)
@@ -588,25 +593,19 @@ def test_an_engine_past_its_connection_cap_is_refused_at_its_hello(tmp_path):
         port = server.sockets[0].getsockname()[1]
         held = []
         try:
-            for _ in range(MAX_CONNECTIONS_PER_ENGINE):
-                reader, writer, reply = await connect(port)
-                assert reply['success'] is True
-                held.append(writer)
-            reader, writer, reply = await connect(port)
-            assert reply['success'] is False and reply['body']['error']['message'] == TOO_MANY_CONNECTIONS
-            assert await reader.read(1) == b''
-            writer.close()
-            # One closes: a new connection is taken
-            held.pop().close()
-            for _ in range(50):
-                await asyncio.sleep(0.01)
-                if len(next(iter(rig.service._connections.values()), ())) < MAX_CONNECTIONS_PER_ENGINE:
-                    break
-            reader, writer, reply = await connect(port)
-            assert reply['success'] is True
-            held.append(writer)
+            for _ in range(MAX_CONNECTIONS_PER_ENGINE + 1):
+                reader, writer = await asyncio.open_connection('127.0.0.1', port)
+                assert (await send(reader, writer, hello))['success'] is True
+                held.append((reader, writer))
+            # The oldest was closed by the listener: it reads EOF
+            oldest_reader, _ = held[0]
+            assert await asyncio.wait_for(oldest_reader.read(1), 5) == b''
+            # The newest is served, and the engine holds no more than the cap
+            newest_reader, newest_writer = held[-1]
+            assert (await send(newest_reader, newest_writer, opening))['success'] is True
+            assert len(next(iter(rig.service._connections.values()))) == MAX_CONNECTIONS_PER_ENGINE
         finally:
-            for writer in held:
+            for _, writer in held:
                 writer.close()
             server.close()
 
