@@ -387,6 +387,19 @@ async def test_a_disabled_row_is_refused(keyring):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('error', ['gone', 'file'])
+async def test_a_keyring_read_failure_it_expects_is_unavailable(keyring, error):
+    """A row gone between the reads, or a key file the keyring cannot read: no connection, not an internal error."""
+    from ai.egress.credentials_file import AccountNotFound, CredentialsFileError
+
+    keyring.add('row-a', 'user', 'user-a', 'placeholder-a-key')
+    keyring.error = AccountNotFound('row-a') if error == 'gone' else CredentialsFileError('unreadable')
+
+    with pytest.raises(RuntimeError, match=r'^credential\.get: unavailable: '):
+        await _fetch(_bound(_control('row-a')), 'cid-1')
+
+
+@pytest.mark.asyncio
 async def test_an_unexpected_failure_is_a_fixed_refusal_that_quotes_nothing(keyring):
     keyring.add('row-a', 'user', 'user-a', 'placeholder-a-key')
     keyring.error = ValueError('something holding placeholder-a-key')
@@ -452,6 +465,18 @@ async def test_another_callers_own_choice_comes_before_the_controls_row(keyring)
     body = await _fetch(_bound(_control('row-o'), _caller('user-b')), 'cid-1')
 
     assert body['fields']['apikey'] == 'placeholder-b-personal-key'
+
+
+@pytest.mark.asyncio
+async def test_the_controls_own_user_acting_in_another_org_is_refused_before_any_row_is_read(keyring):
+    """The same person in another org is another caller: never handed the control's row."""
+    keyring.add('row-a', 'user', 'user-a', 'placeholder-a-personal-key')
+
+    with pytest.raises(RuntimeError) as refused:
+        await _fetch(_bound(_control('row-a'), _caller('user-a', org='org-2')), 'cid-1')
+
+    assert str(refused.value) == NO_CONNECTION
+    assert keyring.read == []
 
 
 @pytest.mark.asyncio

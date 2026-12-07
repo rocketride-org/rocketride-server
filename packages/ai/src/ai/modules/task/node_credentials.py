@@ -119,11 +119,18 @@ def _declaration(control: 'TaskControl', node_id: str, type_name: str) -> Tuple[
 
 
 def _speaks_for_control(control: 'TaskControl', caller: Optional['AccountInfo']) -> bool:
-    """Whether a fetch gets the row the control's start chose: no caller, or the control's own caller."""
+    """
+    Whether a fetch gets the row the control's start chose: no caller, or the control's own caller in its own org.
+
+    The same person acting in another org is another caller: their ladder is walked, which refuses another org
+    before anything is read.
+    """
     if caller is None:
         return True
     user_id = str(getattr(caller, 'userId', '') or '')
-    return bool(user_id) and user_id == str(control.caller_id or '')
+    organization = getattr(caller, 'organization', None) or {}
+    org_id = str(organization.get('id') or '') if isinstance(organization, dict) else ''
+    return bool(user_id) and user_id == str(control.caller_id or '') and org_id == str(control.orgId or '')
 
 
 async def _callers_account(
@@ -180,17 +187,23 @@ def _read_row(row_id: str, type_name: str) -> Optional[Dict[str, Any]]:
         the form every keyring keeps.
     """
     from ai.egress.credential_types import credential_types
+    from ai.egress.credentials_file import CredentialsError
     from ai.egress.keyring import keyring_backend, secret_fields
 
     backend = keyring_backend()
-    row = backend.get(row_id) if backend is not None else None
+    try:
+        row = backend.get(row_id) if backend is not None else None
+        sealed = backend.secret(row_id) if row is not None else None
+    except (KeyError, CredentialsError):
+        # A row gone or made inactive between the reads, or a key file the keyring cannot read: no connection
+        return None
     # A backend answers None for a row that is gone or no longer active; a row that still says it is not active
     # is refused here too
     if row is None or row.provider != type_name or getattr(row, 'status', 'active') != 'active':
         return None
     # Two reads, the row and then its secret: the keyring has no call returning both, so a change committed
     # between them can pair the row with the secret it was changed to (the next IGlobal build reads both again)
-    secrets = secret_fields(backend.secret(row_id))
+    secrets = secret_fields(sealed)
     if secrets is None:
         return None
     fields = {**row.fields, **secrets}

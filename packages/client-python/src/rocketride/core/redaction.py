@@ -46,7 +46,9 @@ _RESPONSE_TEXT = re.compile(r"""["']type["']\s*:\s*["']response["']""")
 
 def loggable(message: Any) -> Any:
     """
-    What a protocol trace prints of ``message``: a copy with a ``credential.get`` response's body withheld.
+    What a protocol trace prints of ``message``: a copy with every ``credential.get`` response's body withheld.
+
+    A response nested in another frame (an event that carries one, text that quotes one) is withheld too.
 
     Args:
         message: A DAP frame as a dict, or its text.
@@ -59,14 +61,26 @@ def loggable(message: Any) -> Any:
         if _CREDENTIAL_COMMAND_TEXT.search(text) and _RESPONSE_TEXT.search(text):
             return f'{WITHHELD} (a credential.get response, {len(text)} characters)'
         return text
-    if (
-        isinstance(message, dict)
-        and message.get('command') == _CREDENTIAL_COMMAND
-        and message.get('type') == 'response'
-        and 'body' in message
-    ):
-        return {**message, 'body': WITHHELD}
-    return message
+    return _withheld(message, 0)
+
+
+#: How deep a frame is walked for a nested reply; anything deeper is withheld
+MAX_DEPTH = 64
+
+
+def _withheld(value: Any, depth: int) -> Any:
+    """A copy of ``value`` with the body of every ``credential.get`` response in it withheld, to :data:`MAX_DEPTH`."""
+    if isinstance(value, str):
+        return loggable(value) if depth else value
+    if not isinstance(value, (dict, list, tuple)):
+        return value
+    if depth >= MAX_DEPTH:
+        return WITHHELD
+    if isinstance(value, dict):
+        if value.get('command') == _CREDENTIAL_COMMAND and value.get('type') == 'response' and 'body' in value:
+            value = {**value, 'body': WITHHELD}
+        return {key: _withheld(item, depth + 1) for key, item in value.items()}
+    return [_withheld(item, depth + 1) for item in value]
 
 
 def traced(prefix: str, message: Any) -> str:

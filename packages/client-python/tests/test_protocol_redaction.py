@@ -35,6 +35,16 @@ def test_loggable_withholds_a_credential_replys_body_and_never_changes_the_frame
     assert REPLY['body']['fields']['apikey'] == SECRET
 
 
+def test_a_credential_reply_nested_in_another_frame_is_withheld_and_the_frame_unchanged():
+    event = {'type': 'event', 'body': {'frame': REPLY, 'quoted': json.dumps(REPLY), 'list': [REPLY]}}
+
+    printed = loggable(event)
+
+    assert SECRET not in str(printed)
+    assert printed['body']['frame']['body'] == WITHHELD
+    assert event['body']['frame']['body']['fields']['apikey'] == SECRET
+
+
 def test_another_responses_body_is_printed_as_it_is():
     other = {'type': 'response', 'command': 'apaext_process', 'body': {'pipeId': 3}}
     assert loggable(other) == other
