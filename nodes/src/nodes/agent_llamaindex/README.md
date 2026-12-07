@@ -139,10 +139,13 @@ through LlamaIndex — connected tools are wrapped as metadata-only
 
 The loop runs up to **10 iterations**. If no final answer arrives within that
 budget the node returns `"Agent stopped after reaching the maximum number of
-reasoning steps."` Output that can't be parsed as a ReAct step is treated as a
-direct answer (a leading `Thought:` is stripped so scaffolding doesn't leak to
-the reader). A tool call that raises isn't fatal — the error is fed back to the
-model as the observation (`{tool, error, type}`) so it can recover.
+reasoning steps."` A plain reply with no ReAct keywords is taken as the answer.
+A reply the parser rejects (for example an `Action:` with no `Action Input:`)
+is sent back to the model as a format error, and the loop goes on. A tool call
+that raises isn't fatal — the error is fed back to the model as the observation
+(`{tool, error, type}`) so it can recover. Each observation sent to the model is
+cut to 6,000 characters, with a note saying how much was left out; the stack
+keeps the whole result.
 
 ### Progress and traceability
 
