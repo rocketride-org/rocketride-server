@@ -26,13 +26,11 @@
 Reads config and builds a REST client: what this configuration determines,
 shared by every caller whose resolved configuration is the same.
 
-The node holds no key: its service declares a ``hotdata`` credential, so the
-server resolves the connection the caller's levels chose, and the client
-reaches Hotdata through the egress proxy, which writes the connection's key
-and workspace into each request and sends it to the connection's origin
+The node holds no key: its service declares a ``hotdata`` credential, which
+the node fetches when the pipeline starts. The client sends the connection's
+key and workspace with each request to its Hotdata API
 (``https://api.hotdata.dev``, or its Custom endpoint). The bytes of an upload
-go to the storage host Hotdata names through the proxy's open-egress
-listener, labelled with this control, so the org's open-egress policy applies.
+go straight to the storage host Hotdata names, with no key.
 
 The global keeps the client (no network at construction) and the
 shape of the database a caller gets: an existing one the configuration names
@@ -55,15 +53,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import ssl
 import uuid
 from typing import Any, Dict, Optional
 
+import httpx
 from rocketlib import IGlobalBase, debug
 
-from ai.egress.client import http_client
-from ai.egress.label import parse_label
-
-from .hotdata_client import HotdataClient
+from .hotdata_client import DEFAULT_BASE_URL, HotdataClient
 
 #: Seconds each ``ttl`` choice keeps a scratch database alive after its creation
 TTL_SECONDS = {'1h': 3600, '24h': 24 * 3600, '7d': 7 * 24 * 3600}
@@ -83,13 +80,10 @@ class IGlobal(IGlobalBase):
     area: str = ''
 
     def beginGlobal(self) -> None:
-        """Build the REST client on the node's connection at the egress proxy; no database is created here.
+        """Fetch the node's Hotdata connection and build the REST client from it; no database is created here.
 
         Only what builds the client and the database is read here: every
         other setting is a per-call parameter.
-
-        Raises:
-            GatewayError: This engine has no egress proxy, or the node has no connection.
         """
         cfg = self.config
 
@@ -99,20 +93,27 @@ class IGlobal(IGlobalBase):
         self.attached = bool(self.database_id)
         self.ttl = cfg.ttl
 
-        # Step 2: the connection's URL and label at the proxy; no key and no
-        # workspace are in either
-        credential = self.server.credential()
+        # Step 2: the node's Hotdata connection: its key and workspace, and for
+        # one of Hotdata's alternate environments its address and private CA
+        creds = self.server.credentials('hotdata')
+        fields = creds.fields
+        ca = fields.get('caCertificate')
 
-        # Step 3: the clients. The API client's base URL is the Hotdata API at
-        # the proxy, and its hook adds the label and the engine's token to each
-        # request. The upload client reaches the storage host an upload names
-        # through the open-egress listener, under this control's label, so the
-        # org's open-egress policy applies (with no label only the platform
-        # hosts are reached). The retry budget stays the client's default
-        # here; a call's own budget (its job_timeout_secs) rides a per-call view
+        # Step 3: the clients. The API client sends the key and workspace to
+        # the connection's Hotdata API; the upload client PUTs to the storage
+        # URL an upload names, which carries its own auth, so it sends no key.
+        # The retry budget stays the client's default here; a call's own
+        # budget (its job_timeout_secs) rides a per-call view
         self.client = HotdataClient(
-            http=http_client(credential),
-            uploads=self.server.http(None, label=parse_label(credential.key)),
+            http=httpx.Client(
+                base_url=(fields.get('customEndpoint') or DEFAULT_BASE_URL).rstrip('/'),
+                headers={
+                    'Authorization': f'Bearer {fields["apikey"].strip()}',
+                    'X-Workspace-Id': fields['workspace'].strip(),
+                },
+                verify=ssl.create_default_context(cadata=ca) if ca else True,
+            ),
+            uploads=httpx.Client(),
         )
 
         # Step 4: the name a caller's scratch database of this configuration is
@@ -122,7 +123,7 @@ class IGlobal(IGlobalBase):
         # kept it apart before. A server that names no connection gives '':
         # then exactly the lifetime-only key, and a saved database Hotdata says
         # is gone is replaced on use (IInstance._on_database)
-        connection = credential.connection
+        connection = creds.connection
         shape = ['hotdata', connection, self.ttl] if connection else ['hotdata', self.ttl]
         self.area = hashlib.sha256(json.dumps(shape).encode('utf-8')).hexdigest()[:16]
 
