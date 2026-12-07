@@ -93,23 +93,15 @@ For Cursor, follow [Connect a Client](https://docs.rocketride.ai/connect/mcp/htt
 
 ## What you should know before choosing RocketRide
 
-**Do I need a server?** Yes. Pipelines, and the agents in them, run in the RocketRide engine, a separate process your app talks to through the Python or TypeScript SDK. You do not set it up by hand for development: the VS Code extension starts a local engine for you. On a server it is one `docker run` command (see [Self-hosting](https://docs.rocketride.ai/operate/self-hosting/docker)), or use RocketRide Cloud.
-
-**Agents.** The native agent node, `agent_rocketride`, plans, calls tools, reads the results and plans again until it is done. It can be required to pass a check tool after its last change before it answers, and it can hand tasks to other agents, nested several levels deep. The `agent_crewai`, `agent_langchain`, `agent_llamaindex` and `agent_deepagent` nodes run those frameworks inside a pipeline when you already use them ([what each does and where it stops](https://docs.rocketride.ai/guides/framework-agents)). What agents do not do yet: resume a run after the engine stops, or pause a run to wait for a person. See [How agents run](https://docs.rocketride.ai/concepts/how-agents-run) and [Human approval and review loops](https://docs.rocketride.ai/guides/human-in-the-loop).
-
-**Portable, not locked in.** A pipeline is a plain JSON `.pipe` file or a Python dict. The same format runs in the VS Code extension, on your own engine and on RocketRide Cloud. Nodes tied to one side, such as the Cloud database nodes, need a swap when you move. The code is MIT licensed and self-hosts with Docker. A pipeline describes RocketRide components, so it does not run inside another framework. See [Portability and licensing](https://docs.rocketride.ai/operate/portability).
-
-**Testing.** Pipelines are data, so you can build them in Python and test them with pytest: structure and diff checks need no engine, and behavior tests run against a local engine. See [Test your pipelines](https://docs.rocketride.ai/guides/testing-pipelines).
-
-**Debugging.** The engine core is C++, but most nodes are written in Python. You can read and change a node's code, and watch each step of a run live with flow events (start the run with `pipelineTraceLevel`); the `on_sse` callback on `chat()` shows what nodes send while they work. See [Debug a pipeline](https://docs.rocketride.ai/guides/debugging).
-
-**Scheduled runs.** A deployed pipeline can run on a cron schedule (`rocketride deploy schedule set`). See the [CLI reference](https://docs.rocketride.ai/connect/cli).
-
-**Webhooks.** A webhook call is one request and one answer: no retries and no deduplication. A failure inside the run is reported in the response body, so read the body, not only the HTTP status.
-
-**Where speed matters.** The C++ engine helps most with document-heavy work: parsing, chunking, embedding and many pipelines at once. For a single agent question, most of the time is spent waiting on the model.
-
-**Project status.** RocketRide follows semantic versioning ([RELEASE.md](RELEASE.md)). Every release is in the [CHANGELOG](CHANGELOG.md), security fixes follow [SECURITY.md](SECURITY.md), and the project is run under [GOVERNANCE.md](GOVERNANCE.md). Working pipelines, including agents, are in [`examples/`](examples/). See [Versioning and stability](https://docs.rocketride.ai/support/versioning-and-stability).
+- **It needs an engine.** Pipelines, and the agents in them, run in the RocketRide engine, a separate process your app talks to through the SDK. The VS Code extension starts one for development; on a server it is one `docker run` ([Self-hosting](https://docs.rocketride.ai/operate/self-hosting/docker)), or use RocketRide Cloud.
+- **Agents.** `agent_rocketride` plans, calls tools and hands tasks to other agents, nested several levels deep, and can be required to pass a check tool after its last change. CrewAI, LangChain, LlamaIndex and Deep Agents run as nodes ([framework agents](https://docs.rocketride.ai/guides/framework-agents)). Not yet: resuming a run after the engine stops, or pausing a run to wait for a person ([How agents run](https://docs.rocketride.ai/concepts/how-agents-run), [Human approval](https://docs.rocketride.ai/guides/human-in-the-loop)).
+- **Portable, not locked in.** A pipeline is a plain JSON `.pipe` file or a Python dict that runs unchanged in the extension, on your engine and on RocketRide Cloud; Cloud database nodes need a swap when you move. MIT licensed. A pipeline describes RocketRide components, so it does not run inside another framework ([Portability](https://docs.rocketride.ai/operate/portability)).
+- **Testing.** Build pipelines in Python and test them with pytest; structure and diff checks need no engine ([Test your pipelines](https://docs.rocketride.ai/guides/testing-pipelines)).
+- **Debugging.** Most nodes are Python you can read and change. Flow events show each step of a run that sets `pipelineTraceLevel`; `on_sse` on `chat()` shows what nodes send ([Debug a pipeline](https://docs.rocketride.ai/guides/debugging)).
+- **Scheduled runs.** A deployed pipeline can run on a cron schedule (`rocketride deploy schedule set`).
+- **Webhooks.** One request, one answer: no retries, no deduplication. Failures come back in the response body, so read the body, not only the status.
+- **Where speed matters.** The C++ engine helps most with document-heavy work and many pipelines at once; for one agent question, the time is mostly the model.
+- **Project status.** Semantic versioning ([RELEASE.md](RELEASE.md)), every release in the [CHANGELOG](CHANGELOG.md), security under [SECURITY.md](SECURITY.md), governance in [GOVERNANCE.md](GOVERNANCE.md). Working pipelines, including agents, are in [`examples/`](examples/) ([Versioning and stability](https://docs.rocketride.ai/support/versioning-and-stability)).
 
 ## Quick Start
 
