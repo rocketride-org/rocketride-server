@@ -123,6 +123,7 @@ from ai.common.scopes import (
 )
 from ai.egress.login.lane import LOGIN_TIER_REFUSAL, LOGIN_TIERS
 
+from .address import SEGMENT_PATTERN
 from .pipeline import PLACEHOLDER
 from .types import TaskError
 
@@ -2081,6 +2082,11 @@ async def check_credentials(
             continue
         except Exception:
             # A config that does not fit its schema: the config check's error
+            continue
+
+        # Step 3: an id a run's address refuses (one dot-free segment) is the
+        # conversion's to refuse, in its own words; its connection is never looked up
+        if not SEGMENT_PATTERN.fullmatch(node_id):
             continue
 
         readable.append((node_id, decl, scopes, stored or {}, entry))

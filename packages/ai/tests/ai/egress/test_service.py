@@ -84,9 +84,12 @@ def test_a_wildcard_is_reached_at_loopback_whatever_its_spelling(host, engine_ho
 
 
 @pytest.mark.parametrize('name', ['http', 'connect', 'grpc', 'postgres', 'redis'])
-def test_a_port_for_a_listener_the_service_does_not_open_is_refused(name):
-    with pytest.raises(ValueError, match=name):
-        EgressService(ports={name: 7481})
+def test_a_port_for_a_listener_the_service_does_not_open_is_warned_of_and_left_out(name, monkeypatch):
+    # An install that still maps a proxy listener keeps starting: the mapping is ignored, with a warning
+    said = []
+    monkeypatch.setattr('ai.egress.service.warning', said.append)
+    assert EgressService(ports={name: 7481})._configured == {}
+    assert len(said) == 1 and name in said[0]
 
 
 def test_the_task_file_block_round_trips(service):

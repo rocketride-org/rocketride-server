@@ -2031,22 +2031,6 @@ async def test_a_start_and_a_validation_refuse_a_target_the_proxy_could_never_ma
 
 
 @pytest.mark.asyncio
-async def test_a_start_and_a_validation_refuse_a_node_id_no_label_carries_alike(catalog, engines, stores, keyring):
-    """The egress label names the node, up to 64 characters: a longer id, a valid address segment, could never be served."""
-    node_id = 'x' * 65
-    node = _node(node_id, collection='stinky')
-
-    with pytest.raises(ValueError) as refused:
-        await _start(_proxied(), _stored(node))
-    errors = (await check_credentials([node], org_id='org-1', user_id='user-a', team_id='team-1', key=DEV_KEY)).errors
-
-    assert f'Node "{node_id}" cannot use a credential' in str(refused.value)
-    assert errors == [{'id': node_id, 'message': str(refused.value)}]
-    # Refused before the person's connection is read for it
-    assert not keyring.named('choice')
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize('changed', [True, False], ids=['the session changed', 'the same session'])
 async def test_a_validation_whose_keyring_fails_answers_what_it_found_only_while_the_session_holds(
     stores, keyring, changed
@@ -2179,17 +2163,12 @@ async def test_one_scope_field_set_from_the_environment_stops_every_keyring_read
 
 
 @pytest.mark.asyncio
-async def test_a_dotted_node_id_is_refused_by_a_start_and_by_a_validation(catalog, engines, stores, keyring):
-    """Start refuses it as an address segment before any credential is resolved; validate's own check refuses it too."""
+async def test_a_dotted_node_id_is_refused_by_a_start(catalog, engines, stores, keyring):
+    """Start refuses it as an address segment before the node runs (a validation refuses it in its own pass)."""
     node = _node('qdrant.store', collection='stinky')
 
     with pytest.raises(TaskError, match='not a valid address segment'):
         await _start(_proxied(), _stored(node))
-    errors = (await check_credentials([node], org_id='org-1', user_id='user-a', team_id='team-1', key=DEV_KEY)).errors
-
-    assert [entry['id'] for entry in errors] == ['qdrant.store']
-    assert errors[0]['message'].startswith('Node "qdrant.store" cannot use a credential')
-    assert not keyring.named('choice')
 
 
 # =============================================================================

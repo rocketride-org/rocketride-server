@@ -2603,13 +2603,12 @@ async def test_on_rrext_validate_checks_each_credentialed_node_for_the_person_va
     every = [(entry['id'], entry['message']) for entry in reply['body']['errors']]
     assert 'collection is empty' in errors['empty_1']
     assert 'collection holds a value a qdrant connection cannot allow' in errors['named_1']
-    # A target the proxy could never match, and a node id no label carries: the run's own texts
+    # A target no connection could name: the run's own texts
     for node in ('percent_1', 'slash_1'):
         assert errors[node] == f'Node "{node}": {target_refusal("collection")}'
-    # A dotted id: the conversion's own refusal (B5), beside the label's, the text a start gives an id over 64
+    # A dotted id: the conversion's own refusal, the one a start gives
     dotted = [message for node, message in every if node == 'qdrant.store']
     assert any('must be one dot-free segment' in message for message in dotted)
-    assert any(message.startswith('Node "qdrant.store" cannot use a credential: An account name') for message in dotted)
     # The run's own texts: its reasons, and what the chosen connection does not allow
     assert errors['unchosen_1'] == (
         'The pipeline needs a credential for "unchosen_1" (qdrant: no connection chosen: choose a Qdrant connection)'
