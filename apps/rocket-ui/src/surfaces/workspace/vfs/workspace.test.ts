@@ -165,6 +165,8 @@ function flakyStore(): {
 	client: RocketRideClient;
 	set: (mode: 'ok' | 'fail' | 'hang' | 'hang-all') => void;
 	hangWrites: (on: boolean) => void;
+	gateManifestReads: () => () => void;
+	gateListings: () => () => void;
 	manifestReads: () => number;
 	manifestWrites: () => number;
 	manifestWriteAttempts: () => number;
@@ -173,6 +175,14 @@ function flakyStore(): {
 	// 'hang' stops answering manifest reads; 'hang-all' also directory listings
 	let mode: 'ok' | 'fail' | 'hang' | 'hang-all' = 'ok';
 	let writesHang = false;
+	// a gate holds the calls until its release is called, then they answer as usual
+	let readGate: Promise<void> | null = null;
+	let listGate: Promise<void> | null = null;
+	const gate = (set: (g: Promise<void>) => void): (() => void) => {
+		let release = (): void => {};
+		set(new Promise<void>((resolve) => (release = resolve)));
+		return () => release();
+	};
 	let reads = 0;
 	let writes = 0;
 	let attempts = 0;
@@ -183,11 +193,13 @@ function flakyStore(): {
 				reads += 1;
 				if (mode === 'fail') throw new Error('connection lost');
 				if (mode === 'hang' || mode === 'hang-all') return new Promise(() => {});
+				if (readGate) await readGate;
 			}
 			return base.fsReadJson(path);
 		},
 		fsListDir: async (dir: string) => {
 			if (mode === 'hang-all') return new Promise(() => {});
+			if (listGate) await listGate;
 			return base.fsListDir(dir);
 		},
 		fsWriteJson: async (path: string, value: unknown) => {
@@ -203,6 +215,8 @@ function flakyStore(): {
 		client: client as unknown as RocketRideClient,
 		set: (next) => void (mode = next),
 		hangWrites: (on) => void (writesHang = on),
+		gateManifestReads: () => gate((g) => (readGate = g)),
+		gateListings: () => gate((g) => (listGate = g)),
 		manifestReads: () => reads,
 		manifestWrites: () => writes,
 		manifestWriteAttempts: () => attempts,
@@ -406,10 +420,40 @@ test('after a switch whose check could not tell, the re-walk that completes late
 	// step: a teammate changes the file while this workspace is away; the manifest read does not answer
 	await store.client.fsWriteString(toScopedStorePath('.projects/.appdev/demo/c.ts', A), 'after');
 	store.set('hang');
+	// step: the listings are held too, so the re-walk is still running when the bounded switch returns
+	const releaseListings = store.gateListings();
 	const back = await switchTo(A);
 	store.set('ok');
+	// step: the walk completes only now, after the switch's deadline
+	releaseListings();
 	await new Promise((resolve) => setTimeout(resolve, 50));
 	assert.equal(await back.view.read(PATH), 'after', 'the server copy, not the one cached before the switch');
+});
+
+test('during a discard on an unverified store the mode guard still sees the pending changes, and a refused discard keeps them pending (R450)', async (t) => {
+	const store = flakyStore();
+	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => store.client);
+	const scope: WorkspaceScope = { kind: 'team', teamId: 'r450-guard' };
+	const switchTo = (to: WorkspaceScope) => createWorkspace({ hostAppId: 'test.app', autoCommit: false, scope: to });
+	await (await switchTo(scope)).view.write('apps/demo/mine.ts', 'mine');
+	await switchTo({ kind: 'team', teamId: 'r450-guard-away' });
+	store.set('fail');
+	const ws = await switchTo(scope);
+	store.set('ok');
+	// step: another tab replaces the stored changes, so this discard will be refused
+	const otherTab = new StagingStore('test.app', stagingScopeKey(scope));
+	await otherTab.load();
+	await otherTab.persist([layer('other', 'apps/demo/other.ts', 'theirs')]);
+
+	// step: hold the store's check, so the discard is in flight while the guard is asked
+	const release = store.gateManifestReads();
+	const discarded = ws.view.discard();
+	await new Promise((resolve) => setTimeout(resolve, 50));
+	assert.equal(ws.view.hasPendingChanges(), true, 'the guard still sees the pending changes while the discard waits on the store');
+	await assert.rejects(ws.view.setWriteThrough(true), /uncommitted changes/, 'auto mode stays blocked');
+	release();
+	await assert.rejects(discarded, StagingConflictError);
+	assert.equal(ws.view.hasPendingChanges(), true, 'refused: the changes are pending again');
 });
 
 test("first boot with the server unreachable fails the workspace (the host's error state), never opens an empty one that then writes over the pending changes (R450)", async (t) => {

@@ -374,10 +374,19 @@ export class StagedFileSystem implements IWorkspaceFileSystem, WorkspaceFs {
 		this.writeThrough = on;
 	}
 
-	/** Whether any non-retained staged operation exists, or a staged mutation is on its way, which may still stage one. */
+	/**
+	 * Whether any non-retained staged operation exists, or a staged mutation is on its way, which may still
+	 * stage one, or a discard's layers are still waiting for the store to delete or save without them (R450:
+	 * an unverified store may refuse, and the layers then come back).
+	 */
 	hasPendingChanges(): boolean {
-		return (!this.writeThrough && this.queued.size > 0) || this.pendingLayers().some((l) => l.entries.size > 0);
+		if (!this.writeThrough && this.queued.size > 0) return true;
+		if (this.discarding.some((l) => l.entries.size > 0)) return true;
+		return this.pendingLayers().some((l) => l.entries.size > 0);
 	}
+
+	/** Layers a discard dropped whose sweep or save has not finished yet (see hasPendingChanges). */
+	private discarding: readonly Layer[] = [];
 
 	// ── Internals ────────────────────────────────────────────────────────
 
@@ -1543,9 +1552,13 @@ export class StagedFileSystem implements IWorkspaceFileSystem, WorkspaceFs {
 				return {
 					dropped: this.entriesOf(dropped),
 					settle: async () => {
+						// step: until the store has deleted or saved without them, the mode guards still see
+						// these layers as pending (the discard may yet be refused, R450)
+						this.discarding = dropped;
 						try {
 							if (this.layerStack.length === 0 && this.staging) {
 								await this.staging.sweep();
+								this.discarding = [];
 								this.notify();
 								this.announceDropped(dropped);
 								return;
@@ -1557,6 +1570,8 @@ export class StagedFileSystem implements IWorkspaceFileSystem, WorkspaceFs {
 							// a later write added meanwhile, and nothing was deleted
 							if (err instanceof Error && err.name === 'StagingConflictError') this.restoreDropped(dropped);
 							throw err;
+						} finally {
+							this.discarding = [];
 						}
 					},
 				};
