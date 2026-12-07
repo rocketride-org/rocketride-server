@@ -112,6 +112,13 @@ class IGlobal(DatabaseGlobalBase):
             self.endGlobal()
             raise
 
+    def validateConfig(self) -> None:
+        """Probe as the base does, then remove the certificate files the probe wrote."""
+        try:
+            super().validateConfig()
+        finally:
+            self.endGlobal()
+
     def endGlobal(self) -> None:
         """Dispose of the engine and remove the certificate files written for it."""
         engine, self.engine = getattr(self, 'engine', None), None
