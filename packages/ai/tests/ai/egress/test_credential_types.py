@@ -145,8 +145,9 @@ REGION_TOOLS = {'deepl', 'landing_ai', 'llamaparse'}
 #: two memory services (a Cognee server at its own URL, xTrace with regions) and Firestore over gRPC.
 DELIVERED = {'notion', 'gohighlevel', 'cognee', 'xtrace', 'firestore'}
 #: The types of the third nodes delivery: Elasticsearch on Elastic Cloud with an API key, GitHub with a
-#: personal access token, a Slack bot's Web API, and Microsoft Graph as an app for the users a connection lists.
-THIRD_DELIVERY = {'elasticsearch', 'github', 'slack', 'microsoft_users'}
+#: personal access token, a Slack bot's Web API, Microsoft Graph as an app for the users a connection lists,
+#: and the Oura API v2 with the ring owner's access token (the pattern PR's tool_oura).
+THIRD_DELIVERY = {'elasticsearch', 'github', 'slack', 'microsoft_users', 'oura'}
 
 
 def test_the_engines_types_are_the_22_providers_those_added_since_the_login_types_and_the_tools_and_all_parse():
@@ -398,6 +399,25 @@ SLACK_ALLOW = [
     ('^/api/conversations\\.history$', {'GET'}, '^(channel|limit|oldest|latest|cursor)$'),
 ]
 
+#: The collections tool_oura reads (oura_client.COLLECTIONS), and those with per-document reads: all but two.
+OURA_COLLECTIONS = (
+    'daily_activity|daily_cardiovascular_age|daily_readiness|daily_resilience|daily_sleep|daily_spo2|daily_stress|'
+    'enhanced_tag|heartrate|rest_mode_period|ring_battery_level|ring_configuration|session|sleep|sleep_time|vO2_max|'
+    'workout'
+)
+OURA_DOCUMENT_COLLECTIONS = OURA_COLLECTIONS.replace('heartrate|', '').replace('ring_battery_level|', '')
+
+#: Every call tool_oura makes, as the oura type allows it: (url, methods, query names). GET only: the node is read-only.
+OURA_ALLOW = [
+    ('^/v2/usercollection/personal_info$', {'GET'}, None),
+    (
+        f'^/v2/usercollection/({OURA_COLLECTIONS})$',
+        {'GET'},
+        '^(start_date|end_date|start_datetime|end_datetime|next_token)$',
+    ),
+    (f'^/v2/usercollection/({OURA_DOCUMENT_COLLECTIONS})/[^/]+$', {'GET'}, None),
+]
+
 #: Each type as the engine resolves it: (origin, origin field, client base, fields, its one placement's
 #: header and value, its test's method, path and statuses or None, token flow).
 THIRD_DELIVERY_TYPES = {
@@ -422,6 +442,16 @@ THIRD_DELIVERY_TYPES = {
     ),
     # no Test: Slack answers a wrong token with 200 and {"ok": false}
     'slack': ('https://slack.com', '', '/api', ('token',), ('authorization', 'Bearer $token'), None, ''),
+    # the ring owner's access token as Bearer, under the /v2 client base; its Test the token owner's personal info
+    'oura': (
+        'https://api.ouraring.com',
+        '',
+        '/v2',
+        ('token',),
+        ('authorization', 'Bearer $token'),
+        ('GET', '/v2/usercollection/personal_info', (200,)),
+        '',
+    ),
     # the client secret traded at the proxy for a token, as the microsoft type's
     'microsoft_users': (
         'https://graph.microsoft.com',
@@ -462,9 +492,9 @@ def test_each_third_delivery_type_loads_with_its_origin_placement_test_and_token
     assert ctype.transport == 'http' and ctype.label
 
 
-def test_the_shipped_elasticsearch_and_slack_allow_only_their_nodes_calls():
+def test_the_shipped_elasticsearch_slack_and_oura_allow_only_their_nodes_calls():
     types = fixture_types()
-    for name, allow in (('elasticsearch', ELASTICSEARCH_ALLOW), ('slack', SLACK_ALLOW)):
+    for name, allow in (('elasticsearch', ELASTICSEARCH_ALLOW), ('slack', SLACK_ALLOW), ('oura', OURA_ALLOW)):
         assert [
             (rule.url, set(rule.methods), rule.headers, rule.query, rule.query_names)
             for rule in types.get(name).rules.allow

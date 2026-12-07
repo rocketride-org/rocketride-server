@@ -26,11 +26,16 @@
 """
 Oura API v2 client.
 
-Thin wrapper around requests for the Oura REST API
-(https://api.ouraring.com/v2). Handles bearer auth, error mapping,
-next_token pagination, date-range resolution, and payload compaction
-(stripping the heavy 5-minute / per-second time series unless explicitly
-requested) so agents receive compact, useful output.
+Thin wrapper around httpx for the Oura REST API
+(https://api.ouraring.com/v2). Handles the client built from a fetched
+credential, error mapping, next_token pagination, date-range resolution, and
+payload compaction (stripping the heavy 5-minute / per-second time series
+unless explicitly requested) so agents receive compact, useful output.
+
+The token is the node's Oura connection's: the instance fetches it inside a
+request (``self.server.credentials('oura')``), builds one client with
+:func:`build_client` and keeps that client for the request only. Every call
+here takes the client, never the token.
 
 The API surface used here is read-only: every documented v2 usercollection
 endpoint is a GET. The base URL is fixed and only whitelisted collection
@@ -42,15 +47,17 @@ elsewhere.
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta, timezone
-from typing import Any
+from typing import Any, Mapping
 
-import requests
-from requests.status_codes import codes as status_codes
+import httpx
 
 from ai.common.utils import get_with_retry
 
 BASE_URL = 'https://api.ouraring.com/v2'
 DEFAULT_TIMEOUT = 30
+
+#: The connection holds no token: the type requires one, so a row without it is broken
+NO_TOKEN = 'The Oura connection has no access token. Save the access token in the connection.'
 
 # Hard cap on transparent pagination so one tool call can't loop forever on a
 # huge date range (Oura pages are up to ~100 documents each).
@@ -97,34 +104,66 @@ _DETAIL_FIELDS = frozenset(
 )
 
 
-def call(token: str, path: str, *, params: dict | None = None) -> Any:
+def build_client(fields: Mapping[str, Any]) -> httpx.Client:
+    """Build the request's Oura client from a fetched credential's fields.
+
+    The token rides in the client's own ``Authorization`` header, so no call
+    names it again; the caller keeps only the client (in the binding's store),
+    and the engine closes it when the request ends.
+
+    Args:
+        fields: ``creds.fields`` of the node's ``oura`` connection: ``token``.
+
+    Returns:
+        An ``httpx.Client`` on the API's ``/v2`` base, with its bearer header and timeout.
+
+    Raises:
+        ValueError: The connection holds no token.
+    """
+    token = str(fields.get('token') or '').strip()
+    if not token:
+        raise ValueError(NO_TOKEN)
+    return httpx.Client(
+        base_url=BASE_URL,
+        headers={'Authorization': f'Bearer {token}', 'Accept': 'application/json'},
+        timeout=DEFAULT_TIMEOUT,
+    )
+
+
+def call(client: httpx.Client, path: str, *, params: dict | None = None) -> Any:
     """Make an authenticated GET request to the Oura API and return parsed JSON.
 
-    Transport goes through the shared ``get_with_retry`` helper, which retries
-    timeouts, connection errors and 429 / 5xx with exponential backoff and
-    raises other 4xx immediately. This matters most for ``daily_summary``,
-    which fans out four sequential collection calls — without retry a single
-    transient blip fails the whole summary.
+    Transport goes through the shared ``get_with_retry`` helper on the
+    request's client (:func:`build_client`), which retries timeouts,
+    connection errors and 429 / 5xx with exponential backoff and raises other
+    4xx immediately. This matters most for ``daily_summary``, which fans out
+    four sequential collection calls — without retry a single transient blip
+    fails the whole summary. A redirect is followed only on the API's own
+    origin.
 
     Raises ``ValueError`` with a human-readable, status-specific message on
     HTTP errors so agents can self-correct (bad token vs. missing
     subscription vs. rate limit).
+
+    Args:
+        client: The request's Oura client.
+        path: The path under ``/v2`` (``/usercollection/...``).
+        params: The query; a None value is left out.
     """
-    url = BASE_URL + path
     try:
         resp = get_with_retry(
-            url,
-            headers={'Authorization': f'Bearer {token}', 'Accept': 'application/json'},
+            path,
             params={k: v for k, v in (params or {}).items() if v is not None},
             timeout=DEFAULT_TIMEOUT,
+            client=client,
         )
-    except requests.HTTPError as exc:
+    except httpx.HTTPStatusError as exc:
         # Non-retryable status, or retries exhausted on 429 / 5xx. Map the
         # response so the agent still gets the status-specific message.
         raise _map_error(exc.response) from exc
-    except requests.Timeout as exc:
+    except httpx.TimeoutException as exc:
         raise ValueError('Oura request timed out') from exc
-    except requests.RequestException as exc:
+    except httpx.HTTPError as exc:
         raise ValueError(f'Oura request failed: {exc}') from exc
 
     try:
@@ -139,7 +178,7 @@ def call(token: str, path: str, *, params: dict | None = None) -> Any:
 _MAX_ERROR_DETAIL = 500
 
 
-def _map_error(resp: requests.Response) -> ValueError:
+def _map_error(resp: httpx.Response) -> ValueError:
     """Translate an Oura HTTP error into a descriptive ValueError."""
     try:
         payload = resp.json()
@@ -147,7 +186,7 @@ def _map_error(resp: requests.Response) -> ValueError:
         if isinstance(detail, list):
             detail = '; '.join(str(d.get('msg', d)) if isinstance(d, dict) else str(d) for d in detail)
     except Exception:
-        detail = resp.text or resp.reason or 'unknown error'
+        detail = resp.text or resp.reason_phrase or 'unknown error'
 
     # Classify on the full body, then truncate for the message — a scope
     # mention past the cap must still be recognized.
@@ -157,24 +196,24 @@ def _map_error(resp: requests.Response) -> ValueError:
         detail = detail[:_MAX_ERROR_DETAIL] + '… (truncated)'
 
     status = resp.status_code
-    if status == status_codes.unauthorized:
+    if status == httpx.codes.UNAUTHORIZED:
         # Oura reports missing scopes as 401 rather than 403 — surface that
         # distinctly so agents don't conclude the token itself is bad.
         if 'scope' in full_detail.lower():
             return ValueError(f'Oura scope not granted (401) — re-authorize the app with this scope: {detail}')
-        return ValueError(f'Oura authentication failed (401) — check the access token: {detail}')
-    if status == status_codes.forbidden:
+        return ValueError(f"Oura authentication failed (401) — check the Oura connection's access token: {detail}")
+    if status == httpx.codes.FORBIDDEN:
         return ValueError(f'Oura access denied (403) — the token may lack the required scope: {detail}')
-    if status == status_codes.not_found:
+    if status == httpx.codes.NOT_FOUND:
         return ValueError(
             f'Oura resource not found (404) — the document ID may be wrong, stale, '
             f'or from a different collection: {detail}'
         )
-    if status == status_codes.unprocessable_entity:
+    if status == httpx.codes.UNPROCESSABLE_ENTITY:
         return ValueError(f'Oura rejected the request parameters (422): {detail}')
-    if status == status_codes.upgrade_required:
+    if status == httpx.codes.UPGRADE_REQUIRED:
         return ValueError(f'Oura subscription required (426) — this data needs an active Oura membership: {detail}')
-    if status == status_codes.too_many_requests:
+    if status == httpx.codes.TOO_MANY_REQUESTS:
         # Retry-After is either delay-seconds or an HTTP-date (RFC 7231).
         retry_after = resp.headers.get('Retry-After', '')
         if retry_after.isdigit():
@@ -188,7 +227,7 @@ def _map_error(resp: requests.Response) -> ValueError:
 
 
 def fetch_collection(
-    token: str,
+    client: httpx.Client,
     collection: str,
     *,
     params: dict | None = None,
@@ -214,7 +253,7 @@ def fetch_collection(
             # Oura ignores date filters when next_token is present; sending
             # both triggers a 422, so the token replaces the other params.
             page_params = {'next_token': token_param}
-        body = call(token, f'/usercollection/{collection}', params=page_params)
+        body = call(client, f'/usercollection/{collection}', params=page_params)
         merged.extend(body.get('data') or [])
         token_param = body.get('next_token')
         pages += 1

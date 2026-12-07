@@ -102,6 +102,26 @@ directory and never imports it. One check per rule of the contract:
                    defined in a node's ``close`` or a method it calls through
                    ``self.<m>()``: the rules above do not follow them, so each
                    is refused instead of modelled.
+  credential-scope a credential fetch (``credentials(`` / ``credentials_async(``,
+                   credential call design §7.2) where no request is: at module
+                   level or in a class body, in an IGlobal class, anywhere in a
+                   file named ``IGlobal.py``, or in an IEndpoint class (or
+                   ``IEndpoint.py``) of a node not in
+                   ``ENDPOINT_CREDENTIAL_NODES`` (the listeners that hold the
+                   owner's credential for their life). A credential is fetched
+                   inside a request, in the instance (Rod: nothing credentialed
+                   at module scope or on the IGlobal). In a node's C++ sources,
+                   by a grep-level rule, a ``credentials(`` call outside an
+                   instance class's member (``IFilterInstance``) or
+                   ``beginEndpoint`` fails the same way.
+  credential-hold  a fetch's result, or a name assigned from an expression
+                   using it (one assignment hop: ``client = Client(creds.fields
+                   ['url'])``), assigned to ``self.<attr>`` (or an item under
+                   it, or through ``setattr(self, ...)``) of any node class, or
+                   to a module global: a kept instance outlives its binding, so
+                   the only holders are local variables and the binding's own
+                   store (``self.binding.keep(name, value)``). The allowed
+                   endpoints above may hold one on ``self``.
 
 The checks are best-effort static analysis: they refuse the patterns, they do
 not prove their absence. The runtime half is the two-replica test (plan 4.3).
@@ -327,6 +347,26 @@ FLUSH_RELEASE_OK = '# flush-release-ok:'
 #: Statements the rules that follow statements in order never look inside, by AST class name, with what
 #: to write instead: each is refused as unsupported-construct (``TryStar`` is ``except*``, Python 3.11+).
 UNSUPPORTED_STATEMENTS = {'Match': 'match statements; use if/elif', 'TryStar': 'except*; use except'}
+
+#: The credential fetch's names on a node's server object (credential call design §7.2).
+CREDENTIAL_CALLS = frozenset({'credentials', 'credentials_async'})
+
+#: The nodes whose IEndpoint may fetch a credential and hold it for the listener's life: the owner
+#: exception (credential call design §4.4, Q2 with Rod), named here and nowhere else. The C++ nodes
+#: (objstore, azure, msservices) are held to their instances and beginEndpoint by CPP_* below.
+ENDPOINT_CREDENTIAL_NODES = frozenset({'telegram', 'discord'})
+
+#: A node's C++ sources, which the credential-scope rule reads line by line.
+CPP_SUFFIXES = ('.cpp', '.cc', '.cxx', '.hpp', '.hxx', '.h')
+
+#: A C++ credential fetch: the member call ``credentials(`` (never the older ``credential(``).
+CPP_CREDENTIAL_CALL = re.compile(r'\bcredentials\s*\(')
+
+#: An out-of-class member definition at the start of a line: ``Error IFilterInstance::open(...``.
+CPP_MEMBER_DEFINITION = re.compile(r'^[A-Za-z_][^;{}()]*?\b(\w+)::(~?\w+)\s*\(')
+
+#: A class or struct opening at the start of a line (a header's inline members are inside one).
+CPP_CLASS_OPENING = re.compile(r'^\s*(?:class|struct)\s+(\w+)\b[^;]*$')
 
 
 # =============================================================================
@@ -1556,6 +1596,8 @@ class FileLint:
         self.model_load()
         self.other_node_import()
         self.unsupported_construct()
+        self.credential_scope()
+        self.credential_hold()
         return sorted(self.findings, key=lambda f: (f.line, f.rule))
 
     # -------------------------------------------------------------------------
@@ -2226,10 +2268,151 @@ class FileLint:
                             'make it a method of the class',
                         )
 
+    # -------------------------------------------------------------------------
+    # credential-scope / credential-hold
+    # -------------------------------------------------------------------------
 
-# =============================================================================
-# Entry points
-# =============================================================================
+    def _class_role(self, cls: ast.ClassDef, outer: str) -> str:
+        """
+        Return what a class is for the credential rules: ``global``, ``endpoint`` or ``other``.
+
+        A class is a global or an endpoint by its own name (``IGlobal``,
+        ``...Global``) or a base's (``IGlobalBase``, ``StoreGlobalBase``), and
+        a class nested in one keeps the outer one's role.
+        """
+        names = [cls.name] + [n for n in (_dotted(b).rsplit('.', 1)[-1] for b in cls.bases) if n]
+        if any(name.endswith(('Global', 'GlobalBase')) for name in names):
+            return 'global'
+        if any(name.endswith(('Endpoint', 'EndpointBase')) for name in names):
+            return 'endpoint'
+        return outer
+
+    def _endpoint_may_hold(self) -> bool:
+        """True when this node is one whose IEndpoint may fetch and hold a credential (the owner exception)."""
+        return self.rel.split('/')[0] in ENDPOINT_CREDENTIAL_NODES
+
+    def _credential_contexts(self) -> Iterator[tuple]:
+        """
+        Yield ``(node, role, in_function)`` for every node of the file.
+
+        ``role`` is the enclosing class's (:meth:`_class_role`; ``other``
+        outside any class), with the file's own name taking over (``IGlobal.py``
+        is a global's throughout, ``IEndpoint.py`` an endpoint's).
+        ``in_function`` is False at module level and in a class body, the code
+        that runs when the module is imported.
+        """
+        filename = self.rel.rsplit('/', 1)[-1]
+        file_role = {'IGlobal.py': 'global', 'IEndpoint.py': 'endpoint'}.get(filename, 'other')
+
+        def walk(node: ast.AST, role: str, in_function: bool) -> Iterator[tuple]:
+            for child in ast.iter_child_nodes(node):
+                if isinstance(child, ast.ClassDef):
+                    inner = self._class_role(child, role)
+                    yield child, inner, in_function
+                    yield from walk(child, inner, in_function)
+                elif isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                    yield child, role, in_function
+                    yield from walk(child, role, True)
+                else:
+                    yield child, role, in_function
+                    yield from walk(child, role, in_function)
+
+        for node, role, in_function in walk(self.tree, 'other', False):
+            yield node, (file_role if file_role != 'other' else role), in_function
+
+    def credential_scope(self) -> None:
+        """A credential fetch at module level, in a global, or in an endpoint not on the allow list."""
+        for node, role, in_function in self._credential_contexts():
+            if not (isinstance(node, ast.Call) and call_name(node) in CREDENTIAL_CALLS):
+                continue
+            if not in_function:
+                self.add(
+                    'credential-scope',
+                    node,
+                    'a credential fetched at module level (or in a class body) has no request to answer for: '
+                    "fetch it in the instance's open and keep it with self.binding.keep",
+                )
+            elif role == 'global':
+                self.add(
+                    'credential-scope',
+                    node,
+                    'a credential fetched in an IGlobal is held for the whole control, across callers: '
+                    "fetch it in the instance's open and keep it with self.binding.keep",
+                )
+            elif role == 'endpoint' and not self._endpoint_may_hold():
+                self.add(
+                    'credential-scope',
+                    node,
+                    'only the listed listeners (ENDPOINT_CREDENTIAL_NODES) fetch a credential in their '
+                    "IEndpoint: fetch it in the instance's open and keep it with self.binding.keep",
+                )
+
+    def credential_hold(self) -> None:
+        """A fetch's result, or one assignment hop from it, kept on ``self`` or in a module global."""
+
+        def fetches(expr: Optional[ast.AST]) -> bool:
+            return expr is not None and any(
+                isinstance(sub, ast.Call) and call_name(sub) in CREDENTIAL_CALLS for sub in ast.walk(expr)
+            )
+
+        def uses(expr: Optional[ast.AST], names: Set[str]) -> bool:
+            return expr is not None and any(isinstance(sub, ast.Name) and sub.id in names for sub in ast.walk(expr))
+
+        def is_self_slot(target: ast.AST) -> bool:
+            # self.<attr>, or an item or attribute under it (self.cache[key], self.a.b)
+            return isinstance(target, (ast.Attribute, ast.Subscript)) and root_name(target) == 'self'
+
+        roles = {id(node): role for node, role, _ in self._credential_contexts()}
+        for func in functions(self.tree):
+            if isinstance(func, ast.Lambda):
+                continue
+            # The allowed endpoints hold their owner's credential on self for the listener's life
+            if roles.get(id(func)) == 'endpoint' and self._endpoint_may_hold():
+                continue
+            declared = {n for s in ast.walk(func) if isinstance(s, ast.Global) for n in s.names}
+            statements = list(own_nodes(func))
+
+            # Step 1: the names a fetch is assigned to, then the names one assignment from them
+            fetched: Set[str] = set()
+            for stmt in statements:
+                value = stmt.value if isinstance(stmt, ast.NamedExpr) else assigned_value(stmt)
+                if isinstance(stmt, (ast.Assign, ast.AnnAssign, ast.NamedExpr)) and fetches(value):
+                    for target in write_targets(stmt) if not isinstance(stmt, ast.NamedExpr) else [stmt.target]:
+                        fetched.update(assigned_names(target))
+            hop: Set[str] = set()
+            for stmt in statements:
+                value = stmt.value if isinstance(stmt, ast.NamedExpr) else assigned_value(stmt)
+                if isinstance(stmt, (ast.Assign, ast.AnnAssign, ast.NamedExpr)) and uses(value, fetched):
+                    for target in write_targets(stmt) if not isinstance(stmt, ast.NamedExpr) else [stmt.target]:
+                        hop.update(name for name in assigned_names(target) if name not in fetched)
+            held = fetched | hop
+
+            # Step 2: any of them (or a fetch itself) kept on self or in a module global
+            for stmt in statements:
+                if isinstance(stmt, ast.Call) and call_name(stmt) == 'setattr' and len(stmt.args) == 3:
+                    owner, _, value = stmt.args
+                    if isinstance(owner, ast.Name) and owner.id == 'self' and (fetches(value) or uses(value, held)):
+                        self.add('credential-hold', stmt, self._hold_message('self'))
+                    continue
+                if not isinstance(stmt, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+                    continue
+                value = stmt.value
+                if not (fetches(value) or uses(value, held)):
+                    continue
+                for target in write_targets(stmt):
+                    for leaf in flat_targets(target):
+                        if is_self_slot(leaf):
+                            self.add('credential-hold', stmt, self._hold_message('self'))
+                        elif isinstance(leaf, ast.Name) and leaf.id in declared:
+                            self.add('credential-hold', stmt, self._hold_message(f'the module global "{leaf.id}"'))
+
+    @staticmethod
+    def _hold_message(where: str) -> str:
+        """The credential-hold finding's text for a holder."""
+        return (
+            f'a credential, or an object built from one, kept on {where} outlives the request (a kept instance '
+            'outlives its binding): keep it with self.binding.keep(name, value), or in a local variable'
+        )
 
 
 def node_sources(node_dir: Path) -> Iterable[Path]:
@@ -2237,6 +2420,72 @@ def node_sources(node_dir: Path) -> Iterable[Path]:
     for path in sorted(node_dir.rglob('*.py')):
         if '__pycache__' not in path.parts:
             yield path
+
+
+def cpp_sources(node_dir: Path) -> Iterable[Path]:
+    """Yield the node's C++ sources and headers."""
+    for path in sorted(node_dir.rglob('*')):
+        if path.is_file() and path.suffix in CPP_SUFFIXES:
+            yield path
+
+
+def _cpp_enclosing(lines: List[str], at: int) -> 'tuple[str, str]':
+    """
+    Return ``(class, member)`` of the code around line ``at``, read upward (grep-level).
+
+    The nearest out-of-class member definition starting a line
+    (``Error IFilterInstance::open(...``) names both; failing that, the
+    nearest class opening (a header's inline member) names the class alone.
+    ``('', '')`` when neither is found.
+    """
+    for index in range(at, -1, -1):
+        line = lines[index].split('//', 1)[0]
+        member = CPP_MEMBER_DEFINITION.match(line)
+        if member:
+            return member.group(1), member.group(2)
+        opening = CPP_CLASS_OPENING.match(line)
+        if opening:
+            return opening.group(1), ''
+    return '', ''
+
+
+def cpp_credential_findings(node_dir: Path) -> List[Finding]:
+    """
+    The credential-scope rule over a node's C++ sources, by line: a fetch outside an instance or beginEndpoint fails.
+
+    A C++ node (objstore, azure, msservices) fetches through the filter
+    instance's ``credentials`` member (credential call design §7.2, "The C++
+    signature"), which takes its identity from the instance; an endpoint may
+    fetch only in ``beginEndpoint`` (the owner exception). Read line by line,
+    comments dropped; a call inside a member of a class whose name ends in
+    ``Instance`` (``IFilterInstance``), or inside ``beginEndpoint``, passes.
+    """
+    findings: List[Finding] = []
+    for path in cpp_sources(node_dir):
+        rel = path.relative_to(node_dir.parent).as_posix()
+        try:
+            lines = path.read_text(encoding='utf-8', errors='replace').splitlines()
+        except OSError:
+            continue
+        for index, raw in enumerate(lines):
+            code = raw.split('//', 1)[0]
+            # A line of a block comment is no call
+            if code.lstrip().startswith(('*', '/*')) or not CPP_CREDENTIAL_CALL.search(code):
+                continue
+            owner, member = _cpp_enclosing(lines, index)
+            if owner.endswith('Instance') or member == 'beginEndpoint':
+                continue
+            where = f'{owner}::{member}' if member else (owner or 'no class')
+            findings.append(
+                Finding(
+                    'credential-scope',
+                    rel,
+                    index + 1,
+                    f'a credential fetched in {where}: a C++ node fetches in its filter instance '
+                    '(IFilterInstance), or in beginEndpoint for a listener',
+                )
+            )
+    return findings
 
 
 def lint_node(node_dir: Path) -> List[Finding]:
@@ -2256,12 +2505,19 @@ def lint_node(node_dir: Path) -> List[Finding]:
             findings.append(Finding('syntax', rel, e.lineno or 0, f'cannot parse: {e.msg}'))
             continue
         findings.extend(FileLint(path, rel, tree, params, providers).run())
+
+    # Step 3: the node's C++ sources, for the one rule that reads them
+    findings.extend(cpp_credential_findings(node_dir))
     return findings
 
 
 def node_dirs(root: Path) -> List[Path]:
-    """Every node package under ``root``: a directory carrying Python sources."""
-    return sorted(p for p in Path(root).iterdir() if p.is_dir() and p.name != '__pycache__' and any(node_sources(p)))
+    """Every node package under ``root``: a directory carrying Python or C++ sources."""
+    return sorted(
+        p
+        for p in Path(root).iterdir()
+        if p.is_dir() and p.name != '__pycache__' and (any(node_sources(p)) or any(cpp_sources(p)))
+    )
 
 
 def main() -> None:

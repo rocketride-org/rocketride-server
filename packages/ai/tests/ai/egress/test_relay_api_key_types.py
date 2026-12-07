@@ -106,9 +106,17 @@ CALLS = {
     'github': ('authorization', f'Bearer {SECRET}', ('GET', '/repos/o/r/issues?state=open'), ('GET', '/app')),
     # a bot token as Bearer, under the /api client base; a method the node never calls refused
     'slack': ('authorization', f'Bearer {SECRET}', ('POST', '/api/chat.postMessage'), ('POST', '/api/chat.delete')),
+    # the pattern PR's tool_oura: the ring owner's access token as Bearer, under the /v2 client base; a webhook
+    # subscription refused
+    'oura': (
+        'authorization',
+        f'Bearer {SECRET}',
+        ('GET', '/v2/usercollection/daily_sleep?start_date=2026-07-01&end_date=2026-07-08'),
+        ('GET', '/v2/webhook/subscription'),
+    ),
 }
 
-#: The nineteen types, as the engine resolves them; microsoft_users, whose token the proxy mints, beside them.
+#: The twenty types, as the engine resolves them; microsoft_users, whose token the proxy mints, beside them.
 TYPES = types_of(**{name: fixture_schemas()[name] for name in (*CALLS, 'microsoft_users')})
 
 #: The Cognee server a cognee connection names: its type's origin is the connection's url.
@@ -124,7 +132,7 @@ FIELDS = {'xtrace': {'orgId': ORG_ID}}
 ELASTICSEARCH_URL = 'https://docs-r290.es.us-east-1.aws.elastic.cloud:9243'
 
 #: The field each type keeps its key in, where it is not ``apikey``.
-SECRET_FIELDS = {'github': 'pat', 'slack': 'token'}
+SECRET_FIELDS = {'github': 'pat', 'slack': 'token', 'oura': 'token'}
 
 #: A microsoft_users connection: its tenant and client (plain), its client secret, and the users it lists.
 TENANT = 'contoso.onmicrosoft.com'

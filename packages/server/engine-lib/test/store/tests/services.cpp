@@ -1639,6 +1639,67 @@ TEST_CASE("store::Services::credentialTypes") {
         CHECK(microsoft["allow"].size() == 6u);
     }
 
+    SECTION(
+        "the shared file loads: the oura type (the pattern PR's tool_oura), "
+        "with its origin, placement, field, test and allow rules as resolved") {
+        // Its members as the engine resolves them (the snapshot,
+        // packages/ai/tests/ai/egress/credential_types.json): a member listed
+        // here is pinned whole, and every other one of these keys is absent.
+        // The node holds the token itself now (credentials()), but the engine
+        // still requires a type's origin and auth, so both stay
+        const auto pinned = R"js({
+            "label": "Oura",
+            "origin": "https://api.ouraring.com",
+            "clientBase": "/v2",
+            "auth": [{ "type": "header", "name": "authorization", "value": "Bearer $token" }],
+            "allow": [
+                { "url": "^/v2/usercollection/personal_info$", "method": "GET" },
+                { "url": "^/v2/usercollection/(daily_activity|daily_cardiovascular_age|daily_readiness|daily_resilience|daily_sleep|daily_spo2|daily_stress|enhanced_tag|heartrate|rest_mode_period|ring_battery_level|ring_configuration|session|sleep|sleep_time|vO2_max|workout)$",
+                  "method": "GET",
+                  "queryNames": "^(start_date|end_date|start_datetime|end_datetime|next_token)$" },
+                { "url": "^/v2/usercollection/(daily_activity|daily_cardiovascular_age|daily_readiness|daily_resilience|daily_sleep|daily_spo2|daily_stress|enhanced_tag|rest_mode_period|ring_configuration|session|sleep|sleep_time|vO2_max|workout)/[^/]+$",
+                  "method": "GET" }
+            ],
+            "test": { "method": "GET", "path": "/v2/usercollection/personal_info", "expect": [200] }
+        })js"_json;
+        REQUIRE(types->isMember("oura"));
+        const auto &oura = (*types)["oura"];
+        CHECK(oura["type"] == "oura");
+        CHECK(oura["description"].isString());
+        for (const auto *key :
+             {"label", "origin", "customOrigin", "clientBase", "tls", "auth",
+              "oneOf", "allow", "test", "deny", "token", "regions",
+              "hostLabels", "usage", "bodyTargets", "transport", "testList"}) {
+            INFO(key);
+            if (pinned.isMember(key))
+                CHECK(oura[key] == pinned[key]);
+            else
+                CHECK_FALSE(oura.isMember(key));
+        }
+
+        // One field, the token: secret and required, its short name "token"
+        // (the connection's definition is oura.connection.token)
+        REQUIRE(oura["properties"].size() == 1u);
+        CHECK(oura["properties"][0]["path"] == "token");
+        CHECK(oura["properties"][0]["secret"] == true);
+        CHECK(oura["properties"][0]["required"] == true);
+
+        // tool_oura declares the type with no when: the connection is its one
+        // way to the token, and the node declares no secret field of its own
+        auto def = IServices::getServiceDefinition(Text{"tool_oura"});
+        REQUIRE_NO_ERROR(def);
+        CHECK((*def)->serviceDefinition["credentials"] ==
+              R"js({ "type": "oura" })js"_json);
+        const auto &resolved = (*def)->serviceSchema["credentials"];
+        CHECK(resolved["type"] == "oura");
+        CHECK(resolved["auth"] == oura["auth"]);
+        CHECK(resolved["allow"] == oura["allow"]);
+        CHECK(resolved["properties"] == oura["properties"]);
+        for (const auto *member : {"when", "matches", "scopes"})
+            CHECK_FALSE(resolved.isMember(member));
+        CHECK((*def)->secureParameters.empty());
+    }
+
     SECTION("a node that references a shared type carries it resolved") {
         auto def = resolveDefinition(credentialNode(
             R"js({ "type": "qdrant", "scopes": [{ "field": "collection" }] })js"_json));
@@ -5445,7 +5506,8 @@ TEST_CASE("store::Services::secretFieldsRemaining") {
     REQUIRE(unreadable.empty());
 
     // The 48 paths measured on the v3 tip a94fc79ed5, after #3765 moved
-    // eight onto connections. Each row is `<logical type> <registered path>`,
+    // eight onto connections, less tool_oura's token (the pattern PR moved
+    // it onto its connection: 47). Each row is `<logical type> <registered path>`,
     // the spelling the engine registers, which is what a conversion deletes
     // here in the same change. Emptying this list is the gate on removing the
     // sealing: with it empty, the assertions below read "no shipped node
@@ -5493,7 +5555,6 @@ TEST_CASE("store::Services::secretFieldsRemaining") {
         "tool_n8n bearer.webhookToken",
         "tool_n8n header.webhookHeaderValue",
         "tool_n8n jwt.webhookToken",
-        "tool_oura token",
         "tool_pipedrive apiToken",
         "tool_redis password",
         "tool_slack webhookUrl",

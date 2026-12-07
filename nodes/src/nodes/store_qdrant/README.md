@@ -13,7 +13,7 @@ managed service (Qdrant Cloud).
 
 Stores pre-embedded document chunks in a Qdrant collection and retrieves them by semantic (vector) similarity or full-text keyword search. Works with both self-hosted Qdrant and Qdrant Cloud. The node is also a tool node (`classType: ["store", "tool"]` with the `invoke` capability), so agents in the same pipeline can use the eight functions documented under As a tool, including document retrieval, statistics, trash and restore, subject to the tool-exposure and write-permission settings.
 
-Uses the official **`qdrant_client`** Python SDK over REST (`prefer_grpc=False`, 60-second timeout). The node holds no address and no key: it reaches Qdrant through a **connection** (see Connection below), and every request goes out through the server's egress proxy, which sends it to the connection's URL with the connection's API key.
+Uses the official **`qdrant_client`** Python SDK over REST (`prefer_grpc=False`, 60-second timeout). The node's configuration holds no address and no key: it reaches Qdrant through a **connection** (see Authentication below). Each request fetches the connection's URL and key at its start, builds its own client from them, and lets the client go when the request ends.
 
 Documents must be run through an embedding node before reaching this node: the store does not compute embeddings on the data lane and raises an error if a chunk arrives without one.
 
@@ -131,13 +131,13 @@ The node's configuration names no server and no key. It declares that it needs a
 | `scopes`        | The collections the connection may reach. With none listed it reaches none.                  |
 | `caCertificate` | Optional: the PEM certificate of the CA behind your Qdrant's own certificate (a private CA, or a self-signed server), trusted beside the usual roots |
 
-Connections are added under **Settings › Agent Connections**. A connection belongs to one level: a person, a team or the workspace. Each level chooses, per node of an agent, one of its own connections; a run uses the person's own choice, else their home team's, else the workspace's. A run with no choice for this node, or whose connection lists no collection at all, does not start: the refusal names the node and what is missing. The node may use any collection its connection lists; a request for one it does not list is refused by the proxy (HTTP 403, naming the reason), whether the collection was fixed in the node's configuration or chosen by the call.
+Connections are added under **Settings › Agent Connections**. A connection belongs to one level: a person, a team or the workspace. Each level chooses, per node of an agent, one of its own connections; a run uses the person's own choice, else their home team's, else the workspace's. A run with no choice for this node, or whose connection lists no collection at all, does not start: the refusal names the node and what is missing. The node may use any collection its connection lists; a request for one it does not list is refused by the node before anything is sent to Qdrant, with a message naming the collection and the ones the connection lists, whether the collection was fixed in the node's configuration or chosen by the call.
 
-On a self-hosted (OSS) server a connection may point at `localhost` or an address on your own network. The hosted service refuses private addresses.
+The API key is the connection's, kept encrypted in the server's keyring. The node fetches it inside each request, builds that request's client with it (the key goes in the `api-key` header; a connection with no key sends none) and keeps the client only for that request: the engine closes it when the request ends. Nothing holding the key is kept between requests, on the node's shared state or anywhere else.
 
-The API key is the connection's, kept encrypted in the server's keyring. The node never sees it: the node's client sends its requests to the egress proxy with a label naming the run and the node, and the proxy writes the key into the `api-key` header on the way out (a connection with no key sends none). The proxy forwards only requests for the collections the connection lists (`/collections/<name>/...`) and `GET /`, which answers the server's version; anything else, the collection listing (`GET /collections`) included, is refused before it leaves the server.
+The node keeps one thing between requests: what it learned about a collection (it exists, its vector size, its embedding model and its distance metric), keyed by the connection and the collection, for up to a minute, so a burst of requests does not probe the collection each time. It holds no key and no client.
 
-When the node starts, it reads the server's version from `GET /` and warns, without stopping, when the server is a version this client does not support (major versions must match, minor versions differ by at most 1).
+The first request on a connection reads the server's version from `GET /` and warns, without stopping, when the server is a version this client does not support (major versions must match, minor versions differ by at most 1).
 
 ## Notes
 

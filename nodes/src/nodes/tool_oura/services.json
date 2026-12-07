@@ -12,31 +12,37 @@
 	"description": ["Exposes Oura Ring health data as read-only agent tools.", "Covers daily sleep, readiness, activity, stress, resilience, SpO2, heart rate,", "workouts, sessions, tags, VO2 max, cardiovascular age, battery level, and personal info."],
 	"tile": ["Oura Ring"],
 	"lanes": {},
+	"properties": ["type"],
 	//
 	// Optional:
-	//		Local property definitions. The access token is a required secret the
-	//		account variable supplies.
+	//		The connection the node reaches Oura with, and its only way to a token:
+	//		a keyring connection of the shared "oura" type
+	//		(core/services.credentials.json), which holds the access token. The
+	//		node's config names none and holds no token: each level (a person, a
+	//		team, the workspace) chooses a connection for the node, and the node
+	//		fetches its token inside each request (credentials()), keeps the
+	//		client built from it for that request only, and lets it go at the
+	//		request's end.
 	//
-	"propertyDefinitions": {
-		"oura.token": {
-			"type": "string",
-			"title": "Access Token",
-			"description": "Oura API bearer token: an OAuth2 access token from a registered app at cloud.ouraring.com (personal access tokens were deprecated in Dec 2025; previously issued ones still work). Grants read-only access to the token owner's data.",
-			"secret": true,
-			"env": "ROCKETRIDE_OURA_TOKEN",
-			"required": true
-		}
-	},
-	"properties": ["type", "oura.token"],
+	"credentials": { "type": "oura" },
 	"legacy": {
 		"selector": "profile",
 		"default": "default",
 		"profiles": {
 			"default": {
-				"title": "Oura",
-				"token": ""
+				"title": "Oura"
 			}
 		},
-		"dropped": []
+		// The access token left the node for its connection (it was a secret
+		// field with the ROCKETRIDE_OURA_TOKEN variable as its default). Dropped
+		// with a notice; the notice is a secret rule, so it never names the value
+		"dropped": ["token"],
+		"warn": [
+			{
+				"key": "token",
+				"secret": true,
+				"message": "this component's Access Token is no longer kept in the pipeline: choose a connection in its credentials"
+			}
+		]
 	}
 }

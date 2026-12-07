@@ -566,8 +566,9 @@ async def test_on_rrext_validate_moves_a_stored_secret_into_secure_parameters():
                 'provider': 'memory_persistent',
                 'config': {'backend': 'memory', 'redis': {'redis_password': unselected_secret}},
             },
-            # tool_oura: a node whose secret is its own config at the root (tool_deepl's key is its connection's)
-            {'id': 'o1', 'provider': 'tool_oura', 'config': {'token': root_secret}},
+            # tool_daytona: a node whose secret is its own config at the root (tool_deepl's and tool_oura's keys are
+            # their connections')
+            {'id': 'd1', 'provider': 'tool_daytona', 'config': {'apikey': root_secret}},
         ],
     }
 
@@ -579,7 +580,7 @@ async def test_on_rrext_validate_moves_a_stored_secret_into_secure_parameters():
     for secret in (branch_secret, unselected_secret, root_secret):
         assert secret not in json.dumps(body), f'{secret} is in plaintext somewhere in the response'
 
-    keyed, unselected, oura = (c['config'] for c in body['pipeline']['components'])
+    keyed, unselected, daytona = (c['config'] for c in body['pipeline']['components'])
     assert 'redis_password' not in keyed['redis'], 'the branch secret must leave its stored position'
     assert keyed['secureParameters']['secure'] == ['redis.redis_password'], 'registered and reported by its stored path'
     assert isinstance(keyed['secureParameters']['token'], str) and keyed['secureParameters']['token']
@@ -588,8 +589,8 @@ async def test_on_rrext_validate_moves_a_stored_secret_into_secure_parameters():
         'a secret under the unselected branch block is a stored secret too'
     )
     assert unselected['secureParameters']['secure'] == ['redis.redis_password']
-    assert 'token' not in oura, 'the root secret must leave its stored position'
-    assert oura['secureParameters']['secure'] == ['token']
+    assert 'apikey' not in daytona, 'the root secret must leave its stored position'
+    assert daytona['secureParameters']['secure'] == ['apikey']
 
 
 # ---------------------------------------------------------------------------

@@ -1587,6 +1587,37 @@ THIRD_DELIVERY = {
             (GET, '/api/conversations.list', 'token=xoxb-1'),
         ],
     ),
+    # tool_oura: read-only GETs under its /v2 client base: the personal info, a collection it knows by name
+    # (by date, datetime or Oura's next_token), and one document of a collection with per-document reads
+    'oura': (
+        [
+            (GET, '/v2/usercollection/personal_info', ''),
+            (GET, '/v2/usercollection/daily_sleep', 'start_date=2026-07-01&end_date=2026-07-08'),
+            (GET, '/v2/usercollection/heartrate', 'start_datetime=2026-07-01T00%3A00%3A00%2B00%3A00&end_datetime=x'),
+            (GET, '/v2/usercollection/vO2_max', 'next_token=page-2'),
+            (GET, '/v2/usercollection/ring_configuration', ''),
+            (GET, '/v2/usercollection/workout/doc-1', ''),
+            (GET, '/v2/usercollection/sleep/a%3Ab', ''),
+        ],
+        [
+            # any method but GET: the node writes nothing
+            (POST, '/v2/usercollection/daily_sleep', ''),
+            (DELETE, '/v2/usercollection/workout/doc-1', ''),
+            # a collection the node does not read (the deprecated tag), another casing, a webhook subscription
+            (GET, '/v2/usercollection/tag', ''),
+            (GET, '/v2/usercollection/vo2_max', ''),
+            (GET, '/v2/webhook/subscription', ''),
+            # a document of a collection with no per-document read, and a path past the document
+            (GET, '/v2/usercollection/heartrate/doc-1', ''),
+            (GET, '/v2/usercollection/workout/doc-1/x', ''),
+            # the personal info as a list, a query name off the list, and Oura's OAuth token exchange
+            (GET, '/v2/usercollection/personal_info/x', ''),
+            (GET, '/v2/usercollection/daily_sleep', 'access_token=t'),
+            (POST, '/oauth/token', ''),
+            # no path outside the client base
+            (GET, '/usercollection/personal_info', ''),
+        ],
+    ),
 }
 
 #: Each type's rules, read from the file the engine parses.
@@ -1618,6 +1649,7 @@ def test_a_third_delivery_type_refuses_a_call_its_node_never_makes(name, method,
         ('elasticsearch', POST, '/docs%2f_x', 'request_not_allowed'),
         ('github', GET, '/repos/o/r/../../user/keys', 'request_not_allowed'),
         ('slack', POST, '/api/./chat.delete', 'request_not_allowed'),
+        ('oura', GET, '/v2/usercollection/workout/../../webhook/subscription', 'request_not_allowed'),
     ],
 )
 def test_a_third_delivery_path_a_router_reads_otherwise_is_refused(name, method, path, code):

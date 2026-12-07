@@ -136,7 +136,7 @@ Each entry is one of:
 - **`type: "upload"`** — a file upload; `"options": {"accept": "..."}`
   restricts the accepted file type.
 - **`env`** — names the account variable that supplies the value, e.g.
-  `"env": "ROCKETRIDE_OURA_TOKEN"`. Independent of `secret`: it is what lets
+  `"env": "ROCKETRIDE_DAYTONA_APIKEY"`. Independent of `secret`: it is what lets
   an agent wire the node up without handling the value itself. Set it on the
   node's own definition (a shared one describes the field's shape, the
   variable is per-node): `{"base": "vector.apikey", "env": "ROCKETRIDE_QDRANT_APIKEY"}`.
@@ -372,8 +372,9 @@ A node that uses `when` is pinned with the rest of its type: item 9 of the
 ## Full example
 
 `nodes/src/nodes/tool_oura/services.json` is a small complete example:
-metadata + a local `propertyDefinitions` block + a flat `properties` list,
-including a `secret` field wired to an account variable through `env`.
+metadata + a flat `properties` list + a `credentials` block naming the shared
+connection type the node fetches its token from + a `legacy` block that drops
+the secret field it used to hold, with one secret `warn` notice.
 
 `nodes/src/nodes/store_qdrant/services.json` is the larger one: `lanes` +
 local `propertyDefinitions` that alias global `vector.*` properties under

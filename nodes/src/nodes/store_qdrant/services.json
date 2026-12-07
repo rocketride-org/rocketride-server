@@ -156,8 +156,10 @@
 	//     (a person, a team, the workspace) chooses one for the node. The
 	//     collection is chosen per call, as before the connection existed
 	//     (a parameter, never a tool argument): the node is granted every
-	//     collection its connection lists, and the proxy refuses a request
-	//     for any other.
+	//     collection its connection lists (the fetch's targets), and the node
+	//     itself refuses a request for any other before sending anything.
+	//     The credential is fetched inside each request and the client built
+	//     from it lives for that request only (IInstance.py).
 	//
 	"credentials": {
 		"type": "qdrant",

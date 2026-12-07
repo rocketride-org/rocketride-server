@@ -23,16 +23,30 @@
 # SOFTWARE.
 # =============================================================================
 
-"""Unit tests for tool_oura pure helpers (no network)."""
+"""
+Unit tests for tool_oura (no network).
+
+The node's token is its Oura connection's, fetched inside a request with
+``self.server.credentials('oura')`` and kept, as the client built from it, in
+the binding's store (``self.binding``). Both of those are the engine half of
+the credential call, not landed yet: the tests of that path are written
+against their fixed names and skipped with the reason below. Everything else
+(the client built from the fields, the calls on it, the tools) runs today.
+"""
 
 from __future__ import annotations
 
+import json
 import sys
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import httpx
 import pytest
+
+#: Why the tests of the fetch-and-keep path are skipped until the engine half lands
+NEEDS_SURFACE = 'needs rocketlib credentials()/FakeBinding (credential call engine half, not landed)'
 
 # ---------------------------------------------------------------------------
 # Bootstrap: when run under a bare interpreter that lacks the engine runtime,
@@ -58,38 +72,9 @@ def _build_import_stubs():
 
     Importing ``nodes.tool_oura.oura_client`` first imports the ``nodes`` and
     ``nodes.tool_oura`` packages, whose __init__ modules pull in the engine
-    runtime (depends, rocketlib, ai.common) — stub all of it.
+    runtime (depends, rocketlib, ai.common) — stub all of it. httpx is real:
+    the client is built and its errors are raised as httpx's own.
     """
-    requests = MagicMock()
-    # Use real exception classes so oura_client's except clauses (which
-    # reference these) can actually catch them under the stub.
-    requests.Timeout = TimeoutError
-    requests.ConnectionError = ConnectionError
-    requests.RequestException = Exception
-
-    class _HTTPError(Exception):
-        """Stand-in for requests.HTTPError, which carries the failed response."""
-
-        def __init__(self, *args, response=None):
-            super().__init__(*args)
-            self.response = response
-
-    requests.HTTPError = _HTTPError
-
-    # oura_client compares against named HTTP status codes per repo convention
-    # (from requests.status_codes import codes); mirror the real values here.
-    class _Codes:
-        unauthorized = 401
-        forbidden = 403
-        not_found = 404
-        unprocessable_entity = 422
-        upgrade_required = 426
-        too_many_requests = 429
-
-    status_codes = MagicMock()
-    status_codes.codes = _Codes
-    requests.status_codes = status_codes
-
     # The real base: its ``config`` property resolves self.glb.connConfig against the engine's
     # schema for tool_oura (rocketlib.filters is never stubbed); the stub stands in for the rest.
     from rocketlib.filters import IGlobalBase
@@ -116,8 +101,6 @@ def _build_import_stubs():
     ai_common_utils.get_with_retry = MagicMock(side_effect=AssertionError('get_with_retry must be patched in tests'))
 
     return {
-        'requests': requests,
-        'requests.status_codes': status_codes,
         'rocketlib': rocketlib,
         'depends': depends,
         'ai': MagicMock(),
@@ -328,7 +311,7 @@ def _resp(status, payload=None, text='', headers=None):
     resp = MagicMock()
     resp.status_code = status
     resp.text = text
-    resp.reason = 'reason'
+    resp.reason_phrase = 'reason'
     resp.headers = headers or {}
     if payload is None:
         resp.json.side_effect = ValueError('no json')
@@ -412,47 +395,163 @@ def test_date_helpers_reject_non_iso_types():
 
 
 # ---------------------------------------------------------------------------
-# IGlobal token: the node config only (a ${ROCKETRIDE_OURA_TOKEN} reference per call)
+# The declaration: the connection is the only way; the token field is dropped
+# ---------------------------------------------------------------------------
+
+_SERVICES = _NODES_SRC / 'nodes' / 'tool_oura' / 'services.json'
+
+
+def _service() -> dict:
+    """The node's services.json, its JSONC comments dropped as the engine drops them."""
+    import importlib.util as _util
+
+    spec = _util.spec_from_file_location('_lint_for_oura', _NODES_SRC.parents[1] / 'scripts' / 'lint-node-code.py')
+    lint = _util.module_from_spec(spec)
+    spec.loader.exec_module(lint)
+    return json.loads(lint.strip_jsonc(_SERVICES.read_text(encoding='utf-8')))
+
+
+def test_the_node_declares_an_oura_connection_with_no_when_and_holds_no_token():
+    service = _service()
+
+    assert service['credentials'] == {'type': 'oura'}
+    assert service['properties'] == ['type']
+    assert 'token' not in json.dumps(service.get('propertyDefinitions', {}))
+    # No env default anywhere in the definition (its comments may still name the retired variable)
+    assert 'ROCKETRIDE_OURA_TOKEN' not in json.dumps(service)
+
+
+def test_an_old_pipes_token_is_dropped_with_one_secret_notice():
+    legacy = _service()['legacy']
+
+    assert legacy['dropped'] == ['token']
+    assert legacy['warn'] == [
+        {
+            'key': 'token',
+            'secret': True,
+            'message': "this component's Access Token is no longer kept in the pipeline: "
+            'choose a connection in its credentials',
+        }
+    ]
+    assert 'token' not in legacy['profiles']['default']
+
+
+# ---------------------------------------------------------------------------
+# IGlobal: nothing credentialed
 # ---------------------------------------------------------------------------
 
 
-def _begin(conn_config):
-    """Start the node's IGlobal on a stored config; ``self.config`` resolves it through the engine's schema."""
+def test_begin_global_loads_dependencies_and_holds_no_token():
+    calls = []
     glb = glb_mod.IGlobal.__new__(glb_mod.IGlobal)
-    glb.glb = MagicMock(logicalType='tool_oura', connConfig=conn_config)
     depends_stub = MagicMock()
-    depends_stub.load_depends = lambda *a, **kw: None
+    depends_stub.load_depends = lambda *a, **kw: calls.append(a)
+
     with patch.dict(sys.modules, {'depends': depends_stub}):
         glb.beginGlobal()
-    return glb
+
+    assert len(calls) == 1
+    assert 'token' not in vars(glb) and not hasattr(glb_mod.IGlobal, 'token')
 
 
-def test_begin_global_reads_and_strips_the_configured_token():
-    with patch.dict('os.environ', {'ROCKETRIDE_OURA_TOKEN': 'env-token'}):
-        assert _begin({'token': '  cfg-token  '}).token == 'cfg-token'
+# ---------------------------------------------------------------------------
+# build_client: the request's client from the connection's fields
+# ---------------------------------------------------------------------------
 
 
-def test_begin_global_has_no_process_env_fallback():
-    from rocketlib.config import ConfigError
+def test_build_client_carries_the_token_as_bearer_on_the_v2_base():
+    client = mod.build_client({'token': '  tok-1  '})
+    try:
+        assert isinstance(client, httpx.Client)
+        assert client.headers['Authorization'] == 'Bearer tok-1'
+        assert client.headers['Accept'] == 'application/json'
+        assert str(client.base_url) == 'https://api.ouraring.com/v2/'
+        assert client.timeout.read == mod.DEFAULT_TIMEOUT
+        # A path joins under /v2, never replaces it
+        assert str(client.build_request('GET', '/usercollection/daily_sleep').url) == (
+            'https://api.ouraring.com/v2/usercollection/daily_sleep'
+        )
+    finally:
+        client.close()
 
-    with patch.dict('os.environ', {'ROCKETRIDE_OURA_TOKEN': 'env-token'}):
-        with pytest.raises(ConfigError, match='"token" is required'):
-            _begin({})
+
+@pytest.mark.parametrize('fields', [{}, {'token': ''}, {'token': '   '}, {'token': None}])
+def test_build_client_refuses_a_connection_with_no_token(fields):
+    with pytest.raises(ValueError, match='The Oura connection has no access token'):
+        mod.build_client(fields)
 
 
-def test_begin_global_rejects_a_whitespace_only_token():
-    with pytest.raises(Exception, match='token is required'):
-        _begin({'token': '   '})
+# ---------------------------------------------------------------------------
+# IInstance: the fetch-and-keep path (the engine half's surface)
+# ---------------------------------------------------------------------------
+
+
+def _bound_instance():
+    """An instance on a FakeBinding, with FakeCredentials answering its fetch: ``(instance, binding, fake)``."""
+    from rocketlib.testing import FakeBinding
+
+    from ai.modules.task.credential_testing import FakeCredentials
+
+    inst = inst_mod.IInstance.__new__(inst_mod.IInstance)
+    binding = FakeBinding(inst)
+    fake = FakeCredentials({'oura': {'token': 'tok-1'}})
+    return inst, binding, fake
+
+
+@pytest.mark.skip(reason=NEEDS_SURFACE)
+def test_a_request_fetches_once_and_keeps_only_the_client_in_its_binding():
+    inst, binding, fake = _bound_instance()
+    with fake:
+        first = inst._client()
+        second = inst._client()
+
+    assert first is second and binding.get('client') is first
+    assert first.headers['Authorization'] == 'Bearer tok-1'
+    assert [call['type'] for call in fake.calls] == ['oura']
+    # Nothing on the instance holds the client or the credential: only the binding's store does
+    assert all(value is not first for value in vars(inst).values())
+    assert 'tok-1' not in repr(vars(inst))
+
+
+@pytest.mark.skip(reason=NEEDS_SURFACE)
+def test_the_binding_closes_the_client_at_its_end_and_refuses_use_after():
+    inst, binding, fake = _bound_instance()
+    with fake:
+        client = inst._client()
+
+    binding.end()
+
+    assert client.is_closed
+    with pytest.raises(Exception):
+        inst._client()
+
+
+@pytest.mark.skip(reason=NEEDS_SURFACE)
+def test_a_refused_fetch_fails_the_tool_call_with_its_code():
+    from rocketlib.testing import FakeBinding
+
+    from ai.modules.task.credential_testing import FakeCredentials
+
+    inst = inst_mod.IInstance.__new__(inst_mod.IInstance)
+    FakeBinding(inst)
+    with FakeCredentials(refusals={'oura': 'keyring_unavailable'}):
+        with pytest.raises(Exception) as refused:
+            inst.personal_info({})
+    assert refused.value.code == 'keyring_unavailable'
 
 
 # ---------------------------------------------------------------------------
 # IInstance next_token short-circuit
 # ---------------------------------------------------------------------------
 
+#: The client a tool call's helpers receive; the fetch-and-keep path that builds it is tested above
+_CLIENT = object()
+
 
 def _make_instance():
+    """An instance whose request client is given: the tools' own logic, without the binding path."""
     inst = inst_mod.IInstance.__new__(inst_mod.IInstance)
-    inst.IGlobal = type('FakeGlobal', (), {'token': 'tok'})()
+    inst._client = lambda: _CLIENT
     return inst
 
 
@@ -680,61 +779,71 @@ def test_escape_hatches_exclude_ring_battery_level():
 def test_call_returns_parsed_json_on_success():
     """A successful response is parsed and handed back to the caller."""
     with patch.object(mod, 'get_with_retry', return_value=_resp(200, {'data': [{'id': '1'}]})):
-        assert mod.call('tok', '/usercollection/daily_sleep') == {'data': [{'id': '1'}]}
+        assert mod.call(_CLIENT, '/usercollection/daily_sleep') == {'data': [{'id': '1'}]}
 
 
-def test_call_sends_bearer_token_and_drops_none_params():
-    """The bearer header is set and None-valued params are stripped."""
+def test_call_goes_through_the_requests_client_and_drops_none_params():
+    """The request's client carries the bearer header; the call names no token and strips None params."""
     fake = MagicMock(return_value=_resp(200, {}))
     with patch.object(mod, 'get_with_retry', fake):
-        mod.call('tok', '/usercollection/daily_sleep', params={'start_date': '2026-07-01', 'next_token': None})
+        mod.call(_CLIENT, '/usercollection/daily_sleep', params={'start_date': '2026-07-01', 'next_token': None})
+    assert fake.call_args.args == ('/usercollection/daily_sleep',)
     kwargs = fake.call_args.kwargs
-    assert kwargs['headers']['Authorization'] == 'Bearer tok'
+    assert kwargs['client'] is _CLIENT
+    assert 'headers' not in kwargs
     assert kwargs['params'] == {'start_date': '2026-07-01'}
 
 
 def test_call_maps_http_error_through_map_error():
     """A non-retryable status still yields the status-specific message."""
-    err = mod.requests.HTTPError('401', response=_resp(401, {'detail': 'invalid token'}))
+    err = httpx.HTTPStatusError('401', request=MagicMock(), response=_resp(401, {'detail': 'invalid token'}))
     with patch.object(mod, 'get_with_retry', side_effect=err):
         with pytest.raises(ValueError, match='authentication failed'):
-            mod.call('tok', '/usercollection/daily_sleep')
+            mod.call(_CLIENT, '/usercollection/daily_sleep')
 
 
 def test_call_timeout_survives_retry_as_timeout_message():
     """A timeout that outlives the retry policy is reported as a timeout."""
-    with patch.object(mod, 'get_with_retry', side_effect=mod.requests.Timeout()):
+    with patch.object(mod, 'get_with_retry', side_effect=httpx.ReadTimeout('slow')):
         with pytest.raises(ValueError, match='timed out'):
-            mod.call('tok', '/usercollection/daily_sleep')
+            mod.call(_CLIENT, '/usercollection/daily_sleep')
 
 
 def test_call_connection_error_survives_retry_as_request_failed():
     """A connection error that outlives the retry policy is reported clearly."""
-    with patch.object(mod, 'get_with_retry', side_effect=mod.requests.ConnectionError('boom')):
+    with patch.object(mod, 'get_with_retry', side_effect=httpx.ConnectError('boom')):
         with pytest.raises(ValueError, match='request failed'):
-            mod.call('tok', '/usercollection/daily_sleep')
+            mod.call(_CLIENT, '/usercollection/daily_sleep')
 
 
 def test_call_non_json_success_body_raises():
     """A 2xx with an unparseable body is reported instead of returned raw."""
     with patch.object(mod, 'get_with_retry', return_value=_resp(200)):
         with pytest.raises(ValueError, match='non-JSON'):
-            mod.call('tok', '/usercollection/daily_sleep')
+            mod.call(_CLIENT, '/usercollection/daily_sleep')
 
 
-# ---------------------------------------------------------------------------
-# IGlobal.beginGlobal
-# ---------------------------------------------------------------------------
+def test_a_call_reaches_oura_with_the_clients_bearer_header_through_the_shared_retry():
+    """End to end on a stand-in transport: the request leaves on /v2 with the client's header and no other token."""
+    utils = pytest.importorskip('ai.common.utils')
+    seen = []
 
+    def handler(request):
+        seen.append(request)
+        return httpx.Response(200, json={'data': []})
 
-def test_begin_global_installs_depends_before_reading_the_token():
-    """The node imports `depends` lazily in beginGlobal; the bootstrap stubs were removed after import."""
-    calls = []
-    glb = glb_mod.IGlobal.__new__(glb_mod.IGlobal)
-    glb.glb = MagicMock(logicalType='tool_oura', connConfig={'token': 'cfg-token'})
-    depends_stub = MagicMock()
-    depends_stub.load_depends = lambda *a, **kw: calls.append(a)
+    client = httpx.Client(
+        base_url=mod.BASE_URL,
+        headers={'Authorization': 'Bearer tok-1', 'Accept': 'application/json'},
+        transport=httpx.MockTransport(handler),
+    )
+    try:
+        # The real shared retry (the module may have imported a stand-in under a bare interpreter)
+        with patch.object(mod, 'get_with_retry', utils.get_with_retry):
+            assert mod.call(client, '/usercollection/daily_sleep', params={'start_date': '2026-07-01'}) == {'data': []}
+    finally:
+        client.close()
 
-    with patch.dict(sys.modules, {'depends': depends_stub}):
-        glb.beginGlobal()
-    assert len(calls) == 1 and glb.token == 'cfg-token'
+    (request,) = seen
+    assert str(request.url) == 'https://api.ouraring.com/v2/usercollection/daily_sleep?start_date=2026-07-01'
+    assert request.headers['authorization'] == 'Bearer tok-1'

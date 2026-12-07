@@ -36,14 +36,12 @@ except ImportError:
     import sys
     import types
 
-    import requests
-
     _ai_utils = types.ModuleType('ai.common.utils')
     _ai_common = types.ModuleType('ai.common')
     _ai = types.ModuleType('ai')
 
-    def _get_with_retry(url, **kwargs):
-        resp = requests.get(url, **kwargs)
+    def _get_with_retry(url, *, client, params=None, timeout=None, **kwargs):
+        resp = client.get(url, params=params, timeout=timeout)
         resp.raise_for_status()
         return resp
 
@@ -71,6 +69,9 @@ merge_daily_summary = _client.merge_daily_summary
 
 TOKEN = os.getenv('OURA_TOKEN', '')
 
+# The client a request builds from its connection's token, here from the environment's
+CLIENT = _client.build_client({'token': TOKEN}) if TOKEN else None
+
 pytestmark = pytest.mark.skipif(not TOKEN, reason='OURA_TOKEN must be set')
 
 
@@ -92,14 +93,14 @@ def _skip_if_scope_missing(exc: ValueError) -> None:
 class TestProfile:
     def test_personal_info(self):
         try:
-            data = call(TOKEN, '/usercollection/personal_info')
+            data = call(CLIENT, '/usercollection/personal_info')
         except ValueError as exc:
             _skip_if_scope_missing(exc)
         assert 'id' in data
 
     def test_ring_configuration(self):
         try:
-            result = fetch_collection(TOKEN, 'ring_configuration')
+            result = fetch_collection(CLIENT, 'ring_configuration')
         except ValueError as exc:
             _skip_if_scope_missing(exc)
         assert isinstance(result['data'], list)
@@ -112,7 +113,7 @@ class TestDailyCollections:
     )
     def test_daily_collection_shape(self, collection):
         try:
-            result = fetch_collection(TOKEN, collection, params=_last_week())
+            result = fetch_collection(CLIENT, collection, params=_last_week())
         except ValueError as exc:
             _skip_if_scope_missing(exc)
         assert isinstance(result['data'], list)
@@ -123,7 +124,7 @@ class TestDailyCollections:
         params = _last_week()
         try:
             collections = {
-                name: fetch_collection(TOKEN, name, params=params)['data']
+                name: fetch_collection(CLIENT, name, params=params)['data']
                 for name in ('daily_sleep', 'daily_readiness', 'daily_activity', 'daily_stress')
             }
         except ValueError as exc:
@@ -136,7 +137,7 @@ class TestDailyCollections:
 class TestDetailedCollections:
     def test_sleep_periods(self):
         try:
-            result = fetch_collection(TOKEN, 'sleep', params=_last_week())
+            result = fetch_collection(CLIENT, 'sleep', params=_last_week())
         except ValueError as exc:
             _skip_if_scope_missing(exc)
         assert isinstance(result['data'], list)
@@ -146,7 +147,7 @@ class TestDetailedCollections:
         start = end - timedelta(hours=6)
         try:
             result = fetch_collection(
-                TOKEN,
+                CLIENT,
                 'heartrate',
                 params={'start_datetime': start.isoformat(), 'end_datetime': end.isoformat()},
                 max_pages=1,
@@ -157,7 +158,7 @@ class TestDetailedCollections:
 
     def test_workouts(self):
         try:
-            result = fetch_collection(TOKEN, 'workout', params=_last_week())
+            result = fetch_collection(CLIENT, 'workout', params=_last_week())
         except ValueError as exc:
             _skip_if_scope_missing(exc)
         assert isinstance(result['data'], list)
@@ -165,7 +166,7 @@ class TestDetailedCollections:
     def test_vo2_max(self):
         # Covers the one collection whose API name (vO2_max) has unusual casing.
         try:
-            result = fetch_collection(TOKEN, 'vO2_max', params=_last_week())
+            result = fetch_collection(CLIENT, 'vO2_max', params=_last_week())
         except ValueError as exc:
             _skip_if_scope_missing(exc)
         assert isinstance(result['data'], list)
@@ -175,7 +176,7 @@ class TestDetailedCollections:
         start = end - timedelta(days=3)
         try:
             result = fetch_collection(
-                TOKEN,
+                CLIENT,
                 'ring_battery_level',
                 params={'start_datetime': start.isoformat(), 'end_datetime': end.isoformat()},
                 max_pages=1,
@@ -191,7 +192,7 @@ class TestDateHandling:
         end = datetime.now(timezone.utc).date() + timedelta(days=1)
         try:
             result = fetch_collection(
-                TOKEN,
+                CLIENT,
                 'daily_sleep',
                 params={'start_date': (end - timedelta(days=2)).isoformat(), 'end_date': end.isoformat()},
             )
@@ -203,4 +204,4 @@ class TestDateHandling:
 class TestErrors:
     def test_bad_token_maps_to_auth_error(self):
         with pytest.raises(ValueError, match='authentication failed'):
-            call('not-a-real-token', '/usercollection/personal_info')
+            call(_client.build_client({'token': 'not-a-real-token'}), '/usercollection/personal_info')

@@ -50,22 +50,20 @@ Date-range tools accept `start_date` / `end_date` (ISO `YYYY-MM-DD`); when omitt
 
 ## Configuration
 
-Set the access token and leave the rest of the behavior to the agent's tool
-calls. This is a tool-only node with no data lanes, so bind it to an agent
-rather than wiring it into a data-flow branch.
-
-### Access Token
-
-Supply an Oura API bearer token in the secure field, typically as a
-`${ROCKETRIDE_OURA_TOKEN}` reference resolved per call. A missing token
-prevents the node from starting, while an expired or insufficiently scoped
-token produces a descriptive tool error.
+The node has no settings of its own: choose its Oura connection (see
+Authentication) and leave the rest of the behavior to the agent's tool calls.
+This is a tool-only node with no data lanes, so bind it to an agent rather
+than wiring it into a data-flow branch.
 
 ---
 
 ## Authentication
 
-The token comes only from the node config's `token` field, usually as a `${ROCKETRIDE_OURA_TOKEN}` reference resolved per call. The node does not read the engine host's environment: a pipeline that left the field empty and relied on `ROCKETRIDE_OURA_TOKEN` being set on the host must now put the `${ROCKETRIDE_OURA_TOKEN}` reference in the field.
+The node reaches Oura through an **Oura connection**, and that is the only way: the node's configuration holds no token. A connection holds one field, the **Access token**, kept encrypted in the server's keyring. Connections are added under **Settings › Agent Connections**; each level (a person, a team, the workspace) chooses one for the node, and a run uses the person's own choice, else their home team's, else the workspace's. A run with no connection chosen for the node does not start, and the refusal names the node.
+
+The node fetches the token inside each request, at the request's first tool call, builds that request's HTTP client with it and keeps the client only for that request: it is closed when the request ends. Nothing holding the token is kept between requests.
+
+A pipeline saved before the connection existed may still carry the node's old **Access Token** field (`token`, usually a `${ROCKETRIDE_OURA_TOKEN}` reference). That field is dropped when the pipeline loads, with the notice "this component's Access Token is no longer kept in the pipeline: choose a connection in its credentials"; the token it held is not read, and the `ROCKETRIDE_OURA_TOKEN` variable is no longer used. Create an Oura connection with the token and choose it for the node.
 
 The node sends the token as a standard `Authorization: Bearer` header, so any valid Oura API v2 bearer token works. Oura deprecated personal access tokens in December 2025 (previously issued ones still work); new tokens come from the OAuth2 flow of a registered API application:
 
@@ -73,7 +71,7 @@ The node sends the token as a standard `Authorization: Bearer` header, so any va
 2. For quick personal use, run the implicit flow: open `https://cloud.ouraring.com/oauth/authorize?client_id=<CLIENT_ID>&redirect_uri=<REDIRECT_URI>&response_type=token` in a browser, approve, and copy the `access_token` from the redirect URL fragment. Implicit-flow tokens expire after ~30 days. **Omit the `scope` parameter** so the consent screen offers every scope enabled for your app — Oura's documented scope list (`email personal daily heartrate workout tag session spo2Daily`) is incomplete, and several of this node's tools need undocumented scopes (`ring_configuration`, `stress`, `heart_health`). A token minted with only the documented scopes gets `Oura scope not granted (401)` on ring configuration, battery level, stress, resilience, cardiovascular age, and VO2 max.
 3. For renewable tokens, use the authorization-code flow (`response_type=code`, then exchange at `https://api.ouraring.com/oauth/token` with the client secret) and rotate via the returned single-use `refresh_token`.
 
-If your pipeline only needs a subset of the data, you can still pass an explicit `scope` parameter to restrict the token. If the field is empty, the pipeline fails at startup with `tool_oura: token is required`.
+If your pipeline only needs a subset of the data, you can still pass an explicit `scope` parameter to restrict the token. The connection never refreshes a token: when it expires, save the new one in the connection.
 
 ---
 
@@ -102,13 +100,11 @@ Oura HTTP errors are mapped to descriptive failures the agent can act on:
 
 ## Schema
 
-| Field | Type | Description | Default |
-|---|---|---|---|
-| `oura.token` | `string` | **Access Token**<br/>Oura API bearer token: an OAuth2 access token from a registered app at cloud.ouraring.com (personal access tokens were deprecated in Dec 2025; previously issued ones still work). Grants read-only access to the token owner's data. Falls back to the ROCKETRIDE_OURA_TOKEN environment variable when empty. | `""` |
+_No configuration fields._
 
 ## Dependencies
 
-- `requests`
+- `httpx`
 
 ## Source
 

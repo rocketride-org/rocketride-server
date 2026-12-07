@@ -96,20 +96,24 @@ class Store(DocumentStoreBase):
     similarity: str = 'Cosine'
     threshold_search: float = 0.0
     client: QdrantClient | None = None
+    # The collection's entry in the control's facts cache (connection.FactsView), or None: no cache
+    facts: Any = None
 
-    def __init__(self, provider: str, config: Mapping, bag: Dict[str, Any], client: QdrantClient):
+    def __init__(self, provider: str, config: Mapping, bag: Dict[str, Any], client: QdrantClient, facts: Any = None):
         """
         Initialize the qdrant vector store.
 
-        The store holds no address and no key: the client is the control's,
-        built by ``IGlobal.beginGlobal`` from the node's connection and aimed
-        at the egress proxy, and shared by every store the control opens.
+        The store holds no address and no key: the client is the request's,
+        built by ``IInstance._store`` from the credential the request fetched,
+        and kept with this store in the binding's store until the request ends.
 
         Args:
             provider: The node's logical type.
-            config: The resolved node config (defaults applied).
+            config: The call's resolved settings (defaults applied).
             bag: The endpoint's shared bag.
-            client: The control's Qdrant client; closed by the IGlobal, never here.
+            client: The request's Qdrant client; the engine closes it at the request's end, never here.
+            facts: The collection's entry in the control's facts cache (``connection.FactsView``), or None
+                to probe the collection on every check.
         """
         # Init the base
         super().__init__(provider, config, bag)
@@ -118,17 +122,43 @@ class Store(DocumentStoreBase):
         self.collection = config['collection']
         self.threshold_search = config['score']
         self.client = client
+        self.facts = facts
         return
 
     def __del__(self):
         """
-        Let go of the control's client; the IGlobal closes it.
+        Let go of the request's client; the engine closes it.
         """
         # Deinit everything we did
         self.collection = ''
         self.renderChunkSize = 0
         self.similarity = 'Cosine'
         self.client = None
+        self.facts = None
+
+    def _checkCollectionExists(self) -> bool:
+        """
+        Check the collection, from the control's facts cache when a recent request already found it.
+
+        A fresh entry stands for both probes the base makes (the collection
+        exists, and its control row's vector size and model); without one the
+        base probes, and a collection it finds is recorded for the next
+        request. Only a collection that exists is recorded: a missing one is
+        probed again, so a collection created meanwhile is seen at once.
+
+        Returns:
+            True if the collection exists (and its control row is intact).
+        """
+        if self.facts is not None:
+            known = self.facts.get()
+            if known is not None:
+                self.vectorSize = known.vector_size
+                self.modelName = known.model_name
+                return True
+        exists = super()._checkCollectionExists()
+        if exists and self.facts is not None:
+            self.facts.put(vector_size=self.vectorSize, model_name=self.modelName, distance=self.similarity)
+        return exists
 
     def _doesCollectionExist(self) -> bool:
         """

@@ -31,10 +31,18 @@ tools: daily sleep / readiness / activity / stress / resilience scores,
 detailed sleep periods, heart rate, SpO2, workouts, sessions, tags, VO2 max,
 cardiovascular age, rest mode, sleep-time recommendations, ring configuration,
 ring battery level, and personal info — plus a cross-collection daily summary.
+
+The access token is the node's Oura connection's. A tool call runs inside a
+request (a binding); its first call fetches the credential
+(``self.server.credentials('oura')``), builds the request's client from it
+and keeps the client in the binding's store (``self.binding.keep``), never on
+``self`` or the IGlobal. Later calls of the request read it back; the engine
+closes it when the request ends.
 """
 
 from __future__ import annotations
 
+import threading
 from datetime import datetime, timezone
 from urllib.parse import quote
 
@@ -44,6 +52,7 @@ from ai.common.utils import normalize_tool_input, require_str
 
 from .oura_client import (
     COLLECTIONS,
+    build_client,
     call,
     compact_document,
     compact_result,
@@ -53,6 +62,12 @@ from .oura_client import (
     resolve_datetime_range,
 )
 from .IGlobal import IGlobal
+
+# The credential type the node declares (services.json "credentials")
+CREDENTIAL_TYPE = 'oura'
+
+# The name the request's client is kept under in the binding's store
+CLIENT = 'client'
 
 # ---------------------------------------------------------------------------
 # Shared parameter descriptions
@@ -137,8 +152,33 @@ class IInstance(IInstanceBase):
     # Helpers
     # -----------------------------------------------------------------------
 
-    def _token(self) -> str:
-        return self.IGlobal.token
+    def _client(self):
+        """
+        Return this request's Oura client, fetching the credential and building it at the request's first call.
+
+        The client is kept in the binding's store, which the engine clears at
+        the request's end (closing the client); the engine memoises the fetch
+        per binding, so it is one real fetch per request.
+
+        Returns:
+            The request's ``httpx.Client``, its bearer header set.
+
+        Raises:
+            Exception: The fetch was refused (its ``.code`` says why), or the connection holds no token.
+        """
+        client = self.binding.get(CLIENT)
+        if client is not None:
+            return client
+
+        # One build per request, even when two tool calls of it arrive together. The lock holds no
+        # credential and lives with the instance, which is per binding
+        with self.__dict__.setdefault('_build_lock', threading.Lock()):
+            client = self.binding.get(CLIENT)
+            if client is None:
+                creds = self.server.credentials(CREDENTIAL_TYPE)
+                client = build_client(creds.fields)
+                self.binding.keep(CLIENT, client)
+        return client
 
     def _fetch_range(self, collection: str, args: dict, *, default_days: int = 7) -> dict:
         """Fetch a date-filtered collection and return a compact result envelope."""
@@ -146,14 +186,14 @@ class IInstance(IInstanceBase):
         if next_token:
             # Oura ignores date filters on continuation requests, so skip date
             # resolution entirely — a malformed range must not block pagination.
-            result = fetch_collection(self._token(), collection, next_token=next_token)
+            result = fetch_collection(self._client(), collection, next_token=next_token)
             compacted = compact_result(result, include_detail=bool(args.get('include_detail')))
             compacted['query'] = {'collection': collection, 'continued_from_next_token': True}
             return compacted
 
         start, end = resolve_date_range(args, default_days=default_days)
         result = fetch_collection(
-            self._token(),
+            self._client(),
             collection,
             params={'start_date': start, 'end_date': end},
         )
@@ -175,13 +215,13 @@ class IInstance(IInstanceBase):
         if next_token:
             # Oura ignores datetime filters on continuation requests, so skip
             # resolution entirely — a malformed range must not block pagination.
-            result = fetch_collection(self._token(), collection, next_token=next_token)
+            result = fetch_collection(self._client(), collection, next_token=next_token)
             result['query'] = {'collection': collection, 'continued_from_next_token': True}
             return result
 
         start, end = resolve_datetime_range(args, default_hours=default_hours)
         result = fetch_collection(
-            self._token(),
+            self._client(),
             collection,
             params={'start_datetime': start, 'end_datetime': end},
         )
@@ -198,7 +238,7 @@ class IInstance(IInstanceBase):
     )
     def personal_info(self, args):
         args = normalize_tool_input(args, tool_name='tool_oura')
-        return call(self._token(), '/usercollection/personal_info')
+        return call(self._client(), '/usercollection/personal_info')
 
     @tool_function(
         input_schema={
@@ -210,7 +250,7 @@ class IInstance(IInstanceBase):
     def ring_configuration(self, args):
         args = normalize_tool_input(args, tool_name='tool_oura')
         next_token = args.get('next_token') or None
-        result = fetch_collection(self._token(), 'ring_configuration', next_token=next_token)
+        result = fetch_collection(self._client(), 'ring_configuration', next_token=next_token)
         # Same response contract as _fetch_range so agents see a uniform shape.
         if next_token:
             result['query'] = {'collection': 'ring_configuration', 'continued_from_next_token': True}
@@ -262,7 +302,7 @@ class IInstance(IInstanceBase):
         scope_errors = []
         for name in names:
             try:
-                result = fetch_collection(self._token(), name, params=params)
+                result = fetch_collection(self._client(), name, params=params)
             except ValueError as exc:
                 # A token may legitimately lack one collection's scope; a partial
                 # summary is far more useful to the agent than a wholesale failure.
@@ -529,5 +569,5 @@ class IInstance(IInstanceBase):
             )
         # URL-escape the ID so a value containing '/' or '..' cannot reach a
         # different endpoint on the host (path traversal within the API).
-        doc = call(self._token(), f'/usercollection/{collection}/{quote(document_id, safe="")}')
+        doc = call(self._client(), f'/usercollection/{collection}/{quote(document_id, safe="")}')
         return compact_document(doc, include_detail=bool(args.get('include_detail')))

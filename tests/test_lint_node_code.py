@@ -2058,6 +2058,171 @@ def test_a_node_imported_by_name_from_nodes_is_another_nodes_code(tmp_path):
 
 
 # =============================================================================
+# credential-scope / credential-hold (credential call design §7.2)
+# =============================================================================
+
+
+def _credential_findings(node: Path) -> list:
+    """``(rule, source line)`` of each credential finding, the line stripped."""
+    out = []
+    for f in LINT.lint_node(node):
+        if f.rule.startswith('credential-'):
+            source = (node.parent / f.path).read_text(encoding='utf-8').splitlines()[f.line - 1].strip()
+            out.append((f.rule, source))
+    return out
+
+
+def test_a_fetch_in_open_kept_in_the_binding_is_clean(tmp_path):
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                from rocketlib import IInstanceBase
+
+                class IInstance(IInstanceBase):
+                    def open(self, entry):
+                        creds = self.server.credentials('qdrant', scopes=['collection'])
+                        client = Client(url=creds.fields['url'], api_key=creds.fields['apikey'])
+                        self.binding.keep('client', client)
+
+                    def process(self, entry):
+                        client = self.binding.get('client')
+                        client.upsert(entry)
+
+                    async def aopen(self, entry):
+                        creds = await self.server.credentials_async('qdrant')
+                        self.binding.keep('client', Client(creds.fields['url']))
+            """
+        },
+    )
+    assert _credential_findings(node) == []
+
+
+def test_a_fetch_in_an_iglobal_in_iglobal_py_or_at_module_level_is_refused(tmp_path):
+    node = write_node(
+        tmp_path,
+        {
+            'IGlobal.py': """
+                from rocketlib import IGlobalBase
+
+                def helper(server):
+                    return server.credentials('qdrant')
+
+                class IGlobal(IGlobalBase):
+                    def beginGlobal(self):
+                        creds = self.server.credentials('qdrant')
+            """,
+            'driver.py': """
+                from rocketlib import IGlobalBase, node_server
+
+                CREDS = node_server.credentials('qdrant')
+
+                class SharedGlobal(IGlobalBase):
+                    def start(self):
+                        self.server.credentials_async('qdrant')
+            """,
+        },
+    )
+    # Two files: their order is the file system's, so the findings are compared as a set
+    assert sorted(_credential_findings(node)) == sorted(
+        [
+            ('credential-scope', "return server.credentials('qdrant')"),
+            ('credential-scope', "creds = self.server.credentials('qdrant')"),
+            ('credential-scope', "CREDS = node_server.credentials('qdrant')"),
+            ('credential-scope', "self.server.credentials_async('qdrant')"),
+        ]
+    )
+
+
+def test_a_fetch_or_a_client_built_from_one_kept_on_self_or_a_module_global_is_refused(tmp_path):
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                from rocketlib import IInstanceBase
+
+                _CLIENT = None
+
+                class IInstance(IInstanceBase):
+                    def open(self, entry):
+                        global _CLIENT
+                        creds = self.server.credentials('qdrant')
+                        client = Client(creds.fields['url'])
+                        self.creds = creds
+                        self.client = client
+                        self.clients[entry.id] = client
+                        setattr(self, 'other', client)
+                        _CLIENT = client
+                        self.direct = self.server.credentials('qdrant')
+            """
+        },
+    )
+    assert _credential_findings(node) == [
+        ('credential-hold', 'self.creds = creds'),
+        ('credential-hold', 'self.client = client'),
+        ('credential-hold', 'self.clients[entry.id] = client'),
+        ('credential-hold', "setattr(self, 'other', client)"),
+        ('credential-hold', '_CLIENT = client'),
+        ('credential-hold', "self.direct = self.server.credentials('qdrant')"),
+    ]
+
+
+def test_an_endpoint_fetches_only_on_the_allow_list(tmp_path):
+    source = """
+        from rocketlib import IEndpointBase
+
+        class IEndpoint(IEndpointBase):
+            def scan(self):
+                creds = self.server.credentials('telegram')
+                self.bot = Bot(creds.fields['token'])
+    """
+    refused = write_node(tmp_path, {'IEndpoint.py': source})
+    assert _credential_findings(refused) == [
+        ('credential-scope', "creds = self.server.credentials('telegram')"),
+        ('credential-hold', "self.bot = Bot(creds.fields['token'])"),
+    ]
+
+    # telegram is listed: its listener fetches as the pipe's owner and holds it for its life
+    listed = tmp_path / 'listed' / 'telegram'
+    listed.mkdir(parents=True)
+    (listed / 'IEndpoint.py').write_text(textwrap.dedent(source), encoding='utf-8')
+    assert _credential_findings(listed) == []
+
+
+def test_a_cpp_fetch_outside_an_instance_or_begin_endpoint_is_refused(tmp_path):
+    node = tmp_path / 'cpp_node'
+    (node / 'src').mkdir(parents=True)
+    (node / 'src' / 'blob.cpp').write_text(
+        textwrap.dedent(
+            """
+            Error IFilterInstance::open(Entry &object) noexcept {
+                auto creds = credentials("azure_blob", {"container"});
+                return {};
+            }
+
+            Error IFilterEndpoint::beginEndpoint(OPEN_MODE openMode) noexcept {
+                auto creds = credentials("azure_blob");
+                return {};
+            }
+
+            Error IFilterGlobal::beginFilterGlobal() noexcept {
+                // credentials("azure_blob") in a comment is no call
+                auto creds = credentials("azure_blob");
+                auto old = egress::nodeCredential(config);
+                return {};
+            }
+            """
+        ),
+        encoding='utf-8',
+    )
+    findings = LINT.lint_node(node)
+    assert [(f.rule, f.line) for f in findings] == [('credential-scope', 14)]
+    assert 'IFilterGlobal::beginFilterGlobal' in findings[0].message
+    # A C++-only node is a node of the catalog too
+    assert node in LINT.node_dirs(tmp_path)
+
+
+# =============================================================================
 # The catalog
 # =============================================================================
 

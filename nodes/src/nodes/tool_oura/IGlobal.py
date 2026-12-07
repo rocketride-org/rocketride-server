@@ -24,9 +24,10 @@
 """
 Oura tool node - global (shared) state.
 
-Reads the Oura API bearer token (an OAuth2 access token, or a legacy personal
-access token issued before their Dec 2025 deprecation) from the resolved node
-config.
+Holds nothing of the token: the node's access token is its Oura connection's,
+fetched inside each request by the instance (IInstance.py), which keeps the
+client built from it for that request only. The control only loads the
+node's dependencies.
 """
 
 from __future__ import annotations
@@ -35,29 +36,10 @@ from rocketlib import IGlobalBase
 
 
 class IGlobal(IGlobalBase):
-    """Global state for tool_oura."""
-
-    token: str = ''
+    """Global state for tool_oura: none credentialed."""
 
     def beginGlobal(self) -> None:
-        """Read the token and install dependencies for execution mode.
-
-        Raises:
-            Exception: If the token is blank after stripping, so the pipeline
-                fails early with a node-specific message.
-        """
+        """Install dependencies for execution mode. No credential is fetched here."""
         from depends import load_depends
 
         load_depends(__file__)
-
-        # The token reaches the node through its config (a ${ROCKETRIDE_OURA_TOKEN}
-        # reference resolved per call); there is no process-env fallback
-        self.token = str(self.config.token or '').strip()
-        if not self.token:
-            raise Exception(
-                'tool_oura: token is required (set it in the node config, a ${ROCKETRIDE_OURA_TOKEN} reference)'
-            )
-
-    def endGlobal(self) -> None:
-        """Release shared state."""
-        self.token = ''
