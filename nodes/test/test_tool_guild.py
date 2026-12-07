@@ -42,6 +42,7 @@ import importlib.util
 import json
 import sys
 import types
+from http.cookiejar import CookieJar
 from pathlib import Path
 
 import pytest
@@ -87,6 +88,23 @@ class _Codes:
     gateway_timeout = 504
 
 
+class _FakeSession:
+    """A `requests.Session` stand-in: its calls land on the fake module's record, with its Basic auth."""
+
+    def __init__(self, owner):
+        self._owner = owner
+        self.auth = None
+        self.trust_env = True
+        self.cookies = CookieJar()
+        self.closed = False
+
+    def request(self, method, url, **kwargs):
+        return self._owner.request(method, url, auth=self.auth, **kwargs)
+
+    def close(self):
+        self.closed = True
+
+
 class _FakeRequests(types.ModuleType):
     """Minimal `requests` stand-in with a real exception type."""
 
@@ -99,6 +117,9 @@ class _FakeRequests(types.ModuleType):
         self.responses = []
         self.raise_with = None
         self.status_codes = types.SimpleNamespace(codes=_Codes())
+
+    def Session(self):  # noqa: N802 - the name requests gives it
+        return _FakeSession(self)
 
     def request(self, method, url, **kwargs):
         self.calls.append({'method': method, 'url': url, **kwargs})
@@ -151,6 +172,11 @@ def _load_client():
 
 
 gc = _load_client()
+
+
+def _http(key_id='k', key_secret='s'):
+    """The caller's HTTP session, as beginGlobal opens it (on the fake requests)."""
+    return gc.open_http_session(key_id, key_secret)
 
 
 @pytest.fixture(autouse=True)
@@ -349,18 +375,18 @@ def test_event_list_unwraps_the_common_envelopes():
 def test_call_requires_both_halves_of_the_key():
     for kid, secret in (('', 's'), ('k', ''), ('', '')):
         with pytest.raises(ValueError, match='API key is required'):
-            gc.call('https://app.guild.ai', kid, secret, 'GET', '/api/sessions/x')
+            gc.call(_http(kid, secret), 'https://app.guild.ai', 'GET', '/api/sessions/x')
 
 
 def test_call_uses_http_basic_with_the_key_pair():
     gc._fake_requests.responses = [_FakeResponse(200, {'ok': True})]
-    gc.call('https://app.guild.ai', 'key-id', 'key-secret', 'GET', '/api/sessions/x')
+    gc.call(_http('key-id', 'key-secret'), 'https://app.guild.ai', 'GET', '/api/sessions/x')
     assert gc._fake_requests.calls[0]['auth'] == ('key-id', 'key-secret')
 
 
 def test_call_builds_the_url_without_a_double_slash():
     gc._fake_requests.responses = [_FakeResponse(200, {})]
-    gc.call('https://app.guild.ai/', 'k', 's', 'GET', '/api/sessions/x')
+    gc.call(_http(), 'https://app.guild.ai/', 'GET', '/api/sessions/x')
     assert gc._fake_requests.calls[0]['url'] == 'https://app.guild.ai/api/sessions/x'
 
 
@@ -368,7 +394,7 @@ def test_unauthorized_error_mentions_trigger_scoping():
     """401 is the failure users will hit most; the message must explain the likely cause."""
     gc._fake_requests.responses = [_FakeResponse(401, {})]
     with pytest.raises(RuntimeError, match='scoped to a specific trigger'):
-        gc.call('https://app.guild.ai', 'k', 's', 'GET', '/api/sessions/x')
+        gc.call(_http(), 'https://app.guild.ai', 'GET', '/api/sessions/x')
 
 
 def test_error_messages_never_echo_the_response_body():
@@ -379,7 +405,7 @@ def test_error_messages_never_echo_the_response_body():
     """
     gc._fake_requests.responses = [_FakeResponse(400, {'prompt': 'SECRET-PROMPT-TEXT'}, reason='Bad Request')]
     with pytest.raises(RuntimeError) as excinfo:
-        gc.call('https://app.guild.ai', 'k', 's', 'GET', '/api/sessions/x')
+        gc.call(_http(), 'https://app.guild.ai', 'GET', '/api/sessions/x')
     assert 'SECRET-PROMPT-TEXT' not in str(excinfo.value)
 
 
@@ -387,21 +413,21 @@ def test_a_post_is_never_retried():
     """Replaying a POST would start a second session and bill a second automation."""
     gc._fake_requests.raise_with = gc.requests.RequestException('boom')
     with pytest.raises(RuntimeError, match='request failed'):
-        gc.call('https://app.guild.ai', 'k', 's', 'POST', '/api/workspaces/o/w/sessions', body={})
+        gc.call(_http(), 'https://app.guild.ai', 'POST', '/api/workspaces/o/w/sessions', body={})
     assert len(gc._fake_requests.calls) == 1
 
 
 def test_a_failing_get_is_retried(monkeypatch):
     monkeypatch.setattr(gc.time, 'sleep', lambda _s: None)
     gc._fake_requests.responses = [_FakeResponse(503, {}), _FakeResponse(200, {'ok': True})]
-    result = gc.call('https://app.guild.ai', 'k', 's', 'GET', '/api/sessions/x')
+    result = gc.call(_http(), 'https://app.guild.ai', 'GET', '/api/sessions/x')
     assert result == {'ok': True}
     assert len(gc._fake_requests.calls) == 2
 
 
 def test_a_non_json_body_becomes_an_empty_dict():
     gc._fake_requests.responses = [_FakeResponse(200, ValueError('not json'))]
-    assert gc.call('https://app.guild.ai', 'k', 's', 'GET', '/api/sessions/x') == {}
+    assert gc.call(_http(), 'https://app.guild.ai', 'GET', '/api/sessions/x') == {}
 
 
 # ---------------------------------------------------------------------------
@@ -411,7 +437,7 @@ def test_a_non_json_body_becomes_an_empty_dict():
 
 def test_start_session_posts_the_documented_body():
     gc._fake_requests.responses = [_FakeResponse(200, {'id': 'sess-1'})]
-    gc.start_session('https://app.guild.ai', 'k', 's', 'acme', 'ws', 'hello there')
+    gc.start_session(_http(), 'https://app.guild.ai', 'acme', 'ws', 'hello there')
     call = gc._fake_requests.calls[0]
     assert call['method'] == 'POST'
     # Workspace is one path segment, owner~workspace (verified against live API).
@@ -423,26 +449,26 @@ def test_start_session_posts_the_documented_body():
 
 def test_start_session_sends_the_agent_only_when_configured():
     gc._fake_requests.responses = [_FakeResponse(200, {'id': 'sess-1'})]
-    gc.start_session('https://app.guild.ai', 'k', 's', 'acme', 'ws', 'hi', agent='triage-bot')
+    gc.start_session(_http(), 'https://app.guild.ai', 'acme', 'ws', 'hi', agent='triage-bot')
     assert gc._fake_requests.calls[0]['json']['agent'] == 'triage-bot'
 
 
 def test_start_session_passes_input_byte_exact():
     gc._fake_requests.responses = [_FakeResponse(200, {'id': 'sess-1'})]
     payload = '  Ünïcode\n\tand  spacing  '
-    gc.start_session('https://app.guild.ai', 'k', 's', 'acme', 'ws', payload)
+    gc.start_session(_http(), 'https://app.guild.ai', 'acme', 'ws', payload)
     assert gc._fake_requests.calls[0]['json']['agent_input']['text'] == payload
 
 
 def test_start_session_rejects_a_smuggled_workspace():
     with pytest.raises(ValueError, match='Invalid workspace'):
-        gc.start_session('https://app.guild.ai', 'k', 's', 'acme', '../../admin', 'hi')
+        gc.start_session(_http(), 'https://app.guild.ai', 'acme', '../../admin', 'hi')
 
 
 def test_events_request_overrides_guilds_truncating_default():
     """Guild defaults to 20 events, which would silently cut a long transcript."""
     gc._fake_requests.responses = [_FakeResponse(200, {'events': []})]
-    gc.get_session_events('https://app.guild.ai', 'k', 's', 'sess-1')
+    gc.get_session_events(_http(), 'https://app.guild.ai', 'sess-1')
     assert gc._fake_requests.calls[0]['params']['limit'] == gc.DEFAULT_EVENT_LIMIT
     assert gc.DEFAULT_EVENT_LIMIT > 20
 
@@ -451,7 +477,7 @@ def test_event_limit_is_clamped():
     for requested, expected in ((0, gc.DEFAULT_EVENT_LIMIT), (-5, 1), (99999, gc.MAX_EVENT_LIMIT)):
         gc._fake_requests.reset()
         gc._fake_requests.responses = [_FakeResponse(200, {'events': []})]
-        gc.get_session_events('https://app.guild.ai', 'k', 's', 'sess-1', limit=requested)
+        gc.get_session_events(_http(), 'https://app.guild.ai', 'sess-1', limit=requested)
         assert gc._fake_requests.calls[0]['params']['limit'] == expected
 
 
@@ -466,7 +492,7 @@ def test_wait_returns_once_the_session_completes(monkeypatch):
         _FakeResponse(200, {'id': 'sess-1', 'status': 'active'}),
         _FakeResponse(200, {'id': 'sess-1', 'status': 'completed'}),
     ]
-    session = gc.wait_for_session('https://app.guild.ai', 'k', 's', 'sess-1', timeout=30)
+    session = gc.wait_for_session(_http(), 'https://app.guild.ai', 'sess-1', timeout=30)
     assert gc.session_status(session) == gc.COMPLETED
     assert len(gc._fake_requests.calls) == 2
 
@@ -475,7 +501,7 @@ def test_wait_raises_with_the_reason_when_the_session_fails(monkeypatch):
     monkeypatch.setattr(gc.time, 'sleep', lambda _s: None)
     gc._fake_requests.responses = [_FakeResponse(200, {'status': 'failed', 'error': 'agent crashed'})]
     with pytest.raises(RuntimeError, match='agent crashed'):
-        gc.wait_for_session('https://app.guild.ai', 'k', 's', 'sess-1', timeout=30)
+        gc.wait_for_session(_http(), 'https://app.guild.ai', 'sess-1', timeout=30)
 
 
 def test_timeout_message_carries_the_session_id(monkeypatch):
@@ -485,7 +511,7 @@ def test_timeout_message_carries_the_session_id(monkeypatch):
     monkeypatch.setattr(gc.time, 'monotonic', lambda: next(clock, 9999.0))
     gc._fake_requests.responses = [_FakeResponse(200, {'status': 'active'}) for _ in range(20)]
     with pytest.raises(RuntimeError, match='sess-42'):
-        gc.wait_for_session('https://app.guild.ai', 'k', 's', 'sess-42', timeout=5)
+        gc.wait_for_session(_http(), 'https://app.guild.ai', 'sess-42', timeout=5)
 
 
 # ---------------------------------------------------------------------------
@@ -661,8 +687,7 @@ def _make_instance(monkeypatch, gclient, **global_over):
     inst = _imod.IInstance.__new__(_imod.IInstance)
     g = _make_global(**global_over)
     g.base_url = 'https://app.guild.ai'
-    g.key_id = 'kid'
-    g.key_secret = 'ksec'
+    g.http = gc.open_http_session('kid', 'ksec')
     g.owner = 'acme'
     g.workspace = 'ws'
     inst.IGlobal = g
@@ -769,7 +794,7 @@ def test_pipeline_flush_twice_starts_one_billed_session(monkeypatch):
 
     # Record the input each billed session is started with
     def recording_start(*args, **kwargs):
-        sent.append(args[5])
+        sent.append(args[4])
         return start(*args, **kwargs)
 
     client.start_session = recording_start
@@ -950,7 +975,7 @@ def test_get_session_events_pages_forward_and_returns_the_tail():
         _events_page(p2, has_more=False, offset=2),
     ]
     # limit=3 keeps the whole transcript; the answer (last page) is present.
-    events = gc.get_session_events('https://app.guild.ai', 'k', 's', 'sess-1', limit=3)
+    events = gc.get_session_events(_http(), 'https://app.guild.ai', 'sess-1', limit=3)
     assert gc.extract_output(events) == 'the answer'
     assert gc._fake_requests.calls[1]['params']['offset'] == 2  # advancing offset
 
@@ -966,7 +991,7 @@ def test_get_session_events_seeks_the_tail_when_total_exceeds_limit():
         # ...so the node seeks straight to the tail page and finds the answer there.
         _events_page(answer, has_more=False, limit=1, offset=1399, total=1400),
     ]
-    events = gc.get_session_events('https://app.guild.ai', 'k', 's', 'sess-1', limit=1)
+    events = gc.get_session_events(_http(), 'https://app.guild.ai', 'sess-1', limit=1)
     assert gc.extract_output(events) == 'tail answer'
     assert gc._fake_requests.calls[1]['params']['offset'] == 1399  # 1400 - 1
 
@@ -977,7 +1002,7 @@ def test_get_session_events_single_page_makes_one_request():
             [{'type': 'agent_notification_message', 'content': {'data': 'a', 'type': 'text'}}], has_more=False, total=1
         )
     ]
-    events = gc.get_session_events('https://app.guild.ai', 'k', 's', 'sess-1')
+    events = gc.get_session_events(_http(), 'https://app.guild.ai', 'sess-1')
     assert len(events) == 1
     assert len(gc._fake_requests.calls) == 1
 
@@ -986,7 +1011,7 @@ def test_get_session_events_stops_at_max_event_limit():
     # every page says has_more and no total_count; the hard cap must stop the loop.
     page = [{'type': 'x', 'content': str(i)} for i in range(100)]
     gc._fake_requests.responses = [_events_page(page, has_more=True, offset=i * 100) for i in range(20)]
-    events = gc.get_session_events('https://app.guild.ai', 'k', 's', 'sess-1', limit=100)
+    events = gc.get_session_events(_http(), 'https://app.guild.ai', 'sess-1', limit=100)
     assert len(events) <= gc.MAX_EVENT_LIMIT
     assert len(gc._fake_requests.calls) <= 11  # ~10 pages of 100 to reach the cap, not 20
 
@@ -1028,7 +1053,8 @@ def test_begin_global_reads_config():
         }
     )
     assert g.base_url == 'https://self.example.com'  # trailing slash stripped
-    assert (g.key_id, g.key_secret, g.owner, g.workspace) == ('kid', 'ksec', 'acme', 'ws')
+    assert (g.http.auth, g.owner, g.workspace) == (('kid', 'ksec'), 'acme', 'ws')
+    assert g.http.trust_env is False  # the session reads nothing from the environment
     assert g.config.overlay(None).agent == 'bot'  # the call's default agent
 
 

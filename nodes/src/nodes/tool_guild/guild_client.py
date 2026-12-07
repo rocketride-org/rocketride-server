@@ -44,7 +44,8 @@ Endpoints used (documented under docs.guild.ai/platform/triggers):
 - ``GET  /api/sessions/{id}/events``                    — session transcript (paginated)
 
 Authentication is HTTP Basic with a Guild *trigger API key*: the key id is the
-username, the key secret the password.
+username, the key secret the password. The key rides on one ``requests.Session``
+per caller (``open_http_session``), which every call here is handed.
 
 VERIFIED AGAINST A LIVE WORKSPACE (2026-07-23)
 ----------------------------------------------
@@ -67,7 +68,8 @@ from __future__ import annotations
 
 import re
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from http.cookiejar import DefaultCookiePolicy
+from typing import Any, Dict, List, Optional
 
 import requests
 from requests.status_codes import codes as status_codes
@@ -183,10 +185,25 @@ def _error_message(resp: requests.Response) -> str:
     return resp.reason or 'request failed'
 
 
+def open_http_session(key_id: str, key_secret: str) -> requests.Session:
+    """Build the one HTTP session a caller's Guild calls share.
+
+    The session carries the trigger API key as HTTP Basic auth (the key id is
+    the username, the key secret the password) and reads nothing from the
+    process environment: no proxy, CA bundle or netrc settings leak in. It
+    keeps no cookie from one call for the next, as the per-call requests it
+    replaces did not. The owner closes it when the pipeline ends.
+    """
+    http = requests.Session()
+    http.trust_env = False
+    http.cookies.set_policy(DefaultCookiePolicy(allowed_domains=[]))
+    http.auth = (key_id, key_secret)
+    return http
+
+
 def call(
+    http: requests.Session,
     base_url: str,
-    key_id: str,
-    key_secret: str,
     method: str,
     path: str,
     *,
@@ -195,12 +212,13 @@ def call(
     verify: bool = True,
     timeout: float = DEFAULT_TIMEOUT,
 ) -> Any:
-    """Make an authenticated Guild API call and return parsed JSON.
+    """Make an authenticated Guild API call on the caller's session and return parsed JSON.
 
     Raises ``ValueError`` for missing credentials, and ``RuntimeError`` for a
     transport failure or a non-2xx HTTP status. Returns ``{}`` for an empty/204
     response.
     """
+    key_id, key_secret = http.auth or ('', '')
     if not key_id or not key_secret:
         raise ValueError(
             'Guild API key is required. Set the API Key ID and API Key Secret in the node '
@@ -208,7 +226,6 @@ def call(
         )
 
     url = f'{base_url.rstrip("/")}{path}'
-    auth: Tuple[str, str] = (key_id, key_secret)
     headers = {'accept': 'application/json'}
     method_u = method.upper()
     clean_params = {k: v for k, v in (params or {}).items() if v is not None}
@@ -219,10 +236,9 @@ def call(
     resp = None
     while True:
         try:
-            resp = requests.request(
+            resp = http.request(
                 method_u,
                 url,
-                auth=auth,
                 headers=headers,
                 params=clean_params,
                 json=body,
@@ -268,9 +284,8 @@ def call(
 
 
 def start_session(
+    http: requests.Session,
     base_url: str,
-    key_id: str,
-    key_secret: str,
     owner: str,
     workspace: str,
     text: str,
@@ -294,13 +309,12 @@ def start_session(
         # An API trigger is bound to a specific agent, so the selector is usually
         # implied by the key. Sent only when explicitly configured.
         body['agent'] = safe_segment(agent, 'agent')
-    return call(base_url, key_id, key_secret, 'POST', path, body=body, verify=verify, timeout=timeout)
+    return call(http, base_url, 'POST', path, body=body, verify=verify, timeout=timeout)
 
 
 def get_session(
+    http: requests.Session,
     base_url: str,
-    key_id: str,
-    key_secret: str,
     session_id: str,
     *,
     verify: bool = True,
@@ -308,14 +322,13 @@ def get_session(
 ) -> Dict[str, Any]:
     """Fetch a session's current state."""
     path = f'/api/sessions/{safe_segment(session_id, "session_id")}'
-    data = call(base_url, key_id, key_secret, 'GET', path, verify=verify, timeout=timeout)
+    data = call(http, base_url, 'GET', path, verify=verify, timeout=timeout)
     return data if isinstance(data, dict) else {}
 
 
 def get_session_events(
+    http: requests.Session,
     base_url: str,
-    key_id: str,
-    key_secret: str,
     session_id: str,
     *,
     limit: int = DEFAULT_EVENT_LIMIT,
@@ -336,9 +349,8 @@ def get_session_events(
 
     def fetch(offset: int) -> Any:
         return call(
+            http,
             base_url,
-            key_id,
-            key_secret,
             'GET',
             path,
             params={'limit': cap, 'offset': offset},
@@ -399,9 +411,8 @@ def _has_more(data: Any, read: int) -> bool:
 
 
 def wait_for_session(
+    http: requests.Session,
     base_url: str,
-    key_id: str,
-    key_secret: str,
     session_id: str,
     *,
     timeout: float,
@@ -418,7 +429,7 @@ def wait_for_session(
     session: Dict[str, Any] = {}
 
     while True:
-        session = get_session(base_url, key_id, key_secret, session_id, verify=verify)
+        session = get_session(http, base_url, session_id, verify=verify)
         state = session_status(session)
         if state == COMPLETED:
             return session
