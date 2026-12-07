@@ -26,7 +26,8 @@ and [Advanced agents](/guides/advanced-agents).
 
 ## The runtime engine
 
-Agents execute on a multithreaded **C++ engine** (the runtime). Each run
+Pipelines execute on a multithreaded **C++ engine** (the runtime). It loads the `.pipe`
+definition, instantiates the nodes, and streams data through the graph. Each run
 executes in its own operating-system process, and every node in it writes to
 the same run log, so each step lands on one timeline. The same engine runs
 locally, on-premises, and on RocketRide Cloud. A run that stops is started
@@ -35,7 +36,7 @@ again, not resumed: the engine keeps no checkpoints. See
 
 ## The pipeline
 
-A **pipeline** is the graph an agent runs in, defined in a `.pipe` file (JSON).
+A **pipeline** is a graph of nodes defined in a `.pipe` file (JSON).
 It names the agent, the model it thinks with, the tools it may call, and the
 steps that feed it and take its answer. Data flows between nodes along typed
 **data lanes**: a node declares which input lanes it consumes and which output
@@ -60,7 +61,7 @@ for a question (RAG). See the [RAG pipeline](/examples/rag-pipeline) and
 
 ## Talking to the engine
 
-You start and feed agents through one of two protocols:
+You start and feed pipelines through one of two protocols:
 
 - **[MCP](/connect/mcp/http)**: the engine's built-in MCP server, to build, run and
   observe agents and pipelines from a coding agent or any MCP client.
@@ -72,7 +73,7 @@ You start and feed agents through one of two protocols:
 ## How you build
 
 - **Over MCP**: connect any MCP client to the engine's built-in [MCP server](/connect/mcp/http)
-  and ask your coding agent to build, run and observe agents.
+  to build, run and observe pipelines.
 - **From the terminal**: the [CLI](/quickstart/cli) validates, starts, stops and
   deploys pipelines.
 - **In code**: author or run the same pipeline from your application with the SDKs.

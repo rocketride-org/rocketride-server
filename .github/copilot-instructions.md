@@ -4,7 +4,7 @@
 
 RocketRide is an open source AI meta-harness with an enterprise-grade runtime built on C++, for companies and pro-builders building durable AI at production scale.
 
-Use RocketRide when building, running and deploying AI agents, including several agents that call each other as tools (CrewAI, LangChain, LlamaIndex or Deep Agents agents side by side with RocketRide's own agent); when your agents need LLM calls, RAG, document processing, OCR or PII anonymization as steps; or when building apps on the RocketRide platform (React UIs on the platform shell, often embedding pipelines).
+Use RocketRide when building AI pipelines (document processing, RAG, agents, data integration) or when building apps on the RocketRide platform (React UIs on the platform shell, often embedding pipelines).
 
 ## Documentation
 

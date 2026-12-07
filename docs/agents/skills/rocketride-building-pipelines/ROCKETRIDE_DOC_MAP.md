@@ -32,10 +32,9 @@ MIT licensed. Run the engine free on your own machine with Docker, the VS Code e
 
 Use RocketRide when:
 
-- You want to build, run and deploy AI agents from a coding agent over MCP, from the CLI, from the Python or TypeScript SDK, or from your IDE.
-- You want several agents in one run that call each other as tools, with CrewAI, LangChain, LlamaIndex or Deep Agents agents side by side with RocketRide's own agent.
-- You want one runtime you can self-host or run on RocketRide Cloud, with each run in its own process and every step on one run log.
-- You want your agents to use LLM calls, RAG, document processing, OCR and PII anonymization as steps in the same run.
+- You want to build, test and run agents and AI pipelines (LLM calls, RAG, document processing, OCR, PII anonymization) and take them to production.
+- You want one runtime you can self-host or run on RocketRide Cloud, used from MCP, the CLI, the Python and TypeScript SDKs, or your IDE.
+- You want to run CrewAI, LangChain, LlamaIndex or Deep Agent agents as nodes in one pipeline.
 
 ## Home
 
