@@ -54,7 +54,7 @@
 	//		connection of the shared "microsoft_users" type
 	//		(core/services.credentials.json), an Entra app's tenant, client ID and
 	//		secret, and the users (UPNs) it may act as. The node's Acting User is
-	//		the scope: the proxy refuses a call for any other user. The user mode
+	//		the scope: the node refuses to start for any other user. The user mode
 	//		signs in itself and asks for no connection ("when").
 	//
 	"credentials": {
