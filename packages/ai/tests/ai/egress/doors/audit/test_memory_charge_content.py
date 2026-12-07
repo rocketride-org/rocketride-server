@@ -52,6 +52,7 @@ from typing import Any, Dict, Tuple
 import pytest
 
 from ai.egress.doors.backend import KIND_CURSOR_GONE, KIND_QUERY, DoorQueryFailure
+from ai.egress.doors.charge import release_reply
 from ai.egress.doors.targets import Target
 
 #: Each shape of the review: (repeated character, suffix, count): about 20 MB of text (U+0001 under the 64 MiB cap
@@ -284,5 +285,9 @@ def test_a_cursor_whose_fetch_refused_a_value_mid_batch_is_closed_and_its_slot_i
         again = door.call('cursor_open', {'sql': 'SELECT g, born::text FROM (' + sql + ') AS q'}, None)[0]
         page = door.call('cursor_fetch', {'cursorId': again['cursorId'], 'maxRows': 100}, None)[0]
         assert len(page['rows']) == 60
+        # Called past the listener: what it would give back is given back here (the reply's charge, and the
+        # failures this test kept, whose tracebacks hold this frame and its last page)
+        release_reply(page)
+        page = refused = gone = None
     finally:
         door.close()

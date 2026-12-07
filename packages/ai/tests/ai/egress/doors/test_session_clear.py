@@ -59,6 +59,7 @@ from ai.common.database.statements import (
     session_reset,
     transaction_head,
 )
+from ai.egress.doors.charge import release_reply
 from ai.egress.doors import database
 from ai.egress.doors.database import DatabaseBackend, _leaves_session_objects
 from ai.egress.doors.graph import GraphBackend, Operation, commits_cleared, opens_transaction
@@ -632,6 +633,8 @@ def test_live_a_temp_table_or_held_cursor_of_a_unit_is_gone_at_the_next_unit():
             'read', {'sql': f"SELECT count(*) AS n FROM pg_catalog.pg_cursors WHERE name = '{name}_c'"}, None
         )
         assert _rows(body) == [{'n': 0}]
+        # Called past the listener: its reply's charge is given back here, as the listener's write would
+        release_reply(body)
     finally:
         door.close()
 
