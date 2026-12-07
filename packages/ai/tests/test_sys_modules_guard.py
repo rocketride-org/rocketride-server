@@ -50,6 +50,10 @@ class TestRules:
         assert guard.is_stand_in(types.ModuleType('azure.storage'))
         assert guard.is_stand_in(MagicMock())
         assert guard.is_stand_in(None)
+        # Specced on a module, a mock passes isinstance and carries its __file__: still a stand-in
+        specced = MagicMock(spec=json)
+        assert isinstance(specced, types.ModuleType) and specced.__file__
+        assert guard.is_stand_in(specced)
 
     def test_a_drop_a_replacement_and_an_added_stand_in_are_leaks(self):
         real, other = types.ModuleType('a'), json
@@ -123,6 +127,7 @@ def test_a_test_that_leaves_a_stand_in_fails_and_the_next_test_sees_the_real_mod
         {
             'test_leak.py': """
                 import sys, types, json
+                import requests  # loaded before the test runs, so the test replaces it (whatever the startup imported)
 
                 def test_leaks():
                     sys.modules['requests'] = types.ModuleType('requests')
@@ -176,6 +181,90 @@ def test_monkeypatch_patch_dict_and_a_module_scoped_restore_are_not_leaks(tmp_pa
         },
     )
     assert code == 0, out
+
+
+def test_a_test_that_drops_a_module_an_earlier_test_imported_fails(tmp_path):
+    """The comparison is the test's own: a module imported after the module's first test began, then dropped, is a leak."""
+    (tmp_path / 'gliner').mkdir()
+    (tmp_path / 'gliner' / '__init__.py').write_text('', encoding='utf-8')
+    code, out = _run(
+        tmp_path,
+        {
+            'test_drop.py': """
+                import sys
+
+                def test_imports_it():
+                    assert 'gliner' not in sys.modules
+                    import gliner  # noqa: F401  (a real first import: no leak)
+
+                def test_drops_it():
+                    del sys.modules['gliner']
+            """,
+        },
+    )
+    assert code == 1, out
+    assert 'sys.modules leak left by test_drop.py::test_drops_it: gliner: dropped' in out
+    assert 'test_imports_it' not in out.split('short test summary')[-1]
+
+
+def test_a_test_that_replaces_a_wider_fixtures_stand_in_fails_and_the_fixtures_object_is_put_back(tmp_path):
+    """A wider fixture owns a name only while it holds that fixture's object."""
+    code, out = _run(
+        tmp_path,
+        {
+            'test_owned_name.py': """
+                import sys, types
+                import pytest
+
+                FIXTURE_STUB = types.ModuleType('httpx')
+
+                @pytest.fixture(scope='module')
+                def stand_in():
+                    saved = sys.modules.get('httpx')
+                    sys.modules['httpx'] = FIXTURE_STUB
+                    yield
+                    if saved is None:
+                        del sys.modules['httpx']
+                    else:
+                        sys.modules['httpx'] = saved
+
+                def test_replaces_it(stand_in):
+                    sys.modules['httpx'] = types.ModuleType('httpx')
+
+                def test_sees_the_fixtures_object(stand_in):
+                    assert sys.modules['httpx'] is FIXTURE_STUB
+            """,
+        },
+    )
+    assert code == 1, out
+    summary = out.split('short test summary')[-1]
+    assert 'ERROR test_owned_name.py::test_replaces_it' in summary
+    assert 'test_sees_the_fixtures_object' not in summary
+
+
+def test_a_wider_fixture_that_does_not_put_its_stand_in_back_fails_the_test_that_ends_it(tmp_path):
+    code, out = _run(
+        tmp_path,
+        {
+            'test_unrestored.py': """
+                import sys, types
+                import pytest
+
+                @pytest.fixture(scope='module')
+                def stand_in():
+                    sys.modules['azure.unrestored_probe'] = types.ModuleType('azure.unrestored_probe')
+                    yield
+
+                def test_one(stand_in):
+                    pass
+
+                def test_two(stand_in):
+                    pass
+            """,
+        },
+    )
+    assert code == 1, out
+    assert 'test_unrestored.py::test_two: azure.unrestored_probe: not put back by the wider fixture' in out
 
 
 def test_a_stand_in_left_by_an_import_fails_the_modules_first_test_and_is_put_back(tmp_path):
