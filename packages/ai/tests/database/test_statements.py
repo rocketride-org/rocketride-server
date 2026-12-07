@@ -57,6 +57,8 @@ from ai.common.database.statements import (
     ROWS_NONE,
     ROWS_RETURNING,
     SESSION_ADVISORY_LOCKS,
+    SETTINGS_UPDATE_REFUSAL,
+    UNREAD_BODY_REFUSAL,
     StatementError,
     chunk_columns,
     chunk_guard,
@@ -1222,10 +1224,10 @@ def test_advisory_lock_words_that_call_nothing_are_taken():
     assert not _refused('SELECT pg_try_advisory_xact_lock_shared(1)')
 
 
-@pytest.mark.parametrize('sql', ['CALL p()', 'DO $$ BEGIN END $$', 'do language plpgsql $$ BEGIN END $$'])
-def test_call_and_do_are_refused_on_the_read_paths_only(sql):
-    assert _refused(sql, read_path=True)
-    assert not _refused(sql)
+def test_call_is_refused_on_the_read_paths_only():
+    # DO is refused on every path on PostgreSQL (test_on_postgresql_do_and_a_routines_creation_are_refused_...)
+    assert _refused('CALL p()', read_path=True)
+    assert not _refused('CALL p()')
 
 
 def test_ordinary_statements_are_taken_on_every_path():
@@ -1621,3 +1623,125 @@ def test_copy_to_or_from_the_client_is_refused_in_every_spelling_before_it_is_se
 def test_copy_to_or_from_a_server_file_or_a_program_is_left_to_the_databases_own_permissions(sql):
     # The mutation pair: a server file or PROGRAM is not the client; the role needs pg_*_server_files / _program
     refuse_statement(parse_statement(sql, 'postgresql'), read_path=False, in_transaction=False)
+
+
+# ==== Bodies the rules cannot read, and the settings they could change ======================================
+
+
+def _refusal(sql: str, read_path: bool, dialect: str = 'postgresql') -> str:
+    """The words refuse_statement raises for ``sql`` on one path; ``''`` when it takes it."""
+    try:
+        refuse_statement(parse_statement(sql, dialect), read_path=read_path, in_transaction=True)
+    except StatementError as error:
+        return str(error)
+    return ''
+
+
+@pytest.mark.parametrize(
+    'sql',
+    [
+        'DO $$ BEGIN PERFORM 1; END $$',
+        'DO LANGUAGE plpgsql $$ BEGIN PERFORM 1; END $$',
+        '/* first */ do $b$ begin null; end $b$',
+        'CREATE FUNCTION f() RETURNS int LANGUAGE plpgsql AS $$ BEGIN RETURN 1; END $$',
+        "CREATE OR REPLACE FUNCTION f() RETURNS int LANGUAGE sql AS 'SELECT 1'",
+        'CREATE FUNCTION f() RETURNS int LANGUAGE sql RETURN 1',
+        'CREATE FUNCTION f() RETURNS int LANGUAGE sql BEGIN ATOMIC END',
+        "CREATE PROCEDURE p() LANGUAGE sql AS 'SELECT 1'",
+        'CREATE OR REPLACE PROCEDURE p() LANGUAGE plpgsql AS $$ BEGIN NULL; END $$',
+        "CREATE /* a */ OR /* b */ REPLACE FUNCTION f() RETURNS int AS 'SELECT 1' LANGUAGE sql",
+        'create function "F"() returns int language sql as $$select 1$$',
+    ],
+)
+@pytest.mark.parametrize('read_path', [False, True], ids=['execute', 'read'])
+def test_on_postgresql_do_and_a_routines_creation_are_refused_with_the_same_words_on_every_path(sql, read_path):
+    # Every PostgreSQL target is a RocketRide-hosted database: a body the rules cannot read never reaches it
+    assert _refusal(sql, read_path) == UNREAD_BODY_REFUSAL
+
+
+def test_a_body_inside_a_second_statement_or_split_by_its_own_semicolons_is_refused_before_the_rules():
+    # One statement per call: the refused statement cannot hide behind another, and a body whose own statements end
+    # in ; reads as more than one
+    for sql in (
+        'SELECT 1; DO $$ BEGIN NULL; END $$',
+        'CREATE FUNCTION f() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT 1; END',
+    ):
+        with pytest.raises(StatementError, match='exactly one per call'):
+            parse_statement(sql, 'postgresql')
+
+
+@pytest.mark.parametrize(
+    'sql',
+    [
+        # The mutation pairs: DO and CREATE later in a statement are no body of their own
+        'INSERT INTO t VALUES (1) ON CONFLICT DO NOTHING',
+        'CREATE RULE r AS ON INSERT TO v DO INSTEAD INSERT INTO t VALUES (new.a)',
+        'CREATE TABLE t (create_function int, "function" int)',
+        # A statement that names a function the database already has, never one the node wrote here
+        'CREATE AGGREGATE a(int) (SFUNC = int4pl, STYPE = int)',
+        'CREATE TRIGGER g BEFORE UPDATE ON t FOR EACH ROW EXECUTE FUNCTION suppress_redundant_updates_trigger()',
+        'CREATE EXTENSION IF NOT EXISTS pg_trgm',
+        'ALTER FUNCTION f() SET search_path = public',
+        "SELECT name, setting FROM pg_catalog.pg_settings WHERE name = 'work_mem'",
+    ],
+)
+def test_statements_that_carry_no_body_of_their_own_are_still_taken(sql):
+    assert _refusal(sql, read_path=False) == ''
+
+
+def test_on_sqlite_the_body_rule_does_not_apply():
+    # The OSS door's SQLite has no DO and no routines: its words are SQLite's own, unchanged
+    for sql in ('CREATE FUNCTION f', 'DO 1', "UPDATE pg_settings SET setting = '1' WHERE name = 'x'"):
+        assert _refusal(sql, read_path=False, dialect='sqlite') == ''
+
+
+@pytest.mark.parametrize(
+    'sql',
+    [
+        "UPDATE pg_settings SET setting = '1GB' WHERE name = 'work_mem'",
+        "UPDATE pg_catalog.pg_settings SET setting = '1GB' WHERE name = 'work_mem'",
+        'UPDATE ONLY "pg_catalog"."pg_settings" SET setting = \'1GB\' WHERE name = \'work_mem\'',
+        "update /* x */ PG_SETTINGS set setting = 'on' where name = 'search_path'",
+        "WITH u AS (UPDATE pg_settings SET setting = '1GB' WHERE name = 'work_mem' RETURNING 1) SELECT * FROM u",
+        "CREATE RULE r AS ON INSERT TO t DO ALSO UPDATE pg_settings SET setting = '1GB' WHERE name = 'work_mem'",
+    ],
+)
+@pytest.mark.parametrize('read_path', [False, True], ids=['execute', 'read'])
+def test_an_update_of_pg_settings_is_refused_on_every_path(sql, read_path):
+    # PostgreSQL's rule on the view makes it set_config of whatever setting it names, which no rule reads
+    assert _refusal(sql, read_path) == SETTINGS_UPDATE_REFUSAL
+
+
+@pytest.mark.parametrize(
+    'sql',
+    [
+        "SELECT set_config('work_mem', '1GB', false)",
+        "SELECT pg_catalog.set_config('work_mem', '1GB', true)",
+        'SELECT "pg_catalog"."set_config"(\'work_mem\', \'1GB\', true)',
+        "SELECT PG_CATALOG.Set_Config('WORK_MEM', '1GB', true)",
+        "SELECT pg_catalog /*a*/ . /*b*/ set_config /*c*/ ( /*d*/ 'work_mem' , '1GB', true)",
+        "WITH s AS (SELECT set_config('work_mem', '1GB', true)) SELECT * FROM s",
+        "VALUES (set_config('work_mem', '1GB', true))",
+        "SELECT (SELECT set_config('hash_mem_multiplier', '100', true))",
+        "SELECT * FROM set_config('maintenance_work_mem', '1GB', true)",
+        "SELECT set_config(new_value => '1GB', setting_name => 'work_mem', is_local => true)",
+        "SELECT set_config(lower('WORK_MEM'), '1GB', true)",
+        "SELECT set_config($$work_mem$$, '1GB', true)",
+        "SELECT set_config($1, '1GB', true)",
+        "CREATE TABLE t (a text DEFAULT set_config('work_mem', '1GB', false))",
+        "CREATE VIEW v AS SELECT set_config('temp_buffers', '1GB', false)",
+        "CREATE RULE r AS ON INSERT TO t DO ALSO SELECT set_config('work_mem', '1GB', false)",
+        "CREATE POLICY p ON t USING (set_config('work_mem', '1GB', false) IS NOT NULL)",
+        "CREATE INDEX i ON t ((set_config('work_mem', '1GB', false)))",
+        'CREATE AGGREGATE a(text) (SFUNC = set_config, STYPE = text)',
+        'CREATE OPERATOR === (FUNCTION = set_config, LEFTARG = text, RIGHTARG = text)',
+        'CREATE CAST (text AS bool) WITH FUNCTION set_config(text, text, bool)',
+        'SET "WORK_MEM" = \'1GB\'',
+        "ALTER ROUTINE f() SET temp_buffers = '1GB'",
+    ],
+)
+@pytest.mark.parametrize('read_path', [False, True], ids=['execute', 'read'])
+def test_every_direct_form_of_changing_a_memory_setting_is_refused_on_every_path(sql, read_path):
+    # The forms the rules read without a body: set_config however it is spelled or wherever it stands, the support
+    # function a CREATE names, and SET with a quoted name (GUC names compare case-insensitively)
+    assert _refusal(sql, read_path) != ''

@@ -41,6 +41,8 @@ from __future__ import annotations
 
 import os
 import time
+from typing import Optional
+from uuid import uuid4
 
 import pytest
 
@@ -78,14 +80,9 @@ _CASES = {
         'read',
         {'sql': "SELECT ('[' || pg_catalog.repeat('1,', 100000000) || '1]')::json AS j"},
     ),
-    'notice_flood': (
-        'execute',
-        {'sql': "DO $$BEGIN FOR i IN 1..300000 LOOP RAISE NOTICE '%', pg_catalog.repeat('n', 8000); END LOOP; END$$"},
-    ),
-    'huge_error_message': (
-        'execute',
-        {'sql': "DO $$BEGIN RAISE EXCEPTION '%', pg_catalog.repeat('e', 200000000); END$$"},
-    ),
+    # Called through the door, made on a direct connection (_BODIES): the door makes no function on PostgreSQL
+    'notice_flood': ('execute', {'sql': 'SELECT {fn}()'}),
+    'huge_error_message': ('execute', {'sql': 'SELECT {fn}()'}),
     'notify_flood': (
         'execute',
         {
@@ -104,6 +101,31 @@ _CASES = {
         {'sql': "SELECT pg_catalog.repeat('k', 50000000) AS v FROM pg_catalog.generate_series(1, 20)"},
     ),
 }
+
+
+#: The plpgsql bodies of the cases that call a function, made as the same role on a direct connection.
+_BODIES = {
+    'notice_flood': "BEGIN FOR i IN 1..300000 LOOP RAISE NOTICE '%', pg_catalog.repeat('n', 8000); END LOOP; END",
+    'huge_error_message': "BEGIN RAISE EXCEPTION '%', pg_catalog.repeat('e', 200000000); END",
+}
+
+
+def _function(dsn: str, body: Optional[str], drop: str = '') -> str:
+    """Make a void plpgsql function of ``body`` on a direct connection and return its name; with ``drop``, drop it."""
+    import psycopg2
+
+    conn = psycopg2.connect(dsn)
+    conn.autocommit = True
+    try:
+        with conn.cursor() as cur:
+            if drop:
+                cur.execute(f'DROP FUNCTION IF EXISTS {drop}()')
+                return drop
+            name = f'public.rr_audit_{uuid4().hex[:8]}'
+            cur.execute(f'CREATE FUNCTION {name}() RETURNS void LANGUAGE plpgsql AS $body$ {body} $body$')
+            return name
+    finally:
+        conn.close()
 
 
 def _peak() -> int:
@@ -127,6 +149,9 @@ def test_no_row_shape_or_side_channel_grows_the_process_past_one_replys_bound(ca
     from ai.egress.doors.targets import Target
 
     op, args = _CASES[case]
+    made = _function(dsn, _BODIES[case]) if case in _BODIES else ''
+    if made:
+        args = {'sql': args['sql'].format(fn=made)}
     door = DatabaseBackend(
         Target(key=f'audit:{case}', kind='org', owner_id='o', org_id='o', dialect='postgresql', url=dsn)
     )
@@ -156,6 +181,8 @@ def test_no_row_shape_or_side_channel_grows_the_process_past_one_replys_bound(ca
     except Exception as exc:
         follow = f'{type(exc).__name__}: {str(exc)[:80]}'
     door.close()
+    if made:
+        _function(dsn, None, drop=made)
     print(f'\n[{case}] {took:.1f}s -> {outcome}; peak grew {grew / 2**20:.0f} MiB; next read {follow}')
     assert grew < _BOUND, f'[{case}] the process peak grew {grew / 2**20:.0f} MiB (bound {_BOUND / 2**20:.0f})'
 

@@ -724,31 +724,34 @@ def test_live_nothing_one_handle_leaves_on_a_pooled_server_connection_reaches_th
     """
     Behind PgBouncer: handle A leaves a temporary table and session settings past its unit; handle B never sees them.
 
-    A's unit is a DO block (no pre-COMMIT clear: only B's opening clears it) that records its server process id in a
-    table of the tenant's, so a match with B's process id proves B's unit ran on the very server connection A's
+    A's unit calls a function of the tenant's, made on a direct connection since the door makes none on PostgreSQL
+    (no pre-COMMIT clear: only B's opening clears it), that records its server process id in a table of the tenant's, so a match with B's process id proves B's unit ran on the very server connection A's
     left them on, which had them until B's opening message.
     """
     dsn = _pooled()
     pids = f'rr_clear_pids_{uuid4().hex[:6]}'
     setup = _door(dsn)
     setup.call('execute', {'sql': f'CREATE TABLE {pids} (i int, pid int)'}, None)
+    import psycopg2
+
+    direct = psycopg2.connect(dsn)
+    direct.autocommit = True
+    with direct.cursor() as cur:
+        cur.execute(
+            f'CREATE FUNCTION public.{pids}_leave(n text, i int) RETURNS void LANGUAGE plpgsql AS $$BEGIN '
+            "EXECUTE pg_catalog.format('CREATE TEMP TABLE %I AS SELECT %L AS v', n, 'node-a-temp'); "
+            "PERFORM pg_catalog.set_config('work_mem', '7777kB', false); "
+            "PERFORM pg_catalog.set_config('search_path', 'pg_catalog, ' || n || '_nowhere', false); "
+            f"EXECUTE pg_catalog.format('INSERT INTO public.%I VALUES (%s, pg_catalog.pg_backend_pid())', '{pids}', i); "
+            'END$$'
+        )
+    direct.close()
     seen = []
     try:
         for i in range(10):
             name = f'rr_clear_t_{uuid4().hex[:6]}'
             a = _door(dsn)
-            a.call(
-                'execute',
-                {
-                    'sql': (
-                        f"DO $$BEGIN CREATE TEMP TABLE {name} AS SELECT 'node-a-temp' AS v; "
-                        f"PERFORM pg_catalog.set_config('work_mem', '7777kB', false); "
-                        f"PERFORM pg_catalog.set_config('search_path', 'pg_catalog, {name}_nowhere', false); "
-                        f'INSERT INTO public.{pids} VALUES ({i}, pg_catalog.pg_backend_pid()); END$$'
-                    )
-                },
-                None,
-            )
+            a.call('execute', {'sql': f"SELECT public.{pids}_leave('{name}', {i})"}, None)
             a.close()
             b = _door(dsn)
             body, _ = b.call(
@@ -769,6 +772,7 @@ def test_live_nothing_one_handle_leaves_on_a_pooled_server_connection_reaches_th
             seen.append(_rows(body)[0])
     finally:
         setup.call('execute', {'sql': f'DROP TABLE IF EXISTS {pids}'}, None)
+        setup.call('execute', {'sql': f'DROP FUNCTION IF EXISTS public.{pids}_leave(text, int)'}, None)
         setup.close()
     same = [row for row in seen if row['pid'] == row['a_pid']]
     print(f'\n{len(same)} of {len(seen)} B units ran on the server connection A left its objects on: {seen}')

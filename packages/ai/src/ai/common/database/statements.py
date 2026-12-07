@@ -242,19 +242,21 @@ keyword), on EVERY path:
   door never reads (``CREATE AGGREGATE cfg(text, boolean) (SFUNC =
   set_config, STYPE = text, INITCOND = 'work_mem')``).
 
-and on the read, explain and cursor paths also ``SAVEPOINT``, ``RELEASE``,
+on a PostgreSQL target (every one is a RocketRide-hosted database), on every
+path, ``DO``, ``CREATE [OR REPLACE] FUNCTION`` and ``PROCEDURE`` (bodies these
+rules do not read) and an ``UPDATE`` of ``pg_settings`` (PostgreSQL sets what it
+names); on the read, explain and cursor paths also ``SAVEPOINT``, ``RELEASE``,
 ``ROLLBACK TO``, ``CALL`` and ``DO``; and, while :data:`EXECUTE_REFUSED` holds, ``EXECUTE``
 of a prepared statement on every path, also behind ``EXPLAIN [ANALYZE]`` and
 as ``CREATE TABLE ... AS EXECUTE``. Each refusal is a ``ValueError`` whose
 words name the rule.
 
-What a DO block or a volatile function can still do in a read
-=============================================================
+What a volatile function can still do in a read
+===============================================
 
 A read (and an explain, and a cursor) runs as one statement inside the door's
 own READ ONLY transaction block, which is always rolled back. What a function
-or a DO block (the latter on execute only) can still do there rests on these
-PostgreSQL facts:
+can still do there rests on these PostgreSQL facts:
 
 - Writes are refused by the server. In a READ ONLY transaction PostgreSQL
   refuses INSERT, UPDATE, DELETE, MERGE and COPY FROM on any table that is not
@@ -285,9 +287,8 @@ PostgreSQL facts:
   starts with :func:`session_reset` (RESET ALL among it, DA-12), so a session
   value lasts for the unit or transaction that set it. The bounds the door
   does not pin with ``SET LOCAL`` (the memory settings, work_mem among them,
-  idle_session_timeout, transaction_timeout) are the exception: a DO block or
-  a function body can change them for the rest of its unit, and only the
-  next opening's RESET ALL puts them back (Review 327j M2).
+  idle_session_timeout, transaction_timeout) are held by the refusals above
+  instead, and the next opening's RESET ALL puts back any session value.
 """
 
 from __future__ import annotations
@@ -385,23 +386,19 @@ BOUND_SETTINGS: FrozenSet[str] = frozenset(
         'default_transaction_isolation',
         'default_transaction_deferrable',
         'transaction_timeout',
-        # The server's memory per sort, hash, maintenance and decoding step (Status's D12): the door's PostgreSQL
-        # targets are the provisioner's shared servers (targets.py: every postgresql Target is a broker DSN), where
-        # three hash aggregates under a node's work_mem of 1GB crash-restarted a 4 GiB server (Doors Audit). Not
-        # pinned: each opening's RESET ALL leaves them at the role's or database's default. The scanner refuses every
-        # change of them it can read: SET, SET LOCAL, RESET, set_config, ALTER ROLE / DATABASE ... SET, a function's
-        # or procedure's own SET clause, and set_config named as an aggregate's support function (Review 327j M2).
-        # What it cannot read still can, for its own unit: a DO block, or a function BODY (a string), may set them
-        # until the unit's end, when the next opening's RESET ALL puts them back. work_mem is USERSET, so nothing on
-        # the database side closes that; this bound keeps a node from raising them by plain SQL, not from all SQL
+        # The server's memory per sort, hash, maintenance and decoding step: the door's PostgreSQL targets are shared
+        # servers (targets.py: every postgresql Target is a broker DSN), whose memory every caller shares. Not pinned:
+        # each opening's RESET ALL leaves them at the role's or database's default. Every change of them is refused:
+        # SET, SET LOCAL, RESET, set_config, an UPDATE of pg_settings, ALTER ROLE / DATABASE ... SET, a function's or
+        # procedure's own SET clause, and set_config named as a support function; and on a PostgreSQL target no DO
+        # and no CREATE FUNCTION or PROCEDURE, whose bodies the rules do not read (refuse_statement)
         'work_mem',
         'hash_mem_multiplier',
         'maintenance_work_mem',
         'temp_buffers',
         'logical_decoding_work_mem',
-        # A session's idle limit (PostgreSQL 14+): a node's ALTER ROLE CURRENT_USER SET idle_session_timeout = 1
-        # made every later session of the tenant role die between its login and its first statement, so another
-        # person's door call failed at random (Doors Audit DA-21)
+        # A session's idle limit (PostgreSQL 14+): set as a role default, it would end every later session of the
+        # tenant role, other callers' included
         'idle_session_timeout',
         'session_authorization',
         'role',
@@ -2871,9 +2868,9 @@ def _changes_account(statement: Statement) -> Optional[str]:
     search_path ...``) is every later session's: another node's unqualified
     names shadowed, an idle or a lock timeout as a denial, row security
     switched; and PASSWORD (or, where the server allows them, CONNECTION
-    LIMIT and VALID UNTIL) locks the whole tenant out. A DO block or a
-    function the node created can still run them, unread by this scanner:
-    the database-side lock (the provisioner's, F7) is what closes that.
+    LIMIT and VALID UNTIL) would keep every other caller out. On a
+    PostgreSQL target no DO and no CREATE FUNCTION or PROCEDURE reaches the
+    database (refuse_statement), so no body the rules do not read runs them.
 
     ``ALTER USER MAPPING FOR ...`` is no ALTER USER: it changes the options of
     the caller's mapping to a foreign server, not the account (Review 327j
@@ -2925,7 +2922,7 @@ def _memory_words(form: str, name: str) -> str:
     """The refusal of a change of a memory setting: the shared server's to set, never a node's."""
     return (
         f"{form} of {name} is the shared database server's to set: what one operation may take of its "
-        'memory stays at the database default for every caller (raising it can crash the server for everyone).'
+        'memory stays at the database default for every caller, since the server is shared.'
     )
 
 
@@ -3278,6 +3275,76 @@ def _executes_prepared(statement: Statement) -> bool:
     return False
 
 
+#: The refusal of a statement whose body the door's rules cannot read, on a PostgreSQL target (every one is a
+#: RocketRide-hosted database: targets.py), the same on every path.
+UNREAD_BODY_REFUSAL = (
+    'DO, CREATE FUNCTION and CREATE PROCEDURE are not available on RocketRide-hosted databases: the door cannot '
+    'read the body they carry. Send the statements the body would run, one call each (begin, then commit, keeps '
+    'them in one transaction).'
+)
+
+#: The refusal of an UPDATE of pg_settings, which PostgreSQL turns into set_config of whatever setting it names.
+SETTINGS_UPDATE_REFUSAL = (
+    'This door refuses UPDATE of pg_settings: it changes settings the door cannot read. Change a setting of your '
+    'own with SET name = value.'
+)
+
+
+def _carries_unread_body(statement: Statement) -> bool:
+    """
+    Whether the statement is DO, or creates a function or procedure: a body the rules never read.
+
+    DO is the statement's first word (``DO [LANGUAGE x] body``; a rule's
+    ``DO INSTEAD`` and ``ON CONFLICT DO`` come later in theirs). ``CREATE
+    [OR REPLACE] FUNCTION`` and ``PROCEDURE`` are read anywhere in the
+    tokens, so no outer statement can carry one; comments are no tokens.
+
+    Args:
+        statement: The call's one statement.
+
+    Returns:
+        True when the statement carries such a body.
+    """
+    if statement.first_keyword == 'do':
+        return True
+    for index in range(len(statement)):
+        if statement.word(index) != 'create':
+            continue
+        after = index + 1
+        if statement.word(after) == 'or' and statement.word(after + 1) == 'replace':
+            after += 2
+        if statement.word(after) in ('function', 'procedure'):
+            return True
+    return False
+
+
+def _updates_settings(statement: Statement) -> bool:
+    """
+    Whether the statement holds ``UPDATE [ONLY] [pg_catalog.]pg_settings``, anywhere (a WITH, a rule's action).
+
+    PostgreSQL's own rule on the pg_settings view turns that UPDATE into
+    ``set_config(name, setting, false)``, with a name no rule here reads.
+
+    Args:
+        statement: The call's one statement.
+
+    Returns:
+        True when an UPDATE names pg_settings.
+    """
+    for index in range(len(statement)):
+        if statement.word(index) != 'update':
+            continue
+        at = index + 1
+        if statement.word(at) == 'only':
+            at += 1
+        # A schema-qualified name: the relation's own name follows the dot
+        if statement.name(at) and statement.punct(at + 1) == '.':
+            at += 2
+        if statement.name(at) == 'pg_settings':
+            return True
+    return False
+
+
 def refuse_statement(statement: Statement, *, read_path: bool, in_transaction: bool) -> None:
     """
     Refuse a statement the door's rules do not take on this path (see the module docstring).
@@ -3290,6 +3357,13 @@ def refuse_statement(statement: Statement, *, read_path: bool, in_transaction: b
     Raises:
         StatementError: The statement, with words naming the rule.
     """
+    # Step 0: on a PostgreSQL target (hosted), no body the rules cannot read, with the same words on every path; and
+    # no UPDATE of pg_settings, which sets what it names
+    if statement.dialect == 'postgresql':
+        if _carries_unread_body(statement):
+            raise StatementError(UNREAD_BODY_REFUSAL)
+        if _updates_settings(statement):
+            raise StatementError(SETTINGS_UPDATE_REFUSAL)
     # Step 1: a transaction is ended or opened only by the door's own begin, commit and rollback
     if _ends_transaction(statement):
         raise StatementError(
@@ -3334,6 +3408,8 @@ def refuse_statement(statement: Statement, *, read_path: bool, in_transaction: b
 
 __all__ = [
     'BOUND_SETTINGS',
+    'SETTINGS_UPDATE_REFUSAL',
+    'UNREAD_BODY_REFUSAL',
     'PINNED_SETTINGS',
     'DIALECTS',
     'MAX_STATEMENT_CHARS',

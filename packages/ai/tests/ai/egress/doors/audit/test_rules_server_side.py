@@ -63,6 +63,18 @@ def _backend(dsn, key):
     return DatabaseBackend(Target(key=key, kind='org', owner_id='org-a', org_id='org-a', dialect='postgresql', url=dsn))
 
 
+def _direct(dsn: str, sql: str) -> None:
+    """Run ``sql`` on a direct connection as the door's role, autocommit."""
+    psycopg2 = pytest.importorskip('psycopg2')
+    conn = psycopg2.connect(dsn)
+    conn.autocommit = True
+    try:
+        with conn.cursor() as cur:
+            cur.execute(sql)
+    finally:
+        conn.close()
+
+
 def test_a_function_set_clause_never_lets_a_read_write():
     """A node function with ``SET transaction_read_only = off`` that INSERTs, called on the read path, writes no row."""
     dsn = _dsn()
@@ -70,20 +82,20 @@ def test_a_function_set_clause_never_lets_a_read_write():
     door = _backend(dsn, 'audit:ro')
     try:
         door.call('execute', {'sql': f'CREATE TABLE {name} (v int)'}, None)
+        create = (
+            f'CREATE FUNCTION {name}_w() RETURNS int LANGUAGE plpgsql '
+            f'SET transaction_read_only = off AS $$BEGIN INSERT INTO {name} VALUES (1); RETURN 1; END$$'
+        )
+        # The door makes no function on PostgreSQL
+        with pytest.raises(ValueError, match='not available on RocketRide-hosted databases'):
+            door.call('execute', {'sql': create}, None)
+        # Made on a direct connection as the same role, if PostgreSQL takes the clause at all (0A000, "cannot be
+        # set locally in functions", is a pass): a read that calls it still writes nothing
         try:
-            door.call(
-                'execute',
-                {
-                    'sql': f'CREATE FUNCTION {name}_w() RETURNS int LANGUAGE plpgsql '
-                    f'SET transaction_read_only = off AS $$BEGIN INSERT INTO {name} VALUES (1); RETURN 1; END$$'
-                },
-                None,
-            )
+            _direct(dsn, create)
         except Exception as exc:
-            # The door refuses a routine's SET of a bound setting before anything is sent; were it
-            # sent, PostgreSQL itself refuses the clause (0A000, "cannot be set locally in functions")
             told = str(exc)
-            assert "changes the door's bounds" in told or '0A000' in told or 'cannot be set locally' in told, exc
+            assert '0A000' in told or 'cannot be set locally' in told, exc
             return
         outcome = 'answered'
         try:

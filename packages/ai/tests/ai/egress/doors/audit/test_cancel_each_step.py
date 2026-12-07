@@ -178,13 +178,12 @@ def test_a_cancel_during_a_commit_says_whether_it_is_known_to_have_applied():
     table = f'rr_audit_{uuid4().hex[:8]}'
     door = _door(dsn, 'audit:cancel-commit')
     door.call('execute', {'sql': f'CREATE TABLE {table} (v int)'}, None)
-    door.call(
-        'execute',
-        {
-            'sql': f'CREATE FUNCTION {table}_slow() RETURNS trigger LANGUAGE plpgsql AS '
-            '$$BEGIN PERFORM pg_catalog.pg_sleep(30); RETURN NULL; END$$'
-        },
-        None,
+    # The trigger's function is made on a direct connection as the same role: the door makes no function on a
+    # PostgreSQL target
+    _admin(
+        dsn,
+        f'CREATE FUNCTION {table}_slow() RETURNS trigger LANGUAGE plpgsql AS '
+        '$$BEGIN PERFORM pg_catalog.pg_sleep(30); RETURN NULL; END$$',
     )
     door.call(
         'execute',

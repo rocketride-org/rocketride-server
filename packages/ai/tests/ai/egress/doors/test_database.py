@@ -5786,6 +5786,23 @@ def live_pg_backend():
         admin.close()
 
 
+def _live_direct(sql: str) -> None:
+    """Run ``sql`` on a direct connection to ``RR_TEST_PG_DSN`` as the door's role: what the door refuses to make."""
+    import psycopg2
+    from sqlalchemy.engine import make_url
+
+    url = make_url(os.environ['RR_TEST_PG_DSN'])
+    params = url.translate_connect_args(username='user', database='dbname')
+    params.update({key: value for key, value in url.query.items() if isinstance(value, str)})
+    conn = psycopg2.connect(**params)
+    conn.autocommit = True
+    try:
+        with conn.cursor() as cur:
+            cur.execute(sql)
+    finally:
+        conn.close()
+
+
 def test_live_postgres_dml_returning_on_a_view_with_rules_is_answered(live_pg_backend):
     # Status's ruling: PostgreSQL refuses the RETURNING wrapper for the view's multi-statement DO INSTEAD rule; the
     # door sends the statement again unwrapped, in a fresh unit and, inside the node's transaction, past a savepoint
@@ -6030,14 +6047,14 @@ def test_live_postgres_a_cursor_swapped_under_its_name_is_read_unguarded(live_pg
     # H-b, written for Egres's live server: plpgsql's CLOSE and OPEN on a refcursor named 'c' put another query
     # under the guarded cursor's name; its columns are no longer the guard's, so it is read whole, one row at a time
     backend, schema = live_pg_backend
+    # The swap is a function made on a direct connection (the door makes none on PostgreSQL), called in the transaction
+    _live_direct(
+        f"CREATE FUNCTION {schema}.swap() RETURNS void LANGUAGE plpgsql AS $$ DECLARE r refcursor := 'c'; BEGIN "
+        "CLOSE r; OPEN r FOR SELECT repeat('x', 1000) AS big, 1 AS ahead FROM generate_series(1, 30); END $$"
+    )
     _call(backend, 'begin')
     _call(backend, 'execute', sql=f'DECLARE c CURSOR FOR SELECT a FROM {schema}.base JOIN {schema}.log USING (a)')
-    _call(
-        backend,
-        'execute',
-        sql="DO $$ DECLARE r refcursor := 'c'; BEGIN CLOSE r; OPEN r FOR SELECT repeat('x', 1000) AS big, 1 AS ahead "
-        'FROM generate_series(1, 30); END $$',
-    )
+    _call(backend, 'execute', sql=f'SELECT {schema}.swap()')
     body = _call(backend, 'execute', sql='FETCH ALL FROM c')
     assert body['columns'] == ['big', 'ahead'] and body['rows'] == [{'big': 'x' * 1000, 'ahead': 1}] * 30
     _call(backend, 'rollback')
@@ -6118,11 +6135,10 @@ def test_live_postgres_a_function_that_lifts_the_timeout_is_held_to_the_deadline
     # Review HIGH 1 (b), failing first: rr_t() sets statement_timeout to 0 for the transaction, so every FETCH after
     # the first had no bound at all, and the read below never ended
     backend, schema = live_pg_backend
-    _call(
-        backend,
-        'execute',
-        sql=f'CREATE FUNCTION {schema}.rr_t() RETURNS text LANGUAGE sql AS '
-        "$$ SELECT pg_catalog.set_config('statement_timeout', '0', true) $$",
+    # Made on a direct connection: the door makes no function on PostgreSQL
+    _live_direct(
+        f'CREATE FUNCTION {schema}.rr_t() RETURNS text LANGUAGE sql AS '
+        "$$ SELECT pg_catalog.set_config('statement_timeout', '0', true) $$"
     )
     outcome = {}
 

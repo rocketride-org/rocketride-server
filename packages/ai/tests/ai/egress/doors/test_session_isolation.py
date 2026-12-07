@@ -161,6 +161,17 @@ def _dsn(pooled):
     return dsn
 
 
+def _direct(dsn, sql):
+    """Run ``sql`` on a direct connection as the door's role, autocommit: what the door makes no more on PostgreSQL."""
+    conn = _connect(dsn)
+    conn.autocommit = True
+    try:
+        with conn.cursor() as cur:
+            cur.execute(sql)
+    finally:
+        conn.close()
+
+
 def _connect(dsn):
     psycopg2 = pytest.importorskip('psycopg2')
     from sqlalchemy.engine import make_url
@@ -231,7 +242,8 @@ def _rows(body):
 
 def test_live_behind_pgbouncer_a_default_one_handle_leaves_never_reaches_another_handles_unit_or_read():
     """
-    Handle A leaves the defaults (a DO block: the rules refuse the SET itself); handle B's next unit and read run
+    Handle A leaves the defaults (a function made on a direct connection: the rules refuse the SET itself, and the
+    door makes no function on PostgreSQL); handle B's next unit and read run
     READ COMMITTED on the very server connection A left them on (its process id proves it), and after B's read a
     raw client of the pool finds the defaults gone from it.
     """
@@ -239,19 +251,18 @@ def test_live_behind_pgbouncer_a_default_one_handle_leaves_never_reaches_another
     pids = f'rr_iso_pids_{uuid4().hex[:6]}'
     setup = _door(dsn, 'isolation:setup')
     setup.call('execute', {'sql': f'CREATE TABLE {pids} (i int, pid int)'}, None)
+    _direct(
+        dsn,
+        f'CREATE FUNCTION public.{pids}_leave(i int) RETURNS void LANGUAGE plpgsql AS $$BEGIN '
+        "PERFORM pg_catalog.set_config('default_transaction_isolation', 'serializable', false); "
+        "PERFORM pg_catalog.set_config('default_transaction_deferrable', 'on', false); "
+        f'INSERT INTO public.{pids} VALUES (i, pg_catalog.pg_backend_pid()); END$$',
+    )
     seen = []
     try:
         for i, opening in enumerate(['execute'] * 5 + ['read'] * 5):
             a = _door(dsn, 'isolation:a')
-            a.call(
-                'execute',
-                {
-                    'sql': "DO $$BEGIN PERFORM pg_catalog.set_config('default_transaction_isolation', "
-                    "'serializable', false); PERFORM pg_catalog.set_config('default_transaction_deferrable', "
-                    f"'on', false); INSERT INTO public.{pids} VALUES ({i}, pg_catalog.pg_backend_pid()); END$$"
-                },
-                None,
-            )
+            a.call('execute', {'sql': f'SELECT public.{pids}_leave({i})'}, None)
             a.close()
             b = _door(dsn, 'isolation:b')
             state = _rows(b.call(opening, {'sql': _STATE}, None)[0])[0]
@@ -271,6 +282,7 @@ def test_live_behind_pgbouncer_a_default_one_handle_leaves_never_reaches_another
             seen.append((opening, pid_a, state, probe_pid, probe_default))
     finally:
         setup.call('execute', {'sql': f'DROP TABLE IF EXISTS {pids}'}, None)
+        setup.call('execute', {'sql': f'DROP FUNCTION IF EXISTS public.{pids}_leave(int)'}, None)
         setup.close()
     same = sum(1 for _, pid_a, state, _, _ in seen if pid_a == state['pid'])
     print(f'\n{same} of {len(seen)} B calls ran on the server connection A left the defaults on: {seen}')
@@ -383,19 +395,33 @@ def test_a_node_cannot_set_the_servers_memory_settings(name):
 
 
 @pytest.mark.parametrize('pooled', [False, True])
-def test_live_a_do_block_s_work_mem_never_reaches_the_next_unit(pooled):
-    """A function body (never scanned) may set work_mem for the session: the next unit runs at the default again."""
+def test_live_a_function_bodys_work_mem_never_reaches_the_next_unit(pooled):
+    """
+    The door refuses a DO block on PostgreSQL; a function's body, made on a direct connection, may set work_mem for
+    the session: the next unit runs at the default again.
+    """
     dsn = _dsn(pooled)
+    name = f'public.rr_d12_{uuid4().hex[:6]}'
     door = _door(dsn, 'd12:do')
     try:
         default = _rows(door.call('execute', {'sql': "SELECT pg_catalog.current_setting('work_mem') AS w"}, None)[0])
-        door.call(
-            'execute', {'sql': "DO $$BEGIN PERFORM pg_catalog.set_config('work_mem', '64MB', false); END$$"}, None
+        with pytest.raises(StatementError, match='not available on RocketRide-hosted databases'):
+            door.call(
+                'execute', {'sql': "DO $$BEGIN PERFORM pg_catalog.set_config('work_mem', '64MB', false); END$$"}, None
+            )
+        _direct(
+            dsn,
+            f'CREATE FUNCTION {name}() RETURNS void LANGUAGE plpgsql AS '
+            "$$BEGIN PERFORM pg_catalog.set_config('work_mem', '64MB', false); END$$",
         )
+        door.call('execute', {'sql': f'SELECT {name}()'}, None)
         after = _rows(door.call('execute', {'sql': "SELECT pg_catalog.current_setting('work_mem') AS w"}, None)[0])
         read = _rows(door.call('read', {'sql': "SELECT pg_catalog.current_setting('work_mem') AS w"}, None)[0])
     finally:
-        door.close()
+        try:
+            door.call('execute', {'sql': f'DROP FUNCTION IF EXISTS {name}()'}, None)
+        finally:
+            door.close()
     assert after == read == default and default != [{'w': '64MB'}]
 
 
@@ -555,6 +581,7 @@ def test_live_object_grants_on_the_tenants_own_table_stay_the_nodes():
 _SHARED_MEMORY = "is the shared database server's to set"
 _SUPPORT = 'named as a function the database calls itself'
 _EXECUTE = 'refuses EXECUTE of a prepared statement'
+_UNREAD = 'not available on RocketRide-hosted databases'
 
 
 def _judged(sql, read_path):
@@ -584,19 +611,20 @@ def _wire_judged(sql, read_path):
 @pytest.mark.parametrize(
     'sql, words',
     [
-        # M2 route 1: a function's or procedure's own SET clause of a bound setting
+        # M2 route 1: a function's or procedure's own SET clause of a bound setting; on PostgreSQL the routine's
+        # creation itself is refused first (R528)
         (
             "CREATE FUNCTION big() RETURNS bigint LANGUAGE sql SET work_mem = '1GB' AS "
             "'SELECT count(*) FROM (SELECT g FROM generate_series(1,50000000) g GROUP BY g) s'",
-            _SHARED_MEMORY,
+            _UNREAD,
         ),
         (
             "CREATE OR REPLACE FUNCTION big() RETURNS int LANGUAGE sql SET \"work_mem\" TO '1GB' AS 'SELECT 1'",
-            'work_mem',
+            _UNREAD,
         ),
-        ("CREATE PROCEDURE p() LANGUAGE sql SET hash_mem_multiplier = 8 AS 'SELECT 1'", _SHARED_MEMORY),
-        ("create function f(int) returns int immutable set TEMP_BUFFERS = '1GB' as 'select 1'", _SHARED_MEMORY),
-        ("CREATE FUNCTION f() RETURNS int LANGUAGE sql SET statement_timeout = 0 AS 'SELECT 1'", "door's bounds"),
+        ("CREATE PROCEDURE p() LANGUAGE sql SET hash_mem_multiplier = 8 AS 'SELECT 1'", _UNREAD),
+        ("create function f(int) returns int immutable set TEMP_BUFFERS = '1GB' as 'select 1'", _UNREAD),
+        ("CREATE FUNCTION f() RETURNS int LANGUAGE sql SET statement_timeout = 0 AS 'SELECT 1'", _UNREAD),
         # M2 route 2: ALTER FUNCTION / PROCEDURE / ROUTINE ... SET
         ("ALTER FUNCTION big() SET work_mem = '1GB'", _SHARED_MEMORY),
         ('ALTER PROCEDURE p() SET maintenance_work_mem FROM CURRENT', _SHARED_MEMORY),
@@ -651,13 +679,13 @@ def test_the_wire_check_refuses_them_too(sql, read_path):
     'sql',
     [
         # A routine's SET of a setting that is no bound, its RESET, SET SCHEMA, a custom setting, an argument named set
-        "CREATE FUNCTION f() RETURNS int LANGUAGE sql SECURITY DEFINER SET search_path = public AS 'SELECT 1'",
+        'ALTER FUNCTION f() SECURITY DEFINER SET search_path = public',
         'ALTER FUNCTION f() SET search_path = public, pg_temp',
         'ALTER FUNCTION f() RESET work_mem',
         'ALTER FUNCTION f() RESET ALL',
         'ALTER FUNCTION f() SET SCHEMA other',
-        "CREATE FUNCTION f() RETURNS int LANGUAGE sql SET myapp.work_mem = '1' AS 'SELECT 1'",
-        "CREATE FUNCTION f(set int) RETURNS SETOF int LANGUAGE sql AS 'SELECT 1'",
+        "ALTER FUNCTION f() SET myapp.work_mem = '1'",
+        'ALTER FUNCTION f(set int) OWNER TO CURRENT_USER',
         "ALTER TABLE t ALTER COLUMN c SET DEFAULT 'work_mem'",
         # An aggregate whose support functions are no refused one; a name that is only a column or an alias
         'CREATE AGGREGATE s(int) (SFUNC = int4pl, STYPE = int, INITCOND = 0)',
@@ -702,9 +730,10 @@ def test_the_account_forms_are_still_refused_in_the_rulings_words(sql):
 
 def test_live_a_routines_set_of_a_bound_setting_never_reaches_the_server():
     """
-    Review 327j M2, routes 1 and 2, as the tenant role: CREATE FUNCTION ... SET work_mem and ALTER FUNCTION ... SET
-    work_mem are refused, nothing sent; the function created without the clause runs at the default, and its SET of
-    search_path (no bound) is the node's and reaches the server.
+    Review 327j M2, routes 1 and 2, as the tenant role: CREATE FUNCTION ... SET work_mem (as every routine's creation
+    on PostgreSQL) and ALTER FUNCTION ... SET work_mem are refused, nothing sent; the function made without the clause
+    on a direct connection runs at the default, and its SET of search_path (no bound) is the node's and reaches the
+    server.
     """
     door = _door(_dsn(False), 'm2:routine')
     name = f'rr_m2_{uuid4().hex[:6]}'
@@ -718,7 +747,7 @@ def test_live_a_routines_set_of_a_bound_setting_never_reaches_the_server():
         told['create'] = str(refused.value)
         exists = f"SELECT pg_catalog.to_regprocedure('public.{name}()') IS NOT NULL AS e"
         assert _rows(door.call('read', {'sql': exists}, None)[0]) == [{'e': False}]
-        door.call('execute', {'sql': f'CREATE FUNCTION public.{name}() RETURNS text LANGUAGE sql {body}'}, None)
+        _direct(_dsn(False), f'CREATE FUNCTION public.{name}() RETURNS text LANGUAGE sql {body}')
         with pytest.raises(StatementError) as refused:
             door.call('execute', {'sql': f"ALTER FUNCTION public.{name}() SET work_mem = '64MB'"}, None)
         told['alter'] = str(refused.value)
@@ -740,7 +769,8 @@ def test_live_a_routines_set_of_a_bound_setting_never_reaches_the_server():
         finally:
             door.close()
     print('\n' + '\n'.join(f'{route}: {words}' for route, words in told.items()))
-    assert all(_SHARED_MEMORY in words and 'work_mem' in words for words in told.values()), told
+    assert _UNREAD in told['create'], told
+    assert _SHARED_MEMORY in told['alter'] and 'work_mem' in told['alter'], told
     assert config == [{'c': 'search_path=public'}]
     assert ran == default and ran != [{'w': '64MB'}]
 
