@@ -93,13 +93,12 @@ For Cursor, follow [Connect a Client](https://docs.rocketride.ai/connect/mcp/htt
 
 ## What you should know before choosing RocketRide
 
-- **It needs an engine:** a separate process your app talks to through the SDK. The VS Code extension starts one; on a server it is one `docker run` ([Self-hosting](https://docs.rocketride.ai/operate/self-hosting/docker)), or use RocketRide Cloud.
-- **Agents:** `agent_rocketride` plans, calls tools, hands tasks to other agents (nested), and can be made to pass a check tool after its last change. CrewAI, LangChain, LlamaIndex and Deep Agents run as nodes ([framework agents](https://docs.rocketride.ai/guides/framework-agents)). Not yet: resuming a run after the engine stops, or pausing for a person ([How agents run](https://docs.rocketride.ai/concepts/how-agents-run), [Human approval](https://docs.rocketride.ai/guides/human-in-the-loop)).
-- **Portable:** a `.pipe` file (or Python dict) runs unchanged in the extension, on your engine and on Cloud; Cloud database nodes need a swap when you move. MIT licensed. A pipeline describes RocketRide components, so it does not run inside another framework ([Portability](https://docs.rocketride.ai/operate/portability)).
-- **Testing and debugging:** test pipelines with pytest, structure checks need no engine ([Testing](https://docs.rocketride.ai/guides/testing-pipelines)). Nodes are Python you can read; flow events show each step when the run sets `pipelineTraceLevel` ([Debugging](https://docs.rocketride.ai/guides/debugging)).
-- **Schedules and webhooks:** deployed pipelines run on cron (`rocketride deploy schedule set`). A webhook call is one request, one answer: no retries, no deduplication, and failures are in the response body.
-- **Speed:** the C++ engine helps most with document-heavy work; for one agent question, the time is mostly the model.
-- **Status:** semantic versioning ([RELEASE.md](RELEASE.md)), [CHANGELOG](CHANGELOG.md), [SECURITY.md](SECURITY.md), [GOVERNANCE.md](GOVERNANCE.md); working pipelines, including agents, in [`examples/`](examples/) ([Versioning](https://docs.rocketride.ai/support/versioning-and-stability)).
+- **Engine:** pipelines run in a separate engine process; the VS Code extension starts one, `docker run` or RocketRide Cloud host it.
+- **Agents:** they plan, call tools and hand off to other agents. Not yet: resuming after the engine stops, or pausing for a person ([How agents run](https://docs.rocketride.ai/concepts/how-agents-run)).
+- **Portable:** a `.pipe` file runs unchanged locally, self-hosted and on Cloud, and not inside another framework ([Portability](https://docs.rocketride.ai/operate/portability)).
+- **Webhooks:** one request, one answer, no retries; read failures in the response body.
+- **Speed:** the C++ engine pays off on document-heavy work; for one agent question, the model is most of the time.
+- **Testing, debugging, status:** [pytest guide](https://docs.rocketride.ai/guides/testing-pipelines), [debugging](https://docs.rocketride.ai/guides/debugging), [versioning](https://docs.rocketride.ai/support/versioning-and-stability), [CHANGELOG](CHANGELOG.md).
 
 ## Quick Start
 
@@ -327,7 +326,7 @@ ROCKETRIDE_APIKEY=your-api-key
 
 <p>
 <strong>Run the very same engine yourself, wherever your data lives.</strong><br/>
-Docker, on-premises, or a local process in your IDE. Full control, full data residency, and portable pipelines. The <code>.pipe</code> format you build on Cloud runs on your own hardware; pipelines that use Cloud databases need a different store node there (see <a href="https://docs.rocketride.ai/operate/portability">Portability and licensing</a>).
+Docker, on-premises, or a local process in your IDE. Full control, full data residency, and portable pipelines. The <code>.pipe</code> format you build on Cloud runs on your own hardware (see <a href="https://docs.rocketride.ai/operate/portability">Portability and licensing</a>).
 </p>
 
 </div>
