@@ -8,7 +8,7 @@ Connects to open-source multimodal models (Llama 3.2 Vision, LLaVA, Moondream, M
 
 Uses **langchain-openai** (`ChatOpenAI`) against Ollama's OpenAI-compatible `/v1` endpoint. The configured server base URL is normalized to end with `/v1` automatically, and a placeholder API key (`"ollama"`) is sent because Ollama ignores it. Requests run with `temperature: 0`.
 
-Each inference attempt is capped by a 30-second hard timeout; a timed-out or retryable failure is retried once with exponential backoff (a fresh HTTP client is created per attempt so a hung request cannot exhaust the connection pool). API errors are translated into actionable user-facing messages (see Troubleshooting).
+Each inference attempt is capped by a 30-second hard timeout; a timed-out or retryable failure is retried once with exponential backoff (every attempt shares the node's one HTTP client, whose own timeouts match the hard timeout, so a hung request ends by itself and cannot exhaust the connection pool; the client is closed when the pipeline ends). API errors are translated into actionable user-facing messages (see Troubleshooting).
 
 ## Lanes
 

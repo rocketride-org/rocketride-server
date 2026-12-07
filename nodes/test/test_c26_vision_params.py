@@ -472,11 +472,14 @@ def _mistral_sdk(sent):
 
 
 def _ollama_sdk(sent):
-    """``langchain_openai.ChatOpenAI`` as ollama_vision uses it: one client per request."""
+    """``langchain_openai.ChatOpenAI`` as ollama_vision uses it: one llm, each request binds its call's model."""
 
     class ChatOpenAI:
         def __init__(self, **kwargs):
             self.kwargs = kwargs
+
+        def bind(self, **kwargs):
+            return ChatOpenAI(**{**self.kwargs, **kwargs})
 
         def invoke(self, messages):
             # The system message is the plain text one; the human message carries the image parts
@@ -490,11 +493,19 @@ def _ollama_sdk(sent):
             )
             return SimpleNamespace(content='seen')
 
+    class DefaultHttpxClient:
+        def __init__(self, **kwargs):
+            pass
+
+        def close(self):
+            pass
+
     messages = _module(
         'langchain_core.messages', HumanMessage=lambda content: content, SystemMessage=lambda content: content
     )
     return 'ollama_vision', {
         'langchain_openai': _module('langchain_openai', ChatOpenAI=ChatOpenAI),
+        'openai': _module('openai', DefaultHttpxClient=DefaultHttpxClient),
         'langchain_core.messages': messages,
     }
 
