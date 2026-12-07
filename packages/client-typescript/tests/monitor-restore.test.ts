@@ -713,6 +713,42 @@ describe('a refused monitor restore (R403)', () => {
 		expect(Array.from(registry.get('t:key-b')?.keys() ?? [])).toEqual(['x']);
 	});
 
+	it('a clear stops at a logout: its next key\'s request never goes out after the deauth', async () => {
+		const client = makeClient();
+		await client.addMonitor({ token: 'key-a' }, ['output']);
+		await client.addMonitor({ token: 'key-b' }, ['output']);
+		const login = loginOutcome(client.login('clear-then-logout'));
+		await flushLifecycleMicrotasks();
+		const socket = LifecycleBrowserWebSocket.instances[0];
+		socket.open();
+		await flushLifecycleMicrotasks();
+		socket.respond(lifecycleRequests('auth', socket)[0].message, connectResult('clear-then-logout'));
+		await flushLifecycleMicrotasks(20);
+		const answered = new Set<number>();
+		await answerAll(socket, answered);
+		await expect(login).resolves.toMatchObject({ status: 'resolved' });
+
+		// The clear sends key-a's [] and waits; a logout runs and its deauth is answered
+		const clear = client.clearAllMonitors();
+		await flushLifecycleMicrotasks(20);
+		const clearA = lifecycleRequests('rrext_monitor', socket)[2];
+		expect(clearA.message.arguments).toMatchObject({ token: 'key-a', types: [] });
+		const logout = client.logout();
+		await flushLifecycleMicrotasks(20);
+		socket.respond(lifecycleRequests('deauth', socket)[0].message, {});
+		await logout;
+
+		// key-a's [] is answered: the clear stops, and nothing goes out after the deauth
+		socket.respond(clearA.message, {});
+		await clear;
+		await flushLifecycleMicrotasks(20);
+		await advance(120_000);
+		const sent = LifecycleBrowserWebSocket.requests.filter((entry) => entry.socket === socket);
+		const deauthAt = sent.findIndex((entry) => entry.message.command === 'deauth');
+		expect(sent.slice(deauthAt + 1).filter((entry) => entry.message.command === 'rrext_monitor')).toHaveLength(0);
+		expect(socket.readyState).toBe(LifecycleBrowserWebSocket.OPEN);
+	});
+
 	it('round 3, 2: a restore refused after an explicit add that was refused too is still retried, and the retry lands', async () => {
 		const debug: string[] = [];
 		const client = makeClient({ onDebugMessage: (message) => debug.push(message) });

@@ -178,8 +178,6 @@ async def _explicit(harness, kind, key, types):
             await harness.add_monitor({'token': key}, types)
         else:
             await harness.remove_monitor({'token': key}, types)
-        # Landed: the server holds the registry's set for the key again, the stop rule's mark goes
-        harness.stopped.discard(f't:{key}')
     except _Refusal:
         pass
     finally:
@@ -188,11 +186,8 @@ async def _explicit(harness, kind, key, types):
 
 async def _clear(harness):
     _EXPLICIT.set('clear')
-    cleared = list(harness._monitor_keys)
     try:
         await harness.clear_all_monitors()
-        # The clear's [] (never refused here, NO_ROLLBACK) resynchronised the keys it was sent for
-        harness.stopped.difference_update(cleared)
     finally:
         harness.clear_in_flight = False
 
@@ -240,6 +235,10 @@ def _release(harness, request, refuse=False, code=None):
         harness.trace.append(f'refuse #{request.number} {request.token}{" " + code if code else ""}')
         return
     harness.server[request.token] = list(request.types)
+    if request.explicit:
+        # An explicit request processed: the server holds what the registry asked for the key, so the stop
+        # rule's mark (set before this, in release order) goes. A key a clear skipped keeps its mark
+        harness.stopped.discard(f't:{request.token}')
     request.future.set_result(True)
     harness.trace.append(f'answer #{request.number} {request.token} {request.types}')
 
@@ -324,13 +323,8 @@ async def _run_case(seed):
             harness.clear_in_flight = True
             harness.trace.append('clear')
             tasks.append(asyncio.ensure_future(_clear(harness)))
-        elif (
-            roll < 0.29
-            and session_task.done()
-            and authenticated
-            and not harness.explicit_in_flight
-            and not harness.clear_in_flight
-        ):
+        elif roll < 0.29 and session_task.done() and authenticated and not harness.explicit_in_flight:
+            # A logout may come while a clear is in flight: the clear must send nothing after the deauth
             harness.trace.append('logout')
             session_task = asyncio.ensure_future(_logout(harness))
         elif roll < 0.33 and session_task.done() and not harness._authenticated:

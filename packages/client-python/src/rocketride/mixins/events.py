@@ -649,7 +649,14 @@ class EventMixin(DAPClient):
         self._cancel_monitor_retries()
         keys = list(self._monitor_keys.keys())
         self._monitor_keys.clear()
+        # The clear stops once its session ends (logout, a new login, a detach,
+        # a lost transport): a monitor request after a deauth would have the
+        # server close the socket, and a deauth already drops every monitor on
+        # the server
+        session = self._monitor_session
         for key_str in keys:
+            if session != self._monitor_session:
+                break
             if key_str in self._monitor_keys:
                 continue
             key = self._monitor_string_to_key(key_str)

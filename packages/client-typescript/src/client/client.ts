@@ -2997,7 +2997,12 @@ export class RocketRideClient extends DAPClient {
 		// skips it. A key re-added and removed again before the loop reaches it is gone, and gets []
 		const keys = Array.from(this._monitorKeys.keys());
 		this._monitorKeys.clear();
+		// The clear stops once its session ends (logout, a new login, a detach, a lost transport): a
+		// monitor request after a deauth would have the server close the socket, and a deauth already
+		// drops every monitor on the server
+		const session = this._monitorSession;
 		for (const keyStr of keys) {
+			if (session !== this._monitorSession) break;
 			if (this._monitorKeys.has(keyStr)) continue;
 			const key = this._monitorStringToKey(keyStr);
 			if (key) {

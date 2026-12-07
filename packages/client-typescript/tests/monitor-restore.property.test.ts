@@ -214,6 +214,9 @@ describe('monitor restore under random interleavings (R403)', () => {
 				trace.push(`refuse #${item.seq} ${item.token}${code ? ` ${code}` : ''}`);
 			} else {
 				server.set(item.token ?? '', item.types);
+				// An explicit request processed: the server holds what the registry asked for the key, so the stop rule's
+				// mark (set before this, in release order) goes. A key a clear skipped keeps its mark
+				if (item.explicit) stopped.delete(`t:${item.token}`);
 				socket().respond(message(item), {});
 				trace.push(`answer #${item.seq} ${item.token} ${JSON.stringify(item.types)}`);
 			}
@@ -263,7 +266,7 @@ describe('monitor restore under random interleavings (R403)', () => {
 				trace.push(`add ${key} ${JSON.stringify(types)}`);
 				explicitKind = 'add';
 				track(
-					client.addMonitor({ token: key }, types).then(() => stopped.delete(`t:${key}`)),
+					client.addMonitor({ token: key }, types),
 					() => explicitInFlight.delete(key)
 				);
 			} else if (roll < 0.22 && live && !explicitInFlight.has(key) && !clearPendingFor(key)) {
@@ -275,19 +278,16 @@ describe('monitor restore under random interleavings (R403)', () => {
 					explicitKind = 'remove';
 					track(client.removeMonitor({ token: key }, types), () => {
 						explicitInFlight.delete(key);
-						stopped.delete(`t:${key}`);
 					});
 				}
 			} else if (roll < 0.25 && live && explicitInFlight.size === 0 && !clearInFlight) {
 				clearInFlight = true;
-				const cleared = Array.from(internals._monitorKeys.keys());
 				trace.push('clear');
 				track(client.clearAllMonitors(), () => {
 					clearInFlight = false;
-					// The clear's [] (never refused here, NO_ROLLBACK) resynchronised the keys it was sent for
-					for (const keyStr of cleared) stopped.delete(keyStr);
 				});
-			} else if (roll < 0.29 && sessionDone && live && explicitInFlight.size === 0 && !clearInFlight) {
+			} else if (roll < 0.29 && sessionDone && live && explicitInFlight.size === 0) {
+				// A logout may come while a clear is in flight: the clear must send nothing after the deauth
 				trace.push('logout');
 				authAnswered = false;
 				sessionDone = false;

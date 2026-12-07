@@ -904,3 +904,20 @@ async def test_n1_a_key_re_added_while_the_clear_is_still_sending_keeps_the_adds
     await _settle()
     assert _last_sent_per_key(shell) == {'tk-refused': [], 'tk-b': ['x']}
     assert shell._monitor_keys == {'t:tk-b': {'x': 1}}
+
+
+@pytest.mark.asyncio
+async def test_a_clear_stops_at_a_logout_and_sends_nothing_after_it():
+    shell = _RetryShell(['hold'])
+    shell._monitor_keys = {'t:tk-refused': {'output': 1}, 't:tk-b': {'output': 1}}
+    # The clear sends the first key's [] and waits; a logout ends the session
+    clear = asyncio.ensure_future(shell.clear_all_monitors())
+    while shell.release is None:
+        await asyncio.sleep(0)
+    shell._end_monitor_session()
+    calls = len(shell.calls)
+    # The first [] is answered: the clear stops, and nothing more goes out
+    shell.release.set_result(True)
+    await asyncio.wait_for(clear, timeout=2)
+    await _settle()
+    assert len(shell.calls) == calls
