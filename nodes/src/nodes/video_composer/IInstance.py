@@ -116,13 +116,12 @@ class IInstance(IInstanceBase):
             debug('video_composer flush: no frames, skipping encode')
             return
 
-        # Step 2: one video of them, streamed downstream and to the client; a failed encode writes nothing
+        # Step 2: one video of them, streamed downstream and to the client; a failed encode fails the object
         mp4_bytes = self._encode_video(frames)
-        if mp4_bytes:
-            debug(f'video_composer flush: encoded ok size={len(mp4_bytes)} bytes, streaming')
-            self._output_video(mp4_bytes)
-        else:
-            debug('video_composer flush: encode failed')
+        if not mp4_bytes:
+            raise RuntimeError(f'video_composer: encoding {len(frames)} frame(s) into {self._filename!r} failed')
+        debug(f'video_composer flush: encoded ok size={len(mp4_bytes)} bytes, streaming')
+        self._output_video(mp4_bytes)
 
     def close(self):
         """Release the object's frame buffers; output went in flush().

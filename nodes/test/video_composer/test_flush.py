@@ -213,3 +213,15 @@ def test_a_failed_objects_whole_frame_is_not_encoded(monkeypatch, warned):
     inst.close()
     assert (encoded, videos) == ([], [])
     assert len(warned) == 1 and 'its object failed' in warned[0]
+
+
+def test_a_failed_encode_fails_the_flush(monkeypatch):
+    """An encode that gives no video raises, so the object fails instead of ending with no video and no error."""
+    inst, encoded, videos = _composer(monkeypatch)
+    monkeypatch.setattr(inst, '_encode_video', lambda frames: encoded.append(list(frames)))
+
+    # The frames were taken by the encode; nothing was written
+    _frame(inst, b'a')
+    with pytest.raises(RuntimeError, match=r"encoding 1 frame\(s\) into 'clip.mp4' failed"):
+        inst.flush()
+    assert (encoded, videos) == ([[b'a']], [])

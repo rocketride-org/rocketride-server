@@ -119,8 +119,9 @@ class NERRecognizer:
             return formatted_entities
 
         except Exception as e:
+            # A failed model call is not a text with no entities: the object fails
             error(f'ner: error extracting entities: {e}')
-            return []
+            raise
 
     def get_entity_summary(self, entities: List[Dict[str, Any]]) -> Dict[str, List[str]]:
         """
