@@ -22,6 +22,7 @@
 # =============================================================================
 
 import os
+import tempfile
 from typing import Any, Dict
 
 from depends import depends
@@ -32,6 +33,8 @@ from depends import depends
 # never runs while a user is merely opening the node's settings panel.
 depends(os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt')
 
+from sqlalchemy.engine import URL, Engine
+
 from ai.common.database import NO_CONNECTION, DatabaseGlobalBase
 
 
@@ -39,12 +42,10 @@ class IGlobal(DatabaseGlobalBase):
     """PostgreSQL-specific global state, for PostgreSQL and the Supabase preset alike.
 
     The node holds no host, user or password: its service declares a
-    ``postgres`` credential, so the server resolves the keyring connection its
-    caller's levels chose, and the base opens the engine on the egress proxy's
-    login lane (``self.server.db_engine``, ``postgresql+psycopg2``) for the
-    node's database. The proxy logs in to PostgreSQL with the connection's own
-    user and password. Everything else (schema reflection, type inference,
-    each pipe's connection and its transactions) lives in the base.
+    ``postgres`` credential, which the node fetches when the pipeline starts
+    and connects with, as it once did with its own settings. Everything else
+    (schema reflection, type inference, each pipe's connection and its
+    transactions) lives in the base.
     """
 
     def _connection_params(self, config: Dict[str, Any]) -> Dict[str, str]:
@@ -65,16 +66,62 @@ class IGlobal(DatabaseGlobalBase):
             'table': config['table'].strip(),
         }
 
-    def _build_connection_url(self, params: Dict[str, str]) -> str:
-        """Refuse: the node has no DSN of its own, only its connection (no config fallback, D4).
+    def _open_engine(self, params: Dict[str, str], **kwargs: Any) -> Engine:
+        """Fetch the node's PostgreSQL connection and open the engine on its login, as the node once did on its settings.
 
         Args:
-            params: The connection params; not read.
+            params: The node's connection params (the database and the table).
+            **kwargs: Further ``create_engine`` arguments, such as ``connect_args``.
 
-        Raises:
-            RuntimeError: Always: the node runs with no connection chosen.
+        Returns:
+            The engine.
         """
+        fields = self.server.credentials('postgres').fields
+        url = URL.create(
+            'postgresql+psycopg2',
+            username=fields['user'],
+            password=fields.get('password') or '',
+            host=fields['host'],
+            port=int(fields['port']) if fields.get('port') else None,
+            database=params['database'],
+        )
+        # libpq reads a password file and Kerberos from the engine's own environment when given none: never here
+        connect_args = {'sslmode': fields.get('sslmode') or 'prefer', 'passfile': os.devnull, 'gssencmode': 'disable'}
+        for name in ('sslrootcert', 'sslcert', 'sslkey'):
+            if fields.get(name):
+                connect_args[name] = self._pem_file(fields[name])
+        for name, arg in (
+            ('sslpassword', 'sslpassword'),
+            ('options', 'options'),
+            ('targetSessionAttrs', 'target_session_attrs'),
+        ):
+            if fields.get(name):
+                connect_args[arg] = fields[name]
+        connect_args.update(kwargs.pop('connect_args', {}))
+        return self._create_engine(url, connect_args=connect_args, **kwargs)
+
+    def _build_connection_url(self, params: Dict[str, str]) -> str:
+        """Never asked: the engine is opened on the node's fetched connection (:meth:`_open_engine`)."""
         raise RuntimeError(NO_CONNECTION)
+
+    def _pem_file(self, pem: str) -> str:
+        """Write a certificate or key the connection holds to a file only this user can read, for libpq; endGlobal removes it."""
+        handle, path = tempfile.mkstemp(prefix='rr-pg-', suffix='.pem')
+        with os.fdopen(handle, 'w', encoding='utf-8') as out:
+            out.write(pem)
+        self.__dict__.setdefault('_pem_files', []).append(path)
+        return path
+
+    def endGlobal(self) -> None:
+        """Dispose of the engine and remove the certificate files written for it."""
+        engine, self.engine = getattr(self, 'engine', None), None
+        if engine is not None:
+            engine.dispose()
+        for path in self.__dict__.pop('_pem_files', []):
+            try:
+                os.remove(path)
+            except OSError:
+                pass
 
     def _max_validation_attempts(self, config: Dict[str, Any]) -> int:
         """Return the EXPLAIN-validation retry count; the resolver bounded it to the schema's 1..20."""
