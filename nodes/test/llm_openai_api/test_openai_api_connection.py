@@ -33,16 +33,6 @@ _CONFIG = {'model': 'any-model', 'modelTotalTokens': 200000, 'modelOutputTokens'
 _KEY = 'sk-test-connection-key'  # gitleaks:allow
 
 
-class _Client:
-    """The SDK client a recorded ``ChatOpenAI`` holds: records its close."""
-
-    def __init__(self):
-        self.closed = False
-
-    def close(self):
-        self.closed = True
-
-
 class _ChatOpenAI:
     """Stand-in for LangChain's ``ChatOpenAI``: records what it was built with."""
 
@@ -50,7 +40,6 @@ class _ChatOpenAI:
 
     def __init__(self, **kwargs):
         self.kwargs = kwargs
-        self.root_client = _Client()
         _ChatOpenAI.built.append(self)
 
 
@@ -77,7 +66,7 @@ def test_the_nebius_preset_fetches_its_nebius_key_for_the_nebius_api(monkeypatch
     assert server.fetches == [('nebius', ())]
     assert llm.kwargs['api_key'] == _KEY
     assert llm.kwargs['base_url'] == node_chat.NEBIUS_URL
-    assert llm.root_client.closed
+    assert llm.kwargs['http_client'].is_closed
 
 
 def test_a_server_that_takes_no_key_is_sent_the_dummy_one(monkeypatch):
@@ -102,7 +91,7 @@ def test_the_key_is_fetched_once_reaches_the_client_and_the_client_is_closed_at_
     assert server.fetches == [(_TYPE, ())], 'one fetch, in beginGlobal'
     assert llm.kwargs['api_key'] == _KEY
     assert llm.kwargs['base_url'] == 'http://localhost:11434/v1'
-    assert llm.root_client.closed, 'endGlobal closed the client'
+    assert llm.kwargs['http_client'].is_closed, 'endGlobal closed the client'
 
 
 def test_a_refused_fetch_fails_begin_global(monkeypatch):
