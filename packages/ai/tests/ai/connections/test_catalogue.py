@@ -22,6 +22,8 @@
 
 """The credential type catalogue: every type the engine parsed, with its fields, and none of the proxy's members."""
 
+import pytest
+
 from ai.connections import catalogue
 
 #: A type as the engine resolves one, with the egress proxy's members beside the catalogue's
@@ -98,6 +100,8 @@ def test_the_shipped_catalogue_is_the_set_the_proxy_serves_today():
     so moving the listing here showed no type that was not listed before. A type added, removed or refused changes
     this test, so the day the two sets differ is a visible change.
     """
+    # The types come from the engine's parse: a run without it lists none, so this pin is the engine's alone
+    pytest.importorskip('rocketlib')
     from ai.egress.credential_types import credential_types
 
     parsed = catalogue.catalogue_types()
