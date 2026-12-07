@@ -187,12 +187,6 @@
 				"modelOutputTokens": 0
 			}
 		},
-		"dropped": [
-			"apikey",
-			"modelOutputTokens",
-			"modelSource",
-			"modelTotalTokens",
-			"tokens"
-		]
+		"dropped": ["apikey", "modelOutputTokens", "modelSource", "modelTotalTokens", "tokens"]
 	}
 }

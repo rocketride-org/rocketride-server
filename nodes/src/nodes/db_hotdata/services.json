@@ -9,11 +9,7 @@
 	"prefix": "hotdata",
 	"icon": "hotdata.svg",
 	"documentation": "https://docs.rocketride.ai/nodes/db_hotdata",
-	"description": [
-		"Gives each caller a scratch Hotdata database of their own, kept across their requests until shortly before its lifetime ends, or attaches to an existing one every caller shares.",
-		"Lets agents inspect its live schema and execute read-only SQL; Hotdata deletes a scratch database when its lifetime ends, and an attached one is left in place.",
-		"The API key and workspace are the node's Hotdata connection's (Agent Connections), which the node fetches when the pipeline starts."
-	],
+	"description": ["Gives each caller a scratch Hotdata database of their own, kept across their requests until shortly before its lifetime ends, or attaches to an existing one every caller shares.", "Lets agents inspect its live schema and execute read-only SQL; Hotdata deletes a scratch database when its lifetime ends, and an attached one is left in place.", "The API key and workspace are the node's Hotdata connection's (Agent Connections), which the node fetches when the pipeline starts."],
 	"tile": [],
 	"lanes": {
 		"answers": [],
@@ -152,19 +148,7 @@
 	// Required:
 	//		Defines the properties shown in the pipeline builder side panel, in order
 	//
-	"properties": [
-		"type",
-		"hotdata.database_id",
-		"hotdata.ttl",
-		"hotdata.table",
-		"hotdata.db_description",
-		"hotdata.max_attempts",
-		"hotdata.max_execute_rows",
-		"hotdata.allow_execute",
-		"hotdata.allow_destructive_load",
-		"hotdata.job_timeout_secs",
-		"hotdata.async_after_ms"
-	],
+	"properties": ["type", "hotdata.database_id", "hotdata.ttl", "hotdata.table", "hotdata.db_description", "hotdata.max_attempts", "hotdata.max_execute_rows", "hotdata.allow_execute", "hotdata.allow_destructive_load", "hotdata.job_timeout_secs", "hotdata.async_after_ms"],
 	//
 	// Optional:
 	//		Test configuration for automated node testing. "connection" is

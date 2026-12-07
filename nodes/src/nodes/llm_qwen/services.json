@@ -47,14 +47,7 @@
 	// Optional:
 	//		Description of this driver
 	//
-	"description": [
-		"A component that connects to Alibaba Cloud's Qwen large language models via the ",
-		"DashScope API. It supports tasks such as text generation, summarization, question ",
-		"answering, and chat-based interactions. With access to models like Qwen Max, Qwen Plus ",
-		"and Qwen Flash, this component enables high-quality, context-aware responses. Configurable ",
-		"with API keys, it allows seamless integration into AI-driven workflows with scalable ",
-		"performance."
-	],
+	"description": ["A component that connects to Alibaba Cloud's Qwen large language models via the ", "DashScope API. It supports tasks such as text generation, summarization, question ", "answering, and chat-based interactions. With access to models like Qwen Max, Qwen Plus ", "and Qwen Flash, this component enables high-quality, context-aware responses. Configurable ", "with API keys, it allows seamless integration into AI-driven workflows with scalable ", "performance."],
 	//
 	// Optional:
 	//		The icon is the icon to display in the UI for this node
@@ -1011,28 +1004,13 @@
 				}
 			}
 		},
-		"dropped": [
-			"apikey",
-			"base_url",
-			"capabilities",
-			"deprecated",
-			"migration",
-			"modelSource",
-			"region"
-		],
+		"dropped": ["apikey", "base_url", "capabilities", "deprecated", "migration", "modelSource", "region"],
 		// A base URL off DashScope's three compatible-mode endpoints was a server of the
 		// user's own: refused, never re-aimed at DashScope
 		"refuse": [
 			{
 				"key": "base_url",
-				"notIn": [
-					"https://dashscope-us.aliyuncs.com/compatible-mode/v1",
-					"https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
-					"https://dashscope.aliyuncs.com/compatible-mode/v1",
-					"https://dashscope-us.aliyuncs.com:443/compatible-mode/v1",
-					"https://dashscope-intl.aliyuncs.com:443/compatible-mode/v1",
-					"https://dashscope.aliyuncs.com:443/compatible-mode/v1"
-				],
+				"notIn": ["https://dashscope-us.aliyuncs.com/compatible-mode/v1", "https://dashscope-intl.aliyuncs.com/compatible-mode/v1", "https://dashscope.aliyuncs.com/compatible-mode/v1", "https://dashscope-us.aliyuncs.com:443/compatible-mode/v1", "https://dashscope-intl.aliyuncs.com:443/compatible-mode/v1", "https://dashscope.aliyuncs.com:443/compatible-mode/v1"],
 				"message": "this node now reaches only DashScope's API; for your own server use the OpenAI-compatible node with an OpenAI-compatible connection"
 			}
 		],

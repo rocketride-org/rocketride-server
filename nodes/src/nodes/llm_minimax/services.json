@@ -47,14 +47,7 @@
 	// Optional:
 	//		Description of this driver
 	//
-	"description": [
-		"A component that connects to MiniMax's large language models for advanced ",
-		"natural language processing. It enables capabilities like long-context reasoning, ",
-		"agentic workflows, multi-step tool use, and high-quality conversational generation. ",
-		"MiniMax offers an OpenAI-compatible API with strong performance across reasoning, ",
-		"writing, and coding tasks. The component is suitable for integrating MiniMax models ",
-		"into pipelines where extended context windows and efficient inference are important."
-	],
+	"description": ["A component that connects to MiniMax's large language models for advanced ", "natural language processing. It enables capabilities like long-context reasoning, ", "agentic workflows, multi-step tool use, and high-quality conversational generation. ", "MiniMax offers an OpenAI-compatible API with strong performance across reasoning, ", "writing, and coding tasks. The component is suitable for integrating MiniMax models ", "into pipelines where extended context windows and efficient inference are important."],
 	//
 	// Optional:
 	//		The icon is the icon to display in the UI for this node
@@ -218,11 +211,7 @@
 				},
 				"custom": {
 					"title": "Custom model",
-					"properties": [
-						"llm_minimax.customModel",
-						"llm_minimax.custom.modelTotalTokens",
-						"llm_minimax.custom.modelOutputTokens"
-					]
+					"properties": ["llm_minimax.customModel", "llm_minimax.custom.modelTotalTokens", "llm_minimax.custom.modelOutputTokens"]
 				}
 			}
 		}
@@ -404,14 +393,7 @@
 				}
 			}
 		},
-		"dropped": [
-			"apikey",
-			"capabilities",
-			"deprecated",
-			"migration",
-			"modelSource",
-			"serverbase"
-		],
+		"dropped": ["apikey", "capabilities", "deprecated", "migration", "modelSource", "serverbase"],
 		"renamed": {
 			"custom.model": "customModel"
 		},
@@ -429,32 +411,7 @@
 				// MiniMax's API in either region however it was written: /v1, the bare origin, :443 or http.
 				// MiniMax's older hosts (api.minimax.chat, api.minimaxi.chat) are its own too: never refused;
 				// the warning names them. Which country each served is not confirmed, so the warning does not say
-				"notIn": [
-					"https://api.minimax.chat",
-					"https://api.minimax.chat/v1",
-					"https://api.minimax.chat:443",
-					"https://api.minimax.chat:443/v1",
-					"http://api.minimax.chat",
-					"http://api.minimax.chat/v1",
-					"https://api.minimaxi.chat",
-					"https://api.minimaxi.chat/v1",
-					"https://api.minimaxi.chat:443",
-					"https://api.minimaxi.chat:443/v1",
-					"http://api.minimaxi.chat",
-					"http://api.minimaxi.chat/v1",
-					"https://api.minimax.io",
-					"https://api.minimax.io/v1",
-					"https://api.minimax.io:443",
-					"https://api.minimax.io:443/v1",
-					"http://api.minimax.io",
-					"http://api.minimax.io/v1",
-					"https://api.minimaxi.com",
-					"https://api.minimaxi.com/v1",
-					"https://api.minimaxi.com:443",
-					"https://api.minimaxi.com:443/v1",
-					"http://api.minimaxi.com",
-					"http://api.minimaxi.com/v1"
-				],
+				"notIn": ["https://api.minimax.chat", "https://api.minimax.chat/v1", "https://api.minimax.chat:443", "https://api.minimax.chat:443/v1", "http://api.minimax.chat", "http://api.minimax.chat/v1", "https://api.minimaxi.chat", "https://api.minimaxi.chat/v1", "https://api.minimaxi.chat:443", "https://api.minimaxi.chat:443/v1", "http://api.minimaxi.chat", "http://api.minimaxi.chat/v1", "https://api.minimax.io", "https://api.minimax.io/v1", "https://api.minimax.io:443", "https://api.minimax.io:443/v1", "http://api.minimax.io", "http://api.minimax.io/v1", "https://api.minimaxi.com", "https://api.minimaxi.com/v1", "https://api.minimaxi.com:443", "https://api.minimaxi.com:443/v1", "http://api.minimaxi.com", "http://api.minimaxi.com/v1"],
 				"message": "this node now reaches only MiniMax's API: remove the serverbase to use MiniMax's API, or for your own server use the OpenAI-compatible node with an OpenAI-compatible connection"
 			},
 			{

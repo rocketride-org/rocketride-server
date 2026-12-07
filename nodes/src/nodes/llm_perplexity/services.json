@@ -47,13 +47,7 @@
 	// Optional:
 	//		Description of this driver
 	//
-	"description": [
-		"A component that connects to Perplexity AI's Sonar models for advanced natural language ",
-		"processing with real-time web search capabilities. It supports tasks such as research, ",
-		"question answering, and chat-based interactions with access to current web information. ",
-		"Configurable with API keys and multiple model options including reasoning and deep research ",
-		"models for comprehensive, fact-based responses."
-	],
+	"description": ["A component that connects to Perplexity AI's Sonar models for advanced natural language ", "processing with real-time web search capabilities. It supports tasks such as research, ", "question answering, and chat-based interactions with access to current web information. ", "Configurable with API keys and multiple model options including reasoning and deep research ", "models for comprehensive, fact-based responses."],
 	//
 	// Optional:
 	//		The icon is the icon to display in the UI for this node
@@ -177,11 +171,7 @@
 				},
 				"custom": {
 					"title": "Custom model",
-					"properties": [
-						"llm_perplexity.customModel",
-						"llm_perplexity.custom.modelTotalTokens",
-						"llm_perplexity.custom.modelOutputTokens"
-					]
+					"properties": ["llm_perplexity.customModel", "llm_perplexity.custom.modelTotalTokens", "llm_perplexity.custom.modelOutputTokens"]
 				}
 			}
 		}
@@ -276,10 +266,6 @@
 				}
 			}
 		},
-		"dropped": [
-			"apikey",
-			"capabilities",
-			"modelSource"
-		]
+		"dropped": ["apikey", "capabilities", "modelSource"]
 	}
 }

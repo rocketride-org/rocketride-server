@@ -47,15 +47,7 @@
 	// Optional:
 	//		Description of this driver
 	//
-	"description": [
-		"A component that connects to DeepSeek’s large language models for advanced ",
-		"natural language processing. It enables capabilities like text generation, ",
-		"summarization, and code understanding. Optimized for technical domains, DeepSeek ",
-		"offers strong performance in handling programming-related queries, structured ",
-		"data, and domain-specific tasks. The component is suitable for integrating ",
-		"intelligent reasoning and content generation into pipelines where accuracy and ",
-		"domain adaptation are key."
-	],
+	"description": ["A component that connects to DeepSeek’s large language models for advanced ", "natural language processing. It enables capabilities like text generation, ", "summarization, and code understanding. Optimized for technical domains, DeepSeek ", "offers strong performance in handling programming-related queries, structured ", "data, and domain-specific tasks. The component is suitable for integrating ", "intelligent reasoning and content generation into pipelines where accuracy and ", "domain adaptation are key."],
 	//
 	// Optional:
 	//		The icon is the icon to display in the UI for this node
@@ -260,11 +252,7 @@
 				},
 				"custom": {
 					"title": "Custom model",
-					"properties": [
-						"llm_deepseek.customModel",
-						"llm_deepseek.custom.modelTotalTokens",
-						"llm_deepseek.custom.modelOutputTokens"
-					]
+					"properties": ["llm_deepseek.customModel", "llm_deepseek.custom.modelTotalTokens", "llm_deepseek.custom.modelOutputTokens"]
 				}
 			}
 		}
@@ -521,14 +509,7 @@
 				}
 			}
 		},
-		"dropped": [
-			"apikey",
-			"capabilities",
-			"deprecated",
-			"migration",
-			"modelSource",
-			"serverbase"
-		],
+		"dropped": ["apikey", "capabilities", "deprecated", "migration", "modelSource", "serverbase"],
 		//
 		// The node reaches only the DeepSeek API (its "deepseek" connection).
 		// A pipe saved on a server of its own (one of the Ollama-served
@@ -541,45 +522,17 @@
 			{
 				"key": "serverbase",
 				// DeepSeek's API however it was written: v1, the beta path, the bare origin, :443 or http
-				"notIn": [
-					"https://api.deepseek.com",
-					"https://api.deepseek.com/v1",
-					"https://api.deepseek.com/beta",
-					"https://api.deepseek.com:443",
-					"https://api.deepseek.com:443/v1",
-					"https://api.deepseek.com:443/beta",
-					"http://api.deepseek.com",
-					"http://api.deepseek.com/v1",
-					"http://api.deepseek.com/beta"
-				],
+				"notIn": ["https://api.deepseek.com", "https://api.deepseek.com/v1", "https://api.deepseek.com/beta", "https://api.deepseek.com:443", "https://api.deepseek.com:443/v1", "https://api.deepseek.com:443/beta", "http://api.deepseek.com", "http://api.deepseek.com/v1", "http://api.deepseek.com/beta"],
 				"message": "this node now reaches only DeepSeek's API: remove the serverbase to use DeepSeek's API, or for your own server use the OpenAI-compatible node with an OpenAI-compatible connection"
 			},
 			{
 				"key": "profile",
-				"in": [
-					"deepseek-r1-1_5b",
-					"deepseek-r1-7b",
-					"deepseek-r1-8b",
-					"deepseek-r1-14b",
-					"deepseek-r1-32b",
-					"deepseek-r1-70b",
-					"deepseek-r1-671b",
-					"deepseek-v3"
-				],
+				"in": ["deepseek-r1-1_5b", "deepseek-r1-7b", "deepseek-r1-8b", "deepseek-r1-14b", "deepseek-r1-32b", "deepseek-r1-70b", "deepseek-r1-671b", "deepseek-v3"],
 				"message": "this node now reaches only DeepSeek's API; for your own server use the OpenAI-compatible node with an OpenAI-compatible connection"
 			},
 			{
 				"key": "model",
-				"in": [
-					"deepseek-r1:1.5b",
-					"deepseek-r1:7b",
-					"deepseek-r1:8b",
-					"deepseek-r1:14b",
-					"deepseek-r1:32b",
-					"deepseek-r1:70b",
-					"deepseek-r1:671b",
-					"deepseek-v3"
-				],
+				"in": ["deepseek-r1:1.5b", "deepseek-r1:7b", "deepseek-r1:8b", "deepseek-r1:14b", "deepseek-r1:32b", "deepseek-r1:70b", "deepseek-r1:671b", "deepseek-v3"],
 				"message": "this node now reaches only DeepSeek's API; for your own server use the OpenAI-compatible node with an OpenAI-compatible connection"
 			}
 		]

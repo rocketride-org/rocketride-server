@@ -261,14 +261,7 @@
 		// goes without a word; where the pipe connected, and how, is named, so the
 		// connection is made for that server: the host type too, since a local pipe
 		// that kept the defaults stored no host. The tenant and database stay
-		"dropped": [
-			"mode",
-			"provider",
-			"host",
-			"port",
-			"apikey",
-			"ssl"
-		],
+		"dropped": ["mode", "provider", "host", "port", "apikey", "ssl"],
 		"warn": [
 			{
 				"key": "profile",

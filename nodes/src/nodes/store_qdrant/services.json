@@ -43,11 +43,7 @@
 	// Optional:
 	//		Description to of this driver
 	//
-	"description": [
-		"A vector database component for Qdrant, enabling efficient storage and ",
-		"retrieval of vector embeddings. It supports similarity search, filtering, ",
-		"and management of vector data with high performance and advanced matching capabilities."
-	],
+	"description": ["A vector database component for Qdrant, enabling efficient storage and ", "retrieval of vector embeddings. It supports similarity search, filtering, ", "and management of vector data with high performance and advanced matching capabilities."],
 	//
 	// Optional:
 	//	  The icon is the icon to display in the UI for this node
@@ -202,12 +198,6 @@
 				"serverName": "qdrant"
 			}
 		},
-		"dropped": [
-			"mode",
-			"provider",
-			"host",
-			"port",
-			"apikey"
-		]
+		"dropped": ["mode", "provider", "host", "port", "apikey"]
 	}
 }

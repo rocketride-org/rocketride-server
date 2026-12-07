@@ -47,17 +47,7 @@
 	// Optional:
 	//		Description of this driver
 	//
-	"description": [
-		"A component that connects to Zhipu AI's GLM large language models for ",
-		"advanced natural language processing. The GLM-5 generation are hybrid-reasoning ",
-		"MoE models with configurable thinking modes, strong agentic and coding ",
-		"performance, and up to a 1M-token context window: GLM-5.2 for frontier ",
-		"long-context reasoning, GLM-5 Turbo for a fast cost-effective tier, and ",
-		"GLM-4.5 Air for efficient workloads. Models are served through the ",
-		"OpenAI-compatible Z.ai API (International or China mainland, general or ",
-		"GLM Coding Plan) on a Z.ai connection; a GLM model on a server of your own belongs to the ",
-		"OpenAI-compatible node with an OpenAI-compatible connection."
-	],
+	"description": ["A component that connects to Zhipu AI's GLM large language models for ", "advanced natural language processing. The GLM-5 generation are hybrid-reasoning ", "MoE models with configurable thinking modes, strong agentic and coding ", "performance, and up to a 1M-token context window: GLM-5.2 for frontier ", "long-context reasoning, GLM-5 Turbo for a fast cost-effective tier, and ", "GLM-4.5 Air for efficient workloads. Models are served through the ", "OpenAI-compatible Z.ai API (International or China mainland, general or ", "GLM Coding Plan) on a Z.ai connection; a GLM model on a server of your own belongs to the ", "OpenAI-compatible node with an OpenAI-compatible connection."],
 	//
 	// Optional:
 	//		The icon is the icon to display in the UI for this node
@@ -340,12 +330,7 @@
 				}
 			}
 		},
-		"dropped": [
-			"apikey",
-			"capabilities",
-			"modelSource",
-			"serverbase"
-		],
+		"dropped": ["apikey", "capabilities", "modelSource", "serverbase"],
 		"renamed": {
 			"custom.model": "customModel"
 		},
@@ -365,26 +350,7 @@
 				// the GLM Coding Plan's path or the bare origin, over https with or without
 				// :443, or over http with no port. Each path is a region of the "zai" type,
 				// so none is refused
-				"notIn": [
-					"https://api.z.ai/api/paas/v4",
-					"https://api.z.ai",
-					"https://api.z.ai:443/api/paas/v4",
-					"https://api.z.ai:443",
-					"http://api.z.ai/api/paas/v4",
-					"http://api.z.ai",
-					"https://api.z.ai/api/coding/paas/v4",
-					"https://api.z.ai:443/api/coding/paas/v4",
-					"http://api.z.ai/api/coding/paas/v4",
-					"https://open.bigmodel.cn/api/paas/v4",
-					"https://open.bigmodel.cn",
-					"https://open.bigmodel.cn:443/api/paas/v4",
-					"https://open.bigmodel.cn:443",
-					"http://open.bigmodel.cn/api/paas/v4",
-					"http://open.bigmodel.cn",
-					"https://open.bigmodel.cn/api/coding/paas/v4",
-					"https://open.bigmodel.cn:443/api/coding/paas/v4",
-					"http://open.bigmodel.cn/api/coding/paas/v4"
-				],
+				"notIn": ["https://api.z.ai/api/paas/v4", "https://api.z.ai", "https://api.z.ai:443/api/paas/v4", "https://api.z.ai:443", "http://api.z.ai/api/paas/v4", "http://api.z.ai", "https://api.z.ai/api/coding/paas/v4", "https://api.z.ai:443/api/coding/paas/v4", "http://api.z.ai/api/coding/paas/v4", "https://open.bigmodel.cn/api/paas/v4", "https://open.bigmodel.cn", "https://open.bigmodel.cn:443/api/paas/v4", "https://open.bigmodel.cn:443", "http://open.bigmodel.cn/api/paas/v4", "http://open.bigmodel.cn", "https://open.bigmodel.cn/api/coding/paas/v4", "https://open.bigmodel.cn:443/api/coding/paas/v4", "http://open.bigmodel.cn/api/coding/paas/v4"],
 				"message": "this node now reaches only Z.ai's API: remove the serverbase to use Z.ai's API, or for your own server use the OpenAI-compatible node with an OpenAI-compatible connection"
 			}
 		],

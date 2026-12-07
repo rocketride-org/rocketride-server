@@ -213,13 +213,7 @@
 		// token goes without a word; where the pipe sent its requests is named, so
 		// the connection is made for it: the host type too, since a local pipe that
 		// kept the defaults stored no endpoint
-		"dropped": [
-			"mode",
-			"provider",
-			"profile",
-			"api_endpoint",
-			"application_token"
-		],
+		"dropped": ["mode", "provider", "profile", "api_endpoint", "application_token"],
 		"warn": [
 			{
 				"key": "profile",

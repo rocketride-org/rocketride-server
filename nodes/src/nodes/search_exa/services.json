@@ -120,14 +120,7 @@
 	//		order. The model and its context size are pinned: the chat base the
 	//		search client is built on reads them, and Exa has one search model.
 	//
-	"properties": [
-		"search_exa.type",
-		"search_exa.numResults",
-		"search_exa.includeHighlights",
-		"search_exa.highlightChars",
-		{ "name": "model", "type": "constant", "default": "exa-search" },
-		{ "name": "modelTotalTokens", "type": "constant", "default": 16384 }
-	],
+	"properties": ["search_exa.type", "search_exa.numResults", "search_exa.includeHighlights", "search_exa.highlightChars", { "name": "model", "type": "constant", "default": "exa-search" }, { "name": "modelTotalTokens", "type": "constant", "default": 16384 }],
 	//
 	// Optional:
 	//		The fields of this node's Exa connection: its API key. They are
