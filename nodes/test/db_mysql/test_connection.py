@@ -13,6 +13,7 @@ so the module collects without the engine's library.
 
 import importlib
 import os
+import ssl
 import sys
 import types
 from pathlib import Path
@@ -68,21 +69,71 @@ def _node(module, server, logical_type='db_mysql'):
     return _Global.__new__(_Global)
 
 
-FIELDS = {
-    'host': 'db.example.com',
-    'port': '3307',
-    'user': 'writer',
-    'password': PASSWORD,
-    'sslmode': 'verify-full',
-    'sslrootcert': '-----BEGIN CERTIFICATE-----\nCA\n-----END CERTIFICATE-----\n',
-}
+def _certificate(name, issuer_key=None, ca=True):
+    """A certificate and its key, PEM: self-signed unless ``issuer_key`` signs it."""
+    import datetime
+
+    x509 = pytest.importorskip('cryptography.x509')
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    certificate = (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        .issuer_name(subject)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(days=1))
+        .not_valid_after(now + datetime.timedelta(days=1))
+        .add_extension(x509.BasicConstraints(ca=ca, path_length=None), critical=True)
+        .sign(issuer_key or key, hashes.SHA256())
+    )
+    key_pem = key.private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+    ).decode('ascii')
+    return certificate.public_bytes(serialization.Encoding.PEM).decode('ascii'), key_pem
+
+
+@pytest.fixture(scope='module')
+def root_ca():
+    """A private CA's certificate, PEM, that no usual trusted root list holds."""
+    return _certificate('MySQL test private CA')[0]
+
+
+def _fields(root_ca, **overrides):
+    """A connection's fields: verify-full against the private CA unless overridden."""
+    return {
+        'host': 'db.example.com',
+        'port': '3307',
+        'user': 'writer',
+        'password': PASSWORD,
+        'sslmode': 'verify-full',
+        'sslrootcert': root_ca,
+        **overrides,
+    }
+
+
+def _context(node):
+    """The TLS context the engine was given."""
+    context = node.recorded['connect_args']['ssl']
+    assert isinstance(context, ssl.SSLContext), 'a context of the node own, which PyMySQL requires TLS with'
+    return context
+
+
+def _names(context):
+    """The common names of the CAs a context trusts."""
+    return [dict(part[0] for part in cert['subject']).get('commonName') for cert in context.get_ca_certs()]
 
 
 @pytest.mark.parametrize(('logical_type', 'kind'), [('db_mysql', 'mysql'), ('db_mariadb', 'mariadb')])
-def test_the_engine_opens_on_the_fetched_login_and_end_global_removes_its_files(module, logical_type, kind):
+def test_the_engine_opens_on_the_fetched_login_and_checks_the_host_against_its_ca(module, root_ca, logical_type, kind):
     from rocketlib.testing.credentials import StandInServer
 
-    server = StandInServer({kind: FIELDS})
+    server = StandInServer({kind: _fields(root_ca)})
     node = _node(module, server, logical_type)
 
     node.engine = node._open_engine({'database': 'sales', 'table': 'orders'})
@@ -97,20 +148,89 @@ def test_the_engine_opens_on_the_fetched_login_and_end_global_removes_its_files(
         3307,
         'sales',
     )
-    args = node.recorded['connect_args']
-    root = node.__dict__['_pem_files'][0]
-    assert open(root, encoding='utf-8').read() == FIELDS['sslrootcert']
-    assert args['ssl_ca'] == root and args['ssl_verify_cert'] is True and args['ssl_verify_identity'] is True
+    context = _context(node)
+    assert context.verify_mode == ssl.CERT_REQUIRED and context.check_hostname is True
+    assert 'MySQL test private CA' in _names(context), 'the connection CA is trusted'
+    assert not {'ssl_ca', 'ssl_verify_cert', 'ssl_verify_identity'} & set(node.recorded['connect_args'])
+    assert '_pem_files' not in node.__dict__, 'a CA alone writes no file'
 
     node.endGlobal()
-    assert node.engine is None and not os.path.exists(root)
+    assert node.engine is None
 
 
-def test_a_connection_with_no_tls_mode_connects_without_tls(module):
+def test_verify_full_without_a_ca_still_checks_the_host_name_against_the_usual_roots(module, root_ca):
     from rocketlib.testing.credentials import StandInServer
 
-    server = StandInServer({'mysql': {**FIELDS, 'sslmode': '', 'sslrootcert': ''}})
-    node = _node(module, server)
+    node = _node(module, StandInServer({'mysql': _fields(root_ca, sslrootcert='')}))
+
+    node.engine = node._open_engine({'database': 'sales', 'table': 'orders'})
+
+    context = _context(node)
+    assert context.verify_mode == ssl.CERT_REQUIRED and context.check_hostname is True
+    assert 'MySQL test private CA' not in _names(context)
+    node.endGlobal()
+
+
+def test_a_connection_ca_is_trusted_beside_the_usual_roots(module, root_ca):
+    from rocketlib.testing.credentials import StandInServer
+
+    usual = ssl.create_default_context().get_ca_certs()
+    node = _node(module, StandInServer({'mysql': _fields(root_ca, sslmode='verify-ca')}))
+
+    node.engine = node._open_engine({'database': 'sales', 'table': 'orders'})
+
+    context = _context(node)
+    assert context.verify_mode == ssl.CERT_REQUIRED and context.check_hostname is False
+    assert len(context.get_ca_certs()) == len(usual) + 1
+    node.endGlobal()
+
+
+def test_require_with_a_ca_checks_the_certificate_as_verify_ca(module, root_ca):
+    from rocketlib.testing.credentials import StandInServer
+
+    node = _node(module, StandInServer({'mysql': _fields(root_ca, sslmode='require')}))
+
+    node.engine = node._open_engine({'database': 'sales', 'table': 'orders'})
+
+    context = _context(node)
+    assert context.verify_mode == ssl.CERT_REQUIRED and context.check_hostname is False
+    assert 'MySQL test private CA' in _names(context)
+    node.endGlobal()
+
+
+def test_require_without_a_ca_requires_tls_and_checks_nothing(module, root_ca):
+    from rocketlib.testing.credentials import StandInServer
+
+    node = _node(module, StandInServer({'mysql': _fields(root_ca, sslmode='require', sslrootcert='')}))
+
+    node.engine = node._open_engine({'database': 'sales', 'table': 'orders'})
+
+    # A context, never an empty dict: PyMySQL reads that as no TLS asked and falls back to plain text
+    context = _context(node)
+    assert context.verify_mode == ssl.CERT_NONE and context.check_hostname is False
+    node.endGlobal()
+
+
+def test_a_client_certificate_is_loaded_and_end_global_removes_its_files(module, root_ca):
+    from rocketlib.testing.credentials import StandInServer
+
+    cert, key = _certificate('writer', ca=False)
+    node = _node(module, StandInServer({'mysql': _fields(root_ca, sslcert=cert, sslkey=key)}))
+
+    node.engine = node._open_engine({'database': 'sales', 'table': 'orders'})
+
+    _context(node)
+    files = list(node.__dict__['_pem_files'])
+    assert [open(path, encoding='utf-8').read() for path in files] == [cert, key]
+
+    node.endGlobal()
+    assert not any(os.path.exists(path) for path in files)
+
+
+def test_a_connection_with_no_tls_mode_connects_without_tls(module, root_ca):
+    from rocketlib.testing.credentials import StandInServer
+
+    node = _node(module, StandInServer({'mysql': _fields(root_ca, sslmode='', sslrootcert='')}))
 
     node.engine = node._open_engine({'database': 'sales', 'table': 'orders'})
 
@@ -119,10 +239,10 @@ def test_a_connection_with_no_tls_mode_connects_without_tls(module):
     node.endGlobal()
 
 
-def test_a_refused_fetch_fails_the_start_with_its_code(module):
+def test_a_refused_fetch_fails_the_start_with_its_code(module, root_ca):
     from rocketlib.testing.credentials import CredentialRefused, StandInServer
 
-    server = StandInServer({'mysql': FIELDS})
+    server = StandInServer({'mysql': _fields(root_ca)})
     server.refuse('mysql', 'not_chosen', 'No connection is chosen for this node')
 
     with pytest.raises(CredentialRefused) as refused:
