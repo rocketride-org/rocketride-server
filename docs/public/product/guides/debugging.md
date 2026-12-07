@@ -42,7 +42,7 @@ the default is `none`, which records no trace. As measured on an agent run:
 | `none` (default) | None | |
 | `metadata` | Yes | Components and lanes, with sizes (text length, document count), no payloads |
 | `summary` | Yes | The same, plus JSON sizes, classification counts and the final response on the last event |
-| `full` | Yes | Every payload: model requests, tool input and output, answers; text is cut at 2,000 characters and very large events are cut in the run log |
+| `full` | Yes | Payloads, including model requests, tool input and output, and answers; text is cut at 2,000 characters, audio, image and video show only type and size, classifications only a count, and a trace over 1,000,000 characters is replaced by a `truncated` marker, live and in the run log |
 
 Use `summary` to find the earliest node whose output is empty; errors after it
 are usually consequences. Use `full` to see what a node wrote or what a tool

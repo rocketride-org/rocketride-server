@@ -75,6 +75,9 @@ def test_changing_the_model_is_one_change():
     diff = diff_pipes(load_pipe(build_pipeline('claude-haiku-4-5')), load_pipe(build_pipeline('claude-sonnet-4-5')))
     assert {n.id for n in diff.node_changes} == {'llm_1'}
     assert diff.edge_changes == []
+    assert (
+        build_pipeline('claude-haiku-4-5')['source'] == build_pipeline('claude-sonnet-4-5')['source']
+    )  # diff_pipes does not compare source
 
 
 # 3. Behavior: run the pipeline on an engine and assert on the answer.
@@ -205,8 +208,9 @@ Node logic is Python, so it can be unit-tested directly. Nodes also have a
 
 Start with the earliest node whose output is wrong or empty, because errors
 downstream are usually consequences. Re-run with `pipelineTraceLevel='full'`
-to read each node's output (text is cut at 2,000 characters); `summary` only
-shows sizes. See [Debug a pipeline](/guides/debugging) and
+to read each node's output (text is cut at 2,000 characters; audio, image and video
+show only type and size, classifications only a count); `summary` only shows
+sizes. See [Debug a pipeline](/guides/debugging) and
 [Observability](/guides/observability).
 
 ## Keep pipelines in code
