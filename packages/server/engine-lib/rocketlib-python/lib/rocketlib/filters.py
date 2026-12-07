@@ -1420,6 +1420,19 @@ _FILES_KEY = '_rocketlib_files'
 _BINDING_KEY = '_rocketlib_binding'
 
 
+class BindingUnavailable(AttributeError, NotImplementedError):
+    """``self.binding`` where there is no store: no engine, and nothing attached.
+
+    An AttributeError as WELL as a NotImplementedError, deliberately. As an
+    AttributeError, ``hasattr`` answers False and anything that enumerates an
+    instance's attributes skips the member, which is how Python expects an
+    absent attribute to behave - a bare NotImplementedError would make even
+    ``hasattr(instance, 'binding')`` raise. As a NotImplementedError, the type
+    still says what is actually wrong: the store is not built yet, rather than
+    misspelled.
+    """
+
+
 class BindingLogger:
     """
     A node's message channel bound to ONE binding.
@@ -1680,13 +1693,15 @@ class IInstanceBase:
         same cache key.
 
         Raises:
-            NotImplementedError: Outside a running engine with nothing
+            BindingUnavailable: Outside a running engine with nothing
                 attached. The real store is the engine's to build; a unit
-                test attaches the stand-in instead.
+                test attaches the stand-in instead. It is an AttributeError
+                as well as a NotImplementedError, so ``hasattr(self,
+                'binding')`` is simply False out there rather than raising.
         """
         store = self.__dict__.get(_BINDING_KEY)
         if store is None:
-            raise NotImplementedError(
+            raise BindingUnavailable(
                 'self.binding needs a running engine; a unit test attaches rocketlib.testing.FakeBinding instead'
             )
         return store

@@ -134,34 +134,65 @@ class FakeBinding:
 
     def end(self) -> None:
         """
-        End the binding, in the engine's order.
+        End the binding, in the engine's order, whatever goes wrong.
 
         1. the engine's own copies go, before the node runs, so a node cannot
            act with a credential on its way out;
         2. the node's ``endInstance`` runs, with the kept entries still
            readable, so a flush in an end hook meets a live client;
-        3. ``close()`` is called on every kept value that has one;
-        4. the entries are cleared, and every later use is refused.
+        3. ``close()`` is attempted on every kept value that has one, each
+           independently;
+        4. the entries are cleared and the store is ended.
 
-        Calling it twice is not an error: the engine ends a binding once, and a
-        test that ends it again is not expressing anything the engine would do.
+        Steps 3 and 4 ALWAYS run. If the node's ``endInstance`` raises, the
+        request's values are still closed and still cleared - otherwise a
+        credential, or a client built from one, would outlive the request on
+        exactly the path where the node misbehaved. If one value's ``close()``
+        raises, the rest are still closed.
+
+        The first error is re-raised once the teardown is complete. When both
+        the node and a ``close()`` fail, the NODE's error is the one raised:
+        it is the cause, and a close failing afterwards is usually its
+        consequence.
+
+        The store is not yet ended while ``endInstance`` runs, so a node may
+        keep something new in its end hook; step 3 closes that too. A ``keep``
+        from a worker thread racing this either lands before step 3 and is
+        closed, or finds the store ended and is refused. Nothing stays open.
+
+        Calling it twice is not an error: the engine ends a binding once.
         """
         with self._lock:
             if self._ended:
                 return
             self._engine_held.clear()
 
+        first_error: Optional[BaseException] = None
         end_instance = getattr(self._instance, 'endInstance', None) if self._instance is not None else None
-        if callable(end_instance):
-            end_instance()
+        try:
+            if callable(end_instance):
+                end_instance()
+        except BaseException as exc:  # noqa: BLE001 - the node's failure must not skip the teardown
+            first_error = exc
+        finally:
+            with self._lock:
+                # A snapshot, because the node may have kept something new in
+                # its end hook, and because a close() that re-enters keep()
+                # on this thread would otherwise mutate the dict mid-iteration
+                for value in list(self._kept.values()):
+                    close = getattr(value, 'close', None)
+                    if not callable(close):
+                        continue
+                    try:
+                        close()
+                    except BaseException as exc:  # noqa: BLE001 - every value gets its turn
+                        if first_error is None:
+                            first_error = exc
+                self._kept.clear()
+                self._ended = True
 
-        with self._lock:
-            for value in self._kept.values():
-                close = getattr(value, 'close', None)
-                if callable(close):
-                    close()
-            self._kept.clear()
-            self._ended = True
+        if first_error is not None:
+            raise first_error
 
     @property
     def ended(self) -> bool:

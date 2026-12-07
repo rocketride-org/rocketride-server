@@ -201,6 +201,101 @@ def test_ending_twice_is_not_an_error(binding):
 
 
 # ---------------------------------------------------------------------------
+# end(): what happens when something goes wrong
+#
+# These matter more than the happy path. A credential, or a client built from
+# one, outliving the request is worst on exactly the path where the node
+# already misbehaved, so the teardown has to finish regardless.
+# ---------------------------------------------------------------------------
+
+
+def test_a_raising_end_instance_still_closes_and_clears(binding):
+    client = _Closable()
+    binding.keep('client', client)
+    binding._instance.endInstance = lambda: (_ for _ in ()).throw(RuntimeError('the node failed on its way out'))
+
+    with pytest.raises(RuntimeError, match='failed on its way out'):
+        binding.end()
+
+    assert client.closed, "the request's values are closed even though the node failed"
+    assert binding.ended
+    with pytest.raises(BindingEnded):
+        binding.get('client')
+
+
+def test_one_values_close_raising_does_not_spare_the_others(binding):
+    class _Awkward:
+        def close(self):
+            raise RuntimeError('this one will not close')
+
+    first, awkward, last = _Closable(), _Awkward(), _Closable()
+    binding.keep('a', first)
+    binding.keep('b', awkward)
+    binding.keep('c', last)
+
+    with pytest.raises(RuntimeError, match='will not close'):
+        binding.end()
+
+    assert first.closed and last.closed, 'every value gets its turn'
+    assert binding.ended
+
+
+def test_the_nodes_error_wins_when_both_fail(binding):
+    class _Awkward:
+        def close(self):
+            raise RuntimeError('the close failed')
+
+    binding.keep('b', _Awkward())
+    binding._instance.endInstance = lambda: (_ for _ in ()).throw(ValueError('the node failed'))
+
+    # The node's failure is the cause; a close failing after it is usually the
+    # consequence, so the cause is what surfaces
+    with pytest.raises(ValueError, match='the node failed'):
+        binding.end()
+
+    assert binding.ended
+
+
+def test_a_value_kept_inside_end_instance_is_closed_too(binding):
+    late = _Closable()
+    binding._instance.endInstance = lambda: binding.keep('late', late)
+
+    binding.end()
+
+    assert late.closed, 'the store is not ended yet while the node runs, so a late keep lands - and is closed'
+    assert binding.ended
+
+
+def test_a_keep_racing_end_is_closed_or_refused_never_left_open(binding):
+    """From a worker thread: it lands before the close sweep, or it is refused. Never open afterwards."""
+    values = [_Closable() for _ in range(40)]
+    outcome = {'kept': 0, 'refused': 0}
+    start = threading.Event()
+
+    def worker(value):
+        start.wait(5)
+        try:
+            binding.keep(f'v{id(value)}', value)
+            outcome['kept'] += 1
+        except BindingEnded:
+            outcome['refused'] += 1
+
+    threads = [threading.Thread(target=worker, args=(value,)) for value in values]
+    for thread in threads:
+        thread.start()
+    start.set()
+    binding.end()
+    for thread in threads:
+        thread.join(10)
+
+    assert outcome['kept'] + outcome['refused'] == len(values)
+    left_open = [value for value in values if not value.closed]
+    # Anything that landed was closed by the sweep; anything refused was never kept,
+    # so it is untouched. A value both kept AND left open would be the bug
+    assert len(left_open) == outcome['refused'], 'nothing kept was left open once end() returned'
+
+
+# ---------------------------------------------------------------------------
 # the wiring
 # ---------------------------------------------------------------------------
 
@@ -218,6 +313,23 @@ def test_the_property_refuses_rather_than_inventing_a_store():
     """With nothing attached and no engine, `self.binding` says so instead of handing back something empty."""
     with pytest.raises(NotImplementedError):
         _Instance().binding
+
+
+def test_the_propertys_error_is_an_attribute_error_too():
+    """So hasattr answers False and anything enumerating an instance skips the member.
+
+    A bare NotImplementedError would make even ``hasattr(instance, 'binding')``
+    raise, since hasattr only swallows AttributeError. Nothing in either tree
+    enumerates an instance's attributes today, but nothing stops a node author
+    writing hasattr tomorrow.
+    """
+    instance = _Instance()
+
+    assert not hasattr(instance, 'binding')
+    assert getattr(instance, 'binding', 'fallback') == 'fallback'
+
+    with pytest.raises(AttributeError):
+        instance.binding
 
 
 def test_assigning_the_property_is_refused():
