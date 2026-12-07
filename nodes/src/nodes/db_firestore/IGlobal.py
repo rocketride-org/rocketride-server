@@ -158,6 +158,28 @@ def project_of(config: Any) -> Optional[str]:
     return text or None
 
 
+def key_project(fields: Mapping[str, Any]) -> Optional[str]:
+    """
+    The project the connection's service account key names (its ``project_id``), or None.
+
+    Used when the node's Project ID is blank, as the node did before it fetched its
+    connection. A key that is not JSON names no project here; the client's own
+    parse of it then fails with its own sentence.
+
+    Args:
+        fields: The connection's fields (``serviceAccountKey``: the key file's JSON).
+
+    Returns:
+        The trimmed project id, or None when the key names none.
+    """
+    try:
+        info = json.loads(fields.get('serviceAccountKey') or '')
+    except (TypeError, ValueError):
+        return None
+    text = str(info.get('project_id') or '').strip() if isinstance(info, dict) else ''
+    return text or None
+
+
 def keyed_client(fields: Mapping[str, Any], project: str, database: str) -> Any:
     """
     A Firestore client on one project and database, signed in with the connection's service account key.
@@ -215,20 +237,23 @@ class IGlobal(IGlobalBase):
         cfg = self.config
         self.database = cfg.database.strip()
 
-        # Step 1: the project, before any client: the SDK would look one up in the environment
-        project = project_of(cfg)
+        # Step 1: the connection's key
+        fields = self.server.credentials('firestore').fields
+
+        # Step 2: the project, before any client (the SDK would look one up in the environment): the node's
+        # Project ID, or when it is blank the project the service account key names
+        project = project_of(cfg) or key_project(fields)
         if project is None:
             raise RuntimeError(NO_PROJECT)
 
-        # Step 2: the connection's key, and the client on it
-        fields = self.server.credentials('firestore').fields
+        # Step 3: the client on the key
         try:
             self.client = keyed_client(fields, project, self.database)
         except Exception as e:
             debug(f'db_firestore: client failed: {logged(e)}')
             raise RuntimeError(say(e)) from e
 
-        # Step 3: an optional connectivity probe. Listing collections needs
+        # Step 4: an optional connectivity probe. Listing collections needs
         # broader IAM than document get/set, so a refusal of access only warns
         # and narrowly scoped service accounts can still start; a refused key
         # or sign-in or a missing database cannot work at all and fail here

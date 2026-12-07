@@ -403,7 +403,7 @@ def _assert_logged_sanitized(lines, kind):
     assert not any(_SECRET in line or 'firestore.googleapis.com' in line for line in lines), lines
 
 
-def _start(monkeypatch, glb, config, failure=None, build=None, opened=None, client_class=_Collections):
+def _start(monkeypatch, glb, config, failure=None, build=None, opened=None, client_class=_Collections, key=_KEY):
     """
     Run beginGlobal over ``config`` on a stand-in connection, the client (or its build) stood in for.
 
@@ -412,15 +412,16 @@ def _start(monkeypatch, glb, config, failure=None, build=None, opened=None, clie
         build: What building the client raises, if anything.
         opened: A list each client the start opens is added to.
         client_class: The client stand-in's class.
+        key: The connection's service account key JSON.
     """
     monkeypatch.setattr(glb.IGlobal, 'config', property(lambda self: _View(config)), raising=False)
-    monkeypatch.setattr(glb.IGlobal, 'server', StandInServer({'firestore': {'serviceAccountKey': _KEY}}))
+    monkeypatch.setattr(glb.IGlobal, 'server', StandInServer({'firestore': {'serviceAccountKey': key}}))
     # The SDK's module only needs to be there: the client itself is the stand-in
     monkeypatch.setattr(glb, 'firestore', types.SimpleNamespace(Client=None))
     opened = [] if opened is None else opened
 
     def keyed_client(fields, project, database):
-        assert fields['serviceAccountKey'] == _KEY
+        assert fields['serviceAccountKey'] == key
         if build is not None:
             raise build
         opened.append(client_class(failure, project=project))
@@ -529,11 +530,26 @@ def test_a_listing_refused_by_iam_only_warns_and_the_node_starts(node_module, mo
     ]
 
 
-def test_a_node_with_no_project_is_refused_before_any_client(node_module, monkeypatch):
+def test_a_blank_project_id_takes_the_project_the_service_account_key_names(node_module, monkeypatch):
+    glb, _inst, _logs = node_module
+    opened = []
+    node = _start(monkeypatch, glb, {'projectId': ' ', 'database': '(default)'}, opened=opened)
+    [client] = opened
+    assert client.project == 'acme', "the key's project_id"
+    assert node.client is client
+
+
+def test_a_node_whose_project_id_and_key_name_no_project_is_refused_before_any_client(node_module, monkeypatch):
     glb, _inst, _logs = node_module
     opened = []
     with pytest.raises(RuntimeError) as raised:
-        _start(monkeypatch, glb, {'projectId': ' ', 'database': '(default)'}, opened=opened)
+        _start(
+            monkeypatch,
+            glb,
+            {'projectId': ' ', 'database': '(default)'},
+            opened=opened,
+            key='{"type": "service_account"}',
+        )
     assert str(raised.value) == "Firestore: no Google Cloud project: set the node's Project ID"
     assert opened == []
 
