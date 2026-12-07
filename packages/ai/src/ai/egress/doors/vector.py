@@ -554,6 +554,20 @@ PG_MAX_IDENTIFIER = 63
 _HNSW_SUFFIX = '_embedding_hnsw'
 
 
+def pg_relation(collection: str) -> str:
+    """
+    A validated collection's table as the PostgreSQL statements name it: ``public."<name folded to lower case>"``.
+
+    Quoted, so a name that is a reserved word (``user``, ``order``) is still a
+    table's; in ``public``, the schema the existence check reads, so no name
+    resolves through the search_path to another schema's relation
+    (``pg_class``); folded to lower case first, as PostgreSQL folds the
+    unquoted name ``rocketride_vector`` wrote, so every table made before is
+    the one named. The name holds no quote (:data:`VALID_COLLECTION`).
+    """
+    return 'public."' + collection.lower() + '"'
+
+
 def hnsw_index_name(collection: str) -> str:
     """
     The name of a collection's HNSW index: ``<collection>_embedding_hnsw`` when that fits PostgreSQL's 63 bytes.
@@ -1464,8 +1478,12 @@ class _Store:
     # ---- statements -----------------------------------------------------
 
     def format(self, key: str, collection: str, **parts: Any) -> str:
-        """A statement with the validated collection name (and fixed parts) put in."""
-        return self.sql[key].format(collection=collection, **parts)
+        """A statement with the validated collection's table (:func:`pg_relation` on PostgreSQL) and fixed parts put in."""
+        return self.sql[key].format(collection=self.relation(collection), **parts)
+
+    def relation(self, collection: str) -> str:
+        """The validated collection's table as this dialect's statements name it (:func:`pg_relation` on PostgreSQL)."""
+        return pg_relation(collection) if self.sql is PG_SQL else collection
 
     def stream(self, cur: Any, statement: str, params: Any, budget: _Budget, shape: _Shape) -> Iterator[Dict[str, Any]]:
         """
@@ -1643,7 +1661,7 @@ class _Store:
         Raises:
             DoorRefusal: A column of :data:`COLLECTION_COLUMNS` is missing.
         """
-        cur.execute(self.sql['collection_columns'], (collection,))
+        cur.execute(self.sql['collection_columns'], (self.relation(collection),))
         have = {str(row[0]).lower() for row in cur.fetchall()}
         missing = [name for name in COLLECTION_COLUMNS if name.lower() not in have]
         if missing:
@@ -2366,7 +2384,7 @@ class _PgStore(_Store):
 
     def recorded_metric(self, cur: Any, collection: str) -> Optional[str]:
         """The metric of the collection's HNSW index's operator class; None without one."""
-        cur.execute(PG_SQL['collection_metric'], (collection,))
+        cur.execute(PG_SQL['collection_metric'], (pg_relation(collection),))
         row = cur.fetchone()
         if not row:
             return None
@@ -2444,7 +2462,7 @@ class _PgStore(_Store):
         usable = sum(found['score'] >= retry_below for found in hits)
         if usable >= limit or (iterative and usable > 0):
             return hits
-        cur.execute(PG_SQL['ann_index_exists'], (collection,))
+        cur.execute(PG_SQL['ann_index_exists'], (pg_relation(collection),))
         if not cur.fetchone()[0]:
             return hits
         return run('semantic_search_exact')

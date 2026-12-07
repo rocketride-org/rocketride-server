@@ -72,7 +72,7 @@ from ai.egress.doors.backend import (
     Target,
 )
 from ai.egress.doors.pg_gate import waited_words
-from ai.egress.doors.vector import PG_SQL, VectorBackend, decode_embedding, encode_embedding
+from ai.egress.doors.vector import PG_SQL, VectorBackend, decode_embedding, encode_embedding, pg_relation
 
 PG_URL = 'postgresql+psycopg2://tenant:s3cret-pw@pooler.internal:6432/tenant_db?sslmode=require'
 
@@ -2070,8 +2070,24 @@ def pg(monkeypatch):
     backend.close()
 
 
+@pytest.mark.parametrize(
+    'name, named',
+    [
+        ('docs', 'public."docs"'),
+        ('MyDocs', 'public."mydocs"'),
+        ('user', 'public."user"'),
+        ('pg_class', 'public."pg_class"'),
+    ],
+)
+def test_pg_a_collection_is_named_quoted_in_public_folded_as_an_unquoted_name_folds(name, named):
+    # A reserved word (user, order) is still the collection's table, and a catalog name (pg_class) never resolves
+    # through the search_path to pg_catalog's; folded to lower case, the table an unquoted name made is the one named
+    assert pg_relation(name) == named
+    assert PG_SQL['count_documents'].format(collection=pg_relation(name)) == f'SELECT COUNT(*) FROM {named}'
+
+
 def _fill(key, collection='docs', **parts):
-    return PG_SQL[key].format(collection=collection, **parts)
+    return PG_SQL[key].format(collection=pg_relation(collection), **parts)
 
 
 def _record(i, distance=None, **fields):
@@ -2147,7 +2163,7 @@ def test_pg_a_statement_carries_its_bound_in_the_same_round_trip(pg):
     (conn,) = pg.conns
     inserts = [sql for sql in conn.round_trips if 'INSERT INTO' in sql]
     assert len(inserts) == 5
-    assert all(re.match(r'SET LOCAL statement_timeout = \d+; INSERT INTO docs ', sql) for sql in inserts)
+    assert all(re.match(r'SET LOCAL statement_timeout = \d+; INSERT INTO public\."docs" ', sql) for sql in inserts)
     alone = [sql for sql in conn.round_trips if sql == PG_SQL['set_statement_timeout']]
     assert len(alone) == 1 and conn.commits == 1
     # Every round trip but the COMMIT's bound carries a statement of its own
@@ -3093,7 +3109,7 @@ def test_pg_unindexed_search_does_not_repeat_an_exact_scan(pg):
     _call(pg, 'search', collection='docs', embedding=encode_embedding([1, 0]), limit=5, exactRetryBelow=0.2)
     (conn,) = pg.conns
     assert len(conn.searches()) == 1
-    assert (PG_SQL['ann_index_exists'], ('docs',)) in conn.statements()
+    assert (PG_SQL['ann_index_exists'], (pg_relation('docs'),)) in conn.statements()
 
 
 def test_pg_an_iterative_search_with_a_usable_row_is_not_retried(pg):
@@ -3234,7 +3250,7 @@ def test_pg_keyword_list_paths_render_mark_delete(pg):
         (_fill('mark_active'), (['a'],)),
         (_fill('delete_by_object_ids'), (['a', 'b'],)),
         # The drop reads the table's columns first: a table not shaped like a collection is refused (327i LOW 10)
-        (PG_SQL['collection_columns'], ('docs',)),
+        (PG_SQL['collection_columns'], (pg_relation('docs'),)),
         (_fill('drop_collection'), None),
     ]
 
