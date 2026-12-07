@@ -52,6 +52,10 @@ class _ClientShell(EventMixin):
         # Deliberately skip DAPClient.__init__ — these tests exercise only
         # the monitor bookkeeping, never the transport.
         self._monitor_keys = {}
+        self._monitor_adds = {}
+        self._monitor_add_id = 0
+        self._monitor_adds_landed = set()
+        self._monitor_resyncs = set()
         # The restore-retry registry __init__ would make (R403)
         self._monitor_retries = {}
         self._monitor_restore_generation = 0
@@ -921,3 +925,147 @@ async def test_a_clear_stops_at_a_logout_and_sends_nothing_after_it():
     await asyncio.wait_for(clear, timeout=2)
     await _settle()
     assert len(shell.calls) == calls
+
+
+@pytest.mark.asyncio
+async def test_f67_a_restore_refused_for_want_of_permission_is_not_asked_for_again():
+    shell, retry = await _refused_restore([], restore='TASK_PERMISSION_DENIED')
+    assert retry is None
+    assert shell.debug == [
+        'Monitor t:tk-refused was not restored: refused; asking again cannot help (TASK_PERMISSION_DENIED), so it waits for the next login'
+    ]
+    assert len(shell.calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_f77_a_refused_add_takes_back_only_its_own_reference():
+    key = {'token': 'tk-other'}
+    # add A (unanswered), add A again (lands), then the first is refused: A stays, once
+    shell = _RetryShell(['hold', True])
+    first = asyncio.ensure_future(shell.add_monitor(key, ['output']))
+    while shell.release is None:
+        await asyncio.sleep(0)
+    await asyncio.wait_for(shell.add_monitor(key, ['output']), timeout=2)
+    shell.release.set_result(False)
+    with pytest.raises(_Refusal):
+        await first
+    assert shell._monitor_keys == {'t:tk-other': {'output': 1}}
+
+    # add A (unanswered), remove A (lands), add A (lands), then the first is refused: the later add keeps A
+    shell.answers = ['hold', True, True]
+    shell.release = None
+    third = asyncio.ensure_future(shell.add_monitor(key, ['flow']))
+    while shell.release is None:
+        await asyncio.sleep(0)
+    await asyncio.wait_for(shell.remove_monitor(key, ['flow']), timeout=2)
+    await asyncio.wait_for(shell.add_monitor(key, ['flow']), timeout=2)
+    shell.release.set_result(False)
+    with pytest.raises(_Refusal):
+        await third
+    assert shell._monitor_keys == {'t:tk-other': {'output': 1, 'flow': 1}}
+    # The server holds what the last request it processed carried, the later add's
+    assert shell.calls[-1]['types'] == ['output', 'flow']
+
+
+@pytest.mark.asyncio
+async def test_n2_a_remove_gives_up_a_landed_reference_so_a_refused_add_takes_back_its_own():
+    key = {'token': 'tk-other'}
+    # A's add (unanswered), B's add of the same type (lands), B's remove (lands), then A's add is refused
+    shell = _RetryShell(['hold', True, True, True])
+    first = asyncio.ensure_future(shell.add_monitor(key, ['output']))
+    while shell.release is None:
+        await asyncio.sleep(0)
+    await asyncio.wait_for(shell.add_monitor(key, ['output']), timeout=2)
+    await asyncio.wait_for(shell.remove_monitor(key, ['output']), timeout=2)
+    # The remove went out while A's add was unanswered, so it still carried A's type
+    assert shell.calls[2]['types'] == ['output']
+    shell.release.set_result(False)
+    with pytest.raises(_Refusal):
+        await first
+    await _settle()
+    # No reference is left without a caller, and the key's set goes once more, now empty
+    assert shell._monitor_keys == {}
+    assert shell.calls[-1]['types'] == []
+    assert len(shell.calls) == 4
+
+
+@pytest.mark.asyncio
+async def test_n3_a_refused_remove_that_empties_a_key_drops_its_entry():
+    key = {'token': 'tk-other'}
+    shell = _RetryShell([True, False])
+    await asyncio.wait_for(shell.add_monitor(key, ['output']), timeout=2)
+    with pytest.raises(_Refusal):
+        await asyncio.wait_for(shell.remove_monitor(key, ['output']), timeout=2)
+    assert shell._monitor_keys == {}
+    assert shell._monitor_adds == {}
+
+
+async def _n2_refused_with(gap, keep=None):
+    """N2's interleaving, with ``gap`` run between the refused add's rollback and its resend's first step.
+
+    A's add is unanswered, B's add of the same type lands and B's remove lands; A's add is then refused, which
+    starts the resend. ``gap(shell)`` is woken in the same loop turn, after the refusal is handled and before the
+    resend's task takes its first step. With keep, the key holds that type (landed) first, so the set the
+    rollback leaves is not empty.
+    """
+    key = {'token': 'tk-other'}
+    shell = _RetryShell(['hold', True, True])
+    if keep is not None:
+        shell.answers.insert(0, True)
+        await asyncio.wait_for(shell.add_monitor(key, [keep]), timeout=2)
+    first = asyncio.ensure_future(shell.add_monitor(key, ['output']))
+    while shell.release is None:
+        await asyncio.sleep(0)
+    await asyncio.wait_for(shell.add_monitor(key, ['output']), timeout=2)
+    await asyncio.wait_for(shell.remove_monitor(key, ['output']), timeout=2)
+    ready = asyncio.Event()
+
+    async def competitor():
+        await ready.wait()
+        await gap(shell)
+
+    racing = asyncio.ensure_future(competitor())
+    await asyncio.sleep(0)
+    # The refusal first, then the competitor: the resend is created behind both
+    shell.release.set_result(False)
+    ready.set()
+    with pytest.raises(_Refusal):
+        await first
+    await asyncio.wait_for(racing, timeout=2)
+    await _settle()
+    return shell
+
+
+@pytest.mark.asyncio
+async def test_f1a_a_logout_before_the_resend_runs_means_no_send_after_it():
+    calls = []
+
+    async def logout(shell):
+        shell._end_monitor_session()
+        shell._authenticated = False
+        calls.append(len(shell.calls))
+
+    shell = await _n2_refused_with(logout)
+    # Nothing went out after the logout
+    assert len(shell.calls) == calls[0]
+
+
+@pytest.mark.asyncio
+async def test_f1b_a_clear_before_the_resend_runs_leaves_the_key_empty_on_the_server():
+    async def clear(shell):
+        await shell.clear_all_monitors()
+
+    # The key keeps 'flow' through the rollback, so a resend of the set taken then would carry it after the clear
+    shell = await _n2_refused_with(clear, keep='flow')
+    assert shell._monitor_keys == {}
+    assert [call['types'] for call in shell.calls if call['token'] == 'tk-other'][-1] == []
+
+
+@pytest.mark.asyncio
+async def test_f1c_an_add_before_the_resend_runs_is_not_overwritten_by_an_older_set():
+    async def add(shell):
+        await shell.add_monitor({'token': 'tk-other'}, ['flow'])
+
+    shell = await _n2_refused_with(add)
+    assert shell._monitor_keys == {'t:tk-other': {'flow': 1}}
+    assert [call['types'] for call in shell.calls if call['token'] == 'tk-other'][-1] == ['flow']

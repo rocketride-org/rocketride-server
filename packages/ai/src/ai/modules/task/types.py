@@ -157,6 +157,10 @@ class TaskError(RuntimeError):
       replaced, or the engine restarted and rebuilt its in-memory registry
     - TASK_COMPLETED: the task finished before the request could be served
     - TASK_STOPPED: the task was stopped or cancelled before the request
+    - TASK_PERMISSION_DENIED: the caller may not do what the request asks
+      (``TaskPermissionDenied``, also a ``PermissionError``): rrext_monitor's
+      refusals for want of permission carry it, so a client stops asking
+      instead of retrying (F67)
     - TASK_INVALID_ARGUMENT: a request value breaks the grammar — an address
       that is not 2 or 3 dot-free segments, a component or project id with
       a character outside ``[A-Za-z0-9_-]``, an identity carrying ``/``,
@@ -212,6 +216,7 @@ class TaskError(RuntimeError):
     VERSION_MISMATCH = 'TASK_VERSION_MISMATCH'
     ENV_CHANGED = 'TASK_ENV_CHANGED'
     AUTH_REQUIRED = 'TASK_AUTH_REQUIRED'
+    PERMISSION_DENIED = 'TASK_PERMISSION_DENIED'
 
     #: The fields an error of each code carries on its DAP error packet, beside
     #: ``code`` and ``message``, as structured values a client reads instead of
@@ -271,6 +276,21 @@ class TaskError(RuntimeError):
             value = getattr(self, name)
             fields[name] = list(value) if isinstance(value, (list, tuple)) else value
         return fields
+
+
+class TaskPermissionDenied(TaskError, PermissionError):
+    """
+    A refusal for want of permission that carries ``TASK_PERMISSION_DENIED`` (F67).
+
+    Still a ``PermissionError``, so every ``except PermissionError`` handles it
+    as before; also a ``TaskError``, so the DAP error packet carries the code
+    beside the message and a client tells it from a passing failure. The
+    message is the refusal's own, unchanged.
+    """
+
+    def __init__(self, message: str):
+        """Keep the refusal's message, with the permission code beside it."""
+        TaskError.__init__(self, TaskError.PERMISSION_DENIED, message)
 
 
 class SessionChanged(PermissionError):

@@ -59,12 +59,14 @@ const MONITOR_RESTORE_RETRY_MAX_MS = 30_000;
 const MONITOR_RESTORE_RETRY_ATTEMPTS = 6;
 
 /**
- * The refusal codes that asking again cannot change (R403): the token names no
- * registered control (TASK_NOT_REGISTERED), or the key itself is malformed
- * (TASK_INVALID_ARGUMENT). A permission refusal carries no code, so it is told
- * from a passing failure only by the attempt limit.
+ * The refusal codes that asking again cannot change (R403): the caller may not
+ * watch what the key names (TASK_PERMISSION_DENIED, F67: no such control, not
+ * the caller's, a team or org it may not watch, a missing task.monitor), the
+ * key names no registered run (TASK_NOT_REGISTERED), or the key itself is
+ * malformed (TASK_INVALID_ARGUMENT). Any other refusal is told from a passing
+ * failure only by the attempt limit.
  */
-const MONITOR_RESTORE_FINAL_CODES: ReadonlySet<string> = new Set(['TASK_NOT_REGISTERED', 'TASK_INVALID_ARGUMENT']);
+const MONITOR_RESTORE_FINAL_CODES: ReadonlySet<string> = new Set(['TASK_PERMISSION_DENIED', 'TASK_NOT_REGISTERED', 'TASK_INVALID_ARGUMENT']);
 
 /** What a restore, retry or reconcile notes when it sends (R403): the key's explicit-request counts (sent, and landed), and the monitor session. */
 interface MonitorSendNote {
@@ -650,6 +652,22 @@ export class RocketRideClient extends DAPClient {
 
 	/** Reference-counted monitor subscriptions: keyString → Map<eventType, refCount> */
 	private _monitorKeys = new Map<string, Map<string, number>>();
+
+	/**
+	 * Which addMonitor call each of a key's references belongs to, per type,
+	 * oldest first (F77): a removeMonitor gives up the oldest reference whose
+	 * add landed (the oldest of all only when none has), and a refused
+	 * addMonitor takes back only its own, if a remove has not already. So a
+	 * refusal takes back its own reference, never one a later add holds, and
+	 * a remove never strands one. keyString → type → call ids.
+	 */
+	private _monitorAdds = new Map<string, Map<string, number[]>>();
+
+	/** The addMonitor calls (in `_monitorAdds`) whose request was answered with success (F77). */
+	private _monitorAddsLanded = new Set<number>();
+
+	/** The last addMonitor call id (F77). */
+	private _monitorAddId = 0;
 
 	/**
 	 * The monitor keys whose restore the server refused after a login, each
@@ -2920,31 +2938,53 @@ export class RocketRideClient extends DAPClient {
 			this._monitorKeys.set(keyStr, refCounts);
 		}
 
-		// Increment reference counts
+		// Increment reference counts, each one this call's own (F77)
+		const id = ++this._monitorAddId;
+		let owners = this._monitorAdds.get(keyStr);
+		if (!owners) {
+			owners = new Map();
+			this._monitorAdds.set(keyStr, owners);
+		}
 		for (const t of types) {
 			refCounts.set(t, (refCounts.get(t) ?? 0) + 1);
+			const held = owners.get(t);
+			if (held) held.push(id);
+			else owners.set(t, [id]);
 		}
 
-		// Send merged types to server at once — rollback on failure. The types
+		// Send merged types to server at once — on failure, take back only this call's references. The types
 		// are this call's, taken now: a later call's change is its own request's
 		const sending = Array.from(refCounts.keys());
+		// The key's explicit-request count as this call's own request leaves it: a later move means another went out meanwhile
+		const session = this._monitorSession;
+		const sendsAfterOwn = (this._monitorSends.get(keyStr) ?? 0) + (this.isConnected() ? 1 : 0);
 		try {
+			const landed = await this._sendMonitorExplicit(keyStr, key, sending);
+			this._markMonitorAddLanded(keyStr, id);
 			// Landed in this session: the server holds this key's subscription now, so a pending restore retry has nothing left to do
-			if (await this._sendMonitorExplicit(keyStr, key, sending)) this._cancelMonitorRetry(keyStr);
+			if (landed) this._cancelMonitorRetry(keyStr);
 		} catch (error) {
-			for (const t of types) {
-				const current = refCounts.get(t) ?? 0;
-				if (current <= 1) {
-					refCounts.delete(t);
-				} else {
-					refCounts.set(t, current - 1);
-				}
-			}
-			if (refCounts.size === 0) {
-				this._monitorKeys.delete(keyStr);
+			// Another explicit request for the key went out while this one was unanswered, and it carried this
+			// call's types: once they are taken back, the key's set goes once more if it changed (N2), in the background
+			if (this._takeBackMonitorAdd(keyStr, types, id) && session === this._monitorSession && (this._monitorSends.get(keyStr) ?? 0) !== sendsAfterOwn) {
+				const current = this._monitorKeys.get(keyStr);
+				// Only when the key's set changed: a type this call held alone is gone, which the other request still carried
+				if (types.some((t) => !current?.has(t))) void this._sendMonitorExplicit(keyStr, key, current ? Array.from(current.keys()) : []).catch(() => undefined);
 			}
 			throw error;
 		}
+	}
+
+	/**
+	 * Records that an addMonitor call's request was answered with success (F77), while the key still holds
+	 * one of its references: a removeMonitor then gives up such a reference before one still unanswered.
+	 *
+	 * @param keyStr - The key's registry string.
+	 * @param id - The call's id.
+	 */
+	private _markMonitorAddLanded(keyStr: string, id: number): void {
+		const owners = this._monitorAdds.get(keyStr);
+		if (owners && Array.from(owners.values()).some((held) => held.includes(id))) this._monitorAddsLanded.add(id);
 	}
 
 	/**
@@ -2959,7 +2999,8 @@ export class RocketRideClient extends DAPClient {
 		const refCounts = this._monitorKeys.get(keyStr);
 		if (!refCounts) return;
 
-		// Decrement reference counts
+		// Decrement reference counts; each gives up the oldest reference whose add landed, or the oldest when none has (F77, N2)
+		const owners = this._monitorAdds.get(keyStr);
 		for (const t of types) {
 			const current = refCounts.get(t) ?? 0;
 			if (current <= 1) {
@@ -2967,17 +3008,89 @@ export class RocketRideClient extends DAPClient {
 			} else {
 				refCounts.set(t, current - 1);
 			}
+			const held = owners?.get(t);
+			if (held && held.length > 0) {
+				const at = Math.max(0, held.findIndex((id) => this._monitorAddsLanded.has(id)));
+				const [given] = held.splice(at, 1);
+				this._forgetMonitorAddIfUnheld(owners!, given);
+				if (held.length === 0) owners!.delete(t);
+			}
 		}
 
-		// Send merged types (or unsubscribe if empty) at once, as this call leaves them
-		const landed = await this._sendMonitorExplicit(keyStr, key, Array.from(refCounts.keys()));
-		// The sync landed in this session, or nothing is left to restore: a pending restore retry has nothing left to do
-		if (landed || refCounts.size === 0) this._cancelMonitorRetry(keyStr);
+		try {
+			// Send merged types (or unsubscribe if empty) at once, as this call leaves them
+			const landed = await this._sendMonitorExplicit(keyStr, key, Array.from(refCounts.keys()));
+			// The sync landed in this session, or nothing is left to restore: a pending restore retry has nothing left to do
+			if (landed || refCounts.size === 0) this._cancelMonitorRetry(keyStr);
+		} finally {
+			// Clean up empty keys, refused or not (N3): the map this call changed, not one a clear and a later
+			// add put in its place. A refused remove keeps its local change, as it always has
+			if (refCounts.size === 0 && this._monitorKeys.get(keyStr) === refCounts) {
+				this._monitorKeys.delete(keyStr);
+				this._dropMonitorAdds(keyStr);
+			}
+		}
+	}
 
-		// Clean up empty keys
+	/**
+	 * Forgets that an add call landed once the key holds none of its references (F77).
+	 *
+	 * @param owners - The key's owners, by type.
+	 * @param id - The call's id.
+	 */
+	private _forgetMonitorAddIfUnheld(owners: Map<string, number[]>, id: number | undefined): void {
+		if (id === undefined) return;
+		if (!Array.from(owners.values()).some((held) => held.includes(id))) this._monitorAddsLanded.delete(id);
+	}
+
+	/**
+	 * Drops a key's owner lists, and the landed marks of the calls in them (F77).
+	 *
+	 * @param keyStr - The key's registry string.
+	 */
+	private _dropMonitorAdds(keyStr: string): void {
+		const owners = this._monitorAdds.get(keyStr);
+		if (!owners) return;
+		for (const held of owners.values()) for (const id of held) this._monitorAddsLanded.delete(id);
+		this._monitorAdds.delete(keyStr);
+	}
+
+	/**
+	 * Takes back a refused addMonitor call's references (F77): for each type,
+	 * only if the key still holds that call's reference. A removeMonitor since
+	 * may have given it up, and then a later add's reference stays. A key left
+	 * with no type is dropped.
+	 *
+	 * @param keyStr - The key's registry string.
+	 * @param types - The types the call added.
+	 * @param id - The call's id.
+	 * @returns True when it took back a reference.
+	 */
+	private _takeBackMonitorAdd(keyStr: string, types: string[], id: number): boolean {
+		const refCounts = this._monitorKeys.get(keyStr);
+		const owners = this._monitorAdds.get(keyStr);
+		if (!refCounts || !owners) return false;
+		let tookBack = false;
+		for (const t of types) {
+			const held = owners.get(t);
+			const at = held ? held.indexOf(id) : -1;
+			if (!held || at < 0) continue;
+			tookBack = true;
+			held.splice(at, 1);
+			if (held.length === 0) owners.delete(t);
+			const current = refCounts.get(t) ?? 0;
+			if (current <= 1) {
+				refCounts.delete(t);
+			} else {
+				refCounts.set(t, current - 1);
+			}
+		}
+		this._monitorAddsLanded.delete(id);
 		if (refCounts.size === 0) {
 			this._monitorKeys.delete(keyStr);
+			this._dropMonitorAdds(keyStr);
 		}
+		return tookBack;
 	}
 
 	/**
@@ -2997,6 +3110,8 @@ export class RocketRideClient extends DAPClient {
 		// skips it. A key re-added and removed again before the loop reaches it is gone, and gets []
 		const keys = Array.from(this._monitorKeys.keys());
 		this._monitorKeys.clear();
+		this._monitorAdds.clear();
+		this._monitorAddsLanded.clear();
 		// The clear stops once its session ends (logout, a new login, a detach, a lost transport): a
 		// monitor request after a deauth would have the server close the socket, and a deauth already
 		// drops every monitor on the server

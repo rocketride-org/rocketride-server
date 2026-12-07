@@ -67,11 +67,13 @@ _MONITOR_RESTORE_RETRY_MAX = 30.0
 # gives up until the next login (R403): after 1, 2, 4, 8, 16 and 30 s
 _MONITOR_RESTORE_RETRY_ATTEMPTS = 6
 
-# The refusal codes that asking again cannot change (R403): the token names no
-# registered control (TASK_NOT_REGISTERED), or the key itself is malformed
-# (TASK_INVALID_ARGUMENT). A permission refusal carries no code, so it is told
-# from a passing failure only by the attempt limit.
-_MONITOR_RESTORE_FINAL_CODES = frozenset({'TASK_NOT_REGISTERED', 'TASK_INVALID_ARGUMENT'})
+# The refusal codes that asking again cannot change (R403): the caller may not
+# watch what the key names (TASK_PERMISSION_DENIED, F67: no such control, not
+# the caller's, a team or org it may not watch, a missing task.monitor), the
+# key names no registered run (TASK_NOT_REGISTERED), or the key itself is
+# malformed (TASK_INVALID_ARGUMENT). Any other refusal is told from a passing
+# failure only by the attempt limit.
+_MONITOR_RESTORE_FINAL_CODES = frozenset({'TASK_PERMISSION_DENIED', 'TASK_NOT_REGISTERED', 'TASK_INVALID_ARGUMENT'})
 
 
 class _MonitorRetry:
@@ -156,6 +158,21 @@ class EventMixin(DAPClient):
         self._connect_subscribers: List[Callable[[], None]] = []
         # Reference-counted monitor subscriptions: key_string → {event_type: ref_count}
         self._monitor_keys: Dict[str, Dict[str, int]] = {}
+        # Which add_monitor call each of a key's references belongs to, per
+        # type, oldest first (F77): a remove_monitor gives up the oldest
+        # reference whose add landed (the oldest of all only when none has),
+        # and a refused add_monitor takes back only its own, if a remove has
+        # not already. So a refusal takes back its own reference, never one a
+        # later add holds, and a remove never strands one.
+        # key_string → type → call ids
+        self._monitor_adds: Dict[str, Dict[str, List[int]]] = {}
+        # The add_monitor calls (in _monitor_adds) whose request was answered
+        # with success (F77)
+        self._monitor_adds_landed: set = set()
+        # The key resends a refused add started (N2), held until they finish
+        self._monitor_resyncs: set = set()
+        # The last add_monitor call id (F77)
+        self._monitor_add_id = 0
         # The keys whose restore the server refused after a connect, each
         # waiting to be asked for again (R403): key_string → its retry. One
         # entry per key, so a key never has two retries; a retry whose entry
@@ -575,27 +592,93 @@ class EventMixin(DAPClient):
             ref_counts = {}
             self._monitor_keys[key_str] = ref_counts
 
-        # Increment reference counts
+        # Increment reference counts, each one this call's own (F77)
+        self._monitor_add_id += 1
+        call = self._monitor_add_id
+        owners = self._monitor_adds.setdefault(key_str, {})
         for t in types:
             ref_counts[t] = ref_counts.get(t, 0) + 1
+            owners.setdefault(t, []).append(call)
 
-        # Send merged types to server at once — rollback on failure. The types
-        # are this call's, taken now: a later call's change is its own request's
+        # Send merged types to server at once; on failure, take back only this
+        # call's references. The types are this call's, taken now: a later
+        # call's change is its own request's
+        # The key's explicit-request count as this call's own request leaves
+        # it: a later move means another went out meanwhile
+        session = self._monitor_session
+        sends_after_own = self._monitor_sends.get(key_str, 0) + (1 if self.is_connected() else 0)
         try:
+            landed = await self._send_monitor_explicit(key_str, key, list(ref_counts.keys()))
+            self._mark_monitor_add_landed(key_str, call)
             # Landed in this session: the server holds this key's subscription
             # now, so a pending restore retry has nothing left to do
-            if await self._send_monitor_explicit(key_str, key, list(ref_counts.keys())):
+            if landed:
                 self._cancel_monitor_retry(key_str)
         except Exception:
-            for t in types:
-                current = ref_counts.get(t, 0)
-                if current <= 1:
-                    ref_counts.pop(t, None)
-                else:
-                    ref_counts[t] = current - 1
-            if not ref_counts:
-                self._monitor_keys.pop(key_str, None)
+            # Another explicit request for the key went out while this one was
+            # unanswered, and it carried this call's types: once they are taken
+            # back, the key's set goes once more if it changed (N2), in the
+            # background
+            if (
+                self._take_back_monitor_add(key_str, types, call)
+                and session == self._monitor_session
+                and self._monitor_sends.get(key_str, 0) != sends_after_own
+            ):
+                current = self._monitor_keys.get(key_str) or {}
+                # Only when the key's set changed: a type this call held alone
+                # is gone, which the other request still carried
+                if any(t not in current for t in types):
+                    self._resync_monitor(key_str, key)
             raise
+
+    def _resync_monitor(self, key_str: str, key: Dict[str, Any]) -> None:
+        """
+        Send a key's set once more after a refused add's rollback (N2), in the background; a failure is dropped.
+
+        The task's first step runs a loop tick later, and a logout, a clear
+        or another add may run first. So the send checks then: nothing when
+        the monitor session moved (a monitor request after a deauth would
+        have the server close the socket), and otherwise the set the
+        registry holds at that moment, or [] when the key is gone.
+        """
+        session = self._monitor_session
+
+        async def send() -> None:
+            if session != self._monitor_session:
+                return
+            current = self._monitor_keys.get(key_str)
+            try:
+                await self._send_monitor_explicit(key_str, key, list(current.keys()) if current else [])
+            except Exception:
+                pass
+
+        task = asyncio.get_running_loop().create_task(send())
+        self._monitor_resyncs.add(task)
+        task.add_done_callback(self._monitor_resyncs.discard)
+
+    def _mark_monitor_add_landed(self, key_str: str, call: int) -> None:
+        """
+        Record that an add_monitor call's request was answered with success (F77).
+
+        Only while the key still holds one of its references: a
+        remove_monitor then gives up such a reference before one still
+        unanswered.
+        """
+        owners = self._monitor_adds.get(key_str, {})
+        if any(call in held for held in owners.values()):
+            self._monitor_adds_landed.add(call)
+
+    def _forget_monitor_add_if_unheld(self, owners: Dict[str, List[int]], call: int) -> None:
+        """Forget that an add call landed once the key holds none of its references (F77)."""
+        if not any(call in held for held in owners.values()):
+            self._monitor_adds_landed.discard(call)
+
+    def _drop_monitor_adds(self, key_str: str) -> None:
+        """Drop a key's owner lists, and the landed marks of the calls in them (F77)."""
+        owners = self._monitor_adds.pop(key_str, None) or {}
+        for held in owners.values():
+            for call in held:
+                self._monitor_adds_landed.discard(call)
 
     async def remove_monitor(self, key: Dict[str, Any], types: List[str]) -> None:
         """
@@ -612,24 +695,77 @@ class EventMixin(DAPClient):
         if ref_counts is None:
             return
 
-        # Decrement reference counts
+        # Decrement reference counts; each gives up the oldest reference whose
+        # add landed, or the oldest when none has (F77, N2)
+        owners = self._monitor_adds.get(key_str, {})
         for t in types:
             current = ref_counts.get(t, 0)
             if current <= 1:
                 ref_counts.pop(t, None)
             else:
                 ref_counts[t] = current - 1
+            held = owners.get(t)
+            if held:
+                at = next((i for i, call in enumerate(held) if call in self._monitor_adds_landed), 0)
+                given = held.pop(at)
+                self._forget_monitor_add_if_unheld(owners, given)
+                if not held:
+                    owners.pop(t, None)
 
-        # Send merged types (or unsubscribe if empty) at once, as this call leaves them
-        landed = await self._send_monitor_explicit(key_str, key, list(ref_counts.keys()))
-        # The sync landed in this session, or nothing is left to restore: a
-        # pending restore retry has nothing left to do
-        if landed or not ref_counts:
-            self._cancel_monitor_retry(key_str)
+        try:
+            # Send merged types (or unsubscribe if empty) at once, as this call leaves them
+            landed = await self._send_monitor_explicit(key_str, key, list(ref_counts.keys()))
+            # The sync landed in this session, or nothing is left to restore: a
+            # pending restore retry has nothing left to do
+            if landed or not ref_counts:
+                self._cancel_monitor_retry(key_str)
+        finally:
+            # Clean up empty keys, refused or not (N3): the dict this call
+            # changed, not one a clear and a later add put in its place. A
+            # refused remove keeps its local change, as it always has
+            if not ref_counts and self._monitor_keys.get(key_str) is ref_counts:
+                self._monitor_keys.pop(key_str, None)
+                self._drop_monitor_adds(key_str)
 
-        # Clean up empty keys
+    def _take_back_monitor_add(self, key_str: str, types: List[str], call: int) -> bool:
+        """
+        Take back a refused add_monitor call's references (F77).
+
+        For each type, only if the key still holds that call's reference: a
+        remove_monitor since may have given it up, and then a later add's
+        reference stays. A key left with no type is dropped.
+
+        Args:
+            key_str: The key's registry string.
+            types: The types the call added.
+            call: The call's id.
+
+        Returns:
+            True when it took back a reference.
+        """
+        ref_counts = self._monitor_keys.get(key_str)
+        owners = self._monitor_adds.get(key_str)
+        if ref_counts is None or owners is None:
+            return False
+        took_back = False
+        for t in types:
+            held = owners.get(t)
+            if not held or call not in held:
+                continue
+            took_back = True
+            held.remove(call)
+            if not held:
+                owners.pop(t, None)
+            current = ref_counts.get(t, 0)
+            if current <= 1:
+                ref_counts.pop(t, None)
+            else:
+                ref_counts[t] = current - 1
+        self._monitor_adds_landed.discard(call)
         if not ref_counts:
             self._monitor_keys.pop(key_str, None)
+            self._drop_monitor_adds(key_str)
+        return took_back
 
     async def clear_all_monitors(self) -> None:
         """Remove all monitor subscriptions from this client.
@@ -649,6 +785,8 @@ class EventMixin(DAPClient):
         self._cancel_monitor_retries()
         keys = list(self._monitor_keys.keys())
         self._monitor_keys.clear()
+        self._monitor_adds.clear()
+        self._monitor_adds_landed.clear()
         # The clear stops once its session ends (logout, a new login, a detach,
         # a lost transport): a monitor request after a deauth would have the
         # server close the socket, and a deauth already drops every monitor on
@@ -814,6 +952,8 @@ class EventMixin(DAPClient):
         follow.
         """
         self._monitor_session += 1
+        # A resend of the ended session sends nothing (it checks the session first)
+        self._monitor_resyncs.clear()
         self._monitor_sends.clear()
         self._monitor_landed.clear()
         # A reconcile of the ended session must not stand in for one of the
