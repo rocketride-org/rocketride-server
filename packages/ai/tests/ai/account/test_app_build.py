@@ -1265,6 +1265,8 @@ def _guard_cases(job, env):
         ('builtin:swc-loader??x!' + app_ts, True),  # builtin loader
         ('data:text/javascript,export default 1', True),
         ('data:text/javascript,if(!a){b()}', True),  # an inline runtime module whose body has '!'
+        ('builtin:swc-loader??ruleSet[1].rules[2].use[0]!data:text/javascript,if(!a){b()}', True),  # MF runtime
+        (f'{tree_loader}!data:text/javascript,if(!a){{b()}}', False),  # a tree loader over a data: module
         (os.path.join(job, 'node_modules', 'x-loader', 'i.js') + '!' + app_ts, True),  # toolchain copy fallback
         (f'!!{tree_loader}!{app_ts}', False),  # a loader file from the developer tree
         (f'{app_dep_loader}!{app_ts}', False),  # a loader the app installed itself

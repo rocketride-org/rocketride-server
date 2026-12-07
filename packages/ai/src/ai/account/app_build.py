@@ -1017,11 +1017,18 @@ function rrRequestAllowed(request) {
   for (const prefix of ['-!', '!!', '!']) {
     if (rest.startsWith(prefix)) { rest = rest.slice(prefix.length); break; }
   }
-  if (rest.startsWith('data:')) return true;
-  const segments = rest.split('!');
-  if (segments.some((segment) => !segment)) return false;
-  const resource = segments.pop();
-  for (const loader of segments) {
+  // Walk the '!'-separated loaders. A data: resource ends the walk: its
+  // body may itself contain '!' (the Module Federation runtime module does).
+  const loaders = [];
+  while (!rest.startsWith('data:')) {
+    const bang = rest.indexOf('!');
+    if (bang === -1) break;
+    loaders.push(rest.slice(0, bang));
+    rest = rest.slice(bang + 1);
+  }
+  const resource = rest;
+  if (!resource || loaders.some((segment) => !segment)) return false;
+  for (const loader of loaders) {
     const q = loader.indexOf('?');
     if (q !== -1 && !(loader.startsWith('??', q) && loader.indexOf('#', q) === -1)) return false;
     if (loader.startsWith('builtin:')) continue;
