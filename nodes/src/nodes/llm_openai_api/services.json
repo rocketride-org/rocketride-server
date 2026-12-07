@@ -82,6 +82,18 @@
 	//		are the connection's (see "credentials"), not the node's.
 	//
 	"propertyDefinitions": {
+		"llm_openai_api.url": {
+			"type": "string",
+			"title": "URL",
+			"description": "Where the service runs, such as https://example.com.",
+			"format": "url",
+			"required": true
+		},
+		"llm_openai_api.apikey": {
+			"base": "llm.cloud.apikey",
+			"title": "API key",
+			"description": "Leave it empty for a server that takes no key (a local Ollama or LM Studio)."
+		},
 		"llm_openai_api.model": {
 			"param": true,
 			"tool": false,
@@ -121,16 +133,19 @@
 	],
 	//
 	// Optional:
-	//		The connection this node reaches its server with: a keyring
-	//		connection of the shared "openai_compatible" type
-	//		(core/services.credentials.json), which holds the server's URL (its
-	//		OpenAI API base, such as https://api.featherless.ai/v1 or a server of
-	//		your own) and its API key. The node's config names none and holds no
-	//		key: each level (a person, a team, the workspace) chooses a
-	//		connection for the node, and the node fetches its key when the
-	//		pipeline starts.
+	//		The fields of this node's OpenAI-compatible server connection: the
+	//		server's URL (its OpenAI API base, such as
+	//		https://api.featherless.ai/v1 or a server of your own) and its API
+	//		key, if it takes one. They are this node's own fields, defined
+	//		above; the API key is written on the shared LLM API key definition.
+	//		The node reads them with
+	//		self.server.credentials('openai_compatible') when the pipeline
+	//		starts.
 	//
-	"credentials": { "type": "openai_compatible" },
+	"credentials": {
+		"type": "openai_compatible",
+		"properties": ["llm_openai_api.url", "llm_openai_api.apikey"]
+	},
 	//
 	// Optional:
 	//		Test configuration for automated node testing. The node has no model
