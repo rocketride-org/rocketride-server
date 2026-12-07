@@ -15,7 +15,7 @@
 			"provider": "agent_rocketride",
 			"config": {
 				"instructions": [
-					"You run a write-and-review loop with two agents. Call writer_1.run_agent with the brief to get a first draft. Then call reviewer_1.run_agent with the draft as the query.",
+					"You run a write-and-review loop with two agents. Call writer_1.run_agent with the brief to get a first draft. Then call reviewer_1.run_agent with a query that holds the brief and the draft, labeled 'Brief:' and 'Draft:'. Do the same for every later review.",
 					"The reviewer replies 'ACCEPT' or 'REVISE:' followed by feedback. If it replies REVISE, call writer_1.run_agent again with the previous draft and the feedback, then review the new draft.",
 					"Stop when the reviewer replies ACCEPT or after 3 reviews, whichever comes first. Final answer: the last draft, then a line 'Reviews: <number> (accepted)' or 'Reviews: 3 (not accepted, limit reached)'."
 				],

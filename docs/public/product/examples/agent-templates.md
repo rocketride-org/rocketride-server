@@ -34,7 +34,7 @@ export ROCKETRIDE_APIKEY=rr_local          # any non-empty value for a local eng
 export ROCKETRIDE_ANTHROPIC_KEY=sk-ant-...
 ```
 
-Check a template, then run it with the shared runner script
+Get the templates (`git clone --depth 1 https://github.com/rocketride-org/rocketride-server && cd rocketride-server/examples/agent-templates`), then check a template and run it with the shared runner script
 ([`run.py`](https://github.com/rocketride-org/rocketride-server/blob/develop/examples/agent-templates/run.py)):
 
 ```bash

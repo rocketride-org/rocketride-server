@@ -88,7 +88,11 @@
 			"id": "tool_http_request_1",
 			"provider": "tool_http_request",
 			"config": {
-				"type": "tool_http_request"
+				"type": "tool_http_request",
+				"allowPOST": false,
+				"allowPUT": false,
+				"allowPATCH": false,
+				"allowDELETE": false
 			},
 			"control": [
 				{
