@@ -118,6 +118,9 @@ def _build_deepagent_llm(agent_base: AgentBase, context: AgentContext) -> Any:
                 msg = _parse_tool_call_envelope(raw)
                 if msg is not None:
                     return ChatResult(generations=[ChatGeneration(message=msg)])
+                # Prose that skipped the sentinel is already the answer; asking again only repeats it.
+                if _is_unmarked_prose(raw):
+                    return ChatResult(generations=[ChatGeneration(message=AIMessage(content=raw))])
                 if attempt < 2:
                     # Say WHAT was wrong. The model cannot see the character that
                     # broke its output, so a bare "invalid" buys three identical
@@ -131,8 +134,9 @@ def _build_deepagent_llm(agent_base: AgentBase, context: AgentContext) -> Any:
             # A broken TOOL CALL is not readable — it is work that never ran, and
             # delivering it as the answer would end the turn claiming otherwise.
             # Fail the run instead. Prose that merely skipped the sentinel is
-            # still an answer, and still goes through.
-            if _looks_like_envelope(raw):
+            # still an answer, and still goes through. An empty reply or a bare
+            # sentinel says nothing, so it fails too.
+            if _looks_like_envelope(raw) or raw.strip() in ('', FINAL_SENTINEL):
                 raise ValueError(f'No valid tool call or final answer after 3 attempts. {_parse_failure_hint(raw)}')
             return ChatResult(generations=[ChatGeneration(message=AIMessage(content=raw))])
 
@@ -693,6 +697,17 @@ def _looks_like_envelope(raw: str) -> bool:
     return isinstance(raw, str) and bool(_ENVELOPE_OPEN.match(raw))
 
 
+def _is_unmarked_prose(raw: str) -> bool:
+    """Whether an unparsed output is a plain answer: text with no envelope, no protocol type and no sentinel."""
+    text = raw.strip() if isinstance(raw, str) else ''
+    return (
+        bool(text)
+        and not _looks_like_envelope(text)
+        and not _ATTEMPTED_TYPE.search(text)
+        and not re.search(rf'(?m)^[ \t]*{re.escape(FINAL_SENTINEL)}', text)
+    )
+
+
 def _parse_failure_hint(raw: str) -> str:
     """
     What to tell the model about the output it just failed to produce.
@@ -830,6 +845,12 @@ def _parse_tool_call_envelope(raw: str) -> Any:
     if isinstance(raw, str):
         marker = re.search(rf'(?m)^[ 	]*{re.escape(FINAL_SENTINEL)}', raw)
         if marker:
+            # A tool call written before the sentinel wins: the answer after it is a guess the tool never backed.
+            head = raw[: marker.start()]
+            if _looks_like_envelope(head):
+                call = _parse_tool_call_envelope(head)
+                if call is not None and call.tool_calls:
+                    return call
             # DELIVERED AS WRITTEN, which the prompt promises and the README
             # repeats — so only the SEPARATOR comes off, never the answer's own
             # whitespace. One newline, or one space on the same line, is what
