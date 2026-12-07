@@ -77,8 +77,9 @@ print(result['result_types'])  # {'text': 'text'}
 print(result['text'][0])       # the text the response_text node collected
 ```
 
-If the server refuses to open, write or close the pipe, `send()` raises
-`PipeException` in Python. The [`response`](/nodes/response) node page has the
+If a node fails while processing the data, `send()` still returns the result,
+with the failure under an `error` key, so check for it. If the server refuses to
+open, write or close the pipe, `send()` raises `PipeException` in Python. The [`response`](/nodes/response) node page has the
 full result format.
 
 ## Chat with a model
