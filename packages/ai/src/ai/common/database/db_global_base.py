@@ -1372,3 +1372,9 @@ class DatabaseGlobalBase(IGlobalBase, ABC):
                 f'Table "{self.table}" does not exist in database "{self.database}". It will be created automatically when data is received. If you prefer to create it manually, please do so before running the pipeline.'
             )
             self.schema = {}
+
+    def endGlobal(self) -> None:
+        """Dispose of the engine beginGlobal opened; a node with files of its own to remove overrides this."""
+        engine, self.engine = self.engine, None
+        if engine is not None:
+            engine.dispose()
