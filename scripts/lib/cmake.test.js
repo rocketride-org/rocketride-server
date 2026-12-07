@@ -44,6 +44,20 @@ test('getParallelJobs ignores a value that is not a job count', () => {
 	}
 });
 
+test('getParallelJobs ignores a count past the ceiling rather than failing the build', () => {
+	const cpus = os.cpus().length || 4;
+
+	// cmake refuses a huge --parallel outright ("The value is too large"), so
+	// passing one through would fail the build; the ceiling turns a typo of a
+	// few extra digits into an ordinary build
+	assert.strictEqual(withLevel('513', getParallelJobs), cpus);
+	assert.strictEqual(withLevel('100000', getParallelJobs), cpus);
+	assert.strictEqual(withLevel(String(2 ** 31), getParallelJobs), cpus);
+
+	// The ceiling itself is still a count
+	assert.strictEqual(withLevel('512', getParallelJobs), 512);
+});
+
 test('getParallelJobs is unchanged when the variable is unset', () => {
 	assert.strictEqual(withLevel(undefined, getParallelJobs), os.cpus().length || 4);
 });
