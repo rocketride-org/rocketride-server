@@ -1682,7 +1682,7 @@ class TestAzureBlobStoreMocked:
         """The create is one upload with overwrite=False (If-None-Match: *), so the service decides."""
         mock_client, mock_blob = mock_blob_client
         assert await store.write_bytes_if_absent('a/doc.json', b'{}') is True
-        mock_blob.upload_blob.assert_called_once_with(b'{}', overwrite=False)
+        mock_blob.upload_blob.assert_called_once_with(b'{}', overwrite=False, retry_total=0)
         mock_blob.exists.assert_not_called()
 
     @pytest.mark.asyncio

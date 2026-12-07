@@ -46,6 +46,12 @@ def _never_sent(error: BaseException) -> bool:
     return isinstance(error, ServiceRequestError)
 
 
+#: The per-request option that turns off the Azure SDK's own retries (azure-core's ``retry_total``). Every MUTATING
+#: request of a method that is not idempotent carries it: the SDK resends a request after a lost answer or a
+#: retryable 5xx, so a committed conditional upload came back 412 (a conflict for a write that happened), a
+#: committed create came back BlobAlreadyExists, a committed delete 404. Their only retry is ``_retried``'s.
+NO_SDK_RETRY = {'retry_total': 0}
+
 #: What a failure that may have followed the service carrying out the request reads as
 OUTCOME_UNKNOWN = 'the outcome is unknown'
 
@@ -293,7 +299,7 @@ class AzureBlobStore(IStore):
 
             # The upload's own answer carries the new ETag, so nothing that could fail and be retried follows the
             # commit: a retry would send the old expected_version and read as a conflict
-            result = await asyncio.to_thread(lambda: blob_client.upload_blob(**upload_kwargs))
+            result = await asyncio.to_thread(lambda: blob_client.upload_blob(**upload_kwargs, **NO_SDK_RETRY))
             etag = result.get('etag') if isinstance(result, dict) else None
             if etag:
                 return str(etag).strip('"')
@@ -339,7 +345,7 @@ class AzureBlobStore(IStore):
             client = self._get_client()
             blob_client = client.get_blob_client(container=self._container, blob=self._get_blob_name(filename))
             try:
-                await asyncio.to_thread(blob_client.upload_blob, bytes(data), overwrite=False)
+                await asyncio.to_thread(lambda: blob_client.upload_blob(bytes(data), overwrite=False, **NO_SDK_RETRY))
             except Exception as e:
                 # 2. A blob with the name is left as it is
                 if getattr(e, 'error_code', None) == 'BlobAlreadyExists' or 'BlobAlreadyExists' in str(e):
@@ -406,7 +412,7 @@ class AzureBlobStore(IStore):
                 delete_kwargs['match_condition'] = 'IfMatch'
 
             try:
-                await asyncio.to_thread(lambda: blob_client.delete_blob(**delete_kwargs))
+                await asyncio.to_thread(lambda: blob_client.delete_blob(**delete_kwargs, **NO_SDK_RETRY))
             except Exception as e:
                 if not _is_transient(e) or _never_sent(e):
                     raise
@@ -468,11 +474,13 @@ class AzureBlobStore(IStore):
 
             # Without requires_sync the copy can return 'pending' having already started
             # overwriting the destination, which this process cannot undo.
-            result = await asyncio.to_thread(dst_client.start_copy_from_url, src_client.url, requires_sync=True)
+            result = await asyncio.to_thread(
+                lambda: dst_client.start_copy_from_url(src_client.url, requires_sync=True, **NO_SDK_RETRY)
+            )
             if str(result.get('copy_status', '')).lower() != 'success':
                 raise StorageError(f'Copy of {src} to {dst} did not complete: {result.get("copy_status")}')
 
-            await asyncio.to_thread(src_client.delete_blob)
+            await asyncio.to_thread(lambda: src_client.delete_blob(**NO_SDK_RETRY))
 
         except _transient_errors():
             raise

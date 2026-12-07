@@ -874,3 +874,37 @@ async def test_a_delete_whose_path_cannot_be_looked_at_after_a_lost_answer_is_an
 
     with pytest.raises(StorageError, match='the outcome is unknown'):
         await azure_store.delete_file('a.txt')
+
+
+#: Each non-idempotent method, its mutating SDK calls, and its arguments
+_MUTATING = [
+    ('write_file_atomic', ('upload_blob',), ('meta.json', '{}', 'v1')),
+    ('write_bytes_if_absent', ('upload_blob',), ('claim.json', b'{}')),
+    ('delete_file', ('delete_blob',), ('a.txt',)),
+    ('move_file', ('start_copy_from_url', 'delete_blob'), ('a.txt', 'b.txt')),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(('method', 'calls', 'args'), _MUTATING, ids=[m for m, _, _ in _MUTATING])
+async def test_every_mutating_request_of_a_non_idempotent_method_turns_the_sdks_own_retries_off(
+    azure_store, azure_mocks, method, calls, args
+):
+    """CodeRabbit round 4 on #3785: the SDK resends a request after a lost answer or a 5xx, beneath _retried."""
+    _, mock_blob = azure_mocks
+    mock_blob.upload_blob.return_value = {'etag': '"v2"'}
+    mock_blob.start_copy_from_url.return_value = {'copy_status': 'success'}
+
+    await getattr(azure_store, method)(*args)
+
+    for call in calls:
+        assert getattr(mock_blob, call).call_args.kwargs.get('retry_total') == 0, call
+
+
+@pytest.mark.asyncio
+async def test_an_idempotent_write_keeps_the_sdks_own_retries(azure_store, azure_mocks):
+    _, mock_blob = azure_mocks
+
+    await azure_store.write_object('seg/0.jsonl', b'ok')
+
+    assert 'retry_total' not in mock_blob.upload_blob.call_args.kwargs
