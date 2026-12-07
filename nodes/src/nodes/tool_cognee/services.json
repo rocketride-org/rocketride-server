@@ -12,7 +12,7 @@
 	"description": [
 		"Persistent semantic memory backed by a Cognee server, exposed as three agent tools. ",
 		"Remember plain text, recall memory results while requesting references, and check background processing. The knowledge graph captures semantic relationships; it is not an AST, import graph, or call graph.",
-		"The server's URL and its API key, if it takes one, are the node's Cognee connection's (Agent Connections); the egress proxy sends each request to that URL and writes the key into it."
+		"The server's URL and its API key, if it takes one, are the node's Cognee connection's (Agent Connections): the node fetches them when the pipeline starts."
 	],
 	"tile": ["Dataset: ${parameters.cognee.dataset}"],
 	"lanes": {},
@@ -90,8 +90,7 @@
 	//		or a Cognee Cloud instance's) and its API key, if it takes one. The
 	//		node's config names none and holds neither: each level (a person, a
 	//		team, the workspace) chooses a connection for the node, and the
-	//		egress proxy sends each request to its URL with its key in
-	//		X-Api-Key (no header at all for a keyless server).
+	//		node fetches its URL and key when the pipeline starts.
 	//
 	"credentials": { "type": "cognee" },
 	//
