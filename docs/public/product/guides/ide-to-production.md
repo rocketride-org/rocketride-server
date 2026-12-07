@@ -1,7 +1,7 @@
 ---
 title: From IDE to Production, One Agent End to End
 sidebar_label: IDE to Production
-description: Take one RocketRide agent from VS Code and a local engine through the CLI, SDK and MCP, then deploy it, roll it back and read its runs, on your own engine or Cloud.
+description: Take one RocketRide agent from VS Code and a local engine through the CLI, SDK and MCP, then deploy it, roll it back and read its runs.
 ---
 
 # From IDE to production, one agent end to end
