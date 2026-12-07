@@ -441,6 +441,62 @@ test('the server’s refusal of a move without the key shows its sentence, keeps
 	assert.deepEqual(sent[1], { fields: { url: 'https://other.example:6333' }, secretFields: { apikey: 'new-key-0001' }, destination: { url: 'https://other.example:6333' } });
 });
 
+test('a field the server keeps in its own form is left to the server: a paste of the same place saves without the key, and a real move is refused, then asks for the key keeping every other edit', async () => {
+	// Qdrant's url as a server answers a field it rewrites when kept (a host template's field): sending, and normalized
+	const store = await loadedStore();
+	const data = store.getState().data!;
+	const prod = data.connections.find((connection) => connection.id === 'c3')!;
+	const type = { ...data.types.find((kind) => kind.type === 'qdrant')!, sendingFields: ['url'], normalizedFields: ['url'] };
+	const sameplace = `${String(prod.fields.url)}/`;
+	const sent: IUpdateConnectionInput[] = [];
+	const actions: IConnectionActions = {
+		...store.actions,
+		update: async (connectionId: string, changes: IUpdateConnectionInput): Promise<IConnection> => {
+			sent.push(changes);
+			// The server: the same place as kept is no move; anywhere else, without the key, is refused
+			const url = changes.fields?.url;
+			if (url !== undefined && url !== sameplace && !changes.secretFields) throw Object.assign(new Error(KEY_AGAIN_SENTENCE), { code: 'TASK_INVALID_ARGUMENT', field: 'fields.url', requires: 'secretFields' });
+			return store.actions.update(connectionId, { ...changes, ...(url === sameplace ? { fields: { ...changes.fields, url: prod.fields.url } } : {}) });
+		},
+	};
+	const panel = shallow(ConnectionPanel, { type, level: prod.level, connection: prod, ctx: data.ctx, actions, onClose: () => undefined });
+	const form = (): INodeConfigFormProps => propsOf(find(panel.render(), (element) => element.type === NodeConfigForm), 'form') as INodeConfigFormProps;
+	const banner = (text: string): React.ReactElement | undefined => find(panel.render(), (element) => element.type === Banner && (element.props as AnyProps).variant === 'error' && (element.props as AnyProps).children === text);
+
+	// The same place pasted in another spelling: no note, saved without the key
+	const pasted = { ...form().config, url: sameplace };
+	form().onChange(pasted);
+	assert.deepEqual(form().notes, {});
+	form().onSubmit(pasted);
+	await settle();
+	assert.deepEqual(sent, [{ fields: { url: sameplace } }]);
+	assert.equal(banner(KEY_AGAIN_SENTENCE), undefined);
+
+	// A real move, typed with the panel's name changed too: still no note (the text alone cannot say), so it is sent and refused
+	propsOf(find(panel.render(), (element) => element.type === InputField), 'name').onChange({ target: { value: 'prod-moved' } });
+	const moved = { ...form().config, url: 'https://other.example:6333' };
+	form().onChange(moved);
+	assert.deepEqual(form().notes, {});
+	form().onSubmit(moved);
+	await settle();
+	assert.equal(sent.length, 2);
+	assert.equal('secretFields' in sent[1], false);
+
+	// The refusal: its sentence in the banner and at the key field; the url and the name typed are kept, nothing retyped but the key
+	assert.ok(banner(KEY_AGAIN_SENTENCE), 'no banner with the server’s sentence');
+	assert.deepEqual(form().notes, { apikey: KEY_AGAIN_SENTENCE });
+	assert.equal(form().config.url, 'https://other.example:6333');
+	assert.equal(propsOf(find(panel.render(), (element) => element.type === InputField), 'name').value, 'prod-moved');
+
+	// With the key: the move, the name and the key go together, the destination stated
+	const { secureParameters: _held, ...plain } = moved as Record<string, unknown>;
+	const typed = { ...plain, apikey: 'new-key-0001' };
+	form().onChange(typed);
+	form().onSubmit(typed);
+	await settle();
+	assert.deepEqual(sent[2], { name: 'prod-moved', fields: { url: 'https://other.example:6333' }, secretFields: { apikey: 'new-key-0001' }, destination: { url: 'https://other.example:6333' } });
+});
+
 test('an optional key left blank sends none with a move: the refusal shows at the key field, the edit stays, and the typed key goes', async () => {
 	// PostgreSQL, its password optional, as a server with sendingFields answers it; a connection holding a password
 	const store = await loadedStore();

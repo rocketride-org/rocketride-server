@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV15 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-07T00:26:40.217Z
-// Source commit: c8a0dea0a3905b312d67bd87a8ed96268254a748
+// Generated:     2026-12-07T16:44:11.071Z
+// Source commit: af5c23f3cf9546a5f3460e6fceedc8f2a80b9fd2
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -1895,6 +1895,12 @@ export interface CredentialTypeInfo {
      * an edit that changes one must send the key again, or `update` refuses it. Absent from a server before it.
      */
     sendingFields?: string[];
+    /**
+     * Those of `sendingFields` whose kept value is not the typed text (a host template's field keeps the labels of a
+     * pasted URL): whether an edit there moves the key cannot be told from the text, so `update` decides, refusing a
+     * real move without the key. Absent from a server before it.
+     */
+    normalizedFields?: string[];
 }
 /** One level, addressed: a team level names its team. */
 export type ConnectionLevel = {

@@ -222,6 +222,11 @@ class CredentialTypeInfo(TypedDict):
             goes, or how safely (its endpoint, region, host, port, TLS): an
             edit that changes one must send the key again, or ``update``
             refuses it. Absent from a server before it.
+        normalizedFields: Those of ``sendingFields`` whose kept value is not
+            the typed text (a host template's field keeps the labels of a
+            pasted URL): whether an edit there moves the key cannot be told
+            from the text, so ``update`` decides, refusing a real move
+            without the key. Absent from a server before it.
     """
 
     type: str
@@ -230,6 +235,7 @@ class CredentialTypeInfo(TypedDict):
     fields: list[dict[str, Any]]
     scopePatterns: NotRequired[bool]
     sendingFields: NotRequired[list[str]]
+    normalizedFields: NotRequired[list[str]]
 
 
 class ConnectionLevel(TypedDict):

@@ -73,7 +73,7 @@ import { commonStyles } from '../../themes/styles';
 import { ConnectionTestView } from './ConnectionTestView';
 import { CREDENTIAL_NAME_HINT, credentialNamePlaceholder, credentialNameProblem, errorMessage, signInRequired } from './connectionForm';
 import type { ConnectionTestTarget, IAgentConnectionsContext, IConnection, IConnectionTestResult, IConnectionType, ICreateConnectionInput, IUpdateConnectionInput, LevelRef } from './api';
-import { buildConnectionCreate, buildConnectionUpdate, configOfConnection, connectionDraftDirty, connectionPanelTitle, deleteConfirmMessage, destinationRefusal, everyScopeHelp, everyScopeLabel, footerVerbs, formFieldsFor, keptScopes, keyAgainNotes, keyAgainRefusal, levelHeading, levelObject, pointsToWords, scopeChoiceOf, scopeWordsOf, shownVerdict, testVerb, withoutTypedSecrets, withScopeChoice } from './model';
+import { buildConnectionCreate, buildConnectionUpdate, configOfConnection, connectionDraftDirty, connectionPanelTitle, deleteConfirmMessage, destinationRefusal, everyScopeHelp, everyScopeLabel, footerVerbs, formFieldsFor, judgedByServer, keptScopes, keyAgainNotes, keyAgainRefusal, levelHeading, levelObject, pointsToWords, scopeChoiceOf, scopeWordsOf, shownVerdict, testVerb, withoutTypedSecrets, withScopeChoice } from './model';
 import type { IKeyAgainRefusal, ITestRun, ScopeChoice } from './model';
 import { TypeTile } from './TypeTile';
 
@@ -261,8 +261,10 @@ export function ConnectionPanel({ type: givenType, services, level, connection, 
 	const current = baseline.connection;
 	// The fields deciding where the key goes, as the server answers them, and any its refusal named
 	const sending = useMemo(() => [...(type?.sendingFields ?? []), ...(refused?.paths ?? [])], [type, refused]);
+	// Those whose kept value is not the typed text: the server says whether an edit there moves the key
+	const unjudged = useMemo(() => judgedByServer(type?.normalizedFields, refused?.paths), [type, refused]);
 	// An edit moving where the key goes: each secret field says the key is needed again
-	const notes = useMemo(() => (current ? keyAgainNotes(current, fields, config, sending, refused?.sentence) : {}), [current, fields, config, sending, refused]);
+	const notes = useMemo(() => (current ? keyAgainNotes(current, fields, config, sending, refused?.sentence, unjudged) : {}), [current, fields, config, sending, refused, unjudged]);
 
 	/**
 	 * Loads the connection again after the server refused where its key would
@@ -330,7 +332,7 @@ export function ConnectionPanel({ type: givenType, services, level, connection, 
 				return;
 			}
 			// Step 1 (edit): only what changed, the key with a move of where it goes; nothing changed is already saved
-			const changes = buildConnectionUpdate(current, name, fields, values, sending);
+			const changes = buildConnectionUpdate(current, name, fields, values, sending, unjudged);
 			const saved = changes ? await actions.update(current.id, changes) : current;
 			// Step 2: the saved state is the new baseline, so the form is clean and stays open
 			const savedConfig = configOfConnection(saved, fields);

@@ -159,6 +159,7 @@ from ai.egress.credential_types import (
     held_fields,
     host_labels,
     normalize_connection_fields,
+    normalized_fields,
     one_of_problem,
     scope_pattern_refusal,
     sending_fields,
@@ -1709,14 +1710,18 @@ class CredentialsCommands(DAPConn):
             args: None read.
 
         Returns:
-            ``{types: [{type, label, description, fields, sendingFields, scopePatterns?}]}``,
+            ``{types: [{type, label, description, fields, sendingFields, normalizedFields, scopePatterns?}]}``,
             by label: ``fields`` are the type's resolved property definitions
             (each with its ``name`` and ``path``; ``secret: true`` on a
             secret one); ``sendingFields`` the paths of those that decide
             where its key goes, or how safely
             (``credential_types.sending_fields``), sorted: an edit changing
             one asks for the key again, as ``update`` refuses it without;
-            ``scopePatterns: true`` on a type whose scopes may be patterns (a
+            ``normalizedFields`` those of them whose kept value is not the
+            typed text (``credential_types.normalized_fields``: a host
+            template's field keeps the labels of a pasted URL), sorted: a
+            form does not judge an edit there from the text, it leaves the
+            move to ``update``'s refusal; ``scopePatterns: true`` on a type whose scopes may be patterns (a
             storage type: ``*`` is every bucket in the account), absent on
             any other. Every type the engine parsed (``ai.connections.catalogue``),
             whether or not the egress proxy serves it; where a credential goes
@@ -1731,6 +1736,10 @@ class CredentialsCommands(DAPConn):
             entry = listing_entry(name, resolved)
             # The one list update's key-again rule reads, so a form asks for the key exactly when it would
             entry['sendingFields'] = sorted(sending_fields(ctype)) if ctype is not None else []
+            # Those the server rewrites as kept: a form leaves a move there to update's refusal
+            entry['normalizedFields'] = (
+                sorted(normalized_fields(ctype) & sending_fields(ctype)) if ctype is not None else []
+            )
             types.append(entry)
         return self.build_response(request, body={'types': sorted(types, key=lambda kind: kind['label'].lower())})
 

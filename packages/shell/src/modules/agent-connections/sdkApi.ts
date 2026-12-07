@@ -150,6 +150,7 @@ export function typesFromServer(types: readonly CredentialTypeInfo[]): IConnecti
 		label: info.label || info.type,
 		fields: info.fields as unknown as ServiceProperty[],
 		...(Array.isArray(info.sendingFields) ? { sendingFields: [...info.sendingFields] } : {}),
+		...(Array.isArray(info.normalizedFields) ? { normalizedFields: [...info.normalizedFields] } : {}),
 		...(info.scopePatterns === true ? { scopePatterns: true } : {}),
 	}));
 }

@@ -56,6 +56,7 @@ import {
 	everyScopeLabel,
 	footerVerbs,
 	formFieldsFor,
+	judgedByServer,
 	keptScopes,
 	keyAgainNote,
 	keyAgainNotes,
@@ -593,6 +594,28 @@ test('an edit that changes no sending field asks for no key and sends none', () 
 	// A connection holding no secret moves freely
 	const keyless = { ...heldConnection(LOGIN_HELD, 'password'), secretsSet: [] };
 	assert.equal(buildConnectionUpdate(keyless, 'held', LOGIN_FIELDS, { ...configOfConnection(keyless, LOGIN_FIELDS), host: 'db2.acme.io' }, LOGIN_SENDING)?.secretFields, undefined);
+});
+
+test('a sending field the server keeps in its own form is not judged from its text, unless the server named it', () => {
+	// Which fields are left to the server: the normalized ones, but not one a refusal named
+	assert.deepEqual(judgedByServer(['company'], undefined), ['company']);
+	assert.deepEqual(judgedByServer(['company'], ['company']), []);
+	assert.deepEqual(judgedByServer(undefined, ['url']), []);
+
+	// Qdrant's url left to the server: a paste of the same place in another spelling asks for no key, and saves without one
+	const qdrant = BY_ID.get('c3')!;
+	const pasted = { ...configOfConnection(qdrant, QDRANT.fields), url: 'https://QDRANT.acme.io:6333/' };
+	assert.deepEqual(sendingChanges(qdrant, QDRANT.fields, pasted, ['url'], ['url']), []);
+	assert.deepEqual(keyAgainNotes(qdrant, QDRANT.fields, pasted, ['url'], undefined, ['url']), {});
+	assert.deepEqual(buildConnectionUpdate(qdrant, 'prod-vectors', QDRANT.fields, pasted, ['url'], ['url']), { fields: { url: 'https://QDRANT.acme.io:6333/' } });
+
+	// Judged from the text (as before, and once a refusal names it): the same edit asks for the key
+	assert.deepEqual(sendingChanges(qdrant, QDRANT.fields, pasted, ['url']), ['url']);
+	assert.throws(() => buildConnectionUpdate(qdrant, 'prod-vectors', QDRANT.fields, pasted, ['url']), /needs the key entered again/);
+
+	// A key typed with it: the destination still states the field, as typed (the server normalizes a stated value)
+	const typed = { ...pasted, apikey: 'new-key-0001' };
+	assert.deepEqual(buildConnectionUpdate(qdrant, 'prod-vectors', QDRANT.fields, typed, ['url'], ['url'])?.destination, { url: 'https://QDRANT.acme.io:6333/' });
 });
 
 test('a key the type does not require: left blank, a move sends no secret fields (never clears it); typed, it goes with the fields', () => {

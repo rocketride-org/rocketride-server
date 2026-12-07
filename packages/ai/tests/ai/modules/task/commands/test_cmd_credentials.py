@@ -603,11 +603,16 @@ async def test_types_lists_each_type_with_its_label_and_fields_and_never_where_i
 
     by_type = {kind['type']: kind for kind in body['types']}
     qdrant = by_type['qdrant']
-    assert set(qdrant) == {'type', 'label', 'description', 'fields', 'sendingFields'}
+    assert set(qdrant) == {'type', 'label', 'description', 'fields', 'sendingFields', 'normalizedFields'}
     assert qdrant['label'] == 'Qdrant' and qdrant['description']
     # The fields an edit of which needs the key again (T1), the very list update reads; a fixed origin has none
     assert qdrant['sendingFields'] == ['caCertificate', 'url']
     assert by_type['openai']['sendingFields'] == []
+    # Those kept in the server's own form, left to update's refusal by a form: a host template's field, no other
+    assert by_type['pipedrive']['normalizedFields'] == ['company']
+    assert 'company' in by_type['pipedrive']['sendingFields']
+    assert qdrant['normalizedFields'] == [] and by_type['openai']['normalizedFields'] == []
+    assert all(set(kind['normalizedFields']) <= set(kind['sendingFields']) for kind in body['types'])
     assert by_type['postgres']['sendingFields'] == sorted(sending_fields(credential_types().get('postgres')))
     assert [field['path'] for field in qdrant['fields']] == ['url', 'apikey', 'scopes', 'caCertificate']
     assert [bool(field.get('secret')) for field in qdrant['fields']] == [False, True, False, False]

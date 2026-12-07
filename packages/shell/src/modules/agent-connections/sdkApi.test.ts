@@ -281,6 +281,15 @@ test('a type that takes patterns says so; one that does not carries no flag', ()
 	assert.equal('scopePatterns' in types[1], false);
 });
 
+test('the fields the server keeps in its own form ride along; a server before them answers none', () => {
+	const types = typesFromServer([
+		{ type: 'pipedrive', label: 'Pipedrive', description: '', fields: [], sendingFields: ['company'], normalizedFields: ['company'] },
+		{ type: 'qdrant', label: 'Qdrant', description: '', fields: [], sendingFields: ['url'] },
+	] as CredentialTypeInfo[]);
+	assert.deepEqual(types[0].normalizedFields, ['company']);
+	assert.equal('normalizedFields' in types[1], false);
+});
+
 
 test('a test for a node sends its targets and component, and keeps each target and tier', async () => {
 	const seen: unknown[] = [];

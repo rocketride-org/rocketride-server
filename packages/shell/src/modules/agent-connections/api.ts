@@ -119,6 +119,14 @@ export interface IConnectionType {
 	 * again, or the server refuses it. Absent (a server before it): none known.
 	 */
 	sendingFields?: string[];
+	/**
+	 * Those of `sendingFields` whose kept value is not the typed text, as the
+	 * server answers them (`types`' `normalizedFields`): a host template's field
+	 * keeps the labels of a pasted URL. The form does not judge an edit there
+	 * from the text; a real move is refused by the server without the key, and
+	 * the form then asks for it. Absent (a server before it): none.
+	 */
+	normalizedFields?: string[];
 	/** A scope may be a pattern (`logs-*`, `*` for every bucket in the account): a storage type (`scopePatterns`). */
 	scopePatterns?: boolean;
 }

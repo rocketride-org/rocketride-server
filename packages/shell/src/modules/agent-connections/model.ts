@@ -945,9 +945,10 @@ export function destinationRefusal(error: unknown): string | null {
  * @param fields - The type's fields, or null when unknown.
  * @param config - The values now.
  * @param sending - The type's sending fields, by path.
+ * @param unjudged - Sending fields the form leaves to the server ({@link judgedByServer}): never reported as changed here.
  * @returns The changed ones, in the type's field order.
  */
-export function sendingChanges(connection: IConnection, fields: ServiceProperty[] | null, config: IConfigTree, sending: readonly string[]): string[] {
+export function sendingChanges(connection: IConnection, fields: ServiceProperty[] | null, config: IConfigTree, sending: readonly string[], unjudged: readonly string[] = []): string[] {
 	// A connection holding no secret has no key to move; unknown fields or sending fields change nothing known
 	if (!fields || sending.length === 0 || connection.secretsSet.length === 0) return [];
 	const input = buildCreateInput({ type: connection.type, level: connection.level, name: connection.name, properties: fields, config });
@@ -960,9 +961,10 @@ export function sendingChanges(connection: IConnection, fields: ServiceProperty[
 		return JSON.stringify((isBlank(found) ? defaults.get(path) : found) ?? null);
 	};
 
-	// The type's order first, then any the fields do not list
-	const wanted = new Set(sending);
-	const ordered = [...new Set([...leaves.map((entry) => entry.path).filter((path) => wanted.has(path)), ...sending])];
+	// The type's order first, then any the fields do not list; a field left to the server is not judged from its text
+	const skipped = new Set(unjudged);
+	const wanted = new Set(sending.filter((path) => !skipped.has(path)));
+	const ordered = [...new Set([...leaves.map((entry) => entry.path).filter((path) => wanted.has(path)), ...wanted])];
 	return ordered.filter((path) => value(connection.fields, path) !== value(input.fields, path));
 }
 
@@ -982,6 +984,22 @@ function reachableSecrets(fields: ServiceProperty[], config: IConfigTree): Array
 }
 
 /**
+ * The sending fields the form leaves to the server: those whose kept value is
+ * not the typed text (`IConnectionType.normalizedFields`; a pasted
+ * `https://acme.pipedrive.com/` is kept as `acme`), so the text alone cannot
+ * say whether an edit there moves the key. A field the server's refusal named
+ * is judged again: the server said that edit moves it.
+ *
+ * @param normalized - The type's normalized fields; none from a server before them.
+ * @param refusedPaths - The fields the server's refusal of a move without the key named; none before one.
+ * @returns The fields not judged from their text.
+ */
+export function judgedByServer(normalized: readonly string[] | undefined, refusedPaths: readonly string[] | undefined): string[] {
+	const named = new Set(refusedPaths ?? []);
+	return (normalized ?? []).filter((path) => !named.has(path));
+}
+
+/**
  * The inline notes on the secret fields while an edit moves where the key
  * goes: each secret field on the chosen branches says the key is needed again.
  *
@@ -990,10 +1008,11 @@ function reachableSecrets(fields: ServiceProperty[], config: IConfigTree): Array
  * @param config - The values now.
  * @param sending - The type's sending fields, with any a refusal named.
  * @param sentence - The server's sentence, after it refused; else the form's own words.
+ * @param unjudged - Sending fields the form leaves to the server ({@link judgedByServer}); none by default.
  * @returns The notes by secret path; none when no sending field changes.
  */
-export function keyAgainNotes(connection: IConnection, fields: ServiceProperty[] | null, config: IConfigTree, sending: readonly string[], sentence?: string): Record<string, string> {
-	const moved = sendingChanges(connection, fields, config, sending);
+export function keyAgainNotes(connection: IConnection, fields: ServiceProperty[] | null, config: IConfigTree, sending: readonly string[], sentence?: string, unjudged: readonly string[] = []): Record<string, string> {
+	const moved = sendingChanges(connection, fields, config, sending, unjudged);
 	if (!fields || moved.length === 0) return {};
 	const note = sentence ?? keyAgainNote(moved);
 	return Object.fromEntries(reachableSecrets(fields, config).map((secret) => [secret.path, note]));
@@ -1064,10 +1083,12 @@ export function keyAgainRefusal(error: unknown): IKeyAgainRefusal | null {
  * @param fields - The type's fields, or null when unknown (then only the name can change).
  * @param config - The values now.
  * @param sending - The type's sending fields (`IConnectionType.sendingFields`), with any a refusal named; none by default.
+ * @param unjudged - Sending fields the form leaves to the server ({@link judgedByServer}): a change there holds no
+ *   save for the key; the server refuses a real move without it. They still go in a stated destination. None by default.
  * @returns The changes, or null when nothing changed.
  * @throws Error - With {@link keyAgainNote}'s words, when a sending field changes and a required key is not typed.
  */
-export function buildConnectionUpdate(connection: IConnection, name: string, fields: ServiceProperty[] | null, config: IConfigTree, sending: readonly string[] = []): IUpdateConnectionInput | null {
+export function buildConnectionUpdate(connection: IConnection, name: string, fields: ServiceProperty[] | null, config: IConfigTree, sending: readonly string[] = [], unjudged: readonly string[] = []): IUpdateConnectionInput | null {
 	const changes: IUpdateConnectionInput = {};
 	// Step 1: the name, trimmed as the keyring keeps it
 	if (name.trim() !== connection.name) changes.name = name.trim();
@@ -1086,7 +1107,7 @@ export function buildConnectionUpdate(connection: IConnection, name: string, fie
 
 		// Step 3: a move of where the key goes needs a required key typed; what is typed already goes (Step 2), and an
 		// optional one left blank sends none, never an empty set that would clear a key the connection holds
-		const moved = changes.fields ? sendingChanges(connection, fields, config, sending) : [];
+		const moved = changes.fields ? sendingChanges(connection, fields, config, sending, unjudged) : [];
 		if (moved.length > 0 && reachableSecrets(fields, config).some((secret) => secret.required && !(secret.path in replaced))) throw new Error(keyAgainNote(moved));
 
 		// Step 4: a key sent states where the person sees it go, on a type with sending fields: the fields this

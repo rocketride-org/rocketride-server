@@ -1564,6 +1564,25 @@ def trimmed_placed_fields(ctype: CredentialType, fields: Mapping[str, Any]) -> D
     }
 
 
+def normalized_fields(ctype: CredentialType) -> FrozenSet[str]:
+    """
+    The fields :func:`normalize_connection_fields` may rewrite: what a person types there is not what is kept.
+
+    Today the host template's field: a pasted ``https://acme.pipedrive.com/``
+    is kept as ``acme``. A form cannot tell from the text alone whether an
+    edit there moves the connection, so it leaves that to the server, which
+    compares the field as kept.
+
+    Args:
+        ctype: The connection's type.
+
+    Returns:
+        Those fields' paths; none for a type without a host template.
+    """
+    template = ctype.host_template
+    return frozenset({template.field}) if template is not None else frozenset()
+
+
 def normalize_connection_fields(ctype: CredentialType, fields: Mapping[str, Any]) -> Dict[str, Any]:
     """
     A connection's fields as they are kept: its region one the type offers, its host template's field its labels.
