@@ -55,7 +55,7 @@ class IGlobal(StoreGlobalBase):
     # when nothing is configured.
     allow_write: bool = False
 
-    def _open_store(self, logical_type: str, config: Mapping, bag: Dict[str, Any]):
+    def _open_store(self, logical_type: str, config: Mapping, bag: Dict[str, Any], client: Any = None):
         """Return the driver's Store, imported lazily so the validator path never loads the driver."""
         from .rocketride_vector import Store
 
