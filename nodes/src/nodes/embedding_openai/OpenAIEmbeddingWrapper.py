@@ -43,6 +43,16 @@ from langchain_openai import OpenAIEmbeddings
 from ai.common.schema import Doc, Question
 
 
+def _close(embedding: OpenAIEmbeddings) -> None:
+    """
+    Close the OpenAI client one embedder sends through.
+
+    Args:
+        embedding: The embedder.
+    """
+    embedding.client._client.close()
+
+
 class OpenAIEmbeddingWrapper:
     """
     The embedding class controls the conversion of a piece of text into a vector. This can be a query or a set of document chunks.
@@ -99,11 +109,20 @@ class OpenAIEmbeddingWrapper:
                 entry = self._models.get(model)
             if entry is None:
                 embedding = OpenAIEmbeddings(openai_api_key=self._apikey, model=model)
-                entry = {
-                    'embedding': embedding,
-                    'vectorSize': len(embedding.embed_query('dummy')),
-                    'tokenSize': embedding.embedding_ctx_length,
-                }
+                try:
+                    entry = {
+                        'embedding': embedding,
+                        'vectorSize': len(embedding.embed_query('dummy')),
+                        'tokenSize': embedding.embedding_ctx_length,
+                    }
+                except BaseException:
+                    # Never cached, so close() cannot reach it: closed here before the failure propagates; a failed
+                    # close never hides why the probe failed
+                    try:
+                        _close(embedding)
+                    except Exception:
+                        pass
+                    raise
                 with self._lock:
                     self._models[model] = entry
 
@@ -118,7 +137,7 @@ class OpenAIEmbeddingWrapper:
         with self._lock:
             entries = list(self._models.values())
         for entry in entries:
-            entry['embedding'].client._client.close()
+            _close(entry['embedding'])
 
     def getVectorSize(self, model: str) -> int:
         """

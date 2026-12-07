@@ -78,6 +78,28 @@ def test_the_key_is_fetched_once_and_the_clients_closed_at_the_end(monkeypatch):
     assert BUILT[0].closed, 'endGlobal closed the client'
 
 
+def test_a_failed_probe_closes_its_embedder_and_a_later_success_is_cached(monkeypatch):
+    glb = _iglobal(monkeypatch, StandInServer({'openai': {'apikey': KEY}}))
+    glb.beginGlobal()
+
+    def refused(_text):
+        raise RuntimeError('the provider refused the probe')
+
+    monkeypatch.setattr(_Embeddings, 'embed_query', lambda self, text: refused(text))
+    with pytest.raises(RuntimeError, match='refused the probe'):
+        glb.embedding.getVectorSize('text-embedding-3-small')
+    [failed] = BUILT
+    assert failed.closed, 'the embedder the failed probe built is closed'
+
+    monkeypatch.setattr(_Embeddings, 'embed_query', lambda self, text: [0.0, 1.0])
+    assert glb.embedding.getVectorSize('text-embedding-3-small') == 2
+    assert glb.embedding.getVectorSize('text-embedding-3-small') == 2
+    assert len(BUILT) == 2 and not BUILT[1].closed, 'the successful embedder is built once and kept'
+
+    glb.endGlobal()
+    assert BUILT[1].closed
+
+
 def test_a_refused_fetch_fails_begin_global(monkeypatch):
     server = StandInServer({'openai': {'apikey': KEY}})
     server.refuse('openai', 'not_chosen', 'No connection is chosen for this node')
