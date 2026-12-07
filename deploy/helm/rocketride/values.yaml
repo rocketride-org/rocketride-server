@@ -141,9 +141,10 @@ engine:
   # These will be base64-encoded and stored in a Kubernetes Secret
   secrets:
     {}
+    # A model provider's API key belongs in a connection (Agent Connections).
     # Names referenced from node config as ${VAR} must start with ROCKETRIDE_;
-    # the engine resolves only that prefix and replaces any other ${VAR}
-    # with the literal <REDACTED>.
+    # the engine resolves only that prefix and replaces any other ${VAR} with
+    # the literal <REDACTED>.
     # ROCKETRIDE_OPENAI_API_KEY: ""
     # ROCKETRIDE_ANTHROPIC_API_KEY: ""
     # ROCKETRIDE_HUGGINGFACE_TOKEN: ""
