@@ -19,7 +19,7 @@ is not offered (see its entry). This page is the full reference; the
   failures come back in-band as
   `{ok: false, error_type, message, hint}` with the MCP `isError` flag set:
   `BadRequest` (bad or missing arguments), `Timeout` (one engine call ran past
-  its budget, the hint says how to recover), `NotFound`/`TraceExpired` (log
+  its budget; the hint says how to recover), `NotFound`/`TraceExpired` (log
   tools), `Unavailable` (a local-engine-only tool called on a deployed engine),
   `UnknownTool`. Hard failures (lost engine connection, auth) surface
   as MCP protocol errors with the original message preserved.
