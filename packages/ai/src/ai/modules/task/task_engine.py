@@ -4466,8 +4466,14 @@ class TaskEngine(DAPBase):
                 self._name_control(key, event)
             if writer is not None and id(writer) not in recorded:
                 recorded.add(id(writer))
+                # A shared engine's status record carries its receiving control's own counts and tokens: the
+                # record says so (an additive ``shared`` stamp, on the logged copy only), so a reader that is not
+                # that control's user is served it without them (F74, run_log_view)
+                logged = event
+                if self.shared and event_name == 'apaevt_status_update' and isinstance(copy, dict):
+                    logged = {**event, 'body': {**copy, 'shared': True}}
                 try:
-                    writer.append(event)
+                    writer.append(logged)
                 except Exception as e:
                     self.debug_message(f'Run-log append failed for {key}: {e}')
             deliveries.append((key, opener, event))

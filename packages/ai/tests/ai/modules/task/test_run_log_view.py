@@ -1,0 +1,544 @@
+# MIT License
+#
+# Copyright (c) 2026 Aparavi Software AG
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in all
+# copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+
+"""
+What a served run-log record carries for the user reading it (F74, run_log_view).
+
+The proof for the ``segment`` path is differential: segments written by the
+real writer (several users' status records interleaved, deltas that do and
+do not touch userId / advisoryUsage / tokens, keyframes whose status is
+another user's) are fetched chunk by chunk through ``segment_raw`` with the
+view, following the stored offsets as both clients do, and the SERVED chunks
+decoded with the clients' own rule must equal ``reader_view`` applied to the
+decoded stored segment, record for record. A segment with no other user's
+stamp is served as stored, byte for byte, with nothing decoded.
+"""
+
+import asyncio
+import json
+import pathlib
+import random
+import shutil
+import tempfile
+
+import pytest
+
+import ai.modules.task.run_log as run_log
+import ai.modules.task.run_log_view as view_mod
+from ai.account.store_providers.filesystem import FilesystemStore
+from ai.modules.task.run_log_view import (
+    SHARED_COUNT_FIELDS,
+    reader_view,
+    reader_view_body,
+    reader_view_segment,
+)
+from rocketride._log_codec import DELTA_KEY, SegmentDecoder, shallow_delta
+
+from .test_run_log import (
+    KIND,
+    OWNER,
+    PROJECT,
+    SOURCE,
+    flow_op,
+    make_file_store,
+    make_stamp,
+    open_writer,
+    output_event,
+    status_event,
+)
+
+USERS = ('alice', 'bob', 'carol')
+
+#: Every reader a test serves: each user, and a request with no user
+READERS = (*USERS, '')
+
+
+# =============================================================================
+# FIXTURES AND HELPERS
+# =============================================================================
+
+
+@pytest.fixture
+def istore():
+    temp_path = tempfile.mkdtemp()
+    yield FilesystemStore(f'filesystem://{temp_path}')
+    shutil.rmtree(temp_path, ignore_errors=True)
+
+
+@pytest.fixture
+def spool_root():
+    temp_path = tempfile.mkdtemp()
+    yield temp_path
+    shutil.rmtree(temp_path, ignore_errors=True)
+
+
+class ClientCopy:
+    """One client's copy of one segment, fed chunk by chunk with the clients' own decode rule (log_stream._read_segment)."""
+
+    def __init__(self) -> None:
+        self.decoder = SegmentDecoder()
+        self.keyframe = None
+        self.events = []
+
+    def feed(self, data: str) -> None:
+        for line in data.split('\n'):
+            if not line.strip():
+                continue
+            msg = json.loads(line)
+            if msg.get('type') == 'keyframe':
+                self.keyframe = msg
+                self.decoder.seed(msg)
+                continue
+            self.events.append(self.decoder.decode(msg))
+
+
+def decode_stored(raw: bytes) -> ClientCopy:
+    """The stored segment decoded whole (what ``read`` and the server hold)."""
+    copy = ClientCopy()
+    copy.feed(raw.decode('utf-8'))
+    return copy
+
+
+def figures(rng: random.Random) -> dict:
+    """A control's own figures: measured usage, tokens and some counts."""
+    body = {
+        'advisoryUsage': {
+            f'model-{n}': {'in': rng.randint(0, 900), 'out': rng.randint(0, 900)} for n in range(rng.randint(1, 3))
+        },
+        'tokens': {'input': rng.randint(0, 5000), 'output': rng.randint(0, 5000)},
+    }
+    for name in rng.sample(SHARED_COUNT_FIELDS, rng.randint(1, 5)):
+        body[name] = rng.randint(0, 100)
+    return body
+
+
+def next_status(rng: random.Random, prev: dict, shared_mode: str) -> dict:
+    """The next status a continuum records: a new control's copy, or the previous one with a few fields changed."""
+    roll = rng.random()
+    if not prev or roll < 0.35:
+        # Another control's copy: maybe another user, maybe nobody (a run with no caller)
+        owner = rng.choice([*USERS, None])
+        body = {'state': rng.randint(0, 5), 'pipelineId': 'p1', **figures(rng)}
+        if owner is not None:
+            body['userId'] = owner
+        if shared_mode == 'always' or (shared_mode == 'mixed' and rng.random() < 0.5):
+            body['shared'] = True
+        return body
+    body = dict(prev)
+    if roll < 0.55:
+        # A delta that touches none of the per-control figures
+        body['state'] = rng.randint(0, 5)
+    elif roll < 0.7:
+        body['advisoryUsage'] = figures(rng)['advisoryUsage']
+    elif roll < 0.8:
+        body['tokens'] = dict(body.get('tokens') or {}, output=rng.randint(0, 5000))
+    elif roll < 0.88:
+        # The user changes while the figures stay (a delta of userId alone)
+        owner = rng.choice([*USERS, None])
+        if owner is None:
+            body.pop('userId', None)
+        else:
+            body['userId'] = owner
+    elif roll < 0.94:
+        body.pop(rng.choice(['advisoryUsage', 'tokens', 'state']), None)
+    else:
+        body['shared'] = True
+    return body
+
+
+async def write_case(istore, spool_root, monkeypatch, seed: int):
+    """One generated stream written by the real writer; returns (reader, segment ids)."""
+    rng = random.Random(seed)
+    monkeypatch.setattr(run_log, 'CONST_LOG_SEGMENT_BYTES', rng.choice([400, 900, 2000, 6000]))
+    monkeypatch.setattr(run_log, 'CONST_LOG_STATUS_SAMPLE_SECONDS', 0)
+    shared_mode = rng.choice(['never', 'always', 'mixed'])
+    stamp, raise_floor, _ = make_stamp()
+    writer = await open_writer(istore, spool_root, stamp, raise_floor)
+    status: dict = {}
+    pid = 0
+    open_pids = []
+    for _ in range(rng.randint(10, 60)):
+        roll = rng.random()
+        if roll < 0.55:
+            status = next_status(rng, status, shared_mode)
+            writer.append(stamp(status_event(**status)))
+        elif roll < 0.8:
+            # Trace frames, so leave deltas live in the segments too
+            if open_pids and rng.random() < 0.5:
+                closing = open_pids.pop()
+                writer.append(
+                    stamp(flow_op('leave', pid=closing, data={'k': rng.randint(0, 9), 'v': 'x' * rng.randint(0, 30)}))
+                )
+                writer.append(stamp(flow_op('end', pid=closing)))
+            else:
+                pid += 1
+                open_pids.append(pid)
+                writer.append(stamp(flow_op('begin', pid=pid)))
+                writer.append(
+                    stamp(flow_op('enter', pid=pid, data={'k': rng.randint(0, 9), 'v': 'y' * rng.randint(0, 30)}))
+                )
+        else:
+            writer.append(stamp(output_event('line-' + 'z' * rng.randint(0, 80))))
+    await writer._drain_uploads()
+    await writer.end_run('ok')
+    reader = run_log.RunLogReader(make_file_store(istore), OWNER, PROJECT, SOURCE, KIND, spool_root=spool_root)
+    seg_ids = [seg['id'] for seg in (await reader.chapters())['segments']]
+    # Each segment read from the store once; every chunk request then slices the same stored bytes
+    stored = {seg_id: await reader._segment_bytes(seg_id) for seg_id in seg_ids}
+
+    async def stored_segment(seg_id):
+        return stored[seg_id]
+
+    reader._segment_bytes = stored_segment
+    return reader, seg_ids, rng
+
+
+async def walk(reader, seg_id: int, reader_user: str, max_bytes: int, copy: ClientCopy, offset: int = 0):
+    """Fetch a segment from ``offset`` as both clients do (offset = nextOffset until final); returns the offsets."""
+    offsets = []
+    while True:
+        chunk = await reader.segment_raw(
+            seg_id,
+            offset=offset,
+            max_bytes=max_bytes,
+            view=lambda raw, start, end: reader_view_segment(raw, start, end, reader_user),
+        )
+        offsets.append((chunk['offset'], chunk['nextOffset']))
+        if chunk['data']:
+            copy.feed(chunk['data'])
+        if chunk['final'] or chunk['nextOffset'] is None:
+            return offsets, chunk['size']
+        offset = chunk['nextOffset']
+
+
+async def stored_offsets(reader, seg_id: int, max_bytes: int):
+    """The offsets a walk with no view follows."""
+    offsets = []
+    offset = 0
+    while True:
+        chunk = await reader.segment_raw(seg_id, offset=offset, max_bytes=max_bytes)
+        offsets.append((chunk['offset'], chunk['nextOffset']))
+        if chunk['final'] or chunk['nextOffset'] is None:
+            return offsets
+        offset = chunk['nextOffset']
+
+
+def stored_line_ends(raw: bytes):
+    """Every line boundary in a stored segment (a size the active segment could have had)."""
+    return [i + 1 for i, byte in enumerate(raw) if byte == 0x0A]
+
+
+# =============================================================================
+# THE BODY RULE
+# =============================================================================
+
+
+class TestReaderViewBody:
+    def test_the_owner_is_served_its_record_as_it_is(self):
+        body = {'userId': 'alice', 'shared': True, 'advisoryUsage': {'m': 1}, 'tokens': {'input': 3}, 'totalCount': 2}
+        assert reader_view_body(body, 'alice') is body
+
+    def test_another_users_record_loses_its_measured_usage_always(self):
+        body = {'userId': 'alice', 'advisoryUsage': {'m': 1}, 'tokens': {'input': 3}, 'totalCount': 2, 'state': 1}
+        assert reader_view_body(body, 'bob') == {'userId': 'alice', 'tokens': {'input': 3}, 'totalCount': 2, 'state': 1}
+
+    def test_a_shared_engines_record_loses_its_counts_and_tokens_too(self):
+        body = {'userId': 'alice', 'shared': True, 'advisoryUsage': {'m': 1}, 'tokens': {'input': 3}, 'state': 1}
+        body.update({name: 1 for name in SHARED_COUNT_FIELDS})
+        assert reader_view_body(body, 'bob') == {'userId': 'alice', 'shared': True, 'state': 1}
+
+    def test_an_old_record_without_the_stamp_keeps_its_counts_and_tokens(self):
+        # Written before the additive ``shared`` stamp: nothing tells a shared engine's counts from a run's own
+        body = {'userId': 'alice', 'tokens': {'input': 3}, 'totalCount': 2, 'completedCount': 1}
+        assert reader_view_body(body, 'bob') is body
+
+    def test_a_record_with_no_stamped_user_passes(self):
+        body = {'advisoryUsage': {'m': 1}, 'shared': True, 'tokens': {'input': 3}}
+        assert reader_view_body(body, 'bob') is body
+
+    def test_a_request_with_no_user_gets_no_users_figures(self):
+        body = {'userId': 'alice', 'advisoryUsage': {'m': 1}}
+        assert reader_view_body(body, '') == {'userId': 'alice'}
+
+    def test_only_a_status_event_is_viewed(self):
+        other = {'event': 'output', 'body': {'userId': 'alice', 'advisoryUsage': {'m': 1}}}
+        assert reader_view(other, 'bob') is other
+        status = {'event': 'apaevt_status_update', 'body': {'userId': 'alice', 'advisoryUsage': {'m': 1}}}
+        assert reader_view(status, 'bob') == {'event': 'apaevt_status_update', 'body': {'userId': 'alice'}}
+        assert reader_view(status, 'alice') is status
+
+
+# =============================================================================
+# THE SEGMENT PATH: DIFFERENTIAL
+# =============================================================================
+
+
+class TestSegmentDifferential:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('seed', range(300))
+    async def test_served_chunks_decode_to_the_viewed_records(self, istore, spool_root, monkeypatch, seed):
+        reader, seg_ids, rng = await write_case(istore, spool_root, monkeypatch, seed)
+        assert seg_ids
+        for seg_id in seg_ids:
+            raw = await reader._segment_bytes(seg_id)
+            stored = decode_stored(raw)
+            for reader_user in READERS:
+                max_bytes = rng.choice([64, 150, 400, 1200, 0])
+                served = ClientCopy()
+                offsets, _ = await walk(reader, seg_id, reader_user, max_bytes, served)
+
+                # Record for record: what the client decodes from the served chunks is the viewed stored record
+                assert len(served.events) == len(stored.events)
+                assert served.events == [reader_view(event, reader_user) for event in stored.events]
+                assert (served.keyframe or {}).get('status') == reader_view_body(
+                    (stored.keyframe or {}).get('status'), reader_user
+                )
+                # The client follows the stored offsets
+                assert offsets == await stored_offsets(reader, seg_id, max_bytes)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('seed', range(0, 300, 5))
+    async def test_a_growing_segment_read_in_two_requests_decodes_the_same(self, istore, spool_root, monkeypatch, seed):
+        # The active segment is served up to its current length; the client resumes from that size later with
+        # the same decoder. Model it: the first read sees the stored segment cut at a line boundary.
+        reader, seg_ids, rng = await write_case(istore, spool_root, monkeypatch, seed)
+        seg_id = seg_ids[-1]
+        raw = await reader._segment_bytes(seg_id)
+        stored = decode_stored(raw)
+        cut = rng.choice(stored_line_ends(raw))
+        real = reader._segment_bytes
+        for reader_user in READERS:
+            served = ClientCopy()
+
+            async def grown_so_far(_seg_id):
+                return raw[:cut]
+
+            reader._segment_bytes = grown_so_far
+            _, size = await walk(reader, seg_id, reader_user, 200, served)
+            assert size == cut
+            reader._segment_bytes = real
+            await walk(reader, seg_id, reader_user, 200, served, offset=size)
+            assert served.events == [reader_view(event, reader_user) for event in stored.events]
+
+    @pytest.mark.asyncio
+    async def test_a_multi_chunk_segment_walks_to_the_same_record_count(self, istore, spool_root, monkeypatch):
+        # The offset arithmetic both clients follow (nextOffset until final), over many chunks of one segment
+        monkeypatch.setattr(run_log, 'CONST_LOG_SEGMENT_BYTES', 1 << 20)
+        monkeypatch.setattr(run_log, 'CONST_LOG_STATUS_SAMPLE_SECONDS', 0)
+        stamp, raise_floor, _ = make_stamp()
+        writer = await open_writer(istore, spool_root, stamp, raise_floor)
+        for i in range(120):
+            user = USERS[i % 3]
+            writer.append(
+                stamp(status_event(userId=user, shared=True, state=i, advisoryUsage={'m': i}, tokens={'input': i}))
+            )
+            writer.append(stamp(output_event(f'line-{i}')))
+        await writer._drain_uploads()
+        await writer.end_run('ok')
+        reader = run_log.RunLogReader(make_file_store(istore), OWNER, PROJECT, SOURCE, KIND, spool_root=spool_root)
+        raw = await reader._segment_bytes(0)
+        stored = decode_stored(raw)
+        served = ClientCopy()
+        offsets, _ = await walk(reader, 0, 'bob', 300, served)
+        assert len(offsets) > 20
+        assert len(served.events) == len(stored.events) == len(raw.splitlines()) - 1
+        bobs = [e['body'] for e in served.events if e.get('event') == 'apaevt_status_update']
+        assert all(('advisoryUsage' in b) == (b['userId'] == 'bob') for b in bobs)
+        assert all(('tokens' in b) == (b['userId'] == 'bob') for b in bobs)
+
+
+# =============================================================================
+# THE SEGMENT PATH: STORED BYTES WHEN NOTHING IS ANOTHER USER'S
+# =============================================================================
+
+
+class TestSegmentAsStored:
+    async def _stream(self, istore, spool_root, monkeypatch, user_id):
+        monkeypatch.setattr(run_log, 'CONST_LOG_SEGMENT_BYTES', 700)
+        monkeypatch.setattr(run_log, 'CONST_LOG_STATUS_SAMPLE_SECONDS', 0)
+        stamp, raise_floor, _ = make_stamp()
+        writer = await open_writer(istore, spool_root, stamp, raise_floor)
+        for i in range(40):
+            fields = {'state': i % 3, 'advisoryUsage': {'m': i}, 'tokens': {'input': i}, 'totalCount': i}
+            if user_id is not None:
+                fields['userId'] = user_id
+            writer.append(stamp(status_event(**fields)))
+            writer.append(stamp(output_event(f'line-{i}')))
+        await writer._drain_uploads()
+        await writer.end_run('ok')
+        return run_log.RunLogReader(make_file_store(istore), OWNER, PROJECT, SOURCE, KIND, spool_root=spool_root)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('user_id', ['alice', None], ids=['the-readers-own', 'no-stamped-user'])
+    async def test_the_stored_bytes_are_served_with_nothing_decoded(self, istore, spool_root, monkeypatch, user_id):
+        reader = await self._stream(istore, spool_root, monkeypatch, user_id)
+
+        class NoDecode:
+            def __init__(self):
+                raise AssertionError('a segment with no other user in it must not be decoded')
+
+        monkeypatch.setattr(view_mod, 'SegmentDecoder', NoDecode)
+        seg_ids = [seg['id'] for seg in (await reader.chapters())['segments']]
+        assert len(seg_ids) > 1
+        for seg_id in seg_ids:
+            raw = await reader._segment_bytes(seg_id)
+            offset = 0
+            served = b''
+            while True:
+                chunk = await reader.segment_raw(
+                    seg_id, offset=offset, max_bytes=180, view=lambda r, s, e: reader_view_segment(r, s, e, 'alice')
+                )
+                assert chunk['data'].encode('utf-8') == raw[offset : chunk['nextOffset'] or len(raw)]
+                served += chunk['data'].encode('utf-8')
+                if chunk['final']:
+                    break
+                offset = chunk['nextOffset']
+            assert served == raw
+
+    @pytest.mark.asyncio
+    async def test_the_decoded_path_serves_the_same_bytes_for_the_readers_own_records(
+        self, istore, spool_root, monkeypatch
+    ):
+        # A growing segment can be read once as stored and later through the decode; the two must agree on
+        # what the client already holds, so the decode serves a reader's own records byte for byte too
+        reader = await self._stream(istore, spool_root, monkeypatch, 'alice')
+        raw = await reader._segment_bytes(0)
+        monkeypatch.setattr(view_mod, '_stamped_users', lambda data: {'someone-else'})
+        assert reader_view_segment(raw, 0, len(raw), 'alice') == raw.decode('utf-8')
+
+
+# =============================================================================
+# COST
+# =============================================================================
+
+
+class TestSegmentCost:
+    def test_a_request_decodes_its_own_segment_up_to_its_chunk_and_no_further(self, monkeypatch):
+        lines = [json.dumps({'type': 'keyframe', 'status': {}}) + '\n']
+        for i in range(50):
+            body = {'userId': USERS[i % 2], 'advisoryUsage': {'m': i}, 'logSeq': i}
+            lines.append(json.dumps({'event': 'apaevt_status_update', 'body': body}, separators=(',', ':')) + '\n')
+        raw = ''.join(lines).encode('utf-8')
+        end = sum(len(line) for line in lines[:20])
+        decoded = []
+
+        class Counting(SegmentDecoder):
+            def seed(self, keyframe):
+                decoded.append(keyframe)
+                return super().seed(keyframe)
+
+            def decode(self, msg):
+                decoded.append(msg)
+                return super().decode(msg)
+
+        monkeypatch.setattr(view_mod, 'SegmentDecoder', Counting)
+        reader_view_segment(raw, sum(len(line) for line in lines[:10]), end, 'bob')
+        # One pass over the segment from its start to the chunk's end: each line decoded once, nothing after
+        assert len(decoded) == 20
+
+
+# =============================================================================
+# THE SAME THROUGH THE TYPESCRIPT CLIENT'S DECODER
+# =============================================================================
+
+#: Read by the TypeScript client's test (tests/log-segment-view.test.ts), which decodes the served chunks with the
+#: real SegmentDecoder; pinned here to what the view serves today
+CLIENT_FIXTURE = pathlib.Path(__file__).parents[5] / 'client-typescript' / 'tests' / 'fixtures' / 'segment-view.json'
+
+
+def fixture_segment(rng: random.Random) -> bytes:
+    """One stored segment encoded as the writer encodes it (keyframe base, status deltas against the previous status)."""
+    # The keyframe's base is a stamped user's status (an empty one is the writer-based differential's)
+    keyframe_status = {**next_status(rng, {}, 'mixed'), 'userId': rng.choice(USERS)}
+    lines = [{'type': 'keyframe', 'ver': 2, 'status': keyframe_status, 'openFrames': [], 'closedRecent': []}]
+    prev = keyframe_status or None
+    for seq in range(1, rng.randint(10, 15)):
+        stamps = {'logSeq': seq, 'eventTime': float(seq)}
+        if rng.random() < 0.7:
+            body = {
+                **next_status(rng, {key: value for key, value in (prev or {}).items() if key not in stamps}, 'mixed'),
+                **stamps,
+            }
+            written = body if prev is None else {DELTA_KEY: shallow_delta(prev, body)}
+            prev = body
+            lines.append({'type': 'event', 'event': 'apaevt_status_update', 'body': written})
+        else:
+            lines.append(
+                {'type': 'event', 'event': 'output', 'body': {'category': 'console', 'output': f'line-{seq}', **stamps}}
+            )
+    return b''.join(json.dumps(line, separators=(',', ':')).encode('utf-8') + b'\n' for line in lines)
+
+
+async def build_client_fixture() -> dict:
+    """The fixture: stored segments, and per reader the chunks served (stored offsets, 160-byte ceiling) and the records expected."""
+    rng = random.Random(74)
+    cases = []
+    for _ in range(2):
+        raw = fixture_segment(rng)
+
+        class OneSegment:
+            async def _segment_bytes(self, seg_id):
+                return raw
+
+        stored = decode_stored(raw)
+        readers = {}
+        for reader_user in READERS:
+            served = []
+            offset = 0
+            while True:
+                chunk = await run_log.RunLogReader.segment_raw(
+                    OneSegment(),
+                    0,
+                    offset=offset,
+                    max_bytes=160,
+                    view=lambda r, s, e, u=reader_user: reader_view_segment(r, s, e, u),
+                )
+                served.append(chunk['data'])
+                if chunk['final']:
+                    break
+                offset = chunk['nextOffset']
+            readers[reader_user or '(none)'] = {
+                'served': served,
+                'keyframeStatus': reader_view_body((stored.keyframe or {}).get('status'), reader_user),
+                'events': [reader_view(event, reader_user) for event in stored.events],
+            }
+        cases.append({'stored': raw.decode('utf-8'), 'readers': readers})
+    return {'cases': cases}
+
+
+def test_the_typescript_clients_fixture_is_what_the_view_serves():
+    built = asyncio.run(build_client_fixture())
+    if not CLIENT_FIXTURE.exists():
+        # Regenerate by deleting the file: it is written here, and the run fails until it is committed
+        CLIENT_FIXTURE.write_text(
+            json.dumps(built, separators=(',', ':'), ensure_ascii=False) + '\n', encoding='utf-8', newline='\n'
+        )
+        pytest.fail(f'{CLIENT_FIXTURE.name} was missing and has been written; commit it')
+    assert json.loads(CLIENT_FIXTURE.read_text(encoding='utf-8')) == built
+    # And the served chunks decode, with this client's rule, to the expected records
+    for case in built['cases']:
+        for expected in case['readers'].values():
+            copy = ClientCopy()
+            for data in expected['served']:
+                copy.feed(data)
+            assert copy.events == expected['events']
+            assert (copy.keyframe or {}).get('status') == expected['keyframeStatus']

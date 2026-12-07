@@ -251,6 +251,48 @@ async def test_every_holder_gets_its_own_projected_status(catalog, engines):
     ops.assert_not_awaited()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize('shared', [True, False], ids=['shared-engine', 'private-engine'])
+async def test_a_shared_engines_status_record_says_so_and_the_live_copies_do_not(catalog, engines, shared):
+    """The run log's one status record of a continuum carries the additive ``shared`` stamp on a shared engine only (F74); what each control is delivered is unchanged."""
+    ts = _server()
+    a, b = await _two_holders(ts, shared=shared)
+    task_events, _ = _capture(ts)
+    appended = []
+
+    class OneContinuum:
+        """Both holders' runs on one writer: the stream records the status once."""
+
+        last_offered_seq = 0
+
+        def append(self, event):
+            appended.append(event)
+
+    writer = OneContinuum()
+
+    async def run_log_for(key):
+        return writer
+
+    a.task._run_log_for = run_log_for
+    a.stats = ControlStats(totalCount=3, completedCount=2)
+    status = {'event': 'apaevt_status_update', 'body': {'completedCount': 99, 'rateCount': 7}}
+
+    await a.task._forward_task_event(EVENT_TYPE.SUMMARY, status)
+
+    live = {c.kwargs['key']: c.kwargs['event']['body'] for c in task_events.await_args_list}
+    assert set(live) == {a.key, b.key}
+    assert all('shared' not in body for body in live.values())
+    assert len(appended) == 1
+    logged = appended[0]['body']
+    if shared:
+        assert logged['shared'] is True
+    else:
+        assert 'shared' not in logged
+    # The record is the recorded control's own copy, with the stamp and nothing else added
+    recorded = {key: value for key, value in logged.items() if key != 'shared'}
+    assert recorded == live[logged['controlId']]
+
+
 def test_project_status_passes_a_private_engines_counts_through_with_the_availability():
     control = TaskControl()
     control.task = SimpleNamespace(dormant_reason=None, state=None, is_live=True)

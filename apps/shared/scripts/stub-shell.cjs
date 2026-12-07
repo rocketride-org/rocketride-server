@@ -23,7 +23,7 @@
  * as its pressed-state buttons; useLatest as the shell's latest-value ref;
  * DetailPanel in place while open with its title, subtitle, body and footer;
  * Card, ContentHeader and EmptyState as their text; DropZone as an empty
- * region),
+ * region; MiniContainer, MiniCard, Section and LabelValue as their text),
  * serves the shell's own category formatter (a pure module, loaded from its
  * source on first use, so the catalog's tests read the labels the shell
  * serves and no copy can drift) and its README image rule the same way,
@@ -178,6 +178,19 @@ const stub = {
 		),
 	// A drop target: an empty region (the smoke tests never drop).
 	DropZone: () => React.createElement('div', { 'data-dropzone': 'true' }),
+	// The figure cards and labelled rows a pane draws, as their text.
+	MiniContainer: ({ children }) => React.createElement('div', null, children),
+	MiniCard: ({ value, label }) =>
+		React.createElement(
+			'div',
+			null,
+			React.createElement('span', null, value),
+			React.createElement('span', null, label),
+		),
+	Section: ({ label, children }) =>
+		React.createElement('section', null, React.createElement('h3', null, label), children),
+	LabelValue: ({ label, children }) =>
+		React.createElement('div', null, React.createElement('span', null, label), children),
 	// A glyph: an empty span.
 	BxGridAlt: () => React.createElement('span', { 'data-icon': 'grid' }),
 	/**
