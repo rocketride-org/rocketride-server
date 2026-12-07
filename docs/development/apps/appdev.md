@@ -204,9 +204,24 @@ review history). The `preflight` checks are tiered accordingly (`tier:
 
 PACKAGE also carries the strict-type-checking waiver:
 `appManifest.typecheck: false` makes the server build SKIP its verify phase
-(the user's own `tsc --noEmit`) and bundle anyway — the waiver is recorded in the
-version's build.log and surfaces as a standing warn row in the readiness
-checks. Absent/`true` = strict, the default.
+(the platform's `tsc --noEmit`, run on the app's `tsconfig.json`) and bundle
+anyway — the waiver is recorded in the version's build.log and surfaces as a
+standing warn row in the readiness checks. Absent/`true` = strict, the default.
+
+The server build runs no code from the uploaded tree. For app developers that
+means:
+
+- TypeScript is the platform's version; a `typescript` the app installs, or a
+  `tsc` in its tree, is not used.
+- `.npmrc` files and pnpmfiles are ignored, and `pnpm-workspace.yaml` keeps
+  only an allowlist of keys. Lifecycle scripts do not run.
+- postcss and babel config files are not applied (so tailwind does not run),
+  and the `postcss`, `babel`, `browserslist`, `pnpm`, `packageManager` and
+  `devEngines` keys in `package.json` are ignored. Only `package.json`
+  manifests are accepted (`package.yaml` and `package.json5` are refused).
+- A dependency spec (`link:` always, `file:` when it points outside the
+  uploaded tree) is refused, and the bundler refuses loaders outside the
+  platform toolchain and modules outside the job directory.
 
 ## Account & checkout messages
 

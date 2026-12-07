@@ -179,6 +179,12 @@ registry settings and no token. The server build does not read
 Credentials live in Agent Connections; public build-time settings go in the
 app's own source, such as a config module.
 
+The server build uses the platform's own toolchain and runs no code from your
+upload: TypeScript is the platform's version, `.npmrc` files, pnpmfiles and
+install scripts are ignored, and postcss, tailwind and babel configs are not
+applied. A `link:` dependency, or a `file:` dependency outside the uploaded
+folders, fails the build.
+
 ```bash
 rocketride app deploy ./apps/reports-ui --comment "first version"
 ```
