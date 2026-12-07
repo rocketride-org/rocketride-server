@@ -60,7 +60,18 @@ class IGlobal(StoreGlobalBase):
 
 
 def _ca_context(ca: str) -> Any:
-    """The connection's own CA as httpx takes one in memory: an SSL context to check the server against."""
+    """
+    The connection's own CA as httpx takes one in memory: an SSL context to check the server against.
+
+    The usual roots are loaded first and the connection's CA added beside
+    them, which is what the field promises: ``create_default_context(cadata=...)``
+    would load that CA INSTEAD of the roots, so a server with a public
+    certificate would stop verifying as soon as a private CA was saved.
+    """
     import ssl
 
-    return ssl.create_default_context(cadata=ca)
+    import certifi
+
+    context = ssl.create_default_context(cafile=certifi.where())
+    context.load_verify_locations(cadata=ca)
+    return context
