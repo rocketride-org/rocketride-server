@@ -612,6 +612,131 @@ def test_past_an_engines_connection_cap_its_oldest_connection_closes_and_the_new
     asyncio.run(run())
 
 
+async def _linked(port, token='token-1'):
+    """A connection with its hello answered: ``(reader, writer)``."""
+    reader, writer = await asyncio.open_connection('127.0.0.1', port)
+    writer.write(encode_message({'seq': 0, 'command': 'gw.hello', 'arguments': {'token': token}}))
+    await writer.drain()
+    length = frame_length(await reader.readexactly(4))
+    assert decode_message(await reader.readexactly(length))[0]['success'] is True
+    return reader, writer
+
+
+async def _asked(reader, writer, frame):
+    writer.write(encode_message(frame))
+    await writer.drain()
+    length = frame_length(await reader.readexactly(4))
+    return decode_message(await reader.readexactly(length))[0]
+
+
+def _opening(seq=1):
+    return {
+        'seq': seq,
+        'command': 'gw.open',
+        'arguments': {'instance': 'i1', 'correlationId': 'c1', 'door': 'database'},
+    }
+
+
+def test_an_evicted_connections_request_in_flight_runs_once_and_gives_back_every_charge(tmp_path):
+    # A request in flight on the connection a later hello evicts: its backend call runs to its end, once (nothing
+    # replays it; the client fails it as a dropped connection and never resends a written request), its reply is
+    # undeliverable, and every byte it and its frame held goes back: the pool returns to its level
+    from ai.egress.doors.service import MAX_CONNECTIONS_PER_ENGINE
+
+    async def run():
+        rig = Rig(tmp_path)
+        memory = rig.service._memory
+        server = await asyncio.start_server(rig.service.serve, '127.0.0.1', 0)
+        port = server.sockets[0].getsockname()[1]
+        links = []
+        try:
+            reader, writer = await _linked(port)
+            links.append(writer)
+            handle = (await _asked(reader, writer, _opening()))['body']['handle']
+            level = memory.used
+            writer.write(
+                encode_message(
+                    {'seq': 2, 'command': 'gw.db.block', 'arguments': {'correlationId': 'c1', 'handle': handle}}
+                )
+            )
+            await writer.drain()
+            for _ in range(200):
+                if rig.blocked:
+                    break
+                await asyncio.sleep(0.01)
+            assert rig.blocked, 'the request is in flight'
+            for _ in range(MAX_CONNECTIONS_PER_ENGINE):
+                links.append((await _linked(port))[1])
+            assert await asyncio.wait_for(reader.read(1), 5) == b'', 'the first connection was evicted'
+            rig.gate.set()
+            for _ in range(500):
+                if memory.used == level:
+                    break
+                await asyncio.sleep(0.01)
+            assert memory.used == level
+            assert [op for op, _, _ in rig.made[0].calls].count('block') == 1
+        finally:
+            rig.gate.set()
+            for writer in links:
+                writer.close()
+            server.close()
+
+    asyncio.run(run())
+
+
+def test_a_hello_evicts_only_its_own_engines_connections(tmp_path):
+    # Eviction follows the proven identity: with two engines at the cap, a hello of the first closes the first's
+    # oldest connection and none of the second's, which are all still served
+    from ai.egress.doors.service import MAX_CONNECTIONS_PER_ENGINE
+
+    async def run():
+        rig = Rig(tmp_path)
+        server = await asyncio.start_server(rig.service.serve, '127.0.0.1', 0)
+        port = server.sockets[0].getsockname()[1]
+        first, second = [], []
+        try:
+            for _ in range(MAX_CONNECTIONS_PER_ENGINE):
+                first.append(await _linked(port, 'token-1'))
+                second.append(await _linked(port, 'token-2'))
+            first.append(await _linked(port, 'token-1'))
+            assert await asyncio.wait_for(first[0][0].read(1), 5) == b''
+            # Every connection of the second engine still answers (an open it may not make is still an answer)
+            for seq, (reader, writer) in enumerate(second, start=1):
+                assert (await _asked(reader, writer, _opening(seq)))['seq'] == seq
+            assert sorted(len(writers) for writers in rig.service._connections.values()) == [4, 4]
+        finally:
+            for _, writer in first + second:
+                writer.close()
+            server.close()
+
+    asyncio.run(run())
+
+
+def test_two_live_links_of_one_engine_reconnecting_in_turn_evict_nothing(tmp_path):
+    # Below the cap a hello evicts nothing, so two links of one engine that reconnect in turn never close each other:
+    # no eviction loops between them, and both are served after every round
+    async def run():
+        rig = Rig(tmp_path)
+        server = await asyncio.start_server(rig.service.serve, '127.0.0.1', 0)
+        port = server.sockets[0].getsockname()[1]
+        links = [await _linked(port), await _linked(port)]
+        try:
+            for round_ in range(10):
+                which = round_ % 2
+                links[which][1].close()
+                links[which] = await _linked(port)
+                for seq, (reader, writer) in enumerate(links, start=1):
+                    assert (await _asked(reader, writer, _opening(seq)))['success'] is True
+            await asyncio.sleep(0.05)
+            assert [len(writers) for writers in rig.service._connections.values()] == [2]
+        finally:
+            for _, writer in links:
+                writer.close()
+            server.close()
+
+    asyncio.run(run())
+
+
 def test_a_request_frame_is_charged_to_the_pool_until_answered_and_one_it_cannot_hold_closes_the_connection(
     tmp_path, monkeypatch
 ):
