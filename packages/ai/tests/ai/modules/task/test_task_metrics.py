@@ -3818,6 +3818,106 @@ def test_a_negative_figure_is_left_out_like_any_other_that_is_not_a_figure(fake_
     assert _taken(posts) == [('a', {'tokens': 1.0}, 0)]
 
 
+def _owner_gpu_line(fake_psutil, monkeypatch, snapshots):
+    """A private engine's owner GPU line as the ledger holds it after each report (None: a report with no snapshot first)."""
+    held = {}
+
+    async def apply_debit(**row):
+        # Each line is a cumulative total under one key per run: a write replaces the row
+        held[row['description']] = row['amount']
+        return True
+
+    monkeypatch.setattr(sys.modules['ai.account'].account, 'apply_debit', apply_debit)
+    tm, _ = _make_metrics(fake_psutil)
+    tm.org_id, tm.user_id, tm.team_id, tm.billing_run_id = 'org-1', 'user-a', 'team-1', 'run-1'
+    lines = []
+    for snapshot in snapshots:
+        if snapshot is not None:
+            tm.merge_subprocess_metrics(snapshot)
+        asyncio.run(tm._report_to_billing_system())
+        lines.append(round(held.get('gpu_inference', 0.0), 6))
+    return lines
+
+
+def test_a_gpu_timer_that_turns_invalid_leaves_the_owner_charged_its_last_valid_figure(
+    fake_psutil, no_gpu, monkeypatch
+):
+    """CodeRabbit (#3795, Acem1): an invalid figure leaves the last valid one in place; the charge is the valid sequence's.
+
+    600 ms of GPU at 0.005 tokens/ms is a 3-token owner line, then a snapshot
+    whose GPU timer is text, then 700 ms. On the tip the text raised while
+    the snapshot was converted, so nothing of that snapshot was taken (its
+    other figures and trees with it) and the line stayed at 3. On this PR's
+    earlier head the timer was dropped: the next report replaced the line
+    with 0 until a valid figure came back, and a run whose last snapshot was
+    the invalid one was charged nothing for its GPU. Now the line is what the
+    valid snapshots alone make, report for report.
+    """
+    valid, invalid, again = ({'timers': {'gpu_compute': ms}} for ms in (600.0, 'text', 700.0))
+
+    with_invalid = _owner_gpu_line(fake_psutil, monkeypatch, [valid, invalid, again])
+    valid_alone = _owner_gpu_line(fake_psutil, monkeypatch, [valid, None, again])
+
+    assert with_invalid == valid_alone == [3.0, 3.0, 3.5]
+    # A run whose last snapshot is the invalid one keeps the line its last valid figure made
+    assert _owner_gpu_line(fake_psutil, monkeypatch, [valid, invalid]) == [3.0, 3.0]
+
+
+def test_an_invalid_engine_wide_figure_leaves_the_last_valid_one_and_a_valid_one_replaces_it(fake_psutil, no_gpu):
+    """R530: the engine-wide timers and counters; a valid figure replaces (never adds), a name no longer carried goes."""
+    tm, _ = _make_metrics(fake_psutil)
+    tm.merge_subprocess_metrics({'timers': {'gpu_compute': 600.0, 'hold_time': 5.0}, 'counters': {'calls': 2}})
+
+    tm.merge_subprocess_metrics(
+        {'timers': {'gpu_compute': float('nan'), 'hold_time': 'text'}, 'counters': {'calls': None}}
+    )
+    assert tm._subprocess_timers == {'gpu_compute': 600.0, 'hold_time': 5.0}
+    assert tm._subprocess_counters == {'calls': 2.0}
+
+    # A figure map that is not a map takes nothing back either
+    tm.merge_subprocess_metrics({'timers': None, 'counters': 'text'})
+    assert tm._subprocess_timers == {'gpu_compute': 600.0, 'hold_time': 5.0}
+    assert tm._subprocess_counters == {'calls': 2.0}
+
+    # The snapshot is absolute: a valid figure replaces the one kept, and a name it does not carry is no longer kept
+    tm.merge_subprocess_metrics({'timers': {'gpu_compute': 100.0}, 'counters': {}})
+    assert tm._subprocess_timers == {'gpu_compute': 100.0}
+    assert tm._subprocess_counters == {}
+
+
+def test_an_orphaned_trees_invalid_figure_leaves_its_last_valid_one_in_place(fake_psutil, no_gpu, monkeypatch):
+    """R530: a closed copy waiting for its claim keeps the tree's last valid figure: its open one held, else an earlier closed copy's."""
+    tm, _, _posts = _engine_metrics(fake_psutil, {})
+
+    def copy(cpu_thread, cpu_child, closed):
+        snapshot = _snapshot(0.0, 0.0)
+        snapshot['traces'] = {
+            '9': {'timers': {'cpu_thread': cpu_thread, 'cpu_child': cpu_child}, 'counters': {}, 'closed': closed}
+        }
+        return snapshot
+
+    tm.merge_subprocess_metrics(copy(4.0, 6.0, closed=False))
+    tm.merge_subprocess_metrics(copy(5.0, 'text', closed=True))
+    assert tm._unclaimed_trees()[9] == {'cpu_thread': 5.0, 'cpu_child': 6.0}
+
+    tm.merge_subprocess_metrics(copy(float('inf'), 7.0, closed=True))
+    assert tm._unclaimed_trees()[9] == {'cpu_thread': 5.0, 'cpu_child': 7.0}
+
+
+def test_numeric_text_is_not_a_figure(fake_psutil, no_gpu, monkeypatch):
+    """CodeRabbit (#3795, Acem0): only a JSON number is a figure; text that reads as a number ("7e2") is left out, never 700."""
+    assert [task_metrics._finite(value) for value in ('7e2', '600', 'nan', True)] == [None] * 4
+    assert [task_metrics._finite(value) for value in (7e2, 3, 0)] == [700.0, 3.0, 0.0]
+
+    tm, _, posts = _engine_metrics(fake_psutil, {1: 'a'})
+    counters = {_LLM_INPUT: '7e2', 'calls': '3', 'rows': 4}
+    tm.merge_subprocess_metrics(_ended(tm, _tree_copy(1, counters, gpu_ms=200.0)))
+
+    assert tm._final_usage[1].counters == {'rows': 4}
+    assert not tm.control_advisory('a')
+    assert _taken(posts) == [('a', {'tokens': 1.0}, 0)]
+
+
 def test_a_tree_whose_pricing_fails_still_shows_its_llm_counts(fake_psutil, no_gpu, monkeypatch):
     """CodeRabbit (#3781, AaL6E): the rates cannot be read when the tree is final; its LLM counts are shown all the same."""
     errors = []

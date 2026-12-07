@@ -150,11 +150,12 @@ def _finite(value: Any) -> Optional[float]:
     """
     A figure of an engine snapshot as a finite, non-negative number, or None (R530).
 
-    A snapshot is JSON, so a figure can be anything JSON carries; only a
-    finite number that is not negative is a figure (the engine writes no
-    other: ``ai.web.metrics`` books milliseconds and counts that are
-    non-negative). NaN, infinity, a negative number, a number too large for
-    a float, text, null, a boolean or a container is None, never raised.
+    A snapshot is JSON, so a figure can be anything JSON carries; only a JSON
+    number (an int or a float) that is finite and not negative is a figure
+    (the engine writes no other: ``ai.web.metrics`` books milliseconds and
+    counts that are non-negative). NaN, infinity, a negative number, a number
+    too large for a float, text (numeric text included: ``"7e2"`` is not
+    700), null, a boolean or a container is None, never raised.
 
     Args:
         value: The figure as the snapshot carries it.
@@ -162,7 +163,7 @@ def _finite(value: Any) -> Optional[float]:
     Returns:
         The figure, or None.
     """
-    if isinstance(value, bool):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     try:
         number = float(value)
@@ -192,6 +193,35 @@ def _finite_figures(figures: Any) -> Dict[str, float]:
         if number is not None:
             taken[str(name)] = number
     return taken
+
+
+def _keep_last_valid(previous: Dict[str, float], figures: Any) -> Dict[str, float]:
+    """
+    A running figure set replaced by a snapshot's, an invalid figure leaving the last valid one in place (R530).
+
+    A snapshot is absolute: each valid figure replaces the one kept (it never
+    adds to it), and a name the snapshot does not carry is no longer kept. A
+    figure the snapshot carries that is not a figure (``_finite``) keeps the
+    last valid value of that name, so a figure that turns invalid never takes
+    back what it already measured. A figure map that is not a map at all
+    (null included) is no figures: everything kept stays.
+
+    Args:
+        previous: The figures kept so far.
+        figures: The snapshot's ``{name: figure}`` map (a caller passes ``{}``
+            for a snapshot that carries none).
+
+    Returns:
+        The figures to keep now.
+    """
+    if not isinstance(figures, dict):
+        return dict(previous)
+    kept = _finite_figures(figures)
+    for name in figures:
+        name = str(name)
+        if name not in kept and name in previous:
+            kept[name] = previous[name]
+    return kept
 
 
 def _whole_counts(counters: Any) -> Dict[str, int]:
@@ -1565,9 +1595,10 @@ class TaskMetrics:
         Args:
             metrics_dict: ``{"timers": {name: ms, ...}, "counters": {name: value, ...}, ...}``
         """
-        # Only finite figures are taken (R530): one that is not a number is left out, never raised
-        self._subprocess_timers = _finite_figures(metrics_dict.get('timers'))
-        self._subprocess_counters = _finite_figures(metrics_dict.get('counters'))
+        # Only finite figures are taken (R530): one that is not a number is never raised, and leaves the last
+        # valid figure of its name in place (a GPU timer that turns invalid never takes back the debit it made)
+        self._subprocess_timers = _keep_last_valid(self._subprocess_timers, metrics_dict.get('timers', {}))
+        self._subprocess_counters = _keep_last_valid(self._subprocess_counters, metrics_dict.get('counters', {}))
         engine = _finite_figures(metrics_dict.get('engine'))
         if engine:
             # Snapshots can arrive out of order: an older one never takes the
@@ -2081,17 +2112,12 @@ class TaskMetrics:
         Returns:
             Counts by name.
         """
-        counts: Dict[str, int] = {}
-        for name, value in (counters or {}).items():
-            if not str(name).startswith(CONST_ADVISORY_PREFIXES):
-                continue
-            try:
-                number = float(value)
-            except (TypeError, ValueError):
-                continue
-            if math.isfinite(number) and number >= 1:
-                counts[str(name)] = int(number)
-        return counts
+        # Only a JSON number is a count (R530): text, numeric text included, is skipped
+        return {
+            name: int(number)
+            for name, number in _finite_figures(counters).items()
+            if name.startswith(CONST_ADVISORY_PREFIXES) and number >= 1
+        }
 
     def control_advisory(self, control_key: str) -> Optional[Dict[str, int]]:
         """
@@ -2799,7 +2825,18 @@ class TaskMetrics:
                 # response). Forged on a tree a claim is still to come for,
                 # the mark only starts that wait early (a claim later than
                 # the grace then finds the tree given up: its reserved share
-                # is charged to nobody, never to another caller)
+                # is charged to nobody, never to another caller). A figure of
+                # the copy that is not a figure leaves the tree's last valid
+                # one in place: an earlier closed copy's, else its open
+                # figures held so far
+                earlier = self._orphans.get(trace_id)
+                held = _finite_figures(earlier[0].get('timers')) if earlier else self._unclaimed.get(trace_id, {})
+                held_counts = _finite_figures(earlier[0].get('counters')) if earlier else {}
+                bucket = {
+                    **bucket,
+                    'timers': _keep_last_valid(held, bucket.get('timers', {})),
+                    'counters': _keep_last_valid(held_counts, bucket.get('counters', {})),
+                }
                 self._orphans[trace_id] = (bucket, time.time())
                 self._unclaimed.pop(trace_id, None)
             elif trace_id not in self._orphans:
