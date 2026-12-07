@@ -24,31 +24,26 @@
 """
 XAI binding for the ChatLLM.
 
-The node reaches xAI through the egress proxy, on the connection its caller's
-levels chose (its service declares an ``xai`` credential): the client is aimed
-at the connection's proxy URL with a placeholder key, and the proxy writes the
-connection's own key into each request.
+The node's IGlobal fetches its ``xai`` connection when the pipeline starts and
+hands the key to this chat, which talks to xAI with LangChain's ``ChatXAI``.
 """
 
 from typing import Any, Dict
 from ai.common.chat import ChatBase, UNBOUND_MODEL
-from ai.common.egress_chat import EgressChat
-from ai.egress.client import Credential
 from langchain_xai import ChatXAI
 
 
-class Chat(EgressChat, ChatBase):
+class Chat(ChatBase):
     """
     Create an XAI chat bot.
 
-    One ``ChatXAI`` aimed at the egress proxy for the node's connection; the
-    model and its output window are the call's (``call_kwargs``). The chat
-    holds no key: the proxy writes the connection's own in.
+    One ``ChatXAI`` built from the connection's key; the model and its output
+    window are the call's (``call_kwargs``).
     """
 
     _llm: ChatXAI
 
-    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any], credential: Credential):
+    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any], apikey: str):
         """
         Initialize the XAI chat bot.
 
@@ -56,17 +51,17 @@ class Chat(EgressChat, ChatBase):
             provider: The node's logical type.
             connConfig: The control's resolved configuration.
             bag: The endpoint bag.
-            credential: The node's connection at the egress proxy
-                (``self.server.credential()`` in the IGlobal); its ``url``
-                already ends in the type's ``/v1``.
+            apikey: The key of the node's xAI connection, fetched by the IGlobal.
         """
         # Init the base
         super().__init__(provider, connConfig, bag)
 
-        # The client sends to the proxy's URL for the connection, through the
-        # two httpx clients EgressChat builds; the SDK requires a key, so it
-        # gets a placeholder, which the proxy replaces with the connection's own
-        self._egress_begin(credential)
+        # Get the llm: one for every call, each request binds its model and max_tokens;
+        # a stream asks for its usage, so its tokens are counted
+        self._llm = ChatXAI(model=UNBOUND_MODEL, api_key=apikey, temperature=0, stream_usage=True)
 
-        # Get the llm: one for every call, each request binds its model and max_tokens
-        self._llm = ChatXAI(model=UNBOUND_MODEL, temperature=0, **self._chat_openai_kwargs())
+    def close(self) -> None:
+        """Close the xAI client the chat opened."""
+        client = getattr(self._llm, 'root_client', None)
+        if client is not None:
+            client.close()
