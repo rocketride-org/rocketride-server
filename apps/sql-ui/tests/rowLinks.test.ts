@@ -114,6 +114,7 @@ describe('rowLinks', () => {
 		});
 		for (const type of ['BINARY(16)', 'BLOB', 'bytea']) {
 			assert.deepEqual(rowLinks(graph, binary(type), 'order_items', { order_id: '<memory at 0x1>' }, 'parent'), [], type);
+			assert.deepEqual(rowLinks(graph, binary(type), 'orders', { id: '\ufffd:' }, 'children'), [], type);
 		}
 	});
 });
