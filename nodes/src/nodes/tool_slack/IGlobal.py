@@ -112,7 +112,9 @@ class IGlobal(IGlobalBase):
                 if isinstance(e, NoConnectionError) or getattr(e, 'code', '') == _NOT_DECLARED:
                     raise NoConnectionError(_SAVED_EMPTY) from e
                 raise
-            web = httpx.Client(base_url=SLACK_API_BASE, headers={'Authorization': f'Bearer {creds.fields["token"]}'})
+            web = httpx.Client(
+                trust_env=False, base_url=SLACK_API_BASE, headers={'Authorization': f'Bearer {creds.fields["token"]}'}
+            )
         try:
             self._slack = SlackClient(
                 self.config.node.provider,

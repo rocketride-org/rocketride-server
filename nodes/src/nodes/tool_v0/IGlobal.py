@@ -48,7 +48,9 @@ class IGlobal(IGlobalBase):
     def beginGlobal(self) -> None:
         """Fetch the node's v0 connection and build the HTTP client from its key."""
         creds = self.server.credentials('v0')
-        self.client = httpx.Client(base_url=V0_API_BASE, headers={'Authorization': f'Bearer {creds.fields["apikey"]}'})
+        self.client = httpx.Client(
+            trust_env=False, base_url=V0_API_BASE, headers={'Authorization': f'Bearer {creds.fields["apikey"]}'}
+        )
 
     def endGlobal(self) -> None:
         """Close the control's HTTP client and let it go."""

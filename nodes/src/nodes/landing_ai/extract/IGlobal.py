@@ -55,7 +55,7 @@ class IGlobal(IGlobalBase):
         from .extract import Extractor
 
         # One httpx client, shared by every extraction's ADE client
-        self._http_client = httpx.Client()
+        self._http_client = httpx.Client(trust_env=False)
 
         self._extractor = Extractor(
             self.config.node.provider, self.config, creds.fields['apikey'], base_url, self._http_client

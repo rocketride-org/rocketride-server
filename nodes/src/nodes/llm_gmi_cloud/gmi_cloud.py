@@ -66,7 +66,7 @@ class Chat(ChatBase):
 
         # The chat's own HTTP client, closed by close(): without one LangChain hands every
         # chat on the same URL one shared client.
-        self._http_client = DefaultHttpxClient()
+        self._http_client = DefaultHttpxClient(trust_env=False)
 
         # One client for every call: the connection names the one endpoint
         # host, and each request binds its model and max_tokens; a stream asks

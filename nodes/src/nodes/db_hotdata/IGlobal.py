@@ -112,6 +112,7 @@ class IGlobal(IGlobalBase):
         # budget (its job_timeout_secs) rides a per-call view
         self.client = HotdataClient(
             http=httpx.Client(
+                trust_env=False,
                 base_url=(fields.get('customEndpoint') or DEFAULT_BASE_URL).rstrip('/'),
                 headers={
                     'Authorization': f'Bearer {fields["apikey"].strip()}',
@@ -119,7 +120,7 @@ class IGlobal(IGlobalBase):
                 },
                 verify=verify,
             ),
-            uploads=httpx.Client(),
+            uploads=httpx.Client(trust_env=False),
         )
 
         # Step 4: the name a caller's scratch database of this configuration is

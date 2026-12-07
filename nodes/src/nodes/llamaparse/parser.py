@@ -711,7 +711,9 @@ class Parser:
 
                 # This request's httpx client on the connection, watching for a refusal
                 watch = RefusalWatch()
-                http = httpx.AsyncClient(timeout=REQUEST_TIMEOUT, event_hooks={'response': [watch.on_response]})
+                http = httpx.AsyncClient(
+                    trust_env=False, timeout=REQUEST_TIMEOUT, event_hooks={'response': [watch.on_response]}
+                )
 
                 def load(client):
                     """

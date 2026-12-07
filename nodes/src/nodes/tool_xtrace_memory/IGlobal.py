@@ -51,6 +51,7 @@ class IGlobal(IGlobalBase):
         fields = creds.fields
         base_url = fields.get('customEndpoint') or XTRACE_REGIONS[fields.get('region') or 'production']
         self.client = httpx.Client(
+            trust_env=False,
             base_url=base_url.rstrip('/'),
             headers={'x-api-key': fields['apikey'], 'X-Org-Id': fields['orgId']},
         )

@@ -62,7 +62,7 @@ class Chat(ChatBase):
 
         # The chat's own HTTP client, closed by close(): without one ChatXAI builds two
         # OpenAI clients, each with a transport of its own, and closes neither
-        self._http_client = DefaultHttpxClient()
+        self._http_client = DefaultHttpxClient(trust_env=False)
 
         # Get the llm: one for every call, each request binds its model and max_tokens;
         # a stream asks for its usage, so its tokens are counted

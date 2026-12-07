@@ -62,7 +62,7 @@ class IGlobal(IGlobalBase):
         base_url = str(creds.fields.get('customEndpoint') or '').strip().rstrip('/') or REDUCTO_API_BASE
 
         # One httpx client, shared by every parse's Reducto client
-        self._http_client = httpx.Client()
+        self._http_client = httpx.Client(trust_env=False)
 
         # Initialize the parser on the connection
         debug('Reducto Global: Initializing parser')

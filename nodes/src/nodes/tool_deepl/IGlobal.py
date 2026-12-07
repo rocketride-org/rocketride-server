@@ -61,7 +61,7 @@ class IGlobal(IGlobalBase):
         creds = self.server.credentials('deepl')
         base_url = DEEPL_API_URLS.get(creds.fields.get('region'), DEEPL_API_URLS['pro'])
         self.client = httpx.Client(
-            base_url=base_url, headers={'Authorization': f'DeepL-Auth-Key {creds.fields["apikey"]}'}
+            trust_env=False, base_url=base_url, headers={'Authorization': f'DeepL-Auth-Key {creds.fields["apikey"]}'}
         )
 
     def endGlobal(self) -> None:

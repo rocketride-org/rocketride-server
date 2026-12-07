@@ -85,7 +85,7 @@ class IGlobal(IGlobalBase):
         custom = str(creds.fields.get('customEndpoint') or '').strip().rstrip('/')
         base_url = custom + API_VERSION_PATH if custom else None
 
-        self._http_client = httpx.Client(timeout=REQUEST_TIMEOUT)
+        self._http_client = httpx.Client(trust_env=False, timeout=REQUEST_TIMEOUT)
         self.client = BaseClient(api_key=creds.fields['apikey'], base_url=base_url, httpx_client=self._http_client)
 
     def endGlobal(self) -> None:

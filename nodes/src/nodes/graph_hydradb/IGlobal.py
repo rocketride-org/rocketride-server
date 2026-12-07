@@ -82,6 +82,7 @@ class IGlobal(IGlobalBase):
         # One httpx client, its base URL the connection's endpoint and the key on every request, shared by every
         # call of this control
         self._http_client = httpx.Client(
+            trust_env=False,
             base_url=(fields.get('customEndpoint') or DEFAULT_BASE_URL).rstrip('/'),
             headers={'Authorization': f'Bearer {fields["apikey"]}'},
             verify=verify,
