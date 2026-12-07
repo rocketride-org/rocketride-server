@@ -140,11 +140,15 @@ Aws::Client::AWSError<Aws::Client::CoreErrors> ProxyS3Client::BuildAWSError(
 ///		the config holds no credential or the task named no proxy
 ///	@param[in]	config
 ///		The endpoint's config, the credential's resolved value in it
+///	@param[out]	trust
+///		Takes the connection's own CA bundle, where it names one. The
+///		CALLER owns it, because the SDK reads the file for as long as
+///		the client lives and the client outlives this call
 ///	@returns
 ///		Error or the new client
 //-----------------------------------------------------------------
 ErrorOr<SharedPtr<Aws::S3::S3Client>> IBaseInstance::getClient(
-    const IServiceConfig &config) noexcept {
+    const IServiceConfig &config, egress::TrustBundle &trust) noexcept {
     // Step 1: the connection's own fields, asked for from the server
     auto fields = egress::credentialFields(config, "s3"_tv);
     if (!fields) return fields.ccode();
@@ -166,7 +170,7 @@ ErrorOr<SharedPtr<Aws::S3::S3Client>> IBaseInstance::getClient(
     if (const Text ca = fields->lookup<Text>("caCertificate", ""); !ca.empty()) {
         auto bundle = egress::TrustBundle::make(ca);
         if (!bundle) return bundle.ccode();
-        m_trust = _mv(*bundle);
+        trust = _mv(*bundle);
     }
 
     return _call([&] {
@@ -202,9 +206,9 @@ ErrorOr<SharedPtr<Aws::S3::S3Client>> IBaseInstance::getClient(
         if (!clientCfg.verifySSL)
             LOG(Always, "This connection's certificate verification is OFF "
                         "for an s3 endpoint: its traffic can be intercepted");
-        else if (m_trust)
+        else if (trust)
             // Its own CA beside the engine's roots, never instead of them
-            clientCfg.caFile = m_trust.path();
+            clientCfg.caFile = trust.path();
         clientCfg.followRedirects =
             Aws::Client::FollowRedirectsPolicy::NEVER;
 
@@ -261,7 +265,7 @@ Error IBaseInstance::beginFilterInstance() noexcept {
 Error IBaseInstance::ensureClient() noexcept {
     if (m_streamClient) return {};
 
-    auto clientOr = getClient(endpoint.config);
+    auto clientOr = getClient(endpoint.config, m_trust);
     if (!clientOr) return clientOr.ccode();
 
     m_streamClient = _mv(*clientOr);

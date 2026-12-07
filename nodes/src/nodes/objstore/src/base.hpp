@@ -675,7 +675,7 @@ public:
     ///    node's credential
     //-----------------------------------------------------------------
     static ErrorOr<SharedPtr<Aws::S3::S3Client>> getClient(
-        const IServiceConfig &config) noexcept;
+        const IServiceConfig &config, egress::TrustBundle &trust) noexcept;
 
 protected:
     //-----------------------------------------------------------------
@@ -718,6 +718,13 @@ private:
     ///     client, gets reset on error for re-connect
     //-----------------------------------------------------------------
     std::shared_ptr<Aws::S3::S3Client> m_streamClient;
+    //-----------------------------------------------------------------
+    /// The connection's own CA beside the engine's roots, held for as
+    /// long as the client built from it: the SDK reads the FILE on every
+    /// request, so it must outlive m_streamClient, and the file goes when
+    /// this does. The endpoint holds its own for the scan client
+    //-----------------------------------------------------------------
+    egress::TrustBundle m_trust;
 
     //-----------------------------------------------------------------
     /// @details

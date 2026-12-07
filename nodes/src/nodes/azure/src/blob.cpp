@@ -37,6 +37,11 @@
 
 namespace engine::store::filter::azure {
 
+// Defined below, next to the rest of the PEM handling; clientOptions needs
+// it on Windows, where the transport trusts certificate BODIES rather than
+// a file
+static std::vector<std::string> pemBodies(TextView text) noexcept;
+
 //-------------------------------------------------------------------------
 /// @details
 ///		Begins operations on this filter. Sets up commonly used members
@@ -83,10 +88,12 @@ Error IFilterEndpoint::beginEndpoint(OPEN_MODE openMode_) noexcept {
         auto fields = egress::credentialFields(config, "azure_blob"_tv);
         if (!fields) return fields.ccode();
 
-        const Text endpoint = fields->lookup<Text>("endpoint", "");
+        // Named serviceUrl rather than endpoint: the class has a member of
+        // that name and warnings are errors in the nodes
+        const Text serviceUrl = fields->lookup<Text>("endpoint", "");
         const Text account = fields->lookup<Text>("account", "");
         const Text accountKey = fields->lookup<Text>("accountKey", "");
-        if (endpoint.empty() || account.empty() || accountKey.empty())
+        if (serviceUrl.empty() || account.empty() || accountKey.empty())
             return APERR(Ec::InvalidParam,
                          "This node's connection is missing its endpoint, "
                          "account or key");
@@ -110,7 +117,7 @@ Error IFilterEndpoint::beginEndpoint(OPEN_MODE openMode_) noexcept {
                     std::string{account}, std::string{accountKey});
                 m_client.m_blobServiceClient =
                     std::make_shared<Azure::Storage::Blobs::BlobServiceClient>(
-                        std::string{endpoint}, _mv(shared), *options);
+                        std::string{serviceUrl}, _mv(shared), *options);
             }))
             return ccode;
     }

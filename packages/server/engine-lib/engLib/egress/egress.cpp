@@ -24,6 +24,10 @@
 #include <engLib/eng.h>
 
 namespace engine::egress {
+// The credential call goes out through rocketlib's own channel, so this
+// file names pybind as every file that touches it does
+namespace py = pybind11;
+
 namespace {
 
 //-------------------------------------------------------------------------
@@ -484,7 +488,7 @@ ErrorOr<TrustBundle> TrustBundle::make(TextView certificate) noexcept {
     }
 
     // Step 2: the connection's certificate after them
-    bundle.append(certificate.data(), certificate.size());
+    bundle += certificate;
     if (bundle.back() != '\n') bundle += "\n";
 
     // Step 3: in the engine's own cache, one file per connection. The name
@@ -496,7 +500,7 @@ ErrorOr<TrustBundle> TrustBundle::make(TextView certificate) noexcept {
         if (auto ccode = file::mkdir(folder)) return ccode;
 
     TrustBundle made;
-    made.m_path = folder / _ts("conn-", plat::processId(), "-",
+    made.m_path = folder / _ts("conn-", async::processId(), "-",
                                counter.fetch_add(1), ".pem");
     if (auto ccode = file::put(made.m_path, bundle)) return ccode;
 
