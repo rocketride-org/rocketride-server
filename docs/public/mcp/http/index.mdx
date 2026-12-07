@@ -2,7 +2,7 @@
 title: HTTP MCP Server
 sidebar_position: 0
 sidebar_label: Overview
-description: The RocketRide engine has a built-in MCP server. Connect an AI assistant and it can build, validate, run, and observe pipelines and manage deployments.
+description: Connect a coding agent to https://api.rocketride.ai/mcp with an rr_ API key or OAuth to build, validate, run and observe pipelines.
 ---
 
 import { LuPlug, LuWrench, LuLayoutGrid, LuServer } from 'react-icons/lu';
@@ -14,19 +14,63 @@ run. Connect an AI assistant to it and the assistant can **build, validate, run,
 and observe** RocketRide pipelines, manage deployments, and read your account
 file store.
 
-## Endpoint
+## Endpoint and key
 
 ```text
 https://api.rocketride.ai/mcp
+```
+
+Send a RocketRide API key (`rr_...`) as a bearer token, or sign in with OAuth
+from a client that can open a browser:
+
+```text
+Authorization: Bearer rr_...
 ```
 
 Self-hosted engines serve the same endpoint automatically at
 `http://<host>:5565/mcp` as soon as the engine is up (see
 [Self-hosting](/connect/mcp/http/self-hosting)).
 
-> **Using a coding agent?** The
-> [coding-agents start page](/quickstart/coding-agents) has the full local
-> setup, from starting the engine to connecting the agent to this server.
+## Connect from a coding agent
+
+Create a key on the **API Keys** page of your account in the RocketRide web
+app and export it as `ROCKETRIDE_APIKEY`. Then add the server.
+
+Claude Code:
+
+```bash
+claude mcp add --transport http rocketride https://api.rocketride.ai/mcp \
+  --header "Authorization: Bearer $ROCKETRIDE_APIKEY"
+```
+
+Cursor, in `~/.cursor/mcp.json` (restart Cursor after you set the variable):
+
+```json
+{
+  "mcpServers": {
+    "rocketride": {
+      "url": "https://api.rocketride.ai/mcp",
+      "headers": {
+        "Authorization": "Bearer ${env:ROCKETRIDE_APIKEY}"
+      }
+    }
+  }
+}
+```
+
+Codex, in `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.rocketride]
+url = "https://api.rocketride.ai/mcp"
+bearer_token_env_var = "ROCKETRIDE_APIKEY"
+```
+
+Ask the agent "Which RocketRide components can I use?" to check: it should
+call `list_components`. OAuth sign-in and other clients are on
+[Connect a client](/connect/mcp/http/connect). The
+[coding-agents start page](/quickstart/coding-agents) also covers a local
+engine, the CLI and the SDKs.
 
 ## Authentication
 
