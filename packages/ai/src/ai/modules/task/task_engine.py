@@ -155,7 +155,7 @@ from .pipeline import (
 )
 from .types import LAUNCH_TYPE, EngineState, TaskError
 from .task_conn import TaskConn
-from . import node_doors, run_log
+from . import node_credentials, node_doors, run_log  # noqa: F401 (node_credentials registers credential.get)
 from .task_metrics import TaskMetrics, TraceUsage
 
 # Serialized-size cap for one trace payload. Trace (and its derived flow)

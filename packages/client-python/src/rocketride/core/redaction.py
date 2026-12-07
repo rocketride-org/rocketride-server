@@ -1,0 +1,89 @@
+# MIT License
+#
+# Copyright (c) 2026 Aparavi Software AG
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in all
+# copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+
+
+"""
+What a protocol trace may print of a DAP frame.
+
+Protocol tracing (the DebugProtocol level) prints whole frames. The body of a ``credential.get`` response holds a
+connection's fields, secret ones included, so it never belongs in a trace. :func:`loggable` returns a copy of a
+frame with that body withheld; the frame itself is never changed. A ``credential.get`` response as text (not yet
+parsed, or a Python repr of one) is withheld whole.
+"""
+
+import re
+from typing import Any
+
+#: What a withheld value reads as in a trace
+WITHHELD = '<withheld>'
+
+#: The command whose response body is a connection's fields
+_CREDENTIAL_COMMAND = 'credential.get'
+
+#: A credential.get response as text: its command and its type, in JSON's quoting or Python's
+_CREDENTIAL_COMMAND_TEXT = re.compile(r"""["']command["']\s*:\s*["']credential\.get["']""")
+_RESPONSE_TEXT = re.compile(r"""["']type["']\s*:\s*["']response["']""")
+
+
+def loggable(message: Any) -> Any:
+    """
+    What a protocol trace prints of ``message``: a copy with a ``credential.get`` response's body withheld.
+
+    Args:
+        message: A DAP frame as a dict, or its text.
+
+    Returns:
+        The redacted copy (a dict for a dict, text for text); anything else as it is.
+    """
+    if isinstance(message, (str, bytes)):
+        text = message.decode('utf-8', 'replace') if isinstance(message, bytes) else message
+        if _CREDENTIAL_COMMAND_TEXT.search(text) and _RESPONSE_TEXT.search(text):
+            return f'{WITHHELD} (a credential.get response, {len(text)} characters)'
+        return text
+    if (
+        isinstance(message, dict)
+        and message.get('command') == _CREDENTIAL_COMMAND
+        and message.get('type') == 'response'
+        and 'body' in message
+    ):
+        return {**message, 'body': WITHHELD}
+    return message
+
+
+def traced(prefix: str, message: Any) -> str:
+    """
+    The protocol trace line of one frame: ``prefix`` and :func:`loggable`'s copy, or the frame withheld whole.
+
+    A failure to redact never fails the caller (a receive must not drop a client's message because its trace
+    could not be written), and never prints the frame unredacted.
+
+    Args:
+        prefix: ``SEND``, ``RECV`` ...
+        message: The frame.
+
+    Returns:
+        The line.
+    """
+    try:
+        return f'{prefix}: {loggable(message)}'
+    except Exception:
+        return f'{prefix}: {WITHHELD} (the frame could not be redacted)'
