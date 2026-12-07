@@ -48,27 +48,10 @@ This value is passed as the per-run total-charge limit for pay-per-event Actors 
 The node has no `apikey` field and holds no token. Its service declares an `apify`
 credential, so the token is the one held by an **Agent Connections** connection of the
 Apify type: add one in Settings → Agent Connections with your Apify API token, then
-choose it for the node (for yourself, your team or the workspace). The node's Apify
-client sends every request, the Actor run's log stream included, through the egress
-proxy, which writes the connection's token into each one; the client carries only a
-placeholder token. A pipeline started with no connection chosen for the node is refused
+choose it for the node (for yourself, your team or the workspace). The node fetches its
+token when the pipeline starts. A pipeline started with no connection chosen for the node is refused
 with `TASK_AUTH_REQUIRED` naming the node ("no connection chosen"). A pipe saved before
 connections existed still opens: the `apikey` it stored is dropped when it is converted.
-
-## Notes
-
-### Timeouts and redirects
-
-Each request keeps the Apify client's own timeout: none for starting the Actor, waiting
-for its run and streaming its log (the run's wait is bounded by **Run Timeout**), and the
-client's 360-second tier for reading the run, the Actor and the dataset. The node's
-client now applies a timeout to each connect and each socket read, so an answer that
-keeps arriving slowly can outlast it, where the Apify client's default transport held
-the whole request to it.
-
-The node follows no redirect: a 3xx answer is raised as an error, where the Apify
-client's default transport followed it. None of the node's calls (an Actor's run, its
-wait and log, a dataset's items) is answered with a redirect.
 
 ## Upstream docs
 
