@@ -58,19 +58,21 @@
 		"url": "https://github.com/rocketride-org/rocketride-server.git",
 		"directory": "packages/client-typescript"
 	},
-	"homepage": "https://docs.rocketride.ai/",
+	"homepage": "https://rocketride.ai/",
 	"bugs": {
 		"url": "https://github.com/rocketride-org/rocketride-server/issues/"
 	},
 	"keywords": [
 		"rocketride",
-		"data-processing",
 		"ai",
 		"websocket",
 		"typescript",
 		"llm",
 		"agents",
 		"ai-agents",
+		"multi-agent",
+		"agent-harness",
+		"coding-agents",
 		"meta-harness",
 		"mcp",
 		"rag"
