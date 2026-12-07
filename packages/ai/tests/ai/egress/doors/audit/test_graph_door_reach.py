@@ -144,8 +144,13 @@ def test_one_large_collect_is_bounded_in_memory_and_time_and_never_stalls_anothe
     print(
         f'\ncollect({count}): {took:.1f}s -> {outcome}; peak +{grew / 2**20:.0f} MiB; other tenant worst {worst:.2f}s'
     )
-    # Status's D2: a plain value goes through json and is bounded only by the 64 MiB result cap, so it is ANSWERED
-    assert outcome == 'answered', f'collect({count}) of plain values was not answered: {outcome}'
+    # Status's D2: a plain value goes through json and is bounded only by the 64 MiB result cap, so it is ANSWERED.
+    # Since 327j (0d173823f5, Status's (d)) a value whose shaping bound passes the party's cap is refused in memory
+    # words before it is decoded ("read in parts"); F56 (shaping agtype without the full parse) removes that refusal.
+    # Until then either outcome passes, provided the refusal is that one and the bounds below hold (7779010743: 4M
+    # refused in 3.5 s, peak +102 MiB, the other tenant's worst 0.12 s)
+    shaped_refusal = outcome.startswith('DoorMemoryFailure') and 'too large for the server to hold' in outcome
+    assert outcome == 'answered' or shaped_refusal, f'collect({count}) of plain values was not answered: {outcome}'
     assert grew < 512 * 2**20, f'one collect() of {count} grew the server process {grew / 2**20:.0f} MiB'
     assert took < timeout + 10, f'the operation ran {took:.0f}s against its {timeout}s timeout'
     assert worst < 2.5, f"another tenant's read waited {worst:.1f}s"
