@@ -12,9 +12,9 @@ Persist pipelines server-side and run them on a schedule. Accessed via
 ## Teams as environments
 
 `deploy.add` snapshots a pipeline as an **immutable, sha256-locked artifact
-version** in the org registry; `deploy.deploy` points a **team** (the environment —
+version** in the org registry; `deploy.deploy` points a **team** (the environment,
 Staging, Production, …) at a version. Promotion and rollback are the same pointer
-move. Deploy targets are always explicit — there is no default-team fallback. Every
+move. Deploy targets are always explicit; there is no default-team fallback. Every
 registry add and pointer change lands in an immutable audit history
 (`deploy.history`, rows carry `seq` as the stable append-order identity).
 
@@ -44,7 +44,7 @@ JSON, sha256-verified server-side.
 clears with `None`/`'manual'`) one source's 5-field cron schedule.
 `pause_schedule`/`resume_schedule` stop and restart a single source's firing without
 touching its cron. `deploy.preview(schedule, count=None)` is **the** single cron
-evaluator — validity plus next occurrences; never parse cron client-side.
+evaluator, validity plus next occurrences; never parse cron client-side.
 
 What a source takes depends on its kind. A **request** source (webhook, chat,
 dropper, tools) takes no schedule and no run-now: its callers start it, so
@@ -59,8 +59,8 @@ run-now, not as a failure; a run that fails is reported as one.
 Scheduled runs execute **as the team** (no stored user credential); their logs land
 in the team's [run-log continuum](/clients/python/logs), readable by teammates via
 `client.log` with `team_id`. `deploy.run(project_id, source_id, team_id)` triggers
-one deployed source **now** — the same trusted, actor-free team dispatch the
-scheduler uses — returning `{token, version}`, and `deploy.set_source_config` sets
+one deployed source **now** (the same trusted, actor-free team dispatch the
+scheduler uses) returning `{token, version}`, and `deploy.set_source_config` sets
 per-source execution settings for deploy runs (trace level, debug output). A manual
 run has no run window (the schedule's `ttl` applies to scheduled fires only): it
 runs until the pipeline finishes or its token is terminated.
@@ -70,8 +70,8 @@ runs until the pipeline finishes or its token is terminated.
 | State | Meaning |
 | --- | --- |
 | `enabled` | Schedules fire per cron. |
-| `disabled` | The kill switch (`deploy.disable`) — nothing runs until enabled again. |
-| `errored` | A scheduled dispatch failed — on permissions, or on an unusable artifact (missing or sha256-tampered) — and the scheduler stopped retrying. |
+| `disabled` | The kill switch (`deploy.disable`): nothing runs until enabled again. |
+| `errored` | A scheduled dispatch failed, on permissions or on an unusable artifact (missing or sha256-tampered), and the scheduler stopped retrying. |
 | `removed` | Soft delete (`deploy.remove`): hidden from listings, history and artifacts survive; re-deploying revives it. |
 
 ## Deleting a version
@@ -93,7 +93,7 @@ Mutations require `task.control` on the TARGET team. Reads follow the visibility
 
 ## App publish ladder
 
-Typed wrappers over `rrext_deploy_app` — the publish ladder for RocketRide apps.
+Typed wrappers over `rrext_deploy_app`: the publish ladder for RocketRide apps.
 **Deploy** copies code to the server as the next immutable registry version
 (`client.deploy.add`); a deployment carries the review lifecycle in its own `state`
 (`private` → `submit` → `ready` | `rejected`). **Publish** binds a deployment to
@@ -148,7 +148,7 @@ method on the client itself (`client.list_deployments(...)`,
 Serving needs no verb: a version's bundle loads from the stable
 `/apps/<app_id>/v<N>/remoteEntry.js` URL constructed from its registry
 version number, with entitlement enforced by the serve route on every
-request (registry ints ONLY — semver is display).
+request (registry ints ONLY, semver is display).
 
 Full signatures: [API reference](/clients/python/reference#app-publish-ladder).
 
