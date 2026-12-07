@@ -48,7 +48,7 @@
 	// Optional:
 	//		Description of this driver
 	//
-	"description": ["Converts incoming text into speech using the OpenAI text-to-speech API.", "Calls the vendor API over HTTPS through the egress proxy and emits MP3 bytes on the audio lane.", "Model and voice lists are maintained manually; the API key is the node's OpenAI connection's (Agent Connections), which the proxy writes into each request."],
+	"description": ["Converts incoming text into speech using the OpenAI text-to-speech API.", "Calls the vendor API over HTTPS and emits MP3 bytes on the audio lane.", "Model and voice lists are maintained manually; the API key is the node's OpenAI connection's (Agent Connections), which the node fetches when the pipeline starts."],
 	//
 	// Optional:
 	//	  The icon to display in the UI for this node
@@ -122,7 +122,7 @@
 	//		of the shared "openai" type (core/services.credentials.json), which
 	//		holds the API key. The node's config names none and holds no key:
 	//		each level (a person, a team, the workspace) chooses a connection
-	//		for the node, and the egress proxy writes its key into each request.
+	//		for the node, and the node fetches its key when the pipeline starts.
 	//
 	"credentials": { "type": "openai" },
 	//
