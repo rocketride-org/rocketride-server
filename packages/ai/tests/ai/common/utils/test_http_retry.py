@@ -14,6 +14,9 @@ Run with::
 
 from __future__ import annotations
 
+import socket
+import threading
+
 import pytest
 import requests
 
@@ -79,6 +82,35 @@ def test_post_read_timeout_is_raised_without_sending_the_post_again(monkeypatch)
     with pytest.raises(requests.exceptions.ReadTimeout):
         post_with_retry('https://api.example.com', base_delay=0)
     assert calls['n'] == 1
+
+
+def test_post_whose_body_stalls_is_raised_without_sending_the_post_again():
+    # requests raises a stalled body's read timeout as a ConnectionError: a real server answers headers, then waits
+    received = []
+    release = threading.Event()
+
+    def serve(listener):
+        while not release.is_set():
+            try:
+                conn, _ = listener.accept()
+            except OSError:
+                return
+            received.append(conn.recv(65536))
+            conn.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n{')
+            release.wait(5)
+            conn.close()
+
+    with socket.create_server(('127.0.0.1', 0)) as listener:
+        listener.settimeout(5)
+        thread = threading.Thread(target=serve, args=(listener,), daemon=True)
+        thread.start()
+        try:
+            with pytest.raises(requests.exceptions.ConnectionError, match='Read timed out'):
+                post_with_retry(f'http://127.0.0.1:{listener.getsockname()[1]}/', timeout=0.2, base_delay=0)
+        finally:
+            release.set()
+            thread.join(5)
+    assert len(received) == 1
 
 
 def test_retries_429_then_succeeds(monkeypatch):
