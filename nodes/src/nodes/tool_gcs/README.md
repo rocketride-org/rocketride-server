@@ -80,9 +80,9 @@ that reaches it.
 
 The Google Cloud Storage bucket a call reads, set per call by the caller (a
 pipeline parameter); the agent cannot supply it. It must be one of the buckets
-the node's connection lists: a call naming another is refused by the egress
-proxy with "The google_storage connection does not list "<name>": name one it
-lists, or ask its owner to add it", and nothing is sent to Google.
+the node's connection lists (by name or by pattern): a call naming another is
+refused with "Bucket '<name>' is not one this connection may read.", and nothing
+is sent to Google.
 
 ### Path Prefix
 
@@ -109,21 +109,17 @@ of large files.
 
 ## Authentication
 
-The node holds no key. It reads Cloud Storage through a **Google Cloud Storage
-connection** (Settings > Agent Connections): a service account's JSON key file,
+The node reads Cloud Storage through a **Google Cloud Storage connection** (Settings > Agent Connections): a service account's JSON key file,
 kept encrypted in the server's keyring, and the buckets the connection may read.
 Choose the connection for the node (for yourself, your team or the workspace).
-The egress proxy trades the key for a short-lived token with the read-only Cloud
-Storage scope (`https://www.googleapis.com/auth/devstorage.read_only`) on each
-request; neither the key nor the token ever reaches the node. A pipeline
+The node fetches its key when the pipeline starts and uses it with the read-only
+Cloud Storage scope (`https://www.googleapis.com/auth/devstorage.read_only`). A pipeline
 started with no connection chosen for the node is refused with
 `TASK_AUTH_REQUIRED` naming the node, and one whose connection lists no bucket
 is refused at start too.
 
 The service account needs permission to read the buckets the connection lists
-and to list their objects; without it, each tool call returns an `error`. A
-request the egress proxy refuses itself (a bucket the connection does not
-list) fails with the proxy's own sentence, which never names the key.
+and to list their objects; without it, each tool call returns an `error`.
 
 **Application Default Credentials are not supported.** The engine host's own
 Google identity is not a connection, and a node no longer holds credentials. A
@@ -143,11 +139,8 @@ key is dropped from the node.
 
 **An emulator or a private endpoint** is the connection's **Custom endpoint**,
 which may carry a base path. `STORAGE_EMULATOR_HOST` and `API_ENDPOINT_OVERRIDE`
-no longer reroute the node: the client is always built on the connection's
-address, so nothing goes around the proxy. The node reads neither variable,
-nor any other in the engine's environment. A private address is
-reached only where the server's network rules allow one, and a public one over
-TLS.
+do not reroute the node: the client is always built with an endpoint, Cloud
+Storage's or the connection's.
 
 **Project ID** is optional and kept: it is passed to the storage client as
 before. None of the node's calls sends it, since a bucket's name is global.
@@ -155,8 +148,7 @@ before. None of the node's calls sends it, since a bucket's name is global.
 ## Limitations
 
 The node declares the `noremote` capability, so it runs on the local engine
-host and is not available for remote execution. Its requests go through the
-server's egress proxy, never directly to Google, and the engine needs enough
+host and is not available for remote execution. The engine needs enough
 memory for the largest download **Max Download Bytes** allows. Downloaded objects are written to the caller's node storage, not
 to the engine host. The bucket, the prefix and the download cap are per-call
 parameters a caller may set and an LLM may not. Access to the bucket is read-only:
