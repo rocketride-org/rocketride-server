@@ -463,6 +463,12 @@ struct ParentBinding {
     /// that changed a field in it would otherwise send its sub-pipes to
     /// another caller's IGlobal
     filter::pipe::CallerKey callerKey;
+
+    /// The parent's binding, carried for the same reason and the one the
+    /// egress of this sub-pipe is ATTRIBUTED to. Re-reading it from the
+    /// caller would take it from the dict node code holds, and would be
+    /// empty altogether for a caller that is not a dict
+    Text binding;
 };
 
 //-----------------------------------------------------------------------------
@@ -481,12 +487,15 @@ static ParentBinding parentBinding(const py::object &parent) {
     if (py::isinstance<BoundInstance>(parent)) {
         const auto &bound = parent.cast<const BoundInstance &>();
         BoundCall call(*bound.state);
+        const auto held = call.pipe().binding();
         return {uint64_t(call.pipe().traceId), call.pipe().caller(),
-                call.pipe().callerKey()};
+                call.pipe().callerKey(), held ? *held : Text{}};
     }
     if (py::isinstance<IServiceFilterInstance>(parent)) {
         const auto &pipe = parent.cast<IServiceFilterInstance *>()->pipe;
-        return {uint64_t(pipe->traceId), pipe->caller(), pipe->callerKey()};
+        const auto held = pipe->binding();
+        return {uint64_t(pipe->traceId), pipe->caller(), pipe->callerKey(),
+                held ? *held : Text{}};
     }
     throw py::type_error(
         "getPipe: parent must be a node's instance (self.instance) or a pipe "
@@ -1889,7 +1898,8 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                     // engine captured for it; a new tree reads the key from
                     // the caller the opener named, which is the server's
                     if (parent.caller)
-                        pipe->adoptCaller(caller, parent.callerKey);
+                        pipe->adoptCaller(caller, parent.callerKey,
+                                          parent.binding);
                     else
                         pipe->setCaller(caller);
                 }

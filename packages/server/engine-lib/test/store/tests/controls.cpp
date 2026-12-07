@@ -574,7 +574,7 @@ TEST_CASE("store::controls") {
             // Inside the pipe's chain, as node code is while it runs
             InChain inChain{mine.pipe, InChain::Kind::Call};
             engine::python::LockPython lock;
-            py::object ep = py::cast((*endpoint).get(),
+            py::object ep = py::cast(endpoint.get(),
                                      py::return_value_policy::reference);
             py::dict forged;
             forged["controlId"] = "control-1";
@@ -608,14 +608,34 @@ TEST_CASE("store::controls") {
                                      "parent.txt"));
         REQUIRE(entries("begin").size() == 1);
 
+        // Give the parent a BINDING, the way the server does - through
+        // setCaller, so the engine captures it. This harness stamps no
+        // correlationId, and without one the case below would compare two
+        // empty bindings and pass whatever the code did
+        _block() {
+            engine::python::LockPython lock;
+            py::dict stamped =
+                py::reinterpret_borrow<py::dict>(parent.pipe->caller());
+            stamped["correlationId"] = "cid-parent";
+            parent.pipe->setCaller(stamped);
+        }
+        {
+            const auto held = parent.pipe->binding();
+            REQUIRE(held);
+            REQUIRE(*held == "cid-parent");
+        }
+
         // The node changes its own caller dict, as node code can, and then
-        // opens a sub-pipe: the sub-pipe must not follow the change
+        // opens a sub-pipe: the sub-pipe must not follow the change. The
+        // correlationId is forged too, because that one decides which
+        // request the child's egress is ATTRIBUTED to - which is billing
         _block() {
             engine::python::LockPython lock;
             py::dict caller =
                 py::reinterpret_borrow<py::dict>(parent.pipe->caller());
             caller["userId"] = "user-forged";
             caller["controlId"] = "control-forged";
+            caller["correlationId"] = "cid-forged";
         }
 
         auto sub = endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE);
@@ -624,11 +644,29 @@ TEST_CASE("store::controls") {
         child.pipe = *sub;
         _block() {
             engine::python::LockPython lock;
+            const auto held = parent.pipe->binding();
             child.pipe->adoptCaller(parent.pipe->caller(),
-                                    parent.pipe->callerKey());
+                                    parent.pipe->callerKey(),
+                                    held ? *held : Text{});
         }
         child.entry = test.getDummyEntry("child.txt");
         REQUIRE_NO_ERROR(child.pipe->open(child.entry));
+
+        // The child's egress is attributed to its PARENT's request, and the
+        // binding came from the parent's own rather than from the caller
+        // dict node code holds
+        {
+            const auto parentHeld = parent.pipe->binding();
+            const auto childHeld = child.pipe->binding();
+            REQUIRE(parentHeld);
+            REQUIRE(childHeld);
+            // The PARENT's binding, not the one the node forged into the
+            // dict a moment ago: that is the difference between a
+            // sub-pipe's egress being billed to the request that opened it
+            // and to one its own node named
+            REQUIRE(*childHeld == *parentHeld);
+            REQUIRE(*childHeld == "cid-parent");
+        }
 
         // One IGlobal still: the sub-pipe joined its parent's
         REQUIRE(entries("begin").size() == 1);

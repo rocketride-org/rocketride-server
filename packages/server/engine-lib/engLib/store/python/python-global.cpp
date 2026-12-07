@@ -789,9 +789,12 @@ void IPythonGlobalBase::releaseKey(const Text &controlId) noexcept {
 ///		A slot a binding holds is NEVER taken - it is someone's live
 ///		request - so with every slot of the control busy nothing is
 ///		retired and the new slot is created OVER the cap. Honest work is
-///		never refused and never waits to make room: the cap is soft, and
+///		never REFUSED: the cap is soft, and
 ///		CONST_IGLOBAL_MAX_CALLER_SLOTS states what it does and does not
-///		promise.
+///		promise. It does cost the arriving caller the victim's endGlobal,
+///		which runs on this thread; what it never costs is a wait on a
+///		teardown another thread is already running, because the victim's
+///		lock is taken with try_lock and a held one gives up the eviction.
 ///
 ///		NOR IS THE SLOT THIS BINDING IS ABOUT TO USE. A caller whose slot
 ///		already exists makes no more room needed, so nothing is retired
@@ -835,11 +838,15 @@ void IPythonGlobalBase::capCallerSlots(const SlotKey &wanted) noexcept {
     const auto chosenTouch = oldest->lastTouch.load();
     _block() {
         GlobalSlot &slot = *oldest;
-        _block() {
-            engine::python::UnlockPython unlock;
-            slot.lock.lock();
-        }
-        std::lock_guard<std::mutex> guard(slot.lock, std::adopt_lock);
+
+        // NEVER WAIT for the victim. A held lock means another thread is
+        // already ending or claiming it, and blocking here would make an
+        // arriving caller wait out a stranger's endGlobal - which can be a
+        // model teardown of minutes - for room it is going to get anyway.
+        // The cap is soft: give up the eviction and let the count go over,
+        // as it already does for a control whose every slot is busy
+        std::unique_lock<std::mutex> guard(slot.lock, std::try_to_lock);
+        if (!guard.owns_lock()) return;
 
         if (slot.retired || !slot.built.load() || slot.bindings.load() != 0
             || slot.lastTouch.load() != chosenTouch)

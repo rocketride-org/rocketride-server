@@ -381,17 +381,15 @@ public:
     ///		The parent's caller context
     ///	@param[in]	key
     ///		The parent's captured key
+    ///	@param[in]	binding
+    ///		The parent's binding, carried rather than re-read from the
+    ///		caller: re-reading would take it from the dict node code
+    ///		holds, so a node could change which request its sub-pipe's
+    ///		egress is attributed to, and would find nothing at all on a
+    ///		caller that is not a dict (a frozen one), which would attribute
+    ///		the child to engine-level work instead of its parent's request
     //-----------------------------------------------------------------
-    void adoptCaller(py::object value, CallerKey key) {
-        Text binding;
-        if (py::isinstance<py::dict>(value)) {
-            auto context = value.cast<py::dict>();
-            if (context.contains("correlationId")) {
-                const py::object id = context["correlationId"];
-                if (py::isinstance<py::str>(id))
-                    binding = id.cast<std::string>();
-            }
-        }
+    void adoptCaller(py::object value, CallerKey key, Text binding) {
         m_caller = _mv(value);
         m_callerKey = _mv(key);
         setBinding(_mv(binding));

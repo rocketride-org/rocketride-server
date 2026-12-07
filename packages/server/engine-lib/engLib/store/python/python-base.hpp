@@ -163,11 +163,20 @@ _const int CONST_IGLOBAL_SWEEP_SECONDS = 60;
 ///		and a credential.
 ///
 ///		A SOFT cap, deliberately, and worth being exact about because the
-///		word suggests otherwise. Honest work is never refused and never
-///		waits: a new caller's slot is always created. What the cap does is
-///		end ONE other slot of that control - the least recently touched
-///		IDLE one - to make room, and a slot an open binding holds is never
-///		taken. So the count can go OVER:
+///		word suggests otherwise. Honest work is never REFUSED: a new
+///		caller's slot is always created. What the cap does is end ONE other
+///		slot of that control - the least recently touched IDLE one - to
+///		make room, and a slot an open binding holds is never taken.
+///
+///		It is not free, and the comment used to claim it was. That eviction
+///		runs on the ARRIVING caller's thread, so that caller waits for the
+///		victim's endGlobal before it builds its own slot. What it never
+///		does is wait for a teardown ANOTHER thread is already running: the
+///		victim's lock is taken with try_lock, and a held one gives up the
+///		eviction rather than queueing behind it. So the wait is bounded by
+///		one endGlobal of this control's own node, never by a stranger's.
+///
+///		So the count can go OVER:
 ///
 ///		- every slot of the control busy: nothing can be evicted, and the
 ///		  new slot is created over the cap;
@@ -313,11 +322,17 @@ struct GlobalContext {
 ///		under its own lock - construct, inject IEndpoint and the glb,
 ///		beginGlobal() - so two requests of one caller wait on that lock
 ///		while different callers never wait on each other. Nothing is
-///		built at launch. The CONFIGURATION is the control's, not the
-///		caller's: only a frame that starts a binding carries it (an open,
-///		or a standalone tool call), so the engine keeps what each control
-///		last sent (m_controlConfig) and builds any later caller's slot of
-///		that control from it, whatever frame that caller arrives on.
+///		built at launch. The CONFIGURATION a slot is built from is the one
+///		ITS OWN FRAME carried, and nothing else: only a frame that starts
+///		a binding carries one (an open, or a standalone tool call), and
+///		the engine keeps no retained copy of a control's last
+///		configuration to build another caller's slot from. A caller whose
+///		slot does not exist yet, arriving on a frame that carries none,
+///		is refused with "No configuration for IGlobal" even where another
+///		caller of that control already holds one - because the
+///		fingerprint of the configuration is part of the key, so a slot
+///		built from one configuration can never serve a request carrying
+///		another, and there is nothing honest to build this one from.
 ///
 ///		Slots are given back four ways. Every binding touches its slot
 ///		when it binds and when it releases, and the engine-wide sweep
@@ -480,9 +495,7 @@ public:
     ///		Release a CONTROL's IGlobals on every node: EVERY caller's
     ///		slot of that control, in one step. A slot no binding holds
     ///		is ended (endGlobal) and erased now; a held slot is marked
-    ///		and ends when its last binding releases it. The control's
-    ///		kept configuration goes with them, so nothing can be built
-    ///		from it afterwards. The server sends this when the control
+    ///		and ends when its last binding releases it. The server sends this when the control
     ///		ends, and on every path that changes the control's resolved
     ///		configuration or env - otherwise a caller would keep a
     ///		client, or a credential, built from the old one. Idempotent:
