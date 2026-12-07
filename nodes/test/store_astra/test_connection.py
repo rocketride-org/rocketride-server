@@ -77,7 +77,6 @@ def _load_iglobal(monkeypatch):
     astrapy = types.ModuleType('astrapy')
     astrapy.DataAPIClient = MagicMock(name='DataAPIClient')
     driver = types.ModuleType(f'{PACKAGE}.astra_db')
-    driver.own_http = MagicMock(name='own_http')
     driver.Store = MagicMock(name='Store')
     package = types.ModuleType(PACKAGE)
     package.__path__ = []

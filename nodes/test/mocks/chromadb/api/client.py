@@ -30,11 +30,9 @@ on and its store calls, nothing more:
 - The constructor, in chromadb's order: the client's own server asked for
   the caller's identity (``get_user_identity``), then an admin client made
   and the tenant and database checked through its server
-  (``_validate_tenant_database``). store_chroma's ``EgressClient`` overrides
-  those two to put its own httpx client in each server's ``_session`` first,
-  so each server holds a real ``httpx.Client`` there, and its connection
-  limits as ``http_limits``. No request is ever sent: every answer is the
-  mock's.
+  (``_validate_tenant_database``). Each server holds a real ``httpx.Client``
+  in its ``_session`` and its connection limits as ``http_limits``, as
+  chromadb's own does. No request is ever sent: every answer is the mock's.
 - The collection calls the store makes (``list_collections``,
   ``get_collection``, ``get_or_create_collection``, ``get_version``,
   ``get_max_batch_size``), backed by the same in-memory collections as the
