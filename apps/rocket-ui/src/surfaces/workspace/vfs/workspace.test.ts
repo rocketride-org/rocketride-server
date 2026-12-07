@@ -28,7 +28,7 @@ import { StagingConflictError, StagingStore } from 'shared/modules/vfs/staging';
 import { createDocs, destroyDocs } from '../../../docs';
 import { fileDocument } from '../fileDocument';
 import { openWorkspaceFile } from './openWorkspaceFile';
-import { createWorkspace, documentsBinding, isWritable, STAGING_CHECK_TIMEOUT_MS, stagingScopeKey, toScopedStorePath } from './workspace';
+import { createWorkspace, dismissScopeSwitchLoss, documentsBinding, isWritable, lossAfterDismiss, mergeScopeSwitchLoss, peekScopeSwitchLoss, scopeSwitchLossMessage, STAGING_CHECK_TIMEOUT_MS, stagingScopeKey, toScopedStorePath } from './workspace';
 import type { Workspace, WorkspaceScope } from './workspace';
 import type { Layer } from 'shared/modules/vfs/stagedFileSystem';
 
@@ -136,6 +136,78 @@ test('unsaved typing in a text tab comes back after a team switch as a pending c
 	const reloaded = await switchTo(TEAM_A);
 	assert.notEqual(reloaded.view, back.view, 'a fresh workspace');
 	assert.deepEqual(await openTab(reloaded), { text: 'typed', dirty: false, stale: false, pending: true }, 'after a reload the typing is still a pending change');
+});
+
+/** Dismisses whatever loss is pending, so a test starts clean. */
+function clearPendingLoss(): void {
+	const pending = peekScopeSwitchLoss();
+	if (pending) dismissScopeSwitchLoss(pending);
+}
+
+test('a scope switch that can neither save nor stage an unsaved buffer reports it, and the report stays until dismissed (a remount or the developer-id gate finds it again); a clean switch reports nothing (F62)', async (t) => {
+	const client = storeClient();
+	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => client);
+	const switchTo = (scope: WorkspaceScope) => createWorkspace({ hostAppId: 'test.app', autoCommit: true, scope });
+	const PATH = 'apps/demo/lost.ts';
+	clearPendingLoss();
+
+	const a = await switchTo({ kind: 'team', teamId: 'f62-a' });
+	await a.view.write(PATH, 'stored');
+	const tab = fileDocument(a.view, PATH);
+	const close = tab.open();
+	await tab.load();
+	tab.type('typed');
+	close();
+	// step: the store refuses every write of that file: the editor's own save and the switch's staging
+	// fallback both fail, so the buffer cannot be kept
+	const write = a.view.write.bind(a.view);
+	t.mock.method(a.view, 'write', async (path: string, content: string, origin?: string) => {
+		if (path === PATH) throw new Error('store refused');
+		return write(path, content, origin);
+	});
+
+	await switchTo({ kind: 'team', teamId: 'f62-b' });
+	// step: a clean switch before the notice is dismissed leaves the loss in place, never writes it over
+	await switchTo({ kind: 'team', teamId: 'f62-c' });
+	const shown = peekScopeSwitchLoss();
+	assert.deepEqual(shown, { paths: [PATH], parkFailed: false }, 'the lost buffer is still named after a clean switch');
+	assert.deepEqual(peekScopeSwitchLoss(), shown, 'reading it does not take it: a host that cannot show it yet, or unmounts, finds it again');
+	dismissScopeSwitchLoss(shown!);
+	assert.equal(peekScopeSwitchLoss(), null, 'gone once dismissed');
+
+	// step: a switch with nothing unsaved reports nothing
+	await switchTo({ kind: 'team', teamId: 'f62-d' });
+	assert.equal(peekScopeSwitchLoss(), null);
+});
+
+test('a second loss before the notice is dismissed is merged into it, and dismissing what was shown keeps a loss reported after it was shown (F62)', () => {
+	const first = { paths: ['a.ts'], parkFailed: false };
+	const later = { paths: ['b.ts'], parkFailed: true };
+	// step: the shown notice is the merged loss, A and B together
+	assert.deepEqual(mergeScopeSwitchLoss(first, later), { paths: ['a.ts', 'b.ts'], parkFailed: true });
+	// step: dismiss after A only was shown leaves B (and the park failure) pending for the next notice
+	const pending = mergeScopeSwitchLoss(first, later);
+	const after = lossAfterDismiss(pending, first);
+	assert.deepEqual(after, { paths: ['b.ts'], parkFailed: true });
+	assert.equal(lossAfterDismiss(after, after!), null, 'dismissing what is shown clears it');
+	assert.equal(lossAfterDismiss(null, first), null);
+});
+
+test('losses from switches not dismissed yet add up: each path once, parkFailed if either failed, a clean switch changes nothing (F62)', () => {
+	const first = { paths: ['a.ts', 'b.ts'], parkFailed: false };
+	assert.deepEqual(mergeScopeSwitchLoss(first, { paths: ['b.ts', 'c.ts'], parkFailed: true }), { paths: ['a.ts', 'b.ts', 'c.ts'], parkFailed: true });
+	assert.equal(mergeScopeSwitchLoss(first, null), first);
+	assert.deepEqual(mergeScopeSwitchLoss(null, first), first);
+	assert.equal(mergeScopeSwitchLoss(null, null), null);
+});
+
+test('the loss notice names the files, at most five, and says when more may be lost (F62)', () => {
+	assert.equal(scopeSwitchLossMessage({ paths: ['a.ts'], parkFailed: false }), '1 unsaved file could not be kept when the workspace switched and its changes are lost: a.ts.');
+	assert.equal(
+		scopeSwitchLossMessage({ paths: ['1.ts', '2.ts', '3.ts', '4.ts', '5.ts', '6.ts', '7.ts'], parkFailed: true }),
+		'7 unsaved files could not be kept when the workspace switched and their changes are lost: 1.ts, 2.ts, 3.ts, 4.ts, 5.ts and 2 more. Other unsaved changes may have been lost too.'
+	);
+	assert.equal(scopeSwitchLossMessage({ paths: [], parkFailed: true }), 'Unsaved changes may have been lost when the workspace switched: they could not be kept.');
 });
 
 test("a card's .rrapp link opens the builder of its folder by the manifest id's slug, as the Apps list's scan does, so a prefix holding a '/' does not refuse it; a slug holding one, and an open by id holding one, open nothing", async (t) => {
