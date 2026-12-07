@@ -73,7 +73,8 @@
 	//
 	"credentials": {
 		"type": "google_storage",
-		"properties": ["google_storage.serviceAccountKey", "google_storage.customEndpoint", "google_storage.scopes"]
+		"properties": ["google_storage.serviceAccountKey", "google_storage.customEndpoint", "google_storage.scopes"],
+		"scopes": [{ "field": "bucketName", "perCall": true }]
 	},
 	"legacy": {
 		"selector": "profile",
