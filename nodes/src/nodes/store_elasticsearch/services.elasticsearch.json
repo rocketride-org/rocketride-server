@@ -86,6 +86,20 @@
 	//     so they are shared and stored flat.
 	//
 	"propertyDefinitions": {
+		"elasticsearch.url": {
+			"type": "string",
+			"title": "URL",
+			"description": "Where the service runs, such as https://example.com.",
+			"format": "url",
+			"required": true
+		},
+		"elasticsearch.apikey": {
+			"type": "string",
+			"title": "API key",
+			"description": "The API key's Encoded value, as Kibana shows it when the key is created (the base64 of id:api_key). The connection reaches every index the key can: give the key a role descriptor that names only the node's index.",
+			"secret": true,
+			"required": true
+		},
 		"elasticsearch.local.host": {
 			"base": "vector.host",
 			"default": "localhost"
@@ -207,21 +221,13 @@
 	],
 	//
 	// Optional:
-	//     The connection the two Elastic Cloud deployment types reach their
-	//     cluster with: a keyring connection of the shared "elasticsearch"
-	//     type (core/services.credentials.json), which holds the cluster's
-	//     URL with its port and its API key. "when" makes the declaration
-	//     apply to those two types only: a self-managed cluster is reached
-	//     at the node's own host and port with no key, and takes no
-	//     connection, as before. The node's config names no cloud host, port
-	//     or key; each level (a person, a team, the workspace) chooses a
-	//     connection for the node. The type has no scopes: the index stays
-	//     the node's configuration, and the connection reaches every index
-	//     its API key can (as the key did before)
+	//     The fields of this node's own elasticsearch connection, defined above;
+	//     beginGlobal reads them with self.server.credentials('elasticsearch')
 	//
 	"credentials": {
 		"type": "elasticsearch",
-		"when": { "profile": ["cloud-hosted", "cloud-serverless"] }
+		"when": { "profile": ["cloud-hosted", "cloud-serverless"] },
+		"properties": ["elasticsearch.url", "elasticsearch.apikey"]
 	},
 	"legacy": {
 		"selector": "profile",
