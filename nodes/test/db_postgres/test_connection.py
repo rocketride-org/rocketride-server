@@ -83,6 +83,36 @@ def test_the_engine_opens_on_the_fetched_login_and_end_global_removes_its_files(
     assert node.engine is None and not os.path.exists(root)
 
 
+def test_the_login_has_a_finite_timeout_that_the_caller_can_shorten(module):
+    node = _node(module, StandInServer({'postgres': FIELDS}))
+
+    node._open_engine({'database': 'sales', 'table': 'orders'})
+    assert node.recorded['connect_args']['connect_timeout'] == module.CONNECT_TIMEOUT
+
+    node._open_engine({'database': 'sales', 'table': 'orders'}, connect_args={'connect_timeout': 5})
+    assert node.recorded['connect_args']['connect_timeout'] == 5
+    node.endGlobal()
+
+
+def test_a_failed_start_removes_the_files_it_wrote(module, monkeypatch):
+    node = _node(module, StandInServer({'postgres': FIELDS}))
+
+    written = []
+
+    def failing_start(self):
+        self.engine = self._open_engine({'database': 'sales', 'table': 'orders'})
+        written.extend(self._pem_files)
+        raise ConnectionError('the first connection failed')
+
+    monkeypatch.setattr(module.DatabaseGlobalBase, 'beginGlobal', failing_start)
+
+    with pytest.raises(ConnectionError):
+        node.beginGlobal()
+
+    assert written and not any(os.path.exists(path) for path in written)
+    assert node.engine is None
+
+
 def test_a_refused_fetch_fails_the_start_with_its_code(module):
     server = StandInServer({'postgres': FIELDS})
     server.refuse('postgres', 'not_chosen', 'No connection is chosen for this node')
