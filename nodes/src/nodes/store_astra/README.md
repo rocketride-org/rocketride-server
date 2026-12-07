@@ -86,9 +86,9 @@ The name defaults to `astra` and labels this store in tool-response messages. Pi
 
 ## Authentication
 
-The application token is the connection's (see Connection), kept encrypted in the server's keyring: the node reads none from its config, the environment or a file. The node's Data API client sends its requests to the egress proxy with a label naming the run and the node, and the proxy writes the token into the `Token` header on the way out.
+The application token is the connection's (see Connection), kept encrypted in the server's keyring: the node reads none from its config, the environment or a file. When a caller's control starts, the node is served that caller's connection and builds one Data API client from it, which sends the token in the `Token` header of every request, straight to the connection's endpoint.
 
-The proxy forwards only the requests this node makes: commands on a collection the connection lists (`/api/json/v1/default_keyspace/<collection>`) and commands on the keyspace (`/api/json/v1/default_keyspace`), where it refuses a body that creates or drops a collection or a table the connection does not list. Anything else is refused before it leaves the server, and the node reports the proxy's reason. The keyspace's collection listing, which the node uses to see whether its collection exists, names every collection in the keyspace.
+The client is the caller's: one HTTP connection pool, shared by every collection that caller's calls name, and closed when the control ends. A call naming a collection the connection does not list is refused before anything is sent, and the message names the collections it does list. A connection edited while a control is running is served to that caller's next control.
 
 ## Notes
 

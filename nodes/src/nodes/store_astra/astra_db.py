@@ -31,14 +31,13 @@ from typing import List, Callable, Dict, Any, Mapping
 from uuid import uuid4
 import re
 
-from astrapy import Collection, DataAPIClient, Database
+from astrapy import Collection, Database
 from astrapy.data_types import DataAPIVector
 from astrapy.exceptions import TooManyDocumentsToCountException
 from astrapy.info import CollectionDefinition, CollectionVectorOptions, CollectionLexicalOptions
 
 from ai.common.schema import Doc, DocFilter, DocMetadata, QuestionText
 from ai.common.store import CONTROL_OBJECT_ID, DocumentStoreBase
-from ai.egress.client import PLACEHOLDER_KEY
 
 from rocketlib import warning
 
@@ -61,64 +60,29 @@ def _count_floor(exc: TooManyDocumentsToCountException) -> int:
     return int(match.group(1)) if match else _SERVER_COUNT_LIMIT
 
 
-def _through_proxy(handle: Any, http: Any) -> None:
-    """
-    Send an astrapy handle's requests through the control's client to the egress proxy.
-
-    astrapy 2.3.2 takes no httpx client from its caller: every handle builds
-    an ``APICommander`` (``_api_commander``) that builds its own
-    ``httpx.Client`` with ``trust_env`` on, which would route a request
-    through the engine's ``HTTPS_PROXY`` and send it without the proxy's
-    label. The commander sends every request with ``self.client.request``,
-    so its client is closed and replaced by the control's
-    (``IGlobal._connect``). The commander's ``async_client`` is left as
-    astrapy built it: the node calls astrapy synchronously only, so it sends
-    nothing.
-
-    A handle with no commander is left as it is: the node tests' astrapy
-    stand-in, which sends nothing. Were astrapy to drop the attribute, its
-    own client would reach the proxy's URL without the label, which the
-    proxy refuses; nothing would reach Astra around it.
-
-    Args:
-        handle: A ``Database`` or a ``Collection``.
-        http: The control's httpx client.
-    """
-    commander = getattr(handle, '_api_commander', None)
-    if commander is None:
-        return
-    own, commander.client = commander.client, http
-    own.close()
-
-
 class Store(DocumentStoreBase):
     node: str = 'astra_db'
     collection_name: str = ''
-    api_endpoint: str = ''
     similarity: str = 'cosine'
-    client: DataAPIClient | None = None
     database: Database | None = None
     collection: Collection | None = None
 
-    def __init__(self, provider: str, config: Mapping, bag: Dict[str, Any], endpoint: str, http: Any):
+    def __init__(self, provider: str, config: Mapping, bag: Dict[str, Any], client: Any):
         """
         Initialize the astradb vector store.
 
-        The store holds no endpoint and no token: astrapy is aimed at the
-        egress proxy's URL for the node's connection with the placeholder
-        token, and sends through the control's client, built by
-        ``IGlobal.beginGlobal`` and shared by every store the control opens.
-        The proxy drops the placeholder and writes the connection's own token
-        into the ``Token`` header. The collection's handle is built once here
-        (astrapy sends no request for it) and kept, so every operation
-        reuses it.
+        The store holds no endpoint and no token: they belong to the database
+        handle the IGlobal opened on the caller's connection, which every
+        store of that caller shares. The collection's handle is built once
+        here from it (astrapy sends no request for it) and kept, so every
+        operation reuses it.
 
         Args:
             provider: The node's logical type.
             config: The resolved node config (defaults applied, active branch flattened).
             bag: The endpoint's shared bag.
-            endpoint: The egress proxy's URL for the node's connection.
-            http: The control's httpx client; closed by the IGlobal, never here.
+            client: The caller's Data API database handle, opened by the
+                IGlobal on the caller's connection.
         """
         # Init the base
         super().__init__(provider, config, bag)
@@ -129,26 +93,19 @@ class Store(DocumentStoreBase):
         if not re.match(r'^[A-Za-z0-9][A-Za-z0-9_]*$', self.collection_name):
             raise Exception(f'Invalid collection name: {self.collection_name}')
 
-        self.api_endpoint = endpoint
         self.threshold_search = config['score']
 
-        # Init the store: the database (its keyspace's commands), the
-        # collection (its documents' commands), and the database the
-        # collection copies for itself, each sending through the proxy
-        self.client = DataAPIClient()
-        self.database = self.client.get_database(self.api_endpoint, token=PLACEHOLDER_KEY)
+        # Init the store on the caller's database handle: the collection's
+        # handle, which carries the documents' commands
+        self.database = client
         self.collection = self.database.get_collection(self.collection_name)
-        for handle in (self.database, self.collection, getattr(self.collection, '_database', None)):
-            _through_proxy(handle, http)
         return
 
     def __del__(self):
         """
-        Deinitializes the AstraDB client; the IGlobal closes the control's client.
+        Let go of the caller's handles; the IGlobal holds the database handle.
         """
         # Deinit everything we did
-        self.api_endpoint = ''
-        self.client = None
         self.database = None
         self.collection = None
         return
