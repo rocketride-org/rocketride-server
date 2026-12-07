@@ -28,32 +28,60 @@ from typing import Any, Dict, Mapping
 
 from ai.common.store import StoreGlobalBase
 
+# How long the login may take, in seconds
+CONNECT_TIMEOUT = 60
+
+
+class CallerSession:
+    """One caller's PostgreSQL session: the connection, and the lock a store holds while it uses it.
+
+    Every store of the caller works on this one session, so they share one
+    lock: a search's ``SET LOCAL`` and its query must not overlap another
+    store's statement, which on separate connections could not happen.
+    """
+
+    def __init__(self, connection: Any, lock: Any) -> None:
+        """Hold ``connection`` and the ``lock`` that serialises its statements."""
+        self.connection = connection
+        self.lock = lock
+
+    def close(self) -> None:
+        """Close the session; the IGlobal calls it when the caller's control ends."""
+        self.connection.close()
+
 
 class IGlobal(StoreGlobalBase):
-    """
-    The control's PostgreSQL stores.
-
-    The node holds no address, user or password: its service declares a
-    ``postgres`` credential, so the server resolves the connection its
-    caller's levels chose, and each store logs in through the egress proxy's
-    login lane (``self.server.db_connect``), where the proxy logs in to
-    PostgreSQL with the connection's own user and password.
-    """
+    """One caller's PostgreSQL session, opened on the node's ``postgres`` connection, and the stores on it."""
 
     serverName: str = 'postgres'
 
+    CREDENTIAL_TYPE = 'postgres'
+
+    def _build_client(self, creds: Any) -> Any:
+        """Log in to the connection's PostgreSQL as its user, on the node's database."""
+        import threading
+
+        import psycopg2
+
+        from pgvector.psycopg2 import register_vector
+
+        fields = creds.fields
+        connection = psycopg2.connect(
+            host=fields['host'],
+            port=fields['port'],
+            user=fields['user'],
+            password=fields['password'],
+            dbname=self.config['database'],
+            sslmode=fields.get('sslmode') or 'prefer',
+            connect_timeout=CONNECT_TIMEOUT,
+        )
+        # Reads must not hold transactions between calls
+        connection.autocommit = True
+        register_vector(connection)
+        return CallerSession(connection, threading.RLock())
+
     def _open_store(self, logical_type: str, config: Mapping, bag: Dict[str, Any], client: Any = None):
-        """
-        Return the driver's Store on the control's connection, imported lazily so the validator path never loads the driver.
-
-        Args:
-            logical_type: The service's logical type.
-            config: The call's settings.
-            bag: The endpoint's bag.
-
-        Returns:
-            The store.
-        """
+        """Return the driver's Store on the caller's session."""
         from .postgres import Store
 
-        return Store(logical_type, config, bag, self.server)
+        return Store(logical_type, config, bag, client)
