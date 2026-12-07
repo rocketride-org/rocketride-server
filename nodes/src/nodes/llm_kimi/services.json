@@ -86,6 +86,23 @@
 	//		connection's (see "credentials"), not the node's.
 	//
 	"propertyDefinitions": {
+		"llm_kimi.apikey": {
+			"base": "llm.cloud.apikey",
+			"title": "API key",
+			"description": "The key the provider issued for this connection.",
+			"required": true
+		},
+		"llm_kimi.region": {
+			"type": "string",
+			"title": "Region",
+			"description": "Which Moonshot AI API the key belongs to: International (api.moonshot.ai), China mainland (api.moonshot.cn) or Kimi Code (api.kimi.com).",
+			"enum": [
+				["global", "International"],
+				["china", "China (mainland)"],
+				["kimi_code", "Kimi Code"]
+			],
+			"default": "global"
+		},
 		"llm_kimi.customModel": {
 			"param": true,
 			"tool": false,
@@ -219,14 +236,18 @@
 	],
 	//
 	// Optional:
-	//		The connection this node reaches Moonshot AI with: a keyring
-	//		connection of the shared "moonshot" type (core/services.credentials.json),
-	//		which holds the API key and its region (International, api.moonshot.ai,
-	//		or China, api.moonshot.cn). The node's config names none and holds no
-	//		key: each level (a person, a team, the workspace) chooses a connection
-	//		for the node, and the node fetches its key when the pipeline starts.
+	//		The fields of this node's Moonshot AI connection: its API key and
+	//		the region whose API the key belongs to. They are this node's own
+	//		fields, defined above; the API key is written on the shared LLM API
+	//		key definition. The node reads them with
+	//		self.server.credentials('moonshot') when the pipeline starts.
 	//
-	"credentials": { "type": "moonshot" },
+	"credentials": {
+		"type": "moonshot",
+		"label": "Moonshot AI",
+		"description": "The Moonshot AI (Kimi) API, with an API key.",
+		"properties": ["llm_kimi.apikey", "llm_kimi.region"]
+	},
 	//
 	// Optional:
 	//		Test configuration for automated node testing. "profiles" lists
