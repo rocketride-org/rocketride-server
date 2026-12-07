@@ -45,3 +45,11 @@ test('the notice names the files and offers Dismiss; a long unbroken path wraps 
 	assert.equal(SCOPE_LOSS_STYLES.message.minWidth, 0, 'the message may shrink beside the button');
 	assert.equal(SCOPE_LOSS_STYLES.action.flexShrink, 0, 'the Dismiss button keeps its place');
 });
+
+test('a tall notice never pushes Dismiss off screen: the notice is capped to the window height and the message scrolls inside it (F62)', () => {
+	const many = Array.from({ length: 40 }, (_, i) => `apps/demo/${'y'.repeat(60)}-${i}.ts`);
+	const html = renderToStaticMarkup(<ScopeLossNotice loss={{ paths: many, parkFailed: true }} onDismiss={() => undefined} />);
+	assert.match(html, /max-height:calc\(100vh - 56px\)/, 'the notice is capped to the window height');
+	assert.match(html, /max-height:calc\(100vh - 120px\);overflow-y:auto/, 'the message scrolls inside it');
+	assert.match(html, />Dismiss</, 'Dismiss is outside the scrolling message, beside it');
+});

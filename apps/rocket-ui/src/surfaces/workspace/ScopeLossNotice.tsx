@@ -28,8 +28,8 @@
  * The notice a scope switch that lost unsaved buffers leaves over the
  * workspace: the shell's Banner (warning) naming the files, with a Dismiss
  * Button. It stays inside the viewport whatever the paths are: the message
- * shrinks and breaks long path segments, and the Dismiss button keeps its
- * place.
+ * shrinks, breaks long path segments and scrolls when it is taller than the
+ * window, and the Dismiss button keeps its place.
  */
 
 import React from 'react';
@@ -47,6 +47,7 @@ export const SCOPE_LOSS_STYLES: Record<'notice' | 'row' | 'message' | 'action', 
 		bottom: 40,
 		zIndex: 1000,
 		maxWidth: 'min(560px, calc(100vw - 32px))',
+		maxHeight: 'calc(100vh - 56px)',
 		boxSizing: 'border-box',
 	},
 	row: {
@@ -60,6 +61,9 @@ export const SCOPE_LOSS_STYLES: Record<'notice' | 'row' | 'message' | 'action', 
 		flex: 1,
 		minWidth: 0,
 		overflowWrap: 'anywhere',
+		// A tall list scrolls inside the message; the Dismiss button beside it stays on screen
+		maxHeight: 'calc(100vh - 120px)',
+		overflowY: 'auto',
 	},
 	action: {
 		flexShrink: 0,
