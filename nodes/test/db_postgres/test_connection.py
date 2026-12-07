@@ -37,6 +37,10 @@ def _node(module, server):
     """The node's IGlobal with the stand-in as its server."""
 
     class _Global(module.IGlobal):
+        def _create_engine(self, url, **kwargs):
+            self.recorded = kwargs
+            return super()._create_engine(url, **kwargs)
+
         @property
         def server(self):
             return server
@@ -69,7 +73,7 @@ def test_the_engine_opens_on_the_fetched_login_and_end_global_removes_its_files(
         5433,
         'sales',
     )
-    args = node.engine.dialect.create_connect_args(url)[1]
+    args = node.recorded['connect_args']
     root = node.__dict__['_pem_files'][0]
     assert open(root, encoding='utf-8').read() == FIELDS['sslrootcert']
     assert args['sslmode'] == 'verify-full'
