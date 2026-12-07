@@ -49,8 +49,10 @@ async def main():
         token = result['token']
         question = Question()
         question.addQuestion('Name one benefit of running agents on your own hardware.')
-        response = await client.chat(token=token, question=question)
-        await client.terminate(token)
+        try:
+            response = await client.chat(token=token, question=question)
+        finally:
+            await client.terminate(token)
     print(response['answers'][0])
 
 
@@ -60,6 +62,8 @@ asyncio.run(main())
 ```text
 Running agents on your own hardware gives you full control over data privacy and security, ensuring sensitive information never leaves your infrastructure.
 ```
+
+That is the model's wording, not a property of this pipeline: `llm_anthropic` sends each question to Anthropic. To keep prompts on your hardware, use a local model ([Local Models](/guides/local-models)).
 
 The client reads `ROCKETRIDE_URI` and `ROCKETRIDE_APIKEY` from the environment and forwards the `ROCKETRIDE_*` variables to the engine for that run. The [Python SDK](/clients/python) and [TypeScript SDK](/clients/typescript) have the same calls.
 
@@ -72,11 +76,13 @@ claude mcp add --transport http rocketride-local http://localhost:5565/mcp \
   --header "Authorization: Bearer rr_local"
 ```
 
-The local engine offered these 32 tools when this guide was tested: `list_components`, `describe_component`, `resolve_config`, `validate_pipeline`, `describe_pipeline`, `run_pipeline`, `run_dropper_pipe`, `send_data`, `terminate`, the `store_*` tools, `save_template`, `load_template`, the `deploy_*` tools, `monitor`, `list_running_pipelines`, `log_chapters`, `log_read`, `log_traces`, `log_trace`, `scaffold_node` and `list_integrations`. [Use RocketRide with Claude Code](/guides/claude-code) shows a validated run.
+These values are for the Docker engine from step 1. The extension's Local engine starts on a new port in each VS Code window, so point MCP clients and deploy commands at the Docker engine, or switch the extension to its Docker or Service mode (port 5565).
+
+When this guide was tested, the local engine's tools included `list_components`, `describe_component`, `resolve_config`, `validate_pipeline`, `describe_pipeline`, `run_pipeline`, `run_dropper_pipe`, `send_data`, `terminate`, the `store_*` tools, `save_template`, `load_template`, the `deploy_*` tools, `monitor`, `list_running_pipelines`, `log_chapters`, `log_read`, `log_traces`, `log_trace`, `scaffold_node` and `list_integrations`. [Use RocketRide with Claude Code](/guides/claude-code) shows a validated run.
 
 ## 5. Review changes like code
 
-Commit `agent.pipe`. When it changes, `rocketride diff --git HEAD agent.pipe` lists the node, wiring and config changes and ignores canvas moves. It exits `1` when behavior changed, so it works as a pull-request gate. See [Upgrade](/operate/upgrading#6-review-what-changed-with-rocketride-diff) and [Pipeline Diff](/clients/python/pipe-diff).
+Commit `agent.pipe`. When it changes, `rocketride diff --git HEAD agent.pipe` lists the node, wiring and config changes and ignores canvas moves. It exits `1` when behavior changed. In a pull-request check, compare against the base branch instead, for example `rocketride diff --git origin/main agent.pipe`, so the check fails when the pull request changes behavior. See [Upgrade](/operate/upgrading#6-review-what-changed-with-rocketride-diff) and [Pipeline Diff](/clients/python/pipe-diff).
 
 ## 6. Deploy it
 
@@ -128,11 +134,11 @@ Sun Dec  6 22:43:19 2026  publish v1
   v1
 ```
 
-Put a schedule on a source with `rocketride deploy schedule set <project_id> <source> "0 9 * * 1-5" --team @me`. `rocketride deploy schedule preview "0 9 * * 1-5"` first lists the next five firings so you can check the cron expression. Run a deployed source on demand with `rocketride deploy run <project_id> <source> --team @me`. The full table is in the [CLI reference](/connect/cli#deploy).
+Put a schedule on a source with `rocketride deploy schedule set <project_id> <source> "0 9 * * 1-5" --team @me`. `rocketride deploy schedule preview "0 9 * * 1-5"` first lists the next five firings so you can check the cron expression. Run a deployed source on demand with `rocketride deploy run <project_id> <source> --team @me`. The full table is in the [CLI reference](/connect/cli#deploy). A scheduled run without `--ttl` lasts until the pipeline exits, and the scheduler skips a firing while the previous run is still active. The chat source in `agent.pipe` waits for questions and never exits by itself, so give it a run window, for example `--ttl 3600`. A schedule only starts the run; questions still have to be sent to it.
 
 ### Keys for deployed runs
 
-A deployed run does not read your shell. It resolves `${ROCKETRIDE_*}` variables from the environment stored on the server for the org, team or user. Running the deployed agent without one stops with `execute failed: llm_anthropic: apikey is set to ${ROCKETRIDE_ANTHROPIC_KEY}, but no variable named ROCKETRIDE_ANTHROPIC_KEY was found. Add ROCKETRIDE_ANTHROPIC_KEY to the org, team or user environment variables, or enter the key in the node settings.` Store the key at that scope before the first scheduled or manual run. Do not paste it into the `.pipe` file.
+A deployed run does not read your shell. It resolves `${ROCKETRIDE_*}` variables from the environment stored on the server for the org, team or user. Running the deployed agent without one stops with `execute failed: llm_anthropic: apikey is set to ${ROCKETRIDE_ANTHROPIC_KEY}, but no variable named ROCKETRIDE_ANTHROPIC_KEY was found. Add ROCKETRIDE_ANTHROPIC_KEY to the org, team or user environment variables, or enter the key in the node settings.` Store the key at that scope before the first scheduled or manual run. Do not paste it into the `.pipe` file. On a self-hosted engine there are no separate org, team or user stores: the engine reads its own environment. Start it with the key (for Docker, `-e ROCKETRIDE_ANTHROPIC_KEY=...`; see [Run the Engine in Docker](/operate/self-hosting/docker)). On RocketRide Cloud, save it as an org, team or user variable.
 
 For where to run the engine itself, see [Self-hosting](/operate/self-hosting), [Production](/operate/self-hosting/production) and [RocketRide Cloud](/operate/cloud). The same deploy commands apply; the connection pair points at the engine you chose.
 

@@ -51,7 +51,7 @@ npm ls rocketride
 
 How you upgrade depends on how you run it:
 
-- **Docker:** pull the new image, remove the old container and start it again with the same `docker run` command. State lives in the volume. [Run the Engine in Docker](/operate/self-hosting/docker#health-and-upgrades) has the commands and the one-time volume ownership fix for images older than uid 1000.
+- **Docker:** pull the new image, remove the old container and start it again with the same `docker run` command. Task data lives in the volume. Deploy versions, their history and schedules live in the engine's file store at `/home/rocketride/.rocketlib/store` inside the container, not on the `/opt/data` volume, so a recreated container loses them unless that path is also mounted. To keep them, add a second mount to the same command, `-v rocketride-store:/home/rocketride/.rocketlib/store`, or for Compose `- rocketride-store:/home/rocketride/.rocketlib/store` under `volumes:` plus a `rocketride-store:` entry in the top-level `volumes:`. This second mount is not yet tested. [Run the Engine in Docker](/operate/self-hosting/docker#health-and-upgrades) has the commands and the one-time volume ownership fix for images older than uid 1000.
 - **Native download:** extract the new release into a new, empty runtime directory and put its node archive beside it. [Self-hosting](/operate/self-hosting) explains which nodes to carry over.
 - **VS Code extension:** the extension manages its local engine. See [VS Code Extension](/clients/vscode).
 - **RocketRide Cloud:** nothing to upgrade on your side. Upgrade the SDKs and the CLI you use against it.
@@ -60,11 +60,11 @@ After an upgrade, run `curl http://localhost:5565/version` again to confirm the 
 
 ## 5. Re-validate your pipelines
 
-`validate` checks pipeline files against the engine you are connected to, without running them:
+`validate` checks pipeline files against the engine you are connected to, without running them. Use any `.pipe` file you have; section 6 has a complete `agent.pipe`:
 
 ```bash
 export ROCKETRIDE_URI=ws://localhost:5565
-export ROCKETRIDE_APIKEY=rr_local
+export ROCKETRIDE_APIKEY=rr_local   # the key your engine was started with
 rocketride validate agent.pipe
 ```
 
@@ -117,7 +117,7 @@ This example changes the model and the loop cap of an agent, then diffs the work
 }
 ```
 
-Commit it, change the model profile and `max_waves`, and diff against `HEAD`:
+In a new, empty directory, commit it, change the model profile and `max_waves`, and diff against `HEAD`:
 
 ```bash
 git init && git add agent.pipe && git commit -m "agent v1"
@@ -145,7 +145,7 @@ Config
 exit code: 1
 ```
 
-The exit code is `1` when the diff finds a behavior change, `0` when it finds none, and `2` for a usage error or an unreadable file. Add `--markdown` for a table you can paste into a pull request, `--json` for a document a script can read, `--exit-zero` to never fail the shell, and `--include-layout` to count canvas moves too. To compare two files on disk, pass both: `rocketride diff old.pipe new.pipe`.
+The exit code is `1` when the diff finds a behavior change, `0` when it finds none, and `2` for a usage error or an unreadable file. Add `--markdown` for a table you can paste into a pull request, `--json` for a document a script can read, `--exit-zero` to exit `0` on a successful run even when it finds changes (errors still exit `2`), and `--include-layout` to count canvas moves too. To compare two files on disk, pass both: `rocketride diff old.pipe new.pipe`.
 
 The [Pipeline Diff](/clients/python/pipe-diff) page documents every flag, the Python API behind the command, and the GitHub Action that posts the diff on pull requests.
 

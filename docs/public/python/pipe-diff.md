@@ -346,7 +346,7 @@ nothing, so they compose into your own tooling.
 
 | Symptom | Cause / fix |
 | --- | --- |
-| `invalid choice: 'diff'` | The installed `rocketride` predates the subcommand — run `pip install --upgrade rocketride` (needs 1.5.0 or later; see [Upgrade](/operate/upgrading)). |
+| `invalid choice: 'diff'` | The installed `rocketride` predates the subcommand: run `pip install --upgrade rocketride` (needs 1.5.0 or later; see [Upgrade](/operate/upgrading)). |
 | Exits `2` with "Unknown git ref" | `--git` was given a ref this repository does not have. Fetch it first — in CI, check out with enough history (`fetch-depth: 0`) or fetch the base branch explicitly. |
 | Exits `2` with "duplicate component id" | Two components in one file share an `id`. That would silently hide every change to the shadowed node, so it is rejected rather than diffed. |
 | A canvas-only edit exits `0` and prints `Layout: changed` | Working as designed. Pass `--include-layout` to enumerate and count it. |

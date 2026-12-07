@@ -51,7 +51,7 @@ The rest of the pipeline is the agent from the [Upgrade page](/operate/upgrading
 }
 ```
 
-Validate and run it exactly like a hosted agent. With the stand-in server in place of Ollama, this prints the server's reply:
+Validate and run it exactly like a hosted agent: save the script from [Use RocketRide with Claude Code](/guides/claude-code#5-run-the-agent) as `run.py` and change `filepath='agent.pipe'` to `filepath='ollama-agent.pipe'`. With the stand-in server in place of Ollama, this prints the server's reply:
 
 ```bash
 rocketride validate ollama-agent.pipe
@@ -107,6 +107,8 @@ When a configuration is saved, this node validates it with a 1-token request to 
 rocketride diff ollama-agent.pipe llamacpp-agent.pipe
 ```
 
+(The files in this test pointed at the stand-in server on host.docker.internal:11999.)
+
 ```text
 Pipeline diff: 1 node changed
 
@@ -128,7 +130,7 @@ If the engine runs in Docker and the model server runs on the host, `localhost` 
 
 ## Settings that matter for agents
 
-The RocketRide agent does not depend on a server's native tool-calling feature. Each planning step asks the model for a JSON reply, either a list of tool calls or a final answer, and the agent checks it. A reply it cannot use is sent back once with what was wrong; if the second reply is no better, the agent stops planning and writes a best-effort answer (see [`agent_rocketride`](/nodes/agent_rocketride)). So what matters is that the model reliably produces valid JSON:
+The RocketRide agent does not depend on a server's native tool-calling feature. Each planning step asks the model for a JSON reply, either a list of tool calls or a final answer, and the agent checks it. A reply that parses but has the wrong shape is sent back once with what was wrong. If the model call fails, or the reply cannot be read, before the agent has gathered anything, the run answers `LLM error: ...`; after some work it writes a best-effort answer from what it gathered (see [`agent_rocketride`](/nodes/agent_rocketride)). So what matters is that the model reliably produces valid JSON:
 
 - **Temperature.** `llm_ollama` and `llm_openai_api` default to `0`. Keep it. For reasoning models (names containing `qwen3`, `deepseek-r1`, `gpt-oss`, `qwq`, `magistral` or `-thinking`), `llm_ollama` uses `1.0` and `reasoning_effort` `low` unless you set them, so the model finishes with an answer. In the test, the `qwen3-latest` preset sent `temperature: 1.0` and the `qwen2_5-7b` preset sent `0.0`; setting `"temperature": 0.2` in the profile block overrode it.
 - **Context.** Set `modelTotalTokens` to the context your server really runs with. For Ollama the context window is set on the Ollama side (its documentation uses a Modelfile with `PARAMETER num_ctx`), and `llama-server` takes `-c`. The agent puts the tool descriptions, memory summary and notes into every planning prompt, so a small context fills quickly.

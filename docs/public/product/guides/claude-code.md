@@ -88,8 +88,10 @@ async def main():
         token = result['token']
         question = Question()
         question.addQuestion('What does an agent runtime do, in one sentence?')
-        response = await client.chat(token=token, question=question)
-        await client.terminate(token)
+        try:
+            response = await client.chat(token=token, question=question)
+        finally:
+            await client.terminate(token)
     print(response['answers'][0])
 
 
@@ -97,6 +99,8 @@ asyncio.run(main())
 ```
 
 ```bash
+export ROCKETRIDE_URI=ws://localhost:5565
+export ROCKETRIDE_APIKEY=rr_local
 export ROCKETRIDE_ANTHROPIC_KEY=<your Anthropic key>
 python run.py
 ```

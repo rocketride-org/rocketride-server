@@ -12,7 +12,7 @@ The steps were run with the engine image `ghcr.io/rocketride-org/rocketride-engi
 
 ## 1. Run the engine with Docker Compose
 
-Save this as `compose.yaml` next to an `.env` file that holds your provider credentials. Pin a version tag instead of `latest`:
+Save this as `compose.yaml` next to an `.env` file that holds `ROCKETRIDE_APIKEY` (a long random `rr_...` value) and your provider credentials. Pin a version tag instead of `latest`:
 
 ```yaml
 services:
@@ -23,15 +23,17 @@ services:
       - '127.0.0.1:5565:5565'
     volumes:
       - rocketride-data:/opt/data
+      - rocketride-store:/home/rocketride/.rocketlib/store
     env_file: .env
     environment:
-      RR_APIKEY: ${ROCKETRIDE_APIKEY}
-      ROCKETRIDE_APIKEY: ${ROCKETRIDE_APIKEY}
+      RR_APIKEY: ${ROCKETRIDE_APIKEY:?set ROCKETRIDE_APIKEY in .env}
+      ROCKETRIDE_APIKEY: ${ROCKETRIDE_APIKEY:?set ROCKETRIDE_APIKEY in .env}
       ROCKETRIDE_URI: ws://127.0.0.1:5565
     restart: unless-stopped
 
 volumes:
   rocketride-data:
+  rocketride-store:
 ```
 
 ```bash
@@ -53,7 +55,7 @@ curl http://localhost:5565/version
 
 The engine's data volume is `/opt/data`, and it must be writable by uid 1000. Back up that volume and your `.pipe` files.
 
-Keep every `.pipe` file in git. In a test on this image, a deploy version added with `rocketride deploy add` and published with `--deploy-to @me` was gone after `docker compose down` and `docker compose up -d`, even though the `rocketride-data` volume was kept: `rocketride deploy list` answered `No deployments found`. The volume itself was empty. Until you have confirmed otherwise on your engine version, treat the deploy registry as something you re-create from the files in git, and check after a restart. The [Take an agent to production](/guides/ide-to-production#6-deploy-it) guide shows the deploy commands.
+Keep every `.pipe` file in git. In a test on this image, a deploy version added with `rocketride deploy add` and published with `--deploy-to @me` was gone after `docker compose down` and `docker compose up -d`, even though the `rocketride-data` volume was kept: `rocketride deploy list` answered `No deployments found`. The cause: deploy versions, their history and schedules live in the engine's file store at `/home/rocketride/.rocketlib/store` inside the container, not on the `/opt/data` volume, so a recreated container loses them unless that path is also mounted. The `rocketride-store` mount in the Compose file above covers that path; this mount is not yet tested, so check `rocketride deploy list` after a restart. The [Take an agent to production](/guides/ide-to-production#6-deploy-it) guide shows the deploy commands.
 
 ## 4. Models
 
@@ -61,7 +63,7 @@ An agent's model is a node in the pipeline. Hosted providers need their key in t
 
 ## 5. Run and call an agent
 
-With the engine up, run the agent from [the Upgrade page](/operate/upgrading#6-review-what-changed-with-rocketride-diff) from any machine that can reach it:
+With the engine up, run the agent from [the Upgrade page](/operate/upgrading#6-review-what-changed-with-rocketride-diff) on the engine host. From another machine, set `ROCKETRIDE_URI` to the engine's address behind the TLS proxy from step 2 (for example `wss://engine.example.com`):
 
 ```bash
 export ROCKETRIDE_URI=ws://localhost:5565
@@ -69,6 +71,8 @@ export ROCKETRIDE_APIKEY=<the key you set>
 export ROCKETRIDE_ANTHROPIC_KEY=<your Anthropic key>
 rocketride start --pipeline ./agent.pipe
 ```
+
+`start` prints a token and does not send a question. To send it a question, use the script in [Take an Agent to Production](/guides/ide-to-production#3-call-it-from-code), or an MCP client's `send_data` tool.
 
 The SDKs and the MCP server at `http://localhost:5565/mcp` talk to the same engine. A run executes in its own process. A run that crashes stops; it is not resumed or retried for you, so start it again.
 
