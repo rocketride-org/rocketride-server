@@ -640,12 +640,18 @@ class EventMixin(DAPClient):
         The map is emptied before the first request (R403): a restore, retry
         or reconcile answered while the clear is under way finds its key gone
         and follows the clear's ``[]`` with another ``[]``, never with the old
-        types. A key added while the clear is under way is not cleared by it.
+        types. A key added while the clear is under way is not cleared by it,
+        whether or not the clear held it before: when the loop reaches a key
+        that is back in the registry, the add (or a remove after it) sent its
+        own request with the key's set, so the clear skips it. A key re-added
+        and removed again before the loop reaches it is gone, and gets ``[]``.
         """
         self._cancel_monitor_retries()
         keys = list(self._monitor_keys.keys())
         self._monitor_keys.clear()
         for key_str in keys:
+            if key_str in self._monitor_keys:
+                continue
             key = self._monitor_string_to_key(key_str)
             if key is not None:
                 try:

@@ -886,3 +886,21 @@ async def test_round_3_4_an_add_answered_after_a_session_change_does_not_cancel_
     assert 't:tk-refused' in shell._monitor_retries
     shell._cancel_monitor_retries()
     await _settle()
+
+
+@pytest.mark.asyncio
+async def test_n1_a_key_re_added_while_the_clear_is_still_sending_keeps_the_adds_set():
+    key_b = {'token': 'tk-b'}
+    shell = _RetryShell(['hold'])
+    shell._monitor_keys = {'t:tk-refused': {'output': 1}, 't:tk-b': {'output': 1}}
+    # The clear sends the first key's [] and waits; meanwhile the next app adds tk-b, and that lands
+    clear = asyncio.ensure_future(shell.clear_all_monitors())
+    while shell.release is None:
+        await asyncio.sleep(0)
+    await asyncio.wait_for(shell.add_monitor(key_b, ['x']), timeout=2)
+    # The clear finishes: tk-b keeps the add's set on the server and in the registry
+    shell.release.set_result(True)
+    await asyncio.wait_for(clear, timeout=2)
+    await _settle()
+    assert _last_sent_per_key(shell) == {'tk-refused': [], 'tk-b': ['x']}
+    assert shell._monitor_keys == {'t:tk-b': {'x': 1}}

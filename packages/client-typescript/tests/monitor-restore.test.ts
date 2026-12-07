@@ -674,6 +674,45 @@ describe('a refused monitor restore (R403)', () => {
 		expect(lastSentPerKey(second.socket)).toEqual({ 'refused-monitor': [] });
 	});
 
+	it('N1: a key re-added while the clear is still sending keeps the add\'s set: the clear does not follow it with []', async () => {
+		const client = makeClient();
+		await client.addMonitor({ token: 'key-a' }, ['output']);
+		await client.addMonitor({ token: 'key-b' }, ['output']);
+		const login = loginOutcome(client.login('readd-during-clear'));
+		await flushLifecycleMicrotasks();
+		const socket = LifecycleBrowserWebSocket.instances[0];
+		socket.open();
+		await flushLifecycleMicrotasks();
+		socket.respond(lifecycleRequests('auth', socket)[0].message, connectResult('readd-during-clear'));
+		await flushLifecycleMicrotasks(20);
+		const answered = new Set<number>();
+		await answerAll(socket, answered);
+		await expect(login).resolves.toMatchObject({ status: 'resolved' });
+
+		// The clear sends key-a's [] and waits; meanwhile the next app adds key-b, and that lands
+		const clear = client.clearAllMonitors();
+		await flushLifecycleMicrotasks(20);
+		const clearA = lifecycleRequests('rrext_monitor', socket)[2];
+		expect(clearA.message.arguments).toMatchObject({ token: 'key-a', types: [] });
+		const add = client.addMonitor({ token: 'key-b' }, ['x']);
+		await flushLifecycleMicrotasks(20);
+		const addB = lifecycleRequests('rrext_monitor', socket)[3];
+		answered.add(addB.message.seq ?? -1);
+		socket.respond(addB.message, {});
+		await add;
+
+		// The clear finishes: key-b keeps the add's set on the server and in the registry
+		answered.add(clearA.message.seq ?? -1);
+		socket.respond(clearA.message, {});
+		await flushLifecycleMicrotasks(20);
+		await answerAll(socket, answered);
+		await clear;
+		await advance(120_000);
+		expect(lastSentPerKey(socket)).toEqual({ 'key-a': [], 'key-b': ['x'] });
+		const registry = (client as unknown as { _monitorKeys: Map<string, Map<string, number>> })._monitorKeys;
+		expect(Array.from(registry.get('t:key-b')?.keys() ?? [])).toEqual(['x']);
+	});
+
 	it('round 3, 2: a restore refused after an explicit add that was refused too is still retried, and the retry lands', async () => {
 		const debug: string[] = [];
 		const client = makeClient({ onDebugMessage: (message) => debug.push(message) });

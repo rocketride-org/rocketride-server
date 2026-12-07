@@ -39,9 +39,13 @@
  * Declared out of scope, so excluded by construction rather than by loosening
  * the assertion:
  * - EXPLICIT_VS_EXPLICIT ("5"): two explicit requests for one key in flight
- *   together can be finished in either order. No explicit call starts for a
- *   key while another explicit request for it (or a clear) is unanswered. This
- *   also excludes F77 (an add's rollback taking back a later add's count).
+ *   together can be finished in either order. No add or remove starts for a
+ *   key while another explicit request for it (an add, a remove, or the
+ *   clear's [] for it) is unanswered, and a clear's request is answered only
+ *   while no add or remove is in flight, so a clear never reaches a key whose
+ *   add is unanswered. An add or a remove may still come between a clear's
+ *   per-key sends (N1). This also excludes F77 (an add's rollback taking back
+ *   a later add's count).
  * - OPTIMISTIC_RECONCILE ("5"): a reconcile sent while an add is unanswered
  *   carries its types; refusing the add then leaves them on the server. An add
  *   is refused only when no restore, retry or reconcile for its key followed it.
@@ -84,6 +88,7 @@ interface Sent {
 	token?: string;
 	types: string[];
 	explicit: boolean;
+	kind?: 'add' | 'remove' | 'clear';
 	add: boolean;
 	followed: boolean;
 	answered: boolean;
@@ -166,6 +171,7 @@ describe('monitor restore under random interleavings (R403)', () => {
 					token: message.arguments?.token as string | undefined,
 					types: (message.arguments?.types as string[] | undefined) ?? [],
 					explicit: kind !== undefined,
+					kind,
 					add: kind === 'add',
 					followed: false,
 					answered: false,
@@ -185,8 +191,10 @@ describe('monitor restore under random interleavings (R403)', () => {
 		};
 		const socket = (): LifecycleBrowserWebSocket => LifecycleBrowserWebSocket.instances[LifecycleBrowserWebSocket.instances.length - 1];
 		const pending = (): Sent[] => sent.filter((item) => !item.answered);
-		// A deauth is processed only after every request sent before it
-		const releasable = (): Sent[] => pending().filter((item) => item.command !== 'deauth' || !pending().some((other) => other.seq < item.seq));
+		// A deauth is processed only after every request sent before it; a clear's request only while no add or remove is in flight
+		const releasable = (): Sent[] =>
+			pending().filter((item) => (item.command !== 'deauth' || !pending().some((other) => other.seq < item.seq)) && (item.kind !== 'clear' || explicitInFlight.size === 0));
+		const clearPendingFor = (key: string): boolean => pending().some((item) => item.kind === 'clear' && item.token === key);
 		const message = (item: Sent): import('../src/client').DAPMessage => LifecycleBrowserWebSocket.requests.find((entry) => entry.message.seq === item.seq)!.message;
 		const release = (item: Sent, refuse = false, code?: string): void => {
 			item.answered = true;
@@ -249,13 +257,16 @@ describe('monitor restore under random interleavings (R403)', () => {
 			const live = authAnswered && !deauthWindow;
 			const roll = rng();
 			const key = pick(KEYS);
-			if (roll < 0.15 && live && !explicitInFlight.has(key) && !clearInFlight) {
+			if (roll < 0.15 && live && !explicitInFlight.has(key) && !clearPendingFor(key)) {
 				const types = [pick(TYPES)];
 				explicitInFlight.add(key);
 				trace.push(`add ${key} ${JSON.stringify(types)}`);
 				explicitKind = 'add';
-				track(client.addMonitor({ token: key }, types), () => explicitInFlight.delete(key));
-			} else if (roll < 0.22 && live && !explicitInFlight.has(key) && !clearInFlight) {
+				track(
+					client.addMonitor({ token: key }, types).then(() => stopped.delete(`t:${key}`)),
+					() => explicitInFlight.delete(key)
+				);
+			} else if (roll < 0.22 && live && !explicitInFlight.has(key) && !clearPendingFor(key)) {
 				const held = Array.from(internals._monitorKeys.get(`t:${key}`)?.keys() ?? []);
 				if (held.length > 0) {
 					const types = [pick(held)];

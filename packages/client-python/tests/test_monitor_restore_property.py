@@ -38,9 +38,12 @@ the assertion:
 
 - EXPLICIT_VS_EXPLICIT (the class tracked as "5"): two explicit requests for
   one key in flight together can be finished by the server in either order.
-  The generator never starts an explicit call for a key while another
-  explicit request for it (or a clear) is unanswered. This also excludes
-  F77 (an add's rollback taking back a later add's count), which needs two
+  The generator never starts an add or remove for a key while another
+  explicit request for it (an add, a remove, or the clear's [] for it) is
+  unanswered, and answers a clear's request only while no add or remove is
+  in flight, so a clear never reaches a key whose add is unanswered. An add
+  or a remove may still come between a clear's per-key sends (N1). This also
+  excludes F77 (an add's rollback taking back a later add's count), which needs two
   adds in flight together.
 - OPTIMISTIC_RECONCILE (also "5"): a reconcile sent while an add is
   unanswered carries the add's types; if the add is then refused the server
@@ -86,13 +89,14 @@ class _Refusal(Exception):
 class _Request:
     """One request in flight: what was sent, whether it was explicit, and the future its answer settles."""
 
-    def __init__(self, number, command, token, types, explicit, add):
+    def __init__(self, number, command, token, types, explicit, add, kind=None):
         self.number = number
         self.command = command
         self.token = token
         self.types = types
         self.explicit = explicit
         self.add = add
+        self.kind = kind
         self.followed = False
         self.future = asyncio.get_running_loop().create_future()
 
@@ -137,7 +141,7 @@ class _Harness(EventMixin):
         token = kwargs.get('token')
         explicit = _EXPLICIT.get()
         request = _Request(
-            self.sent, command, token, list(kwargs.get('types', [])), explicit is not None, explicit == 'add'
+            self.sent, command, token, list(kwargs.get('types', [])), explicit is not None, explicit == 'add', explicit
         )
         if not request.explicit:
             # OPTIMISTIC_RECONCILE: an unanswered add for this key is now followed by a non-explicit request
@@ -190,20 +194,30 @@ async def _clear(harness):
         # The clear's [] (never refused here, NO_ROLLBACK) resynchronised the keys it was sent for
         harness.stopped.difference_update(cleared)
     finally:
-        harness.explicit_in_flight.clear()
         harness.clear_in_flight = False
 
 
 def _releasable(harness):
-    """The requests whose answer may be released now: a deauth only once every request sent before it is answered."""
+    """The requests whose answer may be released now.
+
+    A deauth only once every request sent before it is answered; a clear's
+    request only while no add or remove is in flight.
+    """
     out = []
     for request in harness.pending:
         if request.command == 'deauth' and any(
             other.number < request.number for other in harness.pending if other is not request
         ):
             continue
+        if request.kind == 'clear' and harness.explicit_in_flight:
+            continue
         out.append(request)
     return out
+
+
+def _clear_pending_for(harness, key):
+    """Whether the clear's [] for this key is unanswered."""
+    return any(request.kind == 'clear' and request.token == key for request in harness.pending)
 
 
 def _release(harness, request, refuse=False, code=None):
@@ -284,12 +298,22 @@ async def _run_case(seed):
         authenticated = harness.server_authenticated and harness._authenticated and harness.deauth_sent is None
         roll = rng.random()
         key = rng.choice(KEYS)
-        if roll < 0.15 and authenticated and key not in harness.explicit_in_flight and not harness.clear_in_flight:
+        if (
+            roll < 0.15
+            and authenticated
+            and key not in harness.explicit_in_flight
+            and not _clear_pending_for(harness, key)
+        ):
             types = [rng.choice(TYPES)]
             harness.explicit_in_flight[key] = 'add'
             harness.trace.append(f'add {key} {types}')
             tasks.append(asyncio.ensure_future(_explicit(harness, 'add', key, types)))
-        elif roll < 0.22 and authenticated and key not in harness.explicit_in_flight and not harness.clear_in_flight:
+        elif (
+            roll < 0.22
+            and authenticated
+            and key not in harness.explicit_in_flight
+            and not _clear_pending_for(harness, key)
+        ):
             held = list(harness._monitor_keys.get(f't:{key}', {}))
             if held:
                 types = [rng.choice(held)]
