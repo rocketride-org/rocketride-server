@@ -26,6 +26,7 @@ import sys
 import types
 
 import pytest
+from rocketlib.testing.credentials import StandInServer
 
 import nodes.core.gcp_auth as gcp_auth
 
@@ -375,16 +376,6 @@ class _CloseFails(_Collections):
         raise OSError('channel already closed')
 
 
-class _Channel:
-    """The node's channel to the proxy: only closed."""
-
-    def __init__(self):
-        self.closed = False
-
-    def close(self):
-        self.closed = True
-
-
 @pytest.fixture
 def node_module(monkeypatch):
     """The node's IGlobal and IInstance modules, with the installer stubbed and logs captured."""
@@ -419,23 +410,23 @@ def _start(monkeypatch, glb, config, failure=None, build=None, opened=None, clie
     Args:
         failure: What the client's collection listing raises, if anything.
         build: What building the client raises, if anything.
-        opened: A list each client and channel the start opens is added to.
+        opened: A list each client the start opens is added to.
         client_class: The client stand-in's class.
     """
     monkeypatch.setattr(glb.IGlobal, 'config', property(lambda self: _View(config)), raising=False)
-    monkeypatch.setattr(glb.IGlobal, 'server', types.SimpleNamespace(credential=lambda: 'the connection'))
+    monkeypatch.setattr(glb.IGlobal, 'server', StandInServer({'firestore': {'serviceAccountKey': _KEY}}))
     # The SDK's module only needs to be there: the client itself is the stand-in
     monkeypatch.setattr(glb, 'firestore', types.SimpleNamespace(Client=None))
     opened = [] if opened is None else opened
 
-    def proxied_client(credential, project, database):
-        assert credential == 'the connection'
+    def keyed_client(fields, project, database):
+        assert fields['serviceAccountKey'] == _KEY
         if build is not None:
             raise build
-        opened.append((client_class(failure, project=project), _Channel()))
+        opened.append(client_class(failure, project=project))
         return opened[-1]
 
-    monkeypatch.setattr(glb, 'proxied_client', proxied_client)
+    monkeypatch.setattr(glb, 'keyed_client', keyed_client)
     node = glb.IGlobal()
     node.beginGlobal()
     return node
@@ -455,15 +446,15 @@ def test_a_refused_key_at_start_names_the_connection_with_the_sdk_error_as_cause
     assert not any(_SECRET in line for line in logs['warning'])
 
 
-def test_a_database_that_does_not_exist_fails_the_start_and_closes_the_channel(node_module, monkeypatch):
+def test_a_database_that_does_not_exist_fails_the_start_and_closes_the_client(node_module, monkeypatch):
     glb, _inst, _logs = node_module
     opened = []
     with pytest.raises(RuntimeError) as raised:
         _start(monkeypatch, glb, _CONFIG, failure=NotFound(_SECRET), opened=opened)
     assert str(raised.value) == f'Firestore: {_NOT_FOUND}'
-    # The node will not run: its client and its channel to the proxy are not left open
-    [(client, channel)] = opened
-    assert client.closed and channel.closed
+    # The node will not run: its client is not left open
+    [client] = opened
+    assert client.closed
 
 
 def test_a_refused_sign_in_fails_the_start_naming_the_connection_and_clock(node_module, monkeypatch):
@@ -474,9 +465,9 @@ def test_a_refused_sign_in_fails_the_start_naming_the_connection_and_clock(node_
         _start(monkeypatch, glb, _CONFIG, failure=failure, opened=opened)
     assert str(raised.value) == _SIGN_IN_REFUSED
     assert raised.value.__cause__ is failure
-    # The node will not run: its client and its channel to the proxy are not left open
-    [(client, channel)] = opened
-    assert client.closed and channel.closed
+    # The node will not run: its client is not left open
+    [client] = opened
+    assert client.closed
 
 
 def test_a_refused_sign_in_beneath_a_retry_timeout_fails_the_start(node_module, monkeypatch):
@@ -485,21 +476,6 @@ def test_a_refused_sign_in_beneath_a_retry_timeout_fails_the_start(node_module, 
     with pytest.raises(RuntimeError) as raised:
         _start(monkeypatch, glb, _CONFIG, failure=failure)
     assert str(raised.value) == _SIGN_IN_REFUSED
-    assert raised.value.__cause__ is failure
-
-
-@pytest.mark.parametrize(
-    ('code', 'said'),
-    [('invalid_grant', _SIGN_IN_REFUSED), ('invalid_client', _KEY_REFUSED), ('unauthorized_client', _KEY_REFUSED)],
-)
-def test_the_proxys_refused_token_trade_fails_the_start_by_googles_code(node_module, monkeypatch, code, said):
-    # The proxy answers a token trade Google refused as UNAUTHENTICATED, Google's code in its text: invalid_grant
-    # names the server's clock too, as it does on the SDK's own path; any other refusal is the key's alone
-    glb, _inst, _logs = node_module
-    failure = Unauthenticated(_RELAY_REFUSED.format(code))
-    with pytest.raises(RuntimeError) as raised:
-        _start(monkeypatch, glb, _CONFIG, failure=failure)
-    assert str(raised.value) == said
     assert raised.value.__cause__ is failure
 
 
@@ -520,14 +496,14 @@ def test_a_refused_client_through_grpc_fails_the_start_without_naming_invalid_gr
     ],
     ids=['key refused', 'not found', 'sign-in refused beneath a retry'],
 )
-def test_a_start_that_fails_closes_the_client_and_channel_it_opened(node_module, monkeypatch, failure):
-    # The engine calls no endGlobal for a start that fails, so beginGlobal closes the client and its channel itself
+def test_a_start_that_fails_closes_the_client_it_opened(node_module, monkeypatch, failure):
+    # The engine calls no endGlobal for a start that fails, so beginGlobal closes the client itself
     glb, _inst, _logs = node_module
     opened = []
     with pytest.raises(RuntimeError):
         _start(monkeypatch, glb, _CONFIG, failure=failure, opened=opened)
-    [(client, channel)] = opened
-    assert client.closed and channel.closed
+    [client] = opened
+    assert client.closed
 
 
 def test_a_close_that_fails_still_raises_the_start_sentence(node_module, monkeypatch):
@@ -539,18 +515,15 @@ def test_a_close_that_fails_still_raises_the_start_sentence(node_module, monkeyp
     assert str(raised.value) == _KEY_REFUSED
     assert raised.value.__cause__ is failure
     assert 'db_firestore: closing the client failed: OSError' in logs['debug']
-    # The client's failed close does not leave the channel to the proxy open
-    [(_client, channel)] = opened
-    assert channel.closed
 
 
 def test_a_listing_refused_by_iam_only_warns_and_the_node_starts(node_module, monkeypatch):
     glb, _inst, logs = node_module
     opened = []
     node = _start(monkeypatch, glb, _CONFIG, failure=PermissionDenied(_SECRET), opened=opened)
-    [(client, channel)] = opened
-    assert node.client is client and node.channel is channel
-    assert not client.closed and not channel.closed
+    [client] = opened
+    assert node.client is client
+    assert not client.closed
     assert logs['warning'] == [
         'Firestore: listing collections at start failed (permission denied); continuing, the document tools may still work'
     ]

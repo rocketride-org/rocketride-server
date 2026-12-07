@@ -26,10 +26,9 @@ Firestore save-time validation.
 The engine imports this module alone in CONFIG mode: the schema check is the
 resolver (``self.config``), then the checks that need no Google service: a
 collection is recommended, and the node names its project. Nothing here leaves
-the process (R418). The node holds no key: its Firestore connection's service
-account key is checked when the connection is saved (the proxy's
-``google-service-account-datastore`` flow), and a run whose node has no
-connection is refused at start, naming the node.
+the process (R418). The node holds no key: it fetches its Firestore
+connection's service account key when the pipeline starts, and a run whose
+node has no connection is refused at start, naming the node.
 """
 
 from rocketlib import IValidatorBase, warning

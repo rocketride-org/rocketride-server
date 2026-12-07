@@ -26,37 +26,22 @@
 """
 Firestore node - global (shared) state.
 
-The node holds no key. It reaches Firestore through a Firestore connection
-(the ``firestore`` type): a Google Cloud service account's key, kept in the
-keyring. The egress proxy's gRPC listener trades the key for a short-lived
-token (the Datastore scope) and writes it into each call's ``authorization``
-metadata; neither the key nor the token reaches the engine.
+The node holds no key of its own. It reaches Firestore with a Firestore
+connection (the ``firestore`` type): a Google Cloud service account's key,
+kept in the keyring, which the node fetches when the pipeline starts and signs
+in with (the Datastore scope), as it once did with its own key.
 
-The client is google-cloud-firestore, as before, with every call it made:
-the start's collection listing (``ListCollectionIds``), a document written
-or added (``Commit``) and a document read (``BatchGetDocuments``). It is built
-anonymous, on the node's own project and database, and its API runs on a
-channel to the proxy's gRPC listener (:func:`ai.egress.grpc_sdk.grpc_channel`,
-which adds the connection's label and the engine's token to every call and
-never follows the environment's proxies). The SDK has no public way to take a
-channel: given an endpoint it opens a TLS channel of its own, which the
-listener (cleartext HTTP/2 on loopback) cannot answer, so the node hands the
-client its API built on that channel, as the SDK itself does for its emulator
-(google/cloud/firestore_v1/base_client.py:169-194 in 2.34.1, the pinned
-version).
+``FIRESTORE_EMULATOR_HOST`` does not reroute the node: the SDK reads it as
+the client is built, and the node takes the client off it and says so at start.
 
-``FIRESTORE_EMULATOR_HOST`` no longer reroutes the node: the SDK reads it as
-the client is built, and the node takes the client off it, says so at start,
-and sends every call to the proxy.
-
-The project is the node's ``projectId``: the node no longer holds the key file
-it was once read from when the field was blank.
+The project is the node's ``projectId``.
 """
 
 from __future__ import annotations
 
+import json
 import os
-from typing import Any, Optional, Tuple
+from typing import Any, Mapping, Optional
 
 from rocketlib import IGlobalBase, debug, warning
 
@@ -84,12 +69,12 @@ TITLE = 'Firestore'
 #: What a NotFound from Firestore means: the documents tools never raise it for a missing document.
 NOT_FOUND = "the database does not exist: check the node's Database ID and Project ID"
 
-#: A key Google refused (at the proxy's token trade, or a token on a call): the connection's to fix.
+#: A key Google refused: the connection's to fix.
 KEY_REFUSED = (
     f'{TITLE}: Google refused the service account key: check the connection chosen for this node in Agent Connections'
 )
 
-#: Google's invalid_grant at the proxy's token trade: a bad key, or an assertion dated wrong by the server's clock.
+#: Google's invalid_grant: a bad key, or an assertion dated wrong by the server's clock.
 SIGN_IN_REFUSED = (
     f"{TITLE}: Google refused the service account's sign-in (invalid_grant): check the key of the connection "
     "chosen for this node in Agent Connections, and that the RocketRide server's clock is right"
@@ -103,16 +88,12 @@ EMULATOR_VARIABLE = 'FIRESTORE_EMULATOR_HOST'
 
 #: The start's warning when it is set: named, its address not printed.
 EMULATOR_IGNORED = (
-    f"{EMULATOR_VARIABLE} is set in this engine's environment: it no longer reroutes {TITLE}, "
-    'which reaches Firestore only through the connection chosen for it (Settings > Agent Connections)'
+    f"{EMULATOR_VARIABLE} is set in this engine's environment: it does not reroute {TITLE}, "
+    'which reaches Firestore with the connection chosen for it (Settings > Agent Connections)'
 )
 
-#: The SDK's own channel options (base_client.py:80-87): keepalive, and no cap on a message's size.
-CHANNEL_OPTIONS = (
-    ('grpc.keepalive_time_ms', 30000),
-    ('grpc.max_send_message_length', -1),
-    ('grpc.max_receive_message_length', -1),
-)
+#: The scope the service account signs in with.
+_FIRESTORE_SCOPES = ['https://www.googleapis.com/auth/datastore']
 
 #: A failure of the start's collection listing that no narrower IAM role explains: the node cannot work.
 _FATAL_AT_START = ('key refused', 'sign-in refused', 'no credentials', 'not found')
@@ -124,7 +105,7 @@ def say(error: BaseException) -> str:
 
     A refused key or sign-in is the connection's: the node holds no key.
     Every other cause keeps the shared sentence (see ``google_errors``):
-    could not reach Google, permission denied (with Google's or the proxy's
+    could not reach Google, permission denied (with Google's
     words), a database that does not exist, a rate limit, Google's 4xx
     message.
 
@@ -135,10 +116,10 @@ def say(error: BaseException) -> str:
         The sentence; never a host, key or value, nor the SDK's text but a 4xx's sanitized message.
     """
     kind = classify(error)
-    # invalid_grant names the server's clock as well as the key: the proxy signs the assertion with it
+    # invalid_grant names the server's clock as well as the key: the engine signs the assertion with it
     if kind == 'sign-in refused':
         return SIGN_IN_REFUSED
-    # 'no credentials' cannot come from an anonymous client; were it ever raised, it is the connection's too
+    # 'no credentials' is the connection's too
     if kind in ('key refused', 'no credentials'):
         return KEY_REFUSED
     return sentence(TITLE, error, NOT_FOUND)
@@ -150,7 +131,7 @@ def logged(error: BaseException) -> str:
 
     The SDK's text can carry a URL, a host or a key (a token in an
     ``authorization`` echo, a key file's body in a parse error), so the log
-    holds it as the egress sanitizer leaves it
+    holds it as the provider-message sanitizer leaves it
     (``ai.common.egress_chat.sanitize_provider_message``), never raw.
 
     Args:
@@ -177,64 +158,41 @@ def project_of(config: Any) -> Optional[str]:
     return text or None
 
 
-def proxied_client(credential: Any, project: str, database: str) -> Tuple[Any, Any]:
+def keyed_client(fields: Mapping[str, Any], project: str, database: str) -> Any:
     """
-    A Firestore client on one project and database whose every call goes to the egress proxy's gRPC listener.
+    A Firestore client on one project and database, signed in with the connection's service account key.
 
     Args:
-        credential: The node's connection at the proxy (``self.server.credential()``).
+        fields: The connection's fields (``serviceAccountKey``: the key file's JSON).
         project: The project id.
         database: The database id.
 
     Returns:
-        ``(client, channel)``: the channel is the node's to close (the client's
-        own ``close`` leaves a gRPC channel open).
-
-    Raises:
-        EgressConfigError: The credential names no gRPC listener.
+        The client.
     """
-    # deferred: engine-path imports
-    from google.auth.credentials import AnonymousCredentials
-    from google.cloud.firestore_v1.services.firestore import FirestoreClient
-    from google.cloud.firestore_v1.services.firestore.transports.grpc import FirestoreGrpcTransport
+    # deferred: engine-path import
+    from google.oauth2 import service_account
 
-    from ai.egress.grpc_sdk import grpc_address, grpc_channel
+    info = json.loads(fields['serviceAccountKey'])
+    credentials = service_account.Credentials.from_service_account_info(info, scopes=_FIRESTORE_SCOPES)
+    client = firestore.Client(project=project, credentials=credentials, database=database)
 
-    # Step 1: a channel to the listener that carries the label and the engine's token on every call
-    channel = grpc_channel(credential, options=CHANNEL_OPTIONS)
-    try:
-        # Step 2: the client, anonymous: no key and no token of its own, and
-        # with a project given it looks nothing up (no default credentials, no
-        # project from the environment)
-        client = firestore.Client(project=project, credentials=AnonymousCredentials(), database=database)
-
-        # Step 3: off the emulator, which the SDK read from the environment as it
-        # was built: its channel and its "Bearer owner" metadata are never used
-        if client._emulator_host is not None:
-            warning(EMULATOR_IGNORED)
-            client._emulator_host = None
-
-        # Step 4: its API on the channel, as the SDK builds it for its emulator: a
-        # transport given a channel ignores credentials and builds no channel
-        transport = FirestoreGrpcTransport(host=grpc_address(credential), channel=channel)
-        client._transport = transport
-        client._firestore_api_internal = FirestoreClient(transport=transport)
-    except BaseException:
-        channel.close()
-        raise
-    return client, channel
+    # Off the emulator, which the SDK read from the environment as it was built
+    if client._emulator_host is not None:
+        warning(EMULATOR_IGNORED)
+        client._emulator_host = None
+    return client
 
 
 class IGlobal(IGlobalBase):
     """Global state for Firestore node."""
 
     client: firestore.Client | None = None
-    channel: Any = None
     database: str = '(default)'
 
     def beginGlobal(self) -> None:
         """
-        Open the Firestore client on the node's connection at the egress proxy.
+        Fetch the node's Firestore connection and open the client with its key.
 
         The resolver applied the database default. The collection is a
         per-call parameter: the tools read it from the instance's settings
@@ -247,11 +205,9 @@ class IGlobal(IGlobalBase):
 
         Raises:
             ImportError: google-cloud-firestore is not installed.
-            GatewayError: This engine has no egress proxy, or the node has no connection.
             RuntimeError: The node names no project, the client could not be
                 opened, or the collection listing found a refused key or
-                sign-in or no such database (the client and its channel are
-                closed first).
+                sign-in or no such database (the client is closed first).
         """
         if firestore is None:
             raise ImportError('google-cloud-firestore is not installed.')
@@ -264,10 +220,10 @@ class IGlobal(IGlobalBase):
         if project is None:
             raise RuntimeError(NO_PROJECT)
 
-        # Step 2: the connection at the proxy, and the client on it
-        credential = self.server.credential()
+        # Step 2: the connection's key, and the client on it
+        fields = self.server.credentials('firestore').fields
         try:
-            self.client, self.channel = proxied_client(credential, project, self.database)
+            self.client = keyed_client(fields, project, self.database)
         except Exception as e:
             debug(f'db_firestore: client failed: {logged(e)}')
             raise RuntimeError(say(e)) from e
@@ -282,8 +238,8 @@ class IGlobal(IGlobalBase):
         except Exception as e:
             debug(f'db_firestore: collection listing failed: {logged(e)}')
             if classify(e) in _FATAL_AT_START:
-                # The engine calls no endGlobal for a start that fails, so the client and its channel to the
-                # proxy are closed here; a failed close only logs, so the person still sees why the start failed
+                # The engine calls no endGlobal for a start that fails, so the client is closed here; a failed
+                # close only logs, so the person still sees why the start failed
                 try:
                     self.endGlobal()
                 except Exception as close_error:
@@ -295,12 +251,7 @@ class IGlobal(IGlobalBase):
             )
 
     def endGlobal(self) -> None:
-        """Close the Firestore client and its channel to the proxy, each let go first: a failed close leaves none."""
+        """Close the Firestore client; it is let go first, so a close that raises leaves none behind."""
         client, self.client = self.client, None
-        channel, self.channel = self.channel, None
-        try:
-            if client is not None:
-                client.close()
-        finally:
-            if channel is not None:
-                channel.close()
+        if client is not None:
+            client.close()
