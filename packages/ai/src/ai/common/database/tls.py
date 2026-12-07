@@ -23,7 +23,7 @@ import tempfile
 
 from typing import Any, Callable, Dict, Mapping
 
-__all__ = ['pem_file', 'libpq_connect_args']
+__all__ = ['pem_file', 'libpq_hosts', 'libpq_connect_args']
 
 
 def pem_file(pem: str, prefix: str = 'rr-pg-') -> str:
@@ -61,6 +61,43 @@ def _libpq_reads_system_roots() -> bool:
     except ImportError:
         return False
     return getattr(psycopg2, '__libpq_version__', 0) >= 160000
+
+
+def libpq_hosts(host: str, port: Any) -> Dict[str, str]:
+    """
+    A connection's host field as libpq takes it: its hosts in one list, their ports in another.
+
+    The field holds up to eight hosts, comma-separated, each with its own
+    ``:port`` where it differs from the connection's Port, and an IPv6
+    address in brackets. libpq reads a port only from its own ``port``
+    keyword, which takes a list of the same length, so a host carrying one is
+    split here; without this, ``db2.example.com:5433`` is looked up as a host
+    name and the connection fails.
+
+    Args:
+        host: The connection's ``host`` field.
+        port: The connection's ``port`` field, used for every host naming none.
+
+    Returns:
+        ``{'host': ..., 'port': ...}``, both comma-separated, for psycopg2 or
+        a SQLAlchemy URL's query.
+    """
+    hosts, ports = [], []
+    for entry in str(host or '').split(','):
+        entry = entry.strip()
+        if not entry:
+            continue
+        if entry.startswith('['):
+            # An IPv6 address, bracketed so its own colons are not read as a port
+            address, _, rest = entry.partition(']')
+            name, own = address[1:], rest.lstrip(':')
+        elif entry.count(':') == 1:
+            name, _, own = entry.partition(':')
+        else:
+            name, own = entry, ''
+        hosts.append(name)
+        ports.append(own or str(port or ''))
+    return {'host': ','.join(hosts), 'port': ','.join(ports)}
 
 
 def libpq_connect_args(fields: Mapping[str, Any], write_pem: Callable[[str], str]) -> Dict[str, Any]:

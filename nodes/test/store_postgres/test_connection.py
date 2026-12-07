@@ -189,17 +189,27 @@ def test_a_session_is_opened_with_the_connections_own_fields():
         session = iglobal.client.connect()
 
         sent = psycopg2.connect.call_args.kwargs
-        assert (sent['host'], sent['port'], sent['user'], sent['password']) == (
-            FIELDS['host'],
-            FIELDS['port'],
-            FIELDS['user'],
-            FIELDS['password'],
-        )
+        # The host and the port go as the lists libpq takes, one entry each for this connection
+        assert (sent['host'], sent['port']) == (FIELDS['host'], str(FIELDS['port']))
+        assert (sent['user'], sent['password']) == (FIELDS['user'], FIELDS['password'])
         assert sent['sslmode'] == 'verify-full'
         assert sent['dbname'] == 'sales'
         # Reads hold no transaction between calls, and the vector type is registered on the session
         assert session.autocommit is True
         register_vector.assert_called_once_with(session)
+
+
+def test_a_connection_naming_several_hosts_opens_on_the_lists_libpq_takes():
+    """The field allows up to eight hosts, each with its own port: libpq reads the ports from its own keyword."""
+    fields = {**FIELDS, 'host': 'db1.example,db2.example:5433'}
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        iglobal, psycopg2, _register, _driver = _begun(monkeypatch, fields=fields)
+
+        iglobal.client.connect()
+
+        sent = psycopg2.connect.call_args.kwargs
+        assert sent['host'] == 'db1.example,db2.example'
+        assert sent['port'] == '5432,5433'
 
 
 def test_a_connection_naming_no_tls_mode_prefers_tls():

@@ -19,7 +19,7 @@ import stat
 import pytest
 
 from ai.common.database import tls
-from ai.common.database.tls import libpq_connect_args, pem_file
+from ai.common.database.tls import libpq_connect_args, libpq_hosts, pem_file
 
 #: A certificate as a connection holds it: PEM text, not a path.
 A_PEM = '-----BEGIN CERTIFICATE-----\nMIIBmTCCAUOgAwIBAgIUP\n-----END CERTIFICATE-----\n'
@@ -152,6 +152,40 @@ def test_the_session_fields_are_passed_as_libpq_names_them():
     assert args['sslpassword'] == 'the-key-password'
     assert args['options'] == '-c statement_timeout=5s'
     assert args['target_session_attrs'] == 'read-write'
+
+
+# =============================================================================
+# Where a connection's hosts go
+# =============================================================================
+
+
+def test_one_host_takes_the_connections_port():
+    assert libpq_hosts('db.example.com', 5432) == {'host': 'db.example.com', 'port': '5432'}
+
+
+def test_a_host_carrying_its_own_port_keeps_it():
+    """A port is read only from libpq's own keyword: a host written with one would be looked up whole."""
+    assert libpq_hosts('db2.example.com:5433', 5432) == {'host': 'db2.example.com', 'port': '5433'}
+
+
+def test_a_list_of_hosts_becomes_two_lists_of_the_same_length():
+    """They are tried in order, each paired with the port at the same position."""
+    assert libpq_hosts('db1.example.com,db2.example.com:5433,db3.example.com', 5432) == {
+        'host': 'db1.example.com,db2.example.com,db3.example.com',
+        'port': '5432,5433,5432',
+    }
+
+
+def test_a_bracketed_ipv6_address_keeps_its_own_colons():
+    """The brackets are what tell a port from the address's own colons; libpq takes the address without them."""
+    assert libpq_hosts('[2001:db8::1]:5433,[::1]', 5432) == {'host': '2001:db8::1,::1', 'port': '5433,5432'}
+
+
+def test_spaces_and_empty_entries_in_the_list_are_dropped():
+    assert libpq_hosts(' db1.example.com , , db2.example.com ', 5432) == {
+        'host': 'db1.example.com,db2.example.com',
+        'port': '5432,5432',
+    }
 
 
 def test_an_empty_field_is_not_sent_at_all():
