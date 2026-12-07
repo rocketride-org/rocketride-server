@@ -60,7 +60,7 @@ import { AppToolkit } from './appTools';
 import { AppUseToolkit, USE_APP_TOOL } from './appUse';
 import { AskUserToolkit } from './askUser';
 import { isJsonObject, redactText, requireClient, type ChoiceFn, type JsonObject } from './common';
-import { AGENT_ORIGIN, agentMarkedUnder, FilesystemTools, markAgentPath } from './filesystem';
+import { AGENT_ORIGIN, agentMarkedUnder, FilesystemTools, markAgentPath, markBuildWrite, onBootCard } from './filesystem';
 import { InventoryToolkit } from './inventory';
 import { validateNote, validateSaved } from './pipelineValidate';
 import { RocketRideClientToolkit, RunLedger } from './rocketrideClient';
@@ -3174,4 +3174,42 @@ test("with the appUse grant, an app stays the agent's after the user saves over 
 		"the grant does not cover the agent's code under the user's save"
 	);
 	assert.equal(page.uses.length, 0, 'the declined boot reached no page');
+});
+
+test("deleting a lock file the build wrote after the boot approval asks again, though the approval's stamp never listed it; asked again, the folder then holds", async () => {
+	const vfs = new MemoryWorkspace(DAYBOOK);
+	const asked = fakeAsk(['approve', 'approve']);
+	const approvals = new Approvals({ client: () => null, vfs, ask: asked.ask, signal: new AbortController().signal });
+	const confirm = (): Promise<void> => approvals.confirmBoot('check_app', 'daybook', 'apps/daybook-ui');
+	const lock = 'apps/daybook-ui/rr-lock.json';
+	await confirm();
+	assert.equal(asked.cards.length, 1);
+	// step: right after the approval the build writes the lock file it settled, and records the write as its own
+	await vfs.write(lock, '{}\n', 'build');
+	markBuildWrite(vfs, lock, { from: 0, to: vfs.version(lock), created: true });
+	await confirm();
+	assert.equal(asked.cards.length, 1, "the build's own write asks nothing");
+	await vfs.delete(lock, AGENT_ORIGIN);
+	await confirm();
+	assert.equal(asked.cards.length, 2, 'the delete asks again');
+	await confirm();
+	assert.equal(asked.cards.length, 2, 'once asked again, the folder holds');
+});
+
+test('a switch to Auto while a boot card is being prepared shows no card: the boot goes through as Auto lets it', async () => {
+	const vfs = new MemoryWorkspace(DAYBOOK);
+	let mode: ApprovalPrefs['mode'] = 'ask';
+	const settings: ApprovalSettings = { read: () => ({ mode, grants: grantsFrom(() => false) }), subscribe: () => () => undefined, grant: () => undefined };
+	const asked = fakeAsk(['deny']);
+	const approvals = new Approvals({ client: () => null, vfs, ask: asked.ask, settings, signal: new AbortController().signal });
+	// step: the user switches to Auto while the card's build resolves what it will read
+	const off = onBootCard(vfs, 'apps/daybook-ui', async () => {
+		mode = 'auto';
+	});
+	try {
+		await approvals.confirmBoot('check_app', 'daybook', 'apps/daybook-ui');
+	} finally {
+		off();
+	}
+	assert.deepEqual(asked.cards, [], 'no card was shown');
 });

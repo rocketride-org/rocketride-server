@@ -144,6 +144,18 @@ export function markBuildWrite(vfs: IWorkspaceFileSystem, path: string, write: B
 }
 
 /**
+ * Every path a build wrote (markBuildWrite) under a folder, spelled as recorded, whether or not the view
+ * still lists it: an approval stamps and checks them too, so deleting such a file is seen as a change.
+ *
+ * @param folder - The app folder's workspace path (apps/<folder>).
+ */
+export function buildWritesUnder(vfs: IWorkspaceFileSystem, folder: string): string[] {
+	const root = buildWritePath(folder);
+	const writes = buildWrites.get(vfs);
+	return root && writes ? [...writes.keys()].filter((path) => path.startsWith(`${root}/`)) : [];
+}
+
+/**
  * Whether a path's move from `stamped` to `now` is exactly the build write markBuildWrite recorded: the
  * path, spelled exactly, is at that write's version, and the stamp held the version the write was made
  * against. A stamp that did not list the path matches only a write that made the file. Any other version,

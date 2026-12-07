@@ -51,7 +51,7 @@ import { grantsFrom, type ApprovalPrefs, type ApprovalSettings, type Grant } fro
 import { RefusedError, type ToolAct, type UserTime } from '../tools';
 import type { RunRecord } from '../turn';
 import { brief, isJsonObject, messageOf, requireClient, type ClientGetter } from './common';
-import { AGENT_ORIGIN, agentMarkedUnder, beforeBootCard, isBuildWrite, markAgentPath } from './filesystem';
+import { AGENT_ORIGIN, agentMarkedUnder, beforeBootCard, buildWritesUnder, isBuildWrite, markAgentPath } from './filesystem';
 import { readApps } from './inventory';
 import { byToken, restartTarget, type RunOwnership, type RunTarget } from './rocketrideClient';
 
@@ -648,11 +648,14 @@ function agentTouched(vfs: IWorkspaceFileSystem, folder: string): boolean {
 	return agentMarkedUnder(vfs, folder) || pathsUnder(vfs, folder).some((path) => vfs.lastWriter(path) === AGENT_ORIGIN);
 }
 
-/** A folder's fingerprint when its code was let run: each listed path's version. */
+/**
+ * A folder's fingerprint when its code was let run: each listed path's version, and each path a build wrote
+ * under it (buildWritesUnder) listed or not, so a build-written file deleted since is still seen to move.
+ */
 type FolderStamp = ReadonlyMap<string, number>;
 
 function folderStamp(vfs: IWorkspaceFileSystem, folder: string): FolderStamp {
-	return new Map(pathsUnder(vfs, folder).map((path) => [path, vfs.version(path)]));
+	return new Map([...pathsUnder(vfs, folder), ...buildWritesUnder(vfs, folder)].map((path) => [path, vfs.version(path)]));
 }
 
 /**
@@ -661,10 +664,12 @@ function folderStamp(vfs: IWorkspaceFileSystem, folder: string): FolderStamp {
  * above it, and a deleted path keeps its count. The last writer can't decide it: an agent edit that the
  * user then saves over leaves the user as the last writer with the agent's change still in the file.
  * One move is part of what was approved and does not count: the write the build made right after the
- * approval (isBuildWrite, the dependency versions it settled), as long as the path is still at it.
+ * approval (isBuildWrite, the dependency versions it settled), as long as the path is still at it. A path a
+ * build wrote counts even once it is gone from the listing (buildWritesUnder): deleting a lock file the build
+ * made after the approval moves its version, and asks again.
  */
 function changedSince(vfs: IWorkspaceFileSystem, folder: string, stamp: FolderStamp): boolean {
-	const paths = new Set([...stamp.keys(), ...pathsUnder(vfs, folder)]);
+	const paths = new Set([...stamp.keys(), ...pathsUnder(vfs, folder), ...buildWritesUnder(vfs, folder)]);
 	for (const path of paths) {
 		const now = vfs.version(path);
 		const stamped = stamp.get(path);
@@ -995,6 +1000,9 @@ export class Approvals {
 		if (typeof bootFolder === 'string') {
 			await capped(async () => (await beforeBootCard(this.o.vfs, bootFolder), true), true, this.o.signal, BOOT_CARD_PREPARE_MS);
 			if (this.o.signal.aborted) throw new Error(notAnswered(card.title));
+			// step: the settings may have changed while it prepared (a switch to Auto, or the grant turned on): no card then
+			const prepared = unasked();
+			if (prepared) return prepared;
 		}
 
 		// without settings an Always click would save nothing; on a run this conversation did not start the grant would not cover the next one
