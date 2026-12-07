@@ -92,8 +92,8 @@ elided):
        "config": {
 -        "profile": "openai-4o",
 -        "openai-4o": {},
-+        "profile": "claude",
-+        "claude": {},
++        "profile": "claude-sonnet-4-6",
++        "claude-sonnet-4-6": {},
          "parameters": {}
        },
 

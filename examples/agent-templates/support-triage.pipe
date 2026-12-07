@@ -1,0 +1,130 @@
+{
+	"components": [
+		{
+			"id": "chat_1",
+			"provider": "chat",
+			"config": {
+				"hideForm": true,
+				"mode": "Source",
+				"parameters": {},
+				"type": "chat"
+			}
+		},
+		{
+			"id": "manager_1",
+			"provider": "agent_rocketride",
+			"config": {
+				"instructions": [
+					"You are a support triage manager. For every ticket, choose exactly one specialist: billing_1 for charges, refunds, invoices and plans; technical_1 for errors, bugs, outages and how-to problems.",
+					"Call that specialist's run_agent tool with the full ticket text as the query. Do not answer the ticket yourself.",
+					"Reply in this format: 'Routed to: billing' or 'Routed to: technical' on the first line, then the specialist's reply."
+				],
+				"max_waves": 8,
+				"parameters": {}
+			},
+			"input": [
+				{
+					"lane": "questions",
+					"from": "chat_1"
+				}
+			]
+		},
+		{
+			"id": "billing_1",
+			"provider": "agent_rocketride",
+			"config": {
+				"instructions": [
+					"You are a billing support specialist. Reply to the ticket in at most four sentences: acknowledge the problem, say what you will check on the account, and what the customer can expect next. Do not invent amounts or dates."
+				],
+				"max_waves": 8,
+				"parameters": {},
+				"agent_description": "Billing specialist. Handles charges, double charges, refunds, invoices and plan changes."
+			},
+			"control": [
+				{
+					"classType": "tool",
+					"from": "manager_1"
+				}
+			]
+		},
+		{
+			"id": "technical_1",
+			"provider": "agent_rocketride",
+			"config": {
+				"instructions": [
+					"You are a technical support specialist. Reply to the ticket in at most four sentences: name the likely cause, give one or two concrete steps to try, and say what information to send if that does not work."
+				],
+				"max_waves": 8,
+				"parameters": {},
+				"agent_description": "Technical specialist. Handles errors, bugs, outages, crashes and setup or how-to problems."
+			},
+			"control": [
+				{
+					"classType": "tool",
+					"from": "manager_1"
+				}
+			]
+		},
+		{
+			"id": "llm_1",
+			"provider": "llm_anthropic",
+			"config": {
+				"profile": "claude-haiku-4-5",
+				"claude-haiku-4-5": {
+					"apikey": "${ROCKETRIDE_ANTHROPIC_KEY}"
+				},
+				"parameters": {}
+			},
+			"control": [
+				{
+					"classType": "llm",
+					"from": "manager_1"
+				},
+				{
+					"classType": "llm",
+					"from": "billing_1"
+				},
+				{
+					"classType": "llm",
+					"from": "technical_1"
+				}
+			]
+		},
+		{
+			"id": "memory_1",
+			"provider": "memory_internal",
+			"config": {
+				"type": "memory_internal"
+			},
+			"control": [
+				{
+					"classType": "memory",
+					"from": "manager_1"
+				},
+				{
+					"classType": "memory",
+					"from": "billing_1"
+				},
+				{
+					"classType": "memory",
+					"from": "technical_1"
+				}
+			]
+		},
+		{
+			"id": "response_answers_1",
+			"provider": "response_answers",
+			"config": {
+				"laneName": "answers"
+			},
+			"input": [
+				{
+					"lane": "answers",
+					"from": "manager_1"
+				}
+			]
+		}
+	],
+	"project_id": "template-support-triage",
+	"version": 1
+}
