@@ -30,27 +30,25 @@ from ai.common.store import StoreGlobalBase
 
 
 class IGlobal(StoreGlobalBase):
-    """
-    Global interface for the Milvus node.
-
-    The node holds no address and no key: its service declares a ``milvus``
-    credential, so the server resolves the connection its caller's levels
-    chose, and each store reaches Milvus or Zilliz Cloud through the egress
-    proxy's gRPC listener, which writes the connection's key into each call.
-    """
+    """The Milvus client of one caller, built from the node's ``milvus`` connection, and the stores on it."""
 
     serverName: str = 'milvus'
 
+    CREDENTIAL_TYPE = 'milvus'
+
+    def _build_client(self, creds: Any) -> Any:
+        """Build the Milvus client from the connection's URL and its token if it has one."""
+        from .milvus import DEFAULT_TIMEOUT, MilvusClient, connect_failure
+
+        token = str(creds.fields.get('apikey') or '')
+        try:
+            return MilvusClient(uri=creds.fields['url'], token=token, timeout=DEFAULT_TIMEOUT)
+        except Exception as e:
+            # Not chained: pymilvus's own error can quote the connection settings, its token among them
+            raise Exception(connect_failure(e, token)) from None
+
     def _open_store(self, logical_type: str, config: Mapping, bag: Dict[str, Any], client: Any = None):
-        """
-        Return the driver's Store on the node's connection, imported lazily so the validator path never loads the driver.
-
-        The connection is read for each store and handed straight to it: the
-        node keeps neither the label nor the engine's token.
-
-        Raises:
-            GatewayError: This engine has no egress proxy, or the node has no connection.
-        """
+        """Return the driver's Store on the caller's client."""
         from .milvus import Store
 
-        return Store(logical_type, config, bag, self.server.credential())
+        return Store(logical_type, config, bag, client)
