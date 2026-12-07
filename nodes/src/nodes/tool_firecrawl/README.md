@@ -43,14 +43,11 @@ in the individual `scrape_url` call.
 The node has no `apikey` field and holds no key. Its service declares a `firecrawl`
 credential, so the key is the one held by an **Agent Connections** connection of the
 Firecrawl type: add one in Settings → Agent Connections with your Firecrawl API key, then
-choose it for the node (for yourself, your team or the workspace). The node reaches
-Firecrawl through the egress proxy, which writes the connection's key into each request;
-the node's requests carry no key. A pipeline started with no connection chosen for the
+choose it for the node (for yourself, your team or the workspace). The node fetches its
+key when the pipeline starts. A pipeline started with no connection chosen for the
 node is refused with `TASK_AUTH_REQUIRED` naming the node ("no connection chosen"). A pipe
 saved before connections existed still opens: the `apikey` it stored is dropped when it
 is converted.
-
-A request the egress proxy refuses itself (a path or method the connection does not allow, a private address the server does not reach) fails as `Firecrawl request refused by the egress proxy: <reason>`, the proxy's own sentence, which names the connection's type and what was refused, never the key or the proxy's address. Any other failure is the provider's.
 
 ## Notes
 
