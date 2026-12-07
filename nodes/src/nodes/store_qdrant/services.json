@@ -174,7 +174,8 @@
 	//
 	"credentials": {
 		"type": "qdrant",
-		"properties": ["qdrant.url", "qdrant.apikey", "qdrant.scopes", "qdrant.caCertificate"]
+		"properties": ["qdrant.url", "qdrant.apikey", "qdrant.scopes", "qdrant.caCertificate"],
+		"scopes": [{ "field": "collection", "perCall": true }]
 	},
 	"legacy": {
 		"selector": "profile",
