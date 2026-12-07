@@ -1,0 +1,3 @@
+# contract-check: skip-install  reason: Mandarin Kokoro voices only (installed when one loads).
+# Mandarin G2P for Kokoro
+misaki[zh]

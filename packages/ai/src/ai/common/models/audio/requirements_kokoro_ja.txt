@@ -1,0 +1,9 @@
+# contract-check: skip-install  reason: Japanese Kokoro voices only; KokoroLoader installs it when one loads.
+# Japanese G2P for Kokoro: misaki's ja extra, with pyopenjtalk-plus in place of pyopenjtalk,
+# which ships no wheels and cannot build in the engine (no build isolation, no cython/cmake).
+misaki
+fugashi
+jaconv
+mojimoji
+unidic
+pyopenjtalk-plus
