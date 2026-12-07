@@ -25,7 +25,7 @@
 Large bound lists written by the door itself, in chunks, as psycopg2 writes them.
 
 psycopg2 writes a bound list (``ARRAY[...]``) in one C call that holds the
-interpreter for all of it, so every other tenant's door call in the process
+interpreter for all of it, so every other caller's door call in the process
 would wait for a large one. A list
 with :data:`PREQUOTE_ELEMENTS` elements or more (counted through nested
 lists) is written here instead, in Python, element by element, giving up the

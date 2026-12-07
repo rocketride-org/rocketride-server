@@ -613,14 +613,43 @@ def _rules_refused_wrapper(exc: BaseException) -> bool:
 #: has, so it runs on every version (hash_mem_multiplier and logical_decoding_work_mem came with 13). temp_buffers
 #: is not among them: PostgreSQL refuses to change it once the session used a temporary table.
 PG_MEMORY_SETTINGS = ('work_mem', 'hash_mem_multiplier', 'maintenance_work_mem', 'logical_decoding_work_mem')
+#: The first server_version_num with hash_mem_multiplier and logical_decoding_work_mem.
+_PG_MEMORY_SINCE = 130000
+
+#: The settings of PG_MEMORY_SETTINGS every server the door reaches has.
+_PG_MEMORY_EVERYWHERE = ('work_mem', 'maintenance_work_mem')
+
+
+def _pg_memory_pins(version: int) -> str:
+    """
+    The memory settings put back for a connection's server: ``SET LOCAL <name> TO DEFAULT`` for each it has.
+
+    ``TO DEFAULT`` is the reset value, what the session would have had with no SET at all. The version is the
+    server_version_num psycopg2 holds from the connect; when it is not known (0), the one statement over
+    pg_settings (:data:`_PG_MEMORY_PINNED`), which names only the settings the server has.
+    """
+    if not version:
+        return _PG_MEMORY_PINNED
+    names = PG_MEMORY_SETTINGS if version >= _PG_MEMORY_SINCE else _PG_MEMORY_EVERYWHERE
+    return '; '.join(f'SET LOCAL {name} TO DEFAULT' for name in names)
+
+
+#: The pins by a connection's server version: how the text is read, then the memory settings put back.
+def _pg_pins(version: int) -> str:
+    """The door's pins for a connection whose server is ``version`` (0: not known)."""
+    return f'{_PG_TEXT_PINNED}; {_pg_memory_pins(version)}'
+
+
 _PG_MEMORY_PINNED = (
-    'SELECT pg_catalog.set_config(name, reset_val, true) FROM pg_catalog.pg_settings '
-    'WHERE name OPERATOR(pg_catalog.=) ANY (ARRAY['
+    # Returns no row (set_config never returns NULL): no DataRow crosses the gate. OFFSET 0 keeps the name filter
+    # inside, so set_config runs for the listed settings only
+    'SELECT FROM (SELECT name, reset_val FROM pg_catalog.pg_settings WHERE name OPERATOR(pg_catalog.=) ANY (ARRAY['
     + ', '.join(f"'{name}'" for name in PG_MEMORY_SETTINGS)
-    + ']::pg_catalog.text[])'
+    + ']::pg_catalog.text[]) OFFSET 0) AS s WHERE pg_catalog.set_config(s.name, s.reset_val, true) IS NULL'
 )
 
-_PG_PINNED = '; '.join(f'SET LOCAL {name} = {value}' for name, value in PINNED_SETTINGS) + '; ' + _PG_MEMORY_PINNED
+_PG_TEXT_PINNED = '; '.join(f'SET LOCAL {name} = {value}' for name, value in PINNED_SETTINGS)
+_PG_PINNED = f'{_PG_TEXT_PINNED}; {_PG_MEMORY_PINNED}'
 
 #: A transaction the door means to write in (a unit of execute, the node's own begun transaction) is read-write
 #: whatever the role's default_transaction_read_only: the first statement of the transaction, as PostgreSQL
@@ -1412,7 +1441,7 @@ def _pg_client_check_statement() -> str:
     return f'SET LOCAL client_connection_check_interval = {int(CLIENT_CHECK_INTERVAL)}'
 
 
-def _pg_bounds(timeout: float, check: bool = False) -> str:
+def _pg_bounds(timeout: float, check: bool = False, version: int = 0) -> str:
     """
     The door's bounds for what follows in the current PostgreSQL transaction, as one ``SET LOCAL`` chain.
 
@@ -1421,18 +1450,18 @@ def _pg_bounds(timeout: float, check: bool = False) -> str:
     The door's own statements, never the node's, so one round trip carries
     them all.
     """
-    bounds = f'{_PG_PINNED}; {_pg_timeout_statement(timeout)}'
+    bounds = f'{_pg_pins(version)}; {_pg_timeout_statement(timeout)}'
     return f'{bounds}; {_pg_client_check_statement()}' if check else bounds
 
 
-def _pg_joined_read_only_statements(timeout: float, check: bool = False) -> List[str]:
+def _pg_joined_read_only_statements(timeout: float, check: bool = False, version: int = 0) -> List[str]:
     """
     PostgreSQL's statements that make a savepoint in the caller's transaction read-only, bounded and time-limited.
 
     All ``SET LOCAL``: the savepoint's rollback undoes them, so the caller's
     transaction is read-write and unlimited again afterwards.
     """
-    return [f'SET LOCAL transaction_read_only = on; {_pg_bounds(timeout, check)}']
+    return [f'SET LOCAL transaction_read_only = on; {_pg_bounds(timeout, check, version)}']
 
 
 def _holds_object(value: Any) -> bool:
@@ -1516,7 +1545,9 @@ _PG_RECOMMIT = 'COMMIT; BEGIN'
 _PG_READ_ONLY_TRANSACTION = 'SET TRANSACTION ISOLATION LEVEL READ COMMITTED, READ ONLY, NOT DEFERRABLE'
 
 
-def _pg_read_only_statements(timeout: float, check: bool = False, reset: Optional[str] = None) -> List[str]:
+def _pg_read_only_statements(
+    timeout: float, check: bool = False, reset: Optional[str] = None, version: int = 0
+) -> List[str]:
     """
     PostgreSQL's statements that open a read's own READ ONLY transaction with its bounds and time limit.
 
@@ -1539,7 +1570,8 @@ def _pg_read_only_statements(timeout: float, check: bool = False, reset: Optiona
         The one message.
     """
     reset = reset or session_reset()
-    return [f'{reset}; {SESSION_CLEAR}; {_PG_RECOMMIT}; {_PG_READ_ONLY_TRANSACTION}; {_pg_bounds(timeout, check)}']
+    bounds = _pg_bounds(timeout, check, version)
+    return [f'{reset}; {SESSION_CLEAR}; {_PG_RECOMMIT}; {_PG_READ_ONLY_TRANSACTION}; {bounds}']
 
 
 def _read_only_statements(
@@ -1567,7 +1599,7 @@ def _read_only_statements(
     def postgres(conn: Connection, whole_seconds: int) -> Tuple[List[str], List[str]]:
         # Nothing needs undoing: every setting ends with the transaction (the reset's are committed before it)
         reset = reset_of(conn) if reset_of is not None else _pg_session_reset(conn)
-        return _pg_read_only_statements(timeout, check, reset), []
+        return _pg_read_only_statements(timeout, check, reset, _server_version(_dbapi_of(conn))), []
 
     return {'postgresql': postgres, 'sqlite': sqlite_read_only_statements}
 
@@ -4915,7 +4947,7 @@ class DatabaseBackend:
             self._refuse_if_aborted()
             if self.dialect == 'postgresql':
                 if not _transaction_aborted(conn):
-                    conn.exec_driver_sql(_pg_bounds(timeout, self._checks_client(conn)))
+                    conn.exec_driver_sql(_pg_bounds(timeout, self._checks_client(conn), self._pg_version(conn)))
                 elif not savepoint:
                     raise TransactionAbortedError(_PG_TRANSACTION_ABORTED)
             dbapi = conn.connection.dbapi_connection
@@ -5165,7 +5197,7 @@ class DatabaseBackend:
         """
         # READ ONLY or read-write first; the isolation and DEFERRABLE head the reset, named or not
         parts = ['SET TRANSACTION READ ONLY' if modes.read_only else _PG_READ_WRITE]
-        parts += [self._session_reset(conn, modes), _PG_PINNED]
+        parts += [self._session_reset(conn, modes), _pg_pins(self._pg_version(conn))]
         if self._checks_client(conn):
             parts.append(_pg_client_check_statement())
         parts.append(SESSION_CLEAR)
@@ -5431,7 +5463,12 @@ class DatabaseBackend:
             # Its life: the server ends the cursor's transaction once it sits idle past
             # MAX_CURSOR_SECONDS, whether or not a fetch or a close ever comes; each fetch sets what is left. All in
             # the one round trip, SHOW work_mem last (its answer is the batch's)
-            setups = _pg_read_only_statements(timeout, check=self._checks_client(conn), reset=self._session_reset(conn))
+            setups = _pg_read_only_statements(
+                timeout,
+                check=self._checks_client(conn),
+                reset=self._session_reset(conn),
+                version=self._pg_version(conn),
+            )
             setups[-1] = (
                 f'{setups[-1]}; SET LOCAL jit = off; {_pg_idle_statement(MAX_CURSOR_SECONDS)}; {_SHOW_WORK_MEM}'
             )
@@ -5857,7 +5894,9 @@ class DatabaseBackend:
         """
         # Step 1: PostgreSQL: the savepoint's own settings
         if self.dialect == 'postgresql':
-            for statement in _pg_joined_read_only_statements(timeout, self._checks_client(conn)):
+            for statement in _pg_joined_read_only_statements(
+                timeout, self._checks_client(conn), self._pg_version(conn)
+            ):
                 conn.exec_driver_sql(statement)
             yield conn
             return
@@ -5886,7 +5925,7 @@ class DatabaseBackend:
         is seen by the node's statement.
         """
         if self.dialect == 'postgresql':
-            bounds = _pg_bounds(timeout, self._checks_client(conn))
+            bounds = _pg_bounds(timeout, self._checks_client(conn), self._pg_version(conn))
             conn.exec_driver_sql(f'{_PG_READ_WRITE}; {self._session_reset(conn)}; {bounds}; {SESSION_CLEAR}')
 
     def _refuse_if_aborted(self) -> None:
@@ -7059,7 +7098,7 @@ class DatabaseBackend:
             return
         left = 0.0 if self._cancelled else max(0.0, deadline - _op_clock())
         # The memory settings put back too: a sort or a hash a FETCH starts reads them as it starts
-        conn.exec_driver_sql(f'{_PG_MEMORY_PINNED}; {_pg_timeout_statement(left)}')
+        conn.exec_driver_sql(f'{_pg_memory_pins(self._pg_version(conn))}; {_pg_timeout_statement(left)}')
 
     def _init_operation_state(self) -> None:
         """
@@ -7816,6 +7855,13 @@ class DatabaseBackend:
             dbapi = None
         values = getattr(self, '_session_values', {}).get(id(dbapi)) if dbapi is not None else None
         return _pg_session_reset(conn, values, modes)
+
+    def _pg_version(self, conn: Connection) -> int:
+        """The server_version_num of ``conn``'s server, as psycopg2 holds it from the connect; 0 when not known."""
+        try:
+            return _server_version(_dbapi_of(conn))
+        except Exception:  # noqa: BLE001 - not known: the pins take the form that needs no version
+            return 0
 
     def _checks_client(self, conn: Connection) -> bool:
         """

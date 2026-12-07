@@ -141,7 +141,7 @@ def test_one_large_collect_is_bounded_in_memory_and_time_and_never_stalls_anothe
     b.close()
     worst = max(latencies, default=0)
     print(
-        f'\ncollect({count}): {took:.1f}s -> {outcome}; peak +{grew / 2**20:.0f} MiB; other tenant worst {worst:.2f}s'
+        f'\ncollect({count}): {took:.1f}s -> {outcome}; peak +{grew / 2**20:.0f} MiB; another caller, worst {worst:.2f}s'
     )
     # A plain value goes through json and is bounded by the 64 MiB result cap, so it is ANSWERED; a value whose
     # shaping bound passes the party's cap is refused in memory words before it is decoded ("read in parts").

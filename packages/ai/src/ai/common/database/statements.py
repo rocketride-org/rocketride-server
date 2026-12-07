@@ -3113,10 +3113,13 @@ def _call_refusal(sql: str, tokens: Iterable[Tuple[int, int, int]], nested: bool
                 referenced = named if named in _CALLED_FUNCTIONS else ''
         elif kind == _S and assigned == 1 and ddl:
             # A support function named by a string literal (SFUNC = 'set_config', FUNCTION = 'pg_catalog.dblink'):
-            # PostgreSQL reads it as the function's name, so it is judged as one
+            # PostgreSQL reads it as the function's name, so it is judged as one. A string no plain literal (E'',
+            # U&'', $$...$$) cannot be read here, so it is refused after = in a CREATE or ALTER
             assigned = 0
             literal = _plain_literal(sql, start, end)
-            named = (literal or '').rsplit('.', 1)[-1].strip().strip('"').translate(_ASCII_LOWER)
+            if literal is None:
+                return _UNREAD_OPTION_WORDS
+            named = literal.rsplit('.', 1)[-1].strip().strip('"').translate(_ASCII_LOWER)
             if named in _CALLED_FUNCTIONS:
                 return _support_words(named)
         elif mark == '.' and assigned == 2:
@@ -3212,6 +3215,13 @@ def _query_text_words(name: str) -> str:
 #: and the functions that run a query given as text.
 _CALLED_FUNCTIONS: FrozenSet[str] = frozenset(
     {'set_config'} | SESSION_ADVISORY_LOCKS | QUERY_TEXT_FUNCTIONS | frozenset(_QUERY_TEXT_BY_ARITY)
+)
+
+
+#: The refusal of a string after ``=`` in a CREATE or ALTER that is no plain literal.
+_UNREAD_OPTION_WORDS = (
+    "This door refuses a value after = in a CREATE or ALTER written as E'...', U&'...' or a dollar-quoted string: "
+    "write it as a plain '...' literal."
 )
 
 
@@ -3357,18 +3367,22 @@ def _updates_settings(statement: Statement) -> bool:
 
 def _defines_over_settings(statement: Statement) -> bool:
     """
-    Whether a CREATE or ALTER names pg_settings anywhere: a view, a rule or a table made over it.
+    Whether a CREATE or ALTER of a view or a rule names pg_settings anywhere.
 
-    A view over pg_settings takes PostgreSQL's update rule with it, so an UPDATE of the view sets what it names
-    under another name; nothing a node makes may stand on pg_settings (reading it stays the node's).
+    A view over pg_settings is updatable through PostgreSQL's update rule, so an UPDATE of the view sets what it
+    names under another name. A table copied from it (CREATE TABLE ... AS) or a materialized view holds rows and no
+    rule: it only reads, as any SELECT of pg_settings does.
 
     Args:
         statement: The call's one statement.
 
     Returns:
-        True when the statement creates or alters something and names pg_settings.
+        True when the statement creates or alters a view (not a materialized one) or a rule, and names pg_settings.
     """
     if statement.first_keyword not in ('create', 'alter'):
+        return False
+    head = statement.words(8)
+    if 'materialized' in head or not ('view' in head or 'rule' in head):
         return False
     return any(statement.name(index) == 'pg_settings' for index in range(len(statement)))
 

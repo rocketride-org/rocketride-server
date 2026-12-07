@@ -1683,6 +1683,9 @@ def test_a_body_inside_a_second_statement_or_split_by_its_own_semicolons_is_refu
         'CREATE EXTENSION IF NOT EXISTS pg_trgm',
         'ALTER FUNCTION f() SET search_path = public',
         "SELECT name, setting FROM pg_catalog.pg_settings WHERE name = 'work_mem'",
+        # A copy of pg_settings holds rows and no update rule: it only reads
+        'CREATE TABLE t AS SELECT * FROM pg_settings',
+        'CREATE MATERIALIZED VIEW m AS SELECT name, setting FROM pg_catalog.pg_settings',
     ],
 )
 def test_statements_that_carry_no_body_of_their_own_are_still_taken(sql):
@@ -1711,7 +1714,7 @@ def test_on_sqlite_the_body_rule_does_not_apply():
         # Anything made over it: an update of the view sets what it names under another name
         'CREATE TEMP VIEW s AS SELECT * FROM pg_settings',
         'CREATE OR REPLACE VIEW s AS SELECT name, setting FROM pg_catalog.pg_settings',
-        'CREATE TABLE t AS SELECT * FROM pg_settings',
+        'CREATE OR REPLACE RULE r AS ON INSERT TO t DO ALSO SELECT * FROM pg_settings',
     ],
 )
 @pytest.mark.parametrize('read_path', [False, True], ids=['execute', 'read'])
@@ -1749,6 +1752,11 @@ def test_an_update_of_pg_settings_is_refused_on_every_path(sql, read_path):
         "CREATE AGGREGATE cfg(text, boolean) (SFUNC = 'pg_catalog.set_config', STYPE = text)",
         "CREATE OPERATOR === (FUNCTION = 'set_config', LEFTARG = text, RIGHTARG = text)",
         "CREATE AGGREGATE a(text) (SFUNC = 'dblink', STYPE = text)",
+        # A string no plain literal after = in a CREATE or ALTER: the door cannot read it
+        'CREATE AGGREGATE cfg(text, boolean) (SFUNC = $$set_config$$, STYPE = text)',
+        "CREATE AGGREGATE cfg(text, boolean) (SFUNC = E'set_config', STYPE = text)",
+        "CREATE AGGREGATE cfg(text, boolean) (SFUNC = U&'set_config', STYPE = text)",
+        'CREATE OPERATOR === (FUNCTION = $f$set_config$f$, LEFTARG = text, RIGHTARG = text)',
         'SET "WORK_MEM" = \'1GB\'',
         "ALTER ROUTINE f() SET temp_buffers = '1GB'",
     ],

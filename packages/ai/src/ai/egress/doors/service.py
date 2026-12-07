@@ -265,6 +265,11 @@ DECODED_FIXED_BYTES = 4096
 _UTF8_ASTRAL = re.compile(b'[\xf0-\xf4]')
 _UTF8_WIDE = re.compile(b'[\xc4-\xdf\xe0-\xef]')
 
+#: The same characters written as JSON escapes in ASCII text: a surrogate half (part of a character past the BMP), and
+#: any other escape past Latin-1. An escaped backslash before a u is counted too, which errs high.
+_ESCAPED_ASTRAL = re.compile(rb'\\u[dD][89abAB]')
+_ESCAPED_WIDE = re.compile(rb'\\u(?!00)[0-9a-fA-F]{4}')
+
 
 def decoded_charge(raw: bytes) -> int:
     """
@@ -287,9 +292,9 @@ def decoded_charge(raw: bytes) -> int:
     containers = raw.count(b'[', 0, end) + raw.count(b'{', 0, end) + 1
     # The header's text decoded, and the strings built from it, at the widest character it holds: a 4-byte UTF-8
     # sequence makes a str of 4 bytes a character, a 3-byte one (or a 2-byte one past Latin-1) of 2
-    if _UTF8_ASTRAL.search(raw, 0, end):
+    if _UTF8_ASTRAL.search(raw, 0, end) or _ESCAPED_ASTRAL.search(raw, 0, end):
         width = 4
-    elif _UTF8_WIDE.search(raw, 0, end):
+    elif _UTF8_WIDE.search(raw, 0, end) or _ESCAPED_WIDE.search(raw, 0, end):
         width = 2
     else:
         width = 1

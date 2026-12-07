@@ -38,6 +38,7 @@ import gc
 import json
 import threading
 import struct
+import time
 import tracemalloc
 from collections import deque
 from types import SimpleNamespace
@@ -541,6 +542,8 @@ def test_a_bad_or_missing_hello_is_refused_and_the_connection_closed(tmp_path, f
         'one_long_astral_string',
         'bmp_strings',
         'ascii_beside_one_emoji',
+        'escaped_astral_strings',
+        'escaped_bmp_strings',
     ],
 )
 def test_what_a_header_decodes_to_is_charged_at_least_at_what_it_holds(shape):
@@ -563,9 +566,14 @@ def test_what_a_header_decodes_to_is_charged_at_least_at_what_it_holds(shape):
         'one_long_astral_string': '\U0001f600' * (2 * n),
         'bmp_strings': ['\u4e2d' * 4] * (n // 4),
         'ascii_beside_one_emoji': 'x' * (8 * n) + '\U0001f600',
+        # The same wide characters written as JSON escapes in ASCII text (ensure_ascii)
+        'escaped_astral_strings': ['\U0001f600' * 4] * (n // 4),
+        'escaped_bmp_strings': ['\u4e2d' * 4] * (n // 4),
     }[shape]
     raw = json.dumps(
-        {'command': 'gw.db.execute', 'arguments': {'params': values}}, separators=(',', ':'), ensure_ascii=False
+        {'command': 'gw.db.execute', 'arguments': {'params': values}},
+        separators=(',', ':'),
+        ensure_ascii=shape.startswith('escaped'),
     ).encode('utf-8')
     del values
     gc.collect()
@@ -640,6 +648,48 @@ def test_a_header_nested_past_the_bound_closes_its_connection_and_gives_its_char
             length = frame_length(await reader.readexactly(4))
             assert decode_message(await reader.readexactly(length))[0]['seq'] == 2
             writer.close()
+        finally:
+            server.close()
+
+    asyncio.run(run())
+
+
+def test_the_depth_check_reads_a_long_string_in_flat_memory_and_little_time():
+    # A header past the bracket count's early exit, with one long string: the string pattern keeps no backtracking
+    # state (the plain alternation held gigabytes for a 60 MiB string, measured): peak and time stay small
+    from ai.egress.doors import header_too_deep
+
+    for body in (b'x' * (16 * 1024 * 1024), b'ab\\"' * (4 * 1024 * 1024)):
+        # Seventy sibling lists: past the early exit (more than 64 brackets), two levels deep
+        header = b'{"a":[' + b'[],' * 70 + b'[]],"s":"' + body + b'"}'
+        gc.collect()
+        tracemalloc.start()
+        try:
+            before = tracemalloc.get_traced_memory()[0]
+            started = time.perf_counter()
+            assert header_too_deep(header) is False
+            took = time.perf_counter() - started
+            peak = tracemalloc.get_traced_memory()[1] - before
+        finally:
+            tracemalloc.stop()
+        assert peak < len(header), f'{peak / 2**20:.0f} MiB for a {len(header) / 2**20:.0f} MiB header'
+        assert took < 5, f'{took:.1f} s'
+
+
+def test_a_malformed_deep_header_is_refused_by_the_decoder_and_gives_its_charge_back(tmp_path):
+    # The depth bound is for well-formed headers: unbalanced brackets are left to json.loads, whose own failure
+    # refuses the frame; the connection closes and the pool returns to its level
+    async def run():
+        rig, server, port = await _frame_rig(tmp_path)
+        memory = rig.service._memory
+        try:
+            level = memory.used
+            reader, writer = await _linked(port)
+            deep = b'{"seq":1,"command":"gw.open","arguments":' + b'[' * 100_000 + b'}'
+            writer.write(struct.pack('>I', len(deep)) + deep)
+            await writer.drain()
+            assert await _closed(reader)
+            assert await _settles(memory, level)
         finally:
             server.close()
 

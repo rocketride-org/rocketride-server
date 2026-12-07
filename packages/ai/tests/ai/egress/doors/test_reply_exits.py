@@ -27,7 +27,7 @@ Every exit a door's reply takes gives its bytes back to the byte pool explicitly
 A reply that counts its bytes (:class:`~ai.egress.doors.charge.Reply`) gave
 them back when its frame was written, or when it was garbage-collected. Under
 load a collection is late, and anything that keeps a reference (a traceback,
-a log record, a test) keeps the bytes counted: other tenants are refused for
+a log record, a test) keeps the bytes counted: other callers are refused for
 memory the process no longer holds. Here the backend keeps a reference to
 every reply it returns, so only an explicit release can give the bytes back:
 

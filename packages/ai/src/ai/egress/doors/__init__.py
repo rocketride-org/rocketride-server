@@ -201,8 +201,9 @@ def encode_parts(header: Dict[str, Any], data: Optional[bytes] = None) -> List[b
 #: a deeper header is refused before json.loads, whose recursion it would otherwise exhaust.
 MAX_HEADER_DEPTH = 64
 
-#: A JSON string in the header's bytes (its escapes included), and every byte but a bracket.
-_JSON_STRING = re.compile(rb'"(?:[^"\\]|\\.)*"')
+#: A JSON string in the header's bytes (its escapes included), and every byte but a bracket. Possessive, so the
+#: matcher keeps no backtracking state across a long string (the plain form held gigabytes for a 60 MiB one).
+_JSON_STRING = re.compile(rb'"(?:[^"\\]++|\\.)*+"')
 _NOT_BRACKETS = bytes(b for b in range(256) if b not in b'[]{}')
 
 
@@ -212,7 +213,8 @@ def header_too_deep(text: bytes, limit: int = MAX_HEADER_DEPTH) -> bool:
 
     A header with no more than ``limit`` brackets cannot. Otherwise its strings are dropped and every byte but a
     bracket, and the innermost pairs (``[]``, ``{}``) are taken out ``limit`` times, each pass at C speed: brackets
-    left over nest deeper. Text that is not well formed is left to ``json.loads`` to refuse.
+    left over nest deeper. The bound is for well-formed headers: text that is not well formed is left to
+    ``json.loads``, whose own failure (its recursion limit among them) refuses the frame.
 
     Args:
         text: The header's bytes.
