@@ -471,22 +471,27 @@ def isCancelled() -> bool:
     return engLib.isCancelled()
 
 
-def releaseGlobals(globalKey: str) -> None:
-    """Release the IGlobals of one global key on every node of this engine.
+def releaseGlobals(controlId: str) -> None:
+    """Release a control's IGlobals on every node of this engine: every caller's.
 
-    A slot no binding holds is ended (``endGlobal``) now; a held one ends at
-    its last binding's release, and the next open under the key builds a
-    fresh one. The server sends this, over the data channel, when the last
-    control using the key on this engine ends. An unknown key does nothing,
-    and the empty key (the default slot) is never released. Blocking: call
-    it off the event loop.
+    An IGlobal belongs to ONE CALLER, so this ends every caller's slot of the
+    control named, and the configuration the control last sent goes with
+    them. A slot no binding holds is ended (``endGlobal``) now; a held one
+    ends at its last binding's release, and the next frame of that control
+    builds fresh ones.
+
+    The server sends this, over the data channel, when the control ends and
+    whenever its resolved configuration or env changes - otherwise a caller
+    would keep a client, or a credential, built from a configuration that is
+    gone. An unknown control does nothing, and the empty control (the default
+    slot) is never released. Blocking: call it off the event loop.
 
     Args:
-        globalKey: The key whose IGlobals are released.
+        controlId: The control whose IGlobals are released, for every caller.
     """
     # Bound at call time, as isCancelled is: an engine without the function
     # fails the call, never the import of rocketlib
-    engLib.releaseGlobals(globalKey)
+    engLib.releaseGlobals(controlId)
 
 
 # -----------------------------------------------------------------------------

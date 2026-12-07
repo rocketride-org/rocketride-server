@@ -168,6 +168,9 @@ async def test_a_client_sent_reserved_key_never_reaches_the_engine(catalog, engi
     # The server's own control id and global key and, on the open only (the tool frame here is attached), the
     # control's config
     assert forwarded['_caller']['controlId'] == control.control_id
+    # The fingerprint is the SERVER's: the engine keys an IGlobal by control,
+    # org, user and this, so a client that sent one of its own gets the
+    # control's instead - its value was stripped from the arguments above
     assert forwarded['_caller']['globalKey'] == control.global_key != reserved['globalKey']
     assert ('config' in forwarded['_caller']) == (subcommand == 'open')
     if subcommand == 'open':
@@ -189,7 +192,7 @@ async def test_a_client_sent_release_is_refused_before_anything_is_looked_up_or_
         # The OSS local identity carries the internal bit and is still a client connection
         conn._account_info.sysPermissions = ['internal']
         conn.request_context = lambda: RequestContext(account_info=conn._account_info, conn_id='conn-1')
-    arguments: Dict[str, Any] = {'subcommand': 'release', 'token': control.control_id, 'globalKey': control.global_key}
+    arguments: Dict[str, Any] = {'subcommand': 'release', 'token': control.control_id, 'controlId': control.key}
     if pipe:
         arguments['pipeId'] = await _opened(ts, conn)
         engine_log.clear()

@@ -36,6 +36,12 @@ Opt<async::Thread> IPythonGlobalBase::s_sweeper;
 
 //-------------------------------------------------------------------------
 /// @details
+///		The live caller-slot cap, which only a test lowers
+//-------------------------------------------------------------------------
+size_t g_maxCallerSlots = CONST_IGLOBAL_MAX_CALLER_SLOTS;
+
+//-------------------------------------------------------------------------
+/// @details
 ///		Imports <path>.<name> from the node package. The file is optional:
 ///		an absent file returns an empty handle, while a file that fails
 ///		to import is an error.
@@ -307,8 +313,8 @@ Text IPythonGlobalBase::componentName() noexcept {
 ///		One slot's view of this node, as rocketlib reads it through glb:
 ///		the identity the reserved `config.node` record carries (plan
 ///		5.6.4) and an OWNED python copy of the configuration. controlId is
-///		empty for a slot keyed by a global key, which several controls
-///		share (see GlobalContext). Nothing in it points into engine
+///		the control this slot's caller came through (see GlobalContext).
+///		Nothing in it points into engine
 ///		memory, so a reference a node keeps past the idle sweep stays
 ///		valid. Called with the GIL held.
 ///
@@ -336,8 +342,8 @@ GlobalContext IPythonGlobalBase::makeContext(const Text &controlId,
 
 //-------------------------------------------------------------------------
 /// @details
-///		Nothing per key is begun with the endpoint: a global key's
-///		IGlobal is built by the first binding under it (acquireSlot)
+///		Nothing per caller is begun with the endpoint: a caller's IGlobal
+///		is built by that caller's first binding (acquireSlot)
 //-------------------------------------------------------------------------
 Error IPythonGlobalBase::beginFilterGlobal() noexcept {
     LOGPIPE();
@@ -359,7 +365,7 @@ Error IPythonGlobalBase::endFilterGlobal() noexcept {
     if (m_boundError) return m_boundError;
 
     // Take every slot out of the map: nothing can find one from here on
-    std::map<std::string, SlotPtr> slots;
+    std::map<SlotKey, SlotPtr> slots;
     _block() {
         std::lock_guard<std::mutex> guard(m_slotsLock);
         slots.swap(m_slots);
@@ -418,10 +424,10 @@ Error IPythonGlobalBase::validateConfig() noexcept {
 ///		run beginGlobal(). Called with the GIL held and the slot locked.
 ///		A build that fails leaves no object behind
 ///	@param[in]	slot
-///		The slot to build, keyed by its global key (slot.key)
+///		The slot to build, keyed by its caller (slot.key.text())
 ///	@param[in]	controlId
-///		What glb.controlId reads: empty for a slot keyed by a global key
-///		(several controls share it), the one control's id otherwise
+///		What glb.controlId reads: this slot's control, and empty only for
+///		the default slot, which no control drives
 ///	@param[in]	connConfig
 ///		The configuration the IGlobal is built from
 //-------------------------------------------------------------------------
@@ -433,7 +439,7 @@ Error IPythonGlobalBase::buildSlot(GlobalSlot &slot, const Text &controlId,
     // PipelineConfig::decrypt); the same decode runs here, so the node
     // reads plaintext exactly as it did from the task file
     if (auto ccode = pipeline::PipelineConfig::decryptSection(connConfig))
-        return APERR(ccode, "IGlobal", slot.key, "config of", pipeType.id,
+        return APERR(ccode, "IGlobal", slot.key.text(), "config of", pipeType.id,
                      ccode.message());
 
     const auto python = localfcn()->Error {
@@ -459,7 +465,7 @@ Error IPythonGlobalBase::buildSlot(GlobalSlot &slot, const Text &controlId,
     }
 
     slot.built = true;
-    LOG(Python, "Built the IGlobal", slot.key, "on", pipeType.id);
+    LOG(Python, "Built the IGlobal", slot.key.text(), "on", pipeType.id);
     return {};
 }
 
@@ -494,53 +500,42 @@ Error IPythonGlobalBase::endSlot(GlobalSlot &slot) noexcept {
 
 //-------------------------------------------------------------------------
 /// @details
-///		Bind a binding to the IGlobal of its global key, building it on the
-///		first touch (plan 4.1 rules 1-2)
+///		Bind a binding to its CALLER's IGlobal, building it on that
+///		caller's first touch (plan 4.1 rules 1-2)
 //-------------------------------------------------------------------------
 ErrorOr<IPythonGlobalBase::SlotPtr> IPythonGlobalBase::acquireSlot(
-    const py::object &caller) noexcept {
+    const SlotKey &key, const py::object &carried) noexcept {
     if (m_boundError) return m_boundError;
 
     if (!m_pyGlobalClass)
         return APERR(Ec::InvalidCommand, "No IGlobal is built in config mode",
                      pipeType.id);
 
-    // Step 1: which global key this binding runs under (its control's,
-    // shared by every control of the same resolved configuration), the
-    // control it came through, and the configuration its open carried for
-    // this node (the open only; a write/close/tool finds the slot the open
-    // built)
-    Text globalKey;
-    Text controlId;
+    // Step 1: the configuration this binding's frame carried for this node.
+    // The KEY is not read here: the engine captured it when it set the
+    // caller, because this dict is the object node code holds as
+    // self.caller, and a node that changed a field in it would otherwise
+    // change which slot the nodes below it in the pipe bind to
     std::optional<json::Value> config;
     const auto readCaller = localfcn()->Error {
-        if (!caller || !py::isinstance<py::dict>(caller)) return {};
-        const py::dict dict = py::reinterpret_borrow<py::dict>(caller);
+        if (!carried || !m_stackIndex || !py::isinstance<py::list>(carried))
+            return {};
 
-        if (dict.contains("globalKey") && !dict["globalKey"].is_none())
-            globalKey = py::cast<std::string>(dict["globalKey"]);
-
-        if (dict.contains("controlId") && !dict["controlId"].is_none())
-            controlId = py::cast<std::string>(dict["controlId"]);
-
-        if (m_stackIndex && dict.contains("config") &&
-            py::isinstance<py::list>(dict["config"])) {
-            const py::list list = dict["config"];
-            if (*m_stackIndex < list.size() &&
-                py::isinstance<py::dict>(list[*m_stackIndex]))
-                config = engine::python::pyjson::dictToJson(
-                    list[*m_stackIndex].cast<py::dict>());
-        }
+        const py::list list = py::reinterpret_borrow<py::list>(carried);
+        if (*m_stackIndex < list.size()
+            && py::isinstance<py::dict>(list[*m_stackIndex]))
+            config = engine::python::pyjson::dictToJson(
+                list[*m_stackIndex].cast<py::dict>());
         return {};
     };
     if (auto ccode = callPython(readCaller)) return ccode;
 
-    // The slot's key: the global key; a caller without one keeps the slot
-    // of its control id, and no caller the default slot (the empty key). A
-    // slot under a global key serves several controls, so its glb names
-    // none of them
-    const Text key = globalKey.empty() ? controlId : globalKey;
-    const Text contextControlId = globalKey.empty() ? controlId : Text{};
+    // Over the cap, the control's least recently touched idle slot goes, so
+    // this caller has room; done before the claim, and never to a slot a
+    // binding holds nor to the one this binding is about to use
+    if (!key.controlId.empty()) capCallerSlots(key);
+
+    const Text contextControlId = key.controlId;
 
     // Step 2: find or create the slot and claim it. The wait releases the
     // GIL, so the binding that is building it can run Python meanwhile; a
@@ -572,21 +567,25 @@ ErrorOr<IPythonGlobalBase::SlotPtr> IPythonGlobalBase::acquireSlot(
 
         // Step 3: the first touch builds it
         if (!slot->built) {
-            // A control's configuration comes with its open; the default
-            // slot (no caller) and a node the open's list does not address
-            // (no stack index) run on the node's own connConfig
+            // The configuration this slot is built from is the one THIS
+            // FRAME carried, and its fingerprint is part of the key, so a
+            // slot built from one configuration can never serve a request
+            // carrying another. The default slot (no caller) and a node the
+            // open's list does not address (no stack index) run on the
+            // node's own connConfig
+            const bool defaultSlot = key.controlId.empty();
             json::Value connConfig;
             if (config)
                 connConfig = _mv(*config);
-            else if (key.empty() || !m_stackIndex)
+            else if (defaultSlot || !m_stackIndex)
                 connConfig = pipeType.connConfig;
 
             Error ccode;
-            if (!config && !key.empty() && m_stackIndex)
+            if (!config && !defaultSlot && m_stackIndex)
                 ccode = APERR(Ec::InvalidCommand, "No configuration for IGlobal",
-                              key, "of control", controlId, "on node",
-                              pipeType.id,
-                              "- the control's open did not reach this engine");
+                              key.text(), "on node", pipeType.id,
+                              "- no frame of this control has carried one to "
+                              "this engine");
             else
                 ccode = buildSlot(*slot, contextControlId, _mv(connConfig));
 
@@ -650,12 +649,11 @@ void IPythonGlobalBase::releaseSlot(SlotPtr &slot) noexcept {
 
 //-------------------------------------------------------------------------
 /// @details
-///		The keys of the IGlobals built on this node: global keys, the
-///		control id of a caller that carried none, the empty key of the
-///		default slot
+///		The keys of the IGlobals built on this node: one per caller
+///		(control, org, user), and the all-empty key of the default slot
 //-------------------------------------------------------------------------
-std::vector<Text> IPythonGlobalBase::globalKeys() noexcept {
-    std::vector<Text> keys;
+std::vector<SlotKey> IPythonGlobalBase::globalKeys() noexcept {
+    std::vector<SlotKey> keys;
 
     std::lock_guard<std::mutex> guard(m_slotsLock);
     for (auto &[key, slot] : m_slots)
@@ -697,7 +695,7 @@ void IPythonGlobalBase::retireSlot(const SlotPtr &slot,
             m_slots.erase(it);
     }
 
-    LOG(Python, "Ended the", why, "IGlobal", slot->key, "on", pipeType.id);
+    LOG(Python, "Ended the", why, "IGlobal", slot->key.text(), "on", pipeType.id);
 }
 
 //-------------------------------------------------------------------------
@@ -733,7 +731,7 @@ void IPythonGlobalBase::sweepIdle(Clock::time_point before) noexcept {
 
 //-------------------------------------------------------------------------
 /// @details
-///		Release the IGlobal of one global key on this node. The slot is
+///		Release a control's IGlobals on this node, every caller's. Each slot is
 ///		marked released first and then re-checked under its own lock: with
 ///		no binding holding it, it is retired now; with bindings, the last
 ///		one to let go retires it (releaseSlot). A binding that claims the
@@ -741,32 +739,132 @@ void IPythonGlobalBase::sweepIdle(Clock::time_point before) noexcept {
 ///		IGlobals of one key never overlap. A slot still being built is
 ///		claimed by its builder as soon as the build is done, and ends with
 ///		that binding. Called without the GIL
-///	@param[in]	globalKey
-///		The key whose slot is released (never the default slot)
+///	@param[in]	controlId
+///		The control whose slots are released - EVERY caller's - never the
+///		default slot
 //-------------------------------------------------------------------------
-void IPythonGlobalBase::releaseKey(const Text &globalKey) noexcept {
-    // Step 1: the key's slot on this node, if it has one
-    SlotPtr slot;
+void IPythonGlobalBase::releaseKey(const Text &controlId) noexcept {
+    // Step 1: every slot of this control on this node, plus the
+    // configuration it last sent. The control sorts FIRST in the key, so its
+    // slots are a contiguous range: one walk from its first key, with no
+    // scan of other controls' slots and no second index to keep in step
+    std::vector<SlotPtr> slots;
     _block() {
         std::lock_guard<std::mutex> guard(m_slotsLock);
-        if (auto it = m_slots.find(globalKey); it != m_slots.end())
-            slot = it->second;
+        for (auto it = m_slots.lower_bound(SlotKey{controlId, {}, {}});
+             it != m_slots.end() && it->first.controlId == controlId; ++it)
+            slots.push_back(it->second);
     }
-    if (!slot) return;
+    if (slots.empty()) return;
 
-    // Step 2: mark it before reading the bindings, so the binding that
-    // holds it last sees the mark (see GlobalSlot::released)
-    slot->released = true;
+    for (auto &slot : slots) {
+        // Step 2: mark it before reading the bindings, so the binding that
+        // holds it last sees the mark (see GlobalSlot::released)
+        slot->released = true;
 
-    // Step 3: no binding holds it: end it now, under its lock, unless the
-    // sweep or the endpoint retired it first. The lock is taken without the
-    // GIL, as the sweep takes it
-    std::lock_guard<std::mutex> guard(slot->lock);
-    if (slot->retired || !slot->built.load() || slot->bindings.load() != 0)
-        return;
+        // Step 3: no binding holds it: end it now, under its lock, unless
+        // the sweep or the endpoint retired it first. The lock is taken
+        // without the GIL, as the sweep takes it
+        std::lock_guard<std::mutex> guard(slot->lock);
+        if (slot->retired || !slot->built.load() || slot->bindings.load() != 0)
+            continue;
 
-    // Step 4: the retire protocol ends and erases it
-    retireSlot(slot, "released");
+        // Step 4: the retire protocol ends and erases it
+        retireSlot(slot, "released");
+    }
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Make room for one more caller of this control, where it already
+///		holds the cap (CONST_IGLOBAL_MAX_CALLER_SLOTS, which a test may
+///		lower through g_maxCallerSlots): the least recently touched
+///		IDLE slot of that control is ended (endGlobal) and erased.
+///
+///		An IGlobal belongs to ONE CALLER, so a control with many users
+///		holds callers x nodes of them, each able to hold connections,
+///		clients and a credential. The idle sweep gives them back in its
+///		own time; this is the bound that does not wait for it.
+///
+///		A slot a binding holds is NEVER taken - it is someone's live
+///		request - so with every slot of the control busy nothing is
+///		retired and the new slot is created OVER the cap. Honest work is
+///		never REFUSED: the cap is soft, and
+///		CONST_IGLOBAL_MAX_CALLER_SLOTS states what it does and does not
+///		promise. It does cost the arriving caller the victim's endGlobal,
+///		which runs on this thread; what it never costs is a wait on a
+///		teardown another thread is already running, because the victim's
+///		lock is taken with try_lock and a held one gives up the eviction.
+///
+///		NOR IS THE SLOT THIS BINDING IS ABOUT TO USE. A caller whose slot
+///		already exists makes no more room needed, so nothing is retired
+///		for it at all: without that, a control sitting at the cap would
+///		end the least recently used idle slot on every request - which can
+///		be the returning caller's own - and rebuild it a moment later,
+///		turning a cap into a teardown on every call.
+///		Called with the GIL held; the slot lock is taken without it
+///	@param[in]	wanted
+///		The key this binding is about to claim: it is never the victim,
+///		and a key already in the map needs no room
+//-------------------------------------------------------------------------
+void IPythonGlobalBase::capCallerSlots(const SlotKey &wanted) noexcept {
+    const Text &controlId = wanted.controlId;
+
+    // Step 1: the control's slots, and the idlest of them that is not the
+    // one we are here to use. Counted and chosen in one pass under the map
+    // lock, reading only the atomics. A key already there needs no room
+    SlotPtr oldest;
+    size_t held = 0;
+    _block() {
+        std::lock_guard<std::mutex> guard(m_slotsLock);
+        if (m_slots.count(wanted)) return;
+
+        for (auto it = m_slots.lower_bound(SlotKey{controlId, {}, {}});
+             it != m_slots.end() && it->first.controlId == controlId; ++it) {
+            ++held;
+            auto &slot = it->second;
+            if (!slot->built.load() || slot->bindings.load() != 0) continue;
+            if (!oldest || slot->lastTouch.load() < oldest->lastTouch.load())
+                oldest = slot;
+        }
+    }
+    if (held < g_maxCallerSlots || !oldest) return;
+
+    // Step 2: end it, unless a binding claimed it, or used it, while we
+    // chose. The lock is taken with the GIL released, the order every claim
+    // keeps. lastTouch is re-read as well as bindings: a slot that served a
+    // request and released it between the choice and this lock is now the
+    // MOST recent, and evicting it would throw away the warmest slot
+    const auto chosenTouch = oldest->lastTouch.load();
+    _block() {
+        GlobalSlot &slot = *oldest;
+
+        // NEVER WAIT for the victim. A held lock means another thread is
+        // already ending or claiming it, and blocking here would make an
+        // arriving caller wait out a stranger's endGlobal - which can be a
+        // model teardown of minutes - for room it is going to get anyway.
+        // The cap is soft: give up the eviction and let the count go over,
+        // as it already does for a control whose every slot is busy
+        std::unique_lock<std::mutex> guard(slot.lock, std::try_to_lock);
+        if (!guard.owns_lock()) return;
+
+        if (slot.retired || !slot.built.load() || slot.bindings.load() != 0
+            || slot.lastTouch.load() != chosenTouch)
+            return;
+
+        // The node's endGlobal runs here, on the thread of ANOTHER caller's
+        // request. It must not run under that caller's binding: anything it
+        // does that names the current binding - an egress request, a
+        // credential fetch - would name the wrong one, and the wrong caller
+        // would be billed for it. An empty scope makes it engine-level work
+        // for its duration, which is what a teardown is
+        engine::egress::BindingScope engineLevel{engine::egress::SharedBinding{}};
+        retireSlot(oldest, "capped");
+    }
+
+    LOG(Always, "The IGlobals of the control", controlId, "on node",
+        pipeType.id, "passed the soft cap of", g_maxCallerSlots,
+        "callers; the least recently used idle one was ended to make room");
 }
 
 //-------------------------------------------------------------------------
@@ -822,22 +920,22 @@ void IPythonGlobalBase::sweepIdleGlobals(std::chrono::seconds idle) noexcept {
 
 //-------------------------------------------------------------------------
 /// @details
-///		Release the IGlobals of one global key on every live node global
-///		(forEachGlobal): the walk, the pins and the locks are the sweep's,
-///		so a release never races the sweep, a build or a global's
+///		Release a CONTROL's IGlobals - every caller's - on every live node
+///		global (forEachGlobal): the walk, the pins and the locks are the
+///		sweep's, so a release never races the sweep, a build or a global's
 ///		destructor
 //-------------------------------------------------------------------------
-void IPythonGlobalBase::releaseGlobals(const Text &globalKey) noexcept {
-    // Step 1: the default slot belongs to the task, never to a key
-    if (globalKey.empty()) return;
+void IPythonGlobalBase::releaseGlobals(const Text &controlId) noexcept {
+    // Step 1: the default slot belongs to the task, never to a control
+    if (controlId.empty()) return;
 
-    // Step 2: release the key's slot on every node global, each pinned
+    // Step 2: release the control's slots on every node global, each pinned
     // while it is visited
-    forEachGlobal([&globalKey](IPythonGlobalBase &node) {
-        node.releaseKey(globalKey);
+    forEachGlobal([&controlId](IPythonGlobalBase &node) {
+        node.releaseKey(controlId);
     });
 
-    LOG(Python, "Released the IGlobals", globalKey);
+    LOG(Python, "Released the IGlobals of the control", controlId);
 }
 
 //-------------------------------------------------------------------------

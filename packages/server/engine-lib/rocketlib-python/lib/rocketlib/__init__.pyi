@@ -900,7 +900,7 @@ class ConfigView(Mapping[str, Any]):
 def resolveConfig(schema: Dict[str, Any], connConfig: Any, node: Optional[NodeInfo] = None) -> ConfigView: ...
 
 class IGlobalBase:
-    """Base class for all Python global driver implementations: one object per GLOBAL KEY per node, shared by the controls of one resolved configuration."""
+    """Base class for all Python global driver implementations: one object PER CALLER per node (its control, org and user, and its configuration)."""
 
     IEndpoint: IEndpointBase
     # IFilterGlobal: controlId ('' for an IGlobal shared under a global key), id, name,
@@ -943,6 +943,8 @@ class Caller(NamedTuple):
     """Who a binding serves: the server-set caller context, frozen and read-only (plan 4.1 rule 7)."""
 
     controlId: str
+    #: The fingerprint of the control's resolved configuration: part of the
+    #: key the engine runs this binding's IGlobal under, not a shared set.
     globalKey: str
     userId: str
     teamId: str
@@ -1168,8 +1170,8 @@ def isCancelled() -> bool:
     """Return whether the engine or the calling engine thread is cancelled."""
     ...
 
-def releaseGlobals(globalKey: str) -> None:
-    """Release one global key's IGlobals on every node: idle ones end now, held ones at their last binding's release."""
+def releaseGlobals(controlId: str) -> None:
+    """Release a control's IGlobals on every node - every caller's: idle ones end now, held ones at their last binding's release."""
     ...
 
 def getTask() -> Optional[Dict[str, Any]]:

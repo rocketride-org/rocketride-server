@@ -197,9 +197,10 @@ async def test_another_configuration_keeps_the_engine_and_the_hold_and_releases_
     result = await _restart(ts, control, _pipeline(instructions=['Be brief.']))
     await global_key_tests._drain(ts)
 
-    # Same id, same engine, same hold; the old key's IGlobals are released there
+    # Same id, same engine, same hold; every caller IGlobal of the control
+    # is released there, because its configuration changed
     assert result['token'] == control.control_id and control.task is engine and engine.holds == {control.key}
-    assert control.global_key != old_key and released == [(engine, old_key)]
+    assert control.global_key != old_key and released == [(engine, control.key)]
     assert engines == [] and control.engine_state == 'running'
 
     # The request opened before the restart finishes there
@@ -214,16 +215,26 @@ async def test_another_configuration_keeps_the_engine_and_the_hold_and_releases_
 
 
 @pytest.mark.asyncio
-async def test_a_key_another_holder_runs_on_is_not_released(catalog, engines, released):
-    """The old key stays while another control of the engine still runs on it."""
+async def test_another_holder_of_the_engine_keeps_its_own_iglobals(catalog, engines, released):
+    """A restart releases the restarted control's IGlobals, and only its own.
+
+    Two controls of the SAME configuration used to share one IGlobal, so a
+    restart of one released nothing while the other still ran on it. An
+    IGlobal now belongs to one caller of one control, so the restarted
+    control's go and the other control's are untouched - which is what the
+    release names.
+    """
     ts = _server()
     control = await _start(ts, _pipeline())
-    await _start(ts, sharing._copy())
+    other = await _start(ts, sharing._copy())
+    engine = control.task
 
     await _restart(ts, control, _pipeline(instructions=['Be brief.']))
     await global_key_tests._drain(ts)
 
-    assert released == []
+    assert released == [(engine, control.key)]
+    assert other.key not in [key for _engine, key in released]
+    assert ts._task_control[other.key] is other and other.task is engine
 
 
 # =============================================================================
@@ -338,17 +349,17 @@ async def test_another_shape_with_nothing_open_lets_go_at_once_and_starts_nothin
 
 @pytest.mark.asyncio
 async def test_another_shape_leaves_the_engine_its_other_holder_keeps(catalog, engines, released):
-    """The engine another control holds runs on for it; the moved control's key is released there."""
+    """The engine another control holds runs on for it; the moved control's IGlobals are released there."""
     ts = _server()
     control = await _start(ts, _pipeline())
     other = await _start(ts, global_key_tests._other())
-    old, old_key = control.task, control.global_key
+    old = control.task
 
     await _restart(ts, control, _rewired())
     await global_key_tests._drain(ts)
 
     assert engines == [] and old.holds == {other.key} and other.task is old
-    assert released == [(old, old_key)]
+    assert released == [(old, control.key)]
 
 
 @pytest.mark.asyncio
@@ -636,7 +647,7 @@ async def test_a_restart_with_other_values_on_a_request_source_keeps_the_engine_
     assert engine.holds == {control.key} and not control.moved and control.draining == [] and engines == []
     # Only the global key changed, and the old one's IGlobals are released there
     assert control.env == {TONE: 'warm'} and control.global_key != old_key
-    assert released == [(engine, old_key)]
+    assert released == [(engine, control.key)]
 
 
 @pytest.mark.asyncio
@@ -661,7 +672,7 @@ async def test_a_submit_with_other_values_on_a_request_source_keeps_the_running_
     opens = [(sent_to, arguments) for sent_to, sub, arguments in data_path if sub == 'open']
     assert [sent_to for sent_to, _ in opens] == [engine, engine]
     assert [arguments['_caller']['globalKey'] for _, arguments in opens] == [old_key, control.global_key]
-    assert control.global_key != old_key and released == [(engine, old_key)]
+    assert control.global_key != old_key and released == [(engine, control.key)]
 
 
 @pytest.mark.asyncio
@@ -682,7 +693,7 @@ async def test_a_restart_with_other_values_on_a_pipeline_tool_source_swaps_them_
     assert result['engineKey'] == engine.engine_key and control.task is engine and engine.is_live
     assert engine.holds == {control.key} and not control.moved and engines == []
     assert control.env == {TONE: 'warm'} and control.global_key != old_key
-    assert released == [(engine, old_key)]
+    assert released == [(engine, control.key)]
 
 
 @pytest.mark.asyncio

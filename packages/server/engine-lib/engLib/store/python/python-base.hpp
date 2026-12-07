@@ -157,16 +157,136 @@ _const int CONST_IGLOBAL_SWEEP_SECONDS = 60;
 
 //-------------------------------------------------------------------------
 /// @details
+///		How many live caller slots one control SHOULD hold on one node. An
+///		IGlobal belongs to ONE CALLER, so a control with many users holds
+///		callers x nodes IGlobals, each able to hold connections, clients
+///		and a credential.
+///
+///		A SOFT cap, deliberately, and worth being exact about because the
+///		word suggests otherwise. Honest work is never REFUSED: a new
+///		caller's slot is always created. What the cap does is end ONE other
+///		slot of that control - the least recently touched IDLE one - to
+///		make room, and a slot an open binding holds is never taken.
+///
+///		It is not free, and the comment used to claim it was. That eviction
+///		runs on the ARRIVING caller's thread, so that caller waits for the
+///		victim's endGlobal before it builds its own slot. What it never
+///		does is wait for a teardown ANOTHER thread is already running: the
+///		victim's lock is taken with try_lock, and a held one gives up the
+///		eviction rather than queueing behind it. So the wait is bounded by
+///		one endGlobal of this control's own node, never by a stranger's.
+///
+///		So the count can go OVER:
+///
+///		- every slot of the control busy: nothing can be evicted, and the
+///		  new slot is created over the cap;
+///		- N new callers arriving together at cap-1: each checks before any
+///		  inserts, so the overshoot is bounded by the number of concurrent
+///		  first touches of that control on this node;
+///		- one eviction per new caller, so after an overshoot the count
+///		  comes back to the cap only through the idle sweep.
+///
+///		It is a bound on runaway growth, not an invariant
+//-------------------------------------------------------------------------
+_const size_t CONST_IGLOBAL_MAX_CALLER_SLOTS = 256;
+
+//-------------------------------------------------------------------------
+/// @details
+///		The cap in force, which a TEST may lower. Reaching 256 live
+///		callers honestly would mean building 256 Python IGlobals, so the
+///		cap is a variable for the same reason the idle sweep's threshold
+///		is a parameter: a test can ask for the behaviour without paying
+///		for the scale. Production never writes it
+//-------------------------------------------------------------------------
+extern size_t g_maxCallerSlots;
+
+//-------------------------------------------------------------------------
+/// @details
+///		Which IGlobal a binding runs on: the control it came through, the
+///		caller inside it (their org and their user), and the FINGERPRINT
+///		of the configuration its frame carries. One caller's IGlobal is
+///		never another's, so to a caller the node looks like their own
+///		engine.
+///
+///		The CONTROL SORTS FIRST, and that is load-bearing rather than
+///		tidy: the slots of one control are then a contiguous range in an
+///		ordered map, so "end every slot of this control" - what the
+///		server sends when a control ends or its configuration changes - is
+///		one walk from its first key, with no scan of other controls' slots
+///		and no second index to keep in step.
+///
+///		THE FINGERPRINT SORTS LAST, and is in the key for a reason worth
+///		stating: a request must run on an IGlobal built from ITS OWN
+///		frame's configuration. Without it, a slot that stays held (the
+///		shared anonymous slot under steady traffic) would go on serving a
+///		configuration that had changed, because a release can only MARK a
+///		held slot; and a pipe opened before a change, touching a node for
+///		the first time after it, would build a slot from the old
+///		configuration that later requests would then reuse. With it, each
+///		of those gets its own slot and an old pipe simply finishes on the
+///		old one. The release still retires the control's slots, so a
+///		changed configuration leaves idle old slots for the sweep rather
+///		than stale serving.
+///
+///		A caller with no user (an anonymous caller, and engine-level work
+///		that names none) has an empty userId, so every such caller of one
+///		control, org and configuration shares that control's own slot.
+///		That is intended: the slot is then the control's, and what it
+///		holds - including a credential - is the control's own, never one
+///		person's
+//-------------------------------------------------------------------------
+struct SlotKey {
+    Text controlId;
+    Text orgId;
+    Text userId;
+    Text fingerprint;
+
+    // Written out rather than through std::tie: this header has no
+    // includes of its own, and the ORDER is the contract the range walk
+    // depends on - the control first so its slots are contiguous, the
+    // fingerprint last so a configuration change adds keys inside that
+    // range rather than scattering them
+    bool operator<(const SlotKey &other) const noexcept {
+        if (controlId != other.controlId) return controlId < other.controlId;
+        if (orgId != other.orgId) return orgId < other.orgId;
+        if (userId != other.userId) return userId < other.userId;
+        return fingerprint < other.fingerprint;
+    }
+
+    bool operator==(const SlotKey &other) const noexcept {
+        return controlId == other.controlId && orgId == other.orgId
+               && userId == other.userId && fingerprint == other.fingerprint;
+    }
+
+    //-----------------------------------------------------------------
+    /// @details
+    ///		The key as one string, for a log line only. An empty part
+    ///		reads as "-" so a missing user cannot be mistaken for a
+    ///		different control
+    //-----------------------------------------------------------------
+    Text text() const {
+        const auto part = [](const Text &value) -> Text {
+            return value.empty() ? Text{"-"} : value;
+        };
+        return part(controlId) + "/" + part(orgId) + "/" + part(userId) + "/"
+               + part(fingerprint);
+    }
+};
+
+//-------------------------------------------------------------------------
+/// @details
 ///		What rocketlib reads as IGlobal.glb: one slot's view of the node.
 ///		The node is one C++ global; the configuration is the one that rode
 ///		the open of the slot's first binding (plan 5.3), so every IGlobal
 ///		object carries its own copy of this. The identity fields fill the
 ///		reserved `config.node` record (plan 5.6.4: id, name, provider =
-///		logicalType, physicalType, capabilities, controlId). controlId is
-///		EMPTY for a slot keyed by a global key: every control of the same
-///		resolved configuration shares that IGlobal, so it names none of
-///		them; it is the control's id only for a caller that carried no
-///		global key, and empty for the default slot. connConfig is an OWNED
+///		logicalType, physicalType, capabilities, controlId). controlId
+///		NAMES THIS SLOT'S CONTROL again, because a slot now belongs to one
+///		caller of one control rather than to a configuration several
+///		controls shared; it is empty only for the default slot, which no
+///		control drives. The caller's org and user are deliberately NOT
+///		here: no node asked for them, and a node that cannot read them
+///		cannot key anything on a person by accident. connConfig is an OWNED
 ///		python dict built once at slot build, never a view into engine
 ///		memory, so a reference a node keeps past the idle sweep stays valid
 //-------------------------------------------------------------------------
@@ -184,28 +304,48 @@ struct GlobalContext {
 /// @details
 ///		Define the common class for this filter.
 ///
-///		One C++ global per node; one Python IGlobal per GLOBAL KEY on it
-///		(plan 4.1 rule 1). The server gives every control a global key, a
-///		hash of the whole resolved configuration its opens carry, so the
-///		controls of one configuration share one IGlobal per node and a
-///		control of another configuration gets its own. The IGlobals live
-///		in a map keyed by that key and are built LAZILY: the first binding
-///		that touches the node under a key (the binder's first touch,
-///		beginBinding) builds the slot under its own lock - construct,
-///		inject IEndpoint and the glb, beginGlobal() - so concurrent
-///		bindings of one key wait on that lock and different keys never
-///		wait on each other. Every binding touches its slot when it binds
-///		and when it releases; the engine-wide sweep (one thread, every
-///		CONST_IGLOBAL_SWEEP_SECONDS) ends and erases a slot idle longer
-///		than CONST_IGLOBAL_IDLE_SECONDS with no open binding. The server
-///		releases a key on its engine when the last control using it there
-///		ends (releaseGlobals): a slot no binding holds ends then, a held
-///		one when its last binding releases it; the sweep stays the
-///		backstop. Nothing per key is built at launch: beginGlobal runs
-///		when a control's open arrives. A caller without a global key keeps
-///		the slot of its control id; a binding without a caller (C++-driven
-///		work: a scan source, a test) binds the default slot, keyed by the
-///		empty key and configured from the task file.
+///		One C++ global per node; one Python IGlobal PER CALLER on it (plan
+///		4.1 rule 1). The slots live in a map keyed by control + org + user
+///		(SlotKey), so a caller's IGlobal is never another caller's and to
+///		a caller the node looks like their own engine. A node may
+///		therefore hold that caller's connections, clients and credentials
+///		on its IGlobal; module scope stays shared and holds none of it.
+///
+///		A caller with no user shares one slot per control and org, so an
+///		anonymous caller's IGlobal is the CONTROL's, and what it holds is
+///		the control's own rather than one person's. A binding with no
+///		caller at all (C++-driven work: a scan source, a test) binds the
+///		default slot, the all-empty key, configured from the task file.
+///
+///		The slots are built LAZILY: the first binding of a caller (the
+///		binder's first touch, beginBinding) builds that caller's slot
+///		under its own lock - construct, inject IEndpoint and the glb,
+///		beginGlobal() - so two requests of one caller wait on that lock
+///		while different callers never wait on each other. Nothing is
+///		built at launch. The CONFIGURATION a slot is built from is the one
+///		ITS OWN FRAME carried, and nothing else: only a frame that starts
+///		a binding carries one (an open, or a standalone tool call), and
+///		the engine keeps no retained copy of a control's last
+///		configuration to build another caller's slot from. A caller whose
+///		slot does not exist yet, arriving on a frame that carries none,
+///		is refused with "No configuration for IGlobal" even where another
+///		caller of that control already holds one - because the
+///		fingerprint of the configuration is part of the key, so a slot
+///		built from one configuration can never serve a request carrying
+///		another, and there is nothing honest to build this one from.
+///
+///		Slots are given back four ways. Every binding touches its slot
+///		when it binds and when it releases, and the engine-wide sweep
+///		(one thread, every CONST_IGLOBAL_SWEEP_SECONDS) ends and erases a
+///		slot idle longer than CONST_IGLOBAL_IDLE_SECONDS with no open
+///		binding. The server releases a CONTROL (releaseGlobals) when it
+///		ends and whenever its resolved configuration or env changes,
+///		which ends EVERY caller's slot of it - otherwise a caller would
+///		keep a client, or a credential, built from a configuration that
+///		is gone. Over CONST_IGLOBAL_MAX_CALLER_SLOTS slots for one
+///		control the least recently touched IDLE slot is ended to make
+///		room. In all four the retire protocol is the same, so an
+///		endGlobal always runs for what the slot holds.
 //-------------------------------------------------------------------------
 class IPythonGlobalBase : public IServiceFilterGlobal {
 public:
@@ -230,7 +370,7 @@ public:
 
     //-----------------------------------------------------------------
     /// @details
-    ///		One global key's IGlobal on this node
+    ///		One caller's IGlobal on this node
     //-----------------------------------------------------------------
     struct GlobalSlot {
         //---------------------------------------------------------
@@ -287,7 +427,7 @@ public:
         /// The slot's key in the map: a retire that starts from the
         /// slot (its last binding's release) erases it by this key
         //---------------------------------------------------------
-        Text key;
+        SlotKey key;
     };
     using SlotPtr = std::shared_ptr<GlobalSlot>;
 
@@ -307,21 +447,28 @@ public:
 
     //-----------------------------------------------------------------
     /// @details
-    ///		Bind a binding to the IGlobal of its global key: the key is
-    ///		`caller['globalKey']` (a caller without one keys by
-    ///		`caller['controlId']`; no caller = the default slot) and,
-    ///		when the slot is not built yet, `caller['config'][stackIndex]`
-    ///		is its configuration (the open carries it; write/close/tool
-    ///		find the slot the open built). Builds the slot on the first
-    ///		touch under its lock, counts the binding and touches it. Must
-    ///		be called with the GIL held; it releases the GIL while it
-    ///		waits for the slot
-    ///	@param[in]	caller
-    ///		The binding's caller context (pipe->caller), or none
+    ///		Bind a binding to ITS CALLER's IGlobal. The key is the one the
+    ///		engine captured when it set the caller (control, org, user and
+    ///		the configuration's fingerprint), passed in rather than
+    ///		re-read here, because the caller dict is the object node code
+    ///		holds. When the slot is not built yet,
+    ///		`caller['config'][stackIndex]` is its configuration - every
+    ///		frame that starts a binding carries one, and a write, close or
+    ///		attached tool call runs on the pipe's existing caller. Builds
+    ///		the slot on the first touch under its lock, counts the binding
+    ///		and touches it. Must be called with the GIL held; it releases
+    ///		the GIL while it waits for the slot
+    ///	@param[in]	key
+    ///		The slot's key, as captured at setCaller; all-empty for a
+    ///		binding with no caller (the default slot)
+    ///	@param[in]	config
+    ///		The configuration list the binding's frame carried, captured
+    ///		with the key at setCaller; null when it carried none
     ///	@returns
     ///		The slot the binding holds until releaseSlot()
     //-----------------------------------------------------------------
-    ErrorOr<SlotPtr> acquireSlot(const py::object &caller) noexcept;
+    ErrorOr<SlotPtr> acquireSlot(const SlotKey &key,
+                                 const py::object &config) noexcept;
 
     //-----------------------------------------------------------------
     /// @details
@@ -345,26 +492,27 @@ public:
 
     //-----------------------------------------------------------------
     /// @details
-    ///		Release one global key's IGlobals on every node: a slot no
-    ///		binding holds is ended (endGlobal) and erased now; a held
-    ///		slot is marked and ends when its last binding releases it.
-    ///		The next open under that key builds a fresh IGlobal. The
-    ///		server sends this when the last control using the key on
-    ///		this engine ends. Idempotent: an unknown key does nothing,
-    ///		and the empty key (the default slot) is never released. An
-    ///		endGlobal that raises is logged to OPS and the slot is
-    ///		erased anyway. Must be called WITHOUT the GIL, as the sweep
-    ///		thread runs
-    ///	@param[in]	globalKey
-    ///		The key whose IGlobals are released
+    ///		Release a CONTROL's IGlobals on every node: EVERY caller's
+    ///		slot of that control, in one step. A slot no binding holds
+    ///		is ended (endGlobal) and erased now; a held slot is marked
+    ///		and ends when its last binding releases it. The server sends this when the control
+    ///		ends, and on every path that changes the control's resolved
+    ///		configuration or env - otherwise a caller would keep a
+    ///		client, or a credential, built from the old one. Idempotent:
+    ///		an unknown control does nothing, and the empty control (the
+    ///		default slot) is never released. An endGlobal that raises is
+    ///		logged to OPS and the slot is erased anyway. Must be called
+    ///		WITHOUT the GIL, as the sweep thread runs
+    ///	@param[in]	controlId
+    ///		The control whose IGlobals are released, for every caller
     //-----------------------------------------------------------------
-    static void releaseGlobals(const Text &globalKey) noexcept;
+    static void releaseGlobals(const Text &controlId) noexcept;
 
     //-----------------------------------------------------------------
     /// @details
     ///		The keys holding an IGlobal on this node right now
     //-----------------------------------------------------------------
-    std::vector<Text> globalKeys() noexcept;
+    std::vector<SlotKey> globalKeys() noexcept;
 
 private:
     //-----------------------------------------------------------------
@@ -375,7 +523,8 @@ private:
     Error endSlot(GlobalSlot &slot) noexcept;
     void retireSlot(const SlotPtr &slot, const char *why) noexcept;
     void sweepIdle(Clock::time_point before) noexcept;
-    void releaseKey(const Text &globalKey) noexcept;
+    void releaseKey(const Text &controlId) noexcept;
+    void capCallerSlots(const SlotKey &wanted) noexcept;
     static void forEachGlobal(
         const std::function<void(IPythonGlobalBase &)> &visit) noexcept;
     Opt<size_t> stackIndex() noexcept;
@@ -435,12 +584,14 @@ private:
 
     //-------------------------------------------------------------
     /// @details
-    ///		The IGlobals, keyed by global key (a caller without one by
-    ///		its control id; "" = the default slot of a binding without a
-    ///		caller). Guarded by m_slotsLock, which is never held across
-    ///		a Python call
+    ///		The IGlobals, keyed by control and caller (SlotKey; the
+    ///		all-empty key is the default slot of a binding with no
+    ///		caller). Ordered, and the control sorts first, so one
+    ///		control's slots are a contiguous range. Guarded by
+    ///		m_slotsLock, which is never held across a Python call
     //-------------------------------------------------------------
-    std::map<std::string, SlotPtr> m_slots;
+    std::map<SlotKey, SlotPtr> m_slots;
+
     std::mutex m_slotsLock;
 
     //-------------------------------------------------------------
@@ -672,7 +823,7 @@ private:
 
     //-------------------------------------------------------------
     /// @details
-    ///		The IGlobal slot of its global key the current binding holds
+    ///		The IGlobal slot its caller's key names, held by the current binding
     ///		on the global (plan 4.1 rule 1); released with the binding
     //-------------------------------------------------------------
     IPythonGlobalBase::SlotPtr m_slot;
