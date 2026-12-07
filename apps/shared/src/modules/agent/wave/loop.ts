@@ -196,6 +196,9 @@ function lateManifestMessage(writer: ToolCall, waitedMs: number): string {
 	return `Not run: it names its app by id or name, and ${writer.tool}${target ? ` on ${target}` : ''}, which timed out and is still running, can change which folder that names; it had not ended after ${waitedMs / 1000} s. Name the app by its folder (apps/<folder>) instead, or plan this call again once that call ends.`;
 }
 
+/** The error of a call naming its app by id whose id moved to another folder, which another call of its wave works on, while it waited for a timed-out package.json write. */
+const MOVED_APP = 'Not run: the app this call names by id or name moved to another folder while it waited for a timed-out call that wrote a package.json, and another call in this step works on that folder. Plan this call again.';
+
 /** `ms` when it is a positive number, else `fallback`. */
 function positiveOr(ms: number | undefined, fallback: number): number {
 	return typeof ms === 'number' && Number.isFinite(ms) && ms > 0 ? ms : fallback;
@@ -686,33 +689,17 @@ function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T | nul
  * change lands. A call that names its app by id or name (not by its own folder) also holds every app
  * folder whose package.json another call of the wave may write: the id was resolved before any of them
  * ran, and such a write can make, move or take away the id. When a timed-out call from an earlier wave
- * may still write a package.json, the wave first waits for it, at most `lateManifestWaitMs`, and resolves
- * again; past that, each call naming its app by id is not run, and says to name the app by its folder. A
- * failed prepare or refused act holds nothing back.
+ * may still write a package.json, each call naming its app by id (and only such a call) first waits for
+ * it, at most `lateManifestWaitMs`, and resolves its id again; past that it is not run, and says to name
+ * the app by its folder. Such a refusal holds back no other call: the timed-out call's own files are held
+ * by it directly. A failed prepare or refused act holds nothing back.
  */
 async function runWave(calls: ToolCall[], steps: CallSteps, opts: { timeoutMs: (tool: string) => number; late: Map<Promise<unknown>, LateCall>; signal: AbortSignal; userTime?: UserTime; appFolder?: LoopOptions['appFolder']; lateManifestWaitMs: number }): Promise<CallOutcome[]> {
 	// step: every key is known before any call starts, so the order is the plan's; with no resolver, at once.
 	// The lookup reads the workspace, which can stall: a stop ends the wait, and no call starts
 	const { appFolder } = opts;
-	const resolve = (): Promise<Held[] | null> => untilAborted(Promise.all(calls.map((call) => heldPaths(call, appFolder))), opts.signal);
-	let resolved = await resolve();
+	const resolved = await untilAborted(Promise.all(calls.map((call) => heldPaths(call, appFolder))), opts.signal);
 	if (resolved === null) return calls.map(() => notStarted(0));
-	// step: a timed-out call that may still write a package.json can move an id resolved above: the wave waits for it, bounded, and resolves again
-	const writers = (): LateCall[] => [...opts.late].flatMap(([, late]) => (!late.ended && manifestFolders(late.call).length > 0 ? [late] : []));
-	if (resolved.some((r) => r.byId) && writers().length > 0) {
-		const waiting = writers();
-		const ended = Promise.all([...opts.late].flatMap(([settles, late]) => (waiting.includes(late) ? [settles] : [])));
-		let timer: ReturnType<typeof setTimeout> | undefined;
-		const bound = new Promise<void>((resolve) => {
-			timer = setTimeout(resolve, opts.lateManifestWaitMs);
-		});
-		await untilAborted(Promise.race([ended, bound]), opts.signal);
-		clearTimeout(timer);
-		if (opts.signal.aborted) return calls.map(() => notStarted(0));
-		resolved = await resolve();
-		if (resolved === null) return calls.map(() => notStarted(0));
-	}
-	const stuck = writers()[0];
 	// step: a call that timed out in an earlier wave and still runs holds its files too
 	const running = [...opts.late.values()].filter((late) => !late.ended);
 	// step: an id resolved above may name another folder once a manifest write of this wave lands
@@ -723,24 +710,53 @@ async function runWave(calls: ToolCall[], steps: CallSteps, opts: { timeoutMs: (
 	const outcomes: Promise<CallOutcome>[] = [];
 	// the timed-out call each held-back call waits for, by index; set before that call's outcome settles
 	const waitsFor: (ToolCall | undefined)[] = [];
-	const holdBack = (i: number, blocking: ToolCall, error = heldBackMessage(blocking)): CallOutcome => {
+	const holdBack = (i: number, blocking: ToolCall): CallOutcome => {
 		waitsFor[i] = blocking;
-		return { ok: false, error, ms: 0, timedOut: false, unstarted: true };
+		return { ok: false, error: heldBackMessage(blocking), ms: 0, timedOut: false, unstarted: true };
+	};
+	/** A call not run for a reason of its own, which holds back no other call. */
+	const refused = (error: string): CallOutcome => ({ ok: false, error, ms: 0, timedOut: false, unstarted: true });
+
+	// step: the timed-out calls that may still write a package.json, so move an id resolved above, and the one bounded wait for them all
+	const writers = running.filter((late) => manifestFolders(late.call).length > 0);
+	let writersEnd: Promise<unknown> | null = null;
+	const writersEnded = (): Promise<unknown> => {
+		if (writersEnd) return writersEnd;
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const bound = new Promise<void>((resolve) => {
+			timer = setTimeout(resolve, opts.lateManifestWaitMs);
+		});
+		const ended = Promise.all([...opts.late].flatMap(([settles, late]) => (writers.includes(late) ? [settles] : [])));
+		writersEnd = untilAborted(Promise.race([ended, bound]), opts.signal).finally(() => clearTimeout(timer));
+		return writersEnd;
+	};
+	/**
+	 * A call naming its app by id, once the timed-out manifest writers ended or the wait for them ran out: not
+	 * run while one still runs; else its id is resolved again, and a call whose app moved to a folder another
+	 * call of this wave works on is not run, since it was not ordered against that call.
+	 */
+	const afterWriters = async (i: number, run: () => Promise<CallOutcome>): Promise<CallOutcome> => {
+		await writersEnded();
+		if (opts.signal.aborted) return notStarted(0);
+		const stuck = writers.find((late) => !late.ended);
+		if (stuck) return refused(lateManifestMessage(stuck.call, opts.lateManifestWaitMs));
+		const again = await untilAborted(heldPaths(calls[i], appFolder), opts.signal);
+		if (again === null) return notStarted(0);
+		if (again.paths.join('\n') === resolved[i].paths.join('\n')) return run();
+		if (calls.some((_, j) => j !== i && overlaps(touched[j], again.paths))) return refused(MOVED_APP);
+		return runOne(calls[i], [...again.paths, ...manifests], steps, opts.timeoutMs(calls[i].tool), opts.late, opts.signal, opts.userTime);
 	};
 
 	calls.forEach((call, i) => {
-		// step: the wave waited its bound for a timed-out manifest writer: a call naming its app by id gives up
-		if (stuck && byId[i]) {
-			outcomes.push(Promise.resolve(holdBack(i, stuck.call, lateManifestMessage(stuck.call, opts.lateManifestWaitMs))));
-			return;
-		}
 		const blocking = running.find((late) => overlaps(touched[i], late.paths));
 		if (blocking) {
 			outcomes.push(Promise.resolve(holdBack(i, blocking.call)));
 			return;
 		}
 		const earlier = outcomes.flatMap((outcome, j) => (overlaps(touched[i], held[j]) ? [{ outcome, j }] : []));
-		const start = (): Promise<CallOutcome> => runOne(call, held[i], steps, opts.timeoutMs(call.tool), opts.late, opts.signal, opts.userTime);
+		const run = (): Promise<CallOutcome> => runOne(call, held[i], steps, opts.timeoutMs(call.tool), opts.late, opts.signal, opts.userTime);
+		// step: a call naming its app by id first waits, bounded, for a timed-out call that may still move the id; no other call does
+		const start = byId[i] && writers.length > 0 ? (): Promise<CallOutcome> => afterWriters(i, run) : run;
 		// With nothing to wait for, the call starts now, in this turn, so unrelated calls overlap fully.
 		if (earlier.length === 0) {
 			outcomes.push(start());
