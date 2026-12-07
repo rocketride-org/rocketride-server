@@ -617,7 +617,22 @@ export interface ScopeSwitchLoss {
 let pendingScopeSwitchLoss: ScopeSwitchLoss | null = null;
 
 /**
- * Takes what the last scope switch could not keep, once: the host shows it to the person (F62).
+ * Adds a switch's loss to one the host has not taken yet, so two switches in quick succession never drop
+ * a notice: the paths of both (each once, in order), `parkFailed` if either failed outright; a clean
+ * switch (null) leaves the pending loss as it is.
+ *
+ * @param pending - The loss not taken yet, or null.
+ * @param next - What the latest switch could not keep, or null.
+ * @returns The loss to hold, or null when neither lost anything.
+ */
+export function mergeScopeSwitchLoss(pending: ScopeSwitchLoss | null, next: ScopeSwitchLoss | null): ScopeSwitchLoss | null {
+	if (!pending) return next;
+	if (!next) return pending;
+	return { paths: [...new Set([...pending.paths, ...next.paths])], parkFailed: pending.parkFailed || next.parkFailed };
+}
+
+/**
+ * Takes what the scope switches since the last take could not keep, once: the host shows it to the person (F62).
  *
  * @returns The loss, or null when the last switch kept everything (or it was taken already).
  */
@@ -712,8 +727,9 @@ export function createWorkspace(options: { hostAppId: string; autoCommit: boolea
 	const build = (async () => {
 		if (outgoing) {
 			const old = await outgoing.catch(() => null);
-			// step: what could not be kept is held for the host to show (F62)
-			if (old) pendingScopeSwitchLoss = await stashForScopeSwitch(old);
+			// step: what could not be kept is held for the host to show (F62), added to what an earlier
+			// switch lost and the host has not taken yet
+			if (old) pendingScopeSwitchLoss = mergeScopeSwitchLoss(pendingScopeSwitchLoss, await stashForScopeSwitch(old));
 		}
 		// step: the scope roots EVERY path translation — set only after the
 		// outgoing workspace is parked, before the first read fires. The

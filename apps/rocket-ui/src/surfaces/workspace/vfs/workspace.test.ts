@@ -28,7 +28,7 @@ import { StagingConflictError, StagingStore } from 'shared/modules/vfs/staging';
 import { createDocs, destroyDocs } from '../../../docs';
 import { fileDocument } from '../fileDocument';
 import { openWorkspaceFile } from './openWorkspaceFile';
-import { createWorkspace, documentsBinding, isWritable, scopeSwitchLossMessage, STAGING_CHECK_TIMEOUT_MS, stagingScopeKey, takeScopeSwitchLoss, toScopedStorePath } from './workspace';
+import { createWorkspace, documentsBinding, isWritable, mergeScopeSwitchLoss, scopeSwitchLossMessage, STAGING_CHECK_TIMEOUT_MS, stagingScopeKey, takeScopeSwitchLoss, toScopedStorePath } from './workspace';
 import type { Workspace, WorkspaceScope } from './workspace';
 import type { Layer } from 'shared/modules/vfs/stagedFileSystem';
 
@@ -161,12 +161,22 @@ test('a scope switch that can neither save nor stage an unsaved buffer reports i
 	});
 
 	await switchTo({ kind: 'team', teamId: 'f62-b' });
-	assert.deepEqual(takeScopeSwitchLoss(), { paths: [PATH], parkFailed: false }, 'the lost buffer is named');
+	// step: a clean switch before the host takes the loss leaves it in place, never writes it over
+	await switchTo({ kind: 'team', teamId: 'f62-c' });
+	assert.deepEqual(takeScopeSwitchLoss(), { paths: [PATH], parkFailed: false }, 'the lost buffer is still named after a clean switch');
 	assert.equal(takeScopeSwitchLoss(), null, 'taken once');
 
 	// step: a switch with nothing unsaved reports nothing
-	await switchTo({ kind: 'team', teamId: 'f62-c' });
+	await switchTo({ kind: 'team', teamId: 'f62-d' });
 	assert.equal(takeScopeSwitchLoss(), null);
+});
+
+test('losses from switches the host has not taken yet add up: each path once, parkFailed if either failed, a clean switch changes nothing (F62)', () => {
+	const first = { paths: ['a.ts', 'b.ts'], parkFailed: false };
+	assert.deepEqual(mergeScopeSwitchLoss(first, { paths: ['b.ts', 'c.ts'], parkFailed: true }), { paths: ['a.ts', 'b.ts', 'c.ts'], parkFailed: true });
+	assert.equal(mergeScopeSwitchLoss(first, null), first);
+	assert.deepEqual(mergeScopeSwitchLoss(null, first), first);
+	assert.equal(mergeScopeSwitchLoss(null, null), null);
 });
 
 test('the loss notice names the files, at most five, and says when more may be lost (F62)', () => {
