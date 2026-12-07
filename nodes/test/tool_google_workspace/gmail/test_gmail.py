@@ -393,6 +393,25 @@ def test_plain_body_keeps_attachments(method, op, extra):
     assert body.get_payload(decode=True) == b'see file'
 
 
+@pytest.mark.parametrize(
+    'extra',
+    [
+        {'body': 'hi', 'attachments': [{'filename': 'a.txt', 'content_base64': 'aGk='}]},
+        {'html_body': '<b>hi</b>'},
+        {'html_body': '<b>hi</b>', 'attachments': [{'filename': 'a.txt', 'content_base64': 'aGk='}]},
+    ],
+)
+def test_non_ascii_display_name_keeps_every_recipient_address(extra):
+    import email.policy
+
+    inst = make_inst(access_tier='send', results={'send': {'id': 'x'}})
+    inst.message_send({'to': 'José <j@x.com>, Bob <b@y.com>', 'subject': 'Réunion', **extra})
+    raw = base64.urlsafe_b64decode(inst.IGlobal.service.call_for('send')['body']['raw'])
+    msg = email.message_from_bytes(raw, policy=email.policy.default)
+    assert [(a.display_name, a.addr_spec) for a in msg['to'].addresses] == [('José', 'j@x.com'), ('Bob', 'b@y.com')]
+    assert msg['subject'] == 'Réunion'
+
+
 def test_draft_send_requires_send_scope():
     inst = make_inst(access_tier='modify')
     with pytest.raises(ga.GoogleAccessError):

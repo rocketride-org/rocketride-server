@@ -29,7 +29,7 @@ from __future__ import annotations
 
 import base64
 import functools
-from email import encoders
+from email import encoders, policy
 from email.message import EmailMessage
 from email.mime.base import MIMEBase
 from email.mime.multipart import MIMEMultipart
@@ -82,7 +82,8 @@ def build_raw_message(
 
     ``attachments`` takes the same entries as :func:`build_html_message`.
     """
-    msg = MIMEMultipart('mixed') if attachments else EmailMessage()
+    # policy.default encodes a non-ASCII display name per address, not the whole header.
+    msg = MIMEMultipart('mixed', policy=policy.default) if attachments else EmailMessage()
     msg['To'] = to
     if cc:
         msg['Cc'] = cc
@@ -140,12 +141,12 @@ def build_html_message(
 
     Returns base64url-encoded raw bytes suitable for the Gmail send/draft APIs.
     """
-    alt = MIMEMultipart('alternative')
+    alt = MIMEMultipart('alternative', policy=policy.default)
     alt.attach(MIMEText(text_body or '', 'plain', 'utf-8'))
     alt.attach(MIMEText(html_body, 'html', 'utf-8'))
 
     if attachments:
-        outer = MIMEMultipart('mixed')
+        outer = MIMEMultipart('mixed', policy=policy.default)
         if to:
             outer['To'] = to
         if cc:
