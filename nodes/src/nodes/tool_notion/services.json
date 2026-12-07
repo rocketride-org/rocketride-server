@@ -19,16 +19,26 @@
 	//		everything an agent varies is a tool argument.
 	//
 	"properties": ["type"],
+	"propertyDefinitions": {
+		"notion.apikey": {
+			"type": "string",
+			"title": "API key",
+			"description": "The key the provider issued for this connection.",
+			"secret": true,
+			"required": true
+		}
+	},
 	//
 	// Optional:
-	//		The connection this node reaches Notion with: a keyring connection
-	//		of the shared "notion" type (core/services.credentials.json), which
-	//		holds the internal integration secret. The node's config names none
-	//		and holds no key: each level (a person, a team, the workspace)
-	//		chooses a connection for the node, and the node fetches its key
-	//		when the pipeline starts.
+	//		The fields of this node's Notion connection: its internal
+	//		integration secret. They are this node's own fields, defined
+	//		above; beginGlobal reads them with
+	//		self.server.credentials('notion').
 	//
-	"credentials": { "type": "notion" },
+	"credentials": {
+		"type": "notion",
+		"properties": ["notion.apikey"]
+	},
 	//
 	// Optional:
 	//		Test configuration for automated node testing. "connection" is the
