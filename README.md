@@ -76,7 +76,7 @@ _Call your agents from any Python or TypeScript app with a few lines of code, no
 claude mcp add --transport http rocketride --scope user https://api.rocketride.ai/mcp
 ```
 
-For Cursor, follow [Connect a Client](https://docs.rocketride.ai/connect/mcp/http/connect/). For a self-hosted engine, or an API key instead of sign-in, follow the [coding-agents start page](https://docs.rocketride.ai/quickstart/coding-agents/).
+For Cursor, follow [Connect a Client](https://docs.rocketride.ai/connect/mcp/http/connect/). For a self-hosted engine, or an API key instead of sign-in, follow the [coding-agents start page](https://docs.rocketride.ai/quickstart/coding-agents/). For a full walkthrough in Claude Code, see [Use RocketRide with Claude Code](https://docs.rocketride.ai/guides/claude-code/).
 
 ## Features
 
