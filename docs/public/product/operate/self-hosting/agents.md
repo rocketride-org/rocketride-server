@@ -104,4 +104,4 @@ Dify is the better fit when you want a point-and-click studio that non-developer
 - [Run the Engine in Docker](/operate/self-hosting/docker)
 - [Production](/operate/self-hosting/production)
 - [Security](/operate/security)
-- [From IDE to Production](/guides/ide-to-production)
+- [Take an Agent to Production](/guides/ide-to-production)
