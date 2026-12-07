@@ -192,7 +192,8 @@
 	//
 	"credentials": {
 		"type": "s3",
-		"properties": ["s3.endpoint", "s3.region", "s3.accessKeyId", "s3.secretAccessKey", "s3.sessionToken", "s3.caCertificate", "s3.verifyCertificate", "s3.scopes"]
+		"properties": ["s3.endpoint", "s3.region", "s3.accessKeyId", "s3.secretAccessKey", "s3.sessionToken", "s3.caCertificate", "s3.verifyCertificate", "s3.scopes"],
+		"scopes": [{ "field": "buckets" }]
 	},
 	"legacy": {
 		"profiles": {},
