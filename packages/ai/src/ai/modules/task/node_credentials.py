@@ -170,10 +170,15 @@ def _read_row(row_id: str, type_name: str) -> Optional[Dict[str, Any]]:
     """
     A keyring row's fields and its secret fields, as stored: blocking, run off the loop.
 
+    A login type's connection serves only the logins of the tiers it is granted (read only: the read-only user,
+    never the write one). A row saved before its type had a ``url`` field holds its URL in the row's origin
+    instead: it is served as ``url``.
+
     Returns:
         The fields by short name; None when the row is gone, inactive, of another type, or its secret is not in
         the form every keyring keeps.
     """
+    from ai.egress.credential_types import credential_types
     from ai.egress.keyring import keyring_backend, secret_fields
 
     backend = keyring_backend()
@@ -183,7 +188,15 @@ def _read_row(row_id: str, type_name: str) -> Optional[Dict[str, Any]]:
     secrets = secret_fields(backend.secret(row_id))
     if secrets is None:
         return None
-    return {**row.fields, **secrets}
+    fields = {**row.fields, **secrets}
+    ctype = credential_types().get(type_name)
+    for tier, login in (('write', getattr(ctype, 'login', None)), ('read', getattr(ctype, 'read_tier', None))):
+        if login is not None and getattr(ctype, 'protocol', None) and tier not in row.scopes:
+            for name in (*login.user.names, *login.password.names):
+                fields.pop(name, None)
+    if ctype is not None and 'url' in ctype.fields and not fields.get('url') and row.origin:
+        fields['url'] = row.origin
+    return fields
 
 
 async def _credential_get(task: 'TaskEngine', arguments: Dict[str, Any], data: Optional[bytes]) -> ChannelReply:

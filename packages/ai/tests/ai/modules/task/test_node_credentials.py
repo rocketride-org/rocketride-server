@@ -244,6 +244,48 @@ def test_a_replys_repr_names_its_members_and_never_a_value():
     assert repr(reply) == "ChannelReply(body_members=['fields', 'type'], data=bytes)"
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('granted', 'served', 'withheld'),
+    [
+        (('read',), {'readUser', 'readPassword'}, {'user', 'password'}),
+        (('write',), {'user', 'password'}, {'readUser', 'readPassword'}),
+        (('read', 'write'), {'user', 'password', 'readUser', 'readPassword'}, set()),
+    ],
+)
+async def test_a_login_connection_serves_only_the_logins_of_the_tiers_it_is_granted(
+    keyring, monkeypatch, granted, served, withheld
+):
+    """The real postgres type: a connection granted read only is never handed its write user."""
+    from ai.egress.keyring import AccountRef
+
+    plain = {'host': 'db.example', 'user': 'writer', 'readUser': 'reader'}
+    sealed = '{"password": "placeholder-write-password", "readPassword": "placeholder-read-password"}'
+    keyring.rows['row-p'] = (AccountRef('row-p', 'user', 'postgres', 'db', '', plain, granted), 'user-a', sealed)
+    monkeypatch.setattr(task_credentials, 'node_credential', lambda provider, stored: SimpleNamespace(type='postgres'))
+
+    body = await _fetch(_bound(_control('row-p', type_name='postgres')), 'cid-1', type_name='postgres')
+
+    assert served <= set(body['fields']) and not withheld & set(body['fields'])
+    assert body['fields']['host'] == 'db.example'
+
+
+@pytest.mark.asyncio
+async def test_a_row_holding_its_url_only_as_its_origin_serves_it_as_url(keyring):
+    """A connection saved before its type had a url field keeps working: the real qdrant type reads url."""
+    from ai.egress.keyring import AccountRef
+
+    keyring.rows['row-old'] = (
+        AccountRef('row-old', 'user', 'qdrant', 'old', URL, {}, ('docs',)),
+        'user-a',
+        '{"apikey": "placeholder-old-key"}',
+    )
+
+    body = await _fetch(_bound(_control('row-old')), 'cid-1')
+
+    assert body['fields'] == {'url': URL, 'apikey': 'placeholder-old-key'}
+
+
 # ==== The binding ================================================================================
 
 
