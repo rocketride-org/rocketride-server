@@ -2816,6 +2816,42 @@ def test_a_nodes_declared_need_of_its_database_is_read_and_one_its_type_cannot_m
             credential_decl(_breaking(needs=needs), SCHEMA)
 
 
+# ==== A database node's run against what its connection allows =======================
+
+
+def _database_node_scopes(database):
+    """What a converted database node asks of its connection: the write tier and its database."""
+    decl = CredentialDecl('postgres', ('write', ScopeField('database')), None, True)
+    return node_scopes(decl, {'database': database}, 'db_1')
+
+
+def test_a_database_node_whose_connection_does_not_list_its_database_needs_additional_access():
+    from ai.egress.credential_types import parse_type
+
+    from ...egress.types_fixture import login
+
+    postgres = parse_type('postgres', login())
+    scopes = _database_node_scopes('sales')
+    # The run start refuses it: the database is not among those the connection lists
+    assert needs_beyond(postgres, ['write', 'reports'], scopes) == ['sales']
+    # Listed by name, it starts; a login type lists databases by name, so a pattern covers none
+    assert needs_beyond(postgres, ['write', 'sales'], scopes) == []
+    assert needs_beyond(postgres, ['write', 'sa*'], scopes) == ['sales']
+
+
+def test_a_read_only_connection_cannot_start_a_node_that_declares_write():
+    from ai.egress.credential_types import parse_type
+
+    from ...egress.types_fixture import login
+
+    postgres = parse_type('postgres', login())
+    scopes = _database_node_scopes('sales')
+    # The node declares write; a connection granting only read does not start it, and never falls back to read
+    assert needs_beyond(postgres, ['read', 'sales'], scopes) == ['write']
+    assert needs_beyond(postgres, ['sales'], scopes) == ['write']
+    assert needs_beyond(postgres, ['read', 'write', 'sales'], scopes) == []
+
+
 # ==== The connection a node runs on (R377) ===========================================
 
 
