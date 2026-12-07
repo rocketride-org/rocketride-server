@@ -953,10 +953,11 @@ class TestFormatMarkdown:
         out = inst._formatResultAsMarkdown([{'a': 1}, {'b': 2}])
         assert out == "MD|headers=['a', 'b']|rows=2"
 
-    def test_a_null_row_keeps_the_result(self):
+    @pytest.mark.parametrize('first', [{'city': 'Oslo'}, ['Oslo', 1]])
+    def test_a_null_row_keeps_the_result(self, first):
         # RETURN u.address gives null for a document without the field
         inst = _make_instance(ig=_fake_ig())
-        out = inst._formatResultAsMarkdown([{'city': 'Oslo'}, None])
+        out = inst._formatResultAsMarkdown([first, None])
         assert out == 'MD|headers=None|rows=2'
 
 

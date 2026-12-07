@@ -64,9 +64,7 @@ def _to_rows(data: Any) -> Optional[List[Dict[str, Any]]]:
             data = data['rows']
         else:
             # Look for any single list-of-dicts value (e.g. {"results": [...]})
-            list_values = [
-                v for v in data.values() if isinstance(v, list) and v and all(isinstance(r, dict) for r in v)
-            ]
+            list_values = [v for v in data.values() if isinstance(v, list) and v and isinstance(v[0], dict)]
             if len(list_values) == 1:
                 data = list_values[0]
             else:

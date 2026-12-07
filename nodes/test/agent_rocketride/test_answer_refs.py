@@ -75,3 +75,12 @@ def test_rows_with_a_null_among_them_still_give_an_answer(resolve, fmt):
     out = resolve(f'{{{{memory.ref:wave-0.r0:{fmt}}}}}', {'wave-0.r0': [{'a': 1}, None, 'x']})
 
     assert '"a": 1' in out and 'null' in out and '"x"' in out
+
+
+def test_a_mixed_list_beside_a_table_is_not_dropped(resolve):
+    """{"results": [row, null], "items": [row]} shows both lists, not only the table in items."""
+    out = resolve(
+        '{{memory.ref:wave-0.r0:markdown_table}}', {'wave-0.r0': {'results': [{'a': 1}, None], 'items': [{'b': 2}]}}
+    )
+
+    assert 'results' in out and 'items' in out
