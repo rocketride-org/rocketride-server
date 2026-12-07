@@ -24,6 +24,20 @@
 	//		never its config's.
 	//
 	"propertyDefinitions": {
+		"landing_ai.region": {
+			"type": "string",
+			"title": "Region",
+			"description": "The region whose Landing.ai API this connection uses.",
+			"default": "production",
+			"enum": [["production", "US (production)"], ["eu", "EU (eu-west-1)"]]
+		},
+		"landing_ai.apikey": {
+			"type": "string",
+			"title": "API key",
+			"description": "The key the provider issued for this connection.",
+			"secret": true,
+			"required": true
+		},
 		"landing_ai_extract.schema_file": {
 			"type": "upload",
 			"title": "Extraction Schema (JSON Schema file)",
@@ -46,14 +60,15 @@
 	"properties": ["landing_ai_extract.schema_file", "landing_ai_extract.strict"],
 	//
 	// Optional:
-	//		The connection this node reaches Landing.ai with: a keyring connection
-	//		of the shared "landing_ai" type (core/services.credentials.json), which
-	//		holds the API key and the region (US production or EU eu-west-1). The
-	//		node's config names none and holds no key: each level (a person, a
-	//		team, the workspace) chooses a connection for the node, and the node
-	//		fetches its key when the pipeline starts.
+	//     The fields of this node's own landing_ai connection, defined above;
+	//     beginGlobal reads them with self.server.credentials('landing_ai')
 	//
-	"credentials": { "type": "landing_ai" },
+	"credentials": {
+		"type": "landing_ai",
+		"label": "Landing.ai",
+		"description": "The Landing.ai Agentic Document Extraction (ADE) API of one region, with an API key.",
+		"properties": ["landing_ai.apikey", "landing_ai.region"]
+	},
 	"legacy": {
 		"selector": "profile",
 		"default": "default",
