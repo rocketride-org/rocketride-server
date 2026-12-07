@@ -30,6 +30,11 @@ from typing import Any, Dict, Mapping
 
 from ai.common.store import StoreGlobalBase
 
+#: The channel option that keeps the node's requests off a proxy the engine's environment names:
+#: gRPC reads ``grpc_proxy``, ``https_proxy`` and ``http_proxy`` unless a channel turns that off, and
+#: pymilvus merges what the node gives it into the options of every channel it builds.
+NO_ENVIRONMENT_PROXY = {'grpc.enable_http_proxy': 0}
+
 
 class IGlobal(StoreGlobalBase):
     """The Milvus client of one caller, built from the node's ``milvus`` connection, and the stores on it."""
@@ -52,7 +57,13 @@ class IGlobal(StoreGlobalBase):
             self._ca_file = pem_file(ca, prefix='rr-milvus-ca-')
             tls['server_pem_path'] = self._ca_file
         try:
-            return MilvusClient(uri=creds.fields['url'], token=token, timeout=DEFAULT_TIMEOUT, **tls)
+            return MilvusClient(
+                uri=creds.fields['url'],
+                token=token,
+                timeout=DEFAULT_TIMEOUT,
+                grpc_options=dict(NO_ENVIRONMENT_PROXY),
+                **tls,
+            )
         except Exception as e:
             # A start that fails here never reaches endGlobal: the CA file goes now
             self._remove_ca_file()
