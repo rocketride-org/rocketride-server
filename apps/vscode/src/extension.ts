@@ -518,6 +518,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 					progress.report({ increment: 110, message: 'Showing welcome...' });
 					barStatus.setNeedsSetup();
 					FrameworkProvider.openPage('welcome');
+					// No first connect begins until the user confirms: the
+					// webviews may read "disconnected" as it is (R526)
+					busHost.settleFirstConnect();
 				} else {
 					// Normal flow: initialize CMs first so they validate credentials
 					// and set their connection mode. This must happen BEFORE reconcile
@@ -528,12 +531,20 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 					progress.report({ increment: 110, message: 'Starting engines...' });
 					barStatus.setReady();
 					await connectionManager.initialize();
+					// No credentials: no first connect will begin, so the webviews
+					// may read "disconnected" as it is (R526)
+					if (!connectionManager.hasCredentials()) busHost.settleFirstConnect();
 					await deployManager.initialize();
 					// Reconcile kicks off engine downloads/starts. Engines emit 'ready'
 					// events which handleEngineStatus() picks up to connect the WebSocket.
-					engineRegistry.reconcile().catch((err) => {
-						getLogger().error(`[ROCKETRIDE] Initial engine reconcile failed: ${String(err)}`);
-					});
+					// Once it has finished, the first connect has begun (its status
+					// already ended the window) or will not begin from it (R526).
+					engineRegistry
+						.reconcile()
+						.catch((err) => {
+							getLogger().error(`[ROCKETRIDE] Initial engine reconcile failed: ${String(err)}`);
+						})
+						.finally(() => busHost.settleFirstConnect());
 				}
 
 				//-------------------------------------
