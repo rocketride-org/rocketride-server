@@ -18,6 +18,13 @@
 	//		key is the node's connection's (see "credentials"), never its config's.
 	//
 	"propertyDefinitions": {
+		"tool_tavily.apikey": {
+			"type": "string",
+			"title": "API key",
+			"description": "The key the provider issued for this connection.",
+			"secret": true,
+			"required": true
+		},
 		"tool_tavily.maxResults": {
 			"param": true,
 			"type": "integer",
@@ -54,13 +61,14 @@
 	"properties": ["type", "tool_tavily.maxResults", "tool_tavily.searchDepth", "tool_tavily.topic"],
 	//
 	// Optional:
-	//		The connection this node reaches Tavily with: a keyring connection
-	//		of the shared "tavily" type (core/services.credentials.json), which
-	//		holds the API key. The node's config names none and holds no key:
-	//		each level (a person, a team, the workspace) chooses a connection
-	//		for the node, and the node fetches its key when the pipeline starts.
+	//		The fields of this node's Tavily connection: its API key. They are
+	//		this node's own fields, defined above; beginGlobal reads them with
+	//		self.server.credentials('tavily').
 	//
-	"credentials": { "type": "tavily" },
+	"credentials": {
+		"type": "tavily",
+		"properties": ["tool_tavily.apikey"]
+	},
 	//
 	// Optional:
 	//		Test configuration for automated node testing. "connection" is the
