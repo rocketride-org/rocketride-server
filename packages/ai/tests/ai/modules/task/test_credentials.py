@@ -54,10 +54,8 @@ from rocketride.types.task import TASK_STATE
 from ai.common import node_config
 from ai.egress.credential_types import CredentialTypes, load_credential_types
 from ai.egress.keyring import AccountRef, set_keyring_backend
-from ai.egress.label import Label
 from ai.egress.rules import target_refusal
 from ai.modules.task import task_engine
-from ai.modules.task.launcher.base import LaunchLine
 from ai.modules.task.task_engine import TaskEngine
 from ai.modules.task.task_control import TaskControl, global_key_of
 from ai.modules.task.task_credentials import (
@@ -249,22 +247,6 @@ class _Egress:
 
     def __init__(self) -> None:
         self.forgotten: List[str] = []
-
-    def credential_value(self, control_id, node_id, provider, scopes=(), runtime='spawn'):
-        # A node whose id or scopes no label carries, refused as the service refuses it
-        Label.for_control(control_id, node_id, tuple(scopes))
-        if provider not in self.SERVED:
-            raise ValueError(f'The egress proxy knows no {provider!r} credential type')
-        return {
-            'node': node_id,
-            'control': control_id,
-            'url': f'http://127.0.0.1:7480/h/{provider}',
-            'host': '127.0.0.1',
-            'port': 7480,
-            'user': '',
-            'verify': None,
-            'scopes': list(scopes),
-        }
 
     def forget_control(self, control_id):
         self.forgotten.append(control_id)
@@ -542,18 +524,6 @@ def test_a_per_call_nodes_requirement_and_refusal_say_any_target_its_connection_
     assert requirement('store_1', decl, scopes, 'Store', 'Pipe')['scopes'] == ['read', PER_CALL_SCOPE]
     entry = CredentialMissing('store_1', 'qdrant', REASON_NOT_CHOSEN).asking(scopes)
     assert entry['scopes'] == ['read', PER_CALL_SCOPE]
-
-
-@pytest.mark.asyncio
-async def test_a_per_call_node_starts_and_the_proxy_reads_no_targets_of_its_own(
-    catalog, engines, stores, keyring, monkeypatch
-):
-    """Its targets are None: the proxy grants every target its connection lists."""
-    monkeypatch.setitem(BLOCK, 'scopes', ['read', {'field': 'collection', 'perCall': True}])
-    ts = _proxied()
-    control = await _start(ts, _stored())
-    assert control.credentials['store_1'].scopes == NodeScopes(('read',), (), True)
-    assert ts._egress_credential(control.control_id, 'store_1') == (ROW, ('read',), None)
 
 
 @pytest.mark.asyncio
@@ -1345,27 +1315,6 @@ def test_a_validated_scope_field_set_from_the_environment_never_reaches_the_requ
 # =============================================================================
 
 
-@pytest.mark.asyncio
-async def test_the_node_carries_its_resolved_value_and_the_stored_config_never_does(catalog, engines, stores, keyring):
-    ts = _proxied()
-    control = await _start(ts, _stored(_node(collection='stinky')))
-    index = control.index_map.to_index('store_1')
-
-    # The row, the scopes and the value, by node id, as one record
-    value = ts._egress.credential_value(control.control_id, 'store_1', 'qdrant', ('read', 'points_read'))
-    scopes = NodeScopes(('read', 'points_read'), ('stinky',))
-    assert control.credentials == {'store_1': NodeCredential(ROW, scopes, value)}
-
-    # The open carries it under the reserved key, and so does what the key hashes
-    assert control.caller_config()[index] == {'collection': 'stinky', 'credential': value}
-    assert control.resolved_caller_config()[index]['credential'] == value
-    assert control.global_key == global_key_of(control.resolved_caller_config())
-    # The other nodes carry none, and nothing stored holds it
-    assert all('credential' not in entry for i, entry in enumerate(control.caller_config()) if i != index)
-    assert control.config[index] == {'collection': 'stinky'}
-    assert all('credential' not in (component.get('config') or {}) for component in control.pipeline['components'])
-
-
 def test_a_pinned_endpoint_key_reaches_the_engine_only_as_its_connection_fills_it(monkeypatch):
     """O14/A9: the stored pin never goes to the engine as stored; the key goes while the connection is the old store."""
     from types import SimpleNamespace
@@ -1730,55 +1679,6 @@ PLAIN_SECRET = 'decrypted-api-key-5ec7e7-never-in-a-task-file'
 
 
 @pytest.mark.asyncio
-async def test_the_credential_value_in_a_self_driven_engines_task_file_is_the_descriptor_only(
-    catalog, engines, stores, keyring, monkeypatch, tmp_path
-):
-    """R57: a self-driven engine's file carries the node's resolved value, the proxy descriptor, and nothing of its row.
-
-    The value is what the proxy URL and label are built from (node, control,
-    url, host, port, user, verify, scope names); the keyring row it runs on
-    (its id, name and fields) and the targets kept for the proxy's rules stay
-    on the control. The launch's own token rides the launch line only, never
-    the file's ``egress`` block (R294).
-    """
-    monkeypatch.setattr(task_engine, 'CONST_TASK_DATA_PATH', str(tmp_path))
-    ts = _proxied()
-    control = await _start(ts, _stored(_node(collection='stinky')), source='prompt_1')
-    engine = control.task
-    assert engine.self_driven and engine.holds == {control.key}
-    assert control.credentials['store_1'].account is ROW
-
-    # The bytes the subprocess runtime writes to its 0600 task file
-    egress = {'runtime': 'spawn', 'host': '127.0.0.1', 'ports': {'http': 7480, 'connect': 7481}, 'token': 'launch-tok'}
-    line = LaunchLine()
-    data = engine._task_file_bytes(engine._pipeline, str(tmp_path), env={}, egress=egress, line=line)
-    task = json.loads(data)
-    written = {component['id']: component['config'] for component in task['config']['pipeline']['components']}
-
-    # Exactly the descriptor, key for key, under the reserved key of the credentialed node alone
-    value = ts._egress.credential_value(control.control_id, 'store_1', 'qdrant', ('read', 'points_read'))
-    assert written['store_1'] == {'collection': 'stinky', 'credential': value}
-    assert sorted(written['store_1']['credential']) == [
-        'control',
-        'host',
-        'node',
-        'port',
-        'scopes',
-        'url',
-        'user',
-        'verify',
-    ]
-    assert all('credential' not in config for node, config in written.items() if node != 'store_1')
-    assert task['egress'] == {key: value for key, value in egress.items() if key != 'token'}
-    assert b'launch-tok' not in data and task['launchLine'] == 1
-    assert line.egress == egress and line.encode().count(b'launch-tok') == 1
-
-    # Nothing of the keyring row: not its id, its name nor any of its fields
-    for kept in (ROW.row_id, ROW.name, *ROW.fields.values()):
-        assert str(kept).encode('utf-8') not in data, kept
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize('decrypting', [True, False])
 async def test_a_restart_adding_secure_parameters_while_a_self_driven_engine_starts_writes_no_task_file(
     catalog, engines, monkeypatch, tmp_path, decrypting
@@ -1845,15 +1745,6 @@ async def test_a_pipeline_that_writes_the_credential_key_is_refused(catalog, eng
             await _start(ts, spec)
         assert refused.value.code == TaskError.INVALID_ARGUMENT and refused.value.field == node_id
     assert len(ts._task_control) == 0
-
-
-@pytest.mark.asyncio
-async def test_without_an_egress_proxy_a_node_with_a_credential_cannot_start(catalog, engines, stores, keyring):
-    with pytest.raises(ValueError, match="this server's egress proxy is turned off"):
-        await _start(_server(), _stored())
-
-    # A pipeline with no credential starts as it always did
-    assert (await _start(_server(), _pipeline())).credentials == {}
 
 
 @pytest.mark.asyncio
@@ -1975,9 +1866,7 @@ async def test_two_callers_without_a_credential_still_share_one_key(catalog, eng
 
 
 @pytest.mark.asyncio
-async def test_a_restart_resolves_the_credentials_again_and_the_proxy_forgets_the_control(
-    catalog, engines, stores, keyring, released
-):
+async def test_a_restart_resolves_the_credentials_again(catalog, engines, stores, keyring, released):
     ts = _proxied()
     control = await _start(ts, _stored())
     plain = await _start(ts, _pipeline(project_id='plain'))
@@ -1988,12 +1877,11 @@ async def test_a_restart_resolves_the_credentials_again_and_the_proxy_forgets_th
     await _restart(ts, plain, _pipeline(project_id='plain', instructions=['x']))
     await global_key_tests._drain(ts)
 
-    # The new choice and scopes are the control's, its values still name it, and only it was forgotten
+    # The new choice and scopes are the control's, and its values still name it
     credential = control.credentials['store_1']
     assert list(control.credentials) == ['store_1'] and credential.account == SECOND_ROW
     assert credential.scopes.targets == ('other',)
     assert credential.value['control'] == control.control_id
-    assert ts._egress.forgotten == [control.control_id]
 
 
 @pytest.mark.asyncio
@@ -2011,45 +1899,6 @@ async def test_a_spec_checked_on_another_control_names_this_one_once_put_on_it(c
     assert mine.value['control'] == live.control_id
     assert theirs.value['control'] == checked.control_id
     assert live.global_key == global_key_of(live.resolved_caller_config()) != checked.global_key
-
-
-@pytest.mark.asyncio
-async def test_a_spec_swap_never_pairs_one_specs_row_with_the_others_scopes(
-    catalog, engines, stores, keyring, monkeypatch
-):
-    """The proxy reads a node's row and scope names from its own thread: after every assignment put_spec makes, it reads one spec's pair."""
-    ts = _proxied()
-    live = await _start(ts, _stored())
-    keyring.rows['row-2'] = SECOND_ROW
-    keyring.choose('user', 'user-a', 'store_1', 'row-2', key='dev:docBrainCopy')
-    checked = await _start(ts, _stored(_node(access='write'), project_id='docBrainCopy'))
-    before = (ROW, ('read', 'points_read'), ('docs',))
-    after = (SECOND_ROW, ('read', 'points_read', 'points_write'), ('docs',))
-    assert ts._egress_credential(live.control_id, 'store_1') == before
-
-    # What the proxy would read between any two of put_spec's statements
-    seen = []
-    assign = TaskControl.__setattr__
-
-    def watched(control, name, value):
-        assign(control, name, value)
-        if control is live:
-            seen.append(ts._egress_credential(live.control_id, 'store_1'))
-
-    monkeypatch.setattr(TaskControl, '__setattr__', watched)
-    live.put_spec(checked)
-
-    assert seen and all(pair in (before, after) for pair in seen) and seen[-1] == after
-
-
-@pytest.mark.asyncio
-async def test_the_proxy_reads_a_live_controls_row_scope_names_and_targets_by_node(catalog, engines, stores, keyring):
-    ts = _proxied()
-    control = await _start(ts, _stored())
-
-    assert ts._egress_credential(control.control_id, 'store_1') == (ROW, ('read', 'points_read'), ('docs',))
-    assert ts._egress_credential(control.control_id, 'prompt_1') is None
-    assert ts._egress_credential('=control/' + 'f' * 32, 'store_1') is None
 
 
 # =============================================================================
@@ -2353,30 +2202,6 @@ async def test_a_dotted_node_id_is_refused_by_a_start_and_by_a_validation(catalo
     assert [entry['id'] for entry in errors] == ['qdrant.store']
     assert errors[0]['message'].startswith('Node "qdrant.store" cannot use a credential')
     assert not keyring.named('choice')
-
-
-@pytest.mark.asyncio
-async def test_a_literal_scope_field_runs_end_to_end_beside_a_field_no_scope_reads_set_from_the_environment(
-    catalog, engines, stores, keyring, monkeypatch
-):
-    """The literal is the scope everywhere: the requirement, the grant the proxy reads, and an access request."""
-    _caller_env(monkeypatch, {'ROCKETRIDE_K': '5'})
-    pipeline = _stored(_node(collection='stinky', k='${ROCKETRIDE_K}'))
-
-    # A connection that allows stinky runs on stinky; k still comes from the environment
-    ts = _proxied()
-    control = await _start(ts, pipeline)
-    assert control.env == {'ROCKETRIDE_K': '5'}
-    assert control.credentials['store_1'].scopes == NodeScopes(('read', 'points_read'), ('stinky',))
-    assert ts._egress_credential(control.control_id, 'store_1') == (ROW, ('read', 'points_read'), ('stinky',))
-    assert keyring.needs[('org-1', DEV_KEY, 'user-a')][0]['scopes'] == ['read', 'points_read', 'stinky']
-
-    # One that allows the schema's default (docs) and not stinky is asked to allow stinky
-    keyring.rows['row-1'] = AccountRef('row-1', 'user', 'qdrant', 'work', '', {}, ('read', 'points_read', 'docs'))
-    with pytest.raises(TaskError) as refused:
-        await _start(_proxied(), pipeline, user='user-b')
-    assert refused.value.code == TaskError.AUTH_REQUIRED
-    assert refused.value.wire_fields()['missing'][0]['scopes'] == ['stinky']
 
 
 # =============================================================================

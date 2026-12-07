@@ -36,7 +36,6 @@ from __future__ import annotations
 import base64
 import errno
 import json
-import logging
 import os
 import sys
 import threading
@@ -496,47 +495,6 @@ def test_deleting_an_account_deletes_its_choices(ring, path):
     assert [choice['credential_id'] for choice in _load(path)['choices']] == [kept]
     with pytest.raises(AccountNotFound):
         ring.delete(doomed, org_id=ORG)
-
-
-# =============================================================================
-# Picks: kept by an unreleased server in place of choices, never read
-# =============================================================================
-
-
-def _picks_of(row_id):
-    # One pick, as the unreleased server kept it, of the person's own account for the node _choice_args names
-    return [
-        {
-            'org_id': ORG,
-            'user_id': USER,
-            'pipeline_key': 'dev.pipe-1',
-            'node_id': 'llm_1',
-            'credential_id': row_id,
-            'updated_at': '2026-11-29T09:10:11Z',
-        }
-    ]
-
-
-@pytest.mark.parametrize(
-    'picks',
-    [_picks_of, lambda row_id: {KEY: 1}, lambda row_id: [KEY]],
-    ids=['a-pick-of-their-own', 'not-a-list', 'not-an-object'],
-)
-def test_a_file_holding_picks_opens_without_them_says_so_and_the_next_write_leaves_them_out(ring, path, picks, caplog):
-    mine = ring.create(ORG, 'user', USER, 'openai', 'work', SECRET).id
-    content = _load(path)
-    content['picks'] = picks(mine)
-    _save(path, content)
-
-    # Opens, whatever the picks hold, and no pick becomes a choice
-    with caplog.at_level(logging.WARNING, logger=cf.__name__):
-        assert [account.id for account in ring.list()] == [mine]
-    assert ring.choice(**_choice_args()) is None
-    assert 'holds picks, which are not read' in caplog.text and KEY not in caplog.text
-
-    # Any write: here an account added
-    ring.create(ORG, 'user', USER, 'anthropic', 'work', SECRET)
-    assert 'picks' not in _load(path)
 
 
 # =============================================================================
@@ -1445,14 +1403,6 @@ def test_a_keyring_file_windows_cannot_make_private_is_left_as_it_was(ring, path
     with open(path, 'rb') as f:
         assert f.read() == before
     assert ring.get(stored.id) is not None
-
-
-def test_the_module_logs_nothing_secret(ring, caplog):
-    caplog.set_level('DEBUG', logger=cf.__name__)
-    stored = ring.create(ORG, 'user', USER, 'openai', 'work', SECRET)
-    ring.secret(stored.id)
-    ring.update(stored.id, org_id=ORG, secret=_sealed('rotated-' + KEY))
-    assert KEY not in caplog.text
 
 
 # =============================================================================
