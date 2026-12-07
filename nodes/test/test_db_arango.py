@@ -953,6 +953,12 @@ class TestFormatMarkdown:
         out = inst._formatResultAsMarkdown([{'a': 1}, {'b': 2}])
         assert out == "MD|headers=['a', 'b']|rows=2"
 
+    def test_a_null_row_keeps_the_result(self):
+        # RETURN u.address gives null for a document without the field
+        inst = _make_instance(ig=_fake_ig())
+        out = inst._formatResultAsMarkdown([{'city': 'Oslo'}, None])
+        assert out == 'MD|headers=None|rows=2'
+
 
 # =============================================================================
 # (d) Phase 2 — explain-plan read-only gate, multi-model reflection, caps

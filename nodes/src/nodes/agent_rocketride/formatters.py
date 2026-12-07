@@ -64,7 +64,9 @@ def _to_rows(data: Any) -> Optional[List[Dict[str, Any]]]:
             data = data['rows']
         else:
             # Look for any single list-of-dicts value (e.g. {"results": [...]})
-            list_values = [v for v in data.values() if isinstance(v, list) and v and isinstance(v[0], dict)]
+            list_values = [
+                v for v in data.values() if isinstance(v, list) and v and all(isinstance(r, dict) for r in v)
+            ]
             if len(list_values) == 1:
                 data = list_values[0]
             else:
@@ -72,7 +74,8 @@ def _to_rows(data: Any) -> Optional[List[Dict[str, Any]]]:
                 # This handles single-record responses (weather current conditions, etc.)
                 return [data]
 
-    if isinstance(data, list) and data and isinstance(data[0], dict):
+    # Rows only when every item is a dict: a later null or scalar would crash the renderers
+    if isinstance(data, list) and data and all(isinstance(r, dict) for r in data):
         return data
 
     # Non-tabular data — signal the caller to use a different renderer
