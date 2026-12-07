@@ -1018,7 +1018,7 @@ def test_begin_global_fetches_the_connection_once_and_builds_the_api_client_from
         assert g.server.fetches == [('hotdata', ())], 'one fetch, in beginGlobal'
         api = g.client.http
         # Hotdata's API, with the connection's key and workspace on every request
-        assert str(api.base_url) == 'https://api.hotdata.dev/'
+        assert str(api.base_url) == 'https://api.hotdata.dev'
         assert api.headers['authorization'] == f'Bearer {_KEY}'
         assert api.headers['x-workspace-id'] == _WORKSPACE
         # The uploads go to the presigned storage URL on a client of their own, with no key
@@ -1032,7 +1032,7 @@ def test_begin_global_fetches_the_connection_once_and_builds_the_api_client_from
 def test_begin_global_aims_the_api_client_at_the_connections_custom_endpoint():
     g = _begun(server=_server(customEndpoint='https://staging.hotdata.example/'))
     try:
-        assert str(g.client.http.base_url) == 'https://staging.hotdata.example/'
+        assert str(g.client.http.base_url) == 'https://staging.hotdata.example'
     finally:
         g.endGlobal()
 
