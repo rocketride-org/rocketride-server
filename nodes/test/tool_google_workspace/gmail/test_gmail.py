@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import email
 import importlib
 import json
 import sys
@@ -369,6 +370,27 @@ def test_draft_create_builds_message():
     out = inst.draft_create({'to': 'a@x.com', 'subject': 's', 'body': 'b'})
     assert out['id'] == 'd1'
     assert 'raw' in inst.IGlobal.service.call_for('create')['body']['message']
+
+
+@pytest.mark.parametrize(
+    'method,op,extra',
+    [('draft_create', 'create', {}), ('draft_update', 'update', {'id': 'd1'}), ('message_send', 'send', {})],
+)
+def test_plain_body_keeps_attachments(method, op, extra):
+    inst = make_inst(access_tier='send', results={op: {'id': 'x'}})
+    attachment = {
+        'filename': 'report.txt',
+        'mime_type': 'text/plain',
+        'content_base64': base64.b64encode(b'hello').decode(),
+    }
+    getattr(inst, method)({'to': 'a@x.com', 'subject': 's', 'body': 'see file', 'attachments': [attachment], **extra})
+    raw = inst.IGlobal.service.call_for(op)
+    raw = (raw['body'].get('message') or raw['body'])['raw']
+    msg = email.message_from_bytes(base64.urlsafe_b64decode(raw))
+    parts = [p for p in msg.walk() if p.get_filename() == 'report.txt']
+    assert len(parts) == 1 and parts[0].get_payload(decode=True) == b'hello'
+    body = next(p for p in msg.walk() if p.get_content_type() == 'text/plain' and not p.get_filename())
+    assert body.get_payload(decode=True) == b'see file'
 
 
 def test_draft_send_requires_send_scope():
