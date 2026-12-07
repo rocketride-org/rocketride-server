@@ -202,9 +202,13 @@ class IInstance(IInstanceBase):
 
     def writeAnswers(self, answer: Answer):
         """Keep the LLM's latest table as the working table; the next flush emits it."""
-        # Save the new table, and owe a flush for it
-        self.table = answer.getJson()
-        self._unflushed = True
+        # One object is one row; a reply that holds no rows keeps the table found so far
+        table = answer.getJson()
+        if isinstance(table, dict):
+            table = [table]
+        if isinstance(table, list):
+            self.table = table
+            self._unflushed = True
 
         # The answer was for me, so don't pass it on
         self.preventDefault()

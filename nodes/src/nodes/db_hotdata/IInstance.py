@@ -1236,7 +1236,8 @@ ORDER BY table_schema, table_name, ordinal_position"""
 
         if payload is not None:
             rows = _rows_from_payload(payload)
-            if not rows and payload not in (None, [], {}, ''):
+            # An empty object, list or {"rows": []} is a valid answer with no rows
+            if not rows and payload != '' and not isinstance(payload, (dict, list)):
                 raise ValueError(
                     f'db_hotdata: the answers lane needs an object or a list of objects, got {type(payload).__name__}'
                 )
