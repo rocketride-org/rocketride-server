@@ -1,0 +1,129 @@
+---
+title: Use RocketRide with Claude Code
+sidebar_label: Claude Code
+description: Build, validate and run agents from Claude Code with RocketRide over MCP, the CLI and the Python SDK, and how that differs from Claude Managed Agents.
+---
+
+# Use RocketRide with Claude Code
+
+Claude Code can build and run RocketRide agents. It connects to a RocketRide engine over MCP, writes the agent as a `.pipe` file, validates it against the engine, and you run it from the CLI or the SDK. The agent is not tied to Claude: the model is a node you can swap, and the engine runs on your machine, your servers or RocketRide Cloud.
+
+This guide shows the loop end to end, then compares the approach with Claude Managed Agents so you can pick the one that fits.
+
+## 1. Start an engine
+
+Run the engine in Docker. The full explanation of each flag is in [Use RocketRide from a coding agent](/quickstart/coding-agents#run-the-engine-locally); the command is:
+
+```bash
+docker run -d --name rocketride-engine --platform linux/amd64 \
+  -p 127.0.0.1:5565:5565 \
+  -v rocketride-data:/opt/data \
+  -e ROCKETRIDE_APIKEY=rr_local \
+  -e ROCKETRIDE_URI=ws://127.0.0.1:5565 \
+  ghcr.io/rocketride-org/rocketride-engine:latest
+
+curl http://localhost:5565/version
+```
+
+## 2. Connect Claude Code over MCP
+
+```bash
+claude mcp add --transport http rocketride-local http://localhost:5565/mcp \
+  --header "Authorization: Bearer rr_local"
+```
+
+`claude mcp list` shows the server as pending approval until you run `claude` once and approve it. After that Claude Code can call the engine's MCP tools. They include `list_components` and `describe_component` to look up nodes, `validate_pipeline` to check a pipeline, `run_pipeline` and `send_data` to run one, `monitor`, `log_read` and `log_traces` to read runs, and the `deploy_*` tools. For RocketRide Cloud use the hosted server instead; see [Connect a Client](/connect/mcp/http/connect).
+
+## 3. Give Claude Code the docs
+
+In your project folder, set up the workspace:
+
+```bash
+pip install rocketride
+rocketride init --uri ws://localhost:5565 --apikey rr_local --no-deploy
+```
+
+`init` syncs the component catalog into `.rocketride/`, installs the RocketRide agent docs into `.rocketride/docs/`, and writes a `CLAUDE.md` that tells Claude Code to read them before it writes any RocketRide code. It also creates `apps/`, `nodes/` and `pipelines/` folders and adds `.rocketride/` and `.env` to `.gitignore`. See the [CLI reference](/connect/cli#init-and-login).
+
+## 4. Ask for an agent, then check it
+
+A prompt such as this is enough:
+
+> Create `agent.pipe`: a chat source that feeds a RocketRide agent with an Anthropic model and in-run memory, answering in one short sentence. Validate it with the rocketride MCP server.
+
+Claude Code looks up the components, writes the file and calls `validate_pipeline`. The `.pipe` it should produce is the one on the [Upgrade page](/operate/upgrading#6-review-what-changed-with-rocketride-diff). To see the verdict on its own, save the server definition as `mcp.json` (`{"mcpServers":{"rocketride-local":{"type":"http","url":"http://localhost:5565/mcp","headers":{"Authorization":"Bearer rr_local"}}}}`) and run:
+
+```bash
+claude -p "Use the rocketride-local MCP server's validate_pipeline tool on agent.pipe (read the file and pass its contents). Reply with only the verdict." \
+  --mcp-config mcp.json --strict-mcp-config \
+  --allowedTools "mcp__rocketride-local__validate_pipeline,Read"
+```
+
+```text
+Valid: no errors, no warnings.
+```
+
+You can also validate without Claude Code, with the CLI:
+
+```bash
+export ROCKETRIDE_URI=ws://localhost:5565
+export ROCKETRIDE_APIKEY=rr_local
+rocketride validate agent.pipe
+```
+
+## 5. Run the agent
+
+The model's API key goes in your shell, not in the file. The pipeline names it as `${ROCKETRIDE_ANTHROPIC_KEY}`, and the Python client forwards `ROCKETRIDE_*` variables from its environment to the engine for that run.
+
+```python
+import asyncio
+from rocketride import RocketRideClient
+from rocketride.schema import Question
+
+
+async def main():
+    async with RocketRideClient() as client:
+        result = await client.use(filepath='agent.pipe')
+        token = result['token']
+        question = Question()
+        question.addQuestion('What does an agent runtime do, in one sentence?')
+        response = await client.chat(token=token, question=question)
+        await client.terminate(token)
+    print(response['answers'][0])
+
+
+asyncio.run(main())
+```
+
+```bash
+export ROCKETRIDE_ANTHROPIC_KEY=<your Anthropic key>
+python run.py
+```
+
+```text
+An agent runtime is the execution environment that manages an agent's lifecycle, state, and tool interactions to enable it to perceive, reason, and act autonomously toward a goal.
+```
+
+Claude Code can write and run this script for you. The same `agent.pipe` runs on RocketRide Cloud by changing `ROCKETRIDE_URI` and `ROCKETRIDE_APIKEY`. When you change the file later, `rocketride diff --git HEAD agent.pipe` shows what changed; see [Upgrade](/operate/upgrading#6-review-what-changed-with-rocketride-diff).
+
+## RocketRide and Claude Managed Agents
+
+[Claude Managed Agents](https://platform.claude.com/docs/en/managed-agents/overview) is Anthropic's hosted agent harness. It is a different kind of product from an engine you run yourself, and each fits some jobs better. The facts about Managed Agents below come from Anthropic's overview page; check it for the current state, since the feature is in beta.
+
+| | Claude Managed Agents | RocketRide |
+| --- | --- | --- |
+| What it is | A pre-built agent harness that runs in infrastructure Anthropic manages. | An open source engine (MIT) you run in Docker, on your own hosts, or use as RocketRide Cloud. |
+| Models | Claude models. Anthropic's page lists only Claude models as supported. | Any provider that has an LLM node. The model is one node in the pipeline, so changing it is a config change. |
+| Agent loop and tools | Built in: bash, file operations, web search and fetch, MCP servers. Skills and MCP servers are part of the agent definition. | The RocketRide agent node, plus CrewAI, LangChain, LlamaIndex and Deep Agents agents as nodes, with tools you wire to them, including MCP tools. |
+| Where it runs | Anthropic's cloud sandbox, or sandboxes on your infrastructure. Anthropic also documents a self-hosted Managed Agents service. | Your machine, your servers or RocketRide Cloud. The same `.pipe` file runs on all of them. |
+| Long-running and stateful work | Sessions are long-running, resume after pauses, and keep history and sandbox state server-side. Scheduled runs are supported. | A run executes in its own process. A crashed run is re-run, not resumed, and there are no checkpoints. Schedules exist for deployed pipelines. |
+| Data handling | Anthropic states it is not eligible for Zero Data Retention or HIPAA coverage, except self-hosted Managed Agents for ZDR. | The engine runs where you put it. What leaves it is what your nodes send to model and tool providers. |
+
+When Managed Agents fits better: you want Claude only, you want Anthropic to run the sandbox, and your tasks are long, stateful and need to resume after a pause. When RocketRide fits better: you want to choose or mix models, run on your own hardware or in Cloud with the same file, put several agents and frameworks in one app, and read each run's log and trace from one place. They are not exclusive: a Claude Code session can use either.
+
+## Related
+
+- [Use RocketRide from a coding agent](/quickstart/coding-agents): the shortest path, with the CLI and SDK checks.
+- [HTTP MCP Server](/connect/mcp/http): every MCP tool.
+- [Advanced Agents](/guides/advanced-agents): multi-agent patterns.
+- [Observability](/guides/observability): reading runs.
