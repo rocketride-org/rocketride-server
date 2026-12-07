@@ -61,7 +61,9 @@ another pipeline). Tools have no data lanes; they are wired by `control`.
 
 ## Memory
 
-State an agent carries across turns (`memory_internal`, `memory_persistent`).
+Working state an agent keeps while it answers one question (`memory_internal`).
+It does not carry a conversation between messages; send history with each
+question for that.
 Only `agent_rocketride` has a memory port.
 
 ## Engine

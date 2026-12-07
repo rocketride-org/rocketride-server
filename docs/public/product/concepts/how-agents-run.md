@@ -1,0 +1,250 @@
+---
+title: How Agents Run
+sidebar_position: 5
+description: The pipeline wiring is fixed; the agent inside it plans, calls tools, checks its work and hands off to other agents at runtime. What the loop does, how it fails, and what it remembers.
+---
+
+# How agents run
+
+A pipeline is a fixed graph: you decide which nodes exist and how they are
+wired. An agent node inside that graph is not fixed. On every question it
+decides at runtime which tools to call, in what order, how many times, and when
+it is done. This page describes that loop for the native agent,
+[`agent_rocketride`](/nodes/agent_rocketride), and what it does and does not do
+today.
+
+## The wiring is fixed, the agent is not
+
+```text
+chat (questions) ──> agent_rocketride ──> response (answers)
+                         │ uses
+                         ├── LLM      (plans and writes the answer)
+                         ├── memory   (holds tool results while it works)
+                         └── tools    (Python, HTTP, MCP, pipelines, agents)
+```
+
+The data lanes carry the question in and the answer out. The LLM, memory and
+tools are attached through control connections (see
+[Agents & tools](/concepts/agents-tools-skills)). Nothing in the wiring says
+which tool runs when; the agent decides that while it works.
+
+## The loop
+
+The agent works in rounds called **waves**:
+
+1. **Plan.** The LLM reads the question and the results so far and decides
+   which tool calls to make next.
+2. **Run.** The engine makes those calls. Independent calls in the same wave run
+   in parallel (up to eight at a time; more wait for a free slot).
+3. **Read.** The results go into the agent's memory, and the next plan sees a
+   summary of them.
+4. **Repeat or answer.** If the work is not done, the agent plans the next wave
+   using what it just learned. When it is done, it writes the answer.
+
+For example, asked to "compute the 30th Fibonacci number, then take that
+result modulo 97", the agent calls its Python tool in wave 1, uses the result in
+a second call in wave 2, and then answers.
+
+## Rules you can put on the loop
+
+| Setting | What it does |
+| --- | --- |
+| `max_waves` | Caps the number of waves (default 10, from 1 to 50). When the cap is reached, the agent writes a best-effort answer from what it has, and the run stops with the reason `max_waves`. |
+| `verify_tool` | Names a connected tool that checks the work, such as a test runner. The agent must call it after its last change, and it cannot finish until that check passes. |
+| `require_tool_call` | Refuses an answer unless the agent called at least one real tool, so an answer cannot come from the model alone. |
+| `instructions` | Rules added to every planning step. |
+
+## When something fails
+
+- **A tool call fails.** The error goes back to the agent, which can try another
+  approach in the next wave. The agent does not repeat the same call by itself.
+- **An LLM call hits a network error or rate limit.** The LLM node retries it
+  with exponential backoff before giving up.
+- **An LLM call fails for good** (for example, a rejected API key). If nothing
+  was gathered yet, the answer text starts with `LLM error:`. If earlier waves
+  already ran, the agent answers from what it gathered. Either way the run stops
+  with the reason `error`, so check the stop reason (see
+  [Watch the agent work](#watch-the-agent-work)) rather than the answer text.
+- **The engine stops in the middle of a run.** The run is lost. Runs are not
+  checkpointed and do not resume; start the question again.
+
+## Handing work to other agents
+
+Any agent node can be attached to another agent as a **tool**. The parent sees
+it as `<nodeId>.run_agent` and can hand it a task; the sub-agent runs its own
+loop with its own LLM, memory and tools, then returns its answer.
+
+```json
+[
+  { "id": "agent_1", "provider": "agent_rocketride",
+    "input": [{ "lane": "questions", "from": "chat_1" }] },
+  { "id": "agent_2", "provider": "agent_rocketride",
+    "config": { "agent_description": "Specialist: does arithmetic with its Python tool." },
+    "control": [{ "classType": "tool", "from": "agent_1" }] }
+]
+```
+
+(Each agent also needs its own LLM and memory nodes, wired to it with
+`control`.)
+
+- Handoffs nest: a sub-agent can have sub-agents of its own.
+- The agent that receives questions on a data lane cannot also be another
+  agent's tool. The engine refuses to start that pipeline.
+- Two sub-agents can be wired as tools of each other. Nothing stops them from
+  calling back and forth except each agent's `max_waves`, so prefer a tree:
+  one coordinator, specialists below it.
+- The `agent_description` setting is what the parent reads when it decides
+  whether to delegate.
+
+`agent_rocketride` is the native agent. The `agent_crewai`, `agent_langchain`,
+`agent_deepagent` and `agent_llamaindex` nodes run those frameworks inside a
+pipeline instead.
+
+## Memory and conversations
+
+What the agent remembers depends on where the memory lives:
+
+| What you want | How it works today |
+| --- | --- |
+| Keep tool results while answering one question | The agent's memory node (`memory_internal`) does this. It is cleared when the answer is sent. |
+| Continue a conversation | Send the earlier messages with each question as history (below). The engine does not keep the conversation between messages. |
+| Chat in the chat page (the chat source in VS Code or a browser) | The page sends the last six messages as history with each question. |
+| Remember across separate chats or after a restart | Keep the history in your application and send it with each question, or let the agent keep notes with a tool (below). The engine has no built-in conversation store yet. |
+
+Send history from the Python SDK:
+
+```python
+from rocketride.schema import Question, QuestionHistory
+
+question = Question()
+question.addHistory(QuestionHistory(role='user', content='The code word is BLUEBIRD-42.'))
+question.addHistory(QuestionHistory(role='assistant', content='OK'))
+question.addQuestion('What is the code word?')
+
+response = await client.chat(token=token, question=question)
+```
+
+Your application decides how much history to keep and where to store it, so it
+survives restarts as long as your application keeps it.
+
+### Let the agent keep notes
+
+An agent can also manage its own long-term memory through a tool. Attach
+[`tool_filesystem`](/nodes/tool_filesystem) and tell the agent where its notes
+live:
+
+```json
+{ "id": "agent_1", "provider": "agent_rocketride",
+  "config": { "instructions": ["Your long-term memory is the file memory/notes.md. At the start of every question, read it if it exists. When the user asks you to remember something, add it to that file."] },
+  "input": [{ "lane": "questions", "from": "chat_1" }] },
+{ "id": "fs_1", "provider": "tool_filesystem", "config": {},
+  "control": [{ "classType": "tool", "from": "agent_1" }] }
+```
+
+The agent reads the file at the start of a chat and writes to it when asked to
+remember something, so the notes carry over to later chats and engine
+restarts. Keep in mind:
+
+- It works because the agent follows its instructions; nothing forces it.
+- Chats from the same caller share one file. To keep users apart when they share
+  one key, name the file per user (for example `memory/<user_id>.md`) and
+  include the user id in the question.
+- Two chats writing at the same moment can overwrite each other.
+- In Docker, the file store is inside the container (under
+  `/home/rocketride/.rocketlib/store`), not on the `/opt/data` volume: it
+  survives a restart but not a recreated container, unless you mount that path
+  too.
+
+The same pattern works with any tool that can store and read data, such as a
+database node or a memory service (`tool_mem0`, `tool_cognee`,
+`tool_xtrace_memory`, `tool_laserdata_memory`). Every agent node accepts tools.
+
+[`memory_persistent`](/nodes/memory_persistent) is experimental and does not
+carry chat history yet: a question cannot carry the session id it needs, so it
+stores nothing.
+
+## Watch the agent work
+
+The agent reports each step while it runs. Pass `on_sse` to `chat()` to receive
+the steps ("Planning step 2...", "Running: py_1.execute", "Step 2 complete")
+and the final stop reason:
+
+```python
+async def on_step(kind, data):
+    print(kind, data.get('message'), data.get('tools'), data.get('stop_reason'))
+
+response = await client.chat(token=token, question=question, on_sse=on_step)
+```
+
+The stop reason is `done` when the agent finished, `max_waves` when it hit its
+wave cap, `empty_plan` when the planner returned no steps, and `error` when the
+run failed or an answer was refused. The callback must be an `async` function:
+the SDK awaits it.
+
+## Build it in code
+
+A pipeline does not have to be a `.pipe` file. Pass the same structure as a
+Python dict (or a TypeScript object) to `use()`:
+
+```python
+from rocketride import RocketRideClient
+from rocketride.schema import Question
+
+pipeline = {
+    'project_id': 'agent-example',
+    'source': 'chat_1',
+    'components': [
+        {'id': 'chat_1', 'provider': 'chat', 'config': {}},
+        {'id': 'agent_1', 'provider': 'agent_rocketride',
+         'config': {'max_waves': 10},
+         'input': [{'lane': 'questions', 'from': 'chat_1'}]},
+        {'id': 'llm_1', 'provider': 'llm_anthropic',
+         'config': {'profile': 'claude-haiku-4-5',
+                    'claude-haiku-4-5': {'apikey': '${ROCKETRIDE_ANTHROPIC_KEY}'}},
+         'control': [{'classType': 'llm', 'from': 'agent_1'}]},
+        {'id': 'mem_1', 'provider': 'memory_internal', 'config': {},
+         'control': [{'classType': 'memory', 'from': 'agent_1'}]},
+        {'id': 'py_1', 'provider': 'tool_python', 'config': {},
+         'control': [{'classType': 'tool', 'from': 'agent_1'}]},
+        {'id': 'response_1', 'provider': 'response', 'config': {},
+         'input': [{'lane': 'answers', 'from': 'agent_1'}]},
+    ],
+}
+
+async with RocketRideClient() as client:
+    task = await client.use(pipeline=pipeline)
+    question = Question()
+    question.addQuestion('Compute 2**64 with the Python tool, then add 1 in a second step.')
+    response = await client.chat(token=task['token'], question=question)
+    print(response['answers'][0])
+    await client.terminate(task['token'])
+```
+
+The client reads `ROCKETRIDE_URI` and `ROCKETRIDE_APIKEY` from the environment,
+and sends your `ROCKETRIDE_*` variables with the pipeline, so
+`${ROCKETRIDE_ANTHROPIC_KEY}` is filled from that variable. Some engines take a
+model node's key from a connection instead of the pipeline: there, delete the
+`apikey` line and choose a connection for the node in Settings > Agent
+Connections.
+
+`tool_python` runs code the agent writes in a sandbox: a default list of standard
+modules (you can allow more), no network access. To give the agent your own function, expose it
+through an MCP server and attach [`tool_mcp_client`](/nodes/tool_mcp_client),
+or call an HTTP endpoint with [`tool_http_request`](/nodes/tool_http_request).
+
+## What agents do not do today
+
+- Resume a run after the engine stops.
+- Keep a conversation between messages without history sent by the caller.
+- Remember across separate chats on their own, without history or a note-keeping tool.
+- Branch or loop in the pipeline graph itself. Data lanes cannot form a cycle;
+  loops happen inside the agent.
+- Register a Python function from your application as a tool directly.
+
+## Related
+
+- [Agents & tools](/concepts/agents-tools-skills): how agents, LLMs, memory and
+  tools are wired.
+- [Advanced agents](/guides/advanced-agents): hierarchies, parallel tool calls,
+  guardrails.
+- [Python chat](/clients/python/chat): `Question`, history and `chat()`.

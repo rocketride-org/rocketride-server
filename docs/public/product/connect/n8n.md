@@ -163,6 +163,8 @@ Return data via a **Respond to Webhook** node (sync) or read it from the executi
 
 ## Human-in-the-loop (approvals)
 
+See also [Human approval and review loops](/guides/human-in-the-loop).
+
 Gate an RR run on a human decision with n8n's **Wait** node. Use **async** mode (a sync HTTP call
 would time out waiting for a person): `tool_n8n` (async) → a workflow that pauses on **Wait → On
 Webhook Call** (or the **Human in the Loop** node), which exposes `$execution.resumeUrl`; notify the

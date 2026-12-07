@@ -63,23 +63,23 @@ with `save_template`.
 
 ## Memory strategies
 
-Memory nodes give agents context across turns. The right choice depends on
-what you need to survive and how:
+An agent's memory node and a conversation's history are different things:
 
-| Strategy | Node | Persists across | Use when |
-| --- | --- | --- | --- |
-| **Session memory** | [`memory_internal`](/nodes/memory_internal) | Nothing (resets on restart) | Conversation context within one session only |
-| **Persistent memory** | [`memory_persistent`](/nodes/memory_persistent) | Pipeline restarts (Redis backend only) | Context must survive restarts; the default in-memory backend does not persist |
-| **Long-term semantic memory** | `tool_mem0` | Restarts; searchable | Agent should recall extracted facts and user preferences across many sessions. Requires a Mem0 account or self-hosted instance |
+| What you need | How | Lasts |
+| --- | --- | --- |
+| **Working memory** while the agent answers one question | [`memory_internal`](/nodes/memory_internal), the memory node `agent_rocketride` requires | One question; cleared when the answer is sent |
+| **Conversation history** across messages | Send earlier messages with each question (`Question.history`). The chat page sends the last six messages with each question | As long as the caller keeps the history |
+| **Facts recalled across many chats** | [`tool_mem0`](/nodes/tool_mem0): the agent calls remember and recall tools | Stored in Mem0; requires a Mem0 account |
 
-For most conversational agents, `memory_internal` is the right default. Add
-`memory_persistent` when sessions must resume after a restart. Use `tool_mem0`
-when the agent is expected to build a model of the user or domain over many
-interactions.
+The engine does not keep a conversation between messages, and there is no
+built-in store for chat history across chats yet. Keep the history in your
+application and send it with each question; see
+[How agents run](/concepts/how-agents-run#memory-and-conversations).
+[`memory_persistent`](/nodes/memory_persistent) is experimental and does not
+carry chat history yet.
 
-When using persistent or long-term memory, scope it tightly. Storing everything
-degrades retrieval quality. Use the memory node's summarisation or extraction
-settings to store only meaningful context.
+Send only the history the agent needs: every message in it is sent to the LLM
+on every planning step.
 
 ## Guardrails in agent pipelines
 
