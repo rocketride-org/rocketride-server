@@ -62,6 +62,9 @@ _SAVED_EMPTY = (
     'a webhookUrl saved empty is fixed by saving the pipe again'
 )
 
+#: The code of the server's refusal of a credential the node's stored config does not declare
+_NOT_DECLARED = 'not_declared'
+
 
 def _resolve_webhook_url(cfg: Mapping) -> str:
     """Return the webhook URL from the resolved config, or ``''`` for bot mode.
@@ -92,7 +95,8 @@ class IGlobal(IGlobalBase):
         Raises:
             ValueError: The webhook URL is not valid.
             NoConnectionError: Bot mode, and the node has no connection: its webhook URL read as set
-                where the connection was decided (:data:`_SAVED_EMPTY` says what to do).
+                where the connection was decided, so the server refused the fetch as not declared
+                (:data:`_SAVED_EMPTY` says what to do).
         """
         self._ensure_dependencies()
         from .slack_client import SlackClient
@@ -102,8 +106,12 @@ class IGlobal(IGlobalBase):
         if not webhook_url:
             try:
                 creds = self.server.credentials('slack')
-            except NoConnectionError as e:
-                raise NoConnectionError(_SAVED_EMPTY) from e
+            except Exception as e:
+                # The server refuses a fetch its stored config does not declare with the code not_declared:
+                # the webhook URL read as set there. Any other refusal is the connection's own and passes as is
+                if isinstance(e, NoConnectionError) or getattr(e, 'code', '') == _NOT_DECLARED:
+                    raise NoConnectionError(_SAVED_EMPTY) from e
+                raise
             web = httpx.Client(base_url=SLACK_API_BASE, headers={'Authorization': f'Bearer {creds.fields["token"]}'})
         try:
             self._slack = SlackClient(
