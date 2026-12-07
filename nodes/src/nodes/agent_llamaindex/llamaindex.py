@@ -37,7 +37,8 @@ from ai.common.utils import safe_str
 # LlamaIndex's ReAct loop by hand (call_llm/call_tool) rather than its async agents.
 _MAX_ITERATIONS = 10
 
-# Each later LLM call re-sends every observation, so each one is cut to this many characters.
+# Each later LLM call re-sends every observation, so each one is cut to this many characters:
+# agent_rocketride's summary ceiling; over _MAX_ITERATIONS steps that is at most 60,000.
 _MAX_OBSERVATION_CHARS = 6000
 
 # Sent back as the observation when the parser rejects a reply, so the model can fix the format.

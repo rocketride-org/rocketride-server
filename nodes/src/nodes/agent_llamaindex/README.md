@@ -145,7 +145,8 @@ is sent back to the model as a format error, and the loop goes on. A tool call
 that raises isn't fatal — the error is fed back to the model as the observation
 (`{tool, error, type}`) so it can recover. Each observation sent to the model is
 cut to 6,000 characters, with a note saying how much was left out; the stack
-keeps the whole result.
+keeps the whole result. Ten steps then re-send at most 60,000 characters of
+tool output; the model does not see the part that was cut.
 
 ### Progress and traceability
 
