@@ -75,7 +75,11 @@ The engine reads configuration from its environment — pass variables with
 - **Provider credentials** for your pipelines (OpenAI, Anthropic, database
   DSNs, …): set them in the engine's environment and reference them from
   node config as `${VAR}` — see
-  [Self-hosting](/operate/self-hosting#provider-credentials).
+  [Self-hosting](/operate/self-hosting#provider-credentials). Only names that
+  start with `ROCKETRIDE_` are filled. For Anthropic, pass
+  `-e ROCKETRIDE_ANTHROPIC_KEY=sk-ant-...` and set the node's `apikey` to
+  `${ROCKETRIDE_ANTHROPIC_KEY}`; `ANTHROPIC_API_KEY` is not read. See
+  [the `llm_anthropic` node](/nodes/llm_anthropic#authentication).
 - **MCP OAuth settings** if AI assistants will connect to `/mcp` on this
   engine: `MCP_EXPECTED_AUDIENCE` and friends — see
   [MCP self-hosting](/connect/mcp/http/self-hosting).

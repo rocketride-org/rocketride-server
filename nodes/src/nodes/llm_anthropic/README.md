@@ -127,6 +127,32 @@ refused with `TASK_AUTH_REQUIRED` naming the node ("no connection chosen"). A
 pipe saved before connections existed still opens: the `apikey` it stored is
 dropped when it is converted.
 
+The node does not read `ANTHROPIC_API_KEY` or any other environment variable
+itself. To keep the key out of the pipeline file, write a placeholder in
+`apikey`. The engine fills `${ROCKETRIDE_<name>}` placeholders when the run
+starts, from variables whose names start with `ROCKETRIDE_`: the engine's
+environment, and the `ROCKETRIDE_*` variables the SDK sends from the client's
+environment. Any other name is replaced with `<REDACTED>`. The examples use
+`ROCKETRIDE_ANTHROPIC_KEY`; it is a naming convention, not a variable the
+engine looks for. The config is keyed by profile, as in this node's
+`example.pipe`:
+
+```json
+"config": {
+  "profile": "claude-sonnet-4-6",
+  "claude-sonnet-4-6": {
+    "apikey": "${ROCKETRIDE_ANTHROPIC_KEY}"
+  }
+}
+```
+
+The key sits in the block named after the active profile. An `apikey` written
+at the top level of `config` is also read, and wins if both are set.
+
+This applies to engines that read the model key from the pipeline. Where the
+engine takes the key from a connection instead, leave `apikey` out and choose a
+connection for the node in Settings > Agent Connections.
+
 ## Notes
 
 ### Extended thinking parameters by model
