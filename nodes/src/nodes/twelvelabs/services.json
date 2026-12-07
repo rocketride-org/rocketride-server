@@ -52,5 +52,15 @@
 	"credentials": {
 		"type": "twelvelabs",
 		"properties": ["twelvelabs.apikey", "twelvelabs.customEndpoint"]
+	},
+	"legacy": {
+		"selector": "profile",
+		"default": "default",
+		"profiles": {
+			"default": {
+				"instructions": []
+			}
+		},
+		"dropped": ["apikey"]
 	}
 }
