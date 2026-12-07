@@ -43,6 +43,17 @@ py::object getPythonValue(const json::Value &val) noexcept(false) {
         ret = py::cast(val.asBool());
     else if (val.isInt())
         ret = py::cast(val.asInt());
+    // An INT64 before the double test, because isDouble() is true for an
+    // integral value as well: without this, every integer too big for int32
+    // reached Python as a FLOAT (R569). A file size, a row count, an epoch
+    // in milliseconds and an id all live up there, and a float loses whole
+    // numbers above 2^53 while an id that arrives as 1.234e+18 is not even
+    // usable as a key. Unsigned is taken on its own terms too, for the top
+    // half of the uint64 range that does not fit an int64
+    else if (val.isInt64())
+        ret = py::cast(val.asInt64());
+    else if (val.isUInt64())
+        ret = py::cast(val.asUInt64());
     else if (val.isDouble())
         ret = py::cast(val.asDouble());
     else if (val.isNull())
