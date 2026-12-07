@@ -72,7 +72,7 @@ class Chat(ChatBase):
         self._llm = ChatOpenAI(
             model=UNBOUND_MODEL,
             api_key=apikey,
-            base_url=url.rstrip('/') + DASHSCOPE_PATH,
+            base_url=url.rstrip('/').removesuffix(DASHSCOPE_PATH) + DASHSCOPE_PATH,
             temperature=0,
             stream_usage=True,
             http_client=self._http_client,
