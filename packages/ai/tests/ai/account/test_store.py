@@ -1093,7 +1093,7 @@ class TestS3StoreMocked:
         mock_boto3 = MagicMock()
         mock_client = Mock()
         mock_boto3.client.return_value = mock_client
-        sys.modules['boto3'] = mock_boto3
+        monkeypatch.setitem(sys.modules, 'boto3', mock_boto3)
 
         yield mock_client
 
@@ -1608,14 +1608,15 @@ class TestAzureBlobStoreMocked:
     @pytest.fixture
     def mock_blob_client(self, monkeypatch):
         """Create mock Azure Blob client."""
-        # Mock Azure modules
+        # Mock Azure modules through monkeypatch, so every entry is put back after the test: a mock left in
+        # sys.modules is what a later test in the same worker imports in place of the real SDK
         mock_azure_storage = MagicMock()
         mock_azure_core = MagicMock()
-        sys.modules['azure'] = MagicMock()
-        sys.modules['azure.storage'] = MagicMock()
-        sys.modules['azure.storage.blob'] = mock_azure_storage
-        sys.modules['azure.core'] = mock_azure_core
-        sys.modules['azure.core.credentials'] = mock_azure_core.credentials
+        monkeypatch.setitem(sys.modules, 'azure', MagicMock())
+        monkeypatch.setitem(sys.modules, 'azure.storage', MagicMock())
+        monkeypatch.setitem(sys.modules, 'azure.storage.blob', mock_azure_storage)
+        monkeypatch.setitem(sys.modules, 'azure.core', mock_azure_core)
+        monkeypatch.setitem(sys.modules, 'azure.core.credentials', mock_azure_core.credentials)
 
         mock_client = Mock()
         mock_blob = Mock()
