@@ -136,3 +136,49 @@ def test_a_refused_remote_load_closes_its_connection(monkeypatch):
     finally:
         _Client.refuse = False
     assert [client.disconnected for client in built] == [True]
+
+
+def _real_load(monkeypatch, tmp_path, dictionary):
+    """``KokoroLoader.load`` with stand-in ``depends``, ``kokoro`` and ``unidic``; returns what they saw."""
+    import os
+    import subprocess
+    import sys
+    import types
+
+    seen = {'installed': [], 'ran': [], 'built': []}
+    dicdir = tmp_path / 'dicdir'
+    dicdir.mkdir()
+    if dictionary:
+        (dicdir / 'mecabrc').write_text('')
+
+    class KPipeline:
+        def __init__(self, lang_code, repo_id, device):
+            seen['built'].append((lang_code, list(seen['installed'])))
+
+    monkeypatch.setitem(
+        sys.modules,
+        'depends',
+        types.SimpleNamespace(depends=lambda path: seen['installed'].append(os.path.basename(path))),
+    )
+    monkeypatch.setitem(sys.modules, 'kokoro', types.SimpleNamespace(KPipeline=KPipeline))
+    monkeypatch.setitem(sys.modules, 'unidic', types.SimpleNamespace(DICDIR=str(dicdir)))
+    monkeypatch.setattr(subprocess, 'run', lambda args, check: seen['ran'].append(args[1:]))
+    monkeypatch.setattr(KokoroLoader, '_ensure_dependencies', classmethod(lambda cls: None))
+    return seen
+
+
+@pytest.mark.parametrize(
+    'lang, files',
+    [('j', ['requirements_kokoro_ja.txt']), ('z', ['requirements_kokoro_zh.txt']), ('a', []), ('e', [])],
+)
+def test_a_japanese_or_mandarin_pipeline_installs_its_language_before_it_is_built(monkeypatch, tmp_path, lang, files):
+    seen = _real_load(monkeypatch, tmp_path, dictionary=True)
+    KokoroLoader.load('hexgrad/Kokoro-82M', lang_code=lang)
+    assert seen['built'] == [(lang, files)]
+    assert seen['ran'] == []
+
+
+def test_a_japanese_pipeline_downloads_the_unidic_dictionary_once_missing(monkeypatch, tmp_path):
+    seen = _real_load(monkeypatch, tmp_path, dictionary=False)
+    KokoroLoader.load('hexgrad/Kokoro-82M', lang_code='j')
+    assert seen['ran'] == [['-m', 'unidic', 'download']]
