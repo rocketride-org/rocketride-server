@@ -23,6 +23,25 @@
 	//		connection's (see "credentials"), never its config's.
 	//
 	"propertyDefinitions": {
+		"cognee.url": {
+			"type": "string",
+			"title": "URL",
+			"description": "Where the service runs, such as https://example.com.",
+			"format": "url",
+			"required": true
+		},
+		"cognee.apikey": {
+			"type": "string",
+			"title": "API key",
+			"description": "The Cognee API key (Cognee Cloud, or a self-hosted server with access control on). Leave it empty for a Cognee that takes no key: the node then sends none.",
+			"secret": true
+		},
+		"cognee.caCertificate": {
+			"type": "string",
+			"title": "CA certificate (optional)",
+			"description": "The PEM certificate of the CA that issued your Cognee server's own certificate, for a server behind a private CA or with a self-signed certificate. It is trusted beside the usual trusted roots, never instead of them. At most 64 KB.",
+			"format": "textarea"
+		},
 		"cognee.dataset": {
 			"param": true,
 			"type": "string",
@@ -84,15 +103,17 @@
 	],
 	//
 	// Optional:
-	//		The connection this node reaches Cognee with: a keyring connection
-	//		of the shared "cognee" type (core/services.credentials.json), which
-	//		holds the server's URL (self-hosted, such as http://localhost:8000,
-	//		or a Cognee Cloud instance's) and its API key, if it takes one. The
-	//		node's config names none and holds neither: each level (a person, a
-	//		team, the workspace) chooses a connection for the node, and the
-	//		node fetches its URL and key when the pipeline starts.
+	//		The fields of this node's Cognee connection: where the server
+	//		runs, its API key if it takes one, and its CA if it has a private
+	//		one. They are this node's own fields, defined above; beginGlobal
+	//		reads them with self.server.credentials('cognee').
 	//
-	"credentials": { "type": "cognee" },
+	"credentials": {
+		"type": "cognee",
+		"label": "Cognee",
+		"description": "A Cognee server: its URL (your own, such as http://localhost:8000, or your Cognee Cloud instance's) and its API key, if it takes one.",
+		"properties": ["cognee.url", "cognee.apikey", "cognee.caCertificate"]
+	},
 	//
 	// Optional:
 	//		Test configuration for automated node testing. "connection" is the

@@ -46,6 +46,9 @@ _REPO_ROOT = Path(__file__).resolve().parents[3]
 
 _LOGICAL_TYPE = 'tool_cognee'
 
+#: The fields of the node's own cognee connection form, as services.json lists them
+_FORM_FIELDS = ('cognee.url', 'cognee.apikey', 'cognee.caCertificate')
+
 #: The path of the connection's URL: a Cognee served under a base path.
 _BASE = '/cognee'
 
@@ -280,7 +283,12 @@ def test_shared_cognee_example_topology_and_documentation():
 def test_the_service_declares_a_cognee_credential_and_neither_url_nor_key():
     service = _parse_service_json(str(_NODE_DIR / 'services.json'))
 
-    assert service['credentials'] == {'type': 'cognee'}
+    # The node's own connection form: its fields are the connection's, never the node's config
+    assert {k: v for k, v in service['credentials'].items() if k not in ('label', 'description')} == {
+        'type': 'cognee',
+        'properties': list(_FORM_FIELDS),
+    }
+    assert not set(_FORM_FIELDS) & set(json.dumps(service['properties']).split('"'))
     declared = json.dumps([service['properties'], service['propertyDefinitions']])
     assert 'api_key' not in declared and 'base_url' not in declared
     # No environment variable feeds the node any more
@@ -1109,8 +1117,12 @@ def test_global_services_expose_dataset_override_boolean_in_profile_and_shape():
         'cognee.search_type',
         'cognee.top_k',
         'cognee.request_timeout',
+        *_FORM_FIELDS,
     }
-    assert services['credentials'] == {'type': 'cognee'}
+    assert {k: v for k, v in services['credentials'].items() if k not in ('label', 'description')} == {
+        'type': 'cognee',
+        'properties': list(_FORM_FIELDS),
+    }
     override = services['propertyDefinitions']['cognee.allow_dataset_override']
     assert override['type'] == 'boolean'
     assert override['default'] is False
