@@ -332,20 +332,30 @@ export class StagedFileSystem implements IWorkspaceFileSystem, WorkspaceFs {
 					this.notify();
 				}
 			} catch (err) {
+				// step: the pending changes could not be read; the view must not open as if
+				// nothing were pending (its first save would write over them, R450)
 				console.log('[workspace] staging rehydrate failed:', err);
+				this.restoreError = err instanceof Error ? err : new Error(String(err));
 			}
 		})();
 	}
 
+	/** Why rehydrating the persisted layers failed, if it did (R450); whenReady() rejects with it. */
+	private restoreError: Error | null = null;
+
 	/**
 	 * Resolves once persisted staged layers are rehydrated. The composition
 	 * root awaits this before the first consumer read, so a reloaded page
-	 * never briefly shows un-staged base state.
+	 * never briefly shows un-staged base state. Rejects when they could not be
+	 * read (R450): the workspace then shows an error, never an empty view whose
+	 * first save would write over the pending changes.
 	 *
 	 * @returns The rehydration promise (already-resolved when no store).
 	 */
 	whenReady(): Promise<void> {
-		return this.ready;
+		return this.ready.then(() => {
+			if (this.restoreError) throw this.restoreError;
+		});
 	}
 
 	// ── Mode control ─────────────────────────────────────────────────────
@@ -364,10 +374,19 @@ export class StagedFileSystem implements IWorkspaceFileSystem, WorkspaceFs {
 		this.writeThrough = on;
 	}
 
-	/** Whether any non-retained staged operation exists, or a staged mutation is on its way, which may still stage one. */
+	/**
+	 * Whether any non-retained staged operation exists, or a staged mutation is on its way, which may still
+	 * stage one, or a discard's layers are still waiting for the store to delete or save without them (R450:
+	 * an unverified store may refuse, and the layers then come back).
+	 */
 	hasPendingChanges(): boolean {
-		return (!this.writeThrough && this.queued.size > 0) || this.pendingLayers().some((l) => l.entries.size > 0);
+		if (!this.writeThrough && this.queued.size > 0) return true;
+		if (this.discarding.some((l) => l.entries.size > 0)) return true;
+		return this.pendingLayers().some((l) => l.entries.size > 0);
 	}
+
+	/** Layers a discard dropped whose sweep or save has not finished yet (see hasPendingChanges). */
+	private discarding: readonly Layer[] = [];
 
 	// ── Internals ────────────────────────────────────────────────────────
 
@@ -509,6 +528,21 @@ export class StagedFileSystem implements IWorkspaceFileSystem, WorkspaceFs {
 			await this.staging.persist(this.layerStack);
 		}
 		this.notify();
+	}
+
+	/**
+	 * Sweeps the store after a commit or an undo spent every layer. The files are already written by
+	 * then, so a sweep an unverified store refuses (R450: another tab stored newer pending changes)
+	 * leaves those stored changes in place and does not fail the commit; any other failure propagates.
+	 */
+	private async sweepAfterSpent(): Promise<void> {
+		if (!this.staging) return;
+		try {
+			await this.staging.sweep();
+		} catch (err) {
+			if (!(err instanceof Error && err.name === 'StagingConflictError')) throw err;
+			console.log("[workspace] commit done; the stored pending changes were not deleted because another tab or window changed them since this one read them:", err.message);
+		}
 	}
 
 	/** Best-effort GC — failures only leave orphans for the next load(). */
@@ -1497,6 +1531,13 @@ export class StagedFileSystem implements IWorkspaceFileSystem, WorkspaceFs {
 	 */
 	discard(path?: string): Promise<void> {
 		if (path !== undefined) return this.discardPath(path);
+		// step: the discard takes its turn now, so a write called after it is never dropped by it; an
+		// unverified store (R450) checks inside the turn, and a refusal puts every layer back
+		return this.discardAll();
+	}
+
+	/** discard() with no path: drops every pending layer in its turn, then sweeps the store when nothing is left. */
+	private discardAll(): Promise<void> {
 		const foreseen = this.staged(this.pendingLayers(), true);
 		const sweep: Sweep = { upTo: this.mutations };
 		this.waiting(sweep, true);
@@ -1511,13 +1552,32 @@ export class StagedFileSystem implements IWorkspaceFileSystem, WorkspaceFs {
 				return {
 					dropped: this.entriesOf(dropped),
 					settle: async () => {
-						if (this.layerStack.length === 0 && this.staging) {
-							await this.staging.sweep();
-							this.notify();
-							this.announceDropped(dropped);
-							return;
+						// step: until the store has deleted or saved without them, the mode guards still see
+						// these layers as pending (the discard may yet be refused, R450)
+						this.discarding = dropped;
+						try {
+							if (this.layerStack.length === 0 && this.staging) {
+								await this.staging.sweep();
+								this.discarding = [];
+								this.notify();
+								this.announceDropped(dropped);
+								return;
+							}
+							await this.settleDropped(dropped);
+						} catch (err) {
+							// step: an unverified store refused the sweep or the save (R450: another tab
+							// stored newer pending changes). The dropped layers come back, below any layer
+							// a later write added meanwhile, and nothing was deleted
+							if (err instanceof Error && err.name === 'StagingConflictError') this.restoreDropped(dropped);
+							throw err;
+						} finally {
+							// step: the guards stop counting these layers now; a subscriber hears it once (the
+							// last notify was sent while they were still counted)
+							if (this.discarding.length > 0) {
+								this.discarding = [];
+								this.notify();
+							}
 						}
-						await this.settleDropped(dropped);
 					},
 				};
 			},
@@ -1527,6 +1587,21 @@ export class StagedFileSystem implements IWorkspaceFileSystem, WorkspaceFs {
 		const off = () => this.waiting(sweep, false);
 		void run.then(off, off);
 		return run;
+	}
+
+	/**
+	 * Puts back layers a discard dropped when the store refused to delete or save (R450): above the
+	 * committed history and below any pending layer a later write added meanwhile.
+	 *
+	 * @param dropped - The layers the discard removed.
+	 */
+	private restoreDropped(dropped: readonly Layer[]): void {
+		const committed = this.layerStack.filter((l) => l.committed);
+		const later = this.layerStack.filter((l) => !l.committed);
+		this.layerStack = [...committed, ...dropped, ...later];
+		this.shape += 1;
+		this.effectiveCache.clear();
+		this.notify();
 	}
 
 	/**
@@ -1807,7 +1882,7 @@ export class StagedFileSystem implements IWorkspaceFileSystem, WorkspaceFs {
 				await this.persistAndNotify();
 				await this.gcBestEffort();
 			} else {
-				if (this.staging) await this.staging.sweep();
+				await this.sweepAfterSpent();
 				this.notify();
 			}
 		}
@@ -1901,7 +1976,7 @@ export class StagedFileSystem implements IWorkspaceFileSystem, WorkspaceFs {
 		this.layerStack = this.layerStack.filter((l) => !undoing.includes(l));
 		this.shape += 1;
 		if (this.layerStack.length === 0 && this.staging) {
-			await this.staging.sweep();
+			await this.sweepAfterSpent();
 			this.notify();
 		} else {
 			await this.persistAndNotify();

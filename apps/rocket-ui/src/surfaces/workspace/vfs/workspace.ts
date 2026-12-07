@@ -86,6 +86,9 @@ const DIR_MARKER = '.dirmarker';
  */
 const DEFAULT_WRITE_ORIGIN = 'workspace';
 
+/** The longest a scope switch waits to learn whether a kept workspace's staged state is still current (R450). */
+export const STAGING_CHECK_TIMEOUT_MS = 10_000;
+
 // =============================================================================
 // SCOPE — whose store tree the workspace is rooted in
 // =============================================================================
@@ -605,13 +608,26 @@ async function stashForScopeSwitch(outgoing: Workspace): Promise<void> {
  * @param kept - The scope's workspace from before.
  * @returns The workspace service, ready for its first read.
  */
-async function reopenWorkspace(kept: Workspace, autoCommit: boolean): Promise<Workspace> {
+async function reopenWorkspace(kept: Workspace, autoCommit: boolean, walkLimitMs?: number): Promise<Workspace> {
 	const view = kept.view;
-	view.invalidate();
-	try {
-		await view.refresh();
-	} catch (err) {
+	const failed = (err: unknown): void => {
 		console.log('[workspace] scope switch: re-walking the tree failed:', err);
+	};
+	if (walkLimitMs === undefined) {
+		view.invalidate();
+		await view.refresh().catch(failed);
+	} else {
+		// step: the server was not answering (R450): the switch waits for the re-walk only up to the
+		// limit. Until a fresh listing lands, the tree is the one this workspace had (refresh swaps it
+		// in whole) and cached contents are kept, not cleared. When the walk completes it adopts the
+		// fresh tree and the kept contents are cleared, so the next read of each file takes the
+		// server's copy instead of one cached before the switch
+		const walked = view.refresh().then(() => view.invalidate(), failed);
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const limit = new Promise<void>((resolve) => {
+			timer = setTimeout(resolve, walkLimitMs);
+		});
+		await Promise.race([walked, limit]).finally(() => clearTimeout(timer));
 	}
 	const pendingBlocksAuto = autoCommit && view.hasPendingChanges();
 	const effectiveAuto = autoCommit && !pendingBlocksAuto;
@@ -663,11 +679,19 @@ export function createWorkspace(options: { hostAppId: string; autoCommit: boolea
 		workspace = null;
 		activeScope = scope;
 		// step: not when another tab changed the scope's staged state
-		// meanwhile; the kept layers would erase it
+		// meanwhile (proven); the kept layers would erase it. When it cannot
+		// be told in time (the server not answering), the kept workspace is
+		// reopened with all its layers, its store unverified, so its next
+		// save writes only over the manifest it last saw (R450): a rebuild
+		// would need the same unanswered server
 		const kept = builtByScope.get(scopeKey);
-		if (kept && (await kept.staging.isCurrent())) {
-			workspace = await reopenWorkspace(kept.ws, options.autoCommit);
-			return workspace;
+		if (kept) {
+			const current = await kept.staging.checkCurrent(STAGING_CHECK_TIMEOUT_MS);
+			if (current !== 'changed') {
+				if (current === 'unknown') kept.staging.markUnverified();
+				workspace = await reopenWorkspace(kept.ws, options.autoCommit, current === 'unknown' ? STAGING_CHECK_TIMEOUT_MS : undefined);
+				return workspace;
+			}
 		}
 		const base = new CachedVfs(createWorkspaceBackend(scope), { skipDirs: SKIP_DIRS });
 		// step: staged until rehydration settles — write-through cannot be

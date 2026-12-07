@@ -66,6 +66,22 @@ export function provenAbsent(err: unknown): boolean {
 	return err instanceof Error && /file not found|no such file/i.test(err.message);
 }
 
+/**
+ * A persist refused because the stored pending changes moved on since this
+ * store last read or wrote them (another tab or window wrote them, R450), or
+ * because they could not be checked. Nothing was written; the layers stay in
+ * memory. The message says what to do.
+ */
+export class StagingConflictError extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = 'StagingConflictError';
+	}
+}
+
+/** How current a store's view of the stored manifest is (StagingStore.checkCurrent). */
+export type StagingCurrentness = 'current' | 'changed' | 'unknown';
+
 /** One serialized entry: content rides in blobs, identified by hash. */
 interface ManifestEntry {
 	kind: 'write' | 'tombstone' | 'mkdir';
@@ -119,6 +135,13 @@ export class StagingStore implements IStagingStore {
 	 * manifest without one).
 	 */
 	private seenRev: string | null | undefined = undefined;
+	/**
+	 * False while this store cannot vouch for `seenRev` (R450): its load()
+	 * failed short of proving the manifest absent, or a currency check got no
+	 * answer (markUnverified). A persist then re-reads the stored rev first
+	 * and writes only over the manifest this store last saw.
+	 */
+	private verified = true;
 
 	/**
 	 * Builds the store for one hosting app.
@@ -169,22 +192,35 @@ export class StagingStore implements IStagingStore {
 	// ── IStagingStore ────────────────────────────────────────────────────
 
 	/**
-	 * Restores the persisted layers. Missing manifest = nothing staged.
-	 * Runs the authoritative orphan sweep afterwards (the GC backstop).
+	 * Restores the persisted layers. A manifest PROVEN absent (provenAbsent)
+	 * means nothing staged. Any other failure to read it throws, and the store
+	 * stays unverified, so no later persist writes an empty or partial set over
+	 * pending changes it could not read (R450). Runs the authoritative orphan
+	 * sweep afterwards (the GC backstop).
 	 *
 	 * @returns The layers, or null when nothing is staged.
+	 * @throws Error when the manifest could not be read (the server unreachable or refusing); nothing was changed.
 	 */
 	async load(): Promise<Layer[] | null> {
 		const client = this.client();
+		// step: unverified until this load has read everything it needs; a failure part way leaves it so
+		this.verified = false;
 		let manifest: ManifestFile;
 		try {
 			manifest = await client.fsReadJson<ManifestFile>(this.manifestPath());
-		} catch {
-			this.seenRev = null;
-			return null;
+		} catch (err) {
+			if (provenAbsent(err)) {
+				this.seenRev = null;
+				this.verified = true;
+				return null;
+			}
+			this.seenRev = undefined;
+			this.verified = false;
+			throw new Error(`Your pending workspace changes could not be read from the server, so the workspace did not open: ${err instanceof Error ? err.message : String(err)}. Nothing was changed; reload when the connection is back.`);
 		}
 		if (!Array.isArray(manifest?.layers) || manifest.layers.length === 0) {
 			this.seenRev = manifest?.rev;
+			this.verified = true;
 			return null;
 		}
 
@@ -233,6 +269,7 @@ export class StagingStore implements IStagingStore {
 			layers.push({ id: ml.id, label: ml.label, sessionId: ml.sessionId, committed: ml.committed, entries });
 		}
 		this.seenRev = manifest.rev;
+		this.verified = true;
 
 		// step: authoritative orphan sweep — the GC backstop on every boot
 		await this.gc().catch(() => { /* orphans are harmless */ });
@@ -265,6 +302,8 @@ export class StagingStore implements IStagingStore {
 	/** The chained body of persist(). */
 	private async persistSnapshot(layers: Layer[]): Promise<void> {
 		const client = this.client();
+		// step: an unverified store writes only over the manifest it last saw (R450)
+		if (!this.verified) await this.verifyBeforeWrite(client);
 
 		// step: write every missing blob (content + before), hashing as we go
 		const manifestLayers: ManifestLayer[] = [];
@@ -295,6 +334,127 @@ export class StagingStore implements IStagingStore {
 		this.seenRev = rev;
 	}
 
+	/**
+	 * Before an unverified store writes (R450): re-reads the stored manifest's
+	 * rev, and agrees with checkCurrent about what changed:
+	 * - present at the rev this store last saw: writable;
+	 * - present at another rev (or without one): changed in another tab, refused;
+	 * - proven absent, and this store also last saw none (seenRev null), or
+	 *   never read one (seenRev undefined, its load failed): writable, there is
+	 *   nothing to write over;
+	 * - proven absent while this store last saw a rev: another tab committed or
+	 *   discarded those changes, so writing would bring stale layers back: refused.
+	 * When writable, the store is verified again. Otherwise nothing is written.
+	 * Before a delete (sweep), a manifest proven absent is always fine: there
+	 * is nothing left to delete.
+	 *
+	 * @param client - The connected client.
+	 * @param deleting - True before a sweep: an absent manifest is then fine whatever this store last saw.
+	 * @throws StagingConflictError when the stored changes moved on, or could not be checked.
+	 */
+	private async verifyBeforeWrite(client: RocketRideClient, deleting = false): Promise<void> {
+		let stored: string | null | undefined;
+		try {
+			stored = (await client.fsReadJson<ManifestFile>(this.manifestPath()))?.rev;
+		} catch (err) {
+			if (!provenAbsent(err)) {
+				throw new StagingConflictError('The server could not be reached to check your pending workspace changes, so this change was not saved. Your edits stay open here; try again when the connection is back.');
+			}
+			stored = null;
+		}
+		const writable = stored === null ? deleting || typeof this.seenRev !== 'string' : stored !== undefined && stored === this.seenRev;
+		if (!writable) {
+			throw new StagingConflictError('Your pending workspace changes were changed in another tab or window since this one last read them, so this change was not saved over them. Reload to take those changes; your edits here stay open until you reload.');
+		}
+		this.verified = true;
+	}
+
+	/**
+	 * Marks the store unverified (R450): its view of the stored manifest could
+	 * not be checked, so its next persist re-reads the stored rev first.
+	 */
+	markUnverified(): void {
+		this.verified = false;
+	}
+
+	/**
+	 * Whether this store can vouch for the manifest it last saw (R450).
+	 *
+	 * @returns False after a failed load or a currency check with no answer, until a write or check verifies it again.
+	 */
+	isVerified(): boolean {
+		return this.verified;
+	}
+
+	/**
+	 * Checks, in this store's turn, that the stored manifest is still the one
+	 * it last saw, before a caller drops what it holds for a delete (R450: a
+	 * discard checks before it drops its layers, so a refusal keeps them).
+	 * Does nothing on a verified store.
+	 *
+	 * @throws StagingConflictError when the stored changes moved on, or could not be checked.
+	 */
+	verify(): Promise<void> {
+		const run = this.chain.then(async () => {
+			if (!this.verified) await this.verifyBeforeWrite(this.client(), true);
+		});
+		this.chain = run.catch(() => undefined);
+		return run;
+	}
+
+	/**
+	 * Whether the stored manifest is still the one this store last loaded or
+	 * wrote, once its own pending writes are done, answered within a time limit
+	 * (R450): 'current'; 'changed' when another writer changed or deleted it
+	 * (proven); 'unknown' when it could not be told (no answer in time, or a
+	 * read error that does not prove the manifest absent). The time limit runs
+	 * from the call, so a write still in the queue cannot delay the answer.
+	 * The queue keeps every save behind the writes ahead of the check, and
+	 * waits for the check itself at most the time limit after it starts, so a
+	 * read the server never answers cannot hold later saves, and a save never
+	 * overtakes a persist in progress.
+	 *
+	 * @param timeoutMs - The longest wait for the answer.
+	 * @returns The answer.
+	 */
+	checkCurrent(timeoutMs: number): Promise<StagingCurrentness> {
+		const check = async (): Promise<StagingCurrentness> => {
+			let rev: string | null | undefined;
+			try {
+				rev = (await this.client().fsReadJson<ManifestFile>(this.manifestPath()))?.rev;
+			} catch (err) {
+				if (!provenAbsent(err)) return 'unknown';
+				rev = null;
+			}
+			return rev !== undefined && rev === this.seenRev ? 'current' : 'changed';
+		};
+		// step: the caller's deadline starts now, whatever the queue holds. The check runs in its turn
+		// behind earlier writes; the queue moves on when it answers or at the deadline, whichever is
+		// first: a check only reads, so a later write may pass one that never answered, and must,
+		// or a read the server never answers would hold every later save of this store for good
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const limit = new Promise<StagingCurrentness>((resolve) => {
+			timer = setTimeout(() => resolve('unknown'), timeoutMs);
+		});
+		const before = this.chain;
+		const checked = before.then(check);
+		const answer = Promise.race([checked, limit]).finally(() => clearTimeout(timer));
+		// step: the queue still waits for every write ahead of the check (a later save never overtakes a
+		// persist in progress); only the check itself stops holding it, once it has had its time limit
+		let queueTimer: ReturnType<typeof setTimeout> | undefined;
+		const checkGivenUp = before.then(
+			() =>
+				new Promise<void>((resolve) => {
+					queueTimer = setTimeout(resolve, timeoutMs);
+				})
+		);
+		this.chain = Promise.race([checked, checkGivenUp]).then(
+			() => clearTimeout(queueTimer),
+			() => clearTimeout(queueTimer)
+		);
+		return answer;
+	}
+
 	/** Writes a blob unless this session already knows it exists. */
 	private async ensureBlob(client: RocketRideClient, hash: string, content: string): Promise<void> {
 		if (this.knownBlobs.has(hash)) return;
@@ -314,6 +474,9 @@ export class StagingStore implements IStagingStore {
 		// step: same settle-recovered tail as persist()
 		const run = this.chain.then(async () => {
 			const client = this.client();
+			// step: an unverified store deletes only the manifest it last saw (R450): a delete
+			// would otherwise take another tab's newer changes with it
+			if (!this.verified) await this.verifyBeforeWrite(client, true);
 			try {
 				await client.fsDelete(this.manifestPath());
 			} catch {
