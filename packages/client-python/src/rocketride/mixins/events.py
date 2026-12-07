@@ -196,6 +196,14 @@ class EventMixin(DAPClient):
         # login, a detach and a lost transport. A reconcile sends only in the
         # session its request was answered in
         self._monitor_session = 0
+        # Whether the server accepted this monitor session's login: set
+        # by on_connected once the auth is answered with success, before the
+        # replay, and cleared whenever the session ends. While it is clear no
+        # monitor request goes out (an explicit call records in the registry
+        # only, as while disconnected; the next accepted login's replay sends
+        # the set): the server ends an unauthenticated socket that sends one.
+        # on_connected also runs when the transport connects, before any auth
+        self._monitor_session_live = False
         # The key whose reconcile is in flight (R403), at most one per key
         self._monitor_reconciles: Dict[str, _MonitorReconcile] = {}
 
@@ -270,6 +278,10 @@ class EventMixin(DAPClient):
 
             client = RocketRideClient(uri, auth, on_connected=my_connect_handler)
         """
+        # The transport's own connect runs this too, before any auth: only an
+        # accepted login lets monitor requests go out
+        self._monitor_session_live = bool(getattr(self, '_authenticated', True))
+
         # Resubscribe all monitor subscriptions after reconnect
         await self._resubscribe_all_monitors()
 
@@ -606,7 +618,7 @@ class EventMixin(DAPClient):
         # The key's explicit-request count as this call's own request leaves
         # it: a later move means another went out meanwhile
         session = self._monitor_session
-        sends_after_own = self._monitor_sends.get(key_str, 0) + (1 if self.is_connected() else 0)
+        sends_after_own = self._monitor_sends.get(key_str, 0) + (1 if self._monitor_requests_go() else 0)
         try:
             landed = await self._send_monitor_explicit(key_str, key, list(ref_counts.keys()))
             self._mark_monitor_add_landed(key_str, call)
@@ -833,7 +845,7 @@ class EventMixin(DAPClient):
             was sent in; its refusal is raised.
         """
         session = self._monitor_session
-        sent = self.is_connected()
+        sent = self._monitor_requests_go()
         if sent:
             self._monitor_sends[key_str] = self._monitor_sends.get(key_str, 0) + 1
         await self._sync_monitor(key, types)
@@ -952,6 +964,7 @@ class EventMixin(DAPClient):
         follow.
         """
         self._monitor_session += 1
+        self._monitor_session_live = False
         # A resend of the ended session sends nothing (it checks the session first)
         self._monitor_resyncs.clear()
         self._monitor_sends.clear()
@@ -961,9 +974,14 @@ class EventMixin(DAPClient):
         self._monitor_reconciles.clear()
         self._cancel_monitor_retries()
 
+    def _monitor_requests_go(self) -> bool:
+        """Whether a monitor request may go out now: connected, and the server accepted this session's login."""
+        return self.is_connected() and getattr(self, '_monitor_session_live', True)
+
     async def _sync_monitor(self, key: Dict[str, Any], merged_types: List[str]) -> None:
         """Send a type list for a monitor key to the server, as the caller took it."""
-        if not self.is_connected():
+        # Nothing goes out unless connected and the server accepted this session's login
+        if not self._monitor_requests_go():
             return
 
         if 'token' in key:

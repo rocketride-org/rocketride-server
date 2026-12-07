@@ -60,6 +60,7 @@ function makeClientShell(): { client: RocketRideClient; calls: Array<{ args?: un
 	(client as unknown as { _monitorSends: Map<string, number> })._monitorSends = new Map();
 	(client as unknown as { _monitorLanded: Map<string, number> })._monitorLanded = new Map();
 	(client as unknown as { _monitorSession: number })._monitorSession = 0;
+	(client as unknown as { _monitorSessionLive: boolean })._monitorSessionLive = true;
 	(client as unknown as { _monitorReconciles: Map<string, unknown> })._monitorReconciles = new Map();
 	return { client, calls };
 }

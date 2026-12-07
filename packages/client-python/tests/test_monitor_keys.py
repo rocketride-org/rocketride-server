@@ -849,9 +849,10 @@ async def test_round_3_3_a_reconcile_left_unanswered_across_a_session_change_doe
     await retry.task
     await _settle()
     assert len(shell.held) == 2
-    # Logout and login: two session ends; the old reconcile stays unanswered
+    # Logout and login: two session ends, then the login is accepted; the old reconcile stays unanswered
     shell._end_monitor_session()
     shell._end_monitor_session()
+    shell._monitor_session_live = True
     shell.answers = ['hold', True, 'hold']
     restore = asyncio.ensure_future(shell._resubscribe_all_monitors())
     while len(shell.held) < 3:
@@ -877,9 +878,10 @@ async def test_round_3_4_an_add_answered_after_a_session_change_does_not_cancel_
     while shell.release is None:
         await asyncio.sleep(0)
     stale = shell.release
-    # Logout and login: two session ends; the new session's restore is refused and leaves a retry
+    # Logout and login: two session ends, then the login is accepted; the new session's restore is refused and leaves a retry
     shell._end_monitor_session()
     shell._end_monitor_session()
+    shell._monitor_session_live = True
     shell.hold = True
     shell.answers = [False]
     await shell._resubscribe_all_monitors()
@@ -1069,3 +1071,48 @@ async def test_f1c_an_add_before_the_resend_runs_is_not_overwritten_by_an_older_
     shell = await _n2_refused_with(add)
     assert shell._monitor_keys == {'t:tk-other': {'flow': 1}}
     assert [call['types'] for call in shell.calls if call['token'] == 'tk-other'][-1] == ['flow']
+
+
+def _connectable(shell, monkeypatch):
+    """Let a detached shell run on_connected (the transport's own connect, or an accepted login's)."""
+    shell._connect_subscribers = []
+    shell._caller_on_connected = None
+    shell._caller_connected = False
+
+    async def nothing(self, *args):
+        return None
+
+    monkeypatch.setattr(DAPClient, 'on_connected', nothing)
+
+
+@pytest.mark.asyncio
+async def test_monitor_calls_after_a_logout_send_nothing_and_the_next_login_restores_them(monkeypatch):
+    shell = _RetryShell([])
+    _connectable(shell, monkeypatch)
+    shell._monitor_keys = {'t:tk-a': {'output': 1}}
+    # Logged out, the transport still attached: the calls record locally and send nothing
+    shell._end_monitor_session()
+    shell._authenticated = False
+    await shell.add_monitor({'token': 'tk-b'}, ['x'])
+    await shell.remove_monitor({'token': 'tk-a'}, ['output'])
+    assert shell.calls == []
+    # The next accepted login restores the set they left
+    shell._authenticated = True
+    await shell.on_connected('accepted')
+    assert shell.calls == [{'token': 'tk-b', 'types': ['x']}]
+
+
+@pytest.mark.asyncio
+async def test_a_monitor_call_during_a_login_not_yet_accepted_sends_nothing_and_the_replay_sends_it(monkeypatch):
+    shell = _RetryShell([])
+    _connectable(shell, monkeypatch)
+    shell._monitor_keys = {'t:tk-a': {'output': 1}}
+    shell._authenticated = False
+    # The transport connects before any auth: on_connected runs, and its replay sends nothing
+    await shell.on_connected('transport')
+    await shell.add_monitor({'token': 'tk-b'}, ['x'])
+    assert shell.calls == []
+    # The login is accepted: its replay sends every key
+    shell._authenticated = True
+    await shell.on_connected('accepted')
+    assert shell.calls == [{'token': 'tk-a', 'types': ['output']}, {'token': 'tk-b', 'types': ['x']}]

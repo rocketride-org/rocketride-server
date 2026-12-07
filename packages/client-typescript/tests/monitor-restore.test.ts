@@ -275,6 +275,63 @@ describe('a refused monitor restore (R403)', () => {
 		await flushLifecycleMicrotasks(20);
 	});
 
+	it('monitor calls after a logout send nothing, and the next login restores what they left', async () => {
+		const client = makeClient();
+		await client.addMonitor({ token: 'key-a' }, ['output']);
+		const first = loginOutcome(client.login('f87-after-logout'));
+		await flushLifecycleMicrotasks();
+		const socket = LifecycleBrowserWebSocket.instances[0];
+		socket.open();
+		await flushLifecycleMicrotasks();
+		socket.respond(lifecycleRequests('auth', socket)[0].message, connectResult('f87'));
+		await flushLifecycleMicrotasks(20);
+		socket.respond(lifecycleRequests('rrext_monitor', socket)[0].message, {});
+		await expect(first).resolves.toMatchObject({ status: 'resolved' });
+		const logout = client.logout();
+		await flushLifecycleMicrotasks(20);
+		socket.respond(lifecycleRequests('deauth', socket)[0].message, {});
+		await logout;
+
+		// Logged out, the transport still attached: the calls record locally and send nothing
+		await client.addMonitor({ token: 'key-b' }, ['x']);
+		await client.removeMonitor({ token: 'key-a' }, ['output']);
+		await flushLifecycleMicrotasks(20);
+		expect(lifecycleRequests('rrext_monitor', socket)).toHaveLength(1);
+
+		// The next accepted login restores the set they left
+		const second = loginOutcome(client.login('f87-after-logout'));
+		await flushLifecycleMicrotasks(20);
+		socket.respond(lifecycleRequests('auth', socket)[1].message, connectResult('f87-again'));
+		await flushLifecycleMicrotasks(20);
+		const restored = lifecycleRequests('rrext_monitor', socket).slice(1);
+		expect(restored.map((request) => [request.message.arguments?.token, request.message.arguments?.types])).toEqual([['key-b', ['x']]]);
+		socket.respond(restored[0].message, {});
+		await expect(second).resolves.toMatchObject({ status: 'resolved' });
+	});
+
+	it('a monitor call during a login not yet accepted sends nothing, and the replay sends it', async () => {
+		const client = makeClient();
+		const login = loginOutcome(client.login('f87-during-login'));
+		await flushLifecycleMicrotasks();
+		const socket = LifecycleBrowserWebSocket.instances[0];
+		socket.open();
+		await flushLifecycleMicrotasks();
+		expect(lifecycleRequests('auth', socket)).toHaveLength(1);
+
+		// The auth is unanswered: the call records locally and sends nothing
+		await client.addMonitor({ token: 'key-a' }, ['x']);
+		await flushLifecycleMicrotasks(20);
+		expect(lifecycleRequests('rrext_monitor', socket)).toHaveLength(0);
+
+		// The login is accepted: its replay sends the key
+		socket.respond(lifecycleRequests('auth', socket)[0].message, connectResult('f87-during'));
+		await flushLifecycleMicrotasks(20);
+		const restored = lifecycleRequests('rrext_monitor', socket);
+		expect(restored.map((request) => [request.message.arguments?.token, request.message.arguments?.types])).toEqual([['key-a', ['x']]]);
+		socket.respond(restored[0].message, {});
+		await expect(login).resolves.toMatchObject({ status: 'resolved' });
+	});
+
 	it('stops when a retry is refused as not registered', async () => {
 		const { client, socket, debug } = await loginWithRefusedRestore();
 		const first = await expectRetryAfter(socket, 1_000);

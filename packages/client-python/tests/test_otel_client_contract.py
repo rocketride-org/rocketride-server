@@ -113,6 +113,10 @@ def offline_client(**kwargs) -> RocketRideClient:
 
     client.call = fake_call
     client.is_connected = lambda: True
+    # As after the bridge's connect: the server accepted the login, so monitor requests go out (a client that
+    # is connected but not logged in sends none)
+    client._authenticated = True
+    client._monitor_session_live = True
     return client
 
 

@@ -30,7 +30,8 @@ last request it processed, in the order the answers are released. When
 everything settles, three properties hold:
 
 (a) the server's set equals the registry's set for every key;
-(b) no request is sent after a logout's deauth until the next login is answered;
+(b) no monitor request is sent while no login is accepted: after a logout's
+    deauth, or while a login is not yet answered, until the login is answered;
 (c) no retry, reconcile or explicit call is left running;
 (d) every reference the registry holds has a caller behind it: each type's
     count is the successful adds less the removes (a remove gives up a
@@ -304,12 +305,17 @@ def _may_refuse(harness, request):
 async def _login(harness):
     """A login: the session ends, the auth goes out, and its answer starts the replay."""
     harness._end_monitor_session()
+    # (b): no monitor request until this login is answered
+    if harness.deauth_sent is None:
+        harness.deauth_sent = 0
     harness.sent += 1
     request = _Request(harness.sent, 'auth', None, [], False, False)
     harness.pending.append(request)
     harness.trace.append(f'send #{request.number} auth')
     await request.future
     harness._authenticated = True
+    # What on_connected does once the server accepts the login
+    harness._monitor_session_live = True
     harness.trace.append('login answered; replay')
     # The login answers bring every monitor back; the stop rule starts again
     harness.stopped.clear()
@@ -477,7 +483,34 @@ async def _run_case(seed):
         elif roll < 0.36 and session_task.done() and not harness._authenticated:
             harness.trace.append('login')
             session_task = asyncio.ensure_future(_login(harness))
-        elif roll < 0.46:
+        elif (
+            roll < 0.39
+            and not authenticated
+            and key not in harness.explicit_in_flight
+            and not _explicit_pending_for(harness, key)
+            and not harness.clear_in_flight
+        ):
+            # an explicit call while no login is accepted (logged out, or a login not yet answered): it
+            # records locally and sends nothing; the next accepted login's replay sends the set
+            kind = rng.choice(['add', 'remove', 'clear'])
+            if kind == 'add':
+                types = [rng.choice(TYPES)]
+                harness.explicit_in_flight[key] = 1
+                harness.add_types[key] = types
+                harness.trace.append(f'add {key} {types} (no login)')
+                tasks.append(asyncio.ensure_future(_explicit(harness, 'add', key, types)))
+            elif kind == 'remove' and harness.model.get(key):
+                types = [rng.choice(list(harness.model[key]))]
+                harness.explicit_in_flight[key] = 1
+                harness.model_remove(key, types[0])
+                harness.trace.append(f'remove {key} {types} (no login)')
+                tasks.append(asyncio.ensure_future(_explicit(harness, 'remove', key, types)))
+            elif kind == 'clear' and not harness.explicit_in_flight and not any(r.explicit for r in harness.pending):
+                harness.clear_in_flight = True
+                harness.model.clear()
+                harness.trace.append('clear (no login)')
+                tasks.append(asyncio.ensure_future(_clear(harness)))
+        elif roll < 0.49:
             harness.trace.append('tick')
             harness.tick.set()
             await _settle_tasks()

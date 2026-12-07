@@ -700,6 +700,15 @@ export class RocketRideClient extends DAPClient {
 	 */
 	private _monitorSession = 0;
 
+	/**
+	 * Whether the server accepted this monitor session's login: set when the auth is answered with
+	 * success, before the login replay, and cleared whenever the session ends (logout, the start of a
+	 * login, a detach, a lost or replaced transport). While it is clear, no monitor request goes out: an
+	 * explicit call records in the registry only, as it does while disconnected, and the next accepted
+	 * login's replay sends the set. The server ends an unauthenticated socket that sends one.
+	 */
+	private _monitorSessionLive = false;
+
 	/** The key whose reconcile is in flight (R403), at most one per key; `again` asks it for one more round. */
 	private _monitorReconciles = new Map<string, { again: boolean }>();
 
@@ -1209,6 +1218,8 @@ export class RocketRideClient extends DAPClient {
 			}
 
 			const result = response.body as unknown as ConnectResult;
+			// The server accepted the login: monitor requests may go out again, the replay's first
+			this._monitorSessionLive = true;
 			await this._resubscribeAllMonitors(operation);
 			this._assertCurrentOperation(operation);
 
@@ -2957,7 +2968,7 @@ export class RocketRideClient extends DAPClient {
 		const sending = Array.from(refCounts.keys());
 		// The key's explicit-request count as this call's own request leaves it: a later move means another went out meanwhile
 		const session = this._monitorSession;
-		const sendsAfterOwn = (this._monitorSends.get(keyStr) ?? 0) + (this.isConnected() ? 1 : 0);
+		const sendsAfterOwn = (this._monitorSends.get(keyStr) ?? 0) + (this._monitorRequestsGo() ? 1 : 0);
 		try {
 			const landed = await this._sendMonitorExplicit(keyStr, key, sending);
 			this._markMonitorAddLanded(keyStr, id);
@@ -3155,7 +3166,7 @@ export class RocketRideClient extends DAPClient {
 	 */
 	private async _sendMonitorExplicit(keyStr: string, key: MonitorKey, types: string[]): Promise<boolean> {
 		const session = this._monitorSession;
-		const sent = this.isConnected();
+		const sent = this._monitorRequestsGo();
 		if (sent) this._monitorSends.set(keyStr, (this._monitorSends.get(keyStr) ?? 0) + 1);
 		await this._syncMonitor(key, types);
 		if (!sent || session !== this._monitorSession) return false;
@@ -3259,11 +3270,21 @@ export class RocketRideClient extends DAPClient {
 	 */
 	private _endMonitorSession(): void {
 		this._monitorSession++;
+		this._monitorSessionLive = false;
 		this._monitorSends.clear();
 		this._monitorLanded.clear();
 		// A reconcile of the ended session must not stand in for one of the next (its own steps see the session moved and stop)
 		this._monitorReconciles.clear();
 		this._cancelMonitorRetries();
+	}
+
+	/**
+	 * Whether a monitor request may go out now: connected, and the server accepted this session's login.
+	 *
+	 * @returns True when it may.
+	 */
+	private _monitorRequestsGo(): boolean {
+		return this.isConnected() && this._monitorSessionLive;
 	}
 
 	/**
@@ -3273,7 +3294,8 @@ export class RocketRideClient extends DAPClient {
 	 * @param mergedTypes - The types, as the caller took them.
 	 */
 	private async _syncMonitor(key: MonitorKey, mergedTypes: string[]): Promise<void> {
-		if (!this.isConnected()) return;
+		// Nothing goes out unless connected and the server accepted this session's login
+		if (!this._monitorRequestsGo()) return;
 
 		if ('token' in key) {
 			await this.call('rrext_monitor', { types: mergedTypes }, { token: key.token });

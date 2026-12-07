@@ -33,7 +33,8 @@
  * processed, in the order the answers are released. When everything settles:
  *
  * (a) the server's set equals the registry's set for every key;
- * (b) no request is sent after a logout's deauth until the next login is answered;
+ * (b) no monitor request is sent while no login is accepted: after a logout's deauth, or while a login is
+ *     not yet answered, until the login is answered;
  * (c) no timer, retry or reconcile is left;
  * (d) every reference the registry holds has a caller behind it: each type's
  *     count is the successful adds less the removes (a remove gives up a
@@ -271,6 +272,8 @@ describe('monitor restore under random interleavings (R403)', () => {
 			trace.push('login');
 			sessionDone = false;
 			authAnswered = false;
+			// (b): no monitor request until this login is answered
+			deauthWindow = true;
 			session = client.login('property').then(
 				() => {
 					sessionDone = true;
@@ -378,7 +381,32 @@ describe('monitor restore under random interleavings (R403)', () => {
 				});
 			} else if (roll < 0.35 && sessionDone && !authAnswered) {
 				login();
-			} else if (roll < 0.45 && !sent.some((item) => item.command === 'deauth' && !item.answered)) {
+			} else if (roll < 0.38 && !live && !explicitInFlight.has(key) && !explicitPendingFor(key) && !clearInFlight) {
+				// an explicit call while no login is accepted (logged out, or a login not yet answered): it records
+				// locally and sends nothing; the next accepted login's replay sends the set
+				const kind = pick(['add', 'remove', 'clear']);
+				if (kind === 'add') {
+					const types = [pick(TYPES)];
+					enter(key);
+					trace.push(`add ${key} ${JSON.stringify(types)} (no login)`);
+					explicitKind = 'add';
+					track(client.addMonitor({ token: key }, types).then(() => modelAdd(key, types)), () => leave(key));
+				} else if (kind === 'remove' && modelHeld(key).length > 0) {
+					const types = [pick(modelHeld(key))];
+					enter(key);
+					modelRemove(key, types[0]);
+					trace.push(`remove ${key} ${JSON.stringify(types)} (no login)`);
+					explicitKind = 'remove';
+					track(client.removeMonitor({ token: key }, types), () => leave(key));
+				} else if (kind === 'clear' && explicitInFlight.size === 0 && !pending().some((item) => item.explicit)) {
+					clearInFlight = true;
+					model.clear();
+					trace.push('clear (no login)');
+					track(client.clearAllMonitors(), () => {
+						clearInFlight = false;
+					});
+				}
+			} else if (roll < 0.48 && !sent.some((item) => item.command === 'deauth' && !item.answered)) {
 				const ms = pick([500, 1_000, 4_000, 30_000]);
 				trace.push(`tick ${ms}`);
 				jest.advanceTimersByTime(ms);
