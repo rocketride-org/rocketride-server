@@ -129,9 +129,8 @@ def _run_groups(paragraph) -> list[list]:
     return groups
 
 
-def _iter_all_paragraphs(doc):
-    """Yield every paragraph in the document body and in every table cell."""
-    yield from doc.paragraphs
+def _iter_cells(doc):
+    """Yield every table cell once, a merged cell included."""
     seen = set()
     for table in doc.tables:
         for row in table.rows:
@@ -140,7 +139,14 @@ def _iter_all_paragraphs(doc):
                 if cell._tc in seen:
                     continue
                 seen.add(cell._tc)
-                yield from cell.paragraphs
+                yield cell
+
+
+def _iter_all_paragraphs(doc):
+    """Yield every paragraph in the document body and in every table cell."""
+    yield from doc.paragraphs
+    for cell in _iter_cells(doc):
+        yield from cell.paragraphs
 
 
 class IInstance(MicrosoftToolInstanceBase):
@@ -204,10 +210,7 @@ class IInstance(MicrosoftToolInstanceBase):
         content, _etag = download_docx(self._auth(), self._base(), file)
         doc = docx.Document(BytesIO(content))
         parts = [p.text for p in doc.paragraphs]
-        for table in doc.tables:
-            for row in table.rows:
-                for cell in row.cells:
-                    parts.append(cell.text)
+        parts.extend(cell.text for cell in _iter_cells(doc))
         return {'text': '\n'.join(parts)}
 
     # =======================================================================
