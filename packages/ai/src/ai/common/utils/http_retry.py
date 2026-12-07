@@ -20,6 +20,7 @@ from typing import Any, Callable, Dict, Optional, Tuple, Union
 import httpx
 import requests
 from tenacity import Retrying, retry_if_exception, stop_after_attempt, wait_exponential
+from urllib3.exceptions import ReadTimeoutError
 
 from .no_env_http import no_cookie_session
 
@@ -66,6 +67,9 @@ def _is_retryable_httpx(exc: BaseException) -> bool:
 def _is_retryable_post(exc: BaseException) -> bool:
     """:func:`_is_retryable` for a POST: a read timeout is final, the server may already be acting on the request."""
     if isinstance(exc, requests.exceptions.Timeout) and not isinstance(exc, requests.exceptions.ConnectTimeout):
+        return False
+    # requests raises a read timeout on the answer's body as a ConnectionError around urllib3's ReadTimeoutError
+    if isinstance(exc, requests.exceptions.ConnectionError) and any(isinstance(a, ReadTimeoutError) for a in exc.args):
         return False
     return _is_retryable(exc)
 
