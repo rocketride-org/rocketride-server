@@ -1037,6 +1037,67 @@ def test_begin_global_aims_the_api_client_at_the_connections_custom_endpoint():
         g.endGlobal()
 
 
+def _private_ca() -> str:
+    """A self-signed CA certificate, PEM, that no usual trusted root list holds."""
+    import datetime
+
+    x509 = pytest.importorskip('cryptography.x509')
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'Hotdata test private CA')])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    certificate = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(days=1))
+        .not_valid_after(now + datetime.timedelta(days=1))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .sign(key, hashes.SHA256())
+    )
+    return certificate.public_bytes(serialization.Encoding.PEM).decode('ascii')
+
+
+def test_a_connections_ca_is_trusted_beside_the_usual_roots_never_instead_of_them(monkeypatch):
+    import ssl
+
+    import certifi
+
+    # The contexts the start builds, as real ones
+    built = []
+
+    def create_default_context(*args, **kwargs):
+        context = ssl.create_default_context(*args, **kwargs)
+        built.append(context)
+        return context
+
+    monkeypatch.setattr(iglobal_mod, 'ssl', SimpleNamespace(create_default_context=create_default_context))
+    usual = ssl.create_default_context(cafile=certifi.where()).get_ca_certs()
+
+    g = _begun(server=_server(customEndpoint='https://hd.internal.example/', caCertificate=_private_ca()))
+    try:
+        [context] = built
+        trusted = context.get_ca_certs()
+        subjects = [dict(part[0] for part in cert['subject']).get('commonName') for cert in trusted]
+        assert 'Hotdata test private CA' in subjects, 'the connection CA is trusted'
+        assert len(trusted) == len(usual) + 1, 'the usual roots are kept beside it'
+    finally:
+        g.endGlobal()
+
+
+def test_no_ca_keeps_the_clients_default_trust(monkeypatch):
+    def create_default_context(*_args, **_kwargs):
+        raise AssertionError('no context is built without a CA')
+
+    monkeypatch.setattr(iglobal_mod, 'ssl', SimpleNamespace(create_default_context=create_default_context))
+    _begun().endGlobal()
+
+
 def test_a_refused_fetch_fails_the_start_with_its_code():
     server = _server()
     server.refuse('hotdata', 'not_chosen', 'No connection is chosen for this node')

@@ -57,6 +57,7 @@ import ssl
 import uuid
 from typing import Any, Dict, Optional
 
+import certifi
 import httpx
 from rocketlib import IGlobalBase, debug
 
@@ -97,7 +98,12 @@ class IGlobal(IGlobalBase):
         # one of Hotdata's alternate environments its address and private CA
         creds = self.server.credentials('hotdata')
         fields = creds.fields
-        ca = fields.get('caCertificate')
+        verify: Any = True
+        if fields.get('caCertificate'):
+            # The connection's CA is trusted beside the usual roots (certifi's, which httpx otherwise uses), never
+            # instead of them
+            verify = ssl.create_default_context(cafile=certifi.where())
+            verify.load_verify_locations(cadata=fields['caCertificate'])
 
         # Step 3: the clients. The API client sends the key and workspace to
         # the connection's Hotdata API; the upload client PUTs to the storage
@@ -111,7 +117,7 @@ class IGlobal(IGlobalBase):
                     'Authorization': f'Bearer {fields["apikey"].strip()}',
                     'X-Workspace-Id': fields['workspace'].strip(),
                 },
-                verify=ssl.create_default_context(cadata=ca) if ca else True,
+                verify=verify,
             ),
             uploads=httpx.Client(),
         )
