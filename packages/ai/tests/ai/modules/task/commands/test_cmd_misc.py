@@ -25,7 +25,7 @@ import rocketlib
 from ai.common import node_config
 from ai.egress.credential_types import load_credential_types
 from ai.egress.keyring import AccountRef, keyring_backend, set_keyring_backend
-from ai.egress.rules import target_refusal
+from ai.common.scopes import target_refusal
 from ai.modules.task import task_credentials
 from ai.modules.task.commands import cmd_misc
 from ai.modules.task.commands.cmd_misc import MiscCommands

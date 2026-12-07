@@ -54,7 +54,7 @@ from rocketride.types.task import TASK_STATE
 from ai.common import node_config
 from ai.egress.credential_types import CredentialTypes, load_credential_types
 from ai.egress.keyring import AccountRef, set_keyring_backend
-from ai.egress.rules import target_refusal
+from ai.common.scopes import target_refusal
 from ai.modules.task import task_engine
 from ai.modules.task.task_engine import TaskEngine
 from ai.modules.task.task_control import TaskControl, global_key_of
@@ -2560,7 +2560,7 @@ async def test_a_connection_whose_value_agrees_is_bound(matched, keyring):
 # ==== Targets are names ==============================================================
 
 
-def test_a_target_holding_pattern_characters_is_the_name_it_spells():
+def test_a_connection_admits_a_target_by_its_name_or_a_pattern_it_lists():
     from ai.egress.credential_types import parse_type
 
     from ...egress.types_fixture import bearer
@@ -2568,9 +2568,10 @@ def test_a_target_holding_pattern_characters_is_the_name_it_spells():
     ctype = parse_type('buckets', bearer(scoped=True))
     decl = CredentialDecl('buckets', (ScopeField('bucket'),), None, False)
     assert node_scopes(decl, {'bucket': ['logs-*', 'logs-[a']}, 'store_1').targets == ('logs-*', 'logs-[a')
-    # A connection allows a target by its name only
-    assert needs_beyond(ctype, ['logs-*'], NodeScopes((), ('logs-a', 'logs-*'))) == ['logs-a']
-    assert needs_beyond(ctype, ['*'], NodeScopes((), ('logs-a',))) == ['logs-a']
+    # A connection allows a target by its name, or by a pattern it lists (the same rule for every type)
+    assert needs_beyond(ctype, ['logs-*'], NodeScopes((), ('logs-a', 'logs-*'))) == []
+    assert needs_beyond(ctype, ['*'], NodeScopes((), ('logs-a',))) == []
+    assert needs_beyond(ctype, ['docs'], NodeScopes((), ('logs-a', 'docs'))) == ['logs-a']
 
 
 # ==== What a node needs of its database ("needs", postgres item 14) ==================

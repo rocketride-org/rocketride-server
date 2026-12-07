@@ -114,7 +114,7 @@ from ai.egress.credential_types import (
     load_credential_types,
 )
 from ai.egress.keyring import AccountRef, keyring_backend
-from ai.egress.rules import (
+from ai.common.scopes import (
     RuleError,
     compile_pattern,
     scopes_admit,
@@ -1521,9 +1521,9 @@ def needs_beyond(ctype: CredentialType, allowed: Iterable[str], scopes: NodeScop
     for need in scopes.names:
         if need not in allows and need not in beyond:
             beyond.append(need)
-    # A target, by name
+    # A target: by name, or by a pattern the connection lists (scopes_admit, the one rule)
     for need in scopes.targets:
-        if not scopes_admit(allows, need, patterns=False) and need not in beyond:
+        if not scopes_admit(allows, need) and need not in beyond:
             beyond.append(need)
     return beyond
 

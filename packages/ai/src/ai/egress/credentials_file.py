@@ -165,7 +165,7 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from .keyring import AccountRef, ScopeEdit, connection_id_from, secret_fields
-from .rules import target_refusal, usable_target
+from ai.common.scopes import target_refusal, usable_target
 
 if TYPE_CHECKING:
     from .origins import KeyGuard
@@ -495,7 +495,7 @@ def _check_given_scopes(value: Any) -> List[str]:
     Check the scopes a management call gives an account: what it allows, which the egress proxy grants.
 
     A scope the egress proxy could never match in a request's path
-    (:func:`~ai.egress.rules.usable_target`: ``/``, ``\\``, ``%``, a dot
+    (:func:`~ai.common.scopes.usable_target`: ``/``, ``\\``, ``%``, a dot
     segment) is refused, with the refusal every place that takes a target
     gives. The file's own scopes are read without this check, so a keyring
     holding one stored before it still opens; the proxy never matches it.

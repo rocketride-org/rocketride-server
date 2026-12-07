@@ -53,7 +53,7 @@ from ai.egress.credential_types import CredentialTypes, credential_types, sendin
 from ai.egress import credentials_file
 from ai.egress.credentials_file import CredentialsFileError, FileKeyringBackend
 from ai.egress.keyring import AccountRef, KeyringAdmin, ScopeEdit, keyring_backend, secret_fields, set_keyring_backend
-from ai.egress.rules import target_refusal
+from ai.common.scopes import target_refusal
 from ai.modules.task import task_credentials
 from ai.modules.task.commands import cmd_credentials
 from ai.modules.task.commands.cmd_credentials import (

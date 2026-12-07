@@ -22,29 +22,118 @@
 # =============================================================================
 
 """
-Whether a connection's scopes admit a target: the one rule for the server and for nodes.
+A connection's scopes and targets: what names may be, and what a connection allows.
 
-:func:`scopes_admit` admits a target the list holds by name, or one a pattern in
-the list names (``*``, ``logs-*``, with ``?`` and ``[...]`` too), whatever the
-connection's type. A node that checks a bucket, a collection or a user against
-its connection's ``scopes`` field before it sends anything calls it, as the
-server's start check does.
+- :func:`usable_target` and :func:`target_refusal`: whether a target (a
+  collection, a database, a bucket) is a name a connection may list.
+- :func:`scopes_admit`: whether a connection's scopes allow a target,
+  patterns included (``logs-*``, ``*``) for every type
+  (:func:`is_scope_pattern`, :func:`scope_pattern_problem`,
+  :func:`scope_pattern_regex`). The one rule for the server's start check
+  and for a node that checks a target before it sends anything.
 
-Every pattern runs on RE2 (``google-re2``), whose matching time is linear in the
-text whatever the pattern.
+Every expression runs on RE2 (``google-re2``), whose matching time is
+linear in the text whatever the pattern.
 """
 
 from __future__ import annotations
 
 from functools import lru_cache
 from typing import Any, Callable, FrozenSet, Iterable, List, Optional, Tuple
+from urllib.parse import quote
 
 import re2
+
+#: The token in a ``url`` rule that stands for the node's granted targets.
+SCOPES = '$scopes'
+
+#: What ``$scopes`` may stand for whatever the targets: any text in one path
+#: segment. Every form :func:`scopes_alternation` writes is such text (a usable
+#: target and its escapes hold no ``/``, and :func:`scope_pattern_regex` never
+#: reaches past the segment), so a rule with this in its place matches every
+#: path the rule matches for some grant, and only paths of the rule's shape.
+ANY_TARGETS = '[^/]*'
 
 #: RE2's options: a refused pattern is reported by the error raised, never
 #: logged to stderr (a substituted pattern holds the node's targets).
 _OPTIONS = re2.Options()
 _OPTIONS.log_errors = False
+
+
+class RuleError(ValueError):
+    """A rule that cannot be used: not well formed, not anchored, or a pattern RE2 does not run."""
+
+
+def compile_pattern(pattern: str) -> Any:
+    """
+    Compile one expression with RE2.
+
+    Args:
+        pattern: The expression.
+
+    Returns:
+        The compiled expression.
+
+    Raises:
+        RuleError: RE2 refuses it (a back-reference, a look-around, bad syntax, too large).
+    """
+    try:
+        return re2.compile(pattern, _OPTIONS)
+    except re2.error as error:
+        reason = error.args[0] if error.args else ''
+        if isinstance(reason, bytes):
+            reason = reason.decode('utf-8', 'replace')
+        raise RuleError(f'not an expression RE2 runs in linear time ({reason})') from None
+
+
+def usable_target(target: Any) -> bool:
+    """
+    Whether a target can stand in ``$scopes``: one non-empty path segment's worth of text.
+
+    A target holding ``/`` or ``\\``, a dot segment, or a control character
+    would let a rule match across segments or a server read the path another
+    way, so it is never matched: a request to it is refused. So is one
+    holding ``%``: a server decodes an escape before it routes, so ``a%62``
+    matched as it is would reach the collection ``ab``. Where a target is
+    taken (a connection's scopes, a node's), one that is not usable is
+    refused with :func:`target_refusal`, and this keeps one stored before
+    that from being matched.
+
+    Args:
+        target: A granted target.
+
+    Returns:
+        True when it can be matched.
+    """
+    if not isinstance(target, str) or not target or target in ('.', '..'):
+        return False
+    return not any(c in '/\\%' or ord(c) < 0x20 or ord(c) == 0x7F for c in target)
+
+
+def target_refusal(field: str) -> str:
+    """
+    The one refusal of a name :func:`usable_target` would never match, wherever a target is taken.
+
+    A connection's scopes (``rrext_credentials``, the keyring) and a node's
+    (``task_credentials.node_scopes``) are refused with it as they are
+    given, so a node that validates and starts is one the proxy can serve,
+    never one whose every request is refused.
+
+    Args:
+        field: The argument or field that holds the name (``scopes``,
+            ``fields.scopes``, a node's config field). The message names it,
+            never the value.
+
+    Returns:
+        The message.
+    """
+    return (
+        f'{field} holds a name the egress proxy cannot match in a path: a name is one path segment, '
+        'not "." or "..", with no "/", "\\", "%" or control character'
+    )
+
+
+# ==== Scope patterns ==================================================================
 
 #: What makes a target a pattern on a type that takes them (``scopePatterns``):
 #: no bucket's, container's or GCS bucket's name holds one of these, so a name
@@ -58,6 +147,12 @@ _CLASS_MEMBERS = frozenset('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ
 
 #: The kinds a range stays within: ``a-z``, ``A-Z``, ``0-9``.
 _RANGE_KINDS = ('abcdefghijklmnopqrstuvwxyz', 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', '0123456789')
+
+#: One character of a name in a raw path, for a wildcard: any but ``/`` and
+#: ``%``, or ``%24``, the one escape of a character a name holds that a client
+#: sends (Azure's SDK sends ``$web`` as ``%24web``). Never an escaped ``/``,
+#: ``\\`` or ``%``: the object path's strict scope refuses those first anyway.
+_RAW_ANY = '(?:[^/%]|%24)'
 
 
 def is_scope_pattern(target: str) -> bool:
@@ -144,9 +239,73 @@ def _pattern_tokens(pattern: str) -> Tuple[Tuple[Any, ...], ...]:
     return tuple(tokens)
 
 
+def scope_pattern_problem(pattern: str) -> Optional[str]:
+    """
+    Why a target written as a pattern is not one, as a phrase; None when it is.
+
+    The grammar of :func:`_pattern_tokens`. A save refuses a connection's or
+    a node's pattern with it, so one the proxy reads is always well formed;
+    one stored before is matched against nothing.
+
+    Args:
+        pattern: The target.
+
+    Returns:
+        The reason (``a "[" opens a class it never closes``), or None.
+    """
+    try:
+        _pattern_tokens(pattern)
+    except ValueError as error:
+        return str(error)
+    return None
+
+
 def _class_text(members: FrozenSet[str], escape: Callable[[str], str]) -> str:
     """A class's members inside ``[...]``, each escaped, in a fixed order."""
     return ''.join(escape(member) for member in sorted(members))
+
+
+@lru_cache(maxsize=1024)
+def scope_pattern_regex(pattern: str) -> Optional[str]:
+    """
+    A pattern as an RE2 expression over one raw path segment, for ``$scopes``.
+
+    A literal character matches itself and the forms a client escapes it in
+    (``$`` as ``%24``); a wildcard matches a name's characters and ``%24``
+    (:data:`_RAW_ANY`), never ``/``. ``*`` alone matches one or more, so it
+    never matches an empty segment. Nothing in it reaches past the segment:
+    the object path's strict scope is judged before any rule.
+
+    Args:
+        pattern: The pattern.
+
+    Returns:
+        The expression, a non-capturing group; None when it is not a pattern.
+    """
+    try:
+        tokens = _pattern_tokens(pattern)
+    except ValueError:
+        return None
+    if tokens == (('any',),):
+        return f'(?:{_RAW_ANY}+)'
+    parts: List[str] = []
+    for token in tokens:
+        if token[0] == 'lit':
+            forms = list(dict.fromkeys(re2.escape(form) for form in (token[1], quote(token[1], safe=''))))
+            parts.append(forms[0] if len(forms) == 1 else f'(?:{"|".join(forms)})')
+        elif token[0] == 'any':
+            parts.append(f'{_RAW_ANY}*')
+        elif token[0] == 'one':
+            parts.append(_RAW_ANY)
+        else:
+            _, negated, members = token
+            listed = _class_text(members, re2.escape)
+            if negated:
+                # Not "/" or "%" either; %24 only when "$" is not among those refused
+                parts.append(f'[^{listed}/%]' if '$' in members else f'(?:[^{listed}/%]|%24)')
+            else:
+                parts.append(f'(?:[{listed}]|%24)' if '$' in members else f'[{listed}]')
+    return f'(?:{"".join(parts)})'
 
 
 @lru_cache(maxsize=1024)

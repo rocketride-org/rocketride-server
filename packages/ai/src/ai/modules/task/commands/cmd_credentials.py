@@ -169,7 +169,7 @@ from ai.egress.keyring import (
 )
 from ai.egress.login.lane import client_cert_problem, options_problem, rootcert_problem
 from ai.egress.origins import KEY_AGAIN, KeyElsewhere, KeyGuard, KeyNotCarried
-from ai.egress.rules import target_refusal, usable_target
+from ai.common.scopes import target_refusal, usable_target
 
 from ..address import validate_segment
 from ..task_credentials import (
