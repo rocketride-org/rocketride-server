@@ -32,22 +32,14 @@ class IGlobal(IGlobalBase):
     """
     The control's GMI Cloud chat.
 
-    The node holds no key and no endpoint: its service declares a ``gmi``
-    credential, so the server resolves the connection its caller's levels
-    chose (which names the endpoint host under gmi-serving.com), and the chat
-    reaches GMI Cloud through the egress proxy, which writes the connection's
-    key into each request.
+    The node fetches its ``gmi`` connection (the key and the endpoint host
+    under gmi-serving.com) when the pipeline starts and builds the chat from it.
     """
 
     _chat: Optional[ChatBase] = None
 
     def beginGlobal(self):
-        """
-        Build the control's chat on the node's connection at the egress proxy.
-
-        Raises:
-            GatewayError: This engine has no egress proxy, or the node has no connection.
-        """
+        """Fetch the node's GMI Cloud connection and build the chat from its key and endpoint host."""
         from depends import depends  # type: ignore
 
         requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt'
@@ -57,10 +49,11 @@ class IGlobal(IGlobalBase):
 
         bag = self.IEndpoint.endpoint.bag
 
-        # The connection's URL and label at the proxy; no key is in either
-        credential = self.server.credential()
+        # The node's GMI Cloud connection; an empty endpoint host is the serverless API
+        creds = self.server.credentials('gmi')
+        deployment = creds.fields.get('deployment') or 'api'
 
-        self._chat = Chat(self.config.node.provider, self.config, bag, credential)
+        self._chat = Chat(self.config.node.provider, self.config, bag, creds.fields['apikey'], deployment)
 
     def endGlobal(self):
         """Close the chat's clients and let it go."""
