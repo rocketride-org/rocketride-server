@@ -37,10 +37,13 @@ volumes:
 ```
 
 ```bash
+docker compose run --rm --no-deps --user root --entrypoint chown engine 1000:1000 /home/rocketride/.rocketlib/store
 docker compose up -d
 docker compose ps
 curl http://localhost:5565/version
 ```
+
+The first command makes the new store volume writable by the engine's user (uid 1000); Docker creates it owned by root.
 
 `docker compose ps` first shows `Up ... (health: starting)` and, after under a minute in this test, `Up ... (healthy)`. `/version` needs no key and answers `{"status":"OK","data":{"version":"3.6.0.38",...}}`. The image is `linux/amd64` only and runs as a non-root user (uid 1000); see [Run the Engine in Docker](/operate/self-hosting/docker) for the image details and signature check.
 
@@ -53,7 +56,7 @@ curl http://localhost:5565/version
 
 ## 3. Storage
 
-The engine's data volume is `/opt/data`, and it must be writable by uid 1000. Back up that volume and your `.pipe` files.
+The engine's data volume is `/opt/data`, and it must be writable by uid 1000. Back up that volume, the `rocketride-store` volume and your `.pipe` files, and restore both volumes together.
 
 Keep every `.pipe` file in git. In a test on this image, a deploy version added with `rocketride deploy add` and published with `--deploy-to @me` was gone after `docker compose down` and `docker compose up -d`, even though the `rocketride-data` volume was kept: `rocketride deploy list` answered `No deployments found`. The cause: deploy versions, their history and schedules live in the engine's file store at `/home/rocketride/.rocketlib/store` inside the container, not on the `/opt/data` volume, so a recreated container loses them unless that path is also mounted. The `rocketride-store` mount in the Compose file above covers that path; this mount is not yet tested, so check `rocketride deploy list` after a restart. The [Take an agent to production](/guides/agent-to-production#6-deploy-it) guide shows the deploy commands.
 
@@ -72,7 +75,7 @@ export ROCKETRIDE_ANTHROPIC_KEY=<your Anthropic key>
 rocketride start --pipeline ./agent.pipe
 ```
 
-`start` prints a token and does not send a question. To send it a question, use the script in [Take an Agent to Production](/guides/agent-to-production#3-call-it-from-code), or an MCP client's `send_data` tool.
+`start` prints a token and does not send a question. To ask that run a question, call `chat()` from an SDK with the token. The script in [Take an Agent to Production](/guides/agent-to-production#3-call-it-from-code) starts its own run and asks it.
 
 The SDKs and the MCP server at `http://localhost:5565/mcp` talk to the same engine. A run executes in its own process. A run that crashes stops; it is not resumed or retried for you, so start it again.
 

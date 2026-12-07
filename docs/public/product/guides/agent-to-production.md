@@ -76,7 +76,7 @@ claude mcp add --transport http rocketride-local http://localhost:5565/mcp \
   --header "Authorization: Bearer rr_local"
 ```
 
-These values are for the Docker engine from step 1. The extension's Local engine starts on a new port in each VS Code window, so point MCP clients and deploy commands at the Docker engine, or switch the extension to its Docker or Service mode (port 5565).
+These values are for the Docker engine from step 1. The extension's Local engine starts on a new port in each VS Code window, so point MCP clients and deploy commands at the Docker engine. To use that engine from the extension, choose Direct Connect, set Host URL to `http://localhost:5565` and API Key to `rr_local`.
 
 When this guide was tested, the local engine's tools included `list_components`, `describe_component`, `resolve_config`, `validate_pipeline`, `describe_pipeline`, `run_pipeline`, `run_dropper_pipe`, `send_data`, `terminate`, the `store_*` tools, `save_template`, `load_template`, the `deploy_*` tools, `monitor`, `list_running_pipelines`, `log_chapters`, `log_read`, `log_traces`, `log_trace`, `scaffold_node` and `list_integrations`. [Use RocketRide with Claude Code](/guides/claude-code) shows a validated run.
 
@@ -141,7 +141,7 @@ Put a schedule on a source with `rocketride deploy schedule set <project_id> <so
 A deployed run does not read your shell, so the model key has to be where the engine looks for it:
 
 - **Self-hosted engine** (what this guide used): the engine reads its own environment. Start it with the key, for example `-e ROCKETRIDE_ANTHROPIC_KEY=...` for Docker (see [Run the Engine in Docker](/operate/self-hosting/docker)).
-- **RocketRide Cloud**: save `ROCKETRIDE_ANTHROPIC_KEY` as an org, team or user variable before the first scheduled or manual run.
+- **RocketRide Cloud**: save `ROCKETRIDE_ANTHROPIC_KEY` as an org or team variable before the first scheduled or manual run. A user variable is read only by runs you own, such as a `--team @me` deploy; a deploy to a team skips it.
 
 Do not paste the key into the `.pipe` file. If the key is missing, the run stops with `execute failed: llm_anthropic: apikey is set to ${ROCKETRIDE_ANTHROPIC_KEY}, but no variable named ROCKETRIDE_ANTHROPIC_KEY was found.` (the rest of that message names the Cloud stores).
 
