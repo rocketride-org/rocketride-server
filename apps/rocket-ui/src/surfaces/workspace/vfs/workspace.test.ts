@@ -28,7 +28,7 @@ import { StagingConflictError, StagingStore } from 'shared/modules/vfs/staging';
 import { createDocs, destroyDocs } from '../../../docs';
 import { fileDocument } from '../fileDocument';
 import { openWorkspaceFile } from './openWorkspaceFile';
-import { createWorkspace, documentsBinding, isWritable, STAGING_CHECK_TIMEOUT_MS, stagingScopeKey, toScopedStorePath } from './workspace';
+import { createWorkspace, documentsBinding, isWritable, scopeSwitchLossMessage, STAGING_CHECK_TIMEOUT_MS, stagingScopeKey, takeScopeSwitchLoss, toScopedStorePath } from './workspace';
 import type { Workspace, WorkspaceScope } from './workspace';
 import type { Layer } from 'shared/modules/vfs/stagedFileSystem';
 
@@ -136,6 +136,46 @@ test('unsaved typing in a text tab comes back after a team switch as a pending c
 	const reloaded = await switchTo(TEAM_A);
 	assert.notEqual(reloaded.view, back.view, 'a fresh workspace');
 	assert.deepEqual(await openTab(reloaded), { text: 'typed', dirty: false, stale: false, pending: true }, 'after a reload the typing is still a pending change');
+});
+
+test('a scope switch that can neither save nor stage an unsaved buffer reports it, once, for the host to show; a clean switch reports nothing (F62)', async (t) => {
+	const client = storeClient();
+	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => client);
+	const switchTo = (scope: WorkspaceScope) => createWorkspace({ hostAppId: 'test.app', autoCommit: true, scope });
+	const PATH = 'apps/demo/lost.ts';
+	takeScopeSwitchLoss();
+
+	const a = await switchTo({ kind: 'team', teamId: 'f62-a' });
+	await a.view.write(PATH, 'stored');
+	const tab = fileDocument(a.view, PATH);
+	const close = tab.open();
+	await tab.load();
+	tab.type('typed');
+	close();
+	// step: the store refuses every write of that file: the editor's own save and the switch's staging
+	// fallback both fail, so the buffer cannot be kept
+	const write = a.view.write.bind(a.view);
+	t.mock.method(a.view, 'write', async (path: string, content: string, origin?: string) => {
+		if (path === PATH) throw new Error('store refused');
+		return write(path, content, origin);
+	});
+
+	await switchTo({ kind: 'team', teamId: 'f62-b' });
+	assert.deepEqual(takeScopeSwitchLoss(), { paths: [PATH], parkFailed: false }, 'the lost buffer is named');
+	assert.equal(takeScopeSwitchLoss(), null, 'taken once');
+
+	// step: a switch with nothing unsaved reports nothing
+	await switchTo({ kind: 'team', teamId: 'f62-c' });
+	assert.equal(takeScopeSwitchLoss(), null);
+});
+
+test('the loss notice names the files, at most five, and says when more may be lost (F62)', () => {
+	assert.equal(scopeSwitchLossMessage({ paths: ['a.ts'], parkFailed: false }), '1 unsaved file could not be kept when the workspace switched and its changes are lost: a.ts.');
+	assert.equal(
+		scopeSwitchLossMessage({ paths: ['1.ts', '2.ts', '3.ts', '4.ts', '5.ts', '6.ts', '7.ts'], parkFailed: true }),
+		'7 unsaved files could not be kept when the workspace switched and their changes are lost: 1.ts, 2.ts, 3.ts, 4.ts, 5.ts and 2 more. Other unsaved changes may have been lost too.'
+	);
+	assert.equal(scopeSwitchLossMessage({ paths: [], parkFailed: true }), 'Unsaved changes may have been lost when the workspace switched: they could not be kept.');
 });
 
 test("a card's .rrapp link opens the builder of its folder by the manifest id's slug, as the Apps list's scan does, so a prefix holding a '/' does not refuse it; a slug holding one, and an open by id holding one, open nothing", async (t) => {

@@ -33,13 +33,14 @@ import React, { useCallback, useEffect, useMemo, useState, useRef } from 'react'
 import type { CSSProperties } from 'react';
 import type { ShellAppProps } from 'shell';
 import { commonStyles , parseToolDocUri } from 'shell';
-import { useShellConnection, useAuthUser, useWorkspace, useReport, DocTabs, DocSplitLayout, AppLayout, ConfirmDialog, Button } from 'shell';
+import { useShellConnection, useAuthUser, useWorkspace, useReport, DocTabs, DocSplitLayout, AppLayout, ConfirmDialog, Button, Banner } from 'shell';
 import { AgentIcon } from 'shared/tools/agent/AgentIcon';
 import type { SidebarViewContainer } from 'shell';
 import { CodiconFiles, CodiconSourceControl, CodiconCircuitBoard, CodiconTypeHierarchy } from 'shared/components/icons/Codicon';
 import { AppsIcon } from 'shared/components/icons/AppsIcon';
 import { createDocs, destroyDocs, getDocs } from './docs';
-import { createWorkspace, documentsBinding, getWorkspace, resolveWorkspaceScope } from './surfaces/workspace/vfs/workspace';
+import { createWorkspace, documentsBinding, getWorkspace, resolveWorkspaceScope, scopeSwitchLossMessage, takeScopeSwitchLoss } from './surfaces/workspace/vfs/workspace';
+import type { ScopeSwitchLoss } from './surfaces/workspace/vfs/workspace';
 import { ModeSwitchBlockedError } from 'shared/modules/vfs/commitPolicy';
 import { createDocumentsVfs } from './surfaces/workspace/projectVfs';
 import PipelineProvider from './surfaces/pipelines/PipelineProvider';
@@ -116,6 +117,21 @@ const styles = {
 	statusError: {
 		color: 'var(--rr-error-color, #d9534f)',
 	} as CSSProperties,
+	/** Where the scope-switch loss notice sits (F62): over the bottom right of the workspace, above the status bar. */
+	scopeLoss: {
+		position: 'fixed',
+		right: 16,
+		bottom: 40,
+		zIndex: 1000,
+		maxWidth: 560,
+	} as CSSProperties,
+	/** The notice's sentence and its Dismiss, on one row. */
+	scopeLossRow: {
+		display: 'flex',
+		alignItems: 'center',
+		justifyContent: 'space-between',
+		gap: 12,
+	} as CSSProperties,
 	welcome: {
 		display: 'flex',
 		flex: 1,
@@ -187,6 +203,8 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 	// changes — drives the commit / discard / stay prompt below.
 	const [modeSwitchBlocked, setModeSwitchBlocked] = useState(false);
 	const [modeSwitchError, setModeSwitchError] = useState<string | null>(null);
+	// What the last scope switch could not keep of the unsaved buffers, shown until dismissed (F62)
+	const [scopeLoss, setScopeLoss] = useState<ScopeSwitchLoss | null>(null);
 
 	/**
 	 * Resolves the blocked auto-commit switch: commit or discard everything
@@ -284,6 +302,10 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 		void (async () => {
 		try {
 		const ws = await createWorkspace({ hostAppId: activeAppId, autoCommit: autoCommitRef.current, scope: workspaceScope });
+		// step: a switch that lost unsaved buffers says so, naming them (F62); taken even when this run
+		// was cancelled, so the next run does not show an old switch's loss
+		const loss = takeScopeSwitchLoss();
+		if (loss) setScopeLoss(loss);
 		if (cancelled) return;
 		// step: hand the agent this workspace's view, guides, scaffold, packer and dev sessions
 		setAgentHost(createRocketAgentHost(client, ws, report));
@@ -444,6 +466,18 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 			<RocketAppReady docs={getDocs()!} />
 			{/* First visit: the guided tour of this app (nothing once it has been seen) */}
 			<BuilderTour />
+			{scopeLoss && (
+				<div style={styles.scopeLoss} role="alert">
+					<Banner variant="warning">
+						<div style={styles.scopeLossRow}>
+							<span>{scopeSwitchLossMessage(scopeLoss)}</span>
+							<Button variant="secondary" small onClick={() => setScopeLoss(null)}>
+								Dismiss
+							</Button>
+						</div>
+					</Banner>
+				</div>
+			)}
 			{discardConfirm && (
 				<ConfirmDialog
 					title="Discard all pending changes"
