@@ -4,14 +4,14 @@
 # =============================================================================
 
 """
-Landing.ai Parse and Extract reach ADE through their connection at the egress proxy, never with a key of their own.
+Landing.ai Parse and Extract reach ADE with the key of their connection, fetched when the pipeline starts.
 
 Both services declare the one ``landing_ai`` credential and hold no key and no
-region: the connection holds both. Each node's ``IGlobal.beginGlobal`` builds
-one httpx client on ``self.server.credential()``
-(``ai.egress.sdk.sdk_http_client``), and each call builds
-``LandingAIADE(apikey=<placeholder>, environment=None, base_url=<the
-connection's URL>, v2_base_url=<the same>, timeout=<the SDK's eight minutes>,
+region: the connection holds both. Each node's ``IGlobal.beginGlobal`` fetches
+``self.server.credentials('landing_ai')`` once and builds one httpx client,
+and each call builds ``LandingAIADE(apikey=<the connection's key>,
+environment=None, base_url=<ADE's API base in the connection's region>,
+v2_base_url=<the same>, timeout=<the SDK's eight minutes>,
 max_retries=2, http_client=<that client>)``, so the SDK reads nothing from the
 engine's environment.
 
@@ -24,7 +24,7 @@ where it has another version). The stand-in has 1.18.1's signatures
 under its ``base_url``, on its ``http_client``, with ``Authorization: Bearer
 <apikey>`` and its timeout on the request; a 401 or 403 raised as the SDK's
 status errors. Both run against a stand-in upstream on a local port, with the
-same checks of what reached it.
+same checks of what reached it (the production region's API base is pointed at it).
 """
 
 from __future__ import annotations
@@ -43,20 +43,18 @@ from typing import Any, Dict, List
 import httpx
 import pytest
 import rocketlib
-from rocketlib import GatewayError
 from rocketlib.config import ConfigError, resolveConfig
+from rocketlib.testing.credentials import CredentialRefused, StandInServer
 
-from ai.egress.client import PLACEHOLDER_KEY
-from ai.egress.http_relay import CREDENTIAL_HEADER, ENGINE_HEADER
-
-from test._egress import ENGINE_TOKEN, LABEL, egress_credential
 from test.framework.controls import control_config
 from test.framework.discovery import _parse_service_json
 
 NODE = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'landing_ai'
 
-#: The connection's path at the proxy: the type's name (it has no clientBase).
-_BASE = '/h/landing_ai'
+#: The path of the stand-in's API base.
+_BASE = '/landing_ai'
+#: The key of the node's Landing.ai connection.
+_KEY = 'landing-ai-test-key'
 
 #: The SDK's own timeout (landingai_ade/_constants.py DEFAULT_TIMEOUT), as each request carries it.
 _EIGHT_MINUTES = {'connect': 5.0, 'read': 480, 'write': 480, 'pool': 480}
@@ -216,12 +214,12 @@ def _stand_in_sdk() -> ModuleType:
 
 
 # =============================================================================
-# The stand-in upstream (the proxy in front of Landing.ai)
+# The stand-in upstream (Landing.ai)
 # =============================================================================
 
 
 class _Upstream:
-    """A local HTTP server standing in for the proxy in front of Landing.ai: records each request, answers by path."""
+    """A local HTTP server standing in for Landing.ai: records each request, answers by path."""
 
     def __init__(self) -> None:
         self.requests: List[Dict[str, Any]] = []
@@ -281,13 +279,10 @@ def _parts(request: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def _through_the_proxy(request: Dict[str, Any], path: str) -> None:
-    """One request reached the connection's URL with the label, the engine's token and the placeholder key only."""
-    headers = request['headers']
+def _direct(request: Dict[str, Any], path: str) -> None:
+    """One request reached the connection's region with the connection's key."""
     assert request['path'] == f'{_BASE}{path}'
-    assert headers[CREDENTIAL_HEADER] == LABEL
-    assert headers[ENGINE_HEADER] == ENGINE_TOKEN
-    assert headers['authorization'] == f'Bearer {PLACEHOLDER_KEY}'
+    assert request['headers']['authorization'] == f'Bearer {_KEY}'
 
 
 # =============================================================================
@@ -357,20 +352,22 @@ def nodes(request, monkeypatch):
     )
 
 
-def _iglobal(cls, monkeypatch, logical_type: str, stored=None, credential=None):
-    """A control's IGlobal; with a credential, ``self.server`` hands it that connection."""
+def _iglobal(cls, monkeypatch, logical_type: str, stored=None, fields=None):
+    """A control's IGlobal; ``self.server`` serves it a Landing.ai connection with ``fields`` (none: no connection)."""
     iglobal = cls()
     iglobal._config_restricted = control_config(logical_type, stored)
     iglobal.IEndpoint = SimpleNamespace(endpoint=SimpleNamespace(bag={}))
-    if credential is not None:
-        # ``server`` is a property of the engine's base class: the node's own class shadows it
-        monkeypatch.setattr(cls, 'server', SimpleNamespace(credential=lambda: credential))
+    iglobal.stand_in = StandInServer({} if fields is None else {'landing_ai': fields})
+    # ``server`` is a property of the engine's base class: the node's own class shadows it
+    monkeypatch.setattr(cls, 'server', iglobal.stand_in)
     return iglobal
 
 
 def _started(cls, monkeypatch, logical_type: str, upstream: _Upstream, stored=None):
-    """An IGlobal past ``beginGlobal`` on the stand-in's connection, recording each request's timeout."""
-    iglobal = _iglobal(cls, monkeypatch, logical_type, stored, egress_credential(upstream.url(_BASE)))
+    """An IGlobal past ``beginGlobal`` on a production connection whose region is the stand-in, recording timeouts."""
+    base = importlib.import_module('nodes.landing_ai.landing_ai_base')
+    monkeypatch.setitem(base.REGIONS, 'production', upstream.url(_BASE))
+    iglobal = _iglobal(cls, monkeypatch, logical_type, stored, {'apikey': _KEY, 'region': 'production'})
     iglobal.beginGlobal()
     iglobal.timeouts = []
     iglobal._http_client.event_hooks['request'].append(
@@ -429,11 +426,11 @@ def test_the_sdk_is_pinned_to_the_verified_version():
 
 
 # =============================================================================
-# Parse and extract, through a stand-in proxy
+# Parse and extract, on a stand-in Landing.ai
 # =============================================================================
 
 
-def test_each_call_builds_its_client_on_the_connection_reading_nothing_from_the_environment(nodes, monkeypatch):
+def test_each_call_builds_its_client_from_the_connection_reading_nothing_from_the_environment(nodes, monkeypatch):
     with _Upstream() as upstream:
         parse = _parser(nodes, monkeypatch, upstream)
         extract = _extractor(nodes, monkeypatch, upstream)
@@ -441,11 +438,12 @@ def test_each_call_builds_its_client_on_the_connection_reading_nothing_from_the_
         parse._parser.parse(b'%PDF-1.7 b', 'dpt-2-latest', 'b.pdf')
         extract._extractor.extract('# a', False)
 
-    # A client per call, each on its control's one httpx client carrying the proxy's hooks; every
+    assert parse.stand_in.fetches == extract.stand_in.fetches == [('landing_ai', ())], 'one fetch, in beginGlobal'
+    # A client per call, each on its control's one httpx client; every
     # argument the SDK would read from the environment is given (environment=None skips
     # LANDINGAI_ADE_ENVIRONMENT; the two base URLs beat LANDINGAI_ADE_BASE_URL and _V2_BASE_URL)
     expected = {
-        'apikey': PLACEHOLDER_KEY,
+        'apikey': _KEY,
         'environment': None,
         'base_url': upstream.url(_BASE),
         'v2_base_url': upstream.url(_BASE),
@@ -457,7 +455,7 @@ def test_each_call_builds_its_client_on_the_connection_reading_nothing_from_the_
     assert third == {**expected, 'http_client': extract._http_client}
 
 
-def test_a_parse_reaches_the_connections_url_with_the_label_and_no_key(nodes, monkeypatch):
+def test_a_parse_reaches_the_connections_region_with_its_key(nodes, monkeypatch):
     document = b'%PDF-1.7 ' + b'x' * 300_000
     with _Upstream() as upstream:
         iglobal = _parser(nodes, monkeypatch, upstream)
@@ -465,7 +463,7 @@ def test_a_parse_reaches_the_connections_url_with_the_label_and_no_key(nodes, mo
 
     assert text == _PARSED['markdown'] and tables == ['| a | b |']
     (request,) = upstream.requests
-    _through_the_proxy(request, '/v1/ade/parse')
+    _direct(request, '/v1/ade/parse')
 
     # The document went up whole, as a multipart file part named as the node named it, with the call's model
     parts = _parts(request)
@@ -475,14 +473,14 @@ def test_a_parse_reaches_the_connections_url_with_the_label_and_no_key(nodes, mo
     assert iglobal.timeouts == [_EIGHT_MINUTES]
 
 
-def test_an_extraction_reaches_the_connections_url_with_the_label_and_no_key(nodes, monkeypatch):
+def test_an_extraction_reaches_the_connections_region_with_its_key(nodes, monkeypatch):
     with _Upstream() as upstream:
         iglobal = _extractor(nodes, monkeypatch, upstream)
         extraction = iglobal._extractor.extract('# Report\n\nRevenue grew.', True)
 
     assert extraction == {'summary': 'Revenue grew.'}
     (request,) = upstream.requests
-    _through_the_proxy(request, '/v1/ade/extract')
+    _direct(request, '/v1/ade/extract')
 
     # The Markdown as a file part, the schema as a JSON string, and the call's strict
     parts = _parts(request)
@@ -495,25 +493,6 @@ def test_an_extraction_reaches_the_connections_url_with_the_label_and_no_key(nod
 # =============================================================================
 # A failed call names why, and where to fix it
 # =============================================================================
-
-
-@pytest.mark.parametrize(('which', 'title'), [('parse', 'Landing.ai Parse'), ('extract', 'Landing.ai Extract')])
-def test_a_call_the_egress_proxy_refuses_fails_with_the_proxys_reason(nodes, monkeypatch, which, title):
-    refusal = {'error': 'not_allowed', 'message': 'the landing_ai connection does not allow this call'}
-    with _Upstream() as upstream:
-        upstream.answers[which] = (403, {'x-rr-proxy': 'refused'}, refusal)
-        if which == 'parse':
-            call = _parser(nodes, monkeypatch, upstream)._parser.parse
-            args = (b'%PDF-1.7 a', 'dpt-2-latest', 'a.pdf')
-        else:
-            call = _extractor(nodes, monkeypatch, upstream)._extractor.extract
-            args = ('# a', False)
-        with pytest.raises(ValueError) as failed:
-            call(*args)
-
-    assert str(failed.value) == f'{title}: the landing_ai connection does not allow this call'
-    # The proxy's own address never reaches the message
-    assert '127.0.0.1' not in str(failed.value) and _BASE not in str(failed.value)
 
 
 @pytest.mark.parametrize(
@@ -550,12 +529,27 @@ def test_a_key_landing_ai_refuses_names_the_connection(nodes, monkeypatch, statu
         ('Extract', 'landing_ai_extract', {'schema_file': _SCHEMA_FILE}, '_extractor'),
     ],
 )
-def test_a_node_with_no_connection_is_refused(nodes, monkeypatch, which, logical_type, stored, built):
-    """No credential for the node: ``self.server`` has nothing to build the client from."""
-    iglobal = _iglobal(getattr(nodes, which), monkeypatch, logical_type, stored)
-    with pytest.raises(GatewayError):
+def test_a_refused_fetch_fails_the_start(nodes, monkeypatch, which, logical_type, stored, built):
+    iglobal = _iglobal(getattr(nodes, which), monkeypatch, logical_type, stored, {'apikey': _KEY})
+    iglobal.stand_in.refuse('landing_ai', 'not_chosen', 'No connection is chosen for this node')
+    with pytest.raises(CredentialRefused, match='No connection is chosen'):
         iglobal.beginGlobal()
     assert getattr(iglobal, built) is None and iglobal._http_client is None
+
+
+@pytest.mark.parametrize(
+    ('region', 'base_url'), [('', 'https://api.va.landing.ai'), ('eu', 'https://api.va.eu-west-1.landing.ai')]
+)
+def test_the_connections_region_picks_ades_api_base(nodes, monkeypatch, region, base_url):
+    iglobal = _iglobal(nodes.Parse, monkeypatch, 'landing_ai_parse', None, {'apikey': _KEY, 'region': region})
+    iglobal.beginGlobal()
+    assert iglobal._parser._base_url == base_url
+    iglobal.endGlobal()
+
+
+def test_the_node_imports_nothing_of_the_egress_proxy():
+    for source in NODE.rglob('*.py'):
+        assert 'ai.egress' not in source.read_text(encoding='utf-8'), source.name
 
 
 def test_ending_either_control_closes_the_client_its_calls_sent_through(nodes, monkeypatch):
