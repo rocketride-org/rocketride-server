@@ -23,6 +23,7 @@ import asyncio
 import sys
 import threading
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock
 
 import pytest
@@ -487,6 +488,68 @@ async def test_azure_write_object_retries_the_sdks_transport_errors(azure_store,
     assert mock_blob.upload_blob.call_count == 1
 
 
+def _fail_once(sdk_method, error: Exception, value) -> None:
+    """Make a faked SDK call raise ``error`` on its first call and return ``value`` after."""
+    calls = []
+
+    def answer(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            raise error
+        return value
+
+    sdk_method.side_effect = answer
+
+
+#: Each retried AzureBlobStore method (R463), the SDK call it makes first (on the blob or the container client),
+#: what that call answers when it succeeds, and the method's arguments.
+_RETRIED = [
+    ('write_object', 'blob', 'upload_blob', None, ('a.bin', b'x')),
+    ('write_file', 'blob', 'upload_blob', None, ('a.txt', 'x')),
+    ('read_file', 'blob', 'download_blob', SimpleNamespace(readall=lambda: b'x'), ('a.txt',)),
+    ('read_file_with_metadata', 'blob', 'download_blob', SimpleNamespace(readall=lambda: b'x'), ('a.txt',)),
+    ('write_file_atomic', 'blob', 'upload_blob', None, ('a.txt', 'x', '1')),
+    ('write_bytes_if_absent', 'blob', 'upload_blob', None, ('a.bin', b'x')),
+    ('delete_file', 'blob', 'delete_blob', None, ('a.txt',)),
+    ('move_file', 'blob', 'start_copy_from_url', {'copy_status': 'success'}, ('a.txt', 'b.txt')),
+    ('list_files', 'container', 'list_blobs', [], ('',)),
+    ('list_entries', 'container', 'list_blobs', [], ('',)),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(('method', 'client', 'call', 'value', 'args'), _RETRIED, ids=[r[0] for r in _RETRIED])
+async def test_every_retried_azure_method_retries_the_sdks_transport_error(
+    azure_store, azure_mocks, monkeypatch, method, client, call, value, args
+):
+    """A ServiceRequestError (it derives from neither ConnectionError nor TimeoutError) is retried, never the store's error (R463)."""
+    import types
+
+    from tenacity import wait_none
+
+    class ServiceRequestError(Exception):
+        """The request never reached the service."""
+
+    class ServiceResponseError(Exception):
+        """No answer came back."""
+
+    exceptions = types.ModuleType('azure.core.exceptions')
+    exceptions.ServiceRequestError = ServiceRequestError
+    exceptions.ServiceResponseError = ServiceResponseError
+    monkeypatch.setitem(sys.modules, 'azure.core.exceptions', exceptions)
+    monkeypatch.setattr(getattr(AzureBlobStore, method).retry, 'wait', wait_none())
+    mock_service, mock_blob = azure_mocks
+    container = mock_service.get_container_client.return_value
+    container.list_blobs.return_value = []
+    container.walk_blobs.return_value = []
+    target = mock_blob if client == 'blob' else container
+    _fail_once(getattr(target, call), ServiceRequestError('no route'), value)
+
+    await getattr(azure_store, method)(*args)
+
+    assert getattr(target, call).call_count == 2, f'{method} did not retry {call} after the transport error'
+
+
 @pytest.mark.asyncio
 async def test_azure_write_object_reads_back_through_the_handle_api_byte_for_byte(azure_store, azure_mocks):
     """Every byte value 0x00-0xFF written by write_object comes back unchanged from open_read + read_chunk (the run log's segment read)."""
@@ -595,3 +658,373 @@ async def test_azure_get_file_info_returns_size_and_modified(azure_store, azure_
     info = await azure_store.get_file_info('f.txt')
     assert info['size'] == 99
     assert info['modified'] == datetime(2026, 2, 1, tzinfo=timezone.utc).timestamp()
+
+
+# ---------------------------------------------------------------------------
+# Azure — a committed atomic write is never retried into a conflict, and an exhausted retry is the store's error
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def service_request_error(monkeypatch):
+    """The Azure SDK's transport error (it derives from neither ConnectionError nor TimeoutError), installed."""
+    import types
+
+    class ServiceRequestError(Exception):
+        """The request never reached the service."""
+
+    class ServiceResponseError(Exception):
+        """No answer came back."""
+
+    exceptions = types.ModuleType('azure.core.exceptions')
+    exceptions.ServiceRequestError = ServiceRequestError
+    exceptions.ServiceResponseError = ServiceResponseError
+    monkeypatch.setitem(sys.modules, 'azure.core.exceptions', exceptions)
+    return ServiceRequestError
+
+
+@pytest.fixture
+def no_wait(monkeypatch):
+    """Every retried AzureBlobStore method retries at once."""
+    from tenacity import wait_none
+
+    for method, *_ in _RETRIED:
+        monkeypatch.setattr(getattr(AzureBlobStore, method).retry, 'wait', wait_none())
+
+
+@pytest.mark.asyncio
+async def test_azure_atomic_write_takes_its_new_version_from_the_uploads_answer(azure_store, azure_mocks):
+    """No lookup follows the commit, so nothing after it can fail and be retried with the old version."""
+    _, mock_blob = azure_mocks
+    mock_blob.upload_blob.return_value = {'etag': '"v2"'}
+    mock_blob.get_blob_properties.side_effect = AssertionError('looked up after the commit')
+
+    assert await azure_store.write_file_atomic('meta.json', '{"n": 2}', expected_version='v1') == 'v2'
+
+
+@pytest.mark.asyncio
+async def test_azure_atomic_write_retries_a_request_that_never_reached_the_service_into_a_plain_conflict(
+    azure_store, azure_mocks, service_request_error, no_wait
+):
+    from ai.account.store import VersionMismatchError
+
+    _, mock_blob = azure_mocks
+    mock_blob.upload_blob.side_effect = [service_request_error('no route'), Exception('ConditionNotMet')]
+
+    with pytest.raises(VersionMismatchError):
+        await azure_store.write_file_atomic('meta.json', '{"nextVersion": 3}', expected_version='v1')
+    assert mock_blob.upload_blob.call_count == 2
+
+
+@pytest.mark.asyncio
+async def test_azure_atomic_write_refused_over_another_writers_equal_bytes_is_still_a_conflict(
+    azure_store, azure_mocks
+):
+    """Nothing is replayed after a possible commit, so a refused condition is another writer's version, whatever it holds."""
+    from ai.account.store import VersionMismatchError
+
+    _, mock_blob = azure_mocks
+    mock_blob.upload_blob.side_effect = Exception('ConditionNotMet')
+    mock_blob.download_blob.return_value = SimpleNamespace(
+        readall=lambda: b'{}', properties=SimpleNamespace(etag='"v2"')
+    )
+
+    with pytest.raises(VersionMismatchError):
+        await azure_store.write_file_atomic('meta.json', '{}', expected_version='v1')
+    mock_blob.download_blob.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_azure_atomic_write_whose_version_lookup_fails_is_not_retried(
+    azure_store, azure_mocks, service_request_error, no_wait
+):
+    """An upload answer without an ETag falls back to a lookup; its failure is the store's error, never a second upload."""
+    _, mock_blob = azure_mocks
+    mock_blob.upload_blob.return_value = None
+    mock_blob.get_blob_properties.side_effect = service_request_error('no route')
+
+    with pytest.raises(StorageError, match='new version could not be read'):
+        await azure_store.write_file_atomic('meta.json', '{}', expected_version='v1')
+    assert mock_blob.upload_blob.call_count == 1
+
+
+#: The retried methods that are not idempotent: retried only on the SDK's never-sent error (test_azure_*_lost_*)
+_NOT_IDEMPOTENT = frozenset({'write_file_atomic', 'write_bytes_if_absent', 'delete_file', 'move_file'})
+
+#: Each retried method with each transport error it retries
+_EXHAUSTED = [
+    pytest.param(*retried, kind, id=f'{retried[0]}-{kind}')
+    for retried in _RETRIED
+    for kind in ('sdk', 'connection', 'timeout')
+    if retried[0] not in _NOT_IDEMPOTENT or kind == 'sdk'
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(('method', 'client', 'call', 'value', 'args', 'kind'), _EXHAUSTED)
+async def test_every_retried_azure_method_raises_the_stores_error_when_its_retries_run_out(
+    azure_store, azure_mocks, service_request_error, no_wait, method, client, call, value, args, kind
+):
+    """FileStore.rmdir and rename carry on past a StorageError only: an exhausted transport error must be one."""
+    from ai.account.store import STORE_MAX_RETRY_ATTEMPTS
+
+    error = {'sdk': service_request_error, 'connection': ConnectionError, 'timeout': TimeoutError}[kind]
+    mock_service, mock_blob = azure_mocks
+    container = mock_service.get_container_client.return_value
+    container.list_blobs.return_value = []
+    container.walk_blobs.return_value = []
+    target = mock_blob if client == 'blob' else container
+    getattr(target, call).side_effect = error('no route')
+
+    with pytest.raises(StorageError, match=f'Azure {method} failed after {STORE_MAX_RETRY_ATTEMPTS} attempts'):
+        await getattr(azure_store, method)(*args)
+    assert getattr(target, call).call_count == STORE_MAX_RETRY_ATTEMPTS
+
+
+@pytest.fixture
+def service_response_error(service_request_error):
+    """The Azure SDK's no-answer error, installed with the never-sent one."""
+    return sys.modules['azure.core.exceptions'].ServiceResponseError
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('kind', ['response', 'connection', 'timeout'])
+async def test_azure_create_if_absent_whose_answer_may_be_lost_is_an_unknown_outcome(
+    azure_store, azure_mocks, service_response_error, no_wait, kind
+):
+    """The create may have been stored: never retried into BlobAlreadyExists, which would answer False for this call's own blob."""
+    error = {'response': service_response_error, 'connection': ConnectionError, 'timeout': TimeoutError}[kind]
+    _, mock_blob = azure_mocks
+    mock_blob.upload_blob.side_effect = [error('reset after the write'), Exception('BlobAlreadyExists')]
+
+    with pytest.raises(StorageError, match='the outcome is unknown'):
+        await azure_store.write_bytes_if_absent('claim.json', b'{}')
+    assert mock_blob.upload_blob.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_azure_create_if_absent_retries_a_request_that_never_reached_the_service(
+    azure_store, azure_mocks, service_request_error, no_wait
+):
+    _, mock_blob = azure_mocks
+    mock_blob.upload_blob.side_effect = [service_request_error('no route'), None]
+
+    assert await azure_store.write_bytes_if_absent('claim.json', b'{}') is True
+    assert mock_blob.upload_blob.call_count == 2
+
+
+@pytest.mark.asyncio
+async def test_azure_create_if_absent_of_a_blob_already_there_is_false(azure_store, azure_mocks):
+    _, mock_blob = azure_mocks
+    mock_blob.upload_blob.side_effect = Exception('BlobAlreadyExists')
+
+    assert await azure_store.write_bytes_if_absent('claim.json', b'{}') is False
+
+
+#: Each non-idempotent method, the request after which the service may have acted, and the method's arguments
+_LOST = [
+    ('write_file_atomic', 'upload_blob', ('meta.json', '{}', 'v1')),
+    ('write_bytes_if_absent', 'upload_blob', ('claim.json', b'{}')),
+    ('delete_file', 'delete_blob', ('a.txt',)),
+    ('move_file', 'start_copy_from_url', ('a.txt', 'b.txt')),
+    ('move_file', 'delete_blob', ('a.txt', 'b.txt')),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('kind', ['response', 'connection', 'timeout'])
+@pytest.mark.parametrize(('method', 'call', 'args'), _LOST, ids=[f'{m}-{c}' for m, c, _ in _LOST])
+async def test_a_lost_answer_to_a_non_idempotent_azure_request_is_never_replayed(
+    azure_store, azure_mocks, service_response_error, no_wait, method, call, args, kind
+):
+    """CodeRabbit round 3 on #3785: a replay could delete, overwrite or copy what another writer put there meanwhile."""
+    error = {'response': service_response_error, 'connection': ConnectionError, 'timeout': TimeoutError}[kind]
+    _, mock_blob = azure_mocks
+    mock_blob.start_copy_from_url.return_value = {'copy_status': 'success'}
+    mock_blob.exists.return_value = True  # a blob is at the path: a delete cannot be settled by looking
+    getattr(mock_blob, call).side_effect = error('reset after the request')
+
+    with pytest.raises(StorageError, match='the outcome is unknown'):
+        await getattr(azure_store, method)(*args)
+    assert getattr(mock_blob, call).call_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('kind', ['response', 'connection', 'timeout'])
+async def test_a_delete_whose_answer_was_lost_is_done_when_the_path_is_absent(
+    azure_store, azure_mocks, service_response_error, no_wait, kind
+):
+    """An unknown outcome on a path that is now absent is the delete done: delete_file returns None, as any delete."""
+    error = {'response': service_response_error, 'connection': ConnectionError, 'timeout': TimeoutError}[kind]
+    _, mock_blob = azure_mocks
+    mock_blob.delete_blob.side_effect = error('reset after the delete')
+    mock_blob.exists.return_value = False
+
+    assert await azure_store.delete_file('a.txt') is None
+    assert mock_blob.delete_blob.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_a_delete_whose_path_cannot_be_looked_at_after_a_lost_answer_is_an_unknown_outcome(
+    azure_store, azure_mocks, service_response_error, no_wait
+):
+    _, mock_blob = azure_mocks
+    mock_blob.delete_blob.side_effect = service_response_error('reset')
+    mock_blob.exists.side_effect = service_response_error('reset again')
+
+    with pytest.raises(StorageError, match='the outcome is unknown'):
+        await azure_store.delete_file('a.txt')
+
+
+#: Each non-idempotent method, its mutating SDK calls, and its arguments
+_MUTATING = [
+    ('write_file_atomic', ('upload_blob',), ('meta.json', '{}', 'v1')),
+    ('write_bytes_if_absent', ('upload_blob',), ('claim.json', b'{}')),
+    ('delete_file', ('delete_blob',), ('a.txt',)),
+    ('move_file', ('start_copy_from_url', 'delete_blob'), ('a.txt', 'b.txt')),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(('method', 'calls', 'args'), _MUTATING, ids=[m for m, _, _ in _MUTATING])
+async def test_every_mutating_request_of_a_non_idempotent_method_turns_the_sdks_own_retries_off(
+    azure_store, azure_mocks, method, calls, args
+):
+    """CodeRabbit round 4 on #3785: the SDK resends a request after a lost answer or a 5xx, beneath _retried."""
+    _, mock_blob = azure_mocks
+    mock_blob.upload_blob.return_value = {'etag': '"v2"'}
+    mock_blob.start_copy_from_url.return_value = {'copy_status': 'success'}
+
+    await getattr(azure_store, method)(*args)
+
+    for call in calls:
+        assert getattr(mock_blob, call).call_args.kwargs.get('retry_total') == 0, call
+
+
+@pytest.mark.asyncio
+async def test_an_idempotent_write_keeps_the_sdks_own_retries(azure_store, azure_mocks):
+    _, mock_blob = azure_mocks
+
+    await azure_store.write_object('seg/0.jsonl', b'ok')
+
+    assert 'retry_total' not in mock_blob.upload_blob.call_args.kwargs
+
+
+# ---------------------------------------------------------------------------
+# Azure — conditions as the SDK's enum; a move never runs its copy twice (CodeRabbit round 5 on #3785)
+# ---------------------------------------------------------------------------
+
+
+def _moving(mock_blob, *, delete_side_effect):
+    """A source at ETag "v1" whose copy succeeds; its delete answers ``delete_side_effect``."""
+    mock_blob.get_blob_properties.return_value = SimpleNamespace(etag='"v1"')
+    mock_blob.start_copy_from_url.return_value = {'copy_status': 'success'}
+    mock_blob.delete_blob.side_effect = delete_side_effect
+
+
+@pytest.fixture
+def no_wait_source_delete(monkeypatch):
+    """The source delete's own retry retries at once."""
+    from tenacity import wait_none
+
+    monkeypatch.setattr(AzureBlobStore._delete_source_at.retry, 'wait', wait_none())
+
+
+@pytest.mark.asyncio
+async def test_a_source_delete_that_never_left_is_retried_alone_and_the_copy_is_sent_once(
+    azure_store, azure_mocks, service_request_error, no_wait, no_wait_source_delete
+):
+    _, mock_blob = azure_mocks
+    _moving(mock_blob, delete_side_effect=[service_request_error('no route'), None])
+
+    await azure_store.move_file('a.txt', 'b.txt')
+
+    assert mock_blob.start_copy_from_url.call_count == 1
+    assert mock_blob.delete_blob.call_count == 2
+
+
+@pytest.mark.asyncio
+async def test_a_source_delete_that_never_leaves_names_the_written_destination_and_the_remaining_source(
+    azure_store, azure_mocks, service_request_error, no_wait, no_wait_source_delete
+):
+    from ai.account.store import STORE_MAX_RETRY_ATTEMPTS
+
+    _, mock_blob = azure_mocks
+    _moving(mock_blob, delete_side_effect=service_request_error('no route'))
+
+    with pytest.raises(StorageError, match='the destination is written and the source remains'):
+        await azure_store.move_file('a.txt', 'b.txt')
+    assert mock_blob.start_copy_from_url.call_count == 1
+    assert mock_blob.delete_blob.call_count == STORE_MAX_RETRY_ATTEMPTS
+
+
+@pytest.mark.asyncio
+async def test_a_source_replaced_during_the_move_is_neither_copied_nor_deleted(
+    azure_store, azure_mocks, service_request_error, no_wait, no_wait_source_delete
+):
+    """The delete is conditioned on the ETag copied: a replacement answers 412 and is left in place."""
+    core = sys.modules['azure.core']
+    _, mock_blob = azure_mocks
+    _moving(mock_blob, delete_side_effect=[service_request_error('no route'), Exception('ConditionNotMet')])
+
+    with pytest.raises(StorageError, match='replaced during the move and was left in place'):
+        await azure_store.move_file('a.txt', 'b.txt')
+
+    assert mock_blob.start_copy_from_url.call_count == 1
+    copy = mock_blob.start_copy_from_url.call_args.kwargs
+    assert copy['source_etag'] == '"v1"' and copy['source_match_condition'] == core.MatchConditions.IfNotModified
+    for call in mock_blob.delete_blob.call_args_list:
+        assert call.kwargs['etag'] == '"v1"' and call.kwargs['match_condition'] == core.MatchConditions.IfNotModified
+
+
+@pytest.mark.asyncio
+async def test_a_versioned_write_and_a_versioned_delete_pass_the_sdks_enum(azure_store, azure_mocks):
+    core = sys.modules['azure.core']
+    _, mock_blob = azure_mocks
+    mock_blob.upload_blob.return_value = {'etag': '"v2"'}
+    mock_blob.get_blob_properties.return_value = SimpleNamespace(etag='"v1"')
+
+    await azure_store.write_file_atomic('meta.json', '{}', expected_version='v1')
+    await azure_store.delete_file('meta.json', expected_version='v1')
+
+    assert mock_blob.upload_blob.call_args.kwargs['match_condition'] == core.MatchConditions.IfNotModified
+    assert mock_blob.delete_blob.call_args.kwargs['match_condition'] == core.MatchConditions.IfNotModified
+
+
+@pytest.fixture
+def real_conditions(monkeypatch):
+    """The installed SDK's own header builders, beside a blob client that never dials (azure.core stays real)."""
+    serialize = pytest.importorskip('azure.storage.blob._serialize')
+    mock_storage = MagicMock()
+    monkeypatch.setitem(sys.modules, 'azure.storage.blob', mock_storage)
+    mock_service, mock_blob = Mock(), Mock()
+    mock_service.get_blob_client.return_value = mock_blob
+    mock_storage.BlobServiceClient.from_connection_string.return_value = mock_service
+    store = AzureBlobStore('azureblob://c/p', '{"connection_string":"DefaultEndpointsProtocol=https;AccountName=test"}')
+    return serialize, store, mock_blob
+
+
+@pytest.mark.asyncio
+async def test_the_conditions_the_store_passes_build_real_if_match_headers(real_conditions):
+    """Driven through the SDK's real builders, so a mock that ignores the value can never hide a wrong condition."""
+    serialize, store, mock_blob = real_conditions
+    mock_blob.upload_blob.return_value = {'etag': '"v2"'}
+    mock_blob.get_blob_properties.return_value = SimpleNamespace(etag='"v1"')
+    mock_blob.start_copy_from_url.return_value = {'copy_status': 'success'}
+
+    # The store's versions are ETags without their quotes, as it returns them
+    await store.write_file_atomic('meta.json', '{}', expected_version='v1')
+    upload = mock_blob.upload_blob.call_args.kwargs
+    assert serialize.get_modify_conditions(dict(upload)).if_match == 'v1'
+
+    await store.delete_file('meta.json', expected_version='v1')
+    delete = mock_blob.delete_blob.call_args.kwargs
+    assert serialize.get_modify_conditions(dict(delete)).if_match == 'v1'
+
+    await store.move_file('a.txt', 'b.txt')
+    copy = mock_blob.start_copy_from_url.call_args.kwargs
+    assert serialize.get_source_conditions(dict(copy)).source_if_match == '"v1"'
+    assert serialize.get_modify_conditions(dict(mock_blob.delete_blob.call_args.kwargs)).if_match == '"v1"'
+
+    with pytest.raises(TypeError, match='Invalid match condition'):
+        serialize.get_modify_conditions({'etag': '"v1"', 'match_condition': 'IfMatch'})

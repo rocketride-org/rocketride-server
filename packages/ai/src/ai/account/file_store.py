@@ -1259,7 +1259,10 @@ class FileStore:
             raise StorageError(f'File already open for writing: {path}')
         self._write_locks.add(full_path)
         try:
-            await self._store.write_bytes(full_path, payload)
+            # write_object stores the payload's bytes as given, which get_json reads back through the handle API;
+            # write_bytes may not (on Azure it re-encodes them as UTF-8 text, R447). The payload is ASCII today
+            # (json.dumps escapes the rest), so this keeps it right whatever the document holds
+            await self._store.write_object(full_path, payload)
         finally:
             self._write_locks.discard(full_path)
         return len(payload)
