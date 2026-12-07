@@ -792,3 +792,23 @@ async def test_each_refusal_reads_nothing_from_the_real_keyring(keyring, code, h
     with pytest.raises(RuntimeError, match=rf'^credential\.get: {code}: '):
         await fetching
     assert keyring.reads == 0
+
+
+@pytest.mark.asyncio
+async def test_a_control_that_ends_while_its_fetch_is_out_is_handed_nothing_and_nothing_is_registered(
+    served, monkeypatch
+):
+    """F5: the binding is read again after the awaits; an ended one gets no answer and leaves no value behind."""
+    control = _control()
+    engine = _Engine({'cid-1': control})
+
+    async def grant_for_row(ctype, row_id, **kwargs):
+        # The control ends while the row is read: its binding goes with it
+        engine._bindings.pop('cid-1', None)
+        return served.grant
+
+    monkeypatch.setattr('ai.egress.task_identity.grant_for_row', grant_for_row)
+
+    with pytest.raises(RuntimeError, match=r'^credential\.get: no_binding: '):
+        await _fetch(engine, 'cid-1')
+    assert credential_scrub.held_count(control.key) == 0

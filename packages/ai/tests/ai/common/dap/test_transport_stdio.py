@@ -894,3 +894,18 @@ def test_the_engines_stdio_reader_hands_its_scrub_to_its_transport():
     reader = DbgStdio(process=MagicMock(spec=asyncio.subprocess.Process), id='t', scrub=scrub)
 
     assert reader._transport._scrub is scrub
+
+
+@pytest.mark.asyncio
+async def test_an_unhandled_frame_on_a_dap_connection_is_logged_redacted():
+    """Security review F4: the connection logs a frame it cannot handle through traced."""
+    from ai.common.dap.dap_conn import DAPConn
+
+    conn = DAPConn.__new__(DAPConn)
+    lines = []
+    conn.debug_message = lines.append
+    token = 'TOKEN-abcdefghijklmnopqrstuvwxyz0123456789ABC'
+
+    await DAPConn.on_receive(conn, {'type': 'surprise', 'arguments': {'fetchToken': token}})
+
+    assert lines and token not in '\n'.join(lines)

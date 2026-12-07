@@ -1891,6 +1891,11 @@ def merge_status_notes(existing: List[Any], incoming: List[Any]) -> List[Any]:
     return merged
 
 
+#: What a holder of a shared engine reads of the engine's end (TaskEngine.holder_exit_text); the real text goes to
+#: the operations stream
+SHARED_EXIT_TEXT = 'The shared engine stopped'
+
+
 class TaskEngine(DAPBase):
     """
     Pipeline task execution and lifecycle management system.
@@ -2021,6 +2026,16 @@ class TaskEngine(DAPBase):
             self.streams = ChannelStreams()
             self._handlers: set = set()
             super().__init__(**kwargs)
+
+        def debug_protocol(self, packet: str) -> None:
+            """A protocol line of the data channel, masked: an engine's error response may quote a credential."""
+            if getattr(self, '_call_debug_protocol', None):
+                super().debug_protocol(self._parent_task.masked_log_line(packet))
+
+        def debug_message(self, msg: str) -> None:
+            """A debug line of the data channel (a late response, an unhandled frame), masked."""
+            if getattr(self, '_call_debug_message', None):
+                super().debug_message(self._parent_task.masked_log_line(msg))
 
         async def on_receive(self, message: Dict[str, Any]) -> None:
             """Answer a request from the task in its own task; route the rest as before.
@@ -3551,6 +3566,15 @@ class TaskEngine(DAPBase):
         """
         return sum(1 for binding in self._bindings.values() if binding.control_key == control_key)
 
+    def _pin_ref(self) -> str:
+        """
+        This engine OBJECT's pin on the controls it holds (credential_scrub.pin), minted once per object.
+
+        Never the engine's id: that is its control's address, the same for every engine a restart builds for the
+        control, so the old engine's unpin would take the new one's pin with it.
+        """
+        return self.__dict__.setdefault('_pin_token', secrets.token_hex(16))
+
     def _lingering_controls(self) -> Set[str]:
         """The controls that let go of this engine while it may still print their credentials (``_lingering``)."""
         return self.__dict__.setdefault('_lingering', set())
@@ -3592,6 +3616,42 @@ class TaskEngine(DAPBase):
                 return [owner.control_key]
         return self.masking_keys()
 
+    def _end_output(self) -> None:
+        """The engine prints nothing more: every control that let go of it stops masking here (finish_lingering)."""
+        self._output_over = True
+        for control_key in list(self._lingering_controls()):
+            self.finish_lingering(control_key)
+
+    def masked_log_line(self, text: Any) -> Any:
+        """
+        A line this engine's channels log on the server, masked with every holder's values (:meth:`masking_keys`).
+
+        A line that cannot be masked is withheld, never logged as it is.
+        """
+        if not isinstance(text, str):
+            return text
+        try:
+            return credential_scrub.mask(text, self.masking_keys())
+        except Exception:
+            return '<withheld: the line could not be masked>'
+
+    def holder_exit_text(self, default: str = '') -> str:
+        """
+        The engine's exit text as a holder reads it (its run log's end, a waiting request's error).
+
+        A shared engine's exit text names whatever it did last, for any holder (``project_status`` blanks it):
+        its holders read :data:`SHARED_EXIT_TEXT`, and the real text goes to the operations stream only.
+
+        Args:
+            default: The text when the engine left none.
+
+        Returns:
+            The text.
+        """
+        if getattr(self, 'shared', False):
+            return SHARED_EXIT_TEXT
+        return self._status.exitMessage or default
+
     def finish_lingering(self, control_key: str) -> None:
         """
         A control that let go of this engine has nothing more printed here: its values stop masking this engine's lines.
@@ -3606,7 +3666,7 @@ class TaskEngine(DAPBase):
         lingering = self._lingering_controls()
         if control_key in lingering:
             lingering.discard(control_key)
-            credential_scrub.unpin(control_key, getattr(self, 'id', ''))
+            credential_scrub.unpin(control_key, self._pin_ref())
 
     def binding_control(self, correlation_id: Any) -> Optional['TaskControl']:
         """
@@ -3798,6 +3858,9 @@ class TaskEngine(DAPBase):
         try:
             await self._teardown()
         finally:
+            # The process and its output are gone, whatever a step raised: the controls that let go of the
+            # engine meanwhile stop masking here
+            self._end_output()
             self._teardown_done.set()
 
     async def _teardown(self) -> None:
@@ -3917,10 +3980,6 @@ class TaskEngine(DAPBase):
             await node_credentials.release_binding(self, correlation_id)
         self._bindings.clear()
 
-        # The process and its output are gone: the controls that let go of it meanwhile stop masking here
-        self._output_over = True
-        for control_key in list(self._lingering_controls()):
-            self.finish_lingering(control_key)
         try:
             await node_doors.release_engine(self)
         except Exception as e:
@@ -4136,7 +4195,7 @@ class TaskEngine(DAPBase):
                     continue
                 ended.add(id(writer))
                 try:
-                    await writer.end_run(outcome, self._status.exitMessage or '', reason=stop_reason)
+                    await writer.end_run(outcome, self.holder_exit_text(), reason=stop_reason)
                 except Exception as e:
                     self.debug_message(f'Run-log close failed for {key}: {e}')
             self._run_logs.clear()
@@ -5406,7 +5465,7 @@ class TaskEngine(DAPBase):
 
             # If we were cancelled, throw an error
             if current_state == TASK_STATE.CANCELLED.value:
-                raise TaskError(TaskError.STOPPED, self._status.exitMessage or 'Task was stopped')
+                raise TaskError(TaskError.STOPPED, self.holder_exit_text('Task was stopped'))
 
             # Calculate timeouts
             time_since_last_event = time.time() - self._last_event_time
@@ -5569,7 +5628,7 @@ class TaskEngine(DAPBase):
         # kept for masking while this engine may print them, past the control's end
         self._holds[control_key] = bool(ttl) and bool(ages)
         self._lingering_controls().discard(control_key)
-        credential_scrub.pin(control_key, getattr(self, 'id', ''))
+        credential_scrub.pin(control_key, self._pin_ref())
 
         # Step 2: a new hold is activity: it restarts the engine's inactivity timer
         self.note_activity(time.monotonic())
@@ -5641,7 +5700,7 @@ class TaskEngine(DAPBase):
             if live and not getattr(self, '_output_over', False):
                 self._lingering_controls().add(control_key)
             else:
-                credential_scrub.unpin(control_key, getattr(self, 'id', ''))
+                credential_scrub.unpin(control_key, self._pin_ref())
         return len(self._holds)
 
     def debug_task_message(self, title: str, reason: Optional[str] = None) -> None:

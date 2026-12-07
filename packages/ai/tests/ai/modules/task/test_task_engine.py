@@ -5381,3 +5381,123 @@ async def test_an_engine_error_is_masked_with_the_frames_own_controls_values_onl
 
     assert theirs in str(to_a.value) and mine not in str(to_a.value)
     assert theirs not in str(logged.value) and mine not in str(logged.value)
+
+
+# ---- Security review, third read: F1-F5 ----------------------------------------------------------------------
+
+
+def _bare_engine(state, *, engine_id='=control/c1'):
+    """A TaskEngine with only what a hold, its release and its masking read; every engine of a control shares its id."""
+    from ai.modules.task.types import EngineState  # noqa: F401 - the states the callers pass
+
+    engine = TaskEngine.__new__(TaskEngine)
+    engine.id = engine_id
+    engine._holds = {}
+    engine._bindings = {}
+    engine._task_metrics = None
+    engine._last_activity = 0.0
+    engine._server = SimpleNamespace(egress_forget_control=lambda key: None)
+    engine.state = state
+    return engine
+
+
+def test_a_control_on_two_engines_keeps_its_values_until_the_new_engine_lets_go():
+    """F1: a restart moves the control to a new engine of the same id; the old one finishing never takes the new pin."""
+    from ai.modules.task import credential_scrub
+    from ai.modules.task.types import EngineState
+
+    old, new = _bare_engine(EngineState.RUNNING), _bare_engine(EngineState.RUNNING)
+    old.acquire('=control/c1', 0, True)
+    credential_scrub.register_values('=control/c1', 'cid-1', ['pk-handed-OUT-key-0123456789'])
+
+    new.acquire('=control/c1', 0, True)
+    old.release('=control/c1')
+    old.finish_lingering('=control/c1')
+    credential_scrub.release_control('=control/c1')
+    assert credential_scrub.held_count('=control/c1') > 0, "the new engine's pin holds them"
+
+    new.release('=control/c1')
+    new.finish_lingering('=control/c1')
+    assert credential_scrub.held_count('=control/c1') == 0
+
+
+async def test_a_teardown_that_raises_still_ends_the_engines_lingering(monkeypatch):
+    """F5: the output is over whatever a teardown step raised."""
+    from ai.modules.task import credential_scrub
+    from ai.modules.task.types import EngineState
+
+    engine = _bare_engine(EngineState.RUNNING, engine_id='=control/c2')
+    engine.acquire('=control/c2', 0, True)
+    credential_scrub.register_values('=control/c2', 'cid-1', ['pk-handed-OUT-key-0123456789'])
+    engine.release('=control/c2')
+    credential_scrub.release_control('=control/c2')
+    engine._terminated_called = False
+    engine._teardown_done = asyncio.Event()
+    engine._server = SimpleNamespace(egress_revoke=lambda engine: None, egress_forget_control=lambda key: None)
+
+    async def broken():
+        raise RuntimeError('a teardown step failed')
+
+    monkeypatch.setattr(engine, '_teardown', broken)
+    with pytest.raises(RuntimeError):
+        await TaskEngine._terminated(engine)
+
+    assert credential_scrub.held_count('=control/c2') == 0 and engine._teardown_done.is_set()
+
+
+def test_a_failed_iglobal_release_leaves_the_control_lingering_until_the_engines_end():
+    """F5: the engine may still print the control's credentials after a release it did not answer."""
+    from ai.modules.task.task_server import _finish_after_release
+
+    finished = []
+    engine = SimpleNamespace(finish_lingering=finished.append)
+    for result, expected in ((False, []), (True, ['=control/c3'])):
+        done = asyncio.get_event_loop_policy().new_event_loop().create_future()
+        done.set_result(result)
+        finished.clear()
+        _finish_after_release(engine, '=control/c3', done)
+        assert finished == expected
+
+
+@pytest.mark.parametrize('shared', [True, False], ids=['shared', 'private'])
+async def test_a_stopped_engines_exit_text_reaches_a_waiting_holder_only_on_a_private_engine(shared):
+    """F2: a shared engine's exit text names any holder's work; its holders read a fixed text, ops the real one."""
+    from ai.modules.task.task_engine import SHARED_EXIT_TEXT
+
+    t = _task()
+    t.shared = shared
+    t._status.state = TASK_STATE.CANCELLED.value
+    t._status.exitMessage = 'auth failed for tenant-b at db.internal'
+
+    with pytest.raises(TaskError) as stopped:
+        await TaskEngine.wait_for_running(t)
+
+    assert str(stopped.value.args[-1] if stopped.value.args else stopped.value).endswith(
+        SHARED_EXIT_TEXT if shared else 'auth failed for tenant-b at db.internal'
+    )
+    assert TaskEngine.holder_exit_text(t) == (SHARED_EXIT_TEXT if shared else 'auth failed for tenant-b at db.internal')
+
+
+def test_the_data_channels_protocol_and_debug_lines_are_masked():
+    """F3: an engine error response quoting a credential is traced on the data channel before the caller's copy is masked."""
+    from rocketride.core.transport_websocket import TransportWebSocket
+
+    from ai.modules.task import credential_scrub
+
+    secret = 'pk-handed-OUT-key-0123456789'
+    engine = _bare_engine(None, engine_id='=control/c4')
+    engine._holds = {'=control/c4': 0}
+    credential_scrub.register_values('=control/c4', 'cid-1', [secret])
+    data = TaskEngine.TaskData(
+        parent_task=engine, channel_id='ch-1', module='DATA', transport=TransportWebSocket('ws://localhost:1')
+    )
+    lines = []
+    data._call_debug_protocol = lines.append
+    data._call_debug_message = lines.append
+    try:
+        data.debug_protocol(f'RECV: {{"message": "auth failed for {secret}"}}')
+        data.debug_message(f'Response received for already completed request: {secret}')
+    finally:
+        credential_scrub.release_control('=control/c4')
+
+    assert len(lines) == 2 and secret not in '\n'.join(lines)

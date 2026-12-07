@@ -173,3 +173,21 @@ def test_with_tracing_off_no_copy_of_a_frame_is_made(monkeypatch):
     asyncio.run(transport.send(FETCH))
 
     assert received == [OPEN] and transport._websocket.sent
+
+
+def test_a_late_response_and_an_unhandled_frame_are_logged_redacted():
+    """Security review F4: a debug line that prints a whole frame goes through traced (a late reply after a timed-out request)."""
+    from rocketride.core.dap_client import DAPClient
+
+    client = DAPClient(module='DATA', transport=TransportWebSocket('ws://localhost:1'))
+    lines = []
+    client._call_debug_message = lines.append
+    done = asyncio.new_event_loop().create_future()
+    done.set_result({'answered': True})
+    client._pending_requests[7] = done
+
+    asyncio.run(client.on_receive({**REPLY, 'request_seq': 7}))
+    asyncio.run(client.on_receive({'type': 'surprise', 'arguments': {'fetchToken': TOKEN}}))
+
+    logged = '\n'.join(lines)
+    assert len(lines) == 2 and TOKEN not in logged and SECRET not in logged

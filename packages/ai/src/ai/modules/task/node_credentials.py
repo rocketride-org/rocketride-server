@@ -352,6 +352,12 @@ async def _answer(task: 'TaskEngine', arguments: Mapping[str, Any]) -> ChannelRe
     else:
         fields = {**grant.fields, **grant.secrets}
 
+    # Step 5b: the binding is still the control's, read again after the awaits above with none before the
+    # registration below: a control that ended meanwhile (its values dropped) is handed nothing
+    again, _binding = _control_of(task, arguments)
+    if again is not control:
+        raise _refused('no_binding', 'the run ended while the credential was read')
+
     # Step 6: every secret handed out is masked in this control's logs, traces and errors from now on: each
     # value, each line of a multi-line one (a login's PEM client key, sslkey), and each plain field paired with
     # each secret as an HTTP Basic header's base64 of user:password
