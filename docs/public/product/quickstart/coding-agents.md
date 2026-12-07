@@ -196,7 +196,7 @@ claude mcp add --transport http rocketride https://api.rocketride.ai/mcp
 
 Claude Code then lists the server as needing authentication. Run `/mcp` in Claude Code and pick the server to finish the browser sign-in (OAuth). Clients that can send headers can use a RocketRide API key instead: `Authorization: Bearer rr_...`. For the CLI against RocketRide Cloud, `rocketride login --uri https://api.rocketride.ai` signs in through the browser and saves `ROCKETRIDE_URI` and `ROCKETRIDE_APIKEY` (and the `ROCKETRIDE_DEPLOY_*` pair) to `.env`. Without a browser, create a key in the web app and run `rocketride login --uri https://api.rocketride.ai --apikey <key>`. Run `unset ROCKETRIDE_URI ROCKETRIDE_APIKEY` first if you exported them in the steps above: a value exported in the shell wins over the one `login` saves to `.env`, so the CLI would keep talking to the local engine.
 
-More: [Connect a Client](/connect/mcp/http/connect) and [HTTP MCP Server](/connect/mcp/http).
+More: [Connect a Client](/connect/mcp/http/connect) and [HTTP MCP Server](/connect/mcp/http). For a walkthrough that builds, validates and runs an agent from Claude Code, see [Use RocketRide with Claude Code](/guides/claude-code).
 
 ## Environment variables
 
