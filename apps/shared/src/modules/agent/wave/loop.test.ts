@@ -348,6 +348,51 @@ test("a check_app by an id that a package.json write in the same wave creates wa
 	assert.ok(at(events, 'check local.new end') < at(events, 'write apps/old-ui/package.json start'), 'the later write that claims the id waited for the check');
 });
 
+test("a check_app naming its app by its own folder does not wait for another app's package.json write in the wave: the folder wins over any id", async () => {
+	const events: string[] = [];
+	const write = stub('write_file', async ({ path }) => {
+		events.push(`write ${String(path)} start`);
+		await sleep(30);
+		events.push(`write ${String(path)} end`);
+		return 'written';
+	});
+	const check = stub('check_app', async ({ app }) => {
+		events.push(`check ${String(app)}`);
+		return 'ok';
+	});
+	const wave = plan(['write_file', { path: 'apps/other-ui/package.json' }], ['check_app', { app: 'daybook-ui' }]);
+	await loop(scripted([wave, new Error('stop'), done('stopped')], true), [write, check], { appFolder: async (ref) => (ref === 'daybook-ui' ? 'daybook-ui' : null) });
+	assert.ok(at(events, 'check daybook-ui') < at(events, 'write apps/other-ui/package.json end'), 'the check by folder ran alongside the write');
+});
+
+test('a call naming its app by id waits, at most a set time, for a timed-out call that may still write a package.json: past it, it is not run and says to name the app by its folder; when that call ends in time, it runs on the folder the id then names', async () => {
+	/** Wave 1 writes the package.json that makes `local.new`, past its limit; wave 2 checks the app by that id. */
+	const run = async (lateManifestWaitMs: number): Promise<{ events: string[]; wave2: string }> => {
+		const events: string[] = [];
+		const folders: Record<string, string> = {};
+		const write = stub('write_file', async ({ path, id }) => {
+			events.push('write start');
+			await sleep(150);
+			folders[String(id)] = String(path).split('/')[1];
+			events.push('write end');
+			return 'written';
+		});
+		const check = stub('check_app', async ({ app }) => {
+			events.push(`check ${String(app)} in ${folders[String(app)] ?? 'no folder'}`);
+			return 'ok';
+		});
+		const model = scripted([plan(['write_file', { path: 'apps/new-ui/package.json', id: 'local.new' }]), plan(['check_app', { app: 'local.new' }]), new Error('stop'), done('stopped')], true);
+		await loop(model, [write, check], { appFolder: async (ref) => folders[ref] ?? null, timeoutMs: (tool) => (tool === 'write_file' ? 10 : 1000), lateManifestWaitMs });
+		await sleep(200);
+		return { events, wave2: JSON.stringify(resultsIn(model.asked[2])) };
+	};
+	const gaveUp = await run(20);
+	assert.deepEqual(gaveUp.events, ['write start', 'write end'], 'the check did not run');
+	assert.match(gaveUp.wave2, /names its app by id or name, and write_file on apps\/new-ui\/package\.json, which timed out and is still running, can change which folder that names; it had not ended after 0\.02 s\. Name the app by its folder/);
+	const waited = await run(1000);
+	assert.deepEqual(waited.events, ['write start', 'write end', 'check local.new in new-ui'], 'the check ran once the write ended, on the folder it made');
+});
+
 test('a stop ends a wave whose app-folder lookup stalls: no call starts and the run returns', { timeout: 5000 }, async () => {
 	const controller = new AbortController();
 	const check = stub('check_app');
