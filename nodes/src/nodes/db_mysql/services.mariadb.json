@@ -137,12 +137,10 @@
 	//		of the shared "mariadb" type (core/services.credentials.json), which
 	//		holds the server's address, its user and password and the databases
 	//		it may open. The node's config names none: each level (a person, a
-	//		team, the workspace) chooses one for the node, and the node logs in
-	//		through the egress proxy's MariaDB listener, which greets as MariaDB
-	//		and logs in to the server for it. "write" is the tier it asks for;
-	//		the database is its scope, so the connection must allow it. The
-	//		proxy checks the database at login only: after it, "USE x" is SQL
-	//		the proxy does not read, so the database user's own grants are the
+	//		team, the workspace) chooses one for the node, and the node fetches
+	//		it when the pipeline starts and logs in to MariaDB with it. "write"
+	//		is the tier it asks for; the database is its scope, so the
+	//		connection must allow it. The database user's own grants are the
 	//		real boundary. No legacy block: no pipe was ever saved with this node.
 	//
 	"credentials": {
