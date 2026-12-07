@@ -64,6 +64,8 @@ public:
     void addError(const Error &ccode, TextView id = {}) noexcept;
 
 private:
+    bool hasComponentList() const noexcept;
+
     json::Value m_root;
     json::Value::ArrayIndex m_sourcePos = 0;
     json::Value m_targetConfig;

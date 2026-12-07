@@ -220,6 +220,67 @@ TEST_CASE("store::validatePipeline") {
     }
 }
 
+// A request of the wrong shape is answered with its errors instead of ending
+// the process: no value in it is read as a type it is not (#3713). One row per
+// place that read one
+TEST_CASE("store::validatePipeline::malformed") {
+    struct Case {
+        const char *what;
+        json::Value root;
+        std::vector<Text> errors;
+    };
+
+    const std::vector<Case> cases = {
+        {"a component's config is a string",
+         R"({"component": {"id": "c1", "provider": "p", "config": "x"}})"_json,
+         {": Component c1 missing 'config' object"}},
+        {"a component's id is an object",
+         R"({"component": {"id": {}, "provider": "p", "config": {}}})"_json,
+         {": Component 'id' must be a non-empty string"}},
+        {"a component's provider is an object",
+         R"({"component": {"id": "c1", "provider": {}, "config": {}}})"_json,
+         {": Component c1 'provider' must be a non-empty string",
+          ": Component c1 must have a 'type' or 'provider' specified"}},
+        // Without an id the request has an error, so its component is
+        // encrypted, which reads the type, before any service is looked up
+        {"a component's type is an object, and it has no id",
+         R"({"component": {"provider": "p", "config": {"type": {}}}})"_json,
+         {": Component 'id' must be a non-empty string"}},
+        {"the caller's errors member is a number",
+         R"({"component": {"id": "c1", "provider": "p", "config": "x"},
+             "errors": 5})"_json,
+         {": Component c1 missing 'config' object"}},
+        {"a pipeline's component is a number",
+         R"({"pipeline": {"version": 1, "components": [5]}})"_json,
+         {": Component must be an object"}},
+        {"a pipeline's components are an object",
+         R"({"pipeline": {"version": 1, "components": {"c1": 5}}})"_json,
+         {": 'pipeline.components' must be an array"}},
+        {"the pipeline is a string",
+         R"({"pipeline": "x"})"_json,
+         {": 'pipeline' is missing or invalid"}},
+        {"a gmail component's parameters are a string, in a pipeline without "
+         "a version",
+         R"({"pipeline": {"components": [
+                {"id": "c1", "provider": "gmail",
+                 "config": {"parameters": "x"}}]}})"_json,
+         {"c1: Component c1 names provider gmail, which is not a service on "
+          "this engine; use a provider from the service catalog"}},
+    };
+
+    for (const auto &item : cases) {
+        INFO(item.what);
+        REQUIRE(reported(item.root) == item.errors);
+    }
+
+    // The caller's own errors are dropped: an empty list does not skip the
+    // check of the component against its service
+    REQUIRE_ERROR(validatePipelineOrComponent(R"({
+                      "component": {"id": "c1", "provider": "p", "config": {}},
+                      "errors": []})"_json),
+                  Ec::InvalidSchema, "The service p was not found");
+}
+
 namespace validate_pipeline_test {
 
 std::vector<Text> reported(json::Value root) {

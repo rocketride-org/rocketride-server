@@ -339,7 +339,9 @@ Error PipelineConfig::upgradeComponent(json::Value &component,
     Text provider = component["provider"].asString();
     auto &config = component["config"];
     const auto *params =
-        config.isMember("parameters") ? &config["parameters"] : nullptr;
+        config.isMember("parameters") && config["parameters"].isObject()
+            ? &config["parameters"]
+            : nullptr;
 
     // The two test-only Outlook services were removed (and "outlook", the
     // provider a version 0 pipeline upgraded to one of them): a pipeline that
@@ -401,6 +403,10 @@ Error PipelineConfig::upgradeComponent(json::Value &component,
  * @return An Error object.
  */
 Error PipelineConfig::decrypt(bool overwrite /*= false*/) noexcept {
+    // validate() refuses any other shape; indexing it would throw
+    if (!hasComponentList())
+        return {};
+
     for (auto &component : components()) {
         if (auto ccode = decryptComponent(component, overwrite)) return ccode;
     }
@@ -409,7 +415,8 @@ Error PipelineConfig::decrypt(bool overwrite /*= false*/) noexcept {
 
 /**
  * @brief Decrypts secure parameters in a specific component of the pipeline
- * configuration.
+ * configuration. A component or config that is not an object is left as it
+ * is: validation refuses it.
  *
  * @param component A reference to a JSON object representing the component
  * configuration.
@@ -419,8 +426,13 @@ Error PipelineConfig::decrypt(bool overwrite /*= false*/) noexcept {
  */
 Error PipelineConfig::decryptComponent(json::Value &component,
                                        bool overwrite) noexcept {
-    Text id = component["id"].asString();
+    // Validation refuses these shapes; indexing them would throw
+    if (!component.isObject())
+        return {};
+    Text id = component.lookup<Text>("id");
     auto &config = component["config"];
+    if (!config.isNull() && !config.isObject())
+        return {};
 
     // The config object is the root of the stored tree (path-addressed:
     // a root leaf sits directly under it, a branch leaf under its branch
@@ -552,33 +564,46 @@ Error PipelineConfig::resolveSecureParameters() noexcept {
  *
  * This function iterates through all components in the pipeline configuration,
  * collects secure parameters, encrypts them, and adds them to the
- * component config under its "secureParameters" section.
+ * component config under its "secureParameters" section. A component that
+ * cannot be encrypted does not stop the others, which would keep their
+ * plaintext secrets.
  *
- * @return An Error object.
+ * @return The first error a component returned, if any.
  */
 Error PipelineConfig::encrypt() noexcept {
+    // validate() refuses any other shape; indexing it would throw
+    if (!hasComponentList())
+        return {};
+
+    Error firstError;
     for (auto &component : components()) {
-        if (auto ccode = encryptComponent(component)) return ccode;
+        firstError |= encryptComponent(component);
     }
-    return {};
+    return firstError;
 }
 
 /**
  * @brief Encrypts secure parameters in a specific component of the pipeline
- * configuration.
+ * configuration. A component or config that is not an object is left as it
+ * is: validation refuses it.
  *
  * @param component A reference to a JSON object representing the component
  * configuration.
  * @return An Error object.
  */
 Error PipelineConfig::encryptComponent(json::Value &component) noexcept {
-    Text id = component["id"].asString();
+    // Validation refuses these shapes; indexing them would throw
+    if (!component.isObject())
+        return {};
+    Text id = component.lookup<Text>("id");
     auto &config = component["config"];
+    if (!config.isNull() && !config.isObject())
+        return {};
 
     // Get the type of the service
-    auto type = config["type"].asString();
+    auto type = config.lookup<Text>("type");
     // If the type is not specified, try to get it from the provider
-    if (!type) type = component["provider"].asString();
+    if (!type) type = component.lookup<Text>("provider");
     // If neither type nor provider is specified, return an error
     if (!type)
         return APERR(Ec::InvalidParam, "Component", id,
@@ -671,6 +696,16 @@ bool PipelineConfig::hasSource() const noexcept {
     return m_root["pipeline"].isMember("source") &&
            m_root["pipeline"]["source"].isString() &&
            m_root["pipeline"]["source"].asString();
+}
+
+/**
+ * @brief Whether the root holds a pipeline object with a components array.
+ */
+bool PipelineConfig::hasComponentList() const noexcept {
+    return m_root.isObject() && m_root.isMember("pipeline") &&
+           m_root["pipeline"].isObject() &&
+           m_root["pipeline"].isMember("components") &&
+           m_root["pipeline"]["components"].isArray();
 }
 
 /**

@@ -260,6 +260,9 @@ void validateWiring(PipelineConfig &pipeline) noexcept {
  * @return ErrorOr<json::Value>
  */
 ErrorOr<json::Value> validatePipelineOrComponent(json::Value root) noexcept {
+    // The errors and warnings in the reply are this check's own
+    root.removeMember("errors");
+    root.removeMember("warnings");
     return root.isMember("component") ? validateComponent(_mv(root))
                                       : validatePipeline(_mv(root));
 }

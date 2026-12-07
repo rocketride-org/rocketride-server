@@ -234,6 +234,65 @@ TEST_CASE("PipelineConfig::secureParameters::validateRoundTrip") {
 }
 
 //-----------------------------------------------------------------------------
+// A component that validate reports and the encrypt cannot take leaves the
+// components after it encrypted, whether their secrets came in plain text or
+// sealed by an earlier validate: the response carries no plaintext secret
+// (#3713)
+//-----------------------------------------------------------------------------
+TEST_CASE("PipelineConfig::secureParameters::malformedNeighbour") {
+    auto scope = IServices::withCustomServices(BRANCH_SECRET_SERVICES);
+    REQUIRE_NO_ERROR(scope);
+
+    struct Case {
+        const char *what;
+        json::Value first;
+        std::vector<Text> errors;
+    };
+
+    const std::vector<Case> cases = {
+        {"a number", json::Value(5), {"Component must be an object"}},
+        {"no provider",
+         R"({"id": "c0", "config": {}})"_json,
+         {"Component c0 'provider' must be a non-empty string",
+          "Component c0 must have a 'type' or 'provider' specified"}},
+        {"a provider that is an object",
+         R"({"id": "c0", "provider": {}, "config": {}})"_json,
+         {"Component c0 'provider' must be a non-empty string",
+          "Component c0 must have a 'type' or 'provider' specified"}},
+    };
+
+    auto stored = validatePipelineOrComponent(SECURE_PIPELINE);
+    REQUIRE_NO_ERROR(stored);
+    const std::vector<std::pair<const char *, json::Value>> forms = {
+        {"as sent", SECURE_PIPELINE}, {"as stored", *stored}};
+
+    for (const auto &item : cases) {
+        for (const auto &[form, pipeline] : forms) {
+            INFO(item.what << ", " << form);
+            json::Value root = pipeline;
+            json::Value components(json::arrayValue);
+            components.append(item.first);
+            for (const auto &component : root["pipeline"]["components"])
+                components.append(component);
+            root["pipeline"]["components"] = components;
+
+            auto response = validatePipelineOrComponent(root);
+            REQUIRE_NO_ERROR(response);
+
+            std::vector<Text> errors;
+            for (const auto &error : (*response)["errors"])
+                errors.push_back(error["message"].asString());
+            REQUIRE(errors == item.errors);
+
+            Text text = response->stringify();
+            REQUIRE_FALSE(text.contains("k-cloud"));
+            REQUIRE_FALSE(text.contains("k-unsel"));
+            REQUIRE_FALSE(text.contains("k-root"));
+        }
+    }
+}
+
+//-----------------------------------------------------------------------------
 // An empty secret holds nothing secret: the encrypt leaves it in the tree,
 // unlisted. Listed, the server (which never decrypts) would read the setting
 // as holding a value while the node reads it empty: a Slack pipe saved with
