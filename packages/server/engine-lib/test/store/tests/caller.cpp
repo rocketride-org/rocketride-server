@@ -181,6 +181,73 @@ TEST_CASE("store::bindings::caller") {
         REQUIRE(correlationId == "cid-parent");
     }
 
+    SECTION("a caller-less parent is still a parent, so caller= is refused") {
+        std::string raised;
+        bool childHasNoCaller = false;
+        const auto python = localfcn()->Error {
+            py::object ep =
+                py::cast((*endpoint).get(), py::return_value_policy::reference);
+
+            // A parent with NO caller. The guard used to test the parent's
+            // caller rather than whether a parent was given, so this one
+            // walked past it and the explicit caller was stamped on a child
+            // inside the parent's tree - the forged-caller-in-a-tree case
+            // this argument exists to refuse
+            py::object parent = ep.attr("getPipe")();
+            REQUIRE(parent.attr("caller").is_none());
+
+            raised = raisedType([&] {
+                ep.attr("getPipe")(
+                    py::arg("parent") = parent,
+                    py::arg("caller") = makeCaller("cid-forged", "u-forged"));
+            });
+
+            // And a child of a caller-less parent simply has no caller
+            py::object child = ep.attr("getPipe")(py::arg("parent") = parent);
+            childHasNoCaller = child.attr("caller").is_none();
+
+            ep.attr("putPipe")(child);
+            ep.attr("putPipe")(parent);
+            return {};
+        };
+        REQUIRE_NO_ERROR(callPython(python));
+        REQUIRE_FALSE(raised.empty());
+        REQUIRE(childHasNoCaller);
+    }
+
+    SECTION("a caller= the engine cannot read gives the pipe back") {
+        std::string raised;
+        uint64_t firstId = 0;
+        uint64_t afterId = 0;
+        const auto python = localfcn()->Error {
+            py::object ep =
+                py::cast((*endpoint).get(), py::return_value_policy::reference);
+
+            // Which slot the endpoint hands out when nothing is held
+            py::object first = ep.attr("getPipe")();
+            firstId = py::cast<uint64_t>(first.attr("pipeId"));
+            ep.attr("putPipe")(first);
+
+            // A correlationId pybind cannot convert to std::string, so
+            // setCaller throws AFTER the pipe has been taken. Without the
+            // guard the slot stayed busy for ever and each such call cost
+            // the endpoint a pipe
+            raised = raisedType([&] {
+                ep.attr("getPipe")(py::arg("caller") =
+                                       py::eval("{\"correlationId\": \"\\ud800\"}"));
+            });
+
+            // The same slot comes back, so nothing was lost to the failure
+            py::object again = ep.attr("getPipe")();
+            afterId = py::cast<uint64_t>(again.attr("pipeId"));
+            ep.attr("putPipe")(again);
+            return {};
+        };
+        REQUIRE_NO_ERROR(callPython(python));
+        REQUIRE_FALSE(raised.empty());
+        REQUIRE(afterId == firstId);
+    }
+
     SECTION("node code cannot set a pipe's caller") {
         std::string raised;
         std::string correlationId;

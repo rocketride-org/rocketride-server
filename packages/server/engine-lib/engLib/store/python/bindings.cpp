@@ -1787,8 +1787,16 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                 const ParentBinding parent = parentBinding(parentObject);
 
                 // A sub-pipe takes its parent's caller, so naming one here
-                // would be naming a second. Refused before the pipe is taken
-                if (parent.caller && !callerObject.is_none())
+                // would be naming a second. Refused before the pipe is taken.
+                //
+                // The test is whether a PARENT was given, not what the parent
+                // carries: a parent with no caller still makes this a
+                // sub-pipe, and a child of a caller-less parent has no caller.
+                // Testing the parent's caller instead left exactly the hole
+                // this argument exists to close - an explicit caller stamped
+                // on a child inside a live tree, by way of a caller-less
+                // parent
+                if (!parentObject.is_none() && !callerObject.is_none())
                     throw APERR(Ec::InvalidParam,
                                 "getPipe: caller is for a new request tree - "
                                 "a sub-pipe carries its parent's caller");
@@ -1820,6 +1828,25 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                 // marked as Python's to put back (R392). Nothing else holds
                 // the binding yet, so its generation is read here safely
                 auto pipe = *result;
+
+                // The pipe is OURS until Python has it, so anything that
+                // throws from here on must give it back or the slot stays
+                // busy for ever and the endpoint is one pipe poorer for the
+                // rest of the run. A guard rather than a path per failure,
+                // because a path per failure is what missed setCaller's own
+                // throw: a correlationId pybind cannot convert (a lone
+                // surrogate, say) threw straight out through a function that
+                // already looked as though it handled failure
+                bool handedOver = false;
+                util::Guard giveBack{[] {}, [&] {
+                                         if (handedOver) return;
+                                         if (auto rc = self.putPipe(pipe))
+                                             LOG(Always,
+                                                 "getPipe: the pipe was not "
+                                                 "given back:",
+                                                 rc);
+                                     }};
+
                 const uint64_t generation = pipe->generation.load();
                 pipe->pythonGeneration.store(generation);
 
@@ -1830,15 +1857,12 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                 if (const py::object &caller =
                         parent.caller ? parent.caller : callerObject;
                     caller && !caller.is_none()) {
-                    if (pipe->caller) {
-                        if (auto rc = self.putPipe(pipe))
-                            LOG(Always,
-                                "getPipe: the pipe was not given back:", rc);
+                    if (pipe->caller)
                         throw APERR(Ec::InvalidCommand,
                                     "getPipe: the pipe already has a caller");
-                    }
                     pipe->setCaller(caller);
                 }
+                handedOver = true;
                 return makeBoundPipe(pipe, self.endpoint, generation);
             },
             py::arg("traceLevel") = py::none(), py::arg("parent") = py::none(),
