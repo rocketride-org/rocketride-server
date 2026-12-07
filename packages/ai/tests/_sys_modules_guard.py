@@ -227,9 +227,13 @@ def _built_by_its_package(name: str, mod: Any, modules: Dict[str, Any]) -> bool:
     its last segment (every C-built submodule of cv2 and torch but one is). The
     one that is not (``torch._C._dynamo.autograd_compiler``: its parent has no
     such attribute) is filled by C: it holds builtin functions. So a stand-in a
-    test puts under a name its real parent already has (``cv2.dnn``) is caught,
-    and so is one under a new name, unless the test fills it with builtin
-    functions and leaves its parent without the attribute.
+    test puts under a name its real parent already holds (``cv2.dnn``) is
+    caught, as is one that does not carry its own name. What still passes, in
+    a test that first-imports the real package in the same scope: a stand-in
+    named for its key that the test also sets as its parent's attribute
+    (``pkg.sub = stub; sys.modules['pkg.sub'] = stub``), or one holding a
+    builtin function under a parent without that attribute. Both read exactly
+    like what a package builds.
 
     Args:
         name: The module's name in ``sys.modules``.
@@ -433,12 +437,13 @@ def pytest_fixture_setup(fixturedef, request):  # noqa: ARG001
             if before.get(name, _MISSING) is not after.get(name, _MISSING)
         }
         if changed:
-            # A new live owner of a name finalized earlier in this setup takes over that record: what the ended
-            # fixture found is what must be there once this one ends too, so a stand-in the ended one left (and
-            # this one found) is still caught
+            # A new live owner of a name finalized earlier in this setup takes over that record. When the ended
+            # fixture had not put the name right (as this one found it), what that fixture found is what must be
+            # there once this one ends too, so the stand-in it left is still caught; when it had (put back, or its
+            # own first real import left in place), this one's own find stands
             for name in changed:
                 record = _finalized.pop(name, None)
-                if record is not None:
+                if record is not None and not _record_satisfied(name, record, before):
                     changed[name] = (record[0], changed[name][1])
             _owned[id(fixturedef)] = changed
 
@@ -497,18 +502,36 @@ def _after_teardown(before: Dict[str, Any]) -> Tuple[List[Tuple[str, str]], Dict
         # A name a live wider fixture owns as well was judged with the live owners above
         if name in live:
             continue
+        if _record_satisfied(name, (found, put_there), now):
+            continue
         held = now.get(name, _MISSING)
-        if held is found:
-            # Put back. A name the fixture added and the test that ended it dropped reads the same: the drop
-            # cannot be told from the fixture's own removal
-            continue
-        if held is put_there and found is _MISSING and _first_import_of_its_own(name, held, now):
-            # The fixture's own first real import, left in place (or a submodule its package built with it)
-            continue
         state = 'dropped' if held is _MISSING else f'holds {type(held).__name__}'
         leaks.append((name, f'not put back by the wider fixture that stood it in ({state})'))
         restore[name] = found
     return sorted(leaks), restore
+
+
+def _record_satisfied(name: str, record: Tuple[Any, Any], modules: Dict[str, Any]) -> bool:
+    """
+    Whether a finalized fixture left a name as it must: what it found there, or its own first real import.
+
+    Args:
+        name: The name.
+        record: (what the fixture found there, what it put there), ``_MISSING`` for none.
+        modules: The modules to judge by.
+
+    Returns:
+        True when the name holds what the fixture found (put back; a name it
+        added that the test which ended it dropped reads the same, and cannot
+        be told from the fixture's own removal), or holds what it put there
+        when that was its own first real import (or a submodule its package
+        built with it), left in place.
+    """
+    found, put_there = record
+    held = modules.get(name, _MISSING)
+    if held is found:
+        return True
+    return held is put_there and found is _MISSING and _first_import_of_its_own(name, held, modules)
 
 
 def _first_import_of_its_own(name: str, mod: Any, now: Dict[str, Any]) -> bool:

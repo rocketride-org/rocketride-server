@@ -489,6 +489,44 @@ def test_a_guard_failure_does_not_leave_a_record_that_hides_the_next_tests_leak(
     assert 'test_b_drops.py::test_drops_it: gliner: dropped' in out
 
 
+def test_a_new_owner_after_an_instance_that_left_its_own_first_import_judges_by_its_own_find(tmp_path):
+    """An ended instance that left its own first real import was satisfied: the next owner's restore of it is right."""
+    _package_dir(tmp_path)
+    code, out = _run(
+        tmp_path,
+        {
+            'test_params.py': """
+                import sys, types
+                import pytest
+
+                @pytest.fixture(scope='module', params=['real', 'stub'])
+                def gliner_fixture(request):
+                    if request.param == 'real':
+                        import gliner  # noqa: F401  (its own first real import, left in place)
+                        yield
+                    else:
+                        saved = sys.modules['gliner']
+                        sys.modules['gliner'] = types.ModuleType('gliner')
+                        yield
+                        sys.modules['gliner'] = saved
+
+                def test_uses_it(gliner_fixture):
+                    pass
+
+                def test_after(gliner_fixture):
+                    pass
+            """,
+            'test_z_later.py': """
+                import sys
+
+                def test_the_real_module_is_still_there():
+                    assert getattr(sys.modules.get('gliner'), '__file__', None)
+            """,
+        },
+    )
+    assert code == 0, out
+
+
 def test_a_new_owner_of_a_name_carries_what_the_ended_instance_found(tmp_path):
     """An instance that left its stand-in, followed by one that restores what IT found, still ends in a leak caught."""
     code, out = _run(
