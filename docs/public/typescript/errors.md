@@ -84,8 +84,9 @@ context (mirroring Python's `dap_result`), plus three fields:
   them; restart the task or pass `useExisting: true`);
   a conditional store write or delete (`fsWriteJson`, `fsWriteJsonVersioned`
   or `fsDelete` with `ifVersion`) whose file moved on throws `CommandException`
-  with `STORE_VERSION_MISMATCH` (nothing was written; the message names the
-  path, never a version: read the file again, see
+  with `STORE_VERSION_MISMATCH` (this request wrote nothing; an earlier
+  request whose answer was lost may already have written the file. The
+  message names the path, never a version: read the file again, see
   [File Storage](/clients/typescript/storage));
   a refused pipe throws
   `PipeException` with `OUT_OF_CREDITS` (the org is out of credit; clears when

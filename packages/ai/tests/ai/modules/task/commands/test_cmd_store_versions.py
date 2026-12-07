@@ -236,6 +236,21 @@ async def test_a_delete_at_another_version_is_refused_and_at_the_version_read_de
     assert 'File not found' in str(error)
 
 
+@pytest.mark.asyncio
+async def test_a_conditional_delete_of_a_file_another_connection_deleted_answers_the_mismatch_code(store):
+    """Absent is not the version read: the caller gets STORE_VERSION_MISMATCH, as types.py says, not an uncoded failure."""
+    tab, other = _conn(store), _conn(store)
+    await _store(tab, 'fs_put_json', path=MANIFEST, value={'rev': 'r1'})
+    read = (await _store(tab, 'fs_get_json', path=MANIFEST, withVersion=True))['body']['version']
+    await _store(other, 'fs_delete', path=MANIFEST)
+
+    error = await _refusal(tab, 'fs_delete', path=MANIFEST, ifVersion=read)
+    assert getattr(error, 'code', None) == 'STORE_VERSION_MISMATCH'
+    # Unconditional: unchanged, a plain not-found
+    error = await _refusal(tab, 'fs_delete', path=MANIFEST)
+    assert getattr(error, 'code', None) is None and 'File not found' in str(error)
+
+
 # ============================================================================
 # The staging race: a writer that lands BETWEEN a tab's read and its write
 # ============================================================================

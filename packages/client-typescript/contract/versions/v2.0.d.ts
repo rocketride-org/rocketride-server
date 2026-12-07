@@ -8021,12 +8021,15 @@ export declare class RocketRideClient extends DAPClient {
      * @param path - Relative path within the account store
      * @param options - `ifVersion`: a version {@link fsReadJsonVersioned}
      *   returned. The server then deletes the file only while it is still at
-     *   that version. The version is an OPAQUE string: compare it for equality
-     *   only, never parse it. A server that predates versions ignores it and
-     *   deletes unconditionally.
+     *   that version (a file that is gone is a mismatch too). On S3 the version
+     *   is checked and then the file deleted, not in one atomic step: a writer
+     *   that replaces the file between the two can have its file deleted. The
+     *   version is an OPAQUE string: compare it for equality only, never parse
+     *   it. A server that predates versions ignores it and deletes
+     *   unconditionally.
      * @throws CommandException if the file does not exist or the delete fails;
      *   `code` is `STORE_VERSION_MISMATCH` when the file is at another version
-     *   (nothing was deleted)
+     *   or gone (this request deleted nothing)
      */
     fsDelete(path: string, options?: {
         ifVersion?: string;
@@ -8377,7 +8380,8 @@ export declare class RocketRideClient extends DAPClient {
      * @param options - `ifVersion`: see {@link fsWriteJsonVersioned}
      * @throws CommandException when the write fails; `code` is
      *   `STORE_VERSION_MISMATCH` when the `ifVersion` condition did not hold
-     *   (nothing was written)
+     *   (this request wrote nothing; an earlier request whose answer was lost
+     *   may already have written the file)
      */
     fsWriteJson(path: string, obj: any, options?: {
         ifVersion?: string | null;
@@ -8391,8 +8395,9 @@ export declare class RocketRideClient extends DAPClient {
      *   replaces whatever is there, as {@link fsWriteJson} always has. A version
      *   string (as {@link fsReadJsonVersioned} returned it): only while the file
      *   is still at that version. `null`: only while no file is there. The
-     *   server decides atomically. The version is an OPAQUE string: compare it
-     *   for equality only, never parse it.
+     *   server decides atomically (on a filesystem store, among the writers
+     *   that take the store's lock, which the versioned calls do). The version
+     *   is an OPAQUE string: compare it for equality only, never parse it.
      * @returns Three different answers:
      *   - a string: the file's new version;
      *   - `null`: the server has versions but none to tell for this write (an
@@ -8404,7 +8409,8 @@ export declare class RocketRideClient extends DAPClient {
      *     conditional; a caller that must not overwrite reads before writing.
      * @throws CommandException when the write fails; `code` is
      *   `STORE_VERSION_MISMATCH` when the `ifVersion` condition did not hold
-     *   (nothing was written)
+     *   (this request wrote nothing; an earlier request whose answer was lost
+     *   may already have written the file)
      */
     fsWriteJsonVersioned(path: string, obj: any, options?: {
         ifVersion?: string | null;

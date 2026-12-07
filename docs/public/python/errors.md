@@ -74,9 +74,10 @@ error context, plus `code`, `hint` and `names`:
   them; restart the task or pass `use_existing=True`);
   a conditional store write or delete (`fs_write_json`,
   `fs_write_json_versioned` or `fs_delete` with `if_version`) whose file moved
-  on raises `CommandException` with `STORE_VERSION_MISMATCH` (nothing was
-  written; the message names the path, never a version: read the file again,
-  see [File Storage](/clients/python/storage));
+  on raises `CommandException` with `STORE_VERSION_MISMATCH` (this request
+  wrote nothing; an earlier request whose answer was lost may already have
+  written the file. The message names the path, never a version: read the file
+  again, see [File Storage](/clients/python/storage));
   a refused pipe raises
   `PipeException` with `OUT_OF_CREDITS` (the org is out of credit; clears when
   it tops up), and a published pipe your org has not subscribed to raises

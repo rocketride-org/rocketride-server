@@ -83,9 +83,16 @@ def _write_in_place(target: Path, data: bytes) -> None:
         f.write(data)
 
 
-def _replace_or_write_in_place(temporary: str, target: Path) -> bool:
+def _replace_or_write_in_place(temporary: str, target: Path, in_place: bool = True) -> bool:
     """
     Give a finished temporary the target's name, or past a reader that holds the target open, copy it in place.
+
+    ``in_place`` False (a conditional write, ``write_object_if_version``) never
+    copies in place: a copy truncates the target first, so a failure during it
+    leaves the file short, and a copy that completes writes a time of its own.
+    When the reader still holds the target after the retries, the call fails
+    and the target is exactly as it was (the temporary is left for the caller
+    to remove).
 
     THE replace rule of this store (``write_object`` and a write handle's
     ``close_write`` both end here): ``os.replace``, one step, so a reader sees
@@ -130,6 +137,12 @@ def _replace_or_write_in_place(temporary: str, target: Path) -> bool:
             # write_bytes always has
             if attempt < _REPLACE_RETRIES:
                 time.sleep(_REPLACE_RETRY_SECONDS)
+    if not in_place:
+        # A conditional write is whole or nothing: the target was never touched
+        raise StorageError(
+            f'{target.name} was not written: a reader held it open past every attempt to replace it whole. '
+            f'The file is unchanged'
+        )
     try:
         with open(temporary, 'rb') as source, open(target, 'wb') as destination:
             shutil.copyfileobj(source, destination)
@@ -180,19 +193,23 @@ def _move_version_past(path: str, before_ns: int) -> bool:
     return False
 
 
-def _replace_whole(target: Path, data: bytes, prepare: Optional[Callable[[str], None]] = None) -> None:
+def _replace_whole(
+    target: Path, data: bytes, prepare: Optional[Callable[[str], None]] = None, in_place: bool = True
+) -> None:
     """
     Store ``data`` as the whole file: written to a temporary beside the target, which then takes its name.
 
     THE whole-object write of this store (``write_object``, ``write_object_if_version``): one blocking unit, for a
     worker thread. A reader sees the old file or the whole new one (``_replace_or_write_in_place`` says when a
-    Windows reader's hold makes it an in-place write instead).
+    Windows reader's hold makes it an in-place write instead, unless ``in_place`` is False).
 
     Args:
         target: The file to replace.
         data: Its whole new content.
         prepare: Called with the finished temporary before it takes the target's name; what it raises stops the
             write, and the target is left as it was.
+        in_place: False for a conditional write: never an in-place copy past a reader's hold; the write fails
+            instead and the target is left as it was.
 
     Raises:
         _KeptTemporary: The in-place write failed partway; the temporary is kept, named in the message.
@@ -207,7 +224,7 @@ def _replace_whole(target: Path, data: bytes, prepare: Optional[Callable[[str], 
             os.chmod(temporary, _NEW_FILE_MODE)
         if prepare is not None:
             prepare(temporary)
-        if _replace_or_write_in_place(temporary, target):
+        if _replace_or_write_in_place(temporary, target, in_place):
             temporary = None
     except _KeptTemporary:
         # Named in the error: it holds the whole new content, so it is not removed
@@ -622,15 +639,21 @@ class FilesystemStore(IStore):
         past the replaced time that the volume keeps (``_VERSION_STEPS_NS``,
         read back: a coarse volume truncates the small steps). When no step
         moves it, the write stops there and the file is left exactly as it
-        was. After the replace the time is read again; only a Windows reader's
-        hold, which turns the replace into an in-place copy, can leave it
-        unmoved, and it is then moved on the file itself. If that fails too,
+        was.
+
+        The replace is atomic or the write does not happen. Unlike
+        ``write_object`` it never falls back to an in-place copy: when a
+        Windows reader holds the file open past every retry, the call fails
+        and the file is exactly as it was (a copy would truncate it first,
+        and could leave it short, or holding new content under the old time).
+        After the replace the time is read again, as a last check that the
+        volume kept the temporary's time through the rename; if it did not,
         the call fails saying the file holds the NEW content at the OLD
         version (a writer holding that version can still replace it).
 
-        A writer that does not take the lock (``write_object``,
-        ``write_bytes_if_absent``, ``move_file``, a write handle) is not
-        ordered against this check.
+        The guarantee holds among the writers that take this lock. A writer
+        that does not (``write_object``, ``write_bytes_if_absent``,
+        ``move_file``, a write handle) is not ordered against this check.
 
         Returns:
             The new version.
@@ -670,10 +693,11 @@ class FilesystemStore(IStore):
                                 f'current one, so the new content could not take a new version. The file is unchanged'
                             )
 
-                    _replace_whole(full_path, data, prepare=moved_on)
+                    # The replace is whole or nothing: never an in-place copy past a reader's hold
+                    _replace_whole(full_path, data, prepare=moved_on, in_place=False)
 
-                    # 3. The version moved (a rename keeps the temporary's time); an in-place copy past a Windows
-                    #    reader writes a new time of its own, moved on here when the clock left it on the old one
+                    # 3. The version moved (a rename keeps the temporary's time); a volume that did not keep it is
+                    #    moved on here, or the call fails naming what the file now holds
                     after = full_path.stat()
                     if not _version_moved(before.st_mtime_ns, after.st_mtime_ns):
                         try:

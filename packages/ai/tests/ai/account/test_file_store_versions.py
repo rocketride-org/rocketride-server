@@ -65,7 +65,9 @@ async def test_a_versioned_read_answers_the_value_and_a_version_that_moves_with_
     assert value == {'n': 1}
     assert isinstance(first, str) and first
 
-    await fs.put_json(PATH, {'n': 2})
+    # Conditioned on the first version: an unconditional write does not move a filesystem version on a coarse
+    # volume (two writes in one tick share a modification time); the conditional one always does
+    await fs.put_json(PATH, {'n': 2}, if_version=first)
     value, second = await fs.get_json_with_version(PATH)
     assert value == {'n': 2}
     assert second != first
@@ -439,3 +441,101 @@ async def test_a_versioned_read_names_the_callers_path_when_absent_and_is_bounde
     monkeypatch.setattr(file_store, 'MAX_READ_SIZE', 32)
     with pytest.raises(StorageError, match='exceeds 32 bytes'):
         await fs.get_json_with_version(PATH)
+
+
+@pytest.mark.asyncio
+async def test_a_conditional_delete_of_a_file_that_is_gone_is_a_mismatch_and_an_unconditional_one_not_found(fs):
+    """A file gone is not at the version read: the memory and filesystem backends report it as not found first."""
+    await fs.put_json(PATH, {'n': 1})
+    _, version = await fs.get_json_with_version(PATH)
+    await fs.delete(PATH)
+
+    with pytest.raises(VersionMismatchError) as refused:
+        await fs.delete(PATH, if_version=version)
+    assert version not in str(refused.value)
+    with pytest.raises(StorageNotFoundError):
+        await fs.delete(PATH)
+
+
+@pytest.mark.asyncio
+async def test_a_create_whose_read_back_fails_in_transit_answers_no_version_but_a_cancel_goes_on(monkeypatch):
+    """S3 raises its transport errors as they are once its retries run out: the create landed, so its version is None."""
+    import asyncio
+
+    istore = MemoryStore()
+    fs = FileStore(Store(istore), 'user-1', RequestContext.internal('test'))
+
+    async def lost(filename):
+        raise ConnectionError('reset during the read-back')
+
+    monkeypatch.setattr(istore, 'read_file_with_metadata', lost)
+    written, version = await fs.put_json_with_version(PATH, {'n': 1}, if_version=None)
+    assert written > 0 and version is None
+
+    async def cancelled(filename):
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(istore, 'read_file_with_metadata', cancelled)
+    with pytest.raises(asyncio.CancelledError):
+        await fs.put_json_with_version('.staging/app/other.json', {'n': 1}, if_version=None)
+
+
+@pytest.mark.asyncio
+async def test_a_conditional_write_a_reader_holds_off_fails_and_leaves_the_file_while_a_plain_write_copies_in_place(
+    monkeypatch,
+):
+    """A Windows reader holding the file past every replace retry: the conditional write never copies in place."""
+    import os
+
+    from ai.account.store_providers.filesystem import filesystem
+
+    root = tempfile.mkdtemp()
+    try:
+        istore = FilesystemStore(f'filesystem://{root}')
+        await istore.write_object('m.json', b'{"n": 0}')
+        _, held = await istore.read_file_with_metadata('m.json')
+
+        # Every replace of the target is refused, as a reader's hold refuses it on Windows
+        real_replace = os.replace
+
+        def held_open(source, target, *args, **kwargs):
+            if str(target).endswith('m.json'):
+                raise PermissionError('a reader holds the file open')
+            return real_replace(source, target, *args, **kwargs)
+
+        monkeypatch.setattr(filesystem, '_A_READER_REFUSES_A_REPLACE', True)
+        monkeypatch.setattr(filesystem, '_REPLACE_RETRIES', 1)
+        monkeypatch.setattr(filesystem, '_REPLACE_RETRY_SECONDS', 0)
+        monkeypatch.setattr(os, 'replace', held_open)
+
+        with pytest.raises(StorageError, match='unchanged'):
+            await istore.write_object_if_version('m.json', b'{"n": 1}', held)
+        assert sorted(os.listdir(root)) == ['.rr-locks', 'm.json'], 'no temporary left behind'
+        monkeypatch.setattr(os, 'replace', real_replace)
+        assert (await istore.read_file_with_metadata('m.json')) == ('{"n": 0}', held), 'unchanged, same version'
+
+        # The unconditional write keeps its in-place copy past the hold
+        monkeypatch.setattr(os, 'replace', held_open)
+        await istore.write_object('m.json', b'{"n": 2}')
+        monkeypatch.setattr(os, 'replace', real_replace)
+        assert (await istore.read_file_with_metadata('m.json'))[0] == '{"n": 2}'
+    finally:
+        monkeypatch.undo()
+        shutil.rmtree(root, ignore_errors=True)
+
+
+@pytest.mark.asyncio
+async def test_on_a_coarse_volume_only_a_conditional_write_is_sure_to_move_the_version(monkeypatch):
+    """Why the versioned-read test conditions its second write: two unconditional writes in one tick share a time."""
+    root = tempfile.mkdtemp()
+    try:
+        istore = FilesystemStore(f'filesystem://{root}')
+        _coarse_clock(monkeypatch, root, 2_000_000_000)
+        fs = FileStore(Store(istore), 'user-1', RequestContext.internal('test'))
+        await fs.put_json(PATH, {'n': 1})
+        _, first = await fs.get_json_with_version(PATH)
+        await fs.put_json(PATH, {'n': 2}, if_version=first)
+        assert (await fs.get_json_with_version(PATH))[1] != first
+    finally:
+        monkeypatch.undo()
+        shutil.rmtree(root, ignore_errors=True)

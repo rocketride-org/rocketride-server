@@ -76,7 +76,9 @@ def _version_mismatch(path: str, verb: str) -> TaskError:
     The refusal of a conditional write or delete whose condition did not hold: coded, naming the path only.
 
     The stored version is never in it (nor the physical path the backend's
-    error names): the caller reads the file again to see what stands.
+    error names): the caller reads the file again to see what stands. It
+    speaks for this request only: an earlier request whose answer was lost
+    may already have written the file.
 
     Args:
         path: The path as the caller sent it.
@@ -84,8 +86,8 @@ def _version_mismatch(path: str, verb: str) -> TaskError:
     """
     return TaskError(
         TaskError.STORE_VERSION_MISMATCH,
-        f'{path} was not {verb}: it changed since it was read (another writer replaced, created or deleted it). '
-        f'Read it again to see what stands.',
+        f'{path} was not {verb} by this request: it changed since it was read (another writer replaced, created or '
+        f'deleted it; an earlier request whose answer was lost may have written it). Read it again to see what stands.',
     )
 
 

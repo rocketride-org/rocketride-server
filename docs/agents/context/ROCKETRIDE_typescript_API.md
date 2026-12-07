@@ -764,7 +764,7 @@ Every authenticated account has a private server-side file store. All paths are 
 
 ### Whole-File & Directory Operations
 
-- `fsDelete(path: string, options?: { ifVersion?: string }): Promise<void>` — delete a file; with `ifVersion`, only while the file is at that version (else `STORE_VERSION_MISMATCH`, nothing deleted)
+- `fsDelete(path: string, options?: { ifVersion?: string }): Promise<void>` — delete a file; with `ifVersion`, only while the file is at that version (else `STORE_VERSION_MISMATCH`: this request deleted nothing; a file that is gone is a mismatch too). On S3 the version is checked and then the file deleted, not in one atomic step: a writer that replaces the file between the two can have its file deleted
 - `fsListDir(path?: string): Promise<{ entries: Array<{ name: string; type: 'file' | 'dir'; size?: number; modified?: number }>; count: number }>` — list immediate children (default: account root)
 - `fsMkdir(path: string): Promise<void>` — create a directory
 - `fsRmdir(path: string, recursive?: boolean): Promise<void>` — remove a directory; `recursive: true` deletes contents (default false — non-empty directories fail)
@@ -791,7 +791,7 @@ const summary = await client.fsReadJson<{ total: number }>('reports/summary.json
 const url = await client.fsGetUrl('reports/summary.json', 600);
 ```
 
-**Write only if unchanged.** Read with `fsReadJsonVersioned`, then pass `ifVersion: version` to `fsWriteJson` / `fsWriteJsonVersioned` (or `fsDelete`): the server's storage refuses the write atomically when another writer changed the file in between, throwing `CommandException` with `code === 'STORE_VERSION_MISMATCH'` (nothing written; read again and decide). `ifVersion: null` writes only while no file is there; leaving it out is the unconditional write. The version is an **opaque string** (ETag, modification time): compare it for equality only, never parse it. A server that predates versions answers none (`version` absent from the read, `undefined` from the write) and ignores `ifVersion`; a write returning `null` came from a server with versions that had none to tell, so read the version again before the next conditional write.
+**Write only if unchanged.** Read with `fsReadJsonVersioned`, then pass `ifVersion: version` to `fsWriteJson` / `fsWriteJsonVersioned` (or `fsDelete`): the server's storage refuses the write atomically when another writer changed the file in between, throwing `CommandException` with `code === 'STORE_VERSION_MISMATCH'` (this request wrote nothing; an earlier request whose answer was lost may already have written the file: read again and decide). On a filesystem store the check holds among the writers that take the store's lock, which the versioned calls do; an unconditional write from an older client is not ordered against it. `ifVersion: null` writes only while no file is there; leaving it out is the unconditional write. The version is an **opaque string** (ETag, modification time): compare it for equality only, never parse it. A server that predates versions answers none (`version` absent from the read, `undefined` from the write) and ignores `ifVersion`; a write returning `null` came from a server with versions that had none to tell, so read the version again before the next conditional write.
 
 ```typescript
 const { value, version } = await client.fsReadJsonVersioned<{ total: number }>('reports/summary.json');
@@ -799,7 +799,7 @@ try {
 	await client.fsWriteJsonVersioned('reports/summary.json', { total: value.total + 1 }, { ifVersion: version });
 } catch (err) {
 	if (!(err instanceof CommandException) || err.code !== 'STORE_VERSION_MISMATCH') throw err;
-	// changed by someone else since the read: nothing was written
+	// changed by someone else since the read: this request wrote nothing
 }
 ```
 

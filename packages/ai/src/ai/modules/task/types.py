@@ -200,9 +200,10 @@ class TaskError(RuntimeError):
     - STORE_VERSION_MISMATCH: a conditional store write or delete
       (``rrext_store`` ``fs_put_json`` / ``fs_delete`` with ``ifVersion``)
       found the file at another version than the one the caller read, absent
-      when a version was given, or present when it had to be absent; nothing
-      was written. The message names the path and never the stored version:
-      read the file again to see what stands
+      when a version was given, or present when it had to be absent: this
+      request wrote (or deleted) nothing. An earlier request whose answer was
+      lost may already have written the file. The message names the path and
+      never the stored version: read the file again to see what stands
 
     Extra keyword fields (``field``, ``address``, ``sources``, …) become
     attributes so a caller can classify on more than the code. Only the ones

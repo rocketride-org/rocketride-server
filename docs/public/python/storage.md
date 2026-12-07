@@ -28,7 +28,10 @@ cfg = await client.fs_read_json('config/app.json')
 Two writers that each read a JSON file, change it and write it back can overwrite
 each other. Read the file with its version, and send that version back: the server's
 storage refuses the write, atomically, when another writer changed the file in
-between.
+between. On a filesystem store this holds among the writers that take the store's
+lock, which the versioned calls do. A write that does not take it, such as an
+unconditional write from an older client, is not ordered against the check and can
+be overwritten.
 
 ```python
 from rocketride.core.exceptions import CommandException
@@ -40,16 +43,22 @@ try:
 except CommandException as e:
     if e.code != 'STORE_VERSION_MISMATCH':
         raise
-    # someone else changed it: read again and decide; nothing was written
+    # someone else changed it: read again and decide; this request wrote nothing
 ```
 
 - `if_version='version string'`: write only while the file is still at that version
   (a file that is gone is a mismatch too).
 - `if_version=None`: write only while no file is there (create once).
 - Left out (`ANY_VERSION`): the write is unconditional, as `fs_write_json` always was.
-- `fs_delete(path, if_version=version)` deletes only while the file is at that version.
-  `fs_delete` refuses `if_version=None` (`ValueError`): "must be absent" means nothing
-  for a delete.
+- `fs_delete(path, if_version=version)` deletes only while the file is at that version
+  (a file that is gone is a mismatch too). On S3 this is a version check followed by
+  the delete, not one atomic step: a writer that replaces the file between the two can
+  have its file deleted. `fs_delete` refuses `if_version=None` (`ValueError`): "must
+  be absent" means nothing for a delete.
+
+`STORE_VERSION_MISMATCH` speaks for the refused request only: this request wrote (or
+deleted) nothing. An earlier request whose answer was lost may already have written
+the file, so read it again before deciding.
 
 A version is an **opaque string** (an object store's ETag, a file's modification
 time): compare it for equality only, never parse it. A server that predates

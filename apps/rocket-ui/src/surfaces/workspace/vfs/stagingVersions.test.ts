@@ -50,7 +50,9 @@ function mismatch(path: string): Error {
  * An in-memory store with versions, applying `ifVersion` as the server does: a string writes or deletes only while
  * the file is at that version (absent is a mismatch), null writes only while there is none, no key is unconditional.
  * Every write moves the path's version on (a counter that survives deletes). `between` runs once, inside the next
- * manifest write, before it is checked: the other tab's write that lands in the window.
+ * manifest write, before it is checked: the other tab's write that lands in the window. `loseNextAnswer` stores the next
+ * manifest write and then fails it in transit (a lost answer); `failNextDelete` fails the next manifest delete in transit,
+ * deleting nothing. A conditional delete of a file gone is a mismatch, as the server answers it.
  */
 function versionedStore(): {
 	client: RocketRideClient;
@@ -61,12 +63,16 @@ function versionedStore(): {
 	exists: (path: string) => boolean;
 	failReads: (on: boolean) => void;
 	unreadableCreates: (on: boolean) => void;
+	loseNextAnswer: () => void;
+	failNextDelete: () => void;
 } {
 	const files = new Map<string, string>();
 	const versions = new Map<string, number>();
 	let pending: (() => void) | undefined;
 	let failing = false;
 	let createsUnreadable = false;
+	let answerLost = false;
+	let deleteFails = false;
 	let reads = 0;
 	let writes = 0;
 	const put = (path: string, text: string): string => {
@@ -92,6 +98,10 @@ function versionedStore(): {
 		const ifVersion = options?.ifVersion;
 		if (ifVersion !== undefined && current(path) !== ifVersion) throw mismatch(path);
 		const version = put(path, JSON.stringify(value));
+		if (answerLost && path.endsWith('manifest.json')) {
+			answerLost = false;
+			throw new Error('connection lost');
+		}
 		// step: as the server answers: null for an unconditional write, and for a create it could not read back
 		if (ifVersion === undefined || (ifVersion === null && createsUnreadable)) return null;
 		return version;
@@ -108,8 +118,14 @@ function versionedStore(): {
 		fsWriteJsonVersioned: writeJson,
 		fsWriteJson: async (path: string, value: unknown, options?: { ifVersion?: string | null }) => void (await writeJson(path, value, options)),
 		fsDelete: async (path: string, options?: { ifVersion?: string }) => {
-			read(path);
-			if (options?.ifVersion !== undefined && current(path) !== options.ifVersion) throw mismatch(path);
+			if (deleteFails && path.endsWith('manifest.json')) {
+				deleteFails = false;
+				throw new Error('connection lost');
+			}
+			// step: as the server: conditional, a file gone is not the version read; unconditional, not found
+			if (options?.ifVersion !== undefined) {
+				if (current(path) !== options.ifVersion) throw mismatch(path);
+			} else read(path);
 			files.delete(path);
 		},
 		fsReadMany: async (paths: string[]) => paths.map((path) => (files.has(path) ? { ok: true, data: new TextEncoder().encode(files.get(path)) } : { ok: false })),
@@ -130,6 +146,8 @@ function versionedStore(): {
 		exists: (path) => files.has(path),
 		failReads: (on) => void (failing = on),
 		unreadableCreates: (on) => void (createsUnreadable = on),
+		loseNextAnswer: () => void (answerLost = true),
+		failNextDelete: () => void (deleteFails = true),
 	};
 }
 
@@ -349,3 +367,87 @@ for (const [name, make] of [
 		assert.equal(stored?.[0]?.entries.get('b.ts')?.kind, 'write', 'and its blobs: the staged write loads whole');
 	});
 }
+
+// =============================================================================
+// A failed delete keeps the blobs; a write whose answer was lost is settled by the next check
+// =============================================================================
+
+/** Whether an error is the retryable refusal of a change that could not be checked. */
+const refusedUnchecked = (err: unknown): boolean => err instanceof StagingConflictError && /could not be reached/.test(err.message);
+
+test('a sweep whose manifest delete fails in transit is refused before any blob goes, and a later sweep finishes it', async (t) => {
+	const store = versionedStore();
+	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => store.client);
+	const mine = new StagingStore('test.app', 'versions-delete-fails');
+	await mine.load();
+	await mine.persist([layer('mine', 'a.ts', 'staged')]);
+
+	store.failNextDelete();
+	await assert.rejects(mine.sweep(), refusedUnchecked);
+	assert.equal(mine.isVerified(), false, 'it checks again next time');
+	const stored = await new StagingStore('test.app', 'versions-delete-fails').load();
+	assert.deepEqual(stored?.map((l) => l.id), ['mine'], 'the manifest stands');
+	const kept = stored?.[0]?.entries.get('a.ts');
+	assert.equal(kept?.kind === 'write' ? kept.content : undefined, 'staged', 'and every blob it names: the staged write loads whole');
+
+	await mine.sweep();
+	assert.equal(store.exists('.staging/test.app/versions-delete-fails/manifest.json'), false);
+});
+
+test('a save whose answer was lost after the server stored it is followed by a save with no conflict', async (t) => {
+	const store = versionedStore();
+	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => store.client);
+	const mine = new StagingStore('test.app', 'versions-lost-save');
+	await mine.load();
+	await mine.persist([layer('mine', 'a.ts', 'one')]);
+
+	store.loseNextAnswer();
+	await assert.rejects(mine.persist([layer('mine', 'a.ts', 'two')]), /connection lost/);
+	await mine.persist([layer('mine', 'a.ts', 'three')]);
+
+	const stored = (await new StagingStore('test.app', 'versions-lost-save').load())?.[0]?.entries.get('a.ts');
+	assert.equal(stored?.kind === 'write' ? stored.content : undefined, 'three');
+});
+
+test('a lost answer followed by another tab writing the manifest still refuses this tab, save and discard alike', async (t) => {
+	const store = versionedStore();
+	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => store.client);
+	const mine = new StagingStore('test.app', 'versions-lost-then-other');
+	await mine.load();
+	await mine.persist([layer('mine', 'a.ts', 'one')]);
+	store.loseNextAnswer();
+	await assert.rejects(mine.persist([layer('mine', 'a.ts', 'two')]), /connection lost/);
+
+	const other = new StagingStore('test.app', 'versions-lost-then-other');
+	await other.load();
+	await other.persist([layer('other', 'b.ts', 'theirs')]);
+
+	await assert.rejects(mine.persist([layer('mine', 'a.ts', 'three')]), refusedWithReload);
+	assert.deepEqual(await storedIds('versions-lost-then-other'), ['other']);
+});
+
+test('a discard after a create whose answer was lost deletes that manifest; one after a create that never landed deletes nothing', async (t) => {
+	const store = versionedStore();
+	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => store.client);
+
+	// step: the create landed and its answer was lost: the sweep finds this tab's own manifest and deletes it
+	const landed = new StagingStore('test.app', 'versions-lost-create');
+	assert.equal(await landed.load(), null);
+	store.loseNextAnswer();
+	await assert.rejects(landed.persist([layer('mine', 'a.ts', 'one')]), /connection lost/);
+	assert.equal(store.exists('.staging/test.app/versions-lost-create/manifest.json'), true, 'stored, answer lost');
+	await landed.sweep();
+	assert.equal(store.exists('.staging/test.app/versions-lost-create/manifest.json'), false, 'the discard deleted it');
+	assert.equal(await new StagingStore('test.app', 'versions-lost-create').load(), null, 'nothing comes back on reload');
+
+	// step: the create's outcome was unknown, and another tab wrote the manifest since: refused, nothing deleted
+	const lost = new StagingStore('test.app', 'versions-lost-create-other');
+	assert.equal(await lost.load(), null);
+	store.loseNextAnswer();
+	await assert.rejects(lost.persist([layer('mine', 'a.ts', 'one')]), /connection lost/);
+	const other = new StagingStore('test.app', 'versions-lost-create-other');
+	await other.load();
+	await other.persist([layer('other', 'b.ts', 'theirs')]);
+	await assert.rejects(lost.sweep(), refusedWithReload);
+	assert.deepEqual(await storedIds('versions-lost-create-other'), ['other']);
+});

@@ -724,7 +724,7 @@ Every account has a private server-side file store. The `fs_*` methods give hand
 
 ### File & Directory Operations
 
-- `async fs_delete(path: str, *, if_version: Any = ANY_VERSION) -> None` — delete a file; with `if_version` (a version string), only while the file is at that version (else `STORE_VERSION_MISMATCH`, nothing deleted). `if_version=None` is refused with `ValueError` ("must be absent" is a write's condition only).
+- `async fs_delete(path: str, *, if_version: Any = ANY_VERSION) -> None` — delete a file; with `if_version` (a version string), only while the file is at that version (else `STORE_VERSION_MISMATCH`: this request deleted nothing; a file that is gone is a mismatch too). On S3 the version is checked and then the file deleted, not in one atomic step: a writer that replaces the file between the two can have its file deleted. `if_version=None` is refused with `ValueError` ("must be absent" is a write's condition only).
 - `async fs_list_dir(path: str = '') -> Dict[str, Any]` — list immediate children of a directory (default: account root). Returns `{'entries': [{'name', 'type', 'size'?, 'modified'?}], 'count'}`; file entries include `size` (bytes) and `modified` (epoch timestamp).
 - `async fs_mkdir(path: str) -> None` — create a directory.
 - `async fs_rmdir(path: str, *, recursive: bool = False) -> None` — remove a directory. `recursive=True` deletes contents; otherwise a non-empty directory raises `RuntimeError`.
@@ -749,7 +749,7 @@ await client.fs_write_json('configs/settings.json', {'threshold': 0.8})
 url = await client.fs_get_url('configs/settings.json', expires_in=600)
 ```
 
-**Write only if unchanged.** Read with `fs_read_json_versioned`, then pass `if_version=read.version` to `fs_write_json` / `fs_write_json_versioned` (or `fs_delete`): the server's storage refuses the write atomically when another writer changed the file in between, raising `CommandException` with `e.code == 'STORE_VERSION_MISMATCH'` (nothing written; read again and decide). `if_version=None` writes only while no file is there; leaving it out (`ANY_VERSION`) is the unconditional write. The version is an **opaque string** (ETag, modification time): compare it for equality only, never parse it. `versioned` is `False` when the server predates versions (it also ignores `if_version`); a write whose `version` is `None` while `versioned` is `True` had none to tell, so read the version again before the next conditional write. `VersionedJson`, `JsonWrite` and `ANY_VERSION` import from `rocketride`.
+**Write only if unchanged.** Read with `fs_read_json_versioned`, then pass `if_version=read.version` to `fs_write_json` / `fs_write_json_versioned` (or `fs_delete`): the server's storage refuses the write atomically when another writer changed the file in between, raising `CommandException` with `e.code == 'STORE_VERSION_MISMATCH'` (this request wrote nothing; an earlier request whose answer was lost may already have written the file: read again and decide). On a filesystem store the check holds among the writers that take the store's lock, which the versioned calls do; an unconditional write from an older client is not ordered against it. `if_version=None` writes only while no file is there; leaving it out (`ANY_VERSION`) is the unconditional write. The version is an **opaque string** (ETag, modification time): compare it for equality only, never parse it. `versioned` is `False` when the server predates versions (it also ignores `if_version`); a write whose `version` is `None` while `versioned` is `True` had none to tell, so read the version again before the next conditional write. `VersionedJson`, `JsonWrite` and `ANY_VERSION` import from `rocketride`.
 
 ```python
 read = await client.fs_read_json_versioned('configs/settings.json')
@@ -758,7 +758,7 @@ try:
 except CommandException as e:
     if e.code != 'STORE_VERSION_MISMATCH':
         raise
-    # changed by someone else since the read: nothing was written
+    # changed by someone else since the read: this request wrote nothing
 ```
 
 ## 7. Templates & Run Logs

@@ -162,6 +162,15 @@ export class StagingStore implements IStagingStore {
 	/** Whether this server has answered a version: it has conditional writes, so a store that lost its version checks before writing. */
 	private versioned = false;
 	/**
+	 * The `rev` of a manifest this store sent whose outcome is unknown (the
+	 * write failed with no refusal: its answer may have been lost after the
+	 * server stored it), or undefined. The next check reads the stored rev: this
+	 * one is this store's own write, adopted; the one before it means the write
+	 * never landed; any other is another tab's. Cleared once a read or a write
+	 * settles which.
+	 */
+	private attemptedRev: string | undefined = undefined;
+	/**
 	 * False while this store cannot vouch for `seenRev` (R450): its load()
 	 * failed short of proving the manifest absent, or a currency check got no
 	 * answer (markUnverified). A persist then re-reads the stored rev first
@@ -239,6 +248,7 @@ export class StagingStore implements IStagingStore {
 			if (provenAbsent(err)) {
 				this.seenRev = null;
 				this.seenVersion = null;
+				this.attemptedRev = undefined;
 				this.verified = true;
 				return null;
 			}
@@ -247,6 +257,8 @@ export class StagingStore implements IStagingStore {
 			this.verified = false;
 			throw new Error(`Your pending workspace changes could not be read from the server, so the workspace did not open: ${err instanceof Error ? err.message : String(err)}. Nothing was changed; reload when the connection is back.`);
 		}
+		// step: whatever this store last sent, what is stored now is what it holds
+		this.attemptedRev = undefined;
 		if (!Array.isArray(manifest?.layers) || manifest.layers.length === 0) {
 			this.seenRev = manifest?.rev;
 			this.seenVersion = version;
@@ -363,9 +375,23 @@ export class StagingStore implements IStagingStore {
 		// leaves only orphan blobs. Conditioned on the version this store saw, so
 		// another tab's write that landed since is refused by the backend
 		const rev = crypto.randomUUID();
-		const version = await this.writeManifest(client, { version: 1, rev, layers: manifestLayers } satisfies ManifestFile);
+		let version: string | undefined;
+		try {
+			version = await this.writeManifest(client, { version: 1, rev, layers: manifestLayers } satisfies ManifestFile);
+		} catch (err) {
+			// step: a refusal is definite (nothing written). Any other failure has an unknown outcome: the server
+			// may have stored this manifest and lost the answer. Remember its rev, hold no version, and check first
+			// next time (verifyBeforeWrite adopts it when it is what is stored)
+			if (!(err instanceof StagingConflictError)) {
+				this.attemptedRev = rev;
+				this.seenVersion = undefined;
+				this.verified = false;
+			}
+			throw err;
+		}
 		this.seenRev = rev;
 		this.seenVersion = version;
+		this.attemptedRev = undefined;
 		this.verified = true;
 	}
 
@@ -456,11 +482,17 @@ export class StagingStore implements IStagingStore {
 	 * Before a delete (sweep), a manifest proven absent is always fine: there
 	 * is nothing left to delete.
 	 *
+	 * A write of this store whose outcome was unknown (attemptedRev) is
+	 * settled here: a stored rev equal to it is this store's own write, adopted
+	 * (seenRev becomes it, with the version read) and writable; any other answer
+	 * is judged as above, against the manifest this store saw before.
+	 *
 	 * @param client - The connected client.
 	 * @param deleting - True before a sweep: an absent manifest is then fine whatever this store last saw.
+	 * @returns The stored rev the read found: null when proven absent.
 	 * @throws StagingConflictError when the stored changes moved on, or could not be checked.
 	 */
-	private async verifyBeforeWrite(client: RocketRideClient, deleting = false): Promise<void> {
+	private async verifyBeforeWrite(client: RocketRideClient, deleting = false): Promise<string | null | undefined> {
 		let stored: string | null | undefined;
 		let version: string | null | undefined;
 		try {
@@ -472,10 +504,20 @@ export class StagingStore implements IStagingStore {
 			stored = null;
 			version = null;
 		}
+		// step: the read settles an unknown write: its rev stored is this store's own write
+		const attempted = this.attemptedRev;
+		this.attemptedRev = undefined;
+		if (attempted !== undefined && stored === attempted) {
+			this.seenRev = attempted;
+			this.seenVersion = version;
+			this.verified = true;
+			return stored;
+		}
 		const writable = stored === null ? deleting || typeof this.seenRev !== 'string' : stored !== undefined && stored === this.seenRev;
 		if (!writable) throw new StagingConflictError(CHANGED_ELSEWHERE);
 		this.seenVersion = version;
 		this.verified = true;
+		return stored;
 	}
 
 	/**
@@ -579,30 +621,52 @@ export class StagingStore implements IStagingStore {
 	 * user-scope store's root CONTAINS them — sweeping it whole would
 	 * destroy other scopes' pending state.
 	 *
-	 * A store that saw no manifest and wrote none since (seenRev null) has
-	 * nothing of its own stored, so it deletes nothing: a manifest there now
-	 * is another tab's, and so are the blobs it names.
+	 * A store that saw no manifest and wrote none since (seenRev null, no
+	 * attempted write) has nothing of its own stored, so it deletes nothing: a
+	 * manifest there now is another tab's, and so are the blobs it names. A
+	 * store whose create had an unknown outcome checks first: its own manifest
+	 * stored is deleted, none stored means nothing to delete, another tab's is
+	 * refused (StagingConflictError) and the caller keeps its layers.
+	 *
+	 * The blobs go only once the manifest is deleted or proven absent: any
+	 * other failure of the delete is refused (StagingConflictError, retryable)
+	 * before they are touched, and the store checks again next time.
 	 */
 	async sweep(): Promise<void> {
 		// step: same settle-recovered tail as persist()
 		const run = this.chain.then(async () => {
 			// step: nothing of this store's is stored; whatever is there belongs to another tab
-			if (this.seenRev === null) return;
+			if (this.seenRev === null && this.attemptedRev === undefined) return;
+			const unknownCreate = this.seenRev === null;
 			const client = this.client();
 			// step: an unverified store deletes only the manifest it last saw (R450): a delete
 			// would otherwise take another tab's newer changes with it. Holding that manifest's
 			// version, the delete itself is conditioned on it; holding none, it re-reads first
-			if (this.needsCheck()) await this.verifyBeforeWrite(client, true);
+			if (this.needsCheck()) {
+				const stored = await this.verifyBeforeWrite(client, true);
+				// step: a create whose outcome was unknown, and nothing stored: it never landed, nothing to delete
+				if (unknownCreate && stored === null) {
+					this.seenVersion = null;
+					return;
+				}
+			}
 			const ifVersion = typeof this.seenVersion === 'string' ? this.seenVersion : undefined;
 			try {
 				await client.fsDelete(this.manifestPath(), ifVersion === undefined ? undefined : { ifVersion });
 			} catch (err) {
-				// step: refused because another writer moved the manifest on: nothing is deleted, the blobs neither
-				if (versionMismatch(err)) throw new StagingConflictError(CHANGED_ELSEWHERE);
-				/* already gone */
+				// step: refused (the manifest moved on, or is gone: a conditional delete of a file gone is refused
+				// too): only a manifest proven gone lets the sweep go on; anything else deletes nothing
+				if (versionMismatch(err)) await this.settleRefusedDelete(client);
+				else if (!provenAbsent(err)) {
+					// step: the delete may not have happened: keep what this store saw, check again next time
+					this.seenVersion = undefined;
+					this.verified = false;
+					throw new StagingConflictError(UNCHECKED);
+				}
 			}
 			this.seenRev = null;
 			this.seenVersion = null;
+			this.attemptedRev = undefined;
 			try {
 				await client.fsRmdir(`${this.root()}/blobs`, true);
 			} catch {
@@ -612,6 +676,29 @@ export class StagingStore implements IStagingStore {
 		});
 		this.chain = run.catch(() => undefined);
 		return run;
+	}
+
+	/**
+	 * Settles a conditional manifest delete the server refused: the manifest
+	 * moved on (another tab wrote it), or it is gone (a conditional delete of a
+	 * file gone is refused too). Reads it once: proven absent is the delete's
+	 * goal already reached, and the sweep goes on; present is another tab's
+	 * manifest, refused; no answer is refused as unchecked, and the store checks
+	 * again next time.
+	 *
+	 * @param client - The connected client.
+	 * @throws StagingConflictError unless the manifest is proven absent.
+	 */
+	private async settleRefusedDelete(client: RocketRideClient): Promise<void> {
+		try {
+			await this.readManifest(client);
+		} catch (err) {
+			if (provenAbsent(err)) return;
+			this.seenVersion = undefined;
+			this.verified = false;
+			throw new StagingConflictError(UNCHECKED);
+		}
+		throw new StagingConflictError(CHANGED_ELSEWHERE);
 	}
 
 	/**

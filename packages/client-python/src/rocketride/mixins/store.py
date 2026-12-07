@@ -184,17 +184,20 @@ class StoreMixin(DAPClient):
             if_version: Left out, the delete is unconditional, as it always
                 was. A version string ``fs_read_json_versioned`` returned:
                 the server deletes the file only while it is still at that
-                version. The version is an OPAQUE string: compare it for
-                equality only, never parse it. A server that predates
-                versions ignores it and deletes unconditionally. None is
-                refused: it means "only while no file is there" for a write,
-                which a delete cannot mean.
+                version (a file that is gone is a mismatch too). On S3 the
+                version is checked and then the file deleted, not in one
+                atomic step: a writer that replaces the file between the two
+                can have its file deleted. The version is an OPAQUE string:
+                compare it for equality only, never parse it. A server that
+                predates versions ignores it and deletes unconditionally.
+                None is refused: it means "only while no file is there" for a
+                write, which a delete cannot mean.
 
         Raises:
             ValueError: ``if_version`` is None or not a version string.
             CommandException: The delete failed; ``code`` is
                 ``STORE_VERSION_MISMATCH`` when the file is at another version
-                (nothing was deleted).
+                or gone (this request deleted nothing).
         """
         self._validate_store_path(path)
         if if_version is not ANY_VERSION and (not isinstance(if_version, str) or not if_version):
@@ -460,7 +463,8 @@ class StoreMixin(DAPClient):
         Raises:
             CommandException: The write failed; ``code`` is
                 ``STORE_VERSION_MISMATCH`` when the ``if_version`` condition
-                did not hold (nothing was written).
+                did not hold (this request wrote nothing; an earlier request
+                whose answer was lost may already have written the file).
         """
         await self.fs_write_json_versioned(path, obj, if_version)
 
@@ -490,7 +494,8 @@ class StoreMixin(DAPClient):
         Raises:
             CommandException: The write failed; ``code`` is
                 ``STORE_VERSION_MISMATCH`` when the ``if_version`` condition
-                did not hold (nothing was written).
+                did not hold (this request wrote nothing; an earlier request
+                whose answer was lost may already have written the file).
         """
         self._validate_store_path(path)
         if if_version is ANY_VERSION:

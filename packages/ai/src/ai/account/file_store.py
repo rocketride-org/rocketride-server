@@ -1353,11 +1353,15 @@ class FileStore:
         write conditioned on it can only replace these bytes. Anything else
         (another writer replaced them already, or the read failed) is None.
         Only ever after a create that succeeded, never to turn a refusal into
-        a success.
+        a success. The create has landed, so a failed read-back is no failure
+        of the call: any ordinary exception (a store error, or a transport
+        error a backend raises as it is, S3's ConnectionError or TimeoutError
+        once its retries run out) gives None. A cancellation, and any other
+        exit that is no ``Exception``, goes on.
         """
         try:
             content, version = await self._store.read_file_with_metadata(full_path)
-        except StorageError:
+        except Exception:
             return None
         # The payload is ASCII (_json_payload), so every backend's text decoding of it is the payload itself
         return version if version and content == payload.decode('ascii') else None
@@ -1493,14 +1497,16 @@ class FileStore:
             path: Relative path within the account store.
             if_version: When given, the file is deleted only while it is at
                 this version (as :meth:`get_json_with_version` answered it),
-                checked by the backend (``IStore.delete_file``). A version is
+                checked by the backend (``IStore.delete_file``; on S3 a check
+                followed by the delete, not one atomic request). A version is
                 an opaque string: compare it for equality only.
 
         Raises:
             VersionMismatchError: ``if_version`` was given and the file is at
-                another version; nothing was deleted. It names ``path`` and no
-                version.
-            StorageError: If file does not exist, delete fails, or file is open for writing.
+                another version or is gone: this request deleted nothing. A
+                file that is absent is not at the version the caller read,
+                whichever backend reports it. It names ``path`` and no version.
+            StorageError: If file does not exist (an unconditional delete), delete fails, or file is open for writing.
         """
         full_path, kind, rest = self._resolve(path)
         # Root guard: deleting a root — the caller's own account root
@@ -1514,8 +1520,10 @@ class FileStore:
             return
         try:
             await self._store.delete_file(full_path, expected_version=if_version)
-        except VersionMismatchError:
-            # The backend's error names the physical path and the stored version: the caller gets neither
+        except (VersionMismatchError, StorageNotFoundError):
+            # A file gone is not at the version read (the memory and filesystem backends report it as not found
+            # before they compare). The backend's error names the physical path and the stored version: the
+            # caller gets neither
             raise VersionMismatchError(path) from None
 
     async def list_dir(self, path: str = '', *, with_info: bool = True) -> dict:
