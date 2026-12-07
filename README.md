@@ -70,6 +70,8 @@ _Drop pipelines into any Python or TypeScript app with a few lines of code, no i
 
 **Open source, MIT.** The whole engine is MIT-licensed and OSI-compliant. No enterprise edition, nothing behind a paywall.
 
+**Building agents?** In RocketRide you build an agent as a pipeline: an `agent_rocketride` node (or a CrewAI, LangChain, LlamaIndex or Deep Agents node) wired to a model and its tools in a `.pipe` file, and one agent can call another agent as a tool. Start from a tested template in [`examples/agent-templates/`](examples/agent-templates/), follow [Build your first agent](https://docs.rocketride.ai/quickstart/first-agent/), or ask your coding agent to build one over MCP (below).
+
 **Using a coding agent?** If you added RocketRide in claude.ai, Claude Code signed in with the same account already has it: run `/mcp` in Claude Code. Otherwise, connect Claude Code to the hosted MCP server, then run `/mcp` to sign in:
 
 ```bash
