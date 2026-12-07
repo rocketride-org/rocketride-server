@@ -730,10 +730,14 @@ async function runWave(calls: ToolCall[], steps: CallSteps, opts: { timeoutMs: (
 		writersEnd = untilAborted(Promise.race([ended, bound]), opts.signal).finally(() => clearTimeout(timer));
 		return writersEnd;
 	};
+	/** The paths each call naming its app by id holds once its id was resolved again after the wait (afterWriters), by index. */
+	const refreshed: (string[] | undefined)[] = [];
 	/**
 	 * A call naming its app by id, once the timed-out manifest writers ended or the wait for them ran out: not
-	 * run while one still runs; else its id is resolved again, and a call whose app moved to a folder another
-	 * call of this wave works on is not run, since it was not ordered against that call.
+	 * run while one still runs; else its id is resolved again. A call whose app moved to a folder that another
+	 * call of this wave works on, by its first resolve or by one again after the wait, is not run, since it was
+	 * not ordered against that call. A timed-out call still writing a path it now holds holds it back, as the
+	 * guard before the wait does.
 	 */
 	const afterWriters = async (i: number, run: () => Promise<CallOutcome>): Promise<CallOutcome> => {
 		await writersEnded();
@@ -742,9 +746,14 @@ async function runWave(calls: ToolCall[], steps: CallSteps, opts: { timeoutMs: (
 		if (stuck) return refused(lateManifestMessage(stuck.call, opts.lateManifestWaitMs));
 		const again = await untilAborted(heldPaths(calls[i], appFolder), opts.signal);
 		if (again === null) return notStarted(0);
-		if (again.paths.join('\n') === resolved[i].paths.join('\n')) return run();
-		if (calls.some((_, j) => j !== i && overlaps(touched[j], again.paths))) return refused(MOVED_APP);
-		return runOne(calls[i], [...again.paths, ...manifests], steps, opts.timeoutMs(calls[i].tool), opts.late, opts.signal, opts.userTime);
+		const moved = again.paths.join('\n') !== resolved[i].paths.join('\n');
+		const holds = [...again.paths, ...manifests];
+		// step: the check against the others and the registration run in one synchronous block, so of two calls that land on one folder the second sees the first
+		if (moved && calls.some((_, j) => j !== i && (overlaps(touched[j], again.paths) || overlaps(refreshed[j] ?? [], again.paths)))) return refused(MOVED_APP);
+		refreshed[i] = holds;
+		const writing = [...opts.late.values()].find((late) => !late.ended && overlaps([...readPaths(calls[i]), ...holds], late.paths));
+		if (writing) return holdBack(i, writing.call);
+		return moved ? runOne(calls[i], holds, steps, opts.timeoutMs(calls[i].tool), opts.late, opts.signal, opts.userTime) : run();
 	};
 
 	calls.forEach((call, i) => {

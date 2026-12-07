@@ -428,6 +428,43 @@ test("a call by id not run because a timed-out package.json write outlasted its 
 	assert.ok(!events.some((event) => event.startsWith('check')), 'the check did not run');
 });
 
+test('two calls naming one new app by different ids, resolved only after the wait for its timed-out package.json write, do not both run: the second to resolve is not run and says to plan it again', async () => {
+	const events: string[] = [];
+	const folders: Record<string, string> = {};
+	const write = stub('write_file', async () => {
+		await sleep(150);
+		folders['local.new'] = 'new-ui';
+		folders['New App'] = 'new-ui';
+		return 'written';
+	});
+	const deploy = stub('deploy_app', ({ app }) => (events.push(`deploy ${String(app)}`), 'deployed'));
+	const publish = stub('publish_app', ({ app }) => (events.push(`publish ${String(app)}`), 'published'));
+	const model = scripted([plan(['write_file', { path: 'apps/new-ui/package.json' }]), plan(['deploy_app', { app: 'local.new' }], ['publish_app', { app: 'New App' }]), new Error('stop'), done('stopped')], true);
+	await loop(model, [write, deploy, publish], { appFolder: async (ref) => folders[ref] ?? null, timeoutMs: (tool) => (tool === 'write_file' ? 10 : 1000), lateManifestWaitMs: 1000 });
+	await sleep(200);
+	assert.equal(events.length, 1, `one of the two ran: ${events.join(', ')}`);
+	assert.match(JSON.stringify(resultsIn(model.asked[2])), /moved to another folder while it waited .* Plan this call again\./);
+});
+
+test('a call by id that resolves after the wait to a folder another timed-out call still writes is held back, as before the wait', async () => {
+	const events: string[] = [];
+	const folders: Record<string, string> = {};
+	const write = stub('write_file', async ({ path }) => {
+		if (path === 'apps/new-ui/package.json') {
+			await sleep(100);
+			folders['local.new'] = 'new-ui';
+		} else await sleep(400);
+		events.push(`write ${String(path)} end`);
+		return 'written';
+	});
+	const check = stub('check_app', ({ app }) => (events.push(`check ${String(app)}`), 'ok'));
+	const model = scripted([plan(['write_file', { path: 'apps/new-ui/package.json' }], ['write_file', { path: 'apps/new-ui/src/App.tsx' }]), plan(['check_app', { app: 'local.new' }]), new Error('stop'), done('stopped')], true);
+	await loop(model, [write, check], { appFolder: async (ref) => folders[ref] ?? null, timeoutMs: (tool) => (tool === 'write_file' ? 10 : 1000), lateManifestWaitMs: 1000 });
+	await sleep(450);
+	assert.ok(!events.some((event) => event.startsWith('check')), 'the check did not run while App.tsx was still being written');
+	assert.match(JSON.stringify(resultsIn(model.asked[2])), /it waits for write_file on apps\/new-ui\/src\/App\.tsx, which timed out and is still running/);
+});
+
 test('a stop ends a wave whose app-folder lookup stalls: no call starts and the run returns', { timeout: 5000 }, async () => {
 	const controller = new AbortController();
 	const check = stub('check_app');
