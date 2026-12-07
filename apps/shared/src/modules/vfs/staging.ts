@@ -39,7 +39,10 @@
  * References are DERIVED by scanning the manifest; nothing stores refcounts
  * (one content-addressed blob can back any number of entries). Manifest
  * writes run through a serialized chain (same discipline as the agent
- * sessions catalog) so concurrent tabs cannot interleave rewrites.
+ * sessions catalog) so one store's rewrites never interleave, and each one
+ * is conditioned on the stored manifest's version (the server's `ifVersion`),
+ * so another tab's write that lands in between is refused by the storage
+ * backend itself, never overwritten.
  *
  * Scope is per (user, host app): the user's own store tree already isolates
  * users; the appId segment isolates hosting apps (pending state is a
@@ -64,6 +67,17 @@ const INVALID_APPID_CHARS = new Set(['/', '\\', '*', '?', '<', '>', '|', '"']);
 /** Whether a read error proves the file is absent: the store's 'File not found: …', or a staged view's 'No such file: …' for a staged delete; any other error may be transient. */
 export function provenAbsent(err: unknown): boolean {
 	return err instanceof Error && /file not found|no such file/i.test(err.message);
+}
+
+/** The refusal of a write or delete over pending changes another tab or window changed since this store saw them. */
+const CHANGED_ELSEWHERE = 'Your pending workspace changes were changed in another tab or window since this one last read them, so this change was not saved over them. Reload to take those changes; your edits here stay open until you reload.';
+
+/** The refusal of a write or delete whose check of the stored pending changes got no answer. */
+const UNCHECKED = 'The server could not be reached to check your pending workspace changes, so this change was not saved. Your edits stay open here; try again when the connection is back.';
+
+/** Whether an error is the server's refusal of a conditional write or delete: the stored file is not at the version sent. */
+function versionMismatch(err: unknown): boolean {
+	return typeof err === 'object' && err !== null && (err as { code?: unknown }).code === 'STORE_VERSION_MISMATCH';
 }
 
 /**
@@ -136,6 +150,18 @@ export class StagingStore implements IStagingStore {
 	 */
 	private seenRev: string | null | undefined = undefined;
 	/**
+	 * The server's version of the manifest this store last loaded or wrote
+	 * (an opaque string, compared for equality only), which every manifest
+	 * write and the sweep's delete send as `ifVersion`, so the storage backend
+	 * refuses them when another writer moved the manifest on: null when this
+	 * store saw no manifest (the write then creates one only while there is
+	 * none), undefined when it holds none it can vouch for (not loaded, a
+	 * failed load, or a server or client that reports no versions).
+	 */
+	private seenVersion: string | null | undefined = undefined;
+	/** Whether this server has answered a version: it has conditional writes, so a store that lost its version checks before writing. */
+	private versioned = false;
+	/**
 	 * False while this store cannot vouch for `seenRev` (R450): its load()
 	 * failed short of proving the manifest absent, or a currency check got no
 	 * answer (markUnverified). A persist then re-reads the stored rev first
@@ -206,20 +232,24 @@ export class StagingStore implements IStagingStore {
 		// step: unverified until this load has read everything it needs; a failure part way leaves it so
 		this.verified = false;
 		let manifest: ManifestFile;
+		let version: string | undefined;
 		try {
-			manifest = await client.fsReadJson<ManifestFile>(this.manifestPath());
+			({ manifest, version } = await this.readManifest(client));
 		} catch (err) {
 			if (provenAbsent(err)) {
 				this.seenRev = null;
+				this.seenVersion = null;
 				this.verified = true;
 				return null;
 			}
 			this.seenRev = undefined;
+			this.seenVersion = undefined;
 			this.verified = false;
 			throw new Error(`Your pending workspace changes could not be read from the server, so the workspace did not open: ${err instanceof Error ? err.message : String(err)}. Nothing was changed; reload when the connection is back.`);
 		}
 		if (!Array.isArray(manifest?.layers) || manifest.layers.length === 0) {
 			this.seenRev = manifest?.rev;
+			this.seenVersion = version;
 			this.verified = true;
 			return null;
 		}
@@ -269,6 +299,7 @@ export class StagingStore implements IStagingStore {
 			layers.push({ id: ml.id, label: ml.label, sessionId: ml.sessionId, committed: ml.committed, entries });
 		}
 		this.seenRev = manifest.rev;
+		this.seenVersion = version;
 		this.verified = true;
 
 		// step: authoritative orphan sweep — the GC backstop on every boot
@@ -302,8 +333,9 @@ export class StagingStore implements IStagingStore {
 	/** The chained body of persist(). */
 	private async persistSnapshot(layers: Layer[]): Promise<void> {
 		const client = this.client();
-		// step: an unverified store writes only over the manifest it last saw (R450)
-		if (!this.verified) await this.verifyBeforeWrite(client);
+		// step: an unverified store writes only over the manifest it last saw (R450): the write below is conditioned
+		// on that manifest's version when the store holds one; without one, it re-reads the stored rev first
+		if (this.needsCheck()) await this.verifyBeforeWrite(client);
 
 		// step: write every missing blob (content + before), hashing as we go
 		const manifestLayers: ManifestLayer[] = [];
@@ -328,10 +360,74 @@ export class StagingStore implements IStagingStore {
 		}
 
 		// step: manifest last — the atomic point; a crash before this line
-		// leaves only orphan blobs
+		// leaves only orphan blobs. Conditioned on the version this store saw, so
+		// another tab's write that landed since is refused by the backend
 		const rev = crypto.randomUUID();
-		await client.fsWriteJson(this.manifestPath(), { version: 1, rev, layers: manifestLayers } satisfies ManifestFile);
+		const version = await this.writeManifest(client, { version: 1, rev, layers: manifestLayers } satisfies ManifestFile);
 		this.seenRev = rev;
+		this.seenVersion = version;
+		this.verified = true;
+	}
+
+	/**
+	 * Whether a write or delete must re-read the stored rev first
+	 * (verifyBeforeWrite), because the server cannot check it atomically:
+	 * - a store holding a version never needs to: the backend refuses the
+	 *   write or delete when the manifest moved on;
+	 * - an unverified store holding none does (R450);
+	 * - a verified store holding none does when this server has versions (an
+	 *   answer came back without one, so the next write would be unconditional);
+	 *   against a server without them it writes as before.
+	 */
+	private needsCheck(): boolean {
+		if (typeof this.seenVersion === 'string') return false;
+		if (!this.verified) return true;
+		return this.versioned && this.seenVersion === undefined;
+	}
+
+	/**
+	 * Reads the stored manifest with the version of exactly what was read
+	 * (undefined from a server or a client that reports no versions).
+	 *
+	 * @param client - The connected client.
+	 * @returns The manifest and its version.
+	 * @throws Error as the read fails ('File not found: …' when the manifest is absent).
+	 */
+	private async readManifest(client: RocketRideClient): Promise<{ manifest: ManifestFile; version: string | undefined }> {
+		// step: a client from before versions (a host shell older than this app) reads without one
+		if (typeof client.fsReadJsonVersioned !== 'function') {
+			return { manifest: await client.fsReadJson<ManifestFile>(this.manifestPath()), version: undefined };
+		}
+		const { value, version } = await client.fsReadJsonVersioned<ManifestFile>(this.manifestPath());
+		if (version !== undefined) this.versioned = true;
+		return { manifest: value, version };
+	}
+
+	/**
+	 * Writes the manifest, as `ifVersion` the version this store saw (null:
+	 * only while there is none), or unconditionally when it holds none (after
+	 * a check, or a verified store against a server without versions).
+	 *
+	 * @param client - The connected client.
+	 * @param manifest - The manifest to store.
+	 * @returns The manifest's new version; undefined when the answer has none.
+	 * @throws StagingConflictError when the backend refused it: another writer moved the manifest on. Nothing was written.
+	 */
+	private async writeManifest(client: RocketRideClient, manifest: ManifestFile): Promise<string | undefined> {
+		const ifVersion = this.seenVersion;
+		try {
+			// step: a client from before versions writes as it always did (this store then holds no version)
+			if (typeof client.fsWriteJsonVersioned !== 'function') {
+				await client.fsWriteJson(this.manifestPath(), manifest);
+				return undefined;
+			}
+			const version = await client.fsWriteJsonVersioned(this.manifestPath(), manifest, ifVersion === undefined ? undefined : { ifVersion });
+			if (version !== undefined) this.versioned = true;
+			return version;
+		} catch (err) {
+			if (versionMismatch(err)) throw new StagingConflictError(CHANGED_ELSEWHERE);
+			throw err;
+		}
 	}
 
 	/**
@@ -344,7 +440,10 @@ export class StagingStore implements IStagingStore {
 	 *   nothing to write over;
 	 * - proven absent while this store last saw a rev: another tab committed or
 	 *   discarded those changes, so writing would bring stale layers back: refused.
-	 * When writable, the store is verified again. Otherwise nothing is written.
+	 * When writable, the store is verified again and takes the version that
+	 * read answered (null when proven absent), so the write that follows is
+	 * conditioned on exactly what was checked: nothing can land between the
+	 * check and the write on a server with versions. Otherwise nothing is written.
 	 * Before a delete (sweep), a manifest proven absent is always fine: there
 	 * is nothing left to delete.
 	 *
@@ -354,18 +453,19 @@ export class StagingStore implements IStagingStore {
 	 */
 	private async verifyBeforeWrite(client: RocketRideClient, deleting = false): Promise<void> {
 		let stored: string | null | undefined;
+		let version: string | null | undefined;
 		try {
-			stored = (await client.fsReadJson<ManifestFile>(this.manifestPath()))?.rev;
+			const read = await this.readManifest(client);
+			stored = read.manifest?.rev;
+			version = read.version;
 		} catch (err) {
-			if (!provenAbsent(err)) {
-				throw new StagingConflictError('The server could not be reached to check your pending workspace changes, so this change was not saved. Your edits stay open here; try again when the connection is back.');
-			}
+			if (!provenAbsent(err)) throw new StagingConflictError(UNCHECKED);
 			stored = null;
+			version = null;
 		}
 		const writable = stored === null ? deleting || typeof this.seenRev !== 'string' : stored !== undefined && stored === this.seenRev;
-		if (!writable) {
-			throw new StagingConflictError('Your pending workspace changes were changed in another tab or window since this one last read them, so this change was not saved over them. Reload to take those changes; your edits here stay open until you reload.');
-		}
+		if (!writable) throw new StagingConflictError(CHANGED_ELSEWHERE);
+		this.seenVersion = version;
 		this.verified = true;
 	}
 
@@ -475,14 +575,19 @@ export class StagingStore implements IStagingStore {
 		const run = this.chain.then(async () => {
 			const client = this.client();
 			// step: an unverified store deletes only the manifest it last saw (R450): a delete
-			// would otherwise take another tab's newer changes with it
-			if (!this.verified) await this.verifyBeforeWrite(client, true);
+			// would otherwise take another tab's newer changes with it. Holding that manifest's
+			// version, the delete itself is conditioned on it; holding none, it re-reads first
+			if (this.needsCheck()) await this.verifyBeforeWrite(client, true);
+			const ifVersion = typeof this.seenVersion === 'string' ? this.seenVersion : undefined;
 			try {
-				await client.fsDelete(this.manifestPath());
-			} catch {
+				await client.fsDelete(this.manifestPath(), ifVersion === undefined ? undefined : { ifVersion });
+			} catch (err) {
+				// step: refused because another writer moved the manifest on: nothing is deleted, the blobs neither
+				if (versionMismatch(err)) throw new StagingConflictError(CHANGED_ELSEWHERE);
 				/* already gone */
 			}
 			this.seenRev = null;
+			this.seenVersion = null;
 			try {
 				await client.fsRmdir(`${this.root()}/blobs`, true);
 			} catch {

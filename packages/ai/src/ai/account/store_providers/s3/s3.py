@@ -379,6 +379,61 @@ class S3Store(IStore):
         except Exception as e:
             raise StorageError(f'Failed to create file {filename} in S3: {e}') from e
 
+    @retry(
+        stop=stop_after_attempt(STORE_MAX_RETRY_ATTEMPTS),
+        wait=wait_exponential(multiplier=1, min=1),
+        retry=retry_if_exception_type(TRANSIENT_ERRORS + (_ConditionalConflictError,)),
+        reraise=True,
+    )
+    async def write_object_if_version(self, filename: str, data: bytes, expected_version: str) -> str:
+        """
+        Replace the object with ``data`` only while its ETag is ``expected_version``; an absent key is a mismatch.
+
+        One conditional ``PutObject`` with ``If-Match`` (S3 conditional
+        writes): S3 stores the bytes only when the object's ETag still matches
+        and answers 412 PreconditionFailed otherwise, and 404 NoSuchKey when no
+        object has the key; both are a mismatch, and nothing is written. Unlike
+        ``write_file_atomic`` there is no existence check first and no
+        recreate. A 409 ConditionalRequestConflict is retried, as the S3 API
+        says to. A transient failure is retried like this store's other
+        writes: when the first attempt had landed, the retry finds the new ETag
+        and answers a mismatch, so a lost answer reads as a conflict, never as
+        an overwrite. An S3-compatible endpoint holds the guarantee only when
+        it implements conditional writes.
+
+        Returns:
+            The new ETag, without its quotes (as ``read_file_with_metadata`` answers it).
+
+        Raises:
+            VersionMismatchError: If the key is absent or at another ETag; nothing was written.
+            StorageError: If the write fails for any other reason.
+        """
+        try:
+            # 1. The conditional put: S3 itself decides between racing writers
+            client = self._get_client()
+            key = self._get_key(filename)
+            try:
+                response = await asyncio.to_thread(
+                    client.put_object, Bucket=self._bucket, Key=key, Body=bytes(data), IfMatch=expected_version
+                )
+            except Exception as e:
+                # 2. Another ETag, or no object at all: refused, nothing written; 409: try again
+                status, code = self._error_status(e)
+                if status == 412 or code == 'PreconditionFailed' or self._is_no_such_key_error(e):
+                    raise VersionMismatchError(filename=filename, expected_version=expected_version) from e
+                if status == 409 or code == 'ConditionalRequestConflict':
+                    raise self._ConditionalConflictError(f'Conditional write of {filename} conflicted') from e
+                raise
+            return str(response.get('ETag', '')).strip('"')
+
+        except TRANSIENT_ERRORS + (self._ConditionalConflictError,):
+            # Let tenacity handle retries
+            raise
+        except StorageError:
+            raise
+        except Exception as e:
+            raise StorageError(f'Failed to write file {filename} to S3: {e}') from e
+
     @staticmethod
     def _error_status(e: Exception) -> tuple:
         """The HTTP status and error code S3 answered with (a botocore ClientError's response), or (None, '')."""

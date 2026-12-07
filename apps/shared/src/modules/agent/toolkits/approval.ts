@@ -397,7 +397,9 @@ const CLIENT_POLICY: ClientPolicy = {
 	fsReadString: never(FILES),
 	fsWriteString: never(FILES),
 	fsReadJson: never(FILES),
+	fsReadJsonVersioned: never(FILES),
 	fsWriteJson: never(FILES),
+	fsWriteJsonVersioned: never(FILES),
 
 	// Apps: versions, review, publishing
 	listDeployments: FREE,

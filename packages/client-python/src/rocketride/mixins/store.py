@@ -28,8 +28,34 @@ Convenience wrappers (fs_read_string, fs_write_json, etc.) handle
 open/close internally.
 """
 
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, List, NamedTuple, Optional
 from ..core import DAPClient
+
+
+class VersionedJson(NamedTuple):
+    """
+    A JSON document and the version of exactly what was read (``fs_read_json_versioned``).
+
+    ``version`` is an OPAQUE string: whatever the server's storage backend
+    uses as a version (an object store's ETag, a filesystem modification
+    time). Compare it for equality only and never parse it. It is None when
+    the server does not report versions (one that predates them).
+    """
+
+    value: Any
+    version: Optional[str]
+
+
+class _AnyVersion:
+    """The type of the default ``if_version``: no condition, the write replaces whatever is there."""
+
+    def __repr__(self) -> str:
+        """Name it in a signature."""
+        return 'ANY_VERSION'
+
+
+#: The default ``if_version`` of ``fs_write_json``: an unconditional write, as it always was.
+ANY_VERSION: Any = _AnyVersion()
 
 
 class StoreMixin(DAPClient):
@@ -116,15 +142,28 @@ class StoreMixin(DAPClient):
     # Other File Operations
     # =========================================================================
 
-    async def fs_delete(self, path: str) -> None:
+    async def fs_delete(self, path: str, *, if_version: Optional[str] = None) -> None:
         """
-        Delete a file.
+        Delete a file; with ``if_version``, only while it is at that version.
 
         Args:
             path: Relative path within the account store.
+            if_version: A version ``fs_read_json_versioned`` returned. When
+                given, the server deletes the file only while it is still at
+                that version. The version is an OPAQUE string: compare it for
+                equality only, never parse it. A server that predates versions
+                ignores it and deletes unconditionally.
+
+        Raises:
+            CommandException: The delete failed; ``code`` is
+                ``STORE_VERSION_MISMATCH`` when the file is at another version
+                (nothing was deleted).
         """
         self._validate_store_path(path)
-        await self.call('rrext_store', subcommand='fs_delete', path=path)
+        if if_version is None:
+            await self.call('rrext_store', subcommand='fs_delete', path=path)
+            return
+        await self.call('rrext_store', subcommand='fs_delete', path=path, ifVersion=if_version)
 
     async def fs_list_dir(self, path: str = '') -> Dict[str, Any]:
         """
@@ -338,9 +377,33 @@ class StoreMixin(DAPClient):
         body = await self.call('rrext_store', subcommand='fs_get_json', path=path)
         return body.get('value')
 
-    async def fs_write_json(self, path: str, obj: Any) -> None:
+    async def fs_read_json_versioned(self, path: str) -> VersionedJson:
         """
-        Write an object as JSON in ONE round trip.
+        Read a JSON file in ONE round trip, with the version of exactly what was read.
+
+        Pass the version to ``fs_write_json`` / ``fs_write_json_versioned`` as
+        ``if_version`` (or to ``fs_delete``) to have the server refuse the
+        write when another writer changed the file in between.
+
+        The version is an OPAQUE string: whatever the server's storage backend
+        uses (an object store's ETag, a filesystem modification time). Compare
+        it for equality only and never parse it.
+
+        Args:
+            path: Relative path within the account store.
+
+        Returns:
+            ``VersionedJson(value, version)``; ``version`` is None when the
+            server does not report versions (one that predates them).
+        """
+        self._validate_store_path(path)
+        body = await self.call('rrext_store', subcommand='fs_get_json', path=path, withVersion=True)
+        version = body.get('version')
+        return VersionedJson(body.get('value'), version if isinstance(version, str) and version else None)
+
+    async def fs_write_json(self, path: str, obj: Any, if_version: Any = ANY_VERSION) -> None:
+        """
+        Write an object as JSON in ONE round trip; optionally only while the file is at a version.
 
         The handle sequence this used to run (fs_open, fs_write, fs_close)
         leaves a write handle open between messages, and the server commits
@@ -350,9 +413,51 @@ class StoreMixin(DAPClient):
 
         The whole value travels in that message, so this is for complete
         documents (it always was). Large payloads belong on the handle API.
+
+        ``if_version`` is as for ``fs_write_json_versioned``, which also
+        returns the file's new version.
+
+        Raises:
+            CommandException: The write failed; ``code`` is
+                ``STORE_VERSION_MISMATCH`` when the ``if_version`` condition
+                did not hold (nothing was written).
+        """
+        await self.fs_write_json_versioned(path, obj, if_version)
+
+    async def fs_write_json_versioned(self, path: str, obj: Any, if_version: Any = ANY_VERSION) -> Optional[str]:
+        """
+        Write an object as JSON in ONE round trip and return the file's new version.
+
+        Args:
+            path: Relative path within the account store.
+            obj: Any JSON-serialisable value.
+            if_version: Left out, the write replaces whatever is there (as
+                ``fs_write_json`` always has). A version string (as
+                ``fs_read_json_versioned`` returned it): only while the file
+                is still at that version. None: only while no file is there.
+                The server decides atomically. The version is an OPAQUE
+                string: compare it for equality only, never parse it.
+
+        Returns:
+            The file's new version, or None when there is none to tell: an
+            unconditional write, a create whose bytes another writer replaced
+            already, or a server that predates versions (which also ignores
+            ``if_version`` and writes unconditionally; a caller that must not
+            overwrite reads the version first, and a server that answers none
+            there has no conditional writes).
+
+        Raises:
+            CommandException: The write failed; ``code`` is
+                ``STORE_VERSION_MISMATCH`` when the ``if_version`` condition
+                did not hold (nothing was written).
         """
         self._validate_store_path(path)
-        await self.call('rrext_store', subcommand='fs_put_json', path=path, value=obj)
+        if if_version is ANY_VERSION:
+            body = await self.call('rrext_store', subcommand='fs_put_json', path=path, value=obj)
+        else:
+            body = await self.call('rrext_store', subcommand='fs_put_json', path=path, value=obj, ifVersion=if_version)
+        version = (body or {}).get('version')
+        return version if isinstance(version, str) and version else None
 
     # =========================================================================
     # Domain Convenience - Projects

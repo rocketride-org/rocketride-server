@@ -70,7 +70,7 @@ from .roots import (
     parse_root,
     team_name_key,
 )
-from .store import IStore, StorageError, run_to_end
+from .store import IStore, StorageError, VersionMismatchError, run_to_end
 
 # Sentinel file used to represent empty directories on object stores
 DIR_MARKER = '.dirmarker'
@@ -97,6 +97,19 @@ FETCH_CLAIM_VERSION = 2
 # drive-letter syntax (C:\...) from leaking through after the '\\' -> '/'
 # conversion in _validate_path.
 _INVALID_SEGMENT_CHARS = frozenset('*?<>|":\x00')
+
+
+class _Unconditional:
+    """The type of :data:`UNCONDITIONAL`: one instance, told apart from every version and from None by identity."""
+
+    def __repr__(self) -> str:
+        """Name it in a signature or a log."""
+        return 'UNCONDITIONAL'
+
+
+#: The ``if_version`` of a JSON write that replaces whatever is at the path, as ``put_json`` always has (its default).
+#: A string there means "only while the file is at this version", None "only while no file is there".
+UNCONDITIONAL: Any = _Unconditional()
 
 
 def mint_directory_url(dir_path: str, entry_file: str, expires_in: int = 86400, sub: str = 'system') -> str:
@@ -1215,9 +1228,24 @@ class FileStore:
             self._write_locks.discard(full_path)
         return len(data)
 
-    async def put_json(self, path: str, value: Any) -> int:
+    async def put_json(self, path: str, value: Any, *, if_version: Any = UNCONDITIONAL) -> int:
         """
-        Write a JSON value to a file in ONE operation.
+        Write a JSON value to a file in ONE operation; optionally only while the file is at a version.
+
+        :meth:`put_json_with_version` with the new version left out: see it
+        for ``if_version``. Left out, the write is exactly what it always was.
+
+        Returns:
+            Number of bytes written.
+        """
+        written, _version = await self.put_json_with_version(path, value, if_version=if_version)
+        return written
+
+    async def put_json_with_version(
+        self, path: str, value: Any, *, if_version: Any = UNCONDITIONAL
+    ) -> 'tuple[int, Optional[str]]':
+        """
+        Write a JSON value to a file in ONE operation, and say the version it now has.
 
         The handle API (open_write / write_chunk / close_write) spreads a
         write across several round trips, and a handle that never reaches
@@ -1236,20 +1264,49 @@ class FileStore:
         atomically. The single write is both the simplest and the most
         atomic thing every backend can offer.
 
+        ``if_version`` makes the write conditional, decided by the backend's
+        own atomic primitive, so a writer that lands between a caller's read
+        and its write is refused rather than overwritten:
+
+        - left out (:data:`UNCONDITIONAL`): replace whatever is there, as this
+          method always has;
+        - a version string (as :meth:`get_json_with_version` answered it):
+          only while the file is still at that version
+          (``IStore.write_object_if_version``); an absent file is a mismatch;
+        - None: only while no file is at the path
+          (``IStore.write_bytes_if_absent``).
+
+        A version is an opaque string (an object store's ETag, a filesystem
+        modification time): compare it for equality only, never parse it.
+
         Args:
             path: Relative path within the account store.
             value: Any JSON-serialisable value.
+            if_version: The condition, as above.
 
         Returns:
-            Number of bytes written.
+            The number of bytes written, and the file's new version: the
+            backend's answer for a conditional write; for a create (None), the
+            version a read-back finds when it holds exactly these bytes (None
+            when another writer replaced them already); None for an
+            unconditional write, whose backend write answers no version and
+            a read-back could pair these bytes with another writer's version.
 
         Raises:
+            VersionMismatchError: The condition did not hold (the file is at
+                another version, absent when a version was given, or present
+                when None was); nothing was written. It names ``path`` and no
+                version.
             StorageError: If the value is not serialisable, exceeds
-                MAX_CHUNK_SIZE, or the write fails.
+                MAX_CHUNK_SIZE, the path is open for writing here, or the
+                write fails.
         """
-        # The document's bytes, refused before any write when the value cannot be stored whole
+        # 1. The document's bytes, refused before any write when the value cannot be stored whole
         payload = self._json_payload(path, value)
 
+        # 2. Authorized and resolved before anything reads or writes the backend: a path the
+        #    caller may not write is refused here, the same whatever is stored there
+        #
         # Go through the raw store operation, not self.write(): the handle
         # API registers a committable handle that disconnect cleanup would
         # commit mid-write — the exact window this method exists to close.
@@ -1259,13 +1316,43 @@ class FileStore:
             raise StorageError(f'File already open for writing: {path}')
         self._write_locks.add(full_path)
         try:
-            # write_object stores the payload's bytes as given, which get_json reads back through the handle API;
-            # write_bytes may not (on Azure it re-encodes them as UTF-8 text, R447). The payload is ASCII today
-            # (json.dumps escapes the rest), so this keeps it right whatever the document holds
-            await self._store.write_object(full_path, payload)
+            # 3. One backend write, conditional when asked. write_object stores the payload's bytes as given, which
+            #    get_json reads back through the handle API; write_bytes may not (on Azure it re-encodes them as
+            #    UTF-8 text, R447). The payload is ASCII today (json.dumps escapes the rest), so this keeps it right
+            #    whatever the document holds; the conditional writes store the bytes as given too
+            if if_version is UNCONDITIONAL:
+                await self._store.write_object(full_path, payload)
+                return len(payload), None
+            if if_version is None:
+                if not await self._store.write_bytes_if_absent(full_path, payload):
+                    raise VersionMismatchError(path)
+                return len(payload), await self._version_of(full_path, payload)
+            if not isinstance(if_version, str) or not if_version:
+                raise StorageError(f'A JSON write condition is a version string or None, not {if_version!r}: {path}')
+            try:
+                version = await self._store.write_object_if_version(full_path, payload, if_version)
+            except VersionMismatchError:
+                # The backend's error names the physical path and the stored version: the caller gets neither
+                raise VersionMismatchError(path) from None
+            return len(payload), version or None
         finally:
             self._write_locks.discard(full_path)
-        return len(payload)
+
+    async def _version_of(self, full_path: str, payload: bytes) -> Optional[str]:
+        """
+        The version of the file this call just created, when a read-back shows it still holds exactly ``payload``.
+
+        ``write_bytes_if_absent`` answers no version. A read-back holding these
+        very bytes names a version under which the file holds them: a later
+        write conditioned on it can only replace these bytes. Anything else
+        (another writer replaced them already, or the read failed) is None.
+        """
+        try:
+            content, version = await self._store.read_file_with_metadata(full_path)
+        except StorageError:
+            return None
+        # The payload is ASCII (_json_payload), so every backend's text decoding of it is the payload itself
+        return version if version and content == payload.decode('ascii') else None
 
     async def create_json(self, path: str, value: Any) -> bool:
         """
@@ -1346,14 +1433,57 @@ class FileStore:
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise StorageError(f'File is not valid JSON: {path}: {exc}') from exc
 
-    async def delete(self, path: str) -> None:
+    async def get_json_with_version(self, path: str) -> 'tuple[Any, str]':
         """
-        Delete a file.
+        Read and parse a JSON file together with the version of exactly what was read.
+
+        The content and its version come from ONE backend read
+        (``IStore.read_file_with_metadata``), so the version names the bytes
+        parsed: a write conditioned on it (:meth:`put_json_with_version`)
+        succeeds only while the file is still what this call returned.
+
+        A version is an opaque string (an object store's ETag, a filesystem
+        modification time): compare it for equality only, never parse it.
 
         Args:
             path: Relative path within the account store.
 
+        Returns:
+            The parsed value and its version.
+
         Raises:
+            PermissionError: The caller may not read ``path`` (raised before
+                the backend is asked anything, so it says nothing about what
+                is stored there).
+            StorageNotFoundError: No file is at ``path`` (``File not found: …``,
+                as :meth:`get_json` reports it).
+            StorageError: If the file is unreadable or not valid JSON.
+        """
+        # 1. Authorized and resolved before the backend is read: a refusal is the same whatever is stored there
+        full_path = self._full_path(path)
+
+        # 2. The content and its version, from one read
+        content, version = await self._store.read_file_with_metadata(full_path)
+        try:
+            return json.loads(content), version
+        except json.JSONDecodeError as exc:
+            raise StorageError(f'File is not valid JSON: {path}: {exc}') from exc
+
+    async def delete(self, path: str, *, if_version: Optional[str] = None) -> None:
+        """
+        Delete a file; optionally only while it is at a version.
+
+        Args:
+            path: Relative path within the account store.
+            if_version: When given, the file is deleted only while it is at
+                this version (as :meth:`get_json_with_version` answered it),
+                checked by the backend (``IStore.delete_file``). A version is
+                an opaque string: compare it for equality only.
+
+        Raises:
+            VersionMismatchError: ``if_version`` was given and the file is at
+                another version; nothing was deleted. It names ``path`` and no
+                version.
             StorageError: If file does not exist, delete fails, or file is open for writing.
         """
         full_path, kind, rest = self._resolve(path)
@@ -1363,7 +1493,14 @@ class FileStore:
             raise StorageError('Cannot delete a scope root')
         if full_path in self._write_locks:
             raise StorageError(f'Cannot delete file while it is open for writing: {path}')
-        await self._store.delete_file(full_path)
+        if if_version is None:
+            await self._store.delete_file(full_path)
+            return
+        try:
+            await self._store.delete_file(full_path, expected_version=if_version)
+        except VersionMismatchError:
+            # The backend's error names the physical path and the stored version: the caller gets neither
+            raise VersionMismatchError(path) from None
 
     async def list_dir(self, path: str = '', *, with_info: bool = True) -> dict:
         """
@@ -1830,4 +1967,5 @@ __all__ = [
     'MAX_HANDLES_PER_CONNECTION',
     'FETCH_CLAIM_VERSION',
     'DIR_MARKER',
+    'UNCONDITIONAL',
 ]

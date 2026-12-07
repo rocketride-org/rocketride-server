@@ -36,7 +36,11 @@ const TEAM_A: WorkspaceScope = { kind: 'team', teamId: 'a' };
 const TEAM_B: WorkspaceScope = { kind: 'team', teamId: 'b' };
 const USER: WorkspaceScope = { kind: 'user' };
 
-/** An in-memory store behind the file calls the workspace and its staging make; a missing file fails as the server's does. */
+/**
+ * An in-memory store behind the file calls the workspace and its staging make; a missing file fails as the server's does.
+ * It is a server from before versions: a versioned read answers no version and `ifVersion` is ignored (the write is
+ * unconditional), so every staging test here also pins the new client's fallback against such a server.
+ */
 function storeClient(): RocketRideClient {
 	const files = new Map<string, string>();
 	const read = (path: string): string => {
@@ -56,6 +60,11 @@ function storeClient(): RocketRideClient {
 		},
 		fsReadString: async (path: string) => read(path),
 		fsReadJson: async (path: string) => JSON.parse(read(path)),
+		fsReadJsonVersioned: async (path: string) => ({ value: JSON.parse(read(path)) }),
+		fsWriteJsonVersioned: async (path: string, value: unknown) => {
+			files.set(path, JSON.stringify(value));
+			return undefined;
+		},
 		fsReadMany: async (paths: string[]) => paths.map((path) => (files.has(path) ? { ok: true, data: new TextEncoder().encode(files.get(path)) } : { ok: false })),
 		fsWriteString: async (path: string, text: string) => void files.set(path, text),
 		fsWriteJson: async (path: string, value: unknown) => void files.set(path, JSON.stringify(value)),
@@ -258,30 +267,35 @@ function flakyStore(): {
 	let reads = 0;
 	let writes = 0;
 	let attempts = 0;
+	// step: the manifest's reads and writes, plain or versioned, fail, hang and count alike
+	const reading = (call: string) => async (path: string) => {
+		if (path.endsWith('manifest.json')) {
+			reads += 1;
+			if (mode === 'fail') throw new Error('connection lost');
+			if (mode === 'hang' || mode === 'hang-all') return new Promise(() => {});
+			if (readGate) await readGate;
+		}
+		return base[call]!(path);
+	};
+	const writing = (call: string) => async (path: string, value: unknown, options?: unknown) => {
+		if (path.endsWith('manifest.json')) {
+			attempts += 1;
+			if (writesHang) return new Promise(() => {});
+			writes += 1;
+		}
+		return base[call]!(path, value, options);
+	};
 	const client = {
 		...base,
-		fsReadJson: async (path: string) => {
-			if (path.endsWith('manifest.json')) {
-				reads += 1;
-				if (mode === 'fail') throw new Error('connection lost');
-				if (mode === 'hang' || mode === 'hang-all') return new Promise(() => {});
-				if (readGate) await readGate;
-			}
-			return base.fsReadJson(path);
-		},
+		fsReadJson: reading('fsReadJson'),
+		fsReadJsonVersioned: reading('fsReadJsonVersioned'),
 		fsListDir: async (dir: string) => {
 			if (mode === 'hang-all') return new Promise(() => {});
 			if (listGate) await listGate;
 			return base.fsListDir(dir);
 		},
-		fsWriteJson: async (path: string, value: unknown) => {
-			if (path.endsWith('manifest.json')) {
-				attempts += 1;
-				if (writesHang) return new Promise(() => {});
-				writes += 1;
-			}
-			return base.fsWriteJson(path, value);
-		},
+		fsWriteJson: writing('fsWriteJson'),
+		fsWriteJsonVersioned: writing('fsWriteJsonVersioned'),
 	};
 	return {
 		client: client as unknown as RocketRideClient,

@@ -139,6 +139,61 @@ class _KeptTemporary(StorageError):
     """An in-place write failed partway; the temporary holding the whole new content is kept (its path is in the message)."""
 
 
+#: How far a conditional write moves a file's modification time past the one it replaced, at least: a file's
+#: version here is its modification time, which the clock can leave unchanged across two quick writes (one tick of
+#: a coarse filesystem clock), and a version that does not change cannot refuse the writer that held the old one.
+#: One microsecond is more than the 100 ns a Windows timestamp resolves and the ~240 ns a float ``st_mtime`` resolves
+#: today, so the version string differs too.
+_VERSION_STEP_NS = 1_000
+
+
+def _replace_whole(target: Path, data: bytes) -> None:
+    """
+    Store ``data`` as the whole file: written to a temporary beside the target, which then takes its name.
+
+    THE whole-object write of this store (``write_object``, ``write_object_if_version``): one blocking unit, for a
+    worker thread. A reader sees the old file or the whole new one (``_replace_or_write_in_place`` says when a
+    Windows reader's hold makes it an in-place write instead).
+
+    Raises:
+        _KeptTemporary: The in-place write failed partway; the temporary is kept, named in the message.
+        OSError: If the write or the replace fails.
+    """
+    target.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary = tempfile.mkstemp(dir=str(target.parent), prefix=_CREATE_PREFIX, suffix=_CREATE_SUFFIX)
+    try:
+        with os.fdopen(descriptor, 'wb') as f:
+            f.write(data)
+        if os.name != 'nt':
+            os.chmod(temporary, _NEW_FILE_MODE)
+        if _replace_or_write_in_place(temporary, target):
+            temporary = None
+    except _KeptTemporary:
+        # Named in the error: it holds the whole new content, so it is not removed
+        temporary = None
+        raise
+    finally:
+        if temporary is not None:
+            _remove_temporary(temporary)
+
+
+def _lock_blocking(lock_fd: int, shared: bool) -> None:
+    """Take a file's lock (``FilesystemStore._acquire_lock``'s rule), blocking: for a worker thread."""
+    if sys.platform == 'win32':
+        # Windows: only exclusive locks, so reads and writes are serialized
+        msvcrt.locking(lock_fd, msvcrt.LK_LOCK, 1)
+    else:
+        fcntl.flock(lock_fd, fcntl.LOCK_SH if shared else fcntl.LOCK_EX)
+
+
+def _unlock_blocking(lock_fd: int) -> None:
+    """Release a file's lock taken by ``_lock_blocking``: for a worker thread."""
+    if sys.platform == 'win32':
+        msvcrt.locking(lock_fd, msvcrt.LK_UNLCK, 1)
+    else:
+        fcntl.flock(lock_fd, fcntl.LOCK_UN)
+
+
 def _remove_temporary(temporary: str) -> None:
     """Remove one of this store's temporary files; one already gone is no error."""
     try:
@@ -281,12 +336,12 @@ class FilesystemStore(IStore):
                 # Acquire shared lock (allows multiple concurrent reads)
                 await self._acquire_lock(lock_fd, shared=True)
 
-                # Read file while holding shared lock
+                # Read file while holding shared lock; the version is the modification time of the file
+                # just read (its open descriptor), not of whatever the name points at by now: a writer
+                # that replaces the file without this lock cannot pair the old content with its version
                 async with aiofiles.open(full_path, 'r', encoding='utf-8') as f:
                     content = await f.read()
-
-                # Use modification time as version identifier
-                mtime = full_path.stat().st_mtime
+                    mtime = os.fstat(f.fileno()).st_mtime
                 return (content, str(mtime))
 
             finally:
@@ -507,30 +562,76 @@ class FilesystemStore(IStore):
         Raises:
             StorageError: If the write fails.
         """
+        try:
+            await asyncio.to_thread(_replace_whole, self._get_full_path(filename), data)
+        except Exception as e:
+            raise StorageError(f'Failed to write file {filename}: {e}') from e
 
-        def replace(target: Path) -> None:
-            """Write the bytes aside, then give them the target's name: one blocking unit."""
-            target.parent.mkdir(parents=True, exist_ok=True)
-            descriptor, temporary = tempfile.mkstemp(
-                dir=str(target.parent), prefix=_CREATE_PREFIX, suffix=_CREATE_SUFFIX
-            )
+    async def write_object_if_version(self, filename: str, data: bytes, expected_version: str) -> str:
+        """
+        Replace the file with ``data`` only while it is at ``expected_version`` (its modification time); absent is a mismatch.
+
+        Under the file's exclusive lock (the lock ``write_file_atomic``,
+        ``read_file_with_metadata`` and ``delete_file`` take), so the check and
+        the write cannot interleave with another of those on any process
+        sharing the volume: of two writers holding one version exactly one
+        succeeds. The write is ``write_object``'s whole-file replace, so a
+        reader never sees it half done. The lock, the check, the write and the
+        release are one blocking unit off the loop that runs to its end (a
+        cancelled caller cannot release the lock under a write still running).
+
+        The new version always differs from the replaced one: a modification
+        time the clock left unchanged is moved past it (``_VERSION_STEP_NS``).
+        A writer that does not take the lock (``write_object``, a write
+        handle) is not ordered against this check.
+
+        Returns:
+            The new version.
+
+        Raises:
+            VersionMismatchError: If the file is absent or at another version; nothing was written.
+            StorageError: If the write fails.
+        """
+        full_path = self._get_full_path(filename)
+        if not full_path.is_file():
+            raise VersionMismatchError(filename=filename, expected_version=expected_version)
+        lock_path = full_path.parent / f'.{full_path.name}.lock'
+
+        def replace_at_version() -> str:
+            """Lock, check, replace, move the version on, unlock: one blocking unit."""
+            lock_fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o644)
             try:
-                with os.fdopen(descriptor, 'wb') as f:
-                    f.write(data)
-                if os.name != 'nt':
-                    os.chmod(temporary, _NEW_FILE_MODE)
-                if _replace_or_write_in_place(temporary, target):
-                    temporary = None
-            except _KeptTemporary:
-                # Named in the error: it holds the whole new content, so it is not removed
-                temporary = None
-                raise
+                _lock_blocking(lock_fd, shared=False)
+                try:
+                    # 1. Only the version the caller read may be replaced (gone meanwhile: a mismatch too)
+                    try:
+                        before = full_path.stat()
+                    except FileNotFoundError:
+                        raise VersionMismatchError(filename=filename, expected_version=expected_version) from None
+                    if str(before.st_mtime) != expected_version:
+                        raise VersionMismatchError(
+                            filename=filename, expected_version=expected_version, actual_version=str(before.st_mtime)
+                        )
+
+                    # 2. The whole new content, as write_object stores it
+                    _replace_whole(full_path, data)
+
+                    # 3. A version that moved: past the replaced one by at least one step
+                    after = full_path.stat()
+                    floor = before.st_mtime_ns + _VERSION_STEP_NS
+                    if after.st_mtime_ns < floor:
+                        os.utime(full_path, ns=(after.st_atime_ns, floor))
+                        after = full_path.stat()
+                    return str(after.st_mtime)
+                finally:
+                    _unlock_blocking(lock_fd)
             finally:
-                if temporary is not None:
-                    _remove_temporary(temporary)
+                os.close(lock_fd)
 
         try:
-            await asyncio.to_thread(replace, self._get_full_path(filename))
+            return await run_to_end(asyncio.to_thread(replace_at_version))
+        except StorageError:
+            raise
         except Exception as e:
             raise StorageError(f'Failed to write file {filename}: {e}') from e
 
@@ -926,33 +1027,11 @@ class FilesystemStore(IStore):
 
         Note: Windows doesn't support shared locks, so all locks are exclusive on Windows.
         """
-
-        def _lock():
-            if sys.platform == 'win32':
-                # Windows: Only supports exclusive locks
-                # All operations (read/write) will be serialized
-                msvcrt.locking(lock_fd, msvcrt.LK_LOCK, 1)
-            else:
-                # Unix: Support both shared and exclusive locks
-                if shared:
-                    fcntl.flock(lock_fd, fcntl.LOCK_SH)  # Shared lock for reads
-                else:
-                    fcntl.flock(lock_fd, fcntl.LOCK_EX)  # Exclusive lock for writes
-
-        await asyncio.get_event_loop().run_in_executor(None, _lock)
+        await asyncio.get_event_loop().run_in_executor(None, _lock_blocking, lock_fd, shared)
 
     async def _release_lock(self, lock_fd: int) -> None:
         """Release file lock (platform-specific)."""
-
-        def _unlock():
-            if sys.platform == 'win32':
-                # Windows: Unlock first byte of file
-                msvcrt.locking(lock_fd, msvcrt.LK_UNLCK, 1)
-            else:
-                # Unix: Use flock (works for both shared and exclusive)
-                fcntl.flock(lock_fd, fcntl.LOCK_UN)
-
-        await asyncio.get_event_loop().run_in_executor(None, _unlock)
+        await asyncio.get_event_loop().run_in_executor(None, _unlock_blocking, lock_fd)
 
     def _get_full_path(self, path: str) -> Path:
         """Convert relative path to full filesystem path (canonical spelling)."""
