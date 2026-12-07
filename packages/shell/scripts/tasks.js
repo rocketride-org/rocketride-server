@@ -50,6 +50,7 @@ const {
 	saveSourceHash,
 	setState,
 	exists,
+	MAX_TEST_WORKERS,
 } = require('../../../scripts/lib');
 
 // Paths
@@ -233,10 +234,21 @@ function makeTestRunAction() {
 				return;
 			}
 
-			await execCommand('node', ['--import', 'tsx', '--test', '--test-reporter=spec', ...testFiles], {
-				task,
-				cwd: APP_ROOT,
-			});
+			await execCommand(
+				'node',
+				[
+					'--import',
+					'tsx',
+					'--test',
+					`--test-concurrency=${MAX_TEST_WORKERS}`,
+					'--test-reporter=spec',
+					...testFiles,
+				],
+				{
+					task,
+					cwd: APP_ROOT,
+				}
+			);
 		},
 	};
 }

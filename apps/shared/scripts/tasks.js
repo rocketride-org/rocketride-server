@@ -39,7 +39,7 @@
  */
 const path = require('path');
 const { readdir } = require('node:fs/promises');
-const { execCommand } = require('../../../scripts/lib');
+const { execCommand, MAX_TEST_WORKERS } = require('../../../scripts/lib');
 
 // apps/shared (one level up from this file)
 const APP_ROOT = path.join(__dirname, '..');
@@ -81,6 +81,7 @@ function makeTestAction() {
 					'--import',
 					'tsx',
 					'--test',
+					`--test-concurrency=${MAX_TEST_WORKERS}`,
 					'--test-reporter=spec',
 					...testFiles,
 				],

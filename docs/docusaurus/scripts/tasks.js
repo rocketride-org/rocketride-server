@@ -21,6 +21,7 @@ const {
 	PROJECT_ROOT,
 	BUILD_ROOT,
 	DIST_ROOT,
+	MAX_TEST_WORKERS,
 } = require('../../../scripts/lib');
 
 // Light, in-tree reference generators that deposit before gather collects them.
@@ -171,7 +172,11 @@ function makeTestAction() {
 				task.output = 'No test files found under src/';
 				return;
 			}
-			await execCommand('node', ['--test', '--test-reporter=spec', ...testFiles], { task, cwd: DOCS_DIR });
+			await execCommand(
+				'node',
+				['--test', `--test-concurrency=${MAX_TEST_WORKERS}`, '--test-reporter=spec', ...testFiles],
+				{ task, cwd: DOCS_DIR }
+			);
 		},
 	};
 }

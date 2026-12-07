@@ -29,7 +29,7 @@ const path = require('path');
 const { existsSync } = require('node:fs');
 const { readdir } = require('node:fs/promises');
 const { createAppModule } = require('../../../scripts/lib/appModule');
-const { execCommand } = require('../../../scripts/lib');
+const { execCommand, MAX_TEST_WORKERS } = require('../../../scripts/lib');
 
 const APP_ROOT = path.join(__dirname, '..');
 const TESTS_DIR = path.join(APP_ROOT, 'tests');
@@ -61,10 +61,21 @@ mod.actions.push({
 				task.output = 'No explorer-ui test files found';
 				return;
 			}
-			await execCommand('node', ['--import', 'tsx', '--test', '--test-reporter=spec', ...testFiles], {
-				task,
-				cwd: APP_ROOT,
-			});
+			await execCommand(
+				'node',
+				[
+					'--import',
+					'tsx',
+					'--test',
+					`--test-concurrency=${MAX_TEST_WORKERS}`,
+					'--test-reporter=spec',
+					...testFiles,
+				],
+				{
+					task,
+					cwd: APP_ROOT,
+				}
+			);
 		},
 	}),
 });

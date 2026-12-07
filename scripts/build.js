@@ -303,7 +303,8 @@ Options:
   --nodownload        Force compile from source (skip prebuilt download)
   --overlay-root=DIR  Set overlay root directory
   --pytest="args"     Pass arguments to pytest (can be repeated)
-  --pytest-parallel=N|auto|off  Run pytest with N xdist workers; default: min(cpus, 8). Use 'off' or '0' to disable.
+  --pytest-parallel=N|auto|off  Run pytest with N xdist workers, held to 8 (scripts/lib/test-workers.js);
+                      default: auto. Use 'off' or '0' to disable.
   --pattern="SUBSTR"  Generic substring filter (check-externals:run)
   --pytest-pattern="EXPR"  Filter pytest tests by name expression (pytest -k)
   --pytest-preinstall="DEPS" Pre-install pip packages before tests (comma-separated)
