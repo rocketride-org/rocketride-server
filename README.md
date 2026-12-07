@@ -157,7 +157,6 @@ _Whether you build web apps, integrate APIs, or run backend services, you alread
 - **Add a model.** Drop an `llm_*` node between the source and the response and add one API key. Same pipeline, now with an LLM in the loop.
 - **Search by meaning.** [`examples/rag-pipeline.pipe`](examples/rag-pipeline.pipe) is the standard "ask questions about my documents" pattern. Needs one LLM key and a vector database ([Qdrant](https://qdrant.tech/) can run locally).
 - **Give it tools.** An **agent** node is an LLM allowed to call other nodes in a loop until it's done. [`examples/agent-workflow.pipe`](examples/agent-workflow.pipe) shows the shape.
-- **Start from an agent template.** Six tested agents with a one-command runner in [`examples/agent-templates/`](examples/agent-templates/) ([docs](https://docs.rocketride.ai/examples/agent-templates/)).
 
 <details>
 <summary><strong>Words you'll see, translated</strong></summary>
