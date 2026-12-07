@@ -96,6 +96,11 @@ loop with its own LLM, memory and tools, then returns its answer.
 - The `agent_description` setting is what the parent reads when it decides
   whether to delegate.
 
+For a complete coordinator and specialists pipeline you can run, see
+`support-triage.pipe` in [Agent Templates](/examples/agent-templates): a
+manager agent reads a ticket and hands it to a billing or a technical specialist
+agent.
+
 `agent_rocketride` is the native agent. The `agent_crewai`, `agent_langchain`,
 `agent_deepagent` and `agent_llamaindex` nodes run those frameworks inside a
 pipeline instead.

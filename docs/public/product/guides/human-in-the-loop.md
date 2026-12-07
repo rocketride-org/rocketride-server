@@ -135,6 +135,12 @@ incomplete.
 One agent can also call another as a tool, so a reviewer agent can check a
 writer agent's work; see
 [Handing work to other agents](/concepts/how-agents-run#handing-work-to-other-agents).
+`review-loop.pipe` in [Agent Templates](/examples/agent-templates) is a
+runnable version: an editor agent has a writer agent draft and a reviewer agent
+check the draft, until the reviewer replies ACCEPT or three reviews have run.
+`booking.pipe` there returns a booking record only when the message contains
+`CONFIRMED: yes`. The confirmation has to arrive with the message; the run does
+not pause to ask for it.
 
 ## What is not built in
 
@@ -147,3 +153,4 @@ writer agent's work; see
 
 - [How agents run](/concepts/how-agents-run)
 - [Advanced agents](/guides/advanced-agents)
+- [Agent Templates](/examples/agent-templates)
