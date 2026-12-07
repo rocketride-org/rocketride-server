@@ -1,0 +1,114 @@
+# =============================================================================
+# MIT License
+# Copyright (c) 2026 Aparavi Software AG
+# =============================================================================
+
+"""db_firestore fetches its Firestore connection when the pipeline starts and signs in with its key."""
+
+import importlib
+import json
+import sys
+import types
+from pathlib import Path
+
+import pytest
+from rocketlib.testing.credentials import CredentialRefused, StandInServer
+
+NODE = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'db_firestore'
+
+#: The connection's service account key file, as the stand-in server serves it
+KEY = {'type': 'service_account', 'project_id': 'acme', 'private_key': 'test-key'}  # gitleaks:allow
+
+#: Every Firestore client the start built
+BUILT: list = []
+
+
+class _Client:
+    """Stand-in for ``firestore.Client``: records its arguments and its close."""
+
+    def __init__(self, **kwargs):
+        self.kwargs = kwargs
+        self.project = kwargs.get('project')
+        self._emulator_host = None
+        self.closed = False
+        BUILT.append(self)
+
+    def collections(self):
+        return iter(())
+
+    def close(self):
+        self.closed = True
+
+
+class _View(dict):
+    """A resolved config stand-in: keys read as attributes too, like ConfigView."""
+
+    def __getattr__(self, name):
+        return self[name]
+
+
+@pytest.fixture
+def glb(monkeypatch):
+    """The node's IGlobal module, with the installer, the SDK's client and the key's sign-in stood in."""
+    depends = types.ModuleType('depends')
+    depends.depends = lambda *a, **k: None
+    monkeypatch.setitem(sys.modules, 'depends', depends)
+    module = importlib.import_module('nodes.db_firestore.IGlobal')
+    monkeypatch.setattr(module, 'firestore', types.SimpleNamespace(Client=_Client))
+    monkeypatch.setattr(module, 'debug', lambda *_a: None)
+
+    # google.oauth2.service_account: the key's info becomes the credentials the client is given
+    oauth2 = types.ModuleType('google.oauth2')
+    oauth2.service_account = types.SimpleNamespace(
+        Credentials=types.SimpleNamespace(
+            from_service_account_info=lambda info, scopes: ('signed-in', info, tuple(scopes))
+        )
+    )
+    monkeypatch.setitem(sys.modules, 'google.oauth2', oauth2)
+    BUILT.clear()
+    return module
+
+
+def _node(glb, monkeypatch, server):
+    """The node's IGlobal on the stand-in server, with a project and the default database."""
+    monkeypatch.setattr(glb.IGlobal, 'server', server)
+    monkeypatch.setattr(
+        glb.IGlobal, 'config', property(lambda self: _View(projectId='acme', database='(default)')), raising=False
+    )
+    return glb.IGlobal()
+
+
+def test_the_key_is_fetched_once_and_signs_the_client_in_and_end_global_closes_it(glb, monkeypatch):
+    server = StandInServer({'firestore': {'serviceAccountKey': json.dumps(KEY)}})
+    node = _node(glb, monkeypatch, server)
+
+    node.beginGlobal()
+
+    assert server.fetches == [('firestore', ())], 'one fetch, in beginGlobal'
+    [client] = BUILT
+    assert client.kwargs == {
+        'project': 'acme',
+        'credentials': ('signed-in', KEY, ('https://www.googleapis.com/auth/datastore',)),
+        'database': '(default)',
+    }
+    assert node.client is client
+
+    node.endGlobal()
+    assert client.closed and node.client is None
+
+
+def test_a_refused_fetch_fails_the_start_with_its_code(glb, monkeypatch):
+    server = StandInServer({'firestore': {'serviceAccountKey': json.dumps(KEY)}})
+    server.refuse('firestore', 'not_chosen', 'No connection is chosen for this node')
+
+    with pytest.raises(CredentialRefused) as refused:
+        _node(glb, monkeypatch, server).beginGlobal()
+
+    assert refused.value.code == 'not_chosen'
+    assert BUILT == [], 'no client is built'
+
+
+def test_the_node_imports_nothing_of_the_egress_proxy():
+    for name in ('IGlobal.py', 'IInstance.py', 'IValidator.py'):
+        source = (NODE / name).read_text(encoding='utf-8')
+        assert 'ai.egress' not in source and 'grpc_sdk' not in source, name
