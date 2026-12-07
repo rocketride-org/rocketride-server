@@ -30,8 +30,8 @@ depends(requirements)
 
 import copy
 from typing import Any, Dict, List, Mapping, Optional
+import httpx
 from ai.common.egress_chat import sanitize_provider_message
-from ai.egress.client import PLACEHOLDER_KEY, async_http_client, proxy_refusal
 from ai.web.metrics import metrics
 from rocketlib import debug
 
@@ -47,13 +47,42 @@ LARGE_FILE_TIMEOUT_SECONDS = 600
 #: its own, so the fix is the connection's, and the provider's own words stay in the log.
 KEY_REFUSED = 'LlamaParse: LlamaParse refused the key: check the connection chosen for this node in Agent Connections'
 
-#: The header the egress proxy marks its own refusals with (``ai.egress.client.REFUSED_HEADER``).
-_PROXY_REFUSED_HEADER = 'x-rr-proxy'
+#: Connect, read (idle), write and pool-wait limits of each request's httpx client, in seconds.
+REQUEST_TIMEOUT = httpx.Timeout(connect=10.0, read=300.0, write=300.0, pool=30.0)
+
+#: LlamaParse's API base in each region a ``llamaparse`` connection picks (its ``region`` field; the first is the
+#: default), used when the connection names no custom endpoint.
+REGIONS = {
+    'na': 'https://api.cloud.llamaindex.ai',
+    'eu': 'https://api.cloud.eu.llamaindex.ai',
+}
+
+
+def api_base(fields: Mapping[str, Any]) -> str:
+    """
+    LlamaParse's API base for a connection: its custom endpoint, else its region's.
+
+    Args:
+        fields: The connection's fields (``customEndpoint``, ``region``).
+
+    Returns:
+        The API base.
+
+    Raises:
+        ValueError: The region is not one LlamaParse serves.
+    """
+    custom = str(fields.get('customEndpoint') or '').strip().rstrip('/')
+    if custom:
+        return custom
+    region = str(fields.get('region') or '').strip() or 'na'
+    if region not in REGIONS:
+        raise ValueError(f'LlamaParse has no region {region!r}: check the connection chosen for this node')
+    return REGIONS[region]
 
 
 class LlamaParseRefused(RuntimeError):
     """
-    A parse the egress proxy or LlamaParse refused: the message names why and where to fix it.
+    A parse LlamaParse refused: the message names why and where to fix it.
 
     The SDK swallows a failed request (``ignore_errors``, on by default) and
     hands back no documents, so the node would write its empty-result note as
@@ -78,7 +107,7 @@ class RequestRefused(Exception):
 
 class RefusalWatch:
     """
-    Remembers the first refusal a parse's requests met, the egress proxy's or LlamaParse's of the key, and stops the parse.
+    Remembers the first refusal a parse's requests met, LlamaParse's of the key, and stops the parse.
 
     It is an httpx response hook on the request's own client, so it sees the
     answer before the SDK does anything with it. A refusal raises
@@ -93,7 +122,7 @@ class RefusalWatch:
 
     async def on_response(self, response: Any) -> None:
         """
-        Note a refusal, the proxy's own (any status, its sentence) or a 401/403 from LlamaParse, and stop the parse.
+        Note a refusal, a 401/403 from LlamaParse, and stop the parse.
 
         Args:
             response: The answer, its body not read yet.
@@ -102,20 +131,13 @@ class RefusalWatch:
             RequestRefused: The answer is a refusal; its message is the parse's first refusal.
         """
         # Step 1: an answer that is no refusal goes on to the SDK as it came
-        proxied = response.headers.get(_PROXY_REFUSED_HEADER) == 'refused'
-        if not proxied and response.status_code not in (401, 403):
+        if response.status_code not in (401, 403):
             return
 
         # Step 2: the first refusal is the one that names the cause; a later one
-        # (another segment's request) repeats it. The proxy's sentence is in its
-        # body; read it here, as the SDK has not yet
+        # (another segment's request) repeats it
         if self.message is None:
-            await response.aread()
-            refused = proxy_refusal(response)
-            if refused:
-                self.message = f'LlamaParse request refused by the egress proxy: {refused}'
-            else:
-                self.message = KEY_REFUSED
+            self.message = KEY_REFUSED
 
         # Step 3: stop the parse here: a refused request is refused again if retried
         raise RequestRefused(self.message)
@@ -191,22 +213,22 @@ def refused_values(error: BaseException) -> str:
     return f'the LlamaParse client could not be built ({type(error).__name__})'
 
 
-def llama_parse_args(settings: Mapping[str, Any], credential: Any) -> Dict[str, Any]:
+def llama_parse_args(settings: Mapping[str, Any], apikey: str, base_url: str) -> Dict[str, Any]:
     """
     The ``LlamaParse`` constructor arguments for one call's parse configuration, on the node's connection.
 
-    The base URL is the connection's at the egress proxy and the key is a
-    placeholder the proxy replaces, both passed explicitly so the SDK reads
-    neither ``LLAMA_CLOUD_BASE_URL`` nor ``LLAMA_CLOUD_API_KEY`` (its
-    defaults, parse/base.py ``_get_default_base_url`` and
+    The base URL and the key are the connection's, both passed explicitly so
+    the SDK reads neither ``LLAMA_CLOUD_BASE_URL`` nor ``LLAMA_CLOUD_API_KEY``
+    (its defaults, parse/base.py ``_get_default_base_url`` and
     ``_get_default_api_key``). ``check_for_updates`` is off explicitly (the
-    advanced block may not turn it on): it would call PyPI around the
-    connection (utils.py ``check_for_updates``). The client the requests go
+    advanced block may not turn it on): it would call PyPI
+    (utils.py ``check_for_updates``). The client the requests go
     through is each request's own (``Parser._safe_load_data``).
 
     Args:
         settings: The call's resolved settings; the mode selector decides which leaves are present.
-        credential: The node's connection at the egress proxy (``self.server.credential()``).
+        apikey: The key of the node's LlamaParse connection, fetched by the IGlobal.
+        base_url: LlamaParse's API base for the connection (:func:`api_base`).
 
     Returns:
         The keyword arguments.
@@ -221,8 +243,8 @@ def llama_parse_args(settings: Mapping[str, Any], credential: Any) -> Dict[str, 
     """
     parser_args: Dict[str, Any] = {
         'verbose': False,
-        'api_key': PLACEHOLDER_KEY,
-        'base_url': credential.url,
+        'api_key': apikey,
+        'base_url': base_url,
         'check_for_updates': False,
     }
     if settings.get('configMode') == 'advanced':
@@ -324,28 +346,22 @@ class Parser:
     # Instance variables
     _llama_parse: Any
     _process: Any
-    _credential: Any
 
-    def __init__(self, provider: str, connConfig: Dict[str, Any], llama_parse: Any, process: Any, credential: Any):
+    def __init__(self, provider: str, connConfig: Dict[str, Any], llama_parse: Any, process: Any):
         """
         Initialize the LlamaParse parser with the given provider, connection configuration, and client.
 
         Args:
             provider (str): The node's provider word, for the debug trail.
             connConfig (Dict[str, Any]): The settings of the calls this parser serves (its client's configuration).
-            llama_parse (Any): The ``LlamaParse`` client the IGlobal built for that configuration.
+            llama_parse (Any): The ``LlamaParse`` client the IGlobal built for that configuration (key and base URL).
             process (Any): The IGlobal's ``self.process``, which starts the isolated parse thread and its event loop.
-            credential (Any): The node's connection at the egress proxy (``self.server.credential()``):
-                each request builds the httpx client it sends through from it.
         """
         # The control's client, owned and dropped by the IGlobal
         self._llama_parse = llama_parse
 
         # The IGlobal's process API: each parse's thread and event loop are charged to its request
         self._process = process
-
-        # The connection's URL and label at the proxy; no key is in either
-        self._credential = credential
 
         # Log the provider and the chosen options below, never the raw config
         debug(f'LlamaParse Parser: Provider: {provider}')
@@ -393,8 +409,8 @@ class Parser:
             str: Parsed text content
 
         Raises:
-            LlamaParseRefused: The egress proxy or LlamaParse refused the
-                parse (``KEY_REFUSED``, or the proxy's own sentence). Any other
+            LlamaParseRefused: LlamaParse refused the
+                parse (``KEY_REFUSED``). Any other
                 failure is an empty result, as before.
         """
         debug(f'Starting LlamaParse parsing for file: {file_name or "unknown"}')
@@ -650,9 +666,8 @@ class Parser:
         Safely call LlamaParse load_data with proper event loop management.
 
         Uses a completely isolated thread to avoid event loop conflicts. The
-        request sends through an httpx client of its own on the node's
-        connection (``ai.egress.client.async_http_client``: the proxy's label
-        and engine token, no environment proxy), built for the thread's event
+        request sends through an httpx client of its own,
+        built for the thread's event
         loop and closed on it: a pooled connection must never outlive the loop
         it was opened on.
 
@@ -665,7 +680,7 @@ class Parser:
             Parsed document result.
 
         Raises:
-            LlamaParseRefused: The egress proxy or LlamaParse refused one of the
+            LlamaParseRefused: LlamaParse refused one of the
                 parse's requests, whatever else came back.
         """
         # The isolation's tools: its own event loop and the queues it answers on
@@ -696,7 +711,7 @@ class Parser:
 
                 # This request's httpx client on the connection, watching for a refusal
                 watch = RefusalWatch()
-                http = async_http_client(self._credential, event_hooks={'response': [watch.on_response]})
+                http = httpx.AsyncClient(timeout=REQUEST_TIMEOUT, event_hooks={'response': [watch.on_response]})
 
                 def load(client):
                     """
