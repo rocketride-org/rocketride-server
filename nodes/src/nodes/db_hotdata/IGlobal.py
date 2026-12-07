@@ -117,14 +117,11 @@ class IGlobal(IGlobalBase):
         )
 
         # Step 4: the name a caller's scratch database of this configuration is
-        # kept under: a digest of the connection, by its stable id (R377: the
-        # same across its edits and key rotations, another for another
-        # connection, no secret), and the lifetime, as the key and workspace
-        # kept it apart before. A server that names no connection gives '':
-        # then exactly the lifetime-only key, and a saved database Hotdata says
-        # is gone is replaced on use (IInstance._on_database)
-        connection = creds.connection
-        shape = ['hotdata', connection, self.ttl] if connection else ['hotdata', self.ttl]
+        # kept under: the key, the workspace, the API and the lifetime, hashed
+        # so no key appears in the caller's state. A saved database Hotdata
+        # says is gone is replaced on use (IInstance._on_database)
+        api_url = (fields.get('customEndpoint') or DEFAULT_BASE_URL).rstrip('/')
+        shape = [fields['apikey'].strip(), fields['workspace'].strip(), api_url, self.ttl]
         self.area = hashlib.sha256(json.dumps(shape).encode('utf-8')).hexdigest()[:16]
 
     def attached_database(self) -> Dict[str, Any]:

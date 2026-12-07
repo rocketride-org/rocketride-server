@@ -85,9 +85,7 @@ def _iglobal(gcs, monkeypatch, server):
 
 
 def _server():
-    return StandInServer(
-        {'google_storage': {'serviceAccountKey': json.dumps(KEY)}}, targets={'google_storage': BUCKETS}
-    )
+    return StandInServer({'google_storage': {'serviceAccountKey': json.dumps(KEY), 'scopes': list(BUCKETS)}})
 
 
 def test_the_key_is_fetched_once_and_the_client_closed_at_the_end(gcs, monkeypatch):

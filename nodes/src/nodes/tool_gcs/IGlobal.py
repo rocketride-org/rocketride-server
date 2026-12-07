@@ -103,7 +103,7 @@ class IGlobal(IGlobalBase):
         from google.oauth2 import service_account
 
         creds = self.server.credentials('google_storage')
-        self.buckets = tuple(creds.targets)
+        self.buckets = tuple(creds.fields.get('scopes') or ())
         credentials = service_account.Credentials.from_service_account_info(
             json.loads(creds.fields['serviceAccountKey']), scopes=_GCS_SCOPES
         )

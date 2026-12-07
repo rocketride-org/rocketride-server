@@ -427,12 +427,15 @@ def test_an_elastic_cloud_type_opens_its_store_on_the_nodes_connection(monkeypat
 
 def test_the_cloud_client_is_built_from_the_connections_url_and_key():
     """The URL is the host it sends to, and the key rides as Elastic Cloud takes it: Authorization ApiKey."""
-    from rocketlib.testing.credentials import Credentials
+    from rocketlib.testing.credentials import Credential
 
     from nodes.store_elasticsearch.elasticsearch_store import connection_client
 
-    creds = Credentials(
-        'elasticsearch', {'url': 'https://my-deployment.es.eu-west-1.aws.found.io:9243/', 'apikey': 'the-key'}
+    creds = Credential(
+        {
+            'type': 'elasticsearch',
+            'fields': {'url': 'https://my-deployment.es.eu-west-1.aws.found.io:9243/', 'apikey': 'the-key'},
+        }
     )
     with pytest.MonkeyPatch.context() as monkeypatch:
         built = MagicMock(name='Elasticsearch')
