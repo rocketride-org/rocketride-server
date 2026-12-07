@@ -42,8 +42,6 @@ from collections.abc import Mapping
 from enum import IntEnum
 from typing import NamedTuple
 
-from rocketlib import warning
-
 
 class OnConflict(IntEnum):
     """What to do when the sink's target path is already taken.
@@ -74,7 +72,7 @@ class CallPolicy(NamedTuple):
 
 
 def build_path_patterns(cfg: Mapping) -> list[re.Pattern]:
-    """Compile the repeated ``whitelistPattern`` rows into regexes; an invalid one is skipped with a warning."""
+    """Compile the repeated ``whitelistPattern`` rows into regexes; an invalid one raises ``ValueError``."""
     patterns: list[re.Pattern] = []
     for row in cfg.get('pathWhitelist') or []:
         if not hasattr(row, 'get'):
@@ -84,7 +82,8 @@ def build_path_patterns(cfg: Mapping) -> list[re.Pattern]:
             try:
                 patterns.append(re.compile(pat_str))
             except re.error as e:
-                warning(f'tool_filesystem: invalid path whitelist regex {pat_str!r}: {e}')
+                # Fail closed: dropping the row could leave no pattern, which allows every path
+                raise ValueError(f'tool_filesystem: invalid path whitelist regex {pat_str!r}: {e}') from e
 
     return patterns
 

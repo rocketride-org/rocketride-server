@@ -94,8 +94,8 @@ caller shares.
 operation must match at least one pattern. Patterns use `re.search` semantics — a
 partial match anywhere in the path is enough, so a pattern like `secret` also matches
 `notsecret/file.txt`. Anchor with `^` and `$` for a full-path match (e.g. `^docs/.*$`).
-Invalid regexes are skipped with a logged warning. An empty `path` on `list_directory`
-means the folder root and bypasses the whitelist check (an empty string can't match a
+An invalid regex fails every call and is reported when the configuration is saved.
+An empty `path` on `list_directory` means the folder root and bypasses the whitelist check (an empty string can't match a
 non-trivial regex). To keep an agent away from the files other nodes keep in the
 folder, give it a folder of its own, such as `^work/`.
 
