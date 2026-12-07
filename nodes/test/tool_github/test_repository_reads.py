@@ -570,6 +570,24 @@ def test_tree_ref_is_stripped_and_url_encoded_and_the_result_is_the_envelope(nod
     assert TOKEN not in json.dumps(result)
 
 
+def test_tree_ref_with_a_percent_is_resolved_to_its_commit_and_read_by_that_sha(node):
+    """``%2e%2e`` in a branch name is text, not a traversal: the ref goes in a query, the tree is read by SHA."""
+    inst, request, _ = node
+    sha = 'a' * 40
+    request.side_effect = [
+        response([{'sha': sha}]),
+        tree([{'path': 'README.md', 'type': 'blob', 'size': 20, 'sha': 'blob-sha'}], sha=sha),
+    ]
+    result = inst.repo_tree({'ref': 'feature/%2e%2e/x'})
+
+    lookup, read = request.call_args_list
+    assert lookup.args[1].endswith('/repos/owner/repo/commits')
+    assert lookup.kwargs['params'] == {'sha': 'feature/%2e%2e/x', 'per_page': '1'}
+    assert read.args[1].endswith(f'/git/trees/{sha}')
+    assert result['data']['sha'] == sha
+    assert [entry['path'] for entry in result['data']['tree']] == ['README.md']
+
+
 def test_tree_truncation_is_explicit_without_walk(node):
     inst, request, _ = node
     request.return_value = tree([{'path': 'kept', 'type': 'blob'}], truncated=True)
