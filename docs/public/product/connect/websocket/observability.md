@@ -111,7 +111,7 @@ run. When you start the pipeline (`use()` / `execute`), pass:
 | ---------------- | --------------------------------- |
 | `none` (default) | No flow traces                    |
 | `metadata`       | Component / lane structure only   |
-| `summary`        | Lane writes and final results     |
+| `summary`        | Structure plus the final answers  |
 | `full`           | Every lane write and invoke call  |
 
 `summary` is the practical default: inputs and outputs without per-call noise.
