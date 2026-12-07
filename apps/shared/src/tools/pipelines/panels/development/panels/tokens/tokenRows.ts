@@ -162,10 +162,11 @@ export function usageRows(usage: Record<string, number> | undefined): UsageRow[]
  *
  * @param label - The row's label.
  * @returns The label with a zero-width space after each `:`, `/`, `.`, `-`, `_` and `@`, and every 24
- *   characters of a run that has none (an id with no separator at all).
+ *   characters of a run that has none (an id with no separator at all). Characters are code points (the
+ *   `u` flag), so a break never falls inside a surrogate pair.
  */
 export function breakableLabel(label: string): string {
 	return label
-		.replace(/([:/.\-_@])/g, '$1\u200b')
-		.replace(/([^:/.\-_@\s\u200b]{24})(?=[^:/.\-_@\s\u200b])/g, '$1\u200b');
+		.replace(/([:/.\-_@])/gu, '$1\u200b')
+		.replace(/([^:/.\-_@\s\u200b]{24})(?=[^:/.\-_@\s\u200b])/gu, '$1\u200b');
 }
