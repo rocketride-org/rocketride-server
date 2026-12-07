@@ -69,12 +69,12 @@
 	"test": {
 		//
 		// The connection the test adds to the keyring and chooses for the
-		// node (the node's config names none): its fields and secret fields,
-		// as rrext_credentials create takes them
+		// node: the fields of the node's connection form, as
+		// rrext_credentials create takes them
 		//
 		"connection": {
-			// No key: the local test Qdrant takes none, and the connection sends none
-			"fields": { "url": "http://localhost:6333", "scopes": ["ROCKETRIDE"] }
+			// No key: the local test Qdrant takes none, and the node sends none
+			"fields": { "url": "http://localhost:6333" }
 		},
 		"cases": [
 			{
@@ -132,6 +132,30 @@
 	//     (see services.common.*.json) from "properties" via "use".
 	//
 	"propertyDefinitions": {
+		"qdrant.url": {
+			"type": "string",
+			"title": "URL",
+			"description": "Where your Qdrant answers REST, such as https://my-cluster.eu-central.aws.cloud.qdrant.io:6333. A URL with no port is reached on 6333.",
+			"format": "url",
+			"required": true
+		},
+		"qdrant.apikey": {
+			"base": "vector.apikey",
+			"description": "The cluster's database API key (Qdrant Cloud, or a server with an api_key set). Leave it empty for a Qdrant that takes no key: the node then sends none."
+		},
+		"qdrant.scopes": {
+			"type": "array",
+			"title": "Collections",
+			"description": "The collections this connection may reach. With none listed it reaches none.",
+			"item": { "name": "collection", "type": "string", "title": "Collection" },
+			"default": []
+		},
+		"qdrant.caCertificate": {
+			"type": "string",
+			"title": "CA certificate (optional)",
+			"description": "The PEM certificate of the CA that issued your Qdrant's own certificate, for a server behind a private CA or with a self-signed certificate. It is trusted beside the usual trusted roots, never instead of them. At most 64 KB.",
+			"format": "textarea"
+		},
 		"qdrant.serverName": {
 			"type": "string",
 			"title": "Tool Server Name",
@@ -149,19 +173,12 @@
 	"properties": [{ "base": "vector.score", "param": true }, { "base": "vector.collection", "param": true, "tool": false }, "qdrant.serverName"],
 	//
 	// Optional:
-	//     The connection this node reaches Qdrant with: a keyring connection
-	//     of the shared "qdrant" type (core/services.credentials.json), which
-	//     holds the server's URL, its API key (if it takes one) and the
-	//     collections it may reach. The node's config names none: each level
-	//     (a person, a team, the workspace) chooses one for the node. The
-	//     collection is chosen per call, as before the connection existed
-	//     (a parameter, never a tool argument): the node is granted every
-	//     collection its connection lists, and the proxy refuses a request
-	//     for any other.
+	//     The fields of this node's own Qdrant connection, defined above;
+	//     beginGlobal reads them with self.server.credentials('qdrant')
 	//
 	"credentials": {
 		"type": "qdrant",
-		"scopes": [{ "field": "collection", "perCall": true }]
+		"properties": ["qdrant.url", "qdrant.apikey", "qdrant.scopes", "qdrant.caCertificate"]
 	},
 	"legacy": {
 		"selector": "profile",
