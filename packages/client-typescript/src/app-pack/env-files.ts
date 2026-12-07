@@ -32,8 +32,38 @@
  * deploy door (`ai.account.file_store.is_env_file`).
  */
 
-/** Trailing dots and spaces, which a Windows store drops when it opens a name (`.env ` and `.env.` open `.env`). */
-const WINDOWS_TRAILING = /[. ]+$/;
+/**
+ * The whitespace a segment is read without, at either end: JavaScript's `\s` and Python's `str.isspace()`
+ * together, spelled out so every copy of this test reads the same characters.
+ */
+const SPACE = ' \\t\\n\\v\\f\\r\\u001c-\\u001f\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff';
+
+/** Leading whitespace. */
+const LEADING = new RegExp(`^[${SPACE}]+`);
+
+/** Trailing dots and whitespace, which a Windows store drops when it opens a name (`.env ` and `.env.` open `.env`). */
+const TRAILING = new RegExp(`[.${SPACE}]+$`);
+
+/** An NTFS stream suffix, from the first colon on, line breaks included: `.env::$DATA` and `.env:x` open (a stream of) `.env` (R464). */
+const NTFS_STREAM = /:[\s\S]*$/;
+
+/**
+ * An 8.3 short name, by which a Windows store also opens a long name: a stem (which may hold a `~`), `~` and
+ * a number, and an extension of at most three characters (`ENV~1` for `.env`, `ENV~1.LOC` for `.env.local`,
+ * `ENV~~1` for `.env~`) (R464).
+ */
+const SHORT_NAME = /^([^.]{1,7})~\d+(?:\.([^.]{1,3}))?$/;
+
+/**
+ * Short-name stems only an env file's long name gives: `ENV…` (`.env`, `.env.local`, `.env-prod`,
+ * `.env.local.bak` as `ENVLOC~1.BAK`) and `FLASKE…` (`.flaskenv`), and the hashed form a store falls back to
+ * after `~4`, which keeps the first two letters (`EN3F2A~1`).
+ */
+const ENV_SHORT_STEM = /^(?:env|flaske|(?:en|fl)[0-9a-f]{4}$)/;
+
+/** Short-name stems of the credentials files: `NETRC~1` (`.netrc`), and `DEV~1.VAR` (`.dev.vars`) with its extension. */
+const NETRC_SHORT_STEM = /^(?:netrc|ne[0-9a-f]{4}$)/;
+const DEV_VARS_SHORT_STEM = /^(?:dev|de[0-9a-f]{4})$/;
 
 /** Name prefixes that make a file a `.env` file (`.env.local`, `.env-production`, `.env_local`, `.env~`). */
 const ENV_FILE_PREFIXES = ['.env.', '.env-', '.env_', '.env~'] as const;
@@ -50,18 +80,28 @@ const ENV_FILE_TEMPLATES = new Set(['.env.example', '.env.sample', '.env.templat
 /**
  * Whether a path is a `.env` file, or lies inside a folder named `.env`.
  *
- * The path is split on `/` or `\`; each segment is read without its trailing
- * dots and spaces, in any case. The name matches when it is `.env`, `.envrc`
- * or `.flaskenv`, starts with `.env.`, `.env-`, `.env_` or `.env~`, or ends
- * with `.env` (`prod.env`); any folder segment named `.env` matches the whole
- * path. The secret-free templates `.env.example`, `.env.sample` and
- * `.env.template` are not env files (outside a `.env` folder). `.environment`,
- * `.envoy.yaml` and `environment.ts` are not env files either.
+ * The path is split on `/` or `\`; each segment is read twice, in any case
+ * and without leading whitespace or trailing dots and whitespace: as written
+ * (a POSIX store, where a colon is an ordinary character) and without an NTFS
+ * stream suffix (`.env::$DATA`, `.env:x`); it matches when either reading
+ * does. The name matches when it is
+ * `.env`, `.envrc` or `.flaskenv`, starts with `.env.`, `.env-`, `.env_` or
+ * `.env~`, ends with `.env` (`prod.env`), or is an 8.3 short name whose stem
+ * only such a name gives (`ENV~1`, `ENV~1.LOC`, `FLASKE~1`); any folder
+ * segment named `.env`, or with such a short name, matches the whole path.
+ * The secret-free templates `.env.example`, `.env.sample` and `.env.template`
+ * are not env files (outside a `.env` folder). `.environment`, `.envoy.yaml`
+ * and `environment.ts` are not env files either; a short name is refused even
+ * when its long name may be harmless (`ENVIRO~1.TS`), since the long name
+ * always works.
  *
  * The credentials files `.dev.vars` and `.netrc` are refused too (exact
- * names, R469; `isCredentialsFile` words their refusal). A token-free `.npmrc`
- * is legitimate registry config and is not refused by name; a token-bearing
- * one is a follow-up content check.
+ * names or their short names `NETRC~1` and `DEV~1.VAR`, R469;
+ * `isCredentialsFile` words their refusal). A token-free `.npmrc` is
+ * legitimate registry config and is not refused by name; a token-bearing one
+ * is a follow-up content check. The cases are pinned in
+ * `testdata/contracts/env_file_cases.json`, shared with the Python SDK, the
+ * server and the agent's predicate.
  *
  * @param path - A file path, relative or absolute, with `/` or `\` separators.
  * @returns True when the path is a `.env` file, a credentials file, or lies under a `.env` folder.
@@ -70,34 +110,79 @@ export function isEnvFile(path: string): boolean {
 	const segments = pathSegments(path);
 	const name = segments.pop();
 	if (name === undefined) return false;
-	if (segments.includes('.env') || CREDENTIALS_FILE_NAMES.has(name)) return true;
+	if (segments.some((folder) => folder.some((read) => read === '.env' || isEnvShortName(read))) || name.some(isCredentialsName)) return true;
+	return name.some(isEnvName);
+}
+
+/**
+ * Whether one reading of a name (see pathSegments) is an env file's name.
+ *
+ * @param name - The reading.
+ * @returns True for `.env`, `.env.local`, `prod.env`, `env~1.loc` and the like; false for the templates.
+ */
+function isEnvName(name: string): boolean {
 	if (ENV_FILE_TEMPLATES.has(name)) return false;
-	return ENV_FILE_NAMES.has(name) || ENV_FILE_PREFIXES.some((prefix) => name.startsWith(prefix)) || name.endsWith('.env');
+	return ENV_FILE_NAMES.has(name) || ENV_FILE_PREFIXES.some((prefix) => name.startsWith(prefix)) || name.endsWith('.env') || isEnvShortName(name);
 }
 
 /**
  * Whether a path's file name is `.dev.vars` or `.netrc`, a credentials file no
  * upload carries (R469).
  *
- * Exact names, read as `isEnvFile` reads them (any case, trailing dots and
- * spaces dropped). `isEnvFile` refuses these too; this test only picks the
- * wording, since neither is a `.env` file. A token-free `.npmrc` is legitimate
- * registry config and is not refused by name.
+ * Exact names or their 8.3 short names, read as `isEnvFile` reads them (any
+ * case, either reading of the name, without leading whitespace or trailing dots and whitespace). `isEnvFile`
+ * refuses these too; this test only picks the wording, since neither is a
+ * `.env` file. A token-free `.npmrc` is legitimate registry config and is not
+ * refused by name.
  *
  * @param path - A file path, relative or absolute, with `/` or `\` separators.
  * @returns True when the file name is a credentials file name.
  */
 export function isCredentialsFile(path: string): boolean {
 	const name = pathSegments(path).pop();
-	return name !== undefined && CREDENTIALS_FILE_NAMES.has(name);
+	return name !== undefined && name.some(isCredentialsName);
 }
 
-/** A path's segments, split on `/` or `\`, each without trailing dots and spaces, lowercased, empties dropped. */
-function pathSegments(path: string): string[] {
+/**
+ * A path's segments, split on `/` or `\`, each as the readings a store may make of it, empties dropped.
+ * Each reading is lowercased and without leading whitespace or trailing dots and whitespace: the segment as
+ * written (a POSIX store, where a colon is an ordinary character: `db:prod.env` is a file named so), and the
+ * segment without an NTFS stream suffix (a Windows store: `.env::$DATA` opens `.env`). A segment is the file
+ * the test looks for when either reading is.
+ */
+function pathSegments(path: string): string[][] {
+	const clean = (s: string): string => s.replace(LEADING, '').replace(TRAILING, '').toLowerCase();
 	return path
 		.split(/[\\/]/)
-		.map((segment) => segment.replace(WINDOWS_TRAILING, '').toLowerCase())
-		.filter((segment) => segment.length > 0);
+		.map((segment) => {
+			const read = [clean(segment), clean(segment.replace(NTFS_STREAM, ''))].filter((s) => s.length > 0);
+			return read.length === 2 && read[0] === read[1] ? [read[0]] : read;
+		})
+		.filter((read) => read.length > 0);
+}
+
+/**
+ * Whether a segment (already read by pathSegments) is an 8.3 short name only an env file's long name gives.
+ *
+ * @param segment - One path segment.
+ * @returns True for `env~1`, `env~1.loc`, `flaske~1`, `en3f2a~1` and the like.
+ */
+function isEnvShortName(segment: string): boolean {
+	const short = SHORT_NAME.exec(segment);
+	return short !== null && ENV_SHORT_STEM.test(short[1]);
+}
+
+/**
+ * Whether a file name (already read by pathSegments) is `.dev.vars` or `.netrc`, or one of their 8.3 short names.
+ *
+ * @param name - The last path segment.
+ * @returns True for `.netrc`, `.dev.vars`, `netrc~1`, `dev~1.var` and the like.
+ */
+function isCredentialsName(name: string): boolean {
+	if (CREDENTIALS_FILE_NAMES.has(name)) return true;
+	const short = SHORT_NAME.exec(name);
+	if (short === null) return false;
+	return NETRC_SHORT_STEM.test(short[1]) ? short[2] === undefined : DEV_VARS_SHORT_STEM.test(short[1]) && short[2] === 'var';
 }
 
 /**

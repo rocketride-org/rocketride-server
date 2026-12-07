@@ -42,6 +42,7 @@ import io
 import json
 import re
 import zipfile
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -681,6 +682,27 @@ def test_is_env_file_allows_the_templates_and_lookalikes(path):
     from ai.account.file_store import is_env_file
 
     assert is_env_file(path) is False
+
+
+# The one table every env-file predicate is tested against (both SDK packers, the agent's predicate and this
+# door), so the copies cannot drift: NTFS stream suffixes and 8.3 short names included (R464)
+_ENV_FILE_CASES = json.loads(
+    (Path(__file__).resolve().parents[5] / 'testdata' / 'contracts' / 'env_file_cases.json').read_text(encoding='utf-8')
+)['cases']
+
+
+def test_the_shared_env_file_table_is_read():
+    """The table loads and is not trimmed to nothing."""
+    assert len(_ENV_FILE_CASES) > 50
+
+
+@pytest.mark.parametrize('case', _ENV_FILE_CASES, ids=lambda case: repr(case['path']))
+def test_is_env_file_answers_the_shared_table(case):
+    """is_env_file and is_credentials_file give the table's answer for every path (R464)."""
+    from ai.account.file_store import is_credentials_file, is_env_file
+
+    assert is_env_file(case['path']) is case['refused']
+    assert is_credentials_file(case['path']) is case['credentials']
 
 
 @pytest.mark.parametrize('entry', ['apps/brandy-ui/.Dev.Vars ', '.netrc.', '.netrc'])
