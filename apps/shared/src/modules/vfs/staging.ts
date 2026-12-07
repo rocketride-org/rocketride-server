@@ -408,9 +408,11 @@ export class StagingStore implements IStagingStore {
 	 * (R450): 'current'; 'changed' when another writer changed or deleted it
 	 * (proven); 'unknown' when it could not be told (no answer in time, or a
 	 * read error that does not prove the manifest absent). The time limit runs
-	 * from the call, so a write still in the queue cannot delay the answer;
-	 * the queue moves on at the answer or the deadline, so a read the server
-	 * never answers cannot hold later saves.
+	 * from the call, so a write still in the queue cannot delay the answer.
+	 * The queue keeps every save behind the writes ahead of the check, and
+	 * waits for the check itself at most the time limit after it starts, so a
+	 * read the server never answers cannot hold later saves, and a save never
+	 * overtakes a persist in progress.
 	 *
 	 * @param timeoutMs - The longest wait for the answer.
 	 * @returns The answer.
@@ -434,10 +436,21 @@ export class StagingStore implements IStagingStore {
 		const limit = new Promise<StagingCurrentness>((resolve) => {
 			timer = setTimeout(() => resolve('unknown'), timeoutMs);
 		});
-		const answer = Promise.race([this.chain.then(check), limit]).finally(() => clearTimeout(timer));
-		this.chain = answer.then(
-			() => undefined,
-			() => undefined
+		const before = this.chain;
+		const checked = before.then(check);
+		const answer = Promise.race([checked, limit]).finally(() => clearTimeout(timer));
+		// step: the queue still waits for every write ahead of the check (a later save never overtakes a
+		// persist in progress); only the check itself stops holding it, once it has had its time limit
+		let queueTimer: ReturnType<typeof setTimeout> | undefined;
+		const checkGivenUp = before.then(
+			() =>
+				new Promise<void>((resolve) => {
+					queueTimer = setTimeout(resolve, timeoutMs);
+				})
+		);
+		this.chain = Promise.race([checked, checkGivenUp]).then(
+			() => clearTimeout(queueTimer),
+			() => clearTimeout(queueTimer)
 		);
 		return answer;
 	}

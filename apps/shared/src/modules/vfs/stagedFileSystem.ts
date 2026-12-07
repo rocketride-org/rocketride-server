@@ -159,10 +159,6 @@ export interface IStagingStore {
 	persist(layers: readonly Layer[]): Promise<void>;
 	/** Deletes the entire staging tree (nothing left to persist). */
 	sweep(): Promise<void>;
-	/** Whether the store can vouch for the stored state it last saw (R450); absent counts as verified. */
-	isVerified?(): boolean;
-	/** Checks, in the store's turn, that an unverified store's stored state has not moved on, before layers are dropped for a delete (R450). */
-	verify?(): Promise<void>;
 	/**
 	 * Best-effort removal of unreferenced blobs. The store derives the
 	 * referenced set by scanning its own manifest (content hashes are
@@ -1526,10 +1522,8 @@ export class StagedFileSystem implements IWorkspaceFileSystem, WorkspaceFs {
 	 */
 	discard(path?: string): Promise<void> {
 		if (path !== undefined) return this.discardPath(path);
-		// step: an unverified store (R450) checks first that the stored changes are still the ones it
-		// saw, so a refusal (another tab wrote newer ones) keeps every layer here and deletes nothing
-		const staging = this.staging;
-		if (staging?.verify && staging.isVerified && !staging.isVerified()) return staging.verify().then(() => this.discardAll());
+		// step: the discard takes its turn now, so a write called after it is never dropped by it; an
+		// unverified store (R450) checks inside the turn, and a refusal puts every layer back
 		return this.discardAll();
 	}
 
@@ -1549,13 +1543,21 @@ export class StagedFileSystem implements IWorkspaceFileSystem, WorkspaceFs {
 				return {
 					dropped: this.entriesOf(dropped),
 					settle: async () => {
-						if (this.layerStack.length === 0 && this.staging) {
-							await this.staging.sweep();
-							this.notify();
-							this.announceDropped(dropped);
-							return;
+						try {
+							if (this.layerStack.length === 0 && this.staging) {
+								await this.staging.sweep();
+								this.notify();
+								this.announceDropped(dropped);
+								return;
+							}
+							await this.settleDropped(dropped);
+						} catch (err) {
+							// step: an unverified store refused the sweep or the save (R450: another tab
+							// stored newer pending changes). The dropped layers come back, below any layer
+							// a later write added meanwhile, and nothing was deleted
+							if (err instanceof Error && err.name === 'StagingConflictError') this.restoreDropped(dropped);
+							throw err;
 						}
-						await this.settleDropped(dropped);
 					},
 				};
 			},
@@ -1565,6 +1567,21 @@ export class StagedFileSystem implements IWorkspaceFileSystem, WorkspaceFs {
 		const off = () => this.waiting(sweep, false);
 		void run.then(off, off);
 		return run;
+	}
+
+	/**
+	 * Puts back layers a discard dropped when the store refused to delete or save (R450): above the
+	 * committed history and below any pending layer a later write added meanwhile.
+	 *
+	 * @param dropped - The layers the discard removed.
+	 */
+	private restoreDropped(dropped: readonly Layer[]): void {
+		const committed = this.layerStack.filter((l) => l.committed);
+		const later = this.layerStack.filter((l) => !l.committed);
+		this.layerStack = [...committed, ...dropped, ...later];
+		this.shape += 1;
+		this.effectiveCache.clear();
+		this.notify();
 	}
 
 	/**

@@ -28,7 +28,7 @@ import { StagingConflictError, StagingStore } from 'shared/modules/vfs/staging';
 import { createDocs, destroyDocs } from '../../../docs';
 import { fileDocument } from '../fileDocument';
 import { openWorkspaceFile } from './openWorkspaceFile';
-import { createWorkspace, documentsBinding, isWritable, STAGING_CHECK_TIMEOUT_MS, stagingScopeKey } from './workspace';
+import { createWorkspace, documentsBinding, isWritable, STAGING_CHECK_TIMEOUT_MS, stagingScopeKey, toScopedStorePath } from './workspace';
 import type { Workspace, WorkspaceScope } from './workspace';
 import type { Layer } from 'shared/modules/vfs/stagedFileSystem';
 
@@ -167,6 +167,7 @@ function flakyStore(): {
 	hangWrites: (on: boolean) => void;
 	manifestReads: () => number;
 	manifestWrites: () => number;
+	manifestWriteAttempts: () => number;
 } {
 	const base = storeClient() as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
 	// 'hang' stops answering manifest reads; 'hang-all' also directory listings
@@ -174,6 +175,7 @@ function flakyStore(): {
 	let writesHang = false;
 	let reads = 0;
 	let writes = 0;
+	let attempts = 0;
 	const client = {
 		...base,
 		fsReadJson: async (path: string) => {
@@ -190,13 +192,21 @@ function flakyStore(): {
 		},
 		fsWriteJson: async (path: string, value: unknown) => {
 			if (path.endsWith('manifest.json')) {
+				attempts += 1;
 				if (writesHang) return new Promise(() => {});
 				writes += 1;
 			}
 			return base.fsWriteJson(path, value);
 		},
 	};
-	return { client: client as unknown as RocketRideClient, set: (next) => void (mode = next), hangWrites: (on) => void (writesHang = on), manifestReads: () => reads, manifestWrites: () => writes };
+	return {
+		client: client as unknown as RocketRideClient,
+		set: (next) => void (mode = next),
+		hangWrites: (on) => void (writesHang = on),
+		manifestReads: () => reads,
+		manifestWrites: () => writes,
+		manifestWriteAttempts: () => attempts,
+	};
 }
 
 /** One staged layer writing `content` to `path`. */
@@ -347,6 +357,59 @@ test('discard on an unverified store whose stored changes another tab replaced r
 	const result = await ws.policy.commitAll();
 	assert.equal(result.conflicts.length, 0);
 	assert.deepEqual((await new StagingStore('test.app', stagingScopeKey(scope)).load())?.map((l) => l.id), ['other']);
+});
+
+test('a check that times out behind a persist in progress stops waiting, but a later save still waits for that persist: it never overtakes it (R450)', async (t) => {
+	const store = flakyStore();
+	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => store.client);
+	const staging = new StagingStore('test.app', 'r450-order');
+	await staging.load();
+	store.hangWrites(true);
+	void staging.persist([layer('first', 'a.ts', 'one')]).catch(() => undefined);
+	assert.equal(await staging.checkCurrent(100), 'unknown', 'the check stops waiting at its limit');
+	const attempts = store.manifestWriteAttempts();
+	void staging.persist([layer('second', 'a.ts', 'two')]).catch(() => undefined);
+	await new Promise((resolve) => setTimeout(resolve, 400));
+	assert.equal(store.manifestWriteAttempts(), attempts, 'the later save has not started: the first persist is still in progress');
+});
+
+test('discard takes its place in the order when it is called: on an unverified store a write called right after it survives, and a refusal puts every layer back (R450)', async (t) => {
+	const store = flakyStore();
+	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => store.client);
+	const scope: WorkspaceScope = { kind: 'team', teamId: 'r450-order-discard' };
+	const switchTo = (to: WorkspaceScope) => createWorkspace({ hostAppId: 'test.app', autoCommit: false, scope: to });
+	await (await switchTo(scope)).view.write('apps/demo/early.ts', 'early');
+	await switchTo({ kind: 'team', teamId: 'r450-order-discard-away' });
+	store.set('fail');
+	const ws = await switchTo(scope);
+	store.set('ok');
+
+	// step: nothing else wrote the stored changes: the discard goes through, the write called after it stays
+	const discarded = ws.view.discard();
+	const written = ws.view.write('apps/demo/late.ts', 'late');
+	await discarded;
+	await written;
+	assert.equal(ws.view.changedPaths().has('apps/demo/early.ts'), false, 'the discard took what was there before it');
+	assert.equal(ws.view.changedPaths().has('apps/demo/late.ts'), true, 'the write called after it survives');
+});
+
+test('after a switch whose check could not tell, the re-walk that completes later drops the contents cached before the switch: the next read takes the server copy (R450)', async (t) => {
+	const store = flakyStore();
+	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => store.client);
+	const A: WorkspaceScope = { kind: 'team', teamId: 'r450-stale-a' };
+	const switchTo = (to: WorkspaceScope) => createWorkspace({ hostAppId: 'test.app', autoCommit: false, scope: to });
+	const PATH = 'apps/demo/c.ts';
+	await store.client.fsWriteString(toScopedStorePath('.projects/.appdev/demo/c.ts', A), 'before');
+	const a = await switchTo(A);
+	assert.equal(await a.view.read(PATH), 'before', 'cached');
+	await switchTo({ kind: 'team', teamId: 'r450-stale-b' });
+	// step: a teammate changes the file while this workspace is away; the manifest read does not answer
+	await store.client.fsWriteString(toScopedStorePath('.projects/.appdev/demo/c.ts', A), 'after');
+	store.set('hang');
+	const back = await switchTo(A);
+	store.set('ok');
+	await new Promise((resolve) => setTimeout(resolve, 50));
+	assert.equal(await back.view.read(PATH), 'after', 'the server copy, not the one cached before the switch');
 });
 
 test("first boot with the server unreachable fails the workspace (the host's error state), never opens an empty one that then writes over the pending changes (R450)", async (t) => {

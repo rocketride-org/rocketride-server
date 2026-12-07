@@ -610,23 +610,24 @@ async function stashForScopeSwitch(outgoing: Workspace): Promise<void> {
  */
 async function reopenWorkspace(kept: Workspace, autoCommit: boolean, walkLimitMs?: number): Promise<Workspace> {
 	const view = kept.view;
-	const walk = (): Promise<void> =>
-		view.refresh().catch((err) => {
-			console.log('[workspace] scope switch: re-walking the tree failed:', err);
-		});
+	const failed = (err: unknown): void => {
+		console.log('[workspace] scope switch: re-walking the tree failed:', err);
+	};
 	if (walkLimitMs === undefined) {
 		view.invalidate();
-		await walk();
+		await view.refresh().catch(failed);
 	} else {
 		// step: the server was not answering (R450): the switch waits for the re-walk only up to the
 		// limit. Until a fresh listing lands, the tree is the one this workspace had (refresh swaps it
-		// in whole) and cached contents are kept, not cleared; the walk goes on and adopts the fresh
-		// tree when it completes
+		// in whole) and cached contents are kept, not cleared. When the walk completes it adopts the
+		// fresh tree and the kept contents are cleared, so the next read of each file takes the
+		// server's copy instead of one cached before the switch
+		const walked = view.refresh().then(() => view.invalidate(), failed);
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		const limit = new Promise<void>((resolve) => {
 			timer = setTimeout(resolve, walkLimitMs);
 		});
-		await Promise.race([walk(), limit]).finally(() => clearTimeout(timer));
+		await Promise.race([walked, limit]).finally(() => clearTimeout(timer));
 	}
 	const pendingBlocksAuto = autoCommit && view.hasPendingChanges();
 	const effectiveAuto = autoCommit && !pendingBlocksAuto;
