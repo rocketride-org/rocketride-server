@@ -153,8 +153,9 @@ def _definition(service: str) -> Dict[str, Any]:
 @pytest.mark.parametrize('service', SERVICES)
 def test_the_app_mode_declares_a_microsoft_users_connection_scoped_to_its_acting_user(service):
     raw = _definition(service)
-    assert raw['credentials'] == {
+    assert {k: v for k, v in raw['credentials'].items() if k not in ('label', 'description')} == {
         'type': 'microsoft_users',
+        'properties': [f'{service}.{field}' for field in ('tenantId', 'clientId', 'clientSecret', 'scopes')],
         'when': {'authType': ['service']},
         'scopes': [{'field': 'userPrincipalName'}],
     }
