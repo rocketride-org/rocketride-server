@@ -52,7 +52,7 @@ yet? Build one visually with the [RocketRide IDE extension](https://docs.rocketr
 {'name': 'input.txt', 'path': '', 'result_types': {'text': 'text'}, 'text': ['Hello, pipeline!\n\n'], 'objectId': '...'}
 ```
 
-The result sits under the name of the lane it came out of (`text`, `answers`, `documents`, and so on); `result_types` lists those keys. Pass a `mimetype` that matches the data (`'text/plain'` for text): without it the data is sent as `application/octet-stream`, may reach no node, and you get a dictionary with no result key and no error. If the run fails, `send()` raises `PipeException` (`rocketride.core.exceptions`). For a `chat` source, use `chat()`, which returns the answer in `answers`.
+The result sits under the name of the lane it came out of (`text`, `answers`, `documents`, and so on); `result_types` lists those keys. Pass a `mimetype` that matches the data (`'text/plain'` for text): without it the data is sent as `application/octet-stream`, may reach no node, and you get a dictionary with no result key and no error. If a node fails while processing the data, `send()` still returns a dictionary, with the failure under an `error` key, so check for it. `send()` raises `PipeException` (`rocketride.core.exceptions`) only when the server rejects opening, writing to or closing the pipe. For a `chat` source, use `chat()`, which returns the answer in `answers`.
 
 The SDK is async-first (built on `asyncio` and `websockets`), includes the
 `rocketride` [CLI](https://docs.rocketride.ai/connect/cli), and covers the full
