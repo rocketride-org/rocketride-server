@@ -1411,6 +1411,14 @@ _CALLER_KEY = '_rocketlib_caller'
 _STATE_KEY = '_rocketlib_state'
 _FILES_KEY = '_rocketlib_files'
 
+#: Where an instance keeps its per-binding store (``self.binding``), on the same
+#: terms as the doors above: the property caches into this key, so a test can
+#: put a stand-in there and the real one is never built. Defined here, with the
+#: other instance-dict keys, so the engine half and ``rocketlib.testing`` cannot
+#: drift apart over its spelling. A test reaches it through
+#: ``FakeBinding.attach``, never by name
+_BINDING_KEY = '_rocketlib_binding'
+
 
 class BindingLogger:
     """
@@ -1652,6 +1660,36 @@ class IInstanceBase:
             door = NodeFiles(self._bound_correlation_id)
             self.__dict__[_FILES_KEY] = door
         return door
+
+    @property
+    def binding(self):
+        """
+        What this request keeps: the per-binding store (design section 7.2).
+
+        ``keep``/``get``/``drop``/``keep_once``, and the engine ends it with
+        the request - the node's ``endInstance`` runs with the entries still
+        readable, then anything with a ``close()`` is closed, then the entries
+        go. It is the only sanctioned holder for a credential or for a client
+        built from one: an attribute of the instance is NOT, because a node
+        that keeps a reference to itself (a worker thread, a closure) keeps
+        that attribute alive past the request, which the engine cannot undo.
+
+        Built on first use and cached, as ``self.state`` and ``self.files``
+        are. A test substitutes it with
+        ``rocketlib.testing.FakeBinding.attach(instance)``, which writes the
+        same cache key.
+
+        Raises:
+            NotImplementedError: Outside a running engine with nothing
+                attached. The real store is the engine's to build; a unit
+                test attaches the stand-in instead.
+        """
+        store = self.__dict__.get(_BINDING_KEY)
+        if store is None:
+            raise NotImplementedError(
+                'self.binding needs a running engine; a unit test attaches rocketlib.testing.FakeBinding instead'
+            )
+        return store
 
     @property
     def server(self) -> NodeServer:
