@@ -45,9 +45,11 @@ def _node(module, server, logical_type='db_mysql'):
         def server(self):
             return server
 
-    node = _Global.__new__(_Global)
-    node.glb = types.SimpleNamespace(logicalType=logical_type)
-    return node
+        @property
+        def config(self):
+            return types.SimpleNamespace(node=types.SimpleNamespace(provider=logical_type))
+
+    return _Global.__new__(_Global)
 
 
 FIELDS = {

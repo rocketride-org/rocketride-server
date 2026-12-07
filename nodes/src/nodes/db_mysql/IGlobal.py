@@ -82,7 +82,7 @@ class IGlobal(DatabaseGlobalBase):
         Returns:
             The engine.
         """
-        kind = 'mariadb' if getattr(getattr(self, 'glb', None), 'logicalType', '') == 'db_mariadb' else 'mysql'
+        kind = 'mariadb' if self.config.node.provider == 'db_mariadb' else 'mysql'
         fields = self.server.credentials(kind).fields
         url = URL.create(
             f'{kind}+pymysql',
