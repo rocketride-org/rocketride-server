@@ -5951,7 +5951,7 @@ def live_pg_admin():
 
 #: A tenant's role defaults set against every setting the door pins (as on PostgreSQL 18.3):
 #: under sql_standard or postgres_verbose psycopg2 read '-1 day 02:03:04' as +1 day.
-HOSTILE_ROLE_DEFAULTS = {
+ROLE_DEFAULTS_AGAINST_THE_PINS = {
     'IntervalStyle': 'sql_standard',
     'DateStyle': 'SQL, DMY',
     'bytea_output': 'escape',
@@ -5979,7 +5979,7 @@ def test_live_role_defaults_against_the_pins_never_change_what_the_door_reads_or
         plain.close()
     try:
         with admin.cursor() as cur:
-            for name, value in HOSTILE_ROLE_DEFAULTS.items():
+            for name, value in ROLE_DEFAULTS_AGAINST_THE_PINS.items():
                 cur.execute(f'ALTER ROLE CURRENT_USER SET {name} = %s', (value,))
         # A new session inherits every one of them; the door's pins win in each of its transactions
         defaulted = session('live:pin-defaults')
@@ -5999,7 +5999,7 @@ def test_live_role_defaults_against_the_pins_never_change_what_the_door_reads_or
             defaulted.close()
     finally:
         with admin.cursor() as cur:
-            for name in HOSTILE_ROLE_DEFAULTS:
+            for name in ROLE_DEFAULTS_AGAINST_THE_PINS:
                 cur.execute(f'ALTER ROLE CURRENT_USER RESET {name}')
 
 
