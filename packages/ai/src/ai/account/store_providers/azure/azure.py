@@ -4,7 +4,7 @@ import asyncio
 import functools
 import json
 from fnmatch import fnmatch
-from typing import Optional
+from typing import Any, Optional
 from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception
 from ...store import IStore, StorageError, StorageNotFoundError, VersionMismatchError, STORE_MAX_RETRY_ATTEMPTS
 
@@ -54,6 +54,18 @@ NO_SDK_RETRY = {'retry_total': 0}
 
 #: What a failure that may have followed the service carrying out the request reads as
 OUTCOME_UNKNOWN = 'the outcome is unknown'
+
+
+def _if_not_modified() -> Any:
+    """
+    The SDK's condition "only if the blob is still at this ETag" (``MatchConditions.IfNotModified``).
+
+    The SDK takes this enum and nothing else: a string such as ``'IfMatch'`` raises ``TypeError`` in its header
+    builder. Imported here, not at module load: the SDK is optional.
+    """
+    from azure.core import MatchConditions
+
+    return MatchConditions.IfNotModified
 
 
 def _retried(method=None, *, idempotent: bool = True):
@@ -295,7 +307,7 @@ class AzureBlobStore(IStore):
             # If expected version provided, use conditional upload
             if expected_version is not None:
                 upload_kwargs['etag'] = expected_version
-                upload_kwargs['match_condition'] = 'IfMatch'
+                upload_kwargs['match_condition'] = _if_not_modified()
 
             # The upload's own answer carries the new ETag, so nothing that could fail and be retried follows the
             # commit: a retry would send the old expected_version and read as a conflict
@@ -409,7 +421,7 @@ class AzureBlobStore(IStore):
             delete_kwargs = {}
             if expected_version is not None:
                 delete_kwargs['etag'] = expected_version
-                delete_kwargs['match_condition'] = 'IfMatch'
+                delete_kwargs['match_condition'] = _if_not_modified()
 
             try:
                 await asyncio.to_thread(lambda: blob_client.delete_blob(**delete_kwargs, **NO_SDK_RETRY))
@@ -448,10 +460,12 @@ class AzureBlobStore(IStore):
         """Move a blob onto ``dst``, replacing it if it exists.
 
         The copy is server-side and the destination is replaced only once it completes, so a
-        failure leaves the old blob as it was. The status is checked rather than assumed. A move is
-        never replayed after a failure that may have followed the copy or the delete (``_retried``):
-        another writer may have recreated the source meanwhile, which a replay would copy over the
-        destination and delete. Such a failure is ``StorageError`` naming :data:`OUTCOME_UNKNOWN`.
+        failure leaves the old blob as it was. The status is checked rather than assumed. The copy
+        takes the source exactly as it was read (its ETag), and once it has succeeded nothing runs
+        it again: ``_retried`` retries the move only up to the copy. The source's delete is retried
+        alone (``_delete_moved_source``), on the same ETag, so a source another writer replaced
+        meanwhile is neither copied nor deleted. A failure that may have followed the copy is
+        ``StorageError`` naming :data:`OUTCOME_UNKNOWN`.
 
         Args:
             src: Source path, relative to the container prefix.
@@ -466,28 +480,90 @@ class AzureBlobStore(IStore):
             dst_client = client.get_blob_client(container=self._container, blob=self._get_blob_name(dst))
 
             try:
-                await asyncio.to_thread(src_client.get_blob_properties)
+                properties = await asyncio.to_thread(src_client.get_blob_properties)
             except Exception as e:
                 if 'BlobNotFound' in str(e) or 'ResourceNotFound' in str(e):
                     raise StorageNotFoundError(f'File not found: {src}') from e
                 raise
+            source_etag = properties.etag
 
             # Without requires_sync the copy can return 'pending' having already started
-            # overwriting the destination, which this process cannot undo.
+            # overwriting the destination, which this process cannot undo. The copy takes the
+            # source only at the ETag read above.
             result = await asyncio.to_thread(
-                lambda: dst_client.start_copy_from_url(src_client.url, requires_sync=True, **NO_SDK_RETRY)
+                lambda: dst_client.start_copy_from_url(
+                    src_client.url,
+                    requires_sync=True,
+                    source_etag=source_etag,
+                    source_match_condition=_if_not_modified(),
+                    **NO_SDK_RETRY,
+                )
             )
             if str(result.get('copy_status', '')).lower() != 'success':
                 raise StorageError(f'Copy of {src} to {dst} did not complete: {result.get("copy_status")}')
-
-            await asyncio.to_thread(lambda: src_client.delete_blob(**NO_SDK_RETRY))
 
         except _transient_errors():
             raise
         except StorageError:
             raise
         except Exception as e:
+            if 'ConditionNotMet' in str(e) or 'PreconditionFailed' in str(e):
+                raise StorageError(f'{src} changed while it was being moved to {dst}: nothing was moved') from e
             raise StorageError(f'Failed to move {src} to {dst} in Azure: {e}') from e
+
+        # The destination is written: from here nothing runs the copy again
+        await self._delete_moved_source(src_client, source_etag, src, dst)
+
+    async def _delete_moved_source(self, src_client, source_etag: str, src: str, dst: str) -> None:
+        """
+        Delete a moved blob's source, only at the ETag it was copied at; never raising a transport error.
+
+        A request that never reached the service is sent again (``_delete_source_at``); every other failure is
+        ``StorageError``, so ``move_file``'s retry never runs the copy again.
+
+        Args:
+            src_client: The source's blob client.
+            source_etag: The ETag the source was copied at.
+            src: The source path, for messages.
+            dst: The destination path, for messages.
+
+        Raises:
+            StorageError: The source was replaced meanwhile (left in place), its delete never reached the service,
+                or the delete failed in a way that may have followed it with a blob still at the path.
+        """
+        try:
+            await self._delete_source_at(src_client, source_etag)
+        except Exception as e:
+            if 'ConditionNotMet' in str(e) or 'PreconditionFailed' in str(e):
+                raise StorageError(
+                    f'Moved {src} to {dst}, but the source was replaced during the move and was left in place'
+                ) from e
+            if 'BlobNotFound' in str(e) or 'ResourceNotFound' in str(e):
+                return
+            if _never_sent(e):
+                raise StorageError(
+                    f'Moved {src} to {dst}: the destination is written and the source remains, its delete never '
+                    f'reached the service: {OUTCOME_UNKNOWN}'
+                ) from e
+            if _is_transient(e):
+                if await self._absent(src_client):
+                    return
+                raise StorageError(
+                    f'Moved {src} to {dst}: the destination is written and the source may remain: {OUTCOME_UNKNOWN}'
+                ) from e
+            raise StorageError(f'Moved {src} to {dst}, but the source could not be deleted: {e}') from e
+
+    @retry(
+        stop=stop_after_attempt(STORE_MAX_RETRY_ATTEMPTS),
+        wait=wait_exponential(multiplier=1, min=1),
+        retry=retry_if_exception(_never_sent),
+        reraise=True,
+    )
+    async def _delete_source_at(self, src_client, source_etag: str) -> None:
+        """Delete the source only while it is at ``source_etag``; retried alone, only when the request never left."""
+        await asyncio.to_thread(
+            lambda: src_client.delete_blob(etag=source_etag, match_condition=_if_not_modified(), **NO_SDK_RETRY)
+        )
 
     @_retried
     async def list_files(self, prefix: str = '') -> list:
