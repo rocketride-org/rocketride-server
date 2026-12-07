@@ -38,6 +38,30 @@ PACKAGE = '_store_astra_under_test'
 FIELDS = {'url': 'https://db-region.apps.astra.datastax.com', 'applicationToken': 'AstraCS:the-token'}
 
 
+def _no_env_http():
+    """
+    The real helper that holds a driver's own HTTP clients to the node, loaded from its file.
+
+    ``ai`` is stood in here, so it cannot be imported by name; the module
+    itself needs no engine and no ``ai`` package.
+
+    Returns:
+        The loaded ``ai.common.utils.no_env_http`` module.
+    """
+    path = Path(__file__).parents[3] / 'packages' / 'ai' / 'src' / 'ai' / 'common' / 'utils' / 'no_env_http.py'
+    spec = importlib.util.spec_from_file_location('ai.common.utils.no_env_http', str(path))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _ai_common_utils():
+    """``ai.common.utils`` as the node reads it: the one helper it imports, the real one."""
+    utils = types.ModuleType('ai.common.utils')
+    utils.clients_ignore_the_environment = _no_env_http().clients_ignore_the_environment
+    return utils
+
+
 def _service() -> dict:
     """The node's services.json, read as the node test framework reads it: its comments dropped, trailing ones too."""
     service = _parse_service_json(str(NODE / 'services.json'))
@@ -90,6 +114,7 @@ def _load_iglobal(monkeypatch):
         'astrapy.utils.api_commander': commander,
         'ai': MagicMock(),
         'ai.common': MagicMock(),
+        'ai.common.utils': _ai_common_utils(),
         'ai.common.store': store_base,
         PACKAGE: package,
         f'{PACKAGE}.astra_db': driver,
@@ -141,6 +166,7 @@ def _begun_on_real_astrapy(monkeypatch):
         'ai': MagicMock(),
         'ai.common': MagicMock(),
         'ai.common.store': store_base,
+        'ai.common.utils': _ai_common_utils(),
         PACKAGE: package,
         f'{PACKAGE}.astra_db': driver,
     }.items():
