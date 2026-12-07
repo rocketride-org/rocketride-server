@@ -189,12 +189,18 @@ _Whether you build web apps, integrate APIs, or run backend services, you alread
 
 2. **Start from a tested agent.** [`examples/agent-templates/support-triage.pipe`](examples/agent-templates/support-triage.pipe) is a manager agent that reads a support ticket and hands it to a billing or a technical specialist agent, all on Claude. Put your key in the environment as `ROCKETRIDE_ANTHROPIC_KEY`; the pipeline reads it from there, so it never goes in the file.
 
+   The template's `apikey` line is for engines that read a model key from the pipeline. Where the engine takes the key from a connection instead, delete that line and choose a connection for the `llm_1` node in Settings > Agent Connections.
+
 3. **Call it from your code.**
 
    ```bash
    pip install rocketride   # Python 3.10 or newer
    export ROCKETRIDE_ANTHROPIC_KEY=<your Anthropic API key>
+   export ROCKETRIDE_URI=ws://localhost:5565            # your local engine
+   export ROCKETRIDE_APIKEY=<the key your engine uses>
    ```
+
+   The client reads `ROCKETRIDE_URI` and `ROCKETRIDE_APIKEY` from the environment or from a `.env` in the current folder (the IDE extension writes one when it deploys a local engine). With neither, it falls back to RocketRide Cloud.
 
    ```python
    import asyncio
