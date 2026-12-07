@@ -45,18 +45,25 @@ When it is checked:
   left changed is that test's leak. A fixture of a wider scope (module,
   class, session) is set up during the first test that asks for it and torn
   down with a later one, so each name it changes is its own while it lives,
-  for as long as that name still holds the object it put there: a test that
-  replaces or drops it is still blamed. When such a fixture is finalized, each
-  name it changed must hold again what it found there; one that does not is a
-  leak, blamed on the test whose teardown ended the fixture. A leak is put back
-  (to what the test, or the fixture, found), and that test fails.
+  for as long as that name still holds the object it put there (a first real
+  import of its own included): a test that replaces or drops it is still
+  blamed, whether or not the name was there before that test. A fixture may
+  also be finalized during a test's setup (pytest ends a parametrised
+  instance when the next test needs another). When such a fixture is finalized, each
+  name it changed must hold again what it found there, or, for a name it
+  added with its own first real import, what it put there; one that does
+  neither is a leak, blamed on the test during which the fixture ended (its
+  setup or its teardown). A name the fixture added that the test which ended
+  it dropped cannot be told from the fixture's own removal, and passes. A
+  leak is put back (to what the test, or the fixture, found), and that test
+  fails.
 
 ``EXPECTED`` lists the leaks still left for their owners, each with its
 reason: they are reported, never failed, until removed from the list.
 
-Cost: one pass over ``sys.modules`` (a dict comprehension over its keys) before
-each setup and after each teardown; measured in the PR (well under a
-millisecond per test).
+Cost: one pass over ``sys.modules`` before each setup and one after each
+teardown, plus a pass over the names the live wider fixtures own: about
+0.5 ms per test at 1,552 modules with 100 owned names, linear in both.
 
 ``--sys-modules-guard=report`` records every leak (to ``--sys-modules-guard-log``,
 one JSON line each) and fails nothing: the survey mode.
@@ -116,8 +123,9 @@ _import_snapshots: Dict[str, Dict[str, Any]] = {}
 #: id(fixturedef) of a live fixture of a wider scope than a test -> each watched name it changed when it was
 #: set up: (what it found there, what it put there), _MISSING for none
 _owned: Dict[int, Dict[str, Tuple[Any, Any]]] = {}
-#: The names the fixtures finalized during the current teardown had changed, and what each found there
-_finalized: Dict[str, Any] = {}
+#: Each name a fixture finalized during the current test (its setup or its teardown) had changed: (what it found
+#: there, what it put there), _MISSING for none
+_finalized: Dict[str, Tuple[Any, Any]] = {}
 
 
 def watched_modules() -> Dict[str, Any]:
@@ -179,9 +187,68 @@ def changes(before: Dict[str, Any], after: Dict[str, Any]) -> List[Tuple[str, st
                 )
             )
     for name, now in after.items():
-        if name not in before and is_stand_in(now):
+        if name not in before and is_stand_in(now) and not _came_with_a_real_import(name, now, before, after):
             found.append((name, f'a stand-in left under a name it added ({type(now).__name__})'))
     return sorted(found)
+
+
+def _came_with_a_real_import(name: str, mod: Any, before: Dict[str, Any], after: Dict[str, Any]) -> bool:
+    """
+    Whether a module with no file of its own was added by the real first import of its package.
+
+    An extension package builds some submodules in C, with no file and no spec
+    (``torch._C._cudart``, ``cv2.gapi.core``): they come with the package's
+    first import, so such a submodule of a package that was itself first
+    imported in the same scope, from disk, is not a stand-in a test left (see
+    ``_built_by_its_package`` for what such a submodule is). A stand-in under a
+    package that was already loaded, or a Mock or ``None``, still is.
+
+    Args:
+        name: The added name.
+        mod: What it holds.
+        before: The snapshot when the scope began.
+        after: The snapshot now.
+
+    Returns:
+        True when the entry came with a real first import of its package.
+    """
+    top = name.partition('.')[0]
+    if top == name or top in before:
+        return False
+    package = after.get(top, _MISSING)
+    return package is not _MISSING and not is_stand_in(package) and _built_by_its_package(name, mod, after)
+
+
+def _built_by_its_package(name: str, mod: Any, modules: Dict[str, Any]) -> bool:
+    """
+    Whether a module with no file of its own is one its package built (in C), not one a test made.
+
+    Such a module carries its own name, and is its parent's attribute under
+    its last segment (every C-built submodule of cv2 and torch but one is). The
+    one that is not (``torch._C._dynamo.autograd_compiler``: its parent has no
+    such attribute) is filled by C: it holds builtin functions. So a stand-in a
+    test puts under a name its real parent already has (``cv2.dnn``) is caught,
+    and so is one under a new name, unless the test fills it with builtin
+    functions and leaves its parent without the attribute.
+
+    Args:
+        name: The module's name in ``sys.modules``.
+        mod: The module.
+        modules: The modules now (the parent is looked up there).
+
+    Returns:
+        True for a module its package built.
+    """
+    if not issubclass(type(mod), types.ModuleType) or getattr(mod, '__name__', None) != name:
+        return False
+    parent_name, _, leaf = name.rpartition('.')
+    parent = modules.get(parent_name)
+    if parent is None:
+        return False
+    held = getattr(parent, leaf, _MISSING)
+    if held is mod:
+        return True
+    return held is _MISSING and any(isinstance(value, types.BuiltinFunctionType) for value in vars(mod).values())
 
 
 def put_back(before: Dict[str, Any], leaks: List[Tuple[str, str]]) -> None:
@@ -317,22 +384,29 @@ def pytest_runtest_setup(item):
 
 @pytest.hookimpl(wrapper=True)
 def pytest_runtest_teardown(item, nextitem):  # noqa: ARG001
-    """After a test's teardown: what it left changed, and what a wider fixture finalized with it did not put back."""
-    _finalized.clear()
+    """After a test's teardown: what it left changed, and what a wider fixture finalized with it did not put back.
+
+    A wider fixture can also be finalized during this test's SETUP (pytest
+    ends a parametrised instance when the next test needs another one): that
+    record is kept for this comparison, so it is cleared only after it.
+    """
     try:
         result = yield
     finally:
         before = _test_snapshots.pop(item.nodeid, None)
-        if before is not None and _mode(item.config) != 'off':
-            leaks, restore = _after_teardown(before)
-            if leaks:
-                unexpected = _report(item.config, 'test', item.nodeid, item.nodeid, leaks)
-                for name, _what in leaks:
-                    if expected_reason(item.nodeid, name) is None:
-                        _put(name, restore[name])
-                if unexpected and _mode(item.config) == 'fail':
-                    pytest.fail(_message(item.nodeid, unexpected), pytrace=False)
-        _finalized.clear()
+        try:
+            if before is not None and _mode(item.config) != 'off':
+                leaks, restore = _after_teardown(before)
+                if leaks:
+                    unexpected = _report(item.config, 'test', item.nodeid, item.nodeid, leaks)
+                    for name, _what in leaks:
+                        if expected_reason(item.nodeid, name) is None:
+                            _put(name, restore[name])
+                    if unexpected and _mode(item.config) == 'fail':
+                        pytest.fail(_message(item.nodeid, unexpected), pytrace=False)
+        finally:
+            # Also when this test failed: a record left over would judge the next test's names
+            _finalized.clear()
     return result
 
 
@@ -351,17 +425,28 @@ def pytest_fixture_setup(fixturedef, request):  # noqa: ARG001
         return (yield)
     finally:
         after = watched_modules()
+        # Every name whose object it changed, a first real import included: whether that is a leak is decided
+        # when it is finalized, not here
         changed = {
-            name: (before.get(name, _MISSING), after.get(name, _MISSING)) for name, _what in changes(before, after)
+            name: (before.get(name, _MISSING), after.get(name, _MISSING))
+            for name in {*before, *after}
+            if before.get(name, _MISSING) is not after.get(name, _MISSING)
         }
         if changed:
+            # A new live owner of a name finalized earlier in this setup takes over that record: what the ended
+            # fixture found is what must be there once this one ends too, so a stand-in the ended one left (and
+            # this one found) is still caught
+            for name in changed:
+                record = _finalized.pop(name, None)
+                if record is not None:
+                    changed[name] = (record[0], changed[name][1])
             _owned[id(fixturedef)] = changed
 
 
 def pytest_fixture_post_finalizer(fixturedef, request):  # noqa: ARG001
-    """A finalized fixture owns nothing any more; what it found under each name it changed is what must be there now."""
-    for name, (found, _put_there) in _owned.pop(id(fixturedef), {}).items():
-        _finalized[name] = found
+    """A finalized fixture owns nothing any more: what it found, and what it put there, judge the name now."""
+    for name, record in _owned.pop(id(fixturedef), {}).items():
+        _finalized[name] = record
 
 
 def _put(name: str, value: Any) -> None:
@@ -376,11 +461,12 @@ def _after_teardown(before: Dict[str, Any]) -> Tuple[List[Tuple[str, str]], Dict
     """
     The leaks a test's teardown leaves, and what to put back under each name.
 
-    Compared with the test's own snapshot. A name a live wider fixture owns is
-    passed over while it still holds that fixture's object (a different object
-    there is the test's leak, put back to the fixture's object). A name a
-    fixture finalized during this teardown had changed must hold again what
-    that fixture found, whatever the test's snapshot holds.
+    Compared with the test's own snapshot, except for two kinds of name. Every
+    name a live wider fixture owns must still hold that fixture's object,
+    whether or not the test's snapshot had it: a different object, or none, is
+    the test's leak, put back to the fixture's object. A name a fixture
+    finalized during this test (its setup or its teardown) had changed must
+    hold again what that fixture found, whatever the test's snapshot holds.
 
     Args:
         before: The watched modules before the test's setup.
@@ -395,25 +481,58 @@ def _after_teardown(before: Dict[str, Any]) -> Tuple[List[Tuple[str, str]], Dict
             live[name] = put_there
     leaks: List[Tuple[str, str]] = []
     restore: Dict[str, Any] = {}
-    for name, what in changes(before, now):
-        if name in _finalized:
-            continue
-        if name in live:
-            if now.get(name, _MISSING) is live[name]:
-                continue
-            restore[name] = live[name]
-        else:
-            restore[name] = before.get(name, _MISSING)
-        leaks.append((name, what))
-    for name, found in _finalized.items():
+    for name, put_there in live.items():
         held = now.get(name, _MISSING)
-        # A name the fixture added may hold the real module now: a real first import is no leak
-        if held is found or (found is _MISSING and held is not _MISSING and not is_stand_in(held)):
+        if held is put_there:
+            continue
+        state = 'dropped' if held is _MISSING else f'replaced by {type(held).__name__}'
+        leaks.append((name, f"the wider fixture's module {state}"))
+        restore[name] = put_there
+    for name, what in changes(before, now):
+        if name in _finalized or name in live:
+            continue
+        restore[name] = before.get(name, _MISSING)
+        leaks.append((name, what))
+    for name, (found, put_there) in _finalized.items():
+        # A name a live wider fixture owns as well was judged with the live owners above
+        if name in live:
+            continue
+        held = now.get(name, _MISSING)
+        if held is found:
+            # Put back. A name the fixture added and the test that ended it dropped reads the same: the drop
+            # cannot be told from the fixture's own removal
+            continue
+        if held is put_there and found is _MISSING and _first_import_of_its_own(name, held, now):
+            # The fixture's own first real import, left in place (or a submodule its package built with it)
             continue
         state = 'dropped' if held is _MISSING else f'holds {type(held).__name__}'
         leaks.append((name, f'not put back by the wider fixture that stood it in ({state})'))
         restore[name] = found
     return sorted(leaks), restore
+
+
+def _first_import_of_its_own(name: str, mod: Any, now: Dict[str, Any]) -> bool:
+    """
+    Whether what a finalized fixture left under a name it added is its own first real import.
+
+    A module loaded from disk is; so is a submodule its package built (in C),
+    when the fixture added that package too.
+
+    Args:
+        name: The name.
+        mod: What the fixture put there and the name still holds.
+        now: The modules now.
+
+    Returns:
+        True for the fixture's own first real import.
+    """
+    if not is_stand_in(mod):
+        return True
+    top = name.partition('.')[0]
+    if top == name or top not in _finalized or _finalized[top][0] is not _MISSING:
+        return False
+    package = now.get(top, _MISSING)
+    return package is not _MISSING and not is_stand_in(package) and _built_by_its_package(name, mod, now)
 
 
 def pytest_sessionfinish(session, exitstatus):  # noqa: ARG001
