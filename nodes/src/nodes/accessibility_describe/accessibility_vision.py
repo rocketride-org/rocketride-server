@@ -103,7 +103,7 @@ class Chat(ChatBase):
         self._model = config.model
 
         try:
-            self._client = genai.Client(api_key=apikey)
+            self._client = genai.Client(api_key=apikey, vertexai=False)
         except Exception as e:
             raise ValueError(f'Failed to initialize Google AI client: {e!s}') from e
 
