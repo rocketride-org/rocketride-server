@@ -307,8 +307,8 @@ EXEMPT_VALIDATORS: Dict[str, str] = {
     'scraper_beautifulsoup/IValidator.py': 'requests loads with scrape_fetch; nothing is sent',
     # Recorded for a follow-up: the validator's config check imports node_config, which imports github_client
     'tool_github/IValidator.py': 'node_config.py loads github_client.py, which imports jwt, requests and tenacity',
-    # Recorded for a follow-up (F28): the schema check imports landing_ai_base, which loads httpx and ai.egress.client
-    'landing_ai/extract/IValidator.py': 'landing_ai_base.py imports httpx and ai.egress.client at module scope',
+    # Recorded for a follow-up (F28): the schema check imports landing_ai_base, which loads httpx
+    'landing_ai/extract/IValidator.py': 'landing_ai_base.py imports httpx at module scope',
 }
 
 

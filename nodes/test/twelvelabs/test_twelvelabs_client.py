@@ -4,13 +4,13 @@
 # =============================================================================
 
 """
-The TwelveLabs node reaches TwelveLabs through its connection at the egress proxy, never with a key of its own.
+The TwelveLabs node reaches TwelveLabs with the key of its connection, fetched when the pipeline starts.
 
 The node's service declares a ``twelvelabs`` credential and no key, so its
-config holds none. ``IGlobal.beginGlobal`` builds an httpx client on
-``self.server.credential()`` (``ai.egress.sdk.sdk_http_client``, 600 s, the
-SDK's own default) and the SDK's ``BaseClient(api_key=<placeholder>,
-base_url=<the connection's URL>, httpx_client=<that client>)``. It builds the
+config holds none. ``IGlobal.beginGlobal`` fetches ``self.server.credentials('twelvelabs')``
+once, builds an httpx client (600 s, the SDK's own default) and the SDK's
+``BaseClient(api_key=<the connection's key>, base_url=<its custom endpoint
+and /v1.3, or the SDK's own>, httpx_client=<that client>)``. It builds the
 base client, never the ``TwelveLabs`` wrapper, which puts ``TWELVELABS_BASE_URL``
 in place of an explicit base URL (twelvelabs 1.3.8, client.py:38-39): the node
 reads no environment variable, and the variable changes nothing it sends (with
@@ -20,8 +20,8 @@ refused while it is set; that is tested with that check, not here).
 The driver uploads the video as an asset (a direct upload), waits for it to be
 ready, analyzes it by its asset id and deletes it (R305: the assets API, Rod's
 decision 49 option 1). A video above 200 MB is refused in words before anything
-is sent, and the SDK's ``multipart_upload`` (presigned URLs on another host,
-around the proxy) is never used.
+is sent, and the SDK's ``multipart_upload`` (presigned URLs on another host)
+is never used.
 
 Each test that builds the client runs twice: over a stand-in SDK, and over the
 installed twelvelabs 1.3.8 (skipped where the engine has none). The stand-in
@@ -51,18 +51,16 @@ from urllib.parse import urljoin
 
 import pytest
 import rocketlib
-from rocketlib import GatewayError
 from rocketlib.config import ConfigError, resolveConfig
+from rocketlib.testing.credentials import CredentialRefused, StandInServer
 
-from ai.egress.client import PLACEHOLDER_KEY
-from ai.egress.http_relay import CREDENTIAL_HEADER, ENGINE_HEADER
-
-from test._egress import ENGINE_TOKEN, LABEL, egress_credential
 from test.framework.controls import control_config
 from test.framework.discovery import _parse_service_json
 
 NODE = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'twelvelabs'
-_BASE = '/h/twelvelabs/v1.3'
+_BASE = '/v1.3'
+#: The key of the node's TwelveLabs connection.
+_KEY = 'tlk-test-key'
 _VIDEO = bytes(range(256)) * 4096
 _OMIT = object()
 
@@ -82,8 +80,8 @@ class _VideoContextAssetId:
 
 
 def _never(*args: Any, **kwargs: Any) -> Any:
-    """The presigned-URL upload, which would leave around the proxy: the node must never reach it."""
-    raise AssertionError('the node used multipart_upload, which uploads to presigned URLs around the proxy')
+    """The presigned-URL upload, which the node does not make: it must never reach it."""
+    raise AssertionError('the node used multipart_upload, which uploads to presigned URLs on another host')
 
 
 class _BaseClient:
@@ -140,7 +138,7 @@ class _BaseClient:
 
 
 class _Upstream:
-    """A local HTTP server standing in for the proxy in front of TwelveLabs: records each request, answers by path."""
+    """A local HTTP server standing in for TwelveLabs: records each request, answers by path."""
 
     def __init__(self, answers: Optional[Dict[Any, Any]] = None) -> None:
         self.requests: List[Dict[str, Any]] = []
@@ -241,7 +239,7 @@ def node(request, monkeypatch):
         def __init__(self, **kwargs: Any) -> None:
             built.append(dict(kwargs))
             super().__init__(**kwargs)
-            # The presigned-URL upload goes around the proxy: any use of it fails the test
+            # The presigned-URL upload goes to another host: any use of it fails the test
             self.multipart_upload = SimpleNamespace(create=_never, get_status=_never, report_chunk_batch=_never)
 
     monkeypatch.setattr(base_client, 'BaseClient', _Recording)
@@ -251,22 +249,19 @@ def node(request, monkeypatch):
     return SimpleNamespace(IGlobal=importlib.import_module('nodes.twelvelabs.IGlobal'), driver=driver, built=built)
 
 
-def _iglobal(node, monkeypatch, credential=None):
-    """A control's IGlobal; with a credential, ``self.server`` hands it that connection."""
+def _iglobal(node, monkeypatch, fields=None):
+    """A control's IGlobal; ``self.server`` serves it a TwelveLabs connection with ``fields`` (none: no connection)."""
     iglobal = node.IGlobal.IGlobal()
     iglobal._config_restricted = control_config('twelvelabs')
-    asked = []
-    iglobal.asked = asked
-    if credential is not None:
-        # ``server`` is a property of the engine's base class: the node's own class shadows it
-        server = SimpleNamespace(credential=lambda: asked.append(credential) or credential)
-        monkeypatch.setattr(node.IGlobal.IGlobal, 'server', server)
+    iglobal.stand_in = StandInServer({} if fields is None else {'twelvelabs': fields})
+    # ``server`` is a property of the engine's base class: the node's own class shadows it
+    monkeypatch.setattr(node.IGlobal.IGlobal, 'server', iglobal.stand_in)
     return iglobal
 
 
 def _started(node, monkeypatch, upstream: _Upstream):
-    """An IGlobal past ``beginGlobal`` on the stand-in's connection, recording each request's timeout."""
-    iglobal = _iglobal(node, monkeypatch, egress_credential(upstream.url(_BASE)))
+    """An IGlobal past ``beginGlobal`` on a connection whose custom endpoint is the stand-in's, recording timeouts."""
+    iglobal = _iglobal(node, monkeypatch, {'apikey': _KEY, 'customEndpoint': upstream.url('')})
     iglobal.beginGlobal()
     iglobal.timeouts = []
     iglobal._http_client.event_hooks['request'].append(
@@ -313,14 +308,21 @@ def test_the_node_reads_no_environment_variable():
 # =============================================================================
 
 
-def test_the_client_is_built_on_the_connection_with_the_sdks_600_seconds(node, monkeypatch):
+def test_the_client_is_built_from_the_connections_key_with_the_sdks_600_seconds(node, monkeypatch):
     with _Upstream() as upstream:
         iglobal = _started(node, monkeypatch, upstream)
 
-    assert node.built == [
-        {'api_key': PLACEHOLDER_KEY, 'base_url': upstream.url(_BASE), 'httpx_client': iglobal._http_client}
-    ]
+    assert iglobal.stand_in.fetches == [('twelvelabs', ())], 'one fetch, in beginGlobal'
+    assert node.built == [{'api_key': _KEY, 'base_url': upstream.url(_BASE), 'httpx_client': iglobal._http_client}]
     assert iglobal._http_client.timeout.read == 600
+
+
+def test_a_connection_without_a_custom_endpoint_uses_the_sdks_own_api(node, monkeypatch):
+    iglobal = _iglobal(node, monkeypatch, {'apikey': _KEY})
+    iglobal.beginGlobal()
+    iglobal.endGlobal()
+
+    assert node.built[0]['api_key'] == _KEY and node.built[0]['base_url'] is None
 
 
 def test_twelvelabs_base_url_changes_nothing_the_node_sends(node, monkeypatch, tmp_path):
@@ -361,10 +363,7 @@ def test_a_video_is_analyzed_end_to_end_through_the_connections_url(node, monkey
         'stream': False,
     }
     for request in upstream.requests:
-        assert request['headers'][CREDENTIAL_HEADER] == LABEL
-        assert request['headers'][ENGINE_HEADER] == ENGINE_TOKEN
-        # The placeholder only: the proxy writes the connection's key into x-api-key
-        assert request['headers']['x-api-key'] == PLACEHOLDER_KEY
+        assert request['headers']['x-api-key'] == _KEY
         assert 'authorization' not in request['headers']
     # Every request, the upload included, carries the SDK's 600 s, not httpx's 5 s default: the retrieve's own
     # timeout is the client's 600 s while more than that is left of the 15-minute cap
@@ -384,7 +383,7 @@ def test_a_video_is_analyzed_end_to_end_through_the_connections_url(node, monkey
 
 
 def test_a_video_above_the_direct_upload_limit_is_refused_before_anything_is_sent(node, monkeypatch, tmp_path):
-    """Above 200 MB TwelveLabs takes only presigned-URL uploads, around the proxy: the node refuses in words."""
+    """Above 200 MB TwelveLabs takes only presigned-URL uploads on another host: the node refuses in words."""
     assert node.driver.MAX_UPLOAD_BYTES == 200 * 1000 * 1000
     # A real 200 MB file is not needed: the limit is lowered under this video's size
     monkeypatch.setattr(node.driver, 'MAX_UPLOAD_BYTES', len(_VIDEO) - 1)
@@ -606,12 +605,18 @@ def test_a_ready_answer_that_comes_after_the_cap_starts_no_analysis(node, monkey
 # =============================================================================
 
 
-def test_a_node_with_no_connection_is_refused(node, monkeypatch):
-    """No credential in the node's config: ``self.server`` has nothing to build the client from."""
-    iglobal = _iglobal(node, monkeypatch)
-    with pytest.raises(GatewayError):
+def test_a_refused_fetch_fails_the_start(node, monkeypatch):
+    iglobal = _iglobal(node, monkeypatch, {'apikey': _KEY})
+    iglobal.stand_in.refuse('twelvelabs', 'not_chosen', 'No connection is chosen for this node')
+    with pytest.raises(CredentialRefused, match='No connection is chosen'):
         iglobal.beginGlobal()
     assert iglobal.client is None and iglobal._http_client is None
+
+
+def test_the_node_imports_nothing_of_the_egress_proxy():
+    for source in NODE.glob('*.py'):
+        text = source.read_text(encoding='utf-8')
+        assert 'ai.egress' not in text and 'egress_chat' not in text, source.name
 
 
 def test_ending_the_control_closes_the_client_the_sdk_sends_through(node, monkeypatch):

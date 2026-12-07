@@ -52,9 +52,7 @@ region of your plan, then choose it for the node (for yourself, your team or the
 workspace). The region picks the API: **Pro** (`api.deepl.com`, the default) or
 **Free** (`api-free.deepl.com`). A DeepL API Free key ends in `:fx` and needs a
 connection of the Free region; the node no longer picks the host from the key. The
-node reaches DeepL through the egress proxy, which writes the connection's key into the
-`Authorization` header (`DeepL-Auth-Key <key>`) of each call; the node's requests carry
-no key, and `ROCKETRIDE_DEEPL_APIKEY` is not read. A pipeline started with no connection
+node fetches its key when the pipeline starts; `ROCKETRIDE_DEEPL_APIKEY` is not read. A pipeline started with no connection
 chosen for the node is refused with `TASK_AUTH_REQUIRED` naming the node ("no
 connection chosen"). A pipe saved before connections existed still opens: the `apikey`
 it stored is dropped when it is converted, and a person chooses a connection.
@@ -66,9 +64,8 @@ it stored is dropped when it is converted, and a person chooses a connection.
 Invalid text batches are rejected before an HTTP request. The node sends requests through the shared retrying POST helper (30-second timeout per attempt; timeouts, connection errors, 429 and 5xx responses are retried, four attempts in all, with exponential waits; a redirect is not followed) and returns a structured failure for request errors or unexpected response bodies. The failures name what is wrong and where to fix it, never the key or a host:
 
 - a key DeepL refuses (401 or 403): `DeepL: DeepL refused the key: check the connection chosen for this node in Agent Connections`;
-- a key of the other plan than the connection's region (DeepL's 403 "Wrong endpoint"): the same sentence, followed by which way, read from the host DeepL's answer names (the node knows neither the key nor the region): a Free key on a Pro connection (DeepL names `api-free.deepl.com`) adds `(a DeepL API Free key, ending :fx, needs a connection of the Free region)`; a Pro key on a Free connection (DeepL names `api.deepl.com`) adds `(a DeepL API Pro key, not ending :fx, needs a connection of the Pro region)`; an answer naming neither adds `(the key and the region are of different plans: a DeepL API Free key, ending :fx, needs a connection of the Free region, and any other key one of the Pro region)`;
+- a key of the other plan than the connection's region (DeepL's 403 "Wrong endpoint"): the same sentence, followed by which way, read from the host DeepL's answer names: a Free key on a Pro connection (DeepL names `api-free.deepl.com`) adds `(a DeepL API Free key, ending :fx, needs a connection of the Free region)`; a Pro key on a Free connection (DeepL names `api.deepl.com`) adds `(a DeepL API Pro key, not ending :fx, needs a connection of the Pro region)`; an answer naming neither adds `(the key and the region are of different plans: a DeepL API Free key, ending :fx, needs a connection of the Free region, and any other key one of the Pro region)`;
 - DeepL out of reach: `DeepL: could not reach DeepL (unreachable | timed out | TLS refused): check the connection chosen for this node in Agent Connections`;
-- a request the egress proxy refuses itself: `DeepL request refused by the egress proxy: <reason>`, the proxy's own sentence;
 - quota exhaustion (456) and rate limiting (429) keep their own messages, and any other status names DeepL's own message (such as a formality the target language does not take), sanitized: no URL, host or key, one line of at most 300 characters. The run log names the failure's type and its sanitized text, never the raw failure.
 
 ## Upstream docs

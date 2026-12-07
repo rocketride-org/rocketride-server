@@ -9,7 +9,7 @@
 	"prefix": "notion",
 	"icon": "notion.svg",
 	"documentation": "https://docs.rocketride.ai/nodes/tool_notion",
-	"description": ["Exposes a Notion workspace (search, pages, databases) as agent tools.", "Search, read, and write Notion pages and databases: search by title, query database rows, read a page's body as plain text, and create/update/append pages.", "The integration secret is the node's Notion connection's (Agent Connections), which the egress proxy writes into each request."],
+	"description": ["Exposes a Notion workspace (search, pages, databases) as agent tools.", "Search, read, and write Notion pages and databases: search by title, query database rows, read a page's body as plain text, and create/update/append pages.", "The integration secret is the node's Notion connection's (Agent Connections): the node fetches it when the pipeline starts."],
 	"tile": [],
 	"lanes": {},
 	//
@@ -25,8 +25,8 @@
 	//		of the shared "notion" type (core/services.credentials.json), which
 	//		holds the internal integration secret. The node's config names none
 	//		and holds no key: each level (a person, a team, the workspace)
-	//		chooses a connection for the node, and the egress proxy writes its
-	//		secret into each request.
+	//		chooses a connection for the node, and the node fetches its key
+	//		when the pipeline starts.
 	//
 	"credentials": { "type": "notion" },
 	//

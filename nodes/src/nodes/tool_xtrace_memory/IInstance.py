@@ -19,9 +19,8 @@ Unlike the run-scoped ``memory_internal`` node, this store is persistent and
 shared: every agent/run pointing at the same org (and groups) reads and writes
 the same memory. The store is therefore never cleared on open.
 
-Every request goes through the control's client on its xTrace connection at
-the egress proxy (``IGlobal.client``), which writes the connection's key and
-org id into it: the node sends neither.
+Every request goes through the control's client (``IGlobal.client``), which
+carries the connection's key and org id.
 """
 
 from __future__ import annotations
@@ -39,7 +38,6 @@ from rocketlib import IInstanceBase, tool_function, debug
 
 from ai.common.egress_chat import CONNECTION_FIX, sanitize_provider_message
 from ai.common.utils import normalize_tool_input
-from ai.egress.client import proxy_refusal
 
 from .IGlobal import IGlobal
 
@@ -52,7 +50,7 @@ NODE_TITLE = 'xTrace Memory'
 # A key (or the org id it belongs to) xTrace refused: the connection's, never a field of the node's.
 KEY_REFUSED = f'{NODE_TITLE}: xTrace refused the key: {CONNECTION_FIX}'
 
-# Every request's headers: no key and no org id (the proxy writes the connection's).
+# Every request's headers; the key and org id are the client's.
 _HEADERS: Dict[str, str] = {'accept': 'application/json', 'content-type': 'application/json'}
 
 
@@ -394,8 +392,8 @@ def _request_with_retry(
     Args:
         method: HTTP verb, e.g. ``'GET'`` or ``'POST'``.
         path: The endpoint's path under the connection's URL (``/v1/...``).
-        client: The control's client on its connection at the egress proxy
-            (``IGlobal.client``); None when the control has none.
+        client: The control's client on its connection (``IGlobal.client``);
+            None when the control has none.
         payload: JSON body to send, or ``None``.
         params: Query-string parameters, or ``None``.
         max_retries: Retries after the first try (total attempts = ``max_retries + 1``).
@@ -444,7 +442,7 @@ def _request_with_retry(
             reraise=True,
         )(_attempt)
     except httpx.HTTPError as exc:
-        # The failure's own text (xTrace's body, the proxy's address) is logged sanitized, never shown whole
+        # The failure's own text (xTrace's body, its address) is logged sanitized, never shown whole
         debug(f'xtrace_memory: {method} {path} failed: {type(exc).__name__}: {sanitize_provider_message(str(exc))}')
         raise RuntimeError(_error_message(exc)) from exc
     except ValueError as exc:
@@ -456,11 +454,9 @@ def _error_message(exc: httpx.HTTPError) -> str:
     """
     Name a failed xTrace request in one sentence, and where to fix it.
 
-    The egress proxy's own refusal is shown as the proxy words it (the
-    connection's type and what was refused, never a value). A refused key and
-    a service out of reach are a fixed classification naming the connection,
-    never a host, URL, key or org id. Any other status keeps the node's
-    message, naming the status only.
+    A refused key and a service out of reach are a fixed classification
+    naming the connection, never a host, URL, key or org id. Any other status
+    keeps the node's message, naming the status only.
 
     Args:
         exc: The failure: an ``httpx.HTTPStatusError`` or a transport error.
@@ -468,19 +464,14 @@ def _error_message(exc: httpx.HTTPError) -> str:
     Returns:
         The message for the tool's ``error`` field.
     """
-    # Step 1: a transport failure between the node and the proxy: the timeout first (a timeout is one too)
+    # Step 1: a transport failure between the node and xTrace: the timeout first (a timeout is one too)
     if isinstance(exc, httpx.TimeoutException):
         return f'{NODE_TITLE}: could not reach xTrace (timed out): {CONNECTION_FIX}'
     if not isinstance(exc, httpx.HTTPStatusError):
         reason = 'TLS refused' if _caused_by_tls(exc) else 'unreachable'
         return f'{NODE_TITLE}: could not reach xTrace ({reason}): {CONNECTION_FIX}'
 
-    # Step 2: the egress proxy's own refusal (no connection chosen, a rule), not xTrace's
-    refused = proxy_refusal(exc.response)
-    if refused:
-        return f'xTrace request refused by the egress proxy: {refused}'
-
-    # Step 3: xTrace's answer, by status: the key and the org id it belongs to are both the connection's
+    # Step 2: xTrace's answer, by status: the key and the org id it belongs to are both the connection's
     status = exc.response.status_code
     if status in (401, 403):
         return KEY_REFUSED

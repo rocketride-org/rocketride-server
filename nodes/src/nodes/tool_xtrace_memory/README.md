@@ -51,57 +51,21 @@ of the xTrace type: add one in Settings → Agent Connections with your xTrace A
 (for yourself, your team or the workspace). The connection's **Region** picks the API:
 **Production** (`https://api.production.xtrace.ai`, the default) or **Staging**
 (`https://api.staging.xtrace.ai`); its **Custom endpoint**, when filled, names another
-deployment and is used in place of the region. The node reaches xTrace
-through the egress proxy, which writes the connection's key into the `x-api-key` header
-and its org id into `X-Org-Id`; the node's requests carry neither, and
-`ROCKETRIDE_XTRACE_APIKEY` is not read. A pipeline started with no connection chosen for
+deployment and is used in place of the region. The node fetches its key when the
+pipeline starts; `ROCKETRIDE_XTRACE_APIKEY` is not read. A pipeline started with no connection chosen for
 the node is refused with `TASK_AUTH_REQUIRED` naming the node ("no connection chosen").
 A pipe saved before connections existed still opens: the `api_key` it stored is dropped
 when it is converted, and the `org_id` and `base_url` it stored are named in warnings so
 the connection chosen holds that org id and reaches that endpoint: the Production region
 for production, the Staging region for staging, and that endpoint as its custom endpoint
-for any other: an `https://` endpoint, or a plain `http://` one only at a private address
-on a RocketRide server whose `egress.allow_private` is on (see below).
-
-The node no longer honours `HTTPS_PROXY` or `NO_PROXY` in the engine's environment (its
-old `requests` calls did): its requests go to the egress proxy only. An operator's
-outbound proxy is the egress proxy's setting now, read from the RocketRide server's own
-environment.
-
-### What a custom endpoint can no longer reach
-
-The node's old `base_url` was any URL, which the engine reached itself. A custom endpoint
-on the connection is reached by the egress proxy instead, under the RocketRide server's
-network rules, so two xTrace deployments the node reached before are out of its reach
-now, and a third will be when engines run in containers:
-
-- **An xTrace on a public address over plain `http://`.** The egress proxy sends the
-  xTrace key across a public network over TLS only. Put TLS (`https://`) in front of the
-  xTrace server, or, on a RocketRide server of your own, reach it at its private address
-  with `egress.allow_private` on.
-- **An xTrace at a loopback or private address where `egress.allow_private` is off** (the
-  hosted server, or a server of your own with the setting off): the proxy reaches no
-  loopback or private address (`localhost`, `10.x`, `192.168.x`) there, where the old
-  engine request reached it. Every engine runs today as a subprocess of the RocketRide
-  server, on its machine, so `localhost` still means the machine it meant before; the
-  private-address rule applies to it all the same.
-- **An xTrace beside the engine, when engines run in containers** (a runtime not built
-  yet; today every engine is a subprocess of the server). `localhost` and `127.0.0.1` in
-  the custom endpoint will then mean the RocketRide server host, where the proxy runs, not
-  the engine's container, so an xTrace running as a sidecar in that container will not be
-  reachable at `localhost`: give the connection an address the RocketRide server can
-  reach.
-
-These are accepted as stated losses (Rod, 2026-12-05), as the same losses in
-`tool_cognee` are; a per-connection switch to reach them is plan row R481.
+for any other.
 
 ### Errors
 
 Failed HTTP requests are returned to the tool as failed result objects; idempotent retrieval retries rate limits, server errors, and timeouts, while ingestion avoids ambiguous retries that could duplicate memory. A redirect is not followed. The `error` field names what is wrong and where to fix it, never the key, the org id, a host or xTrace's own text, but for the one exception at the end:
 
 - a key (or org id) xTrace refuses (401 or 403): `xTrace Memory: xTrace refused the key: check the connection chosen for this node in Agent Connections`;
-- the egress proxy out of reach: `xTrace Memory: could not reach xTrace (unreachable | timed out | TLS refused): check the connection chosen for this node in Agent Connections`;
-- a request the egress proxy refuses itself (no connection, a request its rules do not allow, xTrace out of its reach): `xTrace request refused by the egress proxy: <reason>`, the proxy's own sentence;
+- xTrace out of reach: `xTrace Memory: could not reach xTrace (unreachable | timed out | TLS refused): check the connection chosen for this node in Agent Connections`;
 - any other status keeps its message, naming the status only: `xtrace_memory: request failed (HTTP <status>): HTTPError`;
 - an ingest job xTrace reports as failed (`remember`, `status: failed`): xTrace's own reason for it, sanitized: no URL, host or key, one line, bounded (an org id xTrace writes into it is not recognized as one).
 
