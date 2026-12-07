@@ -74,15 +74,15 @@ TEST_CASE("store::ILoader::endLoad ends the endpoint it created") {
 
     ILoader loader;
     loader.beginLoad(pipes);
-    REQUIRE(loader.target);
+    REQUIRE(loader.endpoint());
 
-    auto endpoint = loader.target;
+    auto endpoint = loader.endpoint();
     buildInstances(endpoint);
 
     loader.endLoad();
 
-    // The reference is dropped, as it always was
-    REQUIRE_FALSE(loader.target);
+    // The loader has let go, as it always did
+    REQUIRE_FALSE(loader.endpoint());
 
     // And the endpoint has ENDED. Before R393 this failed here: the stacks
     // stayed, so the node was never told to release anything
@@ -97,7 +97,7 @@ TEST_CASE("store::ILoader::a loader destroyed without endLoad still ends it") {
     {
         ILoader loader;
         loader.beginLoad(pipes);
-        endpoint = loader.target;
+        endpoint = loader.endpoint();
         REQUIRE(endpoint);
         buildInstances(endpoint);
     }
@@ -106,4 +106,52 @@ TEST_CASE("store::ILoader::a loader destroyed without endLoad still ends it") {
     // goes; a destructor may not throw, so a failed end is logged and the
     // reference dropped
     REQUIRE(endpoint->m_instanceStacks.empty());
+}
+
+//-----------------------------------------------------------------------------
+// A Python handle taken from `loader.target` outlives endLoad perfectly well -
+// nothing stops a caller keeping it - so what it does afterwards is the
+// question. Before this it named freed memory: the getter handed out a raw
+// pointer, and once R393 ended the endpoint properly the reference cycles that
+// had been keeping it alive (the leak) were gone.
+//
+// Now the handle holds the endpoint's own reference, so the memory stays, and
+// refuses every use once the end has run. Both are tested, and so is the case
+// that the plain version misses: a CALLABLE taken off the handle before the end
+// and called after it.
+//-----------------------------------------------------------------------------
+TEST_CASE("store::ILoader::a handle kept past endLoad refuses instead of crashing") {
+    engine::python::LockPython lock;
+    auto pipes = engine::python::pyjson::jsonToDict(LOADER_PIPELINE);
+
+    ILoader loader;
+    loader.beginLoad(pipes);
+    REQUIRE(loader.endpoint());
+
+    // What Python holds, and a callable taken off it BEFORE the end
+    py::object handle = py::cast(LoaderHandle{loader.handle()});
+    py::object getPipe = handle.attr("getPipe");
+
+    // It works while the load is live
+    REQUIRE(py::cast<int>(handle.attr("openMode")) >= 0);
+
+    // The endpoint is alive for as long as the handle is: the handle's own
+    // reference is what guarantees it, not the loader's
+    const auto before = loader.endpoint().use_count();
+    REQUIRE(before > 1);
+
+    loader.endLoad();
+
+    // Reading through the handle is refused, not a crash
+    REQUIRE_THROWS(handle.attr("openMode"));
+
+    // And so is the callable captured while it was live. This is the case a
+    // forwarded bound method would have got wrong: its __self__ would be the
+    // endpoint, not the handle, so it could outlive what keeps the endpoint
+    // alive. The wrapper re-checks when it is CALLED
+    REQUIRE_THROWS(getPipe());
+
+    // Dropping the handle is safe, in either order
+    getPipe = py::none();
+    handle = py::none();
 }

@@ -2247,15 +2247,63 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
     py::class_<IServiceFilterInstancePipe, IServiceFilterInstance>(
         engLib, "IServiceFilterPipe");
 
+    // The handle `loader.target` hands out. It holds the loader's shared
+    // state, and through it the endpoint's own reference, so a handle kept
+    // past endLoad keeps the endpoint ALIVE rather than naming freed memory -
+    // the endpoint's destruction waits for the last handle. Once the end has
+    // run, every use is refused.
+    //
+    // It FORWARDS instead of listing members: `loader.target` is used as a
+    // whole endpoint (getPipe, putPipe, config, bag, openMode), so a listed
+    // handle would both break those callers and drift from IServiceEndpoint at
+    // the next member added. rocketlib's IServiceEndpoint is a Protocol, so a
+    // forwarding object satisfies it structurally.
+    //
+    // A callable comes back wrapped, and the wrapper re-checks at CALL time:
+    // `f = ep.getPipe` before the end, called after, must refuse. Returning
+    // the endpoint's own bound method would not do - its __self__ is the
+    // endpoint object, not this handle, so it could outlive the handle and the
+    // reference that keeps the endpoint alive
+    py::class_<LoaderHandle>(engLib, "ILoaderTarget")
+        .def("__getattr__",
+             [](const LoaderTargetPtr &state,
+                const std::string &name) -> py::object {
+                 if (!state || !state->endpoint)
+                     throw APERR(Ec::InvalidCommand,
+                                 "the loader has no endpoint");
+                 if (state->ended.load())
+                     throw APERR(Ec::InvalidCommand,
+                                 "the loader's endpoint has ended");
+
+                 py::object endpoint = py::cast(
+                     state->endpoint.get(), py::return_value_policy::reference);
+                 py::object member = endpoint.attr(name.c_str());
+                 if (!py::isinstance<py::function>(member)) return member;
+
+                 // Captures the state, so the wrapper itself keeps the
+                 // endpoint alive, and re-checks when it is called
+                 return py::cpp_function(
+                     [state, name](py::args args, py::kwargs kwargs)
+                         -> py::object {
+                         if (state->ended.load())
+                             throw APERR(Ec::InvalidCommand,
+                                         "the loader's endpoint has ended");
+                         py::object self = py::cast(
+                             state->endpoint.get(),
+                             py::return_value_policy::reference);
+                         return self.attr(name.c_str())(*args, **kwargs);
+                     });
+             });
+
     py::class_<ILoader>(engLib, "ILoader")
         .PYINIT(py::init<>())
         .PYBIND(beginLoad, &ILoader::beginLoad, py::arg("pipes") = py::dict())
         .PYBIND_PROP_READONLY_CUSTOM(
             target,
             [](const ILoader &obj) -> py::object {
-                return obj.target ? py::cast(obj.target.get(),
-                                             py::return_value_policy::reference)
-                                  : py::none();
+                auto state = obj.handle();
+                return state && state->endpoint ? py::cast(state)
+                                                : py::none();
             })
         .PYBIND(endLoad, &ILoader::endLoad)
         .def_static(

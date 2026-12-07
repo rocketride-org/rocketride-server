@@ -148,7 +148,11 @@ void ILoader::beginLoad(const py::dict &pipes = py::dict()) {
     if (!endpoint) throw endpoint.ccode();
 
     // Store the endpoint instance
-    this->target = _mv(*endpoint);
+    _block() {
+        std::lock_guard<std::mutex> lock(m_lock);
+        m_target = std::make_shared<LoaderTarget>();
+        m_target->endpoint = _mv(*endpoint);
+    }
 }
 
 /**
@@ -168,10 +172,24 @@ void ILoader::beginLoad(const py::dict &pipes = py::dict()) {
 ///		loader holding an endpoint it has stopped using
 //-----------------------------------------------------------------
 void ILoader::endLoad() {
-    if (!this->target) return;
+    // Taken under the lock, so the endpoint ENDED below is the one this call
+    // took: endEndpointRetrying releases the GIL while it waits, and a
+    // concurrent beginLoad replacing m_target meanwhile must not leave this
+    // call clearing an endpoint it never ended
+    LoaderTargetPtr target;
+    _block() {
+        std::lock_guard<std::mutex> lock(m_lock);
+        target = _mv(m_target);
+        m_target = {};
+    }
+    if (!target || !target->endpoint) return;
 
-    auto ccode = this->target->endEndpointRetrying();
-    this->target = {};
+    auto ccode = target->endpoint->endEndpointRetrying();
+
+    // Ended, so every handle on this state refuses from here. The endpoint
+    // itself is kept until the last handle goes, which is what stops a handle
+    // taken before the end from reading freed memory after it
+    target->ended.store(true);
     if (ccode) throw APERR(ccode, "Failed to end the loader's endpoint");
 }
 
@@ -183,10 +201,37 @@ void ILoader::endLoad() {
 ///		reference dropped
 //-----------------------------------------------------------------
 ILoader::~ILoader() {
-    if (!this->target) return;
+    LoaderTargetPtr target;
+    _block() {
+        std::lock_guard<std::mutex> lock(m_lock);
+        target = _mv(m_target);
+        m_target = {};
+    }
+    if (!target || !target->endpoint) return;
 
-    if (auto ccode = this->target->endEndpointRetrying())
+    if (auto ccode = target->endpoint->endEndpointRetrying())
         LOG(Always, "The loader's endpoint did not end:", ccode);
-    this->target = {};
+    target->ended.store(true);
+}
+
+//-----------------------------------------------------------------
+/// @details
+///		The shared state a Python handle is built on. A handle holds it,
+///		and through it the endpoint's own reference, so a handle may
+///		outlive endLoad without outliving the object it names
+//-----------------------------------------------------------------
+LoaderTargetPtr ILoader::handle() const noexcept {
+    std::lock_guard<std::mutex> lock(m_lock);
+    return m_target;
+}
+
+//-----------------------------------------------------------------
+/// @details
+///		The endpoint this loader works through, for C++ callers; empty
+///		before beginLoad and once the end has run
+//-----------------------------------------------------------------
+ServiceEndpoint ILoader::endpoint() const noexcept {
+    std::lock_guard<std::mutex> lock(m_lock);
+    return m_target ? m_target->endpoint : ServiceEndpoint{};
 }
 }  // namespace engine::store
