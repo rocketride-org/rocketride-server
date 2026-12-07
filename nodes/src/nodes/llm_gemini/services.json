@@ -85,6 +85,12 @@
 	//		The "custom" branch takes a model id the catalog does not list.
 	//
 	"propertyDefinitions": {
+		"llm_gemini.apikey": {
+			"base": "llm.cloud.apikey",
+			"title": "API key",
+			"description": "The key the provider issued for this connection.",
+			"required": true
+		},
 		"llm_gemini.customModel": {
 			"param": true,
 			"tool": false,
@@ -303,13 +309,17 @@
 	],
 	//
 	// Optional:
-	//		The connection this node reaches Gemini with: a keyring connection
-	//		of the shared "gemini" type (core/services.credentials.json), which
-	//		holds the API key. The node's config names none and holds no key:
-	//		each level (a person, a team, the workspace) chooses a connection
-	//		for the node, and the node fetches its key when the pipeline starts.
+	//		The field of this node's Gemini connection: its API key, the node's
+	//		own field defined above on the shared LLM API key definition. The
+	//		node reads it with self.server.credentials('gemini') when the
+	//		pipeline starts.
 	//
-	"credentials": { "type": "gemini" },
+	"credentials": {
+		"type": "gemini",
+		"label": "Google Gemini",
+		"description": "The Gemini API, with an API key.",
+		"properties": ["llm_gemini.apikey"]
+	},
 	//
 	// Optional:
 	//		Test configuration for automated node testing. "profiles" lists
