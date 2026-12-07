@@ -628,15 +628,27 @@ class EventMixin(DAPClient):
                 # Only when the key's set changed: a type this call held alone
                 # is gone, which the other request still carried
                 if any(t not in current for t in types):
-                    self._resync_monitor(key_str, key, list(current.keys()))
+                    self._resync_monitor(key_str, key)
             raise
 
-    def _resync_monitor(self, key_str: str, key: Dict[str, Any], types: List[str]) -> None:
-        """Send a key's set once more after a refused add's rollback (N2), in the background; a failure is dropped."""
+    def _resync_monitor(self, key_str: str, key: Dict[str, Any]) -> None:
+        """
+        Send a key's set once more after a refused add's rollback (N2), in the background; a failure is dropped.
+
+        The task's first step runs a loop tick later, and a logout, a clear
+        or another add may run first. So the send checks then: nothing when
+        the monitor session moved (a monitor request after a deauth would
+        have the server close the socket), and otherwise the set the
+        registry holds at that moment, or [] when the key is gone.
+        """
+        session = self._monitor_session
 
         async def send() -> None:
+            if session != self._monitor_session:
+                return
+            current = self._monitor_keys.get(key_str)
             try:
-                await self._send_monitor_explicit(key_str, key, types)
+                await self._send_monitor_explicit(key_str, key, list(current.keys()) if current else [])
             except Exception:
                 pass
 
@@ -940,6 +952,8 @@ class EventMixin(DAPClient):
         follow.
         """
         self._monitor_session += 1
+        # A resend of the ended session sends nothing (it checks the session first)
+        self._monitor_resyncs.clear()
         self._monitor_sends.clear()
         self._monitor_landed.clear()
         # A reconcile of the ended session must not stand in for one of the

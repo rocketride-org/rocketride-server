@@ -142,11 +142,11 @@ class _Harness(EventMixin):
         self.tick = asyncio.Event()
         self.trace = []
 
-    def _resync_monitor(self, key_str, key, types):
+    def _resync_monitor(self, *args):
         """The SDK's resend after a refused add's rollback (N2), tagged as such (never refused here)."""
         token = _EXPLICIT.set('resend')
         try:
-            super()._resync_monitor(key_str, key, types)
+            super()._resync_monitor(*args)
         finally:
             _EXPLICIT.reset(token)
 
@@ -409,12 +409,56 @@ async def _run_case(seed):
                         await _settle_tasks()
                 # Refused only while still refusable (no restore, retry or reconcile carried its type meanwhile)
                 if first in harness.pending and _may_refuse(harness, first):
+                    # F1: a logout, a clear or another add may run in the gap between the refused add's rollback
+                    # and its resend's first step (woken in the same loop turn, after the refusal is handled)
+                    gap = None
+                    if n2 and rng.random() < 0.5 and session_task.done() and set(harness.explicit_in_flight) <= {key}:
+                        gap = rng.choice(['logout', 'clear', 'add'])
+                        if gap == 'clear' and harness.clear_in_flight:
+                            gap = None
+                    ready = asyncio.Event()
+                    if gap is not None:
+                        harness.trace.append(f'gap {gap}')
+                        if gap == 'logout':
+
+                            async def gap_logout():
+                                await ready.wait()
+                                await _logout(harness)
+
+                            session_task = asyncio.ensure_future(gap_logout())
+                        elif gap == 'clear':
+                            harness.clear_in_flight = True
+
+                            async def gap_clear():
+                                await ready.wait()
+                                harness.model.clear()
+                                await _clear(harness)
+
+                            tasks.append(asyncio.ensure_future(gap_clear()))
+                        else:
+                            extra = [rng.choice(TYPES)]
+                            harness.explicit_in_flight[key] = harness.explicit_in_flight.get(key, 0) + 1
+
+                            async def gap_add(extra=extra):
+                                await ready.wait()
+                                await _explicit(harness, 'add', key, extra)
+
+                            tasks.append(asyncio.ensure_future(gap_add()))
+                        await asyncio.sleep(0)
                     _release(harness, first, refuse=True)
-                    # The SDK's resend of the key's set after the rollback (N2), answered in the same step
+                    ready.set()
+                    # The SDK's resend of the key's set after the rollback (N2), answered in the same step, and the
+                    # gap's own explicit requests with it, in the order they went out
                     await _settle_tasks()
-                    resend = next((r for r in harness.pending if r.kind == 'resend' and r.token == key), None)
-                    if resend is not None:
-                        _release(harness, resend)
+                    if gap is None:
+                        resend = next((r for r in harness.pending if r.kind == 'resend' and r.token == key), None)
+                        if resend is not None:
+                            _release(harness, resend)
+                    elif gap != 'logout':
+                        for _ in range(4):
+                            for request in sorted((r for r in harness.pending if r.explicit), key=lambda r: r.number):
+                                _release(harness, request)
+                            await _settle_tasks()
         elif (
             roll < 0.30
             and authenticated
