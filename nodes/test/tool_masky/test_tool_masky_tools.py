@@ -2208,7 +2208,7 @@ def test_cost_guard_makes_no_client_call_when_pricing_preloaded():
 
 
 # ---------------------------------------------------------------------------
-# MaskyClient.get_video_pricing (requests stubbed)
+# MaskyClient.get_video_pricing (the requests session stubbed)
 # ---------------------------------------------------------------------------
 
 
@@ -2237,10 +2237,16 @@ def pricing_requests(monkeypatch):
         return state['resp']
 
     def request(*a, **k):  # any other verb would be a bug in this call path
-        raise AssertionError('get_video_pricing must use requests.get')
+        raise AssertionError('get_video_pricing must use the session GET')
 
-    req.get = get
-    req.request = request
+    # The client sends through its session: a GET goes to get above, any other verb to request
+    req.Session = lambda: types.SimpleNamespace(
+        trust_env=True,
+        cookies=types.SimpleNamespace(set_policy=lambda policy: None),
+        get=get,
+        request=request,
+        close=lambda: None,
+    )
     monkeypatch.setitem(sys.modules, 'requests', req)
     return state
 
