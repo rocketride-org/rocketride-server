@@ -1,7 +1,7 @@
 ---
 title: Run Agents on Local and Open-Weight Models
 sidebar_label: Local Models
-description: Point a RocketRide agent at Ollama or llama.cpp instead of a hosted API. Node config for each, reaching the host from Docker, and settings that matter for agents.
+description: Point a RocketRide agent at Ollama or llama.cpp instead of a hosted API: node config, reaching the host from Docker, and the settings that matter for agents.
 ---
 
 # Run agents on local and open-weight models
