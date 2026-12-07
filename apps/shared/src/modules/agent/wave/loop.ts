@@ -425,6 +425,25 @@ async function heldPaths(call: ToolCall, appFolder: (ref: string) => Promise<str
 	return folder ? cleanPath(`apps/${folder}`) : paths;
 }
 
+/** The tools that can make, change, move or remove an app's package.json, so its manifest id (manifestFolders). */
+const MANIFEST_WRITERS: ReadonlySet<string> = new Set(['write_file', 'edit_file', 'delete_file', 'rename', 'create_app']);
+
+/** A written path that is an app's package.json (`apps/<f>/package.json`), or holds one (`apps/<f>`, `apps`); group 1 is the folder it holds. */
+const MANIFEST_PATH = /^(apps(?:\/[^/]+)?)(?:\/package\.json)?$/i;
+
+/**
+ * The app folders whose package.json a call may write, so whose manifest id it may make, move or take
+ * away: its written path is the folder's package.json, the folder, or `apps` itself. An app named by id or
+ * name resolves through these manifests, so a call naming one (APP_REF_TOOLS) holds these folders too.
+ */
+function manifestFolders(call: ToolCall): string[] {
+	if (!MANIFEST_WRITERS.has(call.tool)) return [];
+	return writePaths(call).flatMap((path) => {
+		const folder = MANIFEST_PATH.exec(path)?.[1];
+		return folder ? [folder] : [];
+	});
+}
+
 /**
  * The workspace paths a call reads: the file a read or stat names, spelled as in `writePaths`, and
  * the pipe a `rocketride_client` validate, use, restart or deploy.add reads while it prepares
@@ -630,14 +649,22 @@ function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T | nul
  * overlap, and calls on one file run as planned. A call is not started when an earlier overlapping
  * call ran past its limit or was held back, or when a timed-out call from an earlier wave still
  * writes a file it reads or writes: it would land under that change, or read the file before the
- * change lands. A failed prepare or refused act holds nothing back.
+ * change lands. A call that names its app by id or name also holds every app folder whose package.json
+ * another call of the wave, or a timed-out call still running, may write: the id was resolved before
+ * any of them ran, and such a write can make, move or take away the id. A failed prepare or refused act
+ * holds nothing back.
  */
 async function runWave(calls: ToolCall[], steps: CallSteps, opts: { timeoutMs: (tool: string) => number; late: Map<Promise<unknown>, LateCall>; signal: AbortSignal; userTime?: UserTime; appFolder?: LoopOptions['appFolder'] }): Promise<CallOutcome[]> {
 	// step: every key is known before any call starts, so the order is the plan's; with no resolver, at once.
 	// The lookup reads the workspace, which can stall: a stop ends the wait, and no call starts
 	const { appFolder } = opts;
-	const held = appFolder ? await untilAborted(Promise.all(calls.map((call) => heldPaths(call, appFolder))), opts.signal) : calls.map(writePaths);
-	if (held === null) return calls.map(() => notStarted(0));
+	const resolved = appFolder ? await untilAborted(Promise.all(calls.map((call) => heldPaths(call, appFolder))), opts.signal) : calls.map(writePaths);
+	if (resolved === null) return calls.map(() => notStarted(0));
+	// step: a call that timed out in an earlier wave and still runs holds its files too
+	const running = [...opts.late.values()].filter((late) => !late.ended);
+	// step: an id resolved above may name another folder once a manifest write of this wave, or of a call still running, lands
+	const manifests = [...calls.flatMap(manifestFolders), ...running.flatMap((late) => manifestFolders(late.call))];
+	const held = resolved.map((paths, i) => (APP_REF_TOOLS.has(calls[i].tool) ? [...paths, ...manifests] : paths));
 	const touched = calls.map((call, i) => [...readPaths(call), ...held[i]]);
 	const outcomes: Promise<CallOutcome>[] = [];
 	// the timed-out call each held-back call waits for, by index; set before that call's outcome settles
@@ -646,8 +673,6 @@ async function runWave(calls: ToolCall[], steps: CallSteps, opts: { timeoutMs: (
 		waitsFor[i] = blocking;
 		return { ok: false, error: heldBackMessage(blocking), ms: 0, timedOut: false, unstarted: true };
 	};
-	// step: a call that timed out in an earlier wave and still runs holds its files too
-	const running = [...opts.late.values()].filter((late) => !late.ended);
 
 	calls.forEach((call, i) => {
 		const blocking = running.find((late) => overlaps(touched[i], late.paths));
