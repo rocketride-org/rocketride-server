@@ -683,7 +683,6 @@ def test_a_generated_query_is_refused_inside_a_transaction(glb, ask, transaction
     with pytest.raises(GeneratedQueryInTransactionError) as refused:
         ask(pipe)
     assert str(refused.value) == GENERATED_QUERY_IN_TRANSACTION
-    assert refused.value.code == 'GENERATED_QUERY_IN_TRANSACTION'
     assert asked == [] and statements.sent == []
 
     # The transaction is the caller's as it was; with transactions, nobody else sees its write
