@@ -85,6 +85,12 @@
 	//		The "custom" branch takes a model id the catalog does not list.
 	//
 	"propertyDefinitions": {
+		"llm_openai.apikey": {
+			"base": "llm.cloud.apikey",
+			"title": "API key",
+			"description": "The key the provider issued for this connection.",
+			"required": true
+		},
 		"llm_openai.temperature": {
 			"param": true,
 			"type": "number",
@@ -513,13 +519,15 @@
 	],
 	//
 	// Optional:
-	//		The connection this node reaches OpenAI with: a keyring connection
-	//		of the shared "openai" type (core/services.credentials.json), which
-	//		holds the API key. The node's config names none and holds no key:
-	//		each level (a person, a team, the workspace) chooses a connection
-	//		for the node, and the node fetches its key when the pipeline starts.
+	//		The field of this node's OpenAI connection: its API key, the node's
+	//		own field defined above on the shared LLM API key definition. The
+	//		node reads it with self.server.credentials('openai') when the
+	//		pipeline starts.
 	//
-	"credentials": { "type": "openai" },
+	"credentials": {
+		"type": "openai",
+		"properties": ["llm_openai.apikey"]
+	},
 	//
 	// Optional:
 	//		Test configuration for automated node testing. "profiles" lists
