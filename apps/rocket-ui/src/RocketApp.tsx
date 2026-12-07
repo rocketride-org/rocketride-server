@@ -302,11 +302,12 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 		void (async () => {
 		try {
 		const ws = await createWorkspace({ hostAppId: activeAppId, autoCommit: autoCommitRef.current, scope: workspaceScope });
-		// step: a switch that lost unsaved buffers says so, naming them (F62); taken even when this run
-		// was cancelled, so the next run does not show an old switch's loss
+		// step: a cancelled run (the app unmounted, or a newer run started) leaves the loss for the run
+		// that shows the workspace, which takes it (merged with any later loss, F62)
+		if (cancelled) return;
+		// step: a switch that lost unsaved buffers says so, naming them (F62)
 		const loss = takeScopeSwitchLoss();
 		if (loss) setScopeLoss(loss);
-		if (cancelled) return;
 		// step: hand the agent this workspace's view, guides, scaffold, packer and dev sessions
 		setAgentHost(createRocketAgentHost(client, ws, report));
 		// step: restored pending changes refuse auto mode — prompt the user
