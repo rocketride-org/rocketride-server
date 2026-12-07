@@ -46,7 +46,6 @@
 import { init as initLexer, parse as parseModule } from 'es-module-lexer';
 import type { PackageJsonLike } from 'shared/tools/appdev';
 import type { IWorkspaceFileSystem } from 'shared/modules/vfs/vfsTypes';
-import { getWorkspaceVfs } from '../../workspace/vfs/workspace';
 import { cacheGet, cachePut } from './idbCache';
 import { mintBlob, mintShareShim } from './linker';
 
@@ -300,25 +299,6 @@ export async function resolveDependencies(folder: string, pkg: PackageJsonLike, 
  */
 export async function linkResolvedDependencies(resolution: DependencyResolution, appId: string, scope: Record<string, unknown>): Promise<DependencySet> {
 	return linkEntries(new Map(resolution.entries), appId, scope, [...resolution.problems]);
-}
-
-/**
- * Prepares the app's declared dependencies for a link pass in one go, where no approval stands between
- * resolving and writing: resolves them (resolveDependencies), writes the lock map when a version was
- * settled, and links every dependency's module graph. Failures per dependency degrade to problems — the
- * rest of the loop keeps working.
- *
- * @param folder - The app's .appdev folder name.
- * @param appId - The app id (shim registry key).
- * @param pkg - The parsed package.json.
- * @param scope - The preview realm's share scope (for the external shims).
- * @param view - The workspace view the lock map is read from and settled into (default: the current one).
- * @returns The dependency set for the linker.
- */
-export async function prepareDependencies(folder: string, appId: string, pkg: PackageJsonLike, scope: Record<string, unknown>, view: IWorkspaceFileSystem = getWorkspaceVfs()): Promise<DependencySet> {
-	const resolution = await resolveDependencies(folder, pkg, view);
-	if (resolution.lockText !== null) await view.write(lockFilePath(folder), resolution.lockText);
-	return linkResolvedDependencies(resolution, appId, scope);
 }
 
 /**

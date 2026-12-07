@@ -28,7 +28,7 @@ import type { TypescriptSetupHandle } from 'shared/components/monaco';
 import type { IWorkspaceFileSystem } from 'shared/modules/vfs/vfsTypes';
 import type { Workspace } from '../../workspace/vfs/workspace';
 import { createAtaEngine } from './ata';
-import { isExactVersion, isValidPackageName, prepareDependencies, relinkDependencies, resolveDependencies } from './deps';
+import { isExactVersion, isValidPackageName, linkResolvedDependencies, relinkDependencies, resolveDependencies } from './deps';
 import { packAppSource } from './pack';
 
 /** Type files in the fake `heavy` package, more than one session may fetch. */
@@ -172,25 +172,28 @@ function fakeEsm(t: TestContext, version = '1.3.0'): string[] {
 	return requests;
 }
 
-/** A view holding one app's lock map; each lock file written is recorded. */
-function lockView(lock: Record<string, string>): { view: IWorkspaceFileSystem; written: string[] } {
-	const written: string[] = [];
-	const view = { read: async () => JSON.stringify(lock), write: async (_path: string, text: string) => void written.push(text) };
-	return { view: view as unknown as IWorkspaceFileSystem, written };
+/** A view holding one app's lock map; resolving reads it and writes nothing, so a write fails the test. */
+function lockView(lock: Record<string, string>): { view: IWorkspaceFileSystem } {
+	const view = {
+		read: async () => JSON.stringify(lock),
+		write: async () => assert.fail('resolving the dependencies writes nothing'),
+	};
+	return { view: view as unknown as IWorkspaceFileSystem };
 }
 
 test('a lock-map version that is not an exact semver version never reaches a URL: it is ignored with a log, the range resolves again, and the build records the entry URL it linked', async (t) => {
 	const requests = fakeEsm(t);
 	const logs = t.mock.method(console, 'log', () => undefined);
-	const { view, written } = lockView({ 'left-pad': '1.0.0/../../evil.js?x=', 'left-pad#range': '^1' });
+	const { view } = lockView({ 'left-pad': '1.0.0/../../evil.js?x=', 'left-pad#range': '^1' });
 
-	const deps = await prepareDependencies('x-ui', 'x#1', { dependencies: { 'left-pad': '^1' } }, {}, view);
+	const resolution = await resolveDependencies('x-ui', { dependencies: { 'left-pad': '^1' } }, view);
+	const deps = await linkResolvedDependencies(resolution, 'x#1', {});
 	assert.deepEqual(deps.problems, []);
 	assert.deepEqual(requests, ['https://esm.sh/left-pad@%5E1/package.json', leftPadAt('1.3.0')], 'resolved again; the bad version was never fetched');
 	assert.deepEqual([...deps.entries], [['left-pad', leftPadAt('1.3.0')]]);
 	assert.ok(deps.resolve('left-pad')?.startsWith('blob:'), 'linked');
 	assert.ok(logs.mock.calls.some((call) => String(call.arguments[0]).includes('not an exact version')), 'the ignored value is logged');
-	assert.equal((JSON.parse(written[0] ?? '{}') as Record<string, string>)['left-pad'], '1.3.0', 'the lock map holds the resolved version again');
+	assert.equal((JSON.parse(resolution.lockText ?? '{}') as Record<string, string>)['left-pad'], '1.3.0', 'the new lock map holds the resolved version again');
 
 	// step: exact and inexact versions, valid and invalid package names
 	assert.deepEqual(['1.2.3', '1.2.3-beta.1+build.5', '0.0.0-x'].map(isExactVersion), [true, true, true]);
@@ -201,7 +204,7 @@ test('a lock-map version that is not an exact semver version never reaches a URL
 
 test('a dependency whose name breaks npm naming rules is not resolved: a problem, and no request', async (t) => {
 	const requests = fakeEsm(t);
-	const deps = await prepareDependencies('x-ui', 'x#1', { dependencies: { '../evil': '1.0.0', 'Left-Pad': '1' } }, {}, lockView({}).view);
+	const deps = await resolveDependencies('x-ui', { dependencies: { '../evil': '1.0.0', 'Left-Pad': '1' } }, lockView({}).view);
 	assert.deepEqual(deps.problems, ['../evil: not a valid npm package name, so it is not resolved.', 'Left-Pad: not a valid npm package name, so it is not resolved.']);
 	assert.deepEqual(requests, []);
 	assert.equal(deps.entries.size, 0);
