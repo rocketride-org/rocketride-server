@@ -66,11 +66,11 @@ Clients that can open a browser (Claude, Cursor, VS Code) can skip the key and s
 
 RocketRide is an open source AI meta-harness with an enterprise-grade runtime built on C++, for companies and pro-builders building durable AI at production scale. Designed for professional software developers and technical builders, whether solo or teams or organizations, to enable them to easily build, stage, test, publish and maintain agents and AI-enabled applications that scale in production. Leverage directly from an IDE with the VS Code extension, from the terminal with the CLI, from code with the Python or TypeScript SDK, or dynamically using the MCP server.
 
-Open source, MIT licensed. Nodes cover LLM providers, vector stores, OCR, NER, PII anonymization and more.
-
 You build agents with it: an agent is a pipeline with an agent node (`agent_rocketride`, or a CrewAI,
 LangChain, LlamaIndex or Deep Agents node) wired to a model and tools, and one agent can call another
 agent as a tool.
+
+Open source, MIT licensed. Nodes cover LLM providers, vector stores, OCR, NER, PII anonymization and more.
 
 ## Run the engine locally
 
