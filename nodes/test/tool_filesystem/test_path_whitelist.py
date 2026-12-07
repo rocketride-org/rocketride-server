@@ -36,6 +36,15 @@ def test_a_write_outside_a_broken_whitelist_is_refused():
     inst.files.write.assert_not_called()
 
 
+def test_an_invalid_row_beside_a_valid_one_still_fails_the_call():
+    rows = [{'whitelistPattern': '^docs/'}, {'whitelistPattern': '^docs/('}]
+    inst = _instance({**_BROKEN, 'pathWhitelist': rows})
+
+    with pytest.raises(ValueError, match='invalid path whitelist regex'):
+        inst.write_file({'path': 'docs/x.txt', 'content': 'x'})
+    inst.files.write.assert_not_called()
+
+
 def test_a_valid_whitelist_still_refuses_a_path_outside_it():
     inst = _instance({**_BROKEN, 'pathWhitelist': [{'whitelistPattern': '^docs/'}]})
 
