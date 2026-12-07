@@ -171,6 +171,10 @@ class EventMixin(DAPClient):
         # meanwhile, and the server, which finishes requests in any order and
         # keeps the type set it finished last, may hold either one's types
         self._monitor_sends: Dict[str, int] = {}
+        # How many explicit monitor requests each key had answered with
+        # success in this session (R403); a refused restore or retry is
+        # discarded only after one of these
+        self._monitor_landed: Dict[str, int] = {}
         # The monitor session (R403): moved on by logout, the start of a
         # login, a detach and a lost transport. A reconcile sends only in the
         # session its request was answered in
@@ -578,10 +582,9 @@ class EventMixin(DAPClient):
         # Send merged types to server at once — rollback on failure. The types
         # are this call's, taken now: a later call's change is its own request's
         try:
-            await self._send_monitor_explicit(key_str, key, list(ref_counts.keys()))
-            # The server holds this key's subscription now, so a pending
-            # restore retry has nothing left to do
-            if self.is_connected():
+            # Landed in this session: the server holds this key's subscription
+            # now, so a pending restore retry has nothing left to do
+            if await self._send_monitor_explicit(key_str, key, list(ref_counts.keys())):
                 self._cancel_monitor_retry(key_str)
         except Exception:
             for t in types:
@@ -618,10 +621,10 @@ class EventMixin(DAPClient):
                 ref_counts[t] = current - 1
 
         # Send merged types (or unsubscribe if empty) at once, as this call leaves them
-        await self._send_monitor_explicit(key_str, key, list(ref_counts.keys()))
-        # The sync landed, or nothing is left to restore: a pending restore
-        # retry has nothing left to do
-        if self.is_connected() or not ref_counts:
+        landed = await self._send_monitor_explicit(key_str, key, list(ref_counts.keys()))
+        # The sync landed in this session, or nothing is left to restore: a
+        # pending restore retry has nothing left to do
+        if landed or not ref_counts:
             self._cancel_monitor_retry(key_str)
 
         # Clean up empty keys
@@ -631,18 +634,24 @@ class EventMixin(DAPClient):
     async def clear_all_monitors(self) -> None:
         """Remove all monitor subscriptions from this client.
 
-        Sends an empty types list for each active monitor key to unsubscribe
-        on the server, then clears the local ref-count map.
+        Empties the local ref-count map, then sends an empty types list for
+        each key it held to unsubscribe on the server.
+
+        The map is emptied before the first request (R403): a restore, retry
+        or reconcile answered while the clear is under way finds its key gone
+        and follows the clear's ``[]`` with another ``[]``, never with the old
+        types. A key added while the clear is under way is not cleared by it.
         """
         self._cancel_monitor_retries()
-        for key_str in list(self._monitor_keys.keys()):
+        keys = list(self._monitor_keys.keys())
+        self._monitor_keys.clear()
+        for key_str in keys:
             key = self._monitor_string_to_key(key_str)
             if key is not None:
                 try:
                     await self._send_monitor_explicit(key_str, key, [])
                 except Exception:
                     pass  # Best-effort — server may have already cleared
-        self._monitor_keys.clear()
 
     async def identify(self, client_name: str) -> None:
         """Update this connection's display name on the server.
@@ -656,7 +665,7 @@ class EventMixin(DAPClient):
         """
         await self.call('rrext_identify', clientName=client_name)
 
-    async def _send_monitor_explicit(self, key_str: str, key: Dict[str, Any], types: List[str]) -> None:
+    async def _send_monitor_explicit(self, key_str: str, key: Dict[str, Any], types: List[str]) -> bool:
         """
         Send an explicit monitor request at once and count it for the key (R403).
 
@@ -667,14 +676,24 @@ class EventMixin(DAPClient):
             key_str: The key's registry string.
             key: The key.
             types: The types to send, as the calling method left them.
+
+        Returns:
+            True when it was sent and answered with success in the session it
+            was sent in; its refusal is raised.
         """
-        if self.is_connected():
+        session = self._monitor_session
+        sent = self.is_connected()
+        if sent:
             self._monitor_sends[key_str] = self._monitor_sends.get(key_str, 0) + 1
         await self._sync_monitor(key, types)
+        if not sent or session != self._monitor_session:
+            return False
+        self._monitor_landed[key_str] = self._monitor_landed.get(key_str, 0) + 1
+        return True
 
     def _note_monitor_send(self, key_str: str) -> tuple:
-        """What a restore, retry or reconcile notes when it sends (R403): the key's explicit-request count and the session."""
-        return (self._monitor_sends.get(key_str, 0), self._monitor_session)
+        """What a restore, retry or reconcile notes when it sends (R403): the key's explicit-request counts (sent, landed) and the session."""
+        return (self._monitor_sends.get(key_str, 0), self._monitor_landed.get(key_str, 0), self._monitor_session)
 
     def _monitor_answer_overtaken(
         self, key_str: str, key: Dict[str, Any], note: tuple, error: Optional[Exception] = None
@@ -686,8 +705,13 @@ class EventMixin(DAPClient):
           detach, a lost transport): the answer is dropped.
         - An explicit request for the key went out since it was sent: the
           server may have finished the two in either order. Answered, the key
-          is reconciled (its current types sent once more); refused, the
-          answer is discarded and reported once, and nothing is retried.
+          is reconciled (its current types sent once more).
+        - Refused, after an explicit request for the key was answered with
+          success since: that request owns the key, so the refusal is
+          discarded and reported once, and nothing is retried. Refused while
+          the explicit requests since were refused too, or are unanswered,
+          the refusal is the key's own (a later landing ends the retry it
+          begins).
 
         Args:
             key_str: The key's registry string.
@@ -698,13 +722,15 @@ class EventMixin(DAPClient):
         Returns:
             True when the answer was handled here; False when it is the key's own.
         """
-        sends, session = note
+        sends, landed, session = note
         if session != self._monitor_session:
             return True
         if self._monitor_sends.get(key_str, 0) == sends:
             return False
         if error is None:
             self._reconcile_monitor(key_str, key)
+        elif self._monitor_landed.get(key_str, 0) == landed:
+            return False
         else:
             self._report_monitor_restore(
                 f'Monitor {key_str} was not restored: {error}; a newer update for it went out meanwhile and owns it, so it is not asked for again'
@@ -776,6 +802,10 @@ class EventMixin(DAPClient):
         """
         self._monitor_session += 1
         self._monitor_sends.clear()
+        self._monitor_landed.clear()
+        # A reconcile of the ended session must not stand in for one of the
+        # next (its own steps see the session moved and stop)
+        self._monitor_reconciles.clear()
         self._cancel_monitor_retries()
 
     async def _sync_monitor(self, key: Dict[str, Any], merged_types: List[str]) -> None:

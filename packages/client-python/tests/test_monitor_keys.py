@@ -56,6 +56,7 @@ class _ClientShell(EventMixin):
         self._monitor_retries = {}
         self._monitor_restore_generation = 0
         self._monitor_sends = {}
+        self._monitor_landed = {}
         self._monitor_session = 0
         self._monitor_reconciles = {}
         self.calls = []
@@ -776,3 +777,112 @@ async def test_the_session_guard_a_reconcile_in_flight_at_logout_sends_nothing_a
     await _settle()
     assert len(shell.calls) == 5
     assert shell._monitor_reconciles == {}
+
+
+def _last_sent_per_key(shell):
+    """The types of the last rrext_monitor request sent for each token."""
+    last = {}
+    for call in shell.calls:
+        last[call['token']] = call['types']
+    return last
+
+
+@pytest.mark.asyncio
+async def test_round_3_1_a_clear_during_a_restore_or_a_retry_leaves_the_last_request_for_every_key_empty():
+    # Two keys; the restore of the first and the clear's first [] are both held, and the restore answers first
+    key_b = {'token': 'tk-b'}
+    shell = _RetryShell([True, True, 'hold', 'hold'])
+    await shell.add_monitor(_KEY, ['output'])
+    await shell.add_monitor(key_b, ['output'])
+    restore = asyncio.ensure_future(shell._resubscribe_all_monitors())
+    while len(shell.held) < 1:
+        await asyncio.sleep(0)
+    clear = asyncio.ensure_future(shell.clear_all_monitors())
+    while len(shell.held) < 2:
+        await asyncio.sleep(0)
+    shell.held[0].set_result(True)
+    await _settle()
+    shell.held[1].set_result(True)
+    await asyncio.wait_for(clear, timeout=2)
+    await restore
+    await _settle()
+    assert _last_sent_per_key(shell) == {'tk-refused': [], 'tk-b': []}
+
+    # One key; its retry and the clear's [] are both held, and the retry answers first
+    shell, retry = await _held_retry(['hold'])
+    clear = asyncio.ensure_future(shell.clear_all_monitors())
+    while len(shell.held) < 2:
+        await asyncio.sleep(0)
+    shell.held[0].set_result(True)
+    await _settle()
+    shell.held[1].set_result(True)
+    await asyncio.wait_for(clear, timeout=2)
+    await retry.task
+    await _settle()
+    assert _last_sent_per_key(shell) == {'tk-refused': []}
+
+
+@pytest.mark.asyncio
+async def test_round_3_2_a_restore_refused_after_an_explicit_add_that_was_refused_too_is_still_retried_and_lands():
+    shell, restore = await _held_restore([_KEY])
+    shell.answers = [False]
+    with pytest.raises(_Refusal):
+        await asyncio.wait_for(shell.add_monitor(_KEY, ['summary']), timeout=2)
+    # No explicit request landed, so the restore's refusal is the key's own: it is retried, and the retry lands
+    shell.release.set_result(False)
+    await restore
+    retry = shell._monitor_retries['t:tk-refused']
+    await retry.task
+    assert shell.calls[-1]['types'] == ['output']
+    assert shell.debug[-1] == 'Monitor t:tk-refused restored on a retry'
+
+
+@pytest.mark.asyncio
+async def test_round_3_3_a_reconcile_left_unanswered_across_a_session_change_does_not_swallow_the_next_sessions():
+    shell, retry = await _held_retry([True, 'hold'])
+    await asyncio.wait_for(shell.add_monitor(_KEY, ['summary']), timeout=2)
+    shell.held[0].set_result(True)
+    await retry.task
+    await _settle()
+    assert len(shell.held) == 2
+    # Logout and login: two session ends; the old reconcile stays unanswered
+    shell._end_monitor_session()
+    shell._end_monitor_session()
+    shell.answers = ['hold', True, 'hold']
+    restore = asyncio.ensure_future(shell._resubscribe_all_monitors())
+    while len(shell.held) < 3:
+        await asyncio.sleep(0)
+    await asyncio.wait_for(shell.add_monitor(_KEY, ['flow']), timeout=2)
+    shell.held[2].set_result(True)
+    await restore
+    await _settle()
+    # The new session's reconcile went out
+    assert len(shell.held) == 4
+    assert shell.calls[-1]['types'] == ['output', 'summary', 'flow']
+    shell.held[3].set_result(True)
+    shell.held[1].set_result(True)
+    await _settle()
+    assert shell._monitor_reconciles == {}
+
+
+@pytest.mark.asyncio
+async def test_round_3_4_an_add_answered_after_a_session_change_does_not_cancel_the_next_sessions_retry():
+    shell = _RetryShell(['hold'])
+    shell._monitor_keys['t:tk-refused'] = {'output': 1}
+    add = asyncio.ensure_future(shell.add_monitor(_KEY, ['summary']))
+    while shell.release is None:
+        await asyncio.sleep(0)
+    stale = shell.release
+    # Logout and login: two session ends; the new session's restore is refused and leaves a retry
+    shell._end_monitor_session()
+    shell._end_monitor_session()
+    shell.hold = True
+    shell.answers = [False]
+    await shell._resubscribe_all_monitors()
+    assert 't:tk-refused' in shell._monitor_retries
+    # The old add is answered now: it belongs to the ended session and ends nothing
+    stale.set_result(True)
+    await add
+    assert 't:tk-refused' in shell._monitor_retries
+    shell._cancel_monitor_retries()
+    await _settle()

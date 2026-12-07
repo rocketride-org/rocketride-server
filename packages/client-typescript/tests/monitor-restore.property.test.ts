@@ -1,0 +1,347 @@
+/**
+ * MIT License
+ *
+ * Copyright (c) 2026 Aparavi Software AG
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all
+ * copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ */
+
+/**
+ * Monitor restore, retry and reconcile under random interleavings (R403), offline.
+ *
+ * A seeded generator drives a real RocketRideClient, over the fake browser
+ * socket and fake timers, through random interleavings of the login replay,
+ * retries, addMonitor, removeMonitor, clearAllMonitors, logout and login, with
+ * every request answered in any order and some refused (final codes
+ * included). A fake server keeps, per key, the type set of the last request it
+ * processed, in the order the answers are released. When everything settles:
+ *
+ * (a) the server's set equals the registry's set for every key;
+ * (b) no request is sent after a logout's deauth until the next login is answered;
+ * (c) no timer, retry or reconcile is left.
+ *
+ * Declared out of scope, so excluded by construction rather than by loosening
+ * the assertion:
+ * - EXPLICIT_VS_EXPLICIT ("5"): two explicit requests for one key in flight
+ *   together can be finished in either order. No explicit call starts for a
+ *   key while another explicit request for it (or a clear) is unanswered. This
+ *   also excludes F77 (an add's rollback taking back a later add's count).
+ * - OPTIMISTIC_RECONCILE ("5"): a reconcile sent while an add is unanswered
+ *   carries its types; refusing the add then leaves them on the server. An add
+ *   is refused only when no restore, retry or reconcile for its key followed it.
+ * - F76: a request that times out locally and commits late. No request
+ *   timeout is set, and the clock does not move while a deauth is unanswered.
+ * - NO_ROLLBACK: removeMonitor and clearAllMonitors keep their local change
+ *   when refused (they always have); they are never refused here.
+ *
+ * The stop rule is by design: a key whose restore was refused with a final
+ * code, given up after six attempts, or whose reconcile was refused, is left
+ * until the next login or explicit update, and compared only once resynchronised.
+ */
+
+import { RocketRideClient } from '../src/client';
+import { describe, it, expect, beforeEach, afterEach, jest } from '@jest/globals';
+import { LifecycleBrowserWebSocket, connectResult, flushLifecycleMicrotasks } from './lifecycleSocket';
+
+const SEEDS = 2000;
+const STEPS = 40;
+const KEYS = ['k1', 'k2'];
+const TYPES = ['a', 'b', 'c'];
+const STOP_RULE_MARKERS = ['asking again cannot help', 'giving up until the next login', 'was not reconciled'];
+
+/** A small seeded generator (mulberry32), so a failing seed replays exactly. */
+function generator(seed: number): () => number {
+	let state = seed >>> 0;
+	return () => {
+		state = (state + 0x6d2b79f5) >>> 0;
+		let t = state;
+		t = Math.imul(t ^ (t >>> 15), t | 1);
+		t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+		return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+	};
+}
+
+/** What the driver knows about one request the client sent. */
+interface Sent {
+	seq: number;
+	command: string;
+	token?: string;
+	types: string[];
+	explicit: boolean;
+	add: boolean;
+	followed: boolean;
+	answered: boolean;
+}
+
+describe('monitor restore under random interleavings (R403)', () => {
+	let originalWindow: PropertyDescriptor | undefined;
+	let originalWebSocket: PropertyDescriptor | undefined;
+
+	beforeEach(() => {
+		originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+		originalWebSocket = Object.getOwnPropertyDescriptor(globalThis, 'WebSocket');
+		Object.defineProperty(globalThis, 'window', { configurable: true, value: { WebSocket: LifecycleBrowserWebSocket } });
+		Object.defineProperty(globalThis, 'WebSocket', { configurable: true, value: LifecycleBrowserWebSocket });
+		jest.useFakeTimers({ doNotFake: ['queueMicrotask'] });
+	});
+
+	afterEach(() => {
+		jest.clearAllTimers();
+		jest.useRealTimers();
+		if (originalWindow) Object.defineProperty(globalThis, 'window', originalWindow);
+		else Reflect.deleteProperty(globalThis, 'window');
+		if (originalWebSocket) Object.defineProperty(globalThis, 'WebSocket', originalWebSocket);
+		else Reflect.deleteProperty(globalThis, 'WebSocket');
+	});
+
+	/**
+	 * Runs one seeded case and returns what failed, with its trace, or null.
+	 *
+	 * @param seed - The seed.
+	 * @returns The failure, or null.
+	 */
+	async function runCase(seed: number): Promise<string | null> {
+		const rng = generator(seed);
+		const pick = <T>(items: T[]): T => items[Math.floor(rng() * items.length)];
+		LifecycleBrowserWebSocket.instances = [];
+		LifecycleBrowserWebSocket.requests = [];
+		const trace: string[] = [];
+		const stopped = new Set<string>();
+		const client = new RocketRideClient({
+			uri: 'https://one.example.test',
+			onDebugMessage: (message) => {
+				const at = message.indexOf('Monitor ');
+				if (at >= 0 && STOP_RULE_MARKERS.some((marker) => message.includes(marker))) stopped.add(message.slice(at + 8).split(' ')[0]);
+			},
+		});
+		const internals = client as unknown as { _monitorKeys: Map<string, Map<string, number>>; _monitorRetries: Map<string, unknown>; _monitorReconciles: Map<string, unknown>; _sendMonitorExplicit: (keyStr: string, key: unknown, types: string[]) => Promise<boolean> };
+
+		// Every explicit request is sent synchronously inside _sendMonitorExplicit; tag it there
+		let explicitKind: 'add' | 'remove' | 'clear' = 'clear';
+		const explicitSeqs = new Map<number, 'add' | 'remove' | 'clear'>();
+		const sendExplicit = internals._sendMonitorExplicit.bind(client);
+		internals._sendMonitorExplicit = (keyStr, key, types) => {
+			const before = LifecycleBrowserWebSocket.requests.length;
+			const kind = explicitKind;
+			explicitKind = 'clear';
+			const result = sendExplicit(keyStr, key, types);
+			for (const entry of LifecycleBrowserWebSocket.requests.slice(before)) explicitSeqs.set(entry.message.seq ?? -1, kind);
+			return result;
+		};
+
+		const sent: Sent[] = [];
+		const server = new Map<string, string[]>();
+		let deauthWindow = false;
+		let authAnswered = false;
+		const violations: string[] = [];
+		const explicitInFlight = new Set<string>();
+		let clearInFlight = false;
+		const calls: Promise<unknown>[] = [];
+		let session: Promise<unknown> = Promise.resolve();
+		let sessionDone = true;
+
+		const scan = (): void => {
+			for (const entry of LifecycleBrowserWebSocket.requests.slice(sent.length)) {
+				const message = entry.message;
+				const kind = explicitSeqs.get(message.seq ?? -1);
+				const item: Sent = {
+					seq: message.seq ?? -1,
+					command: message.command ?? '',
+					token: message.arguments?.token as string | undefined,
+					types: (message.arguments?.types as string[] | undefined) ?? [],
+					explicit: kind !== undefined,
+					add: kind === 'add',
+					followed: false,
+					answered: false,
+				};
+				if (item.command === 'deauth') deauthWindow = true;
+				else if (item.command === 'rrext_monitor' && deauthWindow) violations.push(`#${item.seq} ${item.token} ${JSON.stringify(item.types)} sent after the deauth`);
+				if (item.command === 'rrext_monitor' && !item.explicit) {
+					for (const other of sent) if (other.add && !other.answered && other.token === item.token) other.followed = true;
+				}
+				trace.push(`send #${item.seq} ${item.command}${item.token ? ` ${item.token} ${JSON.stringify(item.types)}` : ''}${item.explicit ? ` explicit ${kind}` : ''}`);
+				sent.push(item);
+			}
+		};
+		const settle = async (): Promise<void> => {
+			await flushLifecycleMicrotasks(30);
+			scan();
+		};
+		const socket = (): LifecycleBrowserWebSocket => LifecycleBrowserWebSocket.instances[LifecycleBrowserWebSocket.instances.length - 1];
+		const pending = (): Sent[] => sent.filter((item) => !item.answered);
+		// A deauth is processed only after every request sent before it
+		const releasable = (): Sent[] => pending().filter((item) => item.command !== 'deauth' || !pending().some((other) => other.seq < item.seq));
+		const message = (item: Sent): import('../src/client').DAPMessage => LifecycleBrowserWebSocket.requests.find((entry) => entry.message.seq === item.seq)!.message;
+		const release = (item: Sent, refuse = false, code?: string): void => {
+			item.answered = true;
+			if (item.command === 'auth') {
+				authAnswered = true;
+				deauthWindow = false;
+				// A login brings every monitor back; the stop rule starts again
+				stopped.clear();
+				socket().respond(message(item), connectResult(`seed-${seed}`));
+				trace.push(`answer #${item.seq} auth`);
+			} else if (item.command === 'deauth') {
+				server.clear();
+				socket().respond(message(item), {});
+				trace.push(`answer #${item.seq} deauth`);
+			} else if (refuse) {
+				socket().respond(message(item), {}, false, code ? { code } : {});
+				trace.push(`refuse #${item.seq} ${item.token}${code ? ` ${code}` : ''}`);
+			} else {
+				server.set(item.token ?? '', item.types);
+				socket().respond(message(item), {});
+				trace.push(`answer #${item.seq} ${item.token} ${JSON.stringify(item.types)}`);
+			}
+		};
+		const mayRefuse = (item: Sent): boolean => {
+			if (item.command !== 'rrext_monitor') return false;
+			if (item.explicit && !item.add) return false; // NO_ROLLBACK
+			if (item.add) return !item.followed; // OPTIMISTIC_RECONCILE
+			return true;
+		};
+		const track = (promise: Promise<unknown>, done: () => void): void => {
+			calls.push(
+				promise.then(
+					() => done(),
+					() => done()
+				)
+			);
+		};
+		const login = (): void => {
+			trace.push('login');
+			sessionDone = false;
+			authAnswered = false;
+			session = client.login('property').then(
+				() => {
+					sessionDone = true;
+				},
+				() => {
+					sessionDone = true;
+				}
+			);
+		};
+
+		// Monitors exist before the first login
+		for (const key of KEYS) if (rng() < 0.8) await client.addMonitor({ token: key }, [pick(TYPES)]);
+		login();
+		await settle();
+		socket().open();
+		await settle();
+
+		for (let step = 0; step < STEPS; step += 1) {
+			const live = authAnswered && !deauthWindow;
+			const roll = rng();
+			const key = pick(KEYS);
+			if (roll < 0.15 && live && !explicitInFlight.has(key) && !clearInFlight) {
+				const types = [pick(TYPES)];
+				explicitInFlight.add(key);
+				trace.push(`add ${key} ${JSON.stringify(types)}`);
+				explicitKind = 'add';
+				track(client.addMonitor({ token: key }, types), () => explicitInFlight.delete(key));
+			} else if (roll < 0.22 && live && !explicitInFlight.has(key) && !clearInFlight) {
+				const held = Array.from(internals._monitorKeys.get(`t:${key}`)?.keys() ?? []);
+				if (held.length > 0) {
+					const types = [pick(held)];
+					explicitInFlight.add(key);
+					trace.push(`remove ${key} ${JSON.stringify(types)}`);
+					explicitKind = 'remove';
+					track(client.removeMonitor({ token: key }, types), () => {
+						explicitInFlight.delete(key);
+						stopped.delete(`t:${key}`);
+					});
+				}
+			} else if (roll < 0.25 && live && explicitInFlight.size === 0 && !clearInFlight) {
+				clearInFlight = true;
+				const cleared = Array.from(internals._monitorKeys.keys());
+				trace.push('clear');
+				track(client.clearAllMonitors(), () => {
+					clearInFlight = false;
+					// The clear's [] (never refused here, NO_ROLLBACK) resynchronised the keys it was sent for
+					for (const keyStr of cleared) stopped.delete(keyStr);
+				});
+			} else if (roll < 0.29 && sessionDone && live && explicitInFlight.size === 0 && !clearInFlight) {
+				trace.push('logout');
+				authAnswered = false;
+				sessionDone = false;
+				session = client.logout().then(() => {
+					sessionDone = true;
+				});
+			} else if (roll < 0.33 && sessionDone && !authAnswered) {
+				login();
+			} else if (roll < 0.43 && !sent.some((item) => item.command === 'deauth' && !item.answered)) {
+				const ms = pick([500, 1_000, 4_000, 30_000]);
+				trace.push(`tick ${ms}`);
+				jest.advanceTimersByTime(ms);
+			} else {
+				const open = releasable();
+				if (open.length > 0) {
+					const item = pick(open);
+					if (mayRefuse(item) && rng() < 0.3) release(item, true, rng() < 0.15 ? 'TASK_NOT_REGISTERED' : undefined);
+					else release(item);
+				}
+			}
+			await settle();
+		}
+
+		// Settle: log in if logged out, then answer everything with success until nothing is left
+		for (let round = 0; round < 300; round += 1) {
+			const open = releasable();
+			if (open.length > 0) release(open[0]);
+			else if (sessionDone && !authAnswered) login();
+			else {
+				trace.push('tick 60000 (settle)');
+				jest.advanceTimersByTime(60_000);
+			}
+			await settle();
+			const busy = pending().length > 0 || internals._monitorRetries.size > 0 || internals._monitorReconciles.size > 0 || !sessionDone || explicitInFlight.size > 0 || clearInFlight;
+			if (!busy && authAnswered && jest.getTimerCount() === 0) break;
+		}
+		await Promise.all(calls);
+		await session;
+
+		const fail = (what: string): string => `seed ${seed}: ${what}\n${trace.map((line) => `  ${line}`).join('\n')}`;
+		let failure: string | null = null;
+		if (pending().length > 0) failure = fail(`requests left unanswered: ${pending().map((item) => item.seq).join(', ')}`);
+		else if (jest.getTimerCount() > 0 || internals._monitorRetries.size > 0 || internals._monitorReconciles.size > 0) failure = fail(`left behind: ${jest.getTimerCount()} timers, ${internals._monitorRetries.size} retries, ${internals._monitorReconciles.size} reconciles`);
+		else if (violations.length > 0) failure = fail(violations.join('; '));
+		else {
+			for (const key of KEYS) {
+				if (stopped.has(`t:${key}`)) continue;
+				const want = Array.from(internals._monitorKeys.get(`t:${key}`)?.keys() ?? []).sort();
+				const have = [...(server.get(key) ?? [])].sort();
+				if (JSON.stringify(have) !== JSON.stringify(want)) {
+					failure = fail(`${key}: server ${JSON.stringify(have)}, registry ${JSON.stringify(want)}`);
+					break;
+				}
+			}
+		}
+		await client.detach().catch(() => undefined);
+		jest.clearAllTimers();
+		return failure;
+	}
+
+	it(`keeps the server and the registry in step over ${SEEDS} seeded interleavings`, async () => {
+		for (let seed = 1; seed <= SEEDS; seed += 1) {
+			const failure = await runCase(seed);
+			// On a failure this prints the seed and its trace
+			if (failure) expect(failure).toBeNull();
+		}
+	}, 120_000);
+});

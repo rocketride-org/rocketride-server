@@ -66,9 +66,10 @@ const MONITOR_RESTORE_RETRY_ATTEMPTS = 6;
  */
 const MONITOR_RESTORE_FINAL_CODES: ReadonlySet<string> = new Set(['TASK_NOT_REGISTERED', 'TASK_INVALID_ARGUMENT']);
 
-/** What a restore, retry or reconcile notes when it sends (R403): the key's explicit-request count, and the monitor session. */
+/** What a restore, retry or reconcile notes when it sends (R403): the key's explicit-request counts (sent, and landed), and the monitor session. */
 interface MonitorSendNote {
 	sends: number;
+	landed: number;
 	session: number;
 }
 
@@ -670,6 +671,9 @@ export class RocketRideClient extends DAPClient {
 	 * type set it finished last, may hold either one's types.
 	 */
 	private _monitorSends = new Map<string, number>();
+
+	/** How many explicit monitor requests each key had answered with success in this session (R403); a refused restore or retry is discarded only after one of these. */
+	private _monitorLanded = new Map<string, number>();
 
 	/**
 	 * The monitor session (R403): moved on by logout, the start of a login,
@@ -2925,9 +2929,8 @@ export class RocketRideClient extends DAPClient {
 		// are this call's, taken now: a later call's change is its own request's
 		const sending = Array.from(refCounts.keys());
 		try {
-			await this._sendMonitorExplicit(keyStr, key, sending);
-			// The server holds this key's subscription now, so a pending restore retry has nothing left to do
-			if (this.isConnected()) this._cancelMonitorRetry(keyStr);
+			// Landed in this session: the server holds this key's subscription now, so a pending restore retry has nothing left to do
+			if (await this._sendMonitorExplicit(keyStr, key, sending)) this._cancelMonitorRetry(keyStr);
 		} catch (error) {
 			for (const t of types) {
 				const current = refCounts.get(t) ?? 0;
@@ -2967,9 +2970,9 @@ export class RocketRideClient extends DAPClient {
 		}
 
 		// Send merged types (or unsubscribe if empty) at once, as this call leaves them
-		await this._sendMonitorExplicit(keyStr, key, Array.from(refCounts.keys()));
-		// The sync landed, or nothing is left to restore: a pending restore retry has nothing left to do
-		if (this.isConnected() || refCounts.size === 0) this._cancelMonitorRetry(keyStr);
+		const landed = await this._sendMonitorExplicit(keyStr, key, Array.from(refCounts.keys()));
+		// The sync landed in this session, or nothing is left to restore: a pending restore retry has nothing left to do
+		if (landed || refCounts.size === 0) this._cancelMonitorRetry(keyStr);
 
 		// Clean up empty keys
 		if (refCounts.size === 0) {
@@ -2986,7 +2989,12 @@ export class RocketRideClient extends DAPClient {
 	 */
 	async clearAllMonitors(): Promise<void> {
 		this._cancelMonitorRetries();
-		for (const [keyStr] of this._monitorKeys) {
+		// The map is emptied before the first request (R403): a restore, retry or reconcile answered
+		// while the clear is under way finds its key gone and follows the clear's [] with another [],
+		// never with the old types. A key added while the clear is under way is not cleared by it
+		const keys = Array.from(this._monitorKeys.keys());
+		this._monitorKeys.clear();
+		for (const keyStr of keys) {
 			const key = this._monitorStringToKey(keyStr);
 			if (key) {
 				try {
@@ -2996,7 +3004,6 @@ export class RocketRideClient extends DAPClient {
 				}
 			}
 		}
-		this._monitorKeys.clear();
 	}
 
 	/**
@@ -3020,10 +3027,16 @@ export class RocketRideClient extends DAPClient {
 	 * @param keyStr - The key's registry string.
 	 * @param key - The key.
 	 * @param types - The types to send, as the calling method left them.
+	 * @returns True when it was sent and answered with success in the session it was sent in; its refusal is thrown.
 	 */
-	private async _sendMonitorExplicit(keyStr: string, key: MonitorKey, types: string[]): Promise<void> {
-		if (this.isConnected()) this._monitorSends.set(keyStr, (this._monitorSends.get(keyStr) ?? 0) + 1);
+	private async _sendMonitorExplicit(keyStr: string, key: MonitorKey, types: string[]): Promise<boolean> {
+		const session = this._monitorSession;
+		const sent = this.isConnected();
+		if (sent) this._monitorSends.set(keyStr, (this._monitorSends.get(keyStr) ?? 0) + 1);
 		await this._syncMonitor(key, types);
+		if (!sent || session !== this._monitorSession) return false;
+		this._monitorLanded.set(keyStr, (this._monitorLanded.get(keyStr) ?? 0) + 1);
+		return true;
 	}
 
 	/**
@@ -3033,7 +3046,7 @@ export class RocketRideClient extends DAPClient {
 	 * @returns The note.
 	 */
 	private _noteMonitorSend(keyStr: string): MonitorSendNote {
-		return { sends: this._monitorSends.get(keyStr) ?? 0, session: this._monitorSession };
+		return { sends: this._monitorSends.get(keyStr) ?? 0, landed: this._monitorLanded.get(keyStr) ?? 0, session: this._monitorSession };
 	}
 
 	/**
@@ -3044,8 +3057,12 @@ export class RocketRideClient extends DAPClient {
 	 *   detach, a lost or replaced transport): the answer is dropped.
 	 * - An explicit request for the key went out since it was sent: the
 	 *   server may have finished the two in either order. Answered, the key
-	 *   is reconciled (its current types sent once more); refused, the
-	 *   answer is discarded and reported once, and nothing is retried.
+	 *   is reconciled (its current types sent once more).
+	 * - Refused, after an explicit request for the key was answered with
+	 *   success since: that request owns the key, so the refusal is
+	 *   discarded and reported once, and nothing is retried. Refused while
+	 *   the explicit requests since were refused too, or are unanswered, the
+	 *   refusal is the key's own (a later landing ends the retry it begins).
 	 *
 	 * @param keyStr - The key's registry string.
 	 * @param key - The key.
@@ -3057,6 +3074,7 @@ export class RocketRideClient extends DAPClient {
 		if (note.session !== this._monitorSession) return true;
 		if ((this._monitorSends.get(keyStr) ?? 0) === note.sends) return false;
 		if (error === undefined) this._reconcileMonitor(keyStr, key);
+		else if ((this._monitorLanded.get(keyStr) ?? 0) === note.landed) return false;
 		else this._reportMonitorRestore(`Monitor ${keyStr} was not restored: ${error}; a newer update for it went out meanwhile and owns it, so it is not asked for again`);
 		return true;
 	}
@@ -3118,6 +3136,9 @@ export class RocketRideClient extends DAPClient {
 	private _endMonitorSession(): void {
 		this._monitorSession++;
 		this._monitorSends.clear();
+		this._monitorLanded.clear();
+		// A reconcile of the ended session must not stand in for one of the next (its own steps see the session moved and stop)
+		this._monitorReconciles.clear();
 		this._cancelMonitorRetries();
 	}
 
