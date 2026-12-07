@@ -44,9 +44,11 @@ the fingerprint, on the `tags` lane:
 }
 ```
 
+The node works only on objects marked for content signing. Uploads through Webhook, Chat and Drag & Drop are always marked. For a file-system source, keep **Content Signature** (`include.signing`) on for each included path. It is on by default. With it off, the node passes nothing downstream for that object.
+
 ### What it does not do
 
-The node stamps each object with its fingerprint and passes the object on. It does
+The node stamps each signed object with its fingerprint and passes the object on. It does
 not drop duplicates itself: a node downstream that reads the hash tag, or your own
 code, decides what to do when two objects share a digest.
 

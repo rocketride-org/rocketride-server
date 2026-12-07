@@ -98,7 +98,7 @@ SDKs) rather than returning partial silence.
 - **OpenTelemetry export:** `rocketride otel` ships with the Python client
   (`pip install 'rocketride[otel]'`) and exports live traces and metrics from a
   running engine over OTLP to any collector, including Jaeger, Grafana Tempo,
-  Datadog, Langfuse and LangSmith. It needs no engine changes and leaves
+  Datadog, Langfuse and LangSmith (Langfuse and LangSmith take traces only, so pass `--no-metrics` for them). It needs no engine changes and leaves
   payload content out unless you pass `--include-content`. See the
   [OpenTelemetry bridge](/clients/python/otel-bridge).
 

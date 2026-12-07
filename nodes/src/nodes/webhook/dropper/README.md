@@ -19,7 +19,7 @@ After the pipeline starts, the Project Log displays the dropper URL and public a
 
 | Lane in | Lane out | Description                |
 | ------- | -------- | -------------------------- |
-| -       | `tags`   | Each uploaded file as data |
+| -       | `tags`   | Each uploaded file as data (the canvas labels this lane Data) |
 
 ## Example
 

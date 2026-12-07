@@ -18,7 +18,9 @@ After the pipeline starts, the Project Log displays the webhook URL and public a
 
 | Lane in | Lane out                                  | Description                         |
 | ------- | ----------------------------------------- | ----------------------------------- |
-| -       | `tags`, `text`, `json`, `audio`, `video`, `image`, `questions` | Data received from the HTTP request, on the lane that matches its content type |
+| -       | `tags`, `text`, `json`, `audio`, `video`, `image`, `questions` | Data received from the HTTP request, on the lane that matches its content type (the canvas labels `tags` as Data) |
+
+The content type picks the lane only when a node reads that lane. Otherwise the body falls back to `text` (JSON, XML or YAML, when a node reads `text` and none reads `tags`) or to `tags`. If no node reads the lane chosen, the request still answers `200 OK` but nothing processes it, so connect a node to the lane you send.
 
 ## Example
 
