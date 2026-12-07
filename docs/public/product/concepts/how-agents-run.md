@@ -178,6 +178,7 @@ and the final stop reason:
 async def on_step(kind, data):
     print(kind, data.get('message'), data.get('tools'), data.get('stop_reason'))
 
+
 response = await client.chat(token=token, question=question, on_sse=on_step)
 ```
 
@@ -200,19 +201,26 @@ pipeline = {
     'source': 'chat_1',
     'components': [
         {'id': 'chat_1', 'provider': 'chat', 'config': {}},
-        {'id': 'agent_1', 'provider': 'agent_rocketride',
-         'config': {'max_waves': 10},
-         'input': [{'lane': 'questions', 'from': 'chat_1'}]},
-        {'id': 'llm_1', 'provider': 'llm_anthropic',
-         'config': {'profile': 'claude-haiku-4-5',
-                    'claude-haiku-4-5': {'apikey': '${ROCKETRIDE_ANTHROPIC_KEY}'}},
-         'control': [{'classType': 'llm', 'from': 'agent_1'}]},
-        {'id': 'mem_1', 'provider': 'memory_internal', 'config': {},
-         'control': [{'classType': 'memory', 'from': 'agent_1'}]},
-        {'id': 'py_1', 'provider': 'tool_python', 'config': {},
-         'control': [{'classType': 'tool', 'from': 'agent_1'}]},
-        {'id': 'response_1', 'provider': 'response', 'config': {},
-         'input': [{'lane': 'answers', 'from': 'agent_1'}]},
+        {
+            'id': 'agent_1',
+            'provider': 'agent_rocketride',
+            'config': {'max_waves': 10},
+            'input': [{'lane': 'questions', 'from': 'chat_1'}],
+        },
+        {
+            'id': 'llm_1',
+            'provider': 'llm_anthropic',
+            'config': {'profile': 'claude-haiku-4-5', 'claude-haiku-4-5': {'apikey': '${ROCKETRIDE_ANTHROPIC_KEY}'}},
+            'control': [{'classType': 'llm', 'from': 'agent_1'}],
+        },
+        {
+            'id': 'mem_1',
+            'provider': 'memory_internal',
+            'config': {},
+            'control': [{'classType': 'memory', 'from': 'agent_1'}],
+        },
+        {'id': 'py_1', 'provider': 'tool_python', 'config': {}, 'control': [{'classType': 'tool', 'from': 'agent_1'}]},
+        {'id': 'response_1', 'provider': 'response', 'config': {}, 'input': [{'lane': 'answers', 'from': 'agent_1'}]},
     ],
 }
 

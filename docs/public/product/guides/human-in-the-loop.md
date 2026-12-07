@@ -28,12 +28,13 @@ PIPELINE = {
     'source': 'chat_1',
     'components': [
         {'id': 'chat_1', 'provider': 'chat', 'config': {}},
-        {'id': 'llm_1', 'provider': 'llm_anthropic',
-         'config': {'profile': 'claude-haiku-4-5',
-                    'claude-haiku-4-5': {'apikey': '${ROCKETRIDE_ANTHROPIC_KEY}'}},
-         'input': [{'lane': 'questions', 'from': 'chat_1'}]},
-        {'id': 'response_1', 'provider': 'response', 'config': {},
-         'input': [{'lane': 'answers', 'from': 'llm_1'}]},
+        {
+            'id': 'llm_1',
+            'provider': 'llm_anthropic',
+            'config': {'profile': 'claude-haiku-4-5', 'claude-haiku-4-5': {'apikey': '${ROCKETRIDE_ANTHROPIC_KEY}'}},
+            'input': [{'lane': 'questions', 'from': 'chat_1'}],
+        },
+        {'id': 'response_1', 'provider': 'response', 'config': {}, 'input': [{'lane': 'answers', 'from': 'llm_1'}]},
     ],
 }
 
@@ -56,7 +57,8 @@ async def main():
         question.addInstruction(
             'Format',
             'Reply with only JSON: {"action": "issue_refund", "order_id": string, '
-            '"amount_usd": number, "reason": string}')
+            '"amount_usd": number, "reason": string}',
+        )
         question.addQuestion('Customer says order A-1001 arrived damaged. Propose a refund of 45 dollars.')
         result = await client.chat(token=task['token'], question=question)
         answer = Answer(expectJson=True)
