@@ -403,12 +403,12 @@ class DoorSqlSession(SqlSession):
         engine path's unbounded read is. The statement timeout is the read's own (``READ_QUERY_TIMEOUT``), and it
         bounds each fetch as a whole; the cursor itself lives at most the gateway's MAX_CURSOR_SECONDS, and a closed
         or expired one raises ``kind='cursor_gone'``. The cursor holds none of the open-transaction slots (one per
-        handle bounds it), so any number of pipes of an org read at once, as on their own connections (reviews
-        HIGH 2, 14); ``with`` closes it on exhaustion or failure.
+        handle bounds it), so any number of pipes of an org read at once, as on their own connections;
+        ``with`` closes it on exhaustion or failure.
 
         The rows carry the values as the database typed them (bytes, Decimal, dates and times, json's objects,
         arrays as lists), as on the node's own connection; the tool layer sanitizes them for the model
-        (``DatabaseInstanceBase._sanitize_row``, review MEDIUM 7).
+        (``DatabaseInstanceBase._sanitize_row``).
 
         The gateway refuses it under the handle's lock (``generated=True``), so a ``begin`` racing the query cannot
         let it in; the door's own record is asked first under this session's lock, so nothing is sent then.
@@ -459,7 +459,7 @@ class DoorSqlSession(SqlSession):
         """Open the door's transaction in the modes named; one past the pipe's cap is ``busy`` (``DatabaseBusyError``).
 
         Args:
-            isolation: The isolation level the door sets in the transaction's opening (area J item 1).
+            isolation: The isolation level the door sets in the transaction's opening.
             read_only: True for a READ ONLY transaction.
             deferrable: True for DEFERRABLE.
         """

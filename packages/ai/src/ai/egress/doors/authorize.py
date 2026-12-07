@@ -77,7 +77,7 @@ AUDIT_UNWRITTEN = (
     'read or written. Try again; if it persists, the server cannot reach its audit store'
 )
 
-#: Seconds within which one binding's allow on one target is audited once (M5): the decision is still taken on
+#: Seconds within which one binding's allow on one target is audited once: the decision is still taken on
 #: every request; only the allow's audit row is not repeated. A denial is audited every time.
 AUDIT_ALLOW_SECONDS = 60.0
 

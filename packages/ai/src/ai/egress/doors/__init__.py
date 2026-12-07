@@ -74,7 +74,7 @@ class FrameError(ValueError):
 
 class RawJSON(bytes):
     """
-    A value already written as compact UTF-8 JSON, framed as it is and never parsed again (327, M1).
+    A value already written as compact UTF-8 JSON, framed as it is and never parsed again.
 
     The database door keeps each row of a result as its reply bytes, so a
     result's Python objects are never built (a numeric[] of a million

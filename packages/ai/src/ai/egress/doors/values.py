@@ -46,7 +46,7 @@ A one-key object whose key is a tag but whose value is not a string is not a
 tag: it is read as the object it is. A tag whose string does not parse is
 refused (``ValueError``), naming the tag and never the value.
 
-Data that looks like a tag stays data (review M8): an object whose one key is
+Data that looks like a tag stays data: an object whose one key is
 a tag, or ``$object`` itself, travels inside ``{"$object": {...}}`` (a graph
 property ``{"$date": "x"}``, the MongoDB export shape, goes as
 ``{"$object": {"$date": "x"}}``), and ``{"$object": {...}}`` is read as the
@@ -100,11 +100,11 @@ _DECODERS: Dict[str, Callable[[str], Any]] = {
     '$time': _decode_time,
 }
 
-#: The escape of an object that would read as a tag: ``{"$object": {<the object>}}`` (review M8).
+#: The escape of an object that would read as a tag: ``{"$object": {<the object>}}``.
 ESCAPE = '$object'
 
 #: The one keys an object is escaped for: every tag, and the escape itself. The database door writes a value's JSON
-#: from its text (review M1) and escapes such an object as :func:`encode_value` does, by this same set.
+#: from its text and escapes such an object as :func:`encode_value` does, by this same set.
 ESCAPED_KEYS = frozenset(_DECODERS) | {ESCAPE}
 _ESCAPED_KEYS = ESCAPED_KEYS
 

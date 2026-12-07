@@ -932,7 +932,7 @@ _TAG_DATE = '$date'
 _TAG_TIME = '$time'
 _TAGS = frozenset((_TAG_BYTES, _TAG_DECIMAL, _TAG_TS, _TAG_DATE, _TAG_TIME))
 
-#: The escape of a dict that would read as a tag (R7 interface §1.4, review M8): a dict whose one key is a tag,
+#: The escape of a dict that would read as a tag (R7 interface §1.4): a dict whose one key is a tag,
 #: or this escape itself, travels as ``{"$object": {...}}``, both ways, so data that looks like a tag stays data.
 #: The server's ``ai.egress.doors.values`` writes and reads it the same way.
 _ESCAPE = '$object'
@@ -1185,7 +1185,7 @@ class _HandleDoor(_ScopeWords):
         self._opened_for = ''
         self._dialect = ''
 
-        # Step 2b: this door object's own name for its handles (review N3), the same on every gw.open it sends:
+        # Step 2b: this door object's own name for its handles, the same on every gw.open it sends:
         # the listener keys a handle by it, so two door objects of one binding, door and scope never share one
         self._instance = uuid.uuid4().hex
 
@@ -1354,7 +1354,7 @@ class _TransactionDoor(_HandleDoor):
       ``commit`` or ``rollback`` that RAN (R10's ``finish`` lets the
       transaction go before it sends COMMIT or ROLLBACK, so the server ends it
       whatever they answer: a deferred constraint refused at COMMIT among it);
-    - ``busy`` changes nothing, on any operation (review N1): the request
+    - ``busy`` changes nothing, on any operation: the request
       waited out its turn and never ran, so a ``commit`` answered ``busy``
       committed nothing and the transaction is still open on the same handle;
     - a handle carried into another binding is forgotten with its record.
@@ -1363,7 +1363,7 @@ class _TransactionDoor(_HandleDoor):
     while the record says a transaction is open, closes the handle (the
     server rolls back an open transaction when it closes, or at the
     binding's end or the idle sweep if the close is lost too) and forgets it
-    and its record (review A8): the next operation opens a fresh handle with
+    and its record: the next operation opens a fresh handle with
     no transaction, so the node's view and the server's agree. ``begin``
     then raises ``DoorError`` saying no transaction was opened; any other
     operation raises ``DoorQueryError`` of kind ``lost``.
@@ -1375,7 +1375,7 @@ class _TransactionDoor(_HandleDoor):
     #: The operations that end the transaction on the server whatever they answer, once they RAN.
     _ENDING_OPS = frozenset(('commit', 'rollback'))
 
-    #: The kinds of a request that never ran (review N1): no operation answered with one ends anything.
+    #: The kinds of a request that never ran: no operation answered with one ends anything.
     #:
     #: Each kind of ``ai.egress.doors.backend.KINDS`` as a ``commit`` or ``rollback`` answer, and whether the
     #: transaction is still open on the server after it (R10's ``PipeConnection.finish`` lets the transaction go
@@ -1439,12 +1439,12 @@ class _TransactionDoor(_HandleDoor):
                 body = super()._call(op, **arguments)
             except DoorQueryError as e:
                 # Step 2: the database's answer: a commit or rollback that ran ends the transaction whatever it
-                # answers; a request that never ran (busy) leaves the record and the handle exactly as they were (N1)
+                # answers; a request that never ran (busy) leaves the record and the handle exactly as they were
                 if e.kind not in self._NEVER_RAN and (op in self._ENDING_OPS or e.kind in self._ENDS_TRANSACTION):
                     self._in_transaction = False
                 raise
             except DoorError as e:
-                # Step 3: no answer came: on begin, or with a transaction open, the handle goes (A8)
+                # Step 3: no answer came: on begin, or with a transaction open, the handle goes
                 if not _transport_failure(e) or not (op == 'begin' or held):
                     raise
                 self.close()
@@ -1593,7 +1593,7 @@ class DatabaseCursor:
                     'cursor_fetch', self._handle, cursorId=self._id, maxRows=self._page_rows
                 )
             except DoorQueryError as e:
-                # busy: the fetch waited out its turn and never ran, so the cursor is open as it was (review N1);
+                # busy: the fetch waited out its turn and never ran, so the cursor is open as it was;
                 # the server closed it on any other failure, and nothing is left to close here
                 if e.kind != 'busy':
                     self._ended = True
@@ -1726,7 +1726,7 @@ class NodeDatabase(_TransactionDoor):
         deferrable: Optional[bool] = None,
     ) -> None:
         """
-        Open a transaction on the door's handle, in the modes named (area J item 1).
+        Open a transaction on the door's handle, in the modes named.
 
         Args:
             isolation: ``'read committed'``, ``'repeatable read'`` or
@@ -2023,8 +2023,8 @@ class NodeVector(_TransactionDoor):
         hits = self.vector.search('docs', embedding, limit=5)
 
     The calls that return chunks (``search``, ``keyword``, ``get``) leave each
-    chunk's embedding out unless ``with_embeddings=True`` asks for it (review
-    B15): the reply's 64 MiB cap is spent on what the node reads.
+    chunk's embedding out unless ``with_embeddings=True`` asks for it:
+    the reply's 64 MiB cap is spent on what the node reads.
 
     Every operation is a transaction of its own, unless ``begin`` opened one
     (an upsert sliced into several calls): then the operations run in it
@@ -2271,7 +2271,7 @@ class NodeVector(_TransactionDoor):
 
         Returns:
             ``{parent: objectId}`` (a null parent keyed ``''``): the server's ``paths`` map itself,
-            never the reply around it (review B11).
+            never the reply around it.
         """
         body = self._call('paths', collection=collection, parent=parent, offset=_offset(offset), limit=int(limit))
         return dict((body or {}).get('paths') or {})
@@ -2311,7 +2311,7 @@ def _limit(limit: Optional[int]) -> Optional[int]:
 
 
 def _offset(offset: Optional[int]) -> int:
-    """A vector call's offset on the wire: None is 0, as rocketride_vector took it (review B21)."""
+    """A vector call's offset on the wire: None is 0, as rocketride_vector took it."""
     return 0 if offset is None else int(offset)
 
 
@@ -2334,7 +2334,7 @@ class NodeGraph(_HandleDoor):
 
     A reply may carry ``warnings`` (the database's AGE version has no Cypher
     rules of its own): each is given to the pipeline through rocketlib's
-    ``warning()``, once per door, as ``rocketride_graph`` gave it (review B18).
+    ``warning()``, once per door, as ``rocketride_graph`` gave it.
     """
 
     _DOOR = 'graph'
@@ -2368,7 +2368,7 @@ class NodeGraph(_HandleDoor):
             return body
 
     def graphs(self) -> List[str]:
-        """The scope's graphs, by name (the reply's ``graphs``, review B12)."""
+        """The scope's graphs, by name (the reply's ``graphs``)."""
         body = self._call('graphs')
         return [str(name) for name in ((body or {}).get('graphs') or [])]
 

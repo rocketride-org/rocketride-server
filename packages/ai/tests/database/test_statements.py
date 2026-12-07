@@ -22,7 +22,7 @@
 # =============================================================================
 
 """
-Tests for ai.common.database.statements: the one-statement scanner and its rules (review A3).
+Tests for ai.common.database.statements: the one-statement scanner and its rules.
 
 The scanner's counts are checked against the corpus
 (:mod:`statement_corpus`), and, when ``RR_TEST_PG_DSN`` names a PostgreSQL
@@ -166,7 +166,7 @@ def test_the_first_keywords_are_read_from_the_tokens():
         ('TABLE t', ROWS_CURSOR),
         ('SELECT "insert" FROM t', ROWS_CURSOR),
         ("SELECT 'update' FROM t", ROWS_CURSOR),
-        # A5, the review's inputs: the keyword test sent each to the plain cursor, which buffered the whole result
+        # The keyword test once sent each to the plain cursor, which buffered the whole result
         ("(SELECT repeat('x', 1048576) FROM generate_series(1, 100000))", ROWS_CURSOR),
         ('(SELECT 1) UNION ALL (SELECT 2)', ROWS_CURSOR),
         ('SELECT 1 AS update FROM t', ROWS_CURSOR),
@@ -246,7 +246,7 @@ def test_a_fetch_of_one_row_is_sent_as_it_is(sql):
     ],
 )
 def test_a_fetch_count_or_all_is_held_to_the_limit(sql, sent):
-    # Failing first (Proxy's audit): FETCH went through DECLARE, which cannot take it, so a node's own cursor was
+    # Failing first: FETCH went through DECLARE, which cannot take it, so a node's own cursor was
     # refused; before the doors FETCH ALL was read whole
     assert fetch_statement(parse_statement(sql), 26).text == sent
 
@@ -268,14 +268,14 @@ def test_execute_of_a_prepared_statement_is_refused_naming_what_to_send(monkeypa
         with pytest.raises(StatementError, match='send the statement itself') as caught:
             refuse_statement(parse_statement('EXECUTE p(1)'), read_path=read_path, in_transaction=False)
         assert 'EXECUTE' in str(caught.value) and 'pooler' in str(caught.value)
-    # The mutation pair: with EXECUTE_REFUSED reversed (Rod's decisions item 53) it is taken, and sent as it is
+    # The mutation pair: with EXECUTE_REFUSED reversed it is taken, and sent as it is
     monkeypatch.setattr(statements, 'EXECUTE_REFUSED', False)
     refuse_statement(parse_statement('EXECUTE p(1)'), read_path=False, in_transaction=False)
     assert row_route(parse_statement('EXECUTE p(1)')) == ROWS_NONE
 
 
 def test_the_returning_wrapper_bounds_its_bytes_on_the_server():
-    # A5-ii: the LIMIT bounds rows only; the guard sends no row after the one whose running size passes the cap
+    # The LIMIT bounds rows only; the guard sends no row after the one whose running size passes the cap
     wrapped = returning_statement(
         parse_statement('INSERT INTO t VALUES ($1) RETURNING a'), 11, max_bytes=500, suffix='s1'
     )
@@ -293,7 +293,7 @@ def test_the_returning_wrapper_bounds_its_bytes_on_the_server():
 
 def test_a_query_is_described_then_read_under_the_null_guard_its_order_and_placeholders_kept():
     statement = parse_statement('SELECT a, a FROM t WHERE b = $1 ORDER BY a')
-    # The describe: the query's columns, LIMIT 0, so nothing of it runs (H-c)
+    # The describe: the query's columns, LIMIT 0, so nothing of it runs
     assert (
         describe_statement(statement).text
         == 'SELECT * FROM (SELECT a, a FROM t WHERE b = $1 ORDER BY a) AS rr_q LIMIT 0'
@@ -939,7 +939,7 @@ def test_a_returning_column_named_like_the_guards_columns_never_meets_them():
     assert len(row) > len('rr_row_') + 8 and len(total) > len('rr_total_') + 8
 
 
-# ==== The driver's text (review A3: the bind injection) ==========================
+# ==== The driver's text (the bind injection) =====================================
 
 
 @pytest.mark.parametrize('name, sql, params, postgres, sqlite, sqlite_values', BINDS, ids=[case[0] for case in BINDS])
@@ -951,7 +951,7 @@ def test_only_a_real_placeholder_is_bound_and_everything_else_is_text(
     assert text == postgres
     assert values == {f'p{n}': params[n - 1] for n in range(1, len(params) + 1) if f'%(p{n})s' in postgres}
     # SQLite binds each ? in order: the values themselves, so a $n out of order or used twice gets its own value
-    # (CodeRabbit round 2, #3745: the tuple's length alone passed a wrong value)
+    # (the tuple's length alone passed a wrong value)
     text, values = driver_sql(parse_statement(sql, 'sqlite'), params, 'sqlite')
     assert text == sqlite
     assert values == sqlite_values
@@ -1013,7 +1013,7 @@ def test_the_module_imports_only_the_standard_library():
     assert imported <= {'__future__', 're', 'secrets', 'time', 'array', 'dataclasses', 'typing'}
 
 
-# ==== The length cap and the scanner's cost (review A3) ==========================
+# ==== The length cap and the scanner's cost ======================================
 
 
 def test_a_statement_past_the_cap_is_refused_naming_it_before_it_is_scanned():
@@ -1028,7 +1028,7 @@ def test_a_statement_past_the_cap_is_refused_naming_it_before_it_is_scanned():
 
 
 def test_the_scanner_keeps_a_few_bytes_per_token():
-    # Egres's scan_mem.py at a fifth of the size: one Token object per character took about 150 bytes a character
+    # A long statement: one Token object per character once took about 150 bytes a character
     sql = 'SELECT ' + '1,' * 100_000 + '1'
     tracemalloc.start()
     try:
@@ -1077,7 +1077,7 @@ def test_the_count_only_scan_agrees_with_the_full_scan():
     assert [statement_count(sql) for sql in inputs] == [_exact_count(sql) for sql in inputs]
 
 
-# ==== Valid SQL is taken (review A3: no false refusals) ==========================
+# ==== Valid SQL is taken (no false refusals) =====================================
 
 
 @pytest.mark.parametrize('name, sql, count', VALID, ids=[case[0] for case in VALID])
@@ -1381,7 +1381,7 @@ def test_live_postgres_refuses_what_the_scanner_finds_unterminated(live_postgres
 
 
 def test_live_postgres_runs_the_injection_as_one_statement(live_postgres):
-    # Egres's pg_inject.py through driver_sql: the payload is one value, the temp table is never made
+    # The injection through driver_sql: the payload is one value, the temp table is never made
     _, conn = live_postgres
     statement = parse_statement("SELECT ':b1' AS a, $1 AS b")
     text, values = driver_sql(statement, [PAYLOAD], 'postgresql')
@@ -1394,7 +1394,7 @@ def test_live_postgres_runs_the_injection_as_one_statement(live_postgres):
 
 
 def test_live_postgres_declares_every_query_and_refuses_a_modifying_with(live_postgres):
-    # The facts A5's routes rest on: DECLARE takes a parenthesised query and a UNION of them, refuses a data-
+    # The facts the row routes rest on: DECLARE takes a parenthesised query and a UNION of them, refuses a data-
     # modifying WITH (0A000) and DML (42601); the RETURNING wrap runs its DML whole with LIMIT on the plain cursor
     psycopg2, conn = live_postgres
     conn.autocommit = False
@@ -1442,7 +1442,7 @@ def test_live_postgres_guards_the_returning_wrappers_bytes(live_postgres):
             rows = cur.fetchall()
             assert 5 <= len(rows) < 50
             # The outer query has no ORDER BY, so the crossing row need not come last: exactly one row's running size
-            # passes the cap, and every row was sent while the rows before it stayed within it (CodeRabbit round 2)
+            # passes the cap, and every row was sent while the rows before it stayed within it
             assert sum(1 for row in rows if row[-1] > 1000) == 1
             assert all(row[-1] - row[-2] <= 1000 for row in rows)
             # Each row measured whole (its 100-byte b), never as the one-byte rr_returning column

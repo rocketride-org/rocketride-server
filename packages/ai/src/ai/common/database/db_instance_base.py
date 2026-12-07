@@ -134,7 +134,7 @@ _SESSION_ID_REMOVED = (
     'of its own and is committed when it succeeds.'
 )
 
-# begin's transaction modes, where the node's begin takes them (_beginTakesModes: rocketride_sql, area J item 1)
+# begin's transaction modes, where the node's begin takes them (_beginTakesModes: rocketride_sql)
 BEGIN_MODE_PROPERTIES: Dict[str, Dict[str, Any]] = {
     'isolation': {
         'type': 'string',
@@ -214,7 +214,7 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
         """Return whether ``begin`` takes the transaction's modes (``isolation``, ``readOnly``, ``deferrable``).
 
         rocketride_sql overrides this to True, with a begin tool of its own whose input names them
-        (:data:`BEGIN_MODE_PROPERTIES`): its database door sets them in the transaction's opening (area J item 1).
+        (:data:`BEGIN_MODE_PROPERTIES`): its database door sets them in the transaction's opening.
         Elsewhere begin's input names none, and ``SET TRANSACTION`` sent with execute as the transaction's first
         statement sets them, as the database itself takes it.
         """

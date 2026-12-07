@@ -22,7 +22,7 @@
 # =============================================================================
 
 """
-The doors' PostgreSQL wire gate: one bound on every byte a door's libpq reads (327, design W).
+The doors' PostgreSQL wire gate: one bound on every byte a door's libpq reads.
 
 libpq allocates a whole DataRow (up to 1 GiB) before the door sees its size,
 and nothing inside libpq can stop that. So every door PostgreSQL connection
@@ -46,8 +46,8 @@ and nothing inside libpq can stop that. So every door PostgreSQL connection
    its port) and answer the door's own libpq. Another process CAN bind the
    wildcard address on the same port (0.0.0.0:<port>),
    but a connection to 127.0.0.1 goes to the more specific bind, the gate's,
-   so the wildcard listener is never the one libpq reaches. Measured by Doors
-   Audit on Windows 11 (build 10.0.26300): with another process listening on
+   so the wildcard listener is never the one libpq reaches. Measured on
+   Windows 11 (build 10.0.26300): with another process listening on
    0.0.0.0 at the gate's port, 20 of 20 door logins reached the gate and none
    the wildcard listener (audit/test_gate_port_exclusive.py). That matters
    because libpq sends the token in clear to whoever answers on the port,
@@ -95,7 +95,7 @@ and nothing inside libpq can stop that. So every door PostgreSQL connection
      rows are as many as the door's FETCH asked for, each at most
      :data:`MAX_COLUMNS` x 1 KiB). Before a row's first byte is forwarded
      the gate reserves three times its length, and :data:`COLUMN_COST`
-     bytes a column (libpq's own cost of one, P6), from the byte pool
+     bytes a column (libpq's own cost of one), from the byte pool
      (:mod:`.memory`); a wait past the pool's ceiling
      (``RR_DOORS_POOL_WAIT``, for every wait of the door's operation
      together: :meth:`Gate.begin_operation`) or the statement's deadline,
@@ -164,7 +164,7 @@ import threading
 import weakref
 from typing import Any, Callable, Deque, Dict, FrozenSet, List, Optional, Set, Tuple
 
-# The login lane's Postgres pieces, reused as they are (design W §0): its TLS, its login as a client and its host walk
+# The login lane's Postgres pieces, reused as they are: its TLS, its login as a client and its host walk
 from ..login.lane import TARGET_SESSION_ATTRS, LoginRefused, TlsPolicy, Upstream, host_order
 from ..login.postgres import (
     AUTH_CLEARTEXT,
@@ -275,13 +275,13 @@ WIRE_FACTOR = 1.5
 RESERVE_FACTOR = 3
 
 #: What a DataRow reserves besides, per column: libpq's own cost of one (its PGresAttValue), so a row of many NULL
-#: columns (4 wire bytes each) is never under-charged (P6): max(3 x wire, 3 x wire + 16 x columns).
+#: columns (4 wire bytes each) is never under-charged: max(3 x wire, 3 x wire + 16 x columns).
 COLUMN_COST = 16
 
 
 def row_charge(wire: int, columns: int) -> int:
     """
-    What one forwarded DataRow reserves in the byte pool (P6): max(3 x wire, 3 x wire + 16 x columns).
+    What one forwarded DataRow reserves in the byte pool: max(3 x wire, 3 x wire + 16 x columns).
 
     Args:
         wire: Its wire bytes (header included).
@@ -1148,7 +1148,7 @@ _GATE_NUMBERS = itertools.count(1)
 
 def _listening_socket() -> socket.socket:
     """
-    The listener's socket on 127.0.0.1 and an ephemeral port, bound so no other socket can share the port (M1).
+    The listener's socket on 127.0.0.1 and an ephemeral port, bound so no other socket can share the port.
 
     Windows lets a socket of the same user bind a port already bound
     without ``SO_EXCLUSIVEADDRUSE`` (with ``SO_REUSEADDR``), and it would
@@ -1519,7 +1519,7 @@ class Gate:
 
         A door tells a statement no row of which moved (``busy``) from one
         whose rows had begun to move (its timeout or its transaction's
-        words) by this (Round 4, rule 2).
+        words) by this.
 
         Returns:
             Rows, 0 or more.
@@ -2187,7 +2187,7 @@ class Gate:
         return self._idle
 
     def _end_cycle(self) -> None:
-        """ReadyForQuery: the oldest cycle ends, its pass rows' reservation given back (transient, H2)."""
+        """ReadyForQuery: the oldest cycle ends, its pass rows' reservation given back (transient)."""
         cycle = self._cycles.popleft() if self._cycles else self._idle
         self._idle = None
         if cycle is not None and cycle.passed:
@@ -2317,7 +2317,7 @@ class Gate:
             length = struct.unpack_from('!I', view, pos + 1)[0]
             if length < MIN_MESSAGE or length > MAX_MESSAGE:
                 raise _Close('the database sent a message length under 4 or over 1 GiB')
-            # A DataRow is charged by its columns too (P6): its count is read with its header, carried if split
+            # A DataRow is charged by its columns too: its count is read with its header, carried if split
             ncols = 0
             if kind == b'D' and length >= 6:
                 if end - pos < 7:
@@ -2370,7 +2370,7 @@ class Gate:
                 return _Message(kind, _DISCARD, body)
             return _Message(kind, _NOTICE, body)
         if kind in (b'A', b'K'):
-            # Notifications are dropped, every one (E-A1); a key after login is the gate's to ignore
+            # Notifications are dropped, every one; a key after login is the gate's to ignore
             return _Message(kind, _DISCARD, body)
         if kind in CLOSING:
             raise _Close(f'the database sent a message of type {kind!r}, which the doors never ask for')
@@ -2394,7 +2394,7 @@ class Gate:
         return _Message(kind, _FORWARD, body)
 
     def _nulled(self, cycle: _Cycle, body: int) -> _Message:
-        """A row of a flagged cycle: the first :data:`MAX_NULL_ROWS` forwarded NULL, every later one discarded (M1)."""
+        """A row of a flagged cycle: the first :data:`MAX_NULL_ROWS` forwarded NULL, every later one discarded."""
         if cycle.nulled >= MAX_NULL_ROWS:
             return _Message(b'D', _DISCARD, body)
         cycle.nulled += 1
@@ -2436,7 +2436,7 @@ class Gate:
         A DataRow: forwarded within the budget and the pool, NULLed past either, or rebuilt in pass mode.
 
         Its reservation is :func:`row_charge` of its wire bytes and its
-        column count (P6); a count over :data:`MAX_COLUMNS` closes the
+        column count; a count over :data:`MAX_COLUMNS` closes the
         session (PostgreSQL never sends one).
         """
         size = 5 + body
@@ -2670,7 +2670,7 @@ class Gate:
         """
         End the gate: both sides closed in this one step (aborted after :data:`CLOSE_GRACE`).
 
-        The holder is ended in the pool first of all (H1): its waiters leave
+        The holder is ended in the pool first of all: its waiters leave
         the queue and nothing is granted to it again. What it holds stays
         counted: the door may still hold the statement's rows (the
         database closed its side after them), and gives the bytes back, or

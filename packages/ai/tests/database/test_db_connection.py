@@ -84,7 +84,7 @@ def test_shape_execute_result_reports_an_overflow_as_none():
 
 
 def test_sanitize_value_reads_a_bytea_memoryview_as_its_bytes():
-    """Review MEDIUM 7, failing first: psycopg2's bytea is a memoryview, whose str() was '<memory at 0x...>'.
+    """Failing first: psycopg2's bytea is a memoryview, whose str() was '<memory at 0x...>'.
 
     The data was lost and a heap address shown to the model; it is decoded as a ``bytes`` value is. The mutation
     pair: ``bytes`` and ``bytearray`` read the same, and every other type is as before.

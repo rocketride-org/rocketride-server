@@ -50,14 +50,14 @@ IGlobal before R7, moved here unchanged in what they send:
 * One transaction per call (C9): every operation commits or rolls back
   before it returns. A row cap or a size cap is checked before the commit,
   so a write whose result is over either saves nothing.
-* One deadline per call (:class:`Operation`, review H1): its ``timeout``
+* One deadline per call (:class:`Operation`): its ``timeout``
   from its start, across every statement, FETCH and the COMMIT, each sent
   after ``SET LOCAL statement_timeout`` of the time left; the decoding of
   its rows is held to it too. ``cancel`` (``Backend.cancel``) stops it from
   another thread: the gate's CancelRequest, then the socket shut and the
   gate closed after :data:`CANCEL_GRACE` seconds.
-* The connection goes through the doors' PostgreSQL gate (:mod:`.pg_gate`,
-  327): every message libpq reads is framed and bounded before it does.
+* The connection goes through the doors' PostgreSQL gate (:mod:`.pg_gate`):
+  every message libpq reads is framed and bounded before it does.
   Each statement is held to the cap (``Gate.arm_default``), its pool waits
   to the operation's deadline or the pool's own ceiling
   (``RR_DOORS_POOL_WAIT``), the earlier; a statement whose rows the gate
@@ -65,7 +65,7 @@ IGlobal before R7, moved here unchanged in what they send:
   overflow it is, or for memory ``busy`` before any row of the operation
   moved and ``timeout`` after (the call rolled back either way), and the
   operation's reservation in the byte pool goes back when it ends. No
-  operation is cancelled for memory (327, Round 4).
+  operation is cancelled for memory.
 * A reply keeps each row as its JSON bytes (``RawJSON``, :func:`_raw_row`),
   its Python objects let go as it is shaped, as the database door keeps
   its rows. Before a row is decoded, the most its shaping holds
@@ -77,8 +77,8 @@ IGlobal before R7, moved here unchanged in what they send:
 * ``$name`` parameters bind through the plan's prepared statement, never
   into the query text, and a failed ``EXECUTE`` frees its prepared
   statement in the same transaction.
-* A plan's result is bounded in bytes on the server (review A5,
-  :func:`byte_guard`): the select is wrapped so the server sends at most
+* A plan's result is bounded in bytes on the server
+  (:func:`byte_guard`): the select is wrapped so the server sends at most
   :data:`~ai.egress.doors.backend.MAX_RESULT_BYTES` of values; the row that
   passes the cap, and every row after it, comes as NULLs and a flag, and
   the reader refuses the first such row and closes the cursor. No batch of
@@ -99,7 +99,7 @@ exception is never chained onto the one raised, so a traceback of it
 carries no statement either. That sentence is the database's own and may
 quote a value the query bound (an agtype cast's ``invalid input syntax``
 names the text it could not read): the node's own value, sent back to the
-node (review A16).
+node.
 """
 
 from __future__ import annotations
@@ -176,7 +176,7 @@ from .values import decode_params, encode_rows
 
 _log = logging.getLogger(__name__)
 
-#: How a graph or vector connection opens its gate (327): by a module name, so a test can stand one in.
+#: How a graph or vector connection opens its gate: by a module name, so a test can stand one in.
 _open_gate = open_gate
 
 # ==== Defaults and bounds ====================================================
@@ -235,25 +235,25 @@ SCHEMA_REL_LIMIT = 100
 #: Seconds a connect may take, so an unreachable pooler fails fast (``rocketride_graph``'s value).
 CONNECT_TIMEOUT = 3
 
-#: The fixed sentence of a connect or login failure (review A6): never the driver's text, which names the host,
+#: The fixed sentence of a connect or login failure: never the driver's text, which names the host,
 #: its address, the port, the role and the database.
 CONNECT_FAILED = 'cannot connect to the graph database'
 
 #: The warning ``rocketride_graph`` gave the pipeline (rocketlib ``warning()``) when the database's AGE version
-#: has no Cypher rules of its own; the door answers it in the reply's ``warnings`` (review B18), on ``info``
+#: has no Cypher rules of its own; the door answers it in the reply's ``warnings``, on ``info``
 #: and on the first query of a handle, so the node can warn as it did.
 AGE_VERSION_WARNING = 'no Cypher rules for Apache AGE {version}; using the strict AGE {default} rules'
 
-#: Rows a server-side cursor fetches in one round trip at most (review A5).
+#: Rows a server-side cursor fetches in one round trip at most.
 FETCH_BATCH = 500
 
-#: A row larger than this, as encoded JSON, ends batching (review A5): from it on every fetch takes one row.
+#: A row larger than this, as encoded JSON, ends batching: from it on every fetch takes one row.
 #: Below it a batch is as many rows as fit the room left under :data:`MAX_RESULT_BYTES` at this size each. The
 #: bytes a result sends are bounded on the server (:func:`byte_guard`), so this rule shapes round trips only:
 #: no batch can hold more than the server sends, at most :data:`MAX_RESULT_BYTES` of values.
 FETCH_ROW_THRESHOLD = MAX_RESULT_BYTES // FETCH_BATCH
 
-#: The server-side (named) cursor a plan's rows are read through (review A5): ``DECLARE`` takes a query only,
+#: The server-side (named) cursor a plan's rows are read through: ``DECLARE`` takes a query only,
 #: so a plan with ``$params`` (its rows come from ``EXECUTE``) reads through the plain cursor instead. Both
 #: selects are byte-guarded on the server (:func:`_size_guarded`).
 _ROWS_CURSOR = 'rr_graph_rows'
@@ -387,7 +387,7 @@ def _driver_connect(dsn: Optional[str] = None, **kwargs: Any) -> Any:
 
 class PoolWaitFailure(DoorMemoryFailure):
     """
-    A statement whose rows the byte pool could not take within its wait's bound (327, Round 4): ``busy`` or ``timeout``.
+    A statement whose rows the byte pool could not take within its wait's bound: ``busy`` or ``timeout``.
 
     Its own class, so the vector door's own transaction tells it from a
     statement timeout (its words stay the pool's, never the timeout's); a
@@ -398,10 +398,10 @@ class PoolWaitFailure(DoorMemoryFailure):
 
 def gate_check(gate: Optional[Gate], over: Callable[[], Exception], *, door: str, moved: bool = False) -> None:
     """
-    Refuse a statement whose rows the PostgreSQL gate NULLed (327), before any of its rows is read.
+    Refuse a statement whose rows the PostgreSQL gate NULLed, before any of its rows is read.
 
     Called right after a statement or a FETCH returns: the gate's flag is that cycle's. A pool wait is
-    answered exactly for where the operation stands (Round 4): its call is rolled back either way, so
+    answered exactly for where the operation stands: its call is rolled back either way, so
     before any row of it moved nothing changed (``busy``); after, its rows had begun to arrive
     (``timeout``), each in :func:`~.pg_gate.memory_words` naming the limit that held them
     (:meth:`~.pg_gate.Gate.memory_limit`). Inside the vector door's own transaction the door answers the
@@ -867,8 +867,8 @@ def _timeout_ms_arg(args: Dict[str, Any]) -> int:
     held to it.
 
     Raises:
-        ValueError: Not a number of seconds above 0, or a whole number too large for a float (review A13:
-            ``10**400`` is valid JSON, and its OverflowError would be answered as a transport failure).
+        ValueError: Not a number of seconds above 0, or a whole number too large for a float
+            (``10**400`` is valid JSON, and its OverflowError would be answered as a transport failure).
     """
     value = args.get('timeout')
     if value is None:
@@ -1075,7 +1075,7 @@ def _over_bytes() -> DoorQueryFailure:
 
 def _batch_size(read: int, large: bool, size: int) -> int:
     """
-    Rows the next fetch may take (review A5): round trips, not the bound on bytes.
+    Rows the next fetch may take: round trips, not the bound on bytes.
 
     One until a row was read, and one for good once a row passed
     :data:`FETCH_ROW_THRESHOLD`; otherwise as many rows of that size as the
@@ -1117,13 +1117,13 @@ def _collect_rows(
     ``finally``). Each row is also decoded, encoded
     and sized as JSON as it arrives, so a result over the cap by the door's
     own measure fails at the row that passes it, and the fetching stops
-    there (review A5). A batch (:func:`_batch_size`) is one row to begin
+    there. A batch (:func:`_batch_size`) is one row to begin
     with, and one at a time once any row passed :data:`FETCH_ROW_THRESHOLD`.
 
     The decoding (a pure-Python parser) is held to the operation's time:
     ``check`` runs before each row is decoded, so a result that takes longer
     to decode than the operation has left stops at the row the time runs
-    out on (review M9), and the parse of one value runs it every 1,024
+    out on, and the parse of one value runs it every 1,024
     tokens, so one large value stops there too.
 
     Args:
@@ -1234,7 +1234,7 @@ def byte_guard(
     text_of: str = '(ROW({}))::pg_catalog.text',
 ) -> str:
     """
-    ``select`` bounded in bytes on the server (review A5): no value past the cap is ever sent.
+    ``select`` bounded in bytes on the server: no value past the cap is ever sent.
 
     The graph door's two paths and every PostgreSQL read of the vector door
     are wrapped by this one function. ``columns`` are the select's output
@@ -1295,7 +1295,7 @@ def byte_guard(
             ``record_out`` writes the value with its type's own output function, the one that writes
             it on the wire, so the size counted is never less than the size sent. Not ``col::text``:
             the owner of a type (a composite or an enum a tenant made, a column altered to it) can
-            ``CREATE CAST`` it to text with a function that answers less than the value (review M10);
+            ``CREATE CAST`` it to text with a function that answers less than the value;
             no one but a superuser can cast a record. The graph door's agtype needs its own output
             function (:data:`AGTYPE_TEXT`).
 
@@ -1328,7 +1328,7 @@ def byte_guard(
 
 def _size_guarded(plan: TranslatedQuery, suffix: str) -> str:
     """
-    The plan's result statement, its select bounded in bytes on the server (review A5): what is sent in its place.
+    The plan's result statement, its select bounded in bytes on the server: what is sent in its place.
 
     Both paths are guarded by :func:`byte_guard`, which wraps the select the
     translation layer wrote (``SELECT * FROM cypher(...) AS (c0 agtype, ...)``
@@ -1406,9 +1406,9 @@ class GraphBackend:
         self.dialect = target.dialect
         self._target = target
         self._conn: Any = None
-        # The connection's PostgreSQL gate (327): every byte its libpq reads is bounded there
+        # The connection's PostgreSQL gate: every byte its libpq reads is bounded there
         self._gate: Optional[Gate] = None
-        # The reply bytes the running operation keeps so far, what its gate's reservation is settled to (H2, H3)
+        # The reply bytes the running operation keeps so far, what its gate's reservation is settled to
         self._kept = 0
         # The running operation's waits in the byte pool's line, every gate of it together
         self._wait_budget = WaitBudget()
@@ -1416,7 +1416,7 @@ class GraphBackend:
         # connection is dropped at the operation's end, as libpq's input buffer kept its size
         self._largest = 0
         self._age_version = ''
-        # The AGE version warning (review B18), and whether a query of this handle has carried it yet
+        # The AGE version warning, and whether a query of this handle has carried it yet
         self._version_warning = ''
         self._query_warned = False
         self._lock = threading.Lock()
@@ -1532,7 +1532,7 @@ class GraphBackend:
         if gate is not None:
             gate.close()
 
-    # ---- The PostgreSQL gate (327) ----------------------------------------------
+    # ---- The PostgreSQL gate ----------------------------------------------------
 
     def _arm_gate(self) -> None:
         """
@@ -1829,7 +1829,7 @@ class GraphBackend:
             self._gate.close()
             self._gate = None
 
-        # Step 1: a bounded connect through the PostgreSQL gate (327), so an unreachable pooler fails fast and no
+        # Step 1: a bounded connect through the PostgreSQL gate, so an unreachable pooler fails fast and no
         # byte reaches libpq unbounded; libpq's own timeout covers the gate's whole login
         gate: Optional[Gate] = None
         try:
@@ -1951,8 +1951,8 @@ class GraphBackend:
         transaction's first statement (psycopg2 has opened it). The result
         select is bounded in bytes on the server on both paths
         (:func:`_size_guarded`): the server sends at most
-        :data:`MAX_RESULT_BYTES` of values, then rows of NULLs flagged over
-        (review A5); the first flagged row is refused, and the named cursor is
+        :data:`MAX_RESULT_BYTES` of values, then rows of NULLs flagged over;
+        the first flagged row is refused, and the named cursor is
         closed at once (its ``finally``), before the rollback, so the server
         reads no further than the fetch that held it. Without ``$params`` it runs through a
         server-side (named) cursor, so its rows come as they are fetched, and
@@ -2064,7 +2064,7 @@ class GraphBackend:
                         KIND_OVERFLOW, f'the query returned more than {max_rows} rows; nothing was committed'
                     )
                 self._bound(cur, commit=True)
-            # The plain cursor is closed, its result let go: the reservation down to the rows kept (327, H2)
+            # The plain cursor is closed, its result let go: the reservation down to the rows kept
             self._settle_gate(base + held[0])
             conn.commit()
         except BaseException as e:
@@ -2146,7 +2146,7 @@ class GraphBackend:
         A read-only query is translated in the safe mode with an outer limit
         of ``maxRows`` + 1 and returns at most ``maxRows`` rows, as
         ``rocketride_graph``'s read path cut them; ``more`` says whether a row
-        past ``maxRows`` was there (review B19), so the node asks for its cap
+        past ``maxRows`` was there, so the node asks for its cap
         and reads the flag instead of asking for one row more. A write runs
         in the raw mode and fails over ``maxRows`` before its commit, as the
         node's write path did (``more`` is then always false). A write is
@@ -2157,7 +2157,7 @@ class GraphBackend:
         one transaction.
 
         The first query of the handle carries ``warnings: [text]`` when the
-        database's AGE version has no Cypher rules of its own (review B18).
+        database's AGE version has no Cypher rules of its own.
         """
         cypher = _cypher_arg(args)
         graph = _graph_arg(args)
@@ -2260,7 +2260,7 @@ class GraphBackend:
         ``info {}`` -> ``{engine: 'age', version}``, plus ``warnings: [text]`` when the version has no rules of its own.
 
         The warning is the one ``rocketride_graph`` gave the pipeline at its
-        connect (review B18), answered on every ``info`` while it holds.
+        connect, answered on every ``info`` while it holds.
         """
         self._connection()
         body: Dict[str, Any] = {'engine': 'age', 'version': self._age_version}

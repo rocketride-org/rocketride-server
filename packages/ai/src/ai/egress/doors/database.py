@@ -50,7 +50,7 @@ How each operation (``gw.db.<op>``, interface §2) maps onto it:
 ``begin``     ``PipeConnection.begin``, within the binding's cap on open
               transactions (``busy`` past it), with the transaction's
               ``isolation``, ``readOnly`` and ``deferrable`` in its opening
-              message (area J item 1); a node's ``SET TRANSACTION`` as the
+              message; a node's ``SET TRANSACTION`` as the
               transaction's first statement, or ``BEGIN ... ISOLATION LEVEL``,
               sets the same.
 ``commit``    ``PipeConnection.finish(commit=True)``, its COMMIT watched
@@ -4790,7 +4790,7 @@ class DatabaseBackend:
         if verb is not None:
             body = {'begin': self._begin, 'commit': self._commit, 'rollback': self._rollback}[verb]({})
             return {'columns': [], 'rows': [], 'affectedRows': 0, **body}
-        # Step 1c: the transaction's modes in the node's own words (area J item 1): BEGIN or START TRANSACTION with
+        # Step 1c: the transaction's modes in the node's own words: BEGIN or START TRANSACTION with
         # modes is begin with them; SET TRANSACTION sets them as the transaction's first statement
         opened = begin_modes(statement)
         if opened is not None:
@@ -5091,7 +5091,7 @@ class DatabaseBackend:
         session's settings before the pins (:func:`_pg_session_reset`) and
         clears its objects after them (:data:`SESSION_CLEAR`).
 
-        The transaction's modes (area J item 1): ``isolation`` (``read
+        The transaction's modes: ``isolation`` (``read
         committed``, ``repeatable read``, ``serializable``; ``read uncommitted``
         runs as read committed on PostgreSQL), ``readOnly`` and
         ``deferrable``, each optional. On PostgreSQL they are ``SET
@@ -7098,7 +7098,7 @@ class DatabaseBackend:
         self._wait_budget = WaitBudget()
         self._op_reads = False
         # The node's transaction's modes (begin's isolation, READ ONLY, DEFERRABLE), and whether nothing of the
-        # node's has run in it yet, so a SET TRANSACTION may still set them (area J item 1, _set_transaction)
+        # node's has run in it yet, so a SET TRANSACTION may still set them (_set_transaction)
         self._tx_modes = TransactionModes()
         self._tx_fresh = False
 
@@ -8139,7 +8139,7 @@ def _flag_arg(args: Dict[str, Any], name: str) -> bool:
 
 def _modes_arg(args: Dict[str, Any]) -> TransactionModes:
     """
-    The modes begin names: ``isolation``, ``readOnly`` and ``deferrable`` (area J item 1), each optional.
+    The modes begin names: ``isolation``, ``readOnly`` and ``deferrable``, each optional.
 
     Args:
         args: The call's arguments.

@@ -42,7 +42,7 @@ Facts verified against the live AGE 1.5.0 pin (see the layer README):
   occurs neither in the body nor across the body's end (``RETURN $rr_cypher``
   followed by ``$rr_cypher$``), so user text can never escape the envelope.
   The body is the analysed text with every comment dropped
-  (:func:`~.analysis.canonical_cypher`, review A11).
+  (:func:`~.analysis.canonical_cypher`).
 
 The emitter is DB-driver-agnostic: it produces SQL strings with psycopg2
 (``%s``) placeholders plus the bind values; the node owns the connection.

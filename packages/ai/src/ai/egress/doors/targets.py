@@ -47,7 +47,7 @@ and on a 409 (a retired target). Without one the files live under the store's
 own root, which must be a local disk. A DSN never leaves the server process
 and is never logged.
 
-**Creating nothing** (``create=False``, the doors' probe; review E15/P5). A
+**Creating nothing** (``create=False``, the doors' probe). A
 door's open creates its database on first use: the OSS folder and file, or
 the provisioner's database (``resolve_db_dsn`` calls ``/provision``, which
 creates a database that does not exist yet; the provisioner has no call that
@@ -105,7 +105,7 @@ RETIRED_REFUSAL = (
 
 class TargetNotCreated(Exception):
     """
-    ``target_for(..., create=False)``: the target is not there to reach without creating it (review E15/P5).
+    ``target_for(..., create=False)``: the target is not there to reach without creating it.
 
     Never raised to a door's open, which always creates; only the probe asks with ``create=False``.
 
@@ -328,7 +328,7 @@ class TargetResolver:
         Args:
             account: The account layer (``resolve_db_dsn`` is called on it with a broker).
             scope: The resolved scope.
-            create: False to create nothing (the doors' probe, review E15/P5):
+            create: False to create nothing (the doors' probe):
                 no OSS folder or file is made, and the provisioner, whose one
                 call creates, is never asked.
 

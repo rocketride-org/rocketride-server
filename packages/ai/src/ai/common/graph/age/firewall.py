@@ -154,7 +154,7 @@ def check_resource_caps(facts: CypherFacts, config: FirewallConfig) -> None:
 #: scalar, list, string and math functions, by their lower-case names (the analysis lower-cases what it collects).
 #: Nothing else, so a Postgres function is never reachable from either path: AGE runs a schema-qualified
 #: name (``pg_catalog.query_to_xml``, ``pg_catalog.set_config``, ``pg_catalog.pg_advisory_lock``) as the
-#: Postgres function it names, and a READ ONLY transaction refuses none of those (review A11).
+#: Postgres function it names, and a READ ONLY transaction refuses none of those.
 #: ``datetime`` and ``shortestpath`` are listed so the capability table refuses them with its own guidance.
 READ_ONLY_FUNCTIONS = frozenset(
     {

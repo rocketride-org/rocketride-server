@@ -946,7 +946,7 @@ class _PgConn:
         fail = (self._fail.pop(0) if self._fail else None) if isinstance(self._fail, list) else self._fail
         if fail is not None:
             raise fail
-        # The describe answers the query's columns and no row (H-c)
+        # The describe answers the query's columns and no row
         if statement.endswith(' AS rr_q LIMIT 0'):
             self.described.append(statement)
             return _PgResult([], self.describe_keys or (self._keys or ['a']))
@@ -961,7 +961,7 @@ class _PgConn:
 
 
 def _own_options(options, conn):
-    """A statement's execution options as a test reads them: the raw-text mark (H-c) recorded apart."""
+    """A statement's execution options as a test reads them: the raw-text mark recorded apart."""
     conn.raw.append(bool(options.get('rr_raw_text')))
     return {key: value for key, value in options.items() if key != 'rr_raw_text'}
 
@@ -1583,7 +1583,7 @@ class _PgCursorConn:
         self.executed.append((statement, parameters, _own_options(execution_options, self)))
         if self._fail is not None:
             raise self._fail
-        # The describe: the query's columns, no row (H-c)
+        # The describe: the query's columns, no row
         if statement.endswith(' AS rr_q LIMIT 0'):
             return _PgResult([], ['a'])
         # The rows as PostgreSQL sends them for the guarded query: the chunk guard's columns on each
@@ -1670,7 +1670,7 @@ def test_a_postgres_cursor_is_a_read_only_transaction_and_a_server_side_cursor_w
         f'{database._PG_READ_ONLY_TRANSACTION}; {BOUNDS_5.replace("5000", "12000")}; SET LOCAL jit = off; '
         f'SET LOCAL idle_in_transaction_session_timeout = {int(MAX_CURSOR_SECONDS * 1000)}; SHOW work_mem'
     ]
-    # The query's columns first (LIMIT 0, H-c), then psycopg2's named cursor, on the statement alone (DECLARE ...
+    # The query's columns first (LIMIT 0), then psycopg2's named cursor, on the statement alone (DECLARE ...
     # WITHOUT HOLD inside the transaction), its query under the chunk guard, read as raw text
     assert database._PG_CURSOR_OPTIONS == {'stream_results': True}
     assert conn.executed == [
@@ -3204,7 +3204,7 @@ def test_a_cursor_swapped_under_its_name_is_read_unguarded_one_row_at_a_time(mon
     assert conn.fetches == [(True, 1), (True, 9)]
 
 
-# ---- H-c: an over-cap row's data never on the wire; raw text before any conversion --------------------
+# ---- An over-cap row's data never on the wire; raw text before any conversion -------------------------
 
 
 def test_an_over_cap_row_comes_as_nulls_and_its_flag_and_is_refused(pg_read_only, monkeypatch):

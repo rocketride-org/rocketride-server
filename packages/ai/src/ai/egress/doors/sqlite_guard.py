@@ -30,7 +30,7 @@ node's SQL runs on a connection to that file, so without a guard it could
 ``ATTACH`` another owner's file (another user's, its team's, its org's, or
 another org's) and read or change it, or attach any path the server can
 write and create a file there; and ``pragma_database_list`` would name the
-file's absolute path (review A1, A7).
+file's absolute path.
 
 :func:`guard` closes that on one connection, after the door has set its own
 pragmas (journal mode, busy timeout, foreign keys):
@@ -40,12 +40,12 @@ pragmas (journal mode, busy timeout, foreign keys):
   ``PRAGMA`` statement or a ``pragma_<name>`` table-valued function. A table
   (or a vector collection) whose name only starts with ``pragma_`` is the
   owner's own and is read: the read is denied only when ``<name>`` is a real
-  pragma (:data:`PRAGMA_NAMES`), review A1;
+  pragma (:data:`PRAGMA_NAMES`);
 - ``SQLITE_LIMIT_ATTACHED`` is set to 0 where the driver offers it
   (Python 3.11 and later), so an attach fails even past the authorizer;
 - ``SQLITE_LIMIT_LENGTH`` is set to
-  :data:`~ai.egress.doors.backend.MAX_RESULT_BYTES` where the driver offers it
-  (review A5): no string, blob or row is larger than one result may be, so
+  :data:`~ai.egress.doors.backend.MAX_RESULT_BYTES` where the driver offers it:
+  no string, blob or row is larger than one result may be, so
   ``SELECT zeroblob(999999999)`` fails in SQLite before it takes the memory.
   Where the driver cannot set it (before Python 3.11), the doors' per-row
   byte check is the only bound, after the row is read.
@@ -229,7 +229,7 @@ def authorizer(action: int, arg1: Optional[str], arg2: Optional[str], db_name: O
         return sqlite3.SQLITE_OK if _pragma_name(arg1) in ALLOWED_PRAGMAS else sqlite3.SQLITE_DENY
 
     # Step 3: a pragma's table-valued function, read as a table (pragma_database_list); a table of the owner's
-    # whose name only starts with pragma_ (pragma_docs, a vector collection) is no pragma, and is read (A1)
+    # whose name only starts with pragma_ (pragma_docs, a vector collection) is no pragma, and is read
     if action == sqlite3.SQLITE_READ and arg1 and arg1.lower().startswith(_PRAGMA_FUNCTION):
         name = arg1.lower()[len(_PRAGMA_FUNCTION) :]
         if name in PRAGMA_NAMES and name not in ALLOWED_PRAGMAS:

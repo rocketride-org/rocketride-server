@@ -23,14 +23,14 @@
 # SOFTWARE.
 # =============================================================================
 
-"""The graph base's session argument (plan R7 §7.6, WP9).
+"""The graph base's session argument (plan R7 §7.6).
 
 Every IGlobal hook that reaches the database takes the session the calling
 instance supplies: the IGlobal's own driver for a node that holds one
 (``driver_session``), the instance's door for a node served by one. A door
 node also names its refusals, which reach the user as their sentence.
 
-Before WP9 the hooks took no session: each test below that hands one fails
+Before this change the hooks took no session: each test below that hands one fails
 with a TypeError (an unexpected or missing ``session`` keyword) or an
 AttributeError (no ``driver_session`` / ``_graph_session`` / ``_refusal``),
 and the refusal tests fail because the refusal escaped as an exception or

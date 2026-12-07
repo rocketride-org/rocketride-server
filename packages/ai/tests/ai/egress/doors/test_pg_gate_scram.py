@@ -22,7 +22,7 @@
 # =============================================================================
 
 """
-Tests for SCRAM-SHA-256-PLUS and channel_binding (login/postgres.py, as the doors' gate uses it; 327 §2).
+Tests for SCRAM-SHA-256-PLUS and channel_binding (login/postgres.py, as the doors' gate uses it).
 
 The exchange is checked against RFC 7677's vector and against a vector
 computed here from RFC 5802's definitions; the gate logs in to a scripted
@@ -321,7 +321,7 @@ def test_a_wrong_binding_is_refused_by_the_server(tls_server):
     'auth, require, allowed',
     [
         ('md5', 'scram-sha-256', False),
-        # Review part 1, L1: a positive list without none refused every login at its AuthenticationOk, as if
+        # Failing first: a positive list without none refused every login at its AuthenticationOk, as if
         # no method had been answered
         ('md5', 'md5', True),
         ('cleartext', 'password', True),

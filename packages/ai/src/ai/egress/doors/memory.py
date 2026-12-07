@@ -48,7 +48,7 @@ one pipeline called from many orgs is one owner):
   read, at once or refused, and give them back when read, dropped or
   expired (``PAGE_TTL``).
 
-The rules (Round 4, all of them):
+The rules (all of them):
 
 1. **Hard caps, always.** A reservation is granted only when the pool fits
    it AND each of its three parties stays within its cap:
@@ -106,7 +106,7 @@ The rules (Round 4, all of them):
    order, so the sweep's time counts against the same ceiling and a worker
    busy elsewhere (a stalled DNS lookup, SCRAM's PBKDF2) never stretches a
    wait. One such sweep is queued on the threads at a time.
-6. **An ended holder** (review part 2, H1). :meth:`DoorMemory.end` marks
+6. **An ended holder**. :meth:`DoorMemory.end` marks
    the holder dead, takes its waiters out of the queue (woken), then gives
    back all it holds: nothing is ever granted to it again. A waiter whose
    loop has closed is taken out of the queue and never granted.
@@ -1003,7 +1003,7 @@ class DoorMemory:
 
     def settle(self, holder: Holder, held: int) -> int:
         """
-        Set a holder's reservation down to what its operation actually holds (M1); never raises it.
+        Set a holder's reservation down to what its operation actually holds; never raises it.
 
         Called by the door after each batch it consumed, with the bytes it
         holds now: the reply bytes it keeps, a chunked row's parts in

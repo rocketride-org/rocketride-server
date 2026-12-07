@@ -61,7 +61,7 @@ recorded under (engine, correlationId, door, scope, instance): one handle per
 such tuple, so a second ``gw.open`` of it answers the handle already open.
 Two nodes of one pipeline serving one request build two door objects, so
 they hold two handles even on the same door and scope, and neither's open
-touches the other's transaction (review N3). A binding holds at most
+touches the other's transaction. A binding holds at most
 :data:`MAX_BINDING_HANDLES`, and one instance at most
 :data:`MAX_INSTANCE_HANDLES` (the engine-level work of an engine, ``''``,
 counts as one binding, with the same rule per instance). Nothing bounds the
@@ -70,8 +70,7 @@ send. The reply is ``{handle, dialect, inTransaction}``, and
 ``inTransaction`` is always false: a door object opens again only when it
 lost its handle, so a transaction still open on ITS handle (the same
 instance's) is one the opener cannot see, and it is rolled back (the backend
-closed; the next operation reopens) before the handle is answered (review
-A8).
+closed; the next operation reopens) before the handle is answered.
 
 **The worker pools.** Backends are built and called on the doors' OWN pool
 (:data:`DOORS_WORKERS` threads), committed on a pool of their own
@@ -83,10 +82,10 @@ worker is free and its engine runs fewer than :data:`MAX_ENGINE_OPERATIONS`
 (half the pool), so no engine holds more than half of it; otherwise it waits
 its turn, first come first served, for at most its own timeout. One that
 waited its whole timeout without starting is answered busy (``KIND_BUSY``),
-never as a timeout: it never ran, and the handle's transaction is unchanged
-(review N1). No operation is refused for want of a worker.
+never as a timeout: it never ran, and the handle's transaction is unchanged.
+No operation is refused for want of a worker.
 
-What ends a transaction never waits in that line (review N1), on every door
+What ends a transaction never waits in that line, on every door
 that has one (:data:`TRANSACTION_DOORS`: the database and vector doors; the
 graph door has none, C9). ``gw.close`` runs its backend's close on the close
 pool and takes its handle's operation still waiting in a line out of it
@@ -94,7 +93,7 @@ pool and takes its handle's operation still waiting in a line out of it
 ROLLBACK or ABORT) runs on the close pool at once, counted against no cap. A
 commit (and an ``execute`` of a bare COMMIT or END) runs on the commit pool,
 since one can run to its statement timeout (deferred constraint triggers),
-and four slow ones would otherwise hold every close (review N4): an engine
+and four slow ones would otherwise hold every close: an engine
 runs at most :data:`MAX_ENGINE_COMMITS` commits at once (an eighth of that
 pool, so starving one engine takes eight others' slow commits at once), and
 one more WAITS for a slot, first come first served, then runs; it is never
@@ -110,22 +109,22 @@ together as one share (:data:`PROBE_LANE`, at most
 **Operating.** ``gw.<door>.<op>`` runs on the handle's backend on the worker
 pool, one operation at a time per handle. A handle named with another
 engine's token or another binding's ``correlationId`` is refused as if it did
-not exist (B1 to B3): every handle the listener no longer holds for a request
+not exist: every handle the listener no longer holds for a request
 is answered ``{class: 'refused', kind: 'handle_gone'}``. ``gw.db.begin`` is
 forwarded as it is: the database backend holds the cap of open transactions
 per binding (C13; a backend is built on its target with the binding as
-``Target.holder``, reviews HIGH 2, 14). A reply whose ``rows`` are larger than one
+``Target.holder``). A reply whose ``rows`` are larger than one
 page is answered page by page (``gw.page``); its unread pages are kept at
 most :data:`PAGE_TTL` seconds from when they were kept, and one binding keeps
 at most :data:`MAX_BINDING_PARKED_BYTES` of them. While kept, their bytes
 are reserved in the doors' byte pool under the target's three parties, its
-org, person and owner (327, Round 4, :mod:`.memory`), and given back when
+org, person and owner (:mod:`.memory`), and given back when
 read, dropped or expired; a result the pool or any party's cap has no room
 for is refused, class ``memory`` (:func:`parked_memory_refusal`). A short pool drops expired
 pages at once (``DoorMemory.on_short``) before it refuses anything. Every
 operation is counted per control.
 
-**Every operation has one deadline** (review HIGH 1): its own timeout from
+**Every operation has one deadline**: its own timeout from
 when it starts on a worker (:func:`_run_seconds`), across every statement it
 sends, its FETCHes and its COMMIT included; each backend bounds its
 statements by the time left of it. A watchdog backstops that bound, which a
@@ -151,7 +150,7 @@ listener drops the target's cached DSN, so the next open resolves it again,
 and answers the sentence as a refusal. On an operation it also closes the
 handle's backend, rolling back, unless the failed connect was not the
 handle's own (``handle_intact``: a database cursor's connection of its
-own), when the handle and its transaction stay as they are (review A6).
+own), when the handle and its transaction stay as they are.
 No other failure drops the DSN.
 
 **Closing.** A handle closes, rolling back, on the first of ``gw.close``, its
@@ -172,8 +171,7 @@ Nothing here logs a statement, a bound value, a DSN or a password, and no
 reply carries a statement, a DSN or a password. A query failure's message
 is the database's own (``format_db_error``), answered to the node that sent
 the statement: it can quote a value that node itself bound (a
-``SELECT $1::int`` with ``'abc'`` names ``"abc"``), as interface §2 says
-(review A16).
+``SELECT $1::int`` with ``'abc'`` names ``"abc"``), as interface §2 says.
 """
 
 from __future__ import annotations
@@ -278,30 +276,29 @@ def decoded_charge(raw: bytes) -> int:
 FRAME_TOO_LARGE = "the doors' memory cannot hold this request now; send it again, or a smaller one"
 
 #: Threads the doors build and call their backends on: the doors' OWN pool, never the proxy's default one,
-#: which name resolution uses (connect, the HTTP and gRPC relays), so a stalled database never stalls DNS
-#: (review A4).
+#: which name resolution uses (connect, the HTTP and gRPC relays), so a stalled database never stalls DNS.
 DOORS_WORKERS = 32
 
 #: Threads the doors close their backends on (C13's rollbacks among them): a small pool of its own, so a close
-#: runs even while every one of the DOORS_WORKERS threads is busy (review A4). Rollbacks run here too; commits
-#: do not (DOORS_COMMIT_WORKERS), so a close never waits behind a slow commit (review N4).
+#: runs even while every one of the DOORS_WORKERS threads is busy. Rollbacks run here too; commits
+#: do not (DOORS_COMMIT_WORKERS), so a close never waits behind a slow commit.
 DOORS_CLOSE_WORKERS = 4
 
-#: Threads the doors commit on: a pool of its own (review N4). A commit can run to its statement timeout
+#: Threads the doors commit on: a pool of its own. A commit can run to its statement timeout
 #: (deferred constraint triggers fire at COMMIT), so on the close pool four slow commits would hold every
 #: engine's commits, rollbacks, closes and sweeps; here they hold only other commits, and at most an engine's share.
 #: Sixteen with MAX_ENGINE_COMMITS two: starving one engine's commits takes eight other engines' slow commits at
-#: once (review N4 round 4: at eight threads and a share of four, two engines took the whole pool). Its threads
+#: once (at eight threads and a share of four, two engines took the whole pool). Its threads
 #: start only as commits need them.
 DOORS_COMMIT_WORKERS = 16
 
 #: Door operations (a backend's build among them) one engine may have running at once: half the pool, so no
-#: engine holds more than half of it (review A4). One more WAITS its turn, first come first served, for at most
+#: engine holds more than half of it. One more WAITS its turn, first come first served, for at most
 #: its own timeout; it is never refused (a shared engine serves unbounded bindings).
 MAX_ENGINE_OPERATIONS = DOORS_WORKERS // 2
 
 #: Commits one engine may have running at once: an eighth of the commit pool, so no two engines' slow commits (nor
-#: seven's) starve a third's (review N4 round 4). A fixed share, not one that shrinks as engines arrive: a running
+#: seven's) starve a third's. A fixed share, not one that shrinks as engines arrive: a running
 #: commit cannot be taken back, so a shrinking share binds only commits not yet started, and an engine that
 #: committed alone keeps the larger share it started with (at eight threads and workers // (engines + 1), one
 #: engine's four, then two engines' two each, fill the pool and starve a fourth). A fixed share binds every engine
@@ -315,9 +312,9 @@ MAX_ENGINE_COMMITS = 2
 TRANSACTION_DOORS = frozenset({'database', 'vector'})
 
 #: The operations that end a transaction, on every door of TRANSACTION_DOORS. Like a close, each frees what it
-#: holds (C13's slot, the transaction's locks), so neither waits in the work line behind its engine's cap
-#: (review N1): a rollback runs on the close pool at once, uncounted; a commit on the commit pool within its
-#: engine's MAX_ENGINE_COMMITS (review N4).
+#: holds (C13's slot, the transaction's locks), so neither waits in the work line behind its engine's cap:
+#: a rollback runs on the close pool at once, uncounted; a commit on the commit pool within its
+#: engine's MAX_ENGINE_COMMITS.
 ENDING_OPERATIONS = frozenset({'commit', 'rollback'})
 
 #: The lane a commit runs in (``_ending``): the commit pool, within its engine's commit share.
@@ -336,37 +333,37 @@ _BARE_VERB_CHARS = 256
 #: never takes the workers from the engines. No engine's id: engine ids are the server's launch numbers.
 PROBE_LANE = 'doors-probe'
 
-#: Probes that may run on the worker pool at once; the rest wait their turn (review A4, probe).
+#: Probes that may run on the worker pool at once; the rest wait their turn.
 MAX_PROBE_OPERATIONS = 2
 
 #: Handles one binding may hold at once, across all its door objects (instances). One handle per (door, scope,
 #: instance), so a pipeline holds one per door object its nodes use: a pipeline of sixteen nodes, each using all
-#: three doors on two scopes, holds 96. One more is refused (review A10, sized for real pipelines by review N3).
+#: three doors on two scopes, holds 96. One more is refused (sized for real pipelines).
 #: An engine's engine-level work ('') counts as one binding.
 MAX_BINDING_HANDLES = 96
 
 #: Handles one door object (one ``instance`` of one binding) may hold at once. rocketlib sends one instance per
 #: door object, and a door object names one door and one scope, so it holds one; the bound allows a client that
 #: names its door's scope words ('', @me, @team, @org and two named teams) under one instance, and stops one
-#: instance from taking the binding's whole cap (review N3). One more is refused.
+#: instance from taking the binding's whole cap. One more is refused.
 MAX_INSTANCE_HANDLES = 6
 
 #: What an ``instance`` may be: the door object's own name, as rocketlib sends it (``uuid4().hex``).
 _INSTANCE = re.compile(r'[A-Za-z0-9_-]{1,64}')
 
 #: Bytes of unread result pages one binding may have kept at once; a result that would take it past this is
-#: refused (review A10). Two whole results at MAX_RESULT_BYTES.
+#: refused. Two whole results at MAX_RESULT_BYTES.
 MAX_BINDING_PARKED_BYTES = 128 * 1024 * 1024
 
 #: Seconds a result's unread pages are kept from when they were kept, whatever the handle does meanwhile (a
-#: ``gw.page`` read never extends them); then they expire (review A10).
+#: ``gw.page`` read never extends them); then they expire.
 PAGE_TTL = 60.0
 
 #: Seconds the listener's stop waits for an operation still running before it closes the backend under it, and
-#: again for the closes themselves: twice this stays inside the egress service's 10-second stop wait (review A12).
+#: again for the closes themselves: twice this stays inside the egress service's 10-second stop wait.
 SHUTDOWN_SECONDS = 4.0
 
-#: Seconds past an operation's deadline (its timeout from its start) before the watchdog cancels it (review HIGH 1).
+#: Seconds past an operation's deadline (its timeout from its start) before the watchdog cancels it.
 #: The backend's own bound answers first in every ordinary case (its statements are bounded by the time left, a
 #: little stale at most, and the first one may start after the backend's connect, up to its 10 s connect timeout),
 #: so the watchdog is the backstop for a bound the statement lifted from inside the database.
@@ -384,7 +381,7 @@ _PREFIXES = (('gw.db.', 'database'), ('gw.vec.', 'vector'), ('gw.graph.', 'graph
 #: The kind of a refusal of a handle the listener no longer holds for this request (rocketlib reopens on it).
 KIND_HANDLE_GONE = 'handle_gone'
 
-#: The sentence for a handle this request may not use, whether it is closed or another's (B1 to B3).
+#: The sentence for a handle this request may not use, whether it is closed or another's.
 HANDLE_REFUSED = (
     "this door's handle is not open for this binding: its pipe ended, it was closed, or it was never "
     'opened here; the door opens again on its next call'
@@ -402,24 +399,24 @@ _REMEMBERED = 1024
 #: The reply to a failure that is the server's own, never its text.
 TRANSPORT_MESSAGE = 'the {door} door failed on the server; the server log names the cause'
 
-#: The sentence for engine-level work (no ``correlationId``) on an engine that does not drive itself (review A2).
+#: The sentence for engine-level work (no ``correlationId``) on an engine that does not drive itself.
 NO_BINDING_REFUSAL = (
     'the {door} door: this request names no binding (its correlationId is empty); only an engine that drives '
     'itself (a listener or a scan) does engine-level work, and every other request reaches its door through '
     'its own binding'
 )
 
-#: The sentence for an operation that waited its whole timeout for one of its engine's door workers (review A4):
+#: The sentence for an operation that waited its whole timeout for one of its engine's door workers:
 #: answered busy (KIND_BUSY), never as a timeout: the operation never ran, and nothing about the handle's
-#: transaction changed (review N1).
+#: transaction changed.
 WAIT_TIMEOUT = (
     "this {door} operation waited its whole timeout for one of its engine's door workers (an engine runs at most "
     '{limit} door operations at once, MAX_ENGINE_OPERATIONS, the rest waiting their turn) and was not run: '
     "nothing of it reached the database, and the handle's transaction, if one is open, is unchanged"
 )
 
-#: The sentence for a commit whose whole timeout passed before one of its engine's commit slots came (review
-#: N4): answered busy (KIND_BUSY), the one kind that ends nothing, because it never ran: the transaction is still
+#: The sentence for a commit whose whole timeout passed before one of its engine's commit slots came:
+#: answered busy (KIND_BUSY), the one kind that ends nothing, because it never ran: the transaction is still
 #: open, and committing again commits it.
 COMMIT_WAIT_TIMEOUT = (
     "this {door} commit waited its whole timeout for one of its engine's commit slots (an engine runs at most "
@@ -427,7 +424,7 @@ COMMIT_WAIT_TIMEOUT = (
     'committed, and the transaction is still open; commit again, or roll it back'
 )
 
-#: The sentence for an operation the watchdog cancelled past its deadline (review HIGH 1), answered as a timeout;
+#: The sentence for an operation the watchdog cancelled past its deadline, answered as a timeout;
 #: ``{after}`` says what became of the handle's connection and its transaction (OPERATION_TIMEOUT_*).
 OPERATION_TIMEOUT = (
     'this {door} operation ran past its {seconds:g} s timeout, which holds across every statement it sends, and '
@@ -444,32 +441,32 @@ OPERATION_TIMEOUT_COMMIT = (
     ': whether the commit was applied is not known; check what is in the database before repeating its work'
 )
 
-#: The sentence for the per-binding cap on open handles (review A10).
+#: The sentence for the per-binding cap on open handles.
 HANDLES_REFUSAL = (
     'this binding already holds {limit} door handles open, the most one binding may hold (MAX_BINDING_HANDLES); '
     'close one of its doors, then open this one again'
 )
 
-#: The sentence for the per-instance cap on open handles (review N3).
+#: The sentence for the per-instance cap on open handles.
 INSTANCE_HANDLES_REFUSAL = (
     'this door object already holds {limit} door handles open, the most one door object may hold '
     '(MAX_INSTANCE_HANDLES); close one of its doors, then open this one again'
 )
 
-#: The sentence for a ``gw.open`` with no ``instance``, or one not of its shape (review N3).
+#: The sentence for a ``gw.open`` with no ``instance``, or one not of its shape.
 INSTANCE_REFUSAL = (
     "gw.open: instance is the door object's own name, the same on each of its opens: 1 to 64 characters of "
     'A-Z, a-z, 0-9, _ and -'
 )
 
-#: The sentence for a result whose unread pages would take its binding past its cap (review A10).
+#: The sentence for a result whose unread pages would take its binding past its cap.
 PARKED_REFUSAL = (
     'the result of this {door} operation was not kept: with it this binding would hold more than {limit} bytes '
     'of unread result pages (MAX_BINDING_PARKED_BYTES). The operation itself ran, and what it wrote stands '
     "(inside an open transaction, as part of it): read the binding's other results to their ends first"
 )
 
-#: The sentence for a result whose unread pages the doors' byte pool cannot hold now (327: RR_DOORS_MEMORY_BYTES,
+#: The sentence for a result whose unread pages the doors' byte pool cannot hold now (RR_DOORS_MEMORY_BYTES,
 #: or the cap of RR_DOORS_ORG_SHARE of it on the org, the person or the owner), after the words of the limit that
 #: held them (``{held}``, :func:`parked_memory_refusal`). The operation ran; nothing was kept.
 PARKED_MEMORY_REFUSAL = (
@@ -493,7 +490,7 @@ def parked_memory_refusal(door: str, limit: Optional[str] = None) -> str:
     return PARKED_MEMORY_REFUSAL.format(door=door, held=short_of(limit, door, capital=False))
 
 
-#: The sentence for a page asked for after its result's pages expired (review A10).
+#: The sentence for a page asked for after its result's pages expired.
 PAGE_EXPIRED = (
     "gw.page: this result's unread pages expired {ttl} seconds after they were kept (PAGE_TTL); run the "
     'operation again and read its pages as they come'
@@ -526,7 +523,7 @@ _FORFEITS_KEPT = 16
 #: The sentence for an open while the listener stops.
 STOPPING_REFUSAL = 'the doors listener is stopping, and its doors are closed'
 
-#: Why a handle closed with a transaction open on a connect failure (review A6).
+#: Why a handle closed with a transaction open on a connect failure.
 _WHY_UNREACHABLE = 'when its database could not be reached'
 
 #: Why a handle closed with a transaction open when its scope, decided again, was refused.
@@ -555,7 +552,7 @@ class HandleGone(DoorRefusal):
 
 #: The errors a backend raises for arguments not of an operation's shape: a wrong value (ValueError), a number
 #: too large for its type (OverflowError: ``timeout=10**400`` is valid JSON) or a wrong type (TypeError). Each is
-#: answered as a refusal naming the command, never as a transport failure, and never drops a DSN (review A13).
+#: answered as a refusal naming the command, never as a transport failure, and never drops a DSN.
 _ARGUMENT_ERRORS = (ValueError, OverflowError, TypeError)
 
 
@@ -573,7 +570,7 @@ class _Handle:
         correlation_id: The binding it works for ('' for engine-level work).
         door: ``database``, ``vector`` or ``graph``.
         scope: The scope word it was opened with.
-        instance: The node's door object that opened it (``gw.open``'s ``instance``; review N3).
+        instance: The node's door object that opened it (``gw.open``'s ``instance``).
         control_id: The control that owns the binding: what its operations are counted under.
         target: The physical database.
         backend: Its connection; None once closed idle.
@@ -583,7 +580,7 @@ class _Handle:
         parked: The bytes of the pages still to read.
         parked_at: When those pages were kept (the proxy's clock); they expire PAGE_TTL after it.
         waiter: Its operation's place in the operation line while it waits its turn, else None:
-            what a close takes out of the line, so the close never waits behind the cap (review N1).
+            what a close takes out of the line, so the close never waits behind the cap.
         decided: When the account last decided its scope (the proxy's clock): at the open, at a reopen, and
             every :data:`REDECIDE_SECONDS` of use on a scope the caller may lose.
         paged_by: The operation and arguments whose rows :attr:`pages` holds, while it holds any: what
@@ -625,17 +622,17 @@ class _Handle:
 
     @property
     def key(self) -> Tuple[str, str, str, str, str]:
-        """What it is recorded under: (engine, binding, door, scope folded, instance); one handle per key (A10, N3)."""
+        """What it is recorded under: (engine, binding, door, scope folded, instance); one handle per key."""
         return (self.engine_id, self.correlation_id, self.door, self.scope.lower(), self.instance)
 
     @property
     def binding(self) -> Tuple[str, str]:
-        """The binding it belongs to, (engine, correlationId): what its handle and page caps count under (review A10)."""
+        """The binding it belongs to, (engine, correlationId): what its handle and page caps count under."""
         return (self.engine_id, self.correlation_id)
 
     @property
     def owner(self) -> Tuple[str, str, str]:
-        """The door object it belongs to, (engine, correlationId, instance): what its instance cap counts under (N3)."""
+        """The door object it belongs to, (engine, correlationId, instance): what its instance cap counts under."""
         return (self.engine_id, self.correlation_id, self.instance)
 
     @property
@@ -647,7 +644,7 @@ class _Handle:
 @dataclass(eq=False)
 class _Line:
     """
-    One admission line: a pool's workers, given out first come first served within each engine's share (A4, N4).
+    One admission line: a pool's workers, given out first come first served within each engine's share.
 
     The work line serves every door operation (:data:`MAX_ENGINE_OPERATIONS`
     per engine, the probes together :data:`MAX_PROBE_OPERATIONS`); the commit
@@ -682,7 +679,7 @@ class _Line:
 @dataclass(eq=False)
 class _Waiter:
     """
-    One door operation waiting for a worker (review A4) or a commit slot (review N4).
+    One door operation waiting for a worker or a commit slot.
 
     Attributes:
         engine_id: The engine it counts against (or :data:`PROBE_LANE`).
@@ -700,7 +697,7 @@ class _Waiter:
 @dataclass(eq=False)
 class _Watchdog:
     """
-    One running operation's deadline (review HIGH 1): armed when it starts on a worker, disarmed when it returns.
+    One running operation's deadline: armed when it starts on a worker, disarmed when it returns.
 
     Attributes:
         backend: The backend it runs on, whose ``cancel()`` the watchdog calls.
@@ -912,8 +909,8 @@ class DoorsService:
             max_binding_parked_bytes: Bytes of unread pages one binding may have kept.
             page_ttl: Seconds unread pages are kept from when they were kept.
             shutdown_seconds: Seconds the stop waits for a running operation, and again for the closes.
-            watchdog_grace: Seconds past an operation's deadline before its watchdog cancels it (review HIGH 1).
-            memory: The doors' byte pool unread pages reserve in (327); the process's when None.
+            watchdog_grace: Seconds past an operation's deadline before its watchdog cancels it.
+            memory: The doors' byte pool unread pages reserve in; the process's when None.
         """
         self._identity = identity
         self._engine_of = engine_of
@@ -939,7 +936,7 @@ class DoorsService:
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._memory.on_short = self._drop_expired_now
 
-        # The doors' own pools (review A4, N4): their threads start on first use
+        # The doors' own pools: their threads start on first use
         self._workers = ThreadPoolExecutor(max_workers=workers, thread_name_prefix=_WORKER_THREADS)
         self._closers = ThreadPoolExecutor(max_workers=close_workers, thread_name_prefix=_CLOSE_THREADS)
         self._committers = ThreadPoolExecutor(max_workers=commit_workers, thread_name_prefix=_COMMIT_THREADS)
@@ -948,13 +945,13 @@ class DoorsService:
         self._handles: Dict[str, _Handle] = {}
         self._keyed: Dict[Tuple[str, str, str, str, str], str] = {}
 
-        # Per binding, (engine, correlationId): its handles and its unread page bytes (review A10); per door
-        # object, (engine, correlationId, instance): its handles (review N3)
+        # Per binding, (engine, correlationId): its handles and its unread page bytes; per door
+        # object, (engine, correlationId, instance): its handles
         self._binding_handles: Dict[Tuple[str, str], int] = {}
         self._instance_handles: Dict[Tuple[str, str, str], int] = {}
         self._parked: Dict[Tuple[str, str], int] = {}
 
-        # The admission lines (review A4, N4): the work line, and the commit line, each first come first
+        # The admission lines: the work line, and the commit line, each first come first
         # served across every engine within each engine's share
         self._line = _Line(workers, self._max_operations, max_probe_operations)
         self._commit_line = _Line(commit_workers, self._max_commits)
@@ -965,7 +962,7 @@ class DoorsService:
         self._stopped = False
 
         # Handles out of the registry whose close waits its turn (_shut_later), and those closes' tasks
-        # (also in _tasks): the stop closes them itself, never abandons them (review A12)
+        # (also in _tasks): the stop closes them itself, never abandons them
         self._closing: Set[_Handle] = set()
         self._shutters: Set[asyncio.Task] = set()
 
@@ -1034,7 +1031,7 @@ class DoorsService:
 
     def committing(self, engine_id: Optional[str] = None) -> int:
         """
-        The commits running on the commit pool now, of one engine or of all (review N4).
+        The commits running on the commit pool now, of one engine or of all.
 
         Args:
             engine_id: The engine, or None for every one.
@@ -1264,7 +1261,7 @@ class DoorsService:
             forget_frames(failure)
             return False, _error(None, failure.error_class, str(failure), failure.kind)['body'], None
         except _ARGUMENT_ERRORS as error:
-            # Arguments not of the operation's shape, whatever the error's class (review A13)
+            # Arguments not of the operation's shape, whatever the error's class
             forget_frames(error)
             return False, _error(None, 'refused', f'{command}: {error}')['body'], None
         except asyncio.CancelledError:
@@ -1365,12 +1362,12 @@ class DoorsService:
         Returns:
             ``{handle, dialect, inTransaction}``: the handle already open for
             this (engine, binding, door, scope, instance), any transaction on
-            it rolled back first (review A8), or a new one; ``inTransaction``
+            it rolled back first, or a new one; ``inTransaction``
             is false.
 
         Raises:
             DoorRefusal: An argument (an ``instance`` missing or not of its
-                shape among them, review N3), the binding's or the instance's
+                shape among them), the binding's or the instance's
                 handle cap, the stop, or any step of the decision.
             DoorQueryFailure: The build waited its whole bound for one of the engine's door workers (busy).
         """
@@ -1389,11 +1386,11 @@ class DoorsService:
         if not isinstance(instance, str) or not _INSTANCE.fullmatch(instance):
             raise DoorRefusal(INSTANCE_REFUSAL)
         # The key folds case as the scope grammar does (@Team is @team): one handle per scope, not per spelling;
-        # and it names the door object, so two nodes' doors of one binding never share a handle (review N3)
+        # and it names the door object, so two nodes' doors of one binding never share a handle
         key = (engine.engine_id, correlation_id, door, word.lower(), instance)
 
-        # Step 2: one handle per (engine, binding, door, scope, instance): the one open is the answer (review
-        # A10), in a fresh state (review A8: only this same door object reopens it, having lost its handle). One
+        # Step 2: one handle per (engine, binding, door, scope, instance): the one open is the answer,
+        # in a fresh state (only this same door object reopens it, having lost its handle). One
         # that left the registry while its turn came is no answer: look again
         existing = self._keyed_handle(key)
         while existing is not None:
@@ -1441,9 +1438,9 @@ class DoorsService:
 
     async def _fresh(self, handle: _Handle) -> Optional[Dict[str, Any]]:
         """
-        A handle already open answered to a ``gw.open`` of its key, its transaction rolled back first (review A8).
+        A handle already open answered to a ``gw.open`` of its key, its transaction rolled back first.
 
-        The key names the door object (``instance``, review N3), and a door
+        The key names the door object (``instance``), and a door
         object opens its key again only when it lost its handle (a lost
         reply, a lost close), so a transaction still open on it is one the
         opener cannot see: it must not survive into the state the reply
@@ -1478,7 +1475,7 @@ class DoorsService:
 
     def _handle_cap_refusal(self, binding: Tuple[str, str], owner: Tuple[str, str, str]) -> str:
         """
-        The sentence refusing a new handle of a binding or a door object at its cap (review A10, N3), or ''.
+        The sentence refusing a new handle of a binding or a door object at its cap, or ''.
 
         Args:
             binding: (engine, correlationId); '' is the engine's engine-level work, one binding.
@@ -1495,7 +1492,7 @@ class DoorsService:
 
     def _check_handle_cap(self, binding: Tuple[str, str], owner: Tuple[str, str, str]) -> None:
         """
-        Refuse a new handle of a binding, or of one of its door objects, at its cap (review A10, N3).
+        Refuse a new handle of a binding, or of one of its door objects, at its cap.
 
         Args:
             binding: (engine, correlationId); '' is the engine's engine-level work, one binding.
@@ -1547,7 +1544,7 @@ class DoorsService:
             word: The scope word.
             deadline: The loop time by which the build must have started on a worker.
             ending: The lane of the commit or rollback whose reopen this is (``_ending``), '' for none:
-                it is built in that lane, never in the work line (review N1, N4).
+                it is built in that lane, never in the work line.
             handle: The handle it reopens, whose close takes the build out of the line.
 
         Returns:
@@ -1565,7 +1562,7 @@ class DoorsService:
         try:
             control_id, target = await self._on_server(self._decide(engine_id, correlation_id, door, word))
             # The backend counts its open transactions by the binding it works for, not by the target that the
-            # whole org may share (reviews HIGH 2, 14)
+            # whole org may share
             target = replace(target, holder=f'{engine_id}:{correlation_id}')
             backend = await self._build(engine_id, door, target, deadline, ending=ending, handle=handle)
             ended = (
@@ -1638,7 +1635,7 @@ class DoorsService:
         """
         from ai.modules.task.door_scope import ScopeRefused, resolve_door_scope_live
 
-        # Step 1: the binding, of the token's engine only (B3). Engine-level work (no correlationId) is
+        # Step 1: the binding, of the token's engine only. Engine-level work (no correlationId) is
         # a self-driven engine's only (a listener, a scan): on any other engine '' would reach the engine's
         # one control with no caller, past C20 and the credential limits
         task = self._engine_of(engine_id)
@@ -1661,7 +1658,7 @@ class DoorsService:
             raise DoorRefusal(f'the {door} door: this request has no caller, so it reaches no database')
 
         # Step 3: the scope; a person's callerless run naming a team id reads the person's teams live. The byte
-        # pool learns the edition here, from the account's own capabilities (327, Round 4: the caps are the whole
+        # pool learns the edition here, from the account's own capabilities (the caps are the whole
         # pool on the single-tenant edition)
         account = self._account_layer()
         self._memory.single_tenant = _single_tenant(account)
@@ -1676,8 +1673,8 @@ class DoorsService:
         await authorize_door(account, task, correlation_id, control, caller, scope, word, door)
 
         # Step 6: the physical target, which only now may be provisioned, with the byte pool's three parties: its
-        # org (control/<id> where the scope names none), who the binding acts for, and the pipeline's owner (327,
-        # Round 4: each capped, never empty)
+        # org (control/<id> where the scope names none), who the binding acts for, and the pipeline's owner (each
+        # capped, never empty)
         resolved = await self._target_resolver().target_for(account, scope)
         resolved = replace(
             resolved,
@@ -1722,7 +1719,7 @@ class DoorsService:
             target: The target.
             deadline: The loop time by which it must have started on a worker.
             ending: The lane of a commit's or rollback's reopen (``_ending``), '' for none: built in that
-                lane, never in the work line (review N1, N4).
+                lane, never in the work line.
             handle: The handle it is built for, whose close takes the build out of the line.
 
         Returns:
@@ -1731,7 +1728,7 @@ class DoorsService:
         Raises:
             DoorConnectFailure: The target could not be reached or logged in
                 to; its DSN is dropped from the cache, so the next open
-                resolves it again (review A6).
+                resolves it again.
             DoorRefusal: The backend refused the target (the graph door on SQLite).
             DoorQueryFailure: It did not start on a worker by the deadline (busy).
             Exception: Any other failure, answered as the server's own; it drops no DSN.
@@ -1745,7 +1742,7 @@ class DoorsService:
             self._target_resolver().forget(target.key)
             raise
         # The engine its operations count against, for a backend that shares a process-wide resource fairly
-        # between engines (the database door's unwrapped-row slots, round 9): named here, never read from the target
+        # between engines (the database door's unwrapped-row slots): named here, never read from the target
         if hasattr(backend, 'engine_id'):
             backend.engine_id = engine_id
         return backend
@@ -1754,7 +1751,7 @@ class DoorsService:
 
     def _owned(self, engine: EngineRef, arguments: Dict[str, Any]) -> _Handle:
         """
-        The handle a request names, if it is this engine's and this binding's (B1 to B3).
+        The handle a request names, if it is this engine's and this binding's.
 
         Args:
             engine: The connection's engine.
@@ -1773,7 +1770,7 @@ class DoorsService:
         correlation_id = _correlation(arguments)
         if handle is None or handle.engine_id != engine.engine_id or handle.correlation_id != correlation_id:
             # A handle of this engine and binding closed with its transaction open says
-            # so, once; any other is gone with no more said (B1 to B3)
+            # so, once; any other is gone with no more said
             remembered = self._rolled_back.get(handle_id) if handle is None and isinstance(handle_id, str) else None
             if remembered is not None and remembered[:2] == (engine.engine_id, correlation_id):
                 del self._rolled_back[handle_id]
@@ -1834,18 +1831,17 @@ class DoorsService:
                 to: its DSN is dropped, and the handle's backend closed so its
                 next operation reopens and resolves the DSN again; unless the
                 failed connect was not the handle's own (``handle_intact``),
-                when the handle and its transaction stay (review A6).
+                when the handle and its transaction stay.
             DoorQueryFailure: The database's failure, or busy: the operation
                 did not start on one of its engine's door workers within its
                 own timeout (it never ran, and nothing about the handle's
                 transaction changed). A rollback is never busy: it runs on
-                the close pool at once (review N1). A commit never waits in
+                the close pool at once. A commit never waits in
                 the work line either; it waits only for one of its engine's
                 commit slots, and is busy only when its whole timeout passed
                 before one came: it never ran, and the transaction is still
-                open (COMMIT_WAIT_TIMEOUT, review N4). ``timeout`` when the
-                watchdog cancelled it past its deadline (OPERATION_TIMEOUT,
-                review HIGH 1).
+                open (COMMIT_WAIT_TIMEOUT). ``timeout`` when the
+                watchdog cancelled it past its deadline (OPERATION_TIMEOUT).
             HandleGone: Its handle closed while it waited, or under it while it ran (the close cancelled it).
         """
         # Step 1: the handle, and the door it was opened as
@@ -1854,7 +1850,7 @@ class DoorsService:
             raise DoorRefusal(f'this handle is a {handle.door} door, not a {door} door')
 
         # Step 1a: a commit or rollback, on any door with a transaction, frees what it holds: it never waits
-        # behind its engine's cap in the work line (review N1); a commit takes its lane's slot (review N4)
+        # behind its engine's cap in the work line; a commit takes its lane's slot
         args = {k: v for k, v in arguments.items() if k not in ('handle', 'correlationId')}
         ending = _ending(door, op, args, handle.dialect)
         async with handle.lock:
@@ -1895,11 +1891,11 @@ class DoorsService:
                 await self._redecide(handle)
 
             # Step 4: the operation on the doors' worker pool, once its turn comes (a rollback on the close
-            # pool at once, a commit on the commit pool in its engine's share). Only a connect or login failure drops the target's DSN (review A6,
-            # A13), and closes the backend that failed, so the next operation reopens through the decision
-            # and the DSN is resolved again; a failed connect that was not the handle's own (a database
-            # cursor's) leaves the handle and its transaction as they are (review A6's follow-up). Its one
-            # deadline is watched from when it starts on a worker (review HIGH 1)
+            # pool at once, a commit on the commit pool in its engine's share). Only a connect or login failure
+            # drops the target's DSN, and closes the backend that failed, so the next operation reopens through
+            # the decision and the DSN is resolved again; a failed connect that was not the handle's own (a
+            # database cursor's) leaves the handle and its transaction as they are. Its one deadline is watched
+            # from when it starts on a worker
             backend = handle.backend
             held = _in_transaction(backend)
             watchdog = _Watchdog(backend, _run_seconds(door, op, args, ending), self._watchdog_grace)
@@ -1991,9 +1987,9 @@ class DoorsService:
 
         Raises:
             DoorRefusal: The pages to keep would take the handle's binding
-                past MAX_BINDING_PARKED_BYTES of unread pages (review A10).
+                past MAX_BINDING_PARKED_BYTES of unread pages.
             DoorMemoryFailure: The doors' byte pool, or a cap of one of the
-                target's parties, has no room for them (327, class ``memory``,
+                target's parties, has no room for them (class ``memory``,
                 no kind: :func:`parked_memory_refusal`).
         """
         # Step 1: only a body of rows over one page is split
@@ -2016,7 +2012,7 @@ class DoorsService:
             used += size
         pages.append((page, used))
 
-        # Step 3: the pages kept are the binding's, within its cap (review A10). A reply that is one row over a page
+        # Step 3: the pages kept are the binding's, within its cap. A reply that is one row over a page
         # is its own only page: answered whole, with no cursor to a page that does not exist
         first, _ = pages.popleft()
         if not pages:
@@ -2027,7 +2023,7 @@ class DoorsService:
             raise DoorRefusal(PARKED_REFUSAL.format(door=handle.door, limit=self._max_parked))
 
         # Step 3b: while kept, their bytes are reserved in the doors' byte pool under the target's org, person and
-        # owner (327, Round 4): at once or not at all, since they are in memory already; they expire at PAGE_TTL.
+        # owner: at once or not at all, since they are in memory already; they expire at PAGE_TTL.
         # A reply that counts its bytes already (its charge) moves them to the parked pages instead, under
         # the same parties: nothing is reserved twice, and nothing goes uncounted between the two
         org, person, owner = _parties(handle)
@@ -2110,7 +2106,7 @@ class DoorsService:
 
     def _unpark(self, handle: _Handle, size: int, *, keep: bool = False) -> Optional[Charge]:
         """
-        Take bytes of a handle's unread pages off it and off its binding's count; out of the byte pool, or kept (327).
+        Take bytes of a handle's unread pages off it and off its binding's count; out of the byte pool, or kept.
 
         Args:
             handle: The handle.
@@ -2163,7 +2159,7 @@ class DoorsService:
 
         Raises:
             DoorRefusal: The handle, a cursor that is not its next page, or
-                pages kept longer than PAGE_TTL (review A10).
+                pages kept longer than PAGE_TTL.
         """
         handle = self._owned(engine, arguments)
         async with handle.lock:
@@ -2229,8 +2225,8 @@ class DoorsService:
 
         An operation of the handle still waiting its turn in the line is
         taken out of it (answered ``handle_gone``; it never runs), so the
-        close never waits behind its engine's cap (review N1). One running is
-        cancelled (the backend's ``cancel()``, review HIGH 1) and answered
+        close never waits behind its engine's cap. One running is
+        cancelled (the backend's ``cancel()``) and answered
         ``handle_gone``, so the close waits only for the cancel to land.
 
         Args:
@@ -2238,8 +2234,8 @@ class DoorsService:
             why: How it closed, for a node that had a transaction open on it;
                 '' for the node's own close, which it knows of.
         """
-        # Its operation still waiting its turn leaves the line, so the close never waits behind the cap (review N1);
-        # one running is cancelled, so the close never waits on it for ever (review HIGH 1)
+        # Its operation still waiting its turn leaves the line, so the close never waits behind the cap;
+        # one running is cancelled, so the close never waits on it for ever
         self._cut_line(handle)
         self._cancel_running(handle)
         async with handle.lock:
@@ -2315,7 +2311,7 @@ class DoorsService:
         self, handle: _Handle, door: str, watchdog: _Watchdog, ending: str, held: bool
     ) -> DoorQueryFailure:
         """
-        The answer to an operation the watchdog cancelled past its deadline (review HIGH 1); called with its lock held.
+        The answer to an operation the watchdog cancelled past its deadline; called with its lock held.
 
         The backend the cancel reached is closed, rolling back (:meth:`_unhook`:
         a transaction that was open takes the handle out of the registry, and
@@ -2350,7 +2346,7 @@ class DoorsService:
         Close handles already out of the registry, each as a task on the proxy's loop.
 
         Each stays in ``_closing`` until its close is done, so the listener's
-        stop closes it itself if its turn has not come (review A12).
+        stop closes it itself if its turn has not come.
 
         Args:
             handles: The handles.
@@ -2390,7 +2386,7 @@ class DoorsService:
         A binding ended: its handles close, rolling back; on the proxy's loop.
 
         ``''`` names the engine's engine-level handles, decided on the holds
-        the engine had: they close when those holds change (review A15).
+        the engine had: they close when those holds change.
 
         Args:
             engine_id: The engine.
@@ -2428,7 +2424,7 @@ class DoorsService:
         operation. One whose transaction was open leaves the registry, and its
         next request is answered ``handle_gone`` naming the rollback. Unread
         pages kept longer than :data:`PAGE_TTL` go, however recently the
-        handle was used (review A10).
+        handle was used.
         """
         self._loop = asyncio.get_running_loop()
         now = self._clock()
@@ -2506,7 +2502,7 @@ class DoorsService:
 
     async def aclose(self) -> None:
         """
-        Stop: every connection closed, every handle's backend closed (rolling back), and the pools let go (review A12).
+        Stop: every connection closed, every handle's backend closed (rolling back), and the pools let go.
 
         The requests in flight are cancelled. Every handle, whether still
         registered or already on its way out (a binding's end whose close
@@ -2526,7 +2522,7 @@ class DoorsService:
                 writer.close()
         self._connections.clear()
         # Every operation still running is cancelled, so the requests and the backends are free well inside the
-        # waits below (review HIGH 1)
+        # waits below
         for handle in list(self._handles.values()) + list(self._closing):
             self._cancel_running(handle)
         requests = [task for task in self._tasks if task not in self._shutters]
@@ -2599,7 +2595,7 @@ class DoorsService:
         watchdog: Optional[_Watchdog] = None,
     ) -> Any:
         """
-        Run one blocking door operation of an engine on the doors' own worker pool, once its turn comes (review A4).
+        Run one blocking door operation of an engine on the doors' own worker pool, once its turn comes.
 
         Its turn comes when a worker is free and its engine runs fewer than
         MAX_ENGINE_OPERATIONS, first come first served; it waits no longer
@@ -2608,10 +2604,10 @@ class DoorsService:
         pool's own queue, where no deadline would reach it.
 
         An ending operation (a commit, a rollback, or a reopen for one) frees
-        what it holds, so it never takes a turn in the work line (review N1).
+        what it holds, so it never takes a turn in the work line.
         A rollback runs on the close pool at once, counted against no
         engine's share, and is never answered busy. A commit runs on the
-        commit pool (review N4), in the commit line: it starts when a commit
+        commit pool, in the commit line: it starts when a commit
         worker is free and its engine runs fewer than MAX_ENGINE_COMMITS,
         and until then it WAITS, bounded only by its own timeout; one whose
         timeout passes first never runs and is answered busy
@@ -2629,7 +2625,7 @@ class DoorsService:
                 on the close pool, :data:`LANE_COMMIT` in the commit line, ''
                 in the work line.
             handle: The handle it works on, whose close takes it out of its line.
-            watchdog: Its run's deadline (review HIGH 1), armed as it starts on a worker and disarmed as it returns.
+            watchdog: Its run's deadline, armed as it starts on a worker and disarmed as it returns.
 
         Returns:
             Its result.
@@ -2674,13 +2670,13 @@ class DoorsService:
             door: The door, for the words of a wait that ran out.
             deadline: The loop time after which it waits no more.
             handle: The handle it works on: its place in line is recorded on it while it waits, so the
-                handle's close can take it out (review N1).
-            line: The line: the work line when None, or the commit line (review N4).
+                handle's close can take it out.
+            line: The line: the work line when None, or the commit line.
 
         Raises:
             DoorQueryFailure: The deadline passed first (KIND_BUSY): it never ran, and nothing about
-                the handle's transaction changed, so the node's door must not read it as ending one (review N1);
-                a commit's words say the transaction is still open (COMMIT_WAIT_TIMEOUT, review N4).
+                the handle's transaction changed, so the node's door must not read it as ending one;
+                a commit's words say the transaction is still open (COMMIT_WAIT_TIMEOUT).
             HandleGone: The handle closed while it waited.
         """
         # Step 1: into the line, which is served at once: with a free worker, its engine under its share
@@ -2721,13 +2717,13 @@ class DoorsService:
 
     @staticmethod
     def _cancel_running(handle: _Handle) -> None:
-        """Cancel the operation a closing handle runs, if it runs one (review HIGH 1); on a thread of its own."""
+        """Cancel the operation a closing handle runs, if it runs one; on a thread of its own."""
         backend = handle.backend
         if backend is not None and handle.lock.locked():
             _cancel_detached(backend)
 
     def _cut_line(self, handle: _Handle) -> None:
-        """Take a closing handle's operation out of its line, if one waits there: it is answered ``handle_gone`` (review N1)."""
+        """Take a closing handle's operation out of its line, if one waits there: it is answered ``handle_gone``."""
         waiter = handle.waiter
         if waiter is not None and not waiter.turn.done():
             waiter.cut = True
@@ -2887,7 +2883,7 @@ def door_target(
 
 def door_person(control: Any, caller: Any) -> str:
     """
-    Who a binding acts for, as the byte pool counts a person (327, Round 3, H3): a kinded id, never ''.
+    Who a binding acts for, as the byte pool counts a person: a kinded id, never ''.
 
     - A binding with a caller: ``user/<caller.userId>`` (a scoped key or a
       delegated token is its own user).
@@ -2918,7 +2914,7 @@ def door_person(control: Any, caller: Any) -> str:
 
 def door_owner(control: Any) -> str:
     """
-    The pipeline's owner, as the byte pool caps an owner (327, Round 4, M2): a kinded id, never ''.
+    The pipeline's owner, as the byte pool caps an owner: a kinded id, never ''.
 
     The control's own owner by its owner type: ``user/<owner_id>``,
     ``team/<tid>`` or ``org/<oid>``; a control that names none:
@@ -2962,7 +2958,7 @@ def _in_transaction(backend: Backend) -> bool:
 
 def _ending(door: str, op: str, args: Mapping[str, Any], dialect: str) -> str:
     """
-    The lane of an operation that ends a transaction, which never takes a turn in the work line (review N1, N4).
+    The lane of an operation that ends a transaction, which never takes a turn in the work line.
 
     On every door that holds a transaction (:data:`TRANSACTION_DOORS`: the
     database and the vector door), its commit and rollback
@@ -3012,7 +3008,7 @@ def _count_down(counts: Dict[Any, int], key: Any) -> None:
 
 def _parties(handle: _Handle) -> Tuple[str, str, str]:
     """
-    What a handle's unread pages are reserved under in the byte pool (327, Round 4): its target's org, person, owner.
+    What a handle's unread pages are reserved under in the byte pool: its target's org, person, owner.
 
     Each the listener left empty (a target built with none) is the handle's control's own, ``control/<id>``, so
     parked pages are never counted under no party.
@@ -3030,7 +3026,7 @@ def _correlation(arguments: Mapping[str, Any]) -> str:
 
 def _wait_seconds(door: str, op: str, args: Mapping[str, Any]) -> float:
     """
-    How long an operation may wait for one of its engine's door workers: its own timeout (review A4).
+    How long an operation may wait for one of its engine's door workers: its own timeout.
 
     The request's ``timeout`` when it names a usable one, held to the
     door's ceiling (the backend refuses one past it); else the door's own
@@ -3038,8 +3034,8 @@ def _wait_seconds(door: str, op: str, args: Mapping[str, Any]) -> float:
     database operation with no statement timeout of its own (begin, a
     cursor's fetch and close) the door's ceiling. ``op`` '' is a
     ``gw.open``'s build: the door's general default. A rollback never waits
-    for a worker (review N1); a commit waits at most this for one of its
-    engine's commit slots (review N4): the door's ceiling, since a commit
+    for a worker; a commit waits at most this for one of its
+    engine's commit slots: the door's ceiling, since a commit
     names no timeout of its own.
 
     Args:
@@ -3110,7 +3106,7 @@ def _is_write(door: str, op: str, ending: str) -> bool:
 
 def _run_seconds(door: str, op: str, args: Mapping[str, Any], ending: str = '') -> Optional[float]:
     """
-    An operation's one deadline once it runs, in seconds from its start (review HIGH 1): what its watchdog waits.
+    An operation's one deadline once it runs, in seconds from its start: what its watchdog waits.
 
     Its own timeout, as :func:`_wait_seconds` reads it (a cursor fetch's,
     which names none, the door's ceiling), except a database ``schema``,
@@ -3228,7 +3224,7 @@ def _close_detached(fn: Callable[[], Any]) -> None:
 
 def _cancel_detached(backend: Backend, *, running_only: bool = False) -> None:
     """
-    A backend's ``cancel()`` on a thread of its own (review HIGH 1): it may block for its grace, and no pool waits.
+    A backend's ``cancel()`` on a thread of its own: it may block for its grace, and no pool waits.
 
     A backend with no ``cancel`` (one built before the interface had it)
     has nothing to call; a failure is logged by its type.
@@ -3237,11 +3233,11 @@ def _cancel_detached(backend: Backend, *, running_only: bool = False) -> None:
         backend: The backend whose running operation is cancelled.
         running_only: The watchdog's cancel: the operation running now and
             nothing later (``cancel_running``, where the backend has one; the
-            database door keeps a plain ``cancel`` for its next operation,
-            review M4). A backend that numbers its operations (``running_seq``)
+            database door keeps a plain ``cancel`` for its next operation).
+            A backend that numbers its operations (``running_seq``)
             is asked which runs now, here, on the loop; the thread then cuts
-            that one only, never one that began after it ended (review part 3,
-            L4), and nothing when none runs.
+            that one only, never one that began after it ended,
+            and nothing when none runs.
     """
     running = getattr(backend, 'cancel_running', None) if running_only else None
     cancel = running or getattr(backend, 'cancel', None)
@@ -3439,7 +3435,7 @@ def end_binding(engine_id: Any, correlation_id: str) -> None:
         engine_id: The engine launch's id.
         correlation_id: The binding, or '' for the engine's engine-level
             handles (``TaskEngine.release``: the holds they were decided on
-            changed; review A15).
+            changed).
     """
     _post('end_binding_now', str(engine_id), str(correlation_id or ''))
 

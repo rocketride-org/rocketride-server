@@ -22,7 +22,7 @@
 # =============================================================================
 
 """
-The doors' on-demand probe: can this person's door reach its database, and has it what the door needs (R7 B17).
+The doors' on-demand probe: can this person's door reach its database, and has it what the door needs (R7).
 
 :func:`probe` answers one question for a signed-in person, on demand only
 (never from a validation, which stays light): would a node of theirs, run on
@@ -52,7 +52,7 @@ It is the connection's signed-in person on their own ``@spec`` rung, with no
 run, so it asks for no ``task.control`` and no binding: there is no control
 to hold one of, and what it may reach is what a Play of theirs would.
 
-**It creates nothing** (review E15/P5). A door's first open creates its
+**It creates nothing**. A door's first open creates its
 database; a probe never does. On OSS a scope whose SQLite file is not there
 yet is one passing row, :data:`NOT_CREATED`: the decision passed, a SQLite
 file needs no extension (C25), and the first run that uses the door creates
@@ -69,7 +69,7 @@ checks' backends are built on the target marked as a probe's
 and its journal mode is left as it is, so a file removed after the resolver
 saw it is :data:`NOT_CREATED` too, never created again.
 
-**Its bound per person** (review E15/P5). The decision reads the person's
+**Its bound per person**. The decision reads the person's
 credential limits, asks the account (an audit write per denial) and resolves
 a target, so one person runs at most :data:`MAX_USER_PROBES` probes at once
 and :data:`MAX_USER_PROBES_PER_MINUTE` a minute; one past either is one
@@ -185,13 +185,13 @@ PROBE_CONTROL = 'doors-probe'
 #: The statement that tells whether pgvector is installed, run through the database door.
 PGVECTOR_SQL = "SELECT 1 FROM pg_catalog.pg_extension WHERE extname OPERATOR(pg_catalog.=) 'vector'"
 
-#: Probes one person may have in flight at once (review E15/P5): each runs the decision (credential limits, the
+#: Probes one person may have in flight at once: each runs the decision (credential limits, the
 #: account's hook, an audit write per denial, the target) before it reaches the line, so a person's burst is
 #: bounded here, before any of that. Half the server's MAX_PROBE_OPERATIONS, at least one, so one person never
 #: holds every probe turn while everyone else's probes wait behind theirs.
 MAX_USER_PROBES = max(1, MAX_PROBE_OPERATIONS // 2)
 
-#: Probes one person may start in any PROBE_WINDOW seconds (review E15/P5): a person clicking Test again and
+#: Probes one person may start in any PROBE_WINDOW seconds: a person clicking Test again and
 #: again is served; a script probing in a loop is not.
 MAX_USER_PROBES_PER_MINUTE = 10
 
@@ -207,10 +207,10 @@ TOO_MANY_PROBES = (
     '{per_minute} a minute: MAX_USER_PROBES, MAX_USER_PROBES_PER_MINUTE)'
 )
 
-#: The passing row of an OSS scope whose SQLite file is not there yet: the probe creates nothing (review E15/P5).
+#: The passing row of an OSS scope whose SQLite file is not there yet: the probe creates nothing.
 NOT_CREATED = 'not created yet: the first run that uses this door creates it'
 
-#: The passing row of a broker target whose DSN is not cached: asking the provisioner would create it (E15/P5).
+#: The passing row of a broker target whose DSN is not cached: asking the provisioner would create it.
 NOT_CHECKED = (
     'not reached: a connection test never asks the provisioner for this database, since asking creates it when '
     'it is not created yet, and no door has opened it on this server in the last few minutes; the first run that '
@@ -290,7 +290,7 @@ def _spec_control(info: 'AccountInfo') -> _SpecControl:
 
 class _ProbeGate:
     """
-    Probes per person: at most MAX_USER_PROBES in flight and MAX_USER_PROBES_PER_MINUTE started per window (E15/P5).
+    Probes per person: at most MAX_USER_PROBES in flight and MAX_USER_PROBES_PER_MINUTE started per window.
 
     One past either is refused at once, never queued. A refused probe is
     not counted. Thread-safe: the probe is awaited on the server's loop,
@@ -467,7 +467,7 @@ async def probe(info: 'AccountInfo', door: str, scope: str = '@org', *, graph: O
             return {'ok': False, 'available': False, 'message': NO_SERVICE, 'results': []}
         service, loop = active
 
-        # Step 3: the person's bound, before the decision reads or writes anything (review E15/P5); past it
+        # Step 3: the person's bound, before the decision reads or writes anything; past it
         # the probe is one failing row at once, never queued
         gate = _gate
         user = str(info.userId)
@@ -510,7 +510,7 @@ async def _probe_admitted(
         The probe's answer.
     """
     # Step 1: the decision, on this (the server's) loop, as gw.open decides; a refusal is one row. A target
-    # not there to reach without creating it is answered as such: the probe creates nothing (review E15/P5)
+    # not there to reach without creating it is answered as such: the probe creates nothing
     try:
         target = await _decide(service, info, door, word)
     except DoorRefusal as refusal:
@@ -521,7 +521,7 @@ async def _probe_admitted(
     # Step 2: the checks, on a backend built for the probe alone and always closed
     rows, unreachable = await _checks_off_loop(service, loop, door, target, label, graph)
 
-    # Step 3: an unreachable target's DSN is dropped, so the next open resolves it again (review A6)
+    # Step 3: an unreachable target's DSN is dropped, so the next open resolves it again
     if unreachable:
         service._target_resolver().forget(target.key)
     return _answer(label, door, rows)
@@ -529,7 +529,7 @@ async def _probe_admitted(
 
 def _not_there(label: str, door: str, missing: TargetNotCreated) -> Dict[str, Any]:
     """
-    The answer for a target the probe would have to create to reach (review E15/P5).
+    The answer for a target the probe would have to create to reach.
 
     The graph door refuses SQLite whatever the file (C26): its refusal is the
     row, as on a file already there. Otherwise the row passes: the decision
@@ -581,7 +581,7 @@ async def _decide(service: 'DoorsService', info: 'AccountInfo', door: str, word:
         DoorRefusal: The scope refused, the limits unreadable, the account's
             denial, or a target that cannot be had: each in the listener's own words.
         TargetNotCreated: The target is not there to reach without creating it
-            (the resolver is asked with ``create=False``; review E15/P5).
+            (the resolver is asked with ``create=False``).
     """
     from ai.modules.task.door_scope import ScopeRefused, resolve_door_scope_live
 
@@ -615,7 +615,7 @@ async def _decide(service: 'DoorsService', info: 'AccountInfo', door: str, word:
         await service._audit(account, 'door_named_team', target, getattr(decision, 'reason', ''))
 
     # Step 4: the physical target, creating nothing: no OSS folder or file, and no provisioner call, whose
-    # one call creates (review E15/P5); a resolver failure is the server's own, never its text
+    # one call creates; a resolver failure is the server's own, never its text
     try:
         return await service._target_resolver().target_for(account, scope, create=False)
     except (DoorRefusal, TargetNotCreated):
@@ -645,7 +645,7 @@ async def _checks_off_loop(
     the probes' share (:data:`~.service.PROBE_LANE`): at most
     :data:`~.service.MAX_PROBE_OPERATIONS` probes run at once, each counted
     as a running operation, so a burst of probes never takes the engines'
-    workers (review A4, probe). One that waits :data:`PROBE_WAIT_SECONDS`
+    workers. One that waits :data:`PROBE_WAIT_SECONDS`
     for its turn never runs and is one row naming the wait. Waits at most
     :data:`PROBE_SECONDS` in all; checks still running then go on to their
     end, keep their worker until then, and close their backend themselves.
@@ -768,7 +768,7 @@ def run_checks(
     are built on the target marked as a probe's (``Target.probe``): a
     SQLite file is opened only if it is there and its journal mode is left as
     it is, so a file removed after the resolver saw it is answered as not
-    created, never created again (review E15/P5).
+    created, never created again.
 
     Args:
         door: ``database``, ``vector`` or ``graph``.

@@ -58,12 +58,12 @@ A collection name is never interpolated unchecked: it must match
 :data:`VALID_COLLECTION`, the rule ``rocketride_vector`` validates its
 ``collection`` with. Every value is a bound parameter.
 
-Every operation has one deadline (review H1): :data:`MAX_VECTOR_TIMEOUT`
+Every operation has one deadline: :data:`MAX_VECTOR_TIMEOUT`
 from its start, across every statement, FETCH and COMMIT it sends, each sent
 after ``SET LOCAL statement_timeout`` of the time left (SQLite: the progress
 handler). ``cancel`` (``Backend.cancel``) stops it from another thread.
 
-Every read's bytes are bounded (review A5). On Postgres each read is
+Every read's bytes are bounded. On Postgres each read is
 wrapped on the server (``byte_guard``, :meth:`_PgStore.stream`): it sends
 only the columns the reply uses, at most ``MAX_RESULT_BYTES`` of their
 values, and from the row that passes the cap on NULLs and a flag; the
@@ -72,7 +72,7 @@ fetch holds more values whatever the rows' sizes. SQLite steps
 one row at a time and holds no value past :data:`SQLITE_MAX_LENGTH`.
 
 Postgres's connection also goes through the doors' PostgreSQL gate
-(:mod:`.pg_gate`, 327), which bounds every message libpq reads, whatever the
+(:mod:`.pg_gate`), which bounds every message libpq reads, whatever the
 statement: each statement is held to the cap, a statement whose rows the
 gate NULLed is refused as an overflow before a row is read, and the
 operation's reservation in the byte pool goes back when it ends. A cancel
@@ -135,9 +135,9 @@ from .charge import CHARGE_VECTOR, Charge, Reply
 # transactions together stay within MAX_OPEN_TRANSACTIONS.
 from .database import _give_slot, take_transaction_slot
 
-# The server-side byte guard every PostgreSQL read is wrapped in: the graph door's, one implementation (review A5);
+# The server-side byte guard every PostgreSQL read is wrapped in: the graph door's, one implementation;
 # and the graph door's operation clock and cancel (Backend.cancel), one implementation for both doors; and its
-# check of the PostgreSQL gate's flag and its sever, the gate's close with the socket (327); and when a message
+# check of the PostgreSQL gate's flag and its sever, the gate's close with the socket; and when a message
 # carries the pooled session's clear, one rule for both doors
 from .graph import (
     BOUND_PREFIX,
@@ -155,7 +155,7 @@ from .graph import (
 from .memory import LIMIT_POOL, WaitBudget, gate_limit, gate_wait_limit, gate_waited, waits_took_timeout
 from .pg_gate import Gate, GateRefusal, libpq_timeout, memory_words, open_gate, waited_words
 
-#: How a vector connection opens its PostgreSQL gate (327): by a module name, so a test can stand one in.
+#: How a vector connection opens its PostgreSQL gate: by a module name, so a test can stand one in.
 _open_gate = open_gate
 
 # ==== Names and limits =======================================================
@@ -242,16 +242,16 @@ COLLECTION_COLUMNS = ('id',) + CHUNK_COLUMNS
 #: index's operator class). Its quoted name holds a dot, so no collection can be called it.
 SQLITE_META_TABLE = '"rocketride.vector"'
 
-#: Rows one round trip of a Postgres server-side cursor fetches at most (review A5).
+#: Rows one round trip of a Postgres server-side cursor fetches at most.
 FETCH_BATCH = 500
 
-#: A row read larger than this (its values' lengths) ends batching (review A5): from it on every fetch takes one
+#: A row read larger than this (its values' lengths) ends batching: from it on every fetch takes one
 #: row. Below it a batch is as many rows as fit the room left under :data:`MAX_RESULT_BYTES` at this size each.
 #: The bytes a Postgres read sends are bounded on the server (:class:`_Shape`, ``byte_guard``), so this rule
 #: shapes round trips only: no batch can hold more than the server sends, at most :data:`MAX_RESULT_BYTES` of values.
 FETCH_ROW_THRESHOLD = MAX_RESULT_BYTES // FETCH_BATCH
 
-#: The longest string or BLOB a SQLite vector connection builds or binds (``SQLITE_LIMIT_LENGTH``, review A5):
+#: The longest string or BLOB a SQLite vector connection builds or binds (``SQLITE_LIMIT_LENGTH``):
 #: no value larger than a reply can carry. Set where the driver can (Python 3.11 and later).
 SQLITE_MAX_LENGTH = MAX_RESULT_BYTES
 
@@ -261,7 +261,7 @@ SETUP_TTL = 60.0
 SETUP_CACHE_LIMIT = 1024
 
 #: The server-side (named) cursor every Postgres row read goes through, so rows arrive as they are fetched
-#: instead of all at once in libpq's buffer (review A5).
+#: instead of all at once in libpq's buffer.
 _ROWS_CURSOR = 'rr_vector_rows'
 
 #: A stored row's columns, as the door projects them on Postgres: ``id`` and the writable ones, in
@@ -278,10 +278,10 @@ _PG_SCORE = {
     'ip': f'{_op("-")} distance',
 }
 
-#: SQLite virtual-machine steps between two looks at the operation's deadline (review A14).
+#: SQLite virtual-machine steps between two looks at the operation's deadline.
 SQLITE_PROGRESS_STEPS = 1000
 
-#: The fixed sentences of a connect or login failure (review A6): never the driver's text, which names the
+#: The fixed sentences of a connect or login failure: never the driver's text, which names the
 #: host, its address, the port, the role and the database.
 PG_CONNECT_FAILED = 'could not connect to the vector database'
 SQLITE_OPEN_FAILED = 'could not open the vector database'
@@ -341,7 +341,7 @@ PG_SQL = {
     'mark_deleted': 'UPDATE {collection} SET isDeleted = TRUE WHERE objectId = ANY(%s)',
     'mark_active': 'UPDATE {collection} SET isDeleted = FALSE WHERE objectId = ANY(%s)',
     'render_document': 'SELECT content, chunkId FROM {collection} WHERE objectId = %s AND chunkId >= %s AND chunkId < %s ORDER BY chunkId',
-    # The door's own render (review A5): render_document's rows, one per chunkId (its highest id), each with its
+    # The door's own render: render_document's rows, one per chunkId (its highest id), each with its
     # length, where its text ends in the whole and the whole's length; only the chunks a page [offset, end) covers,
     # with their content, and the last chunk (its content NULL unless covered), in chunkId order, so a page reads
     # what it needs. render_document stays as rocketride_vector wrote it, unused by the door.
@@ -386,7 +386,7 @@ PG_SQL = {
     'set_statement_timeout': 'SET LOCAL statement_timeout = %s',
     'set_ef_search': 'SET LOCAL hnsw.ef_search = %s',
     'control_row': 'SELECT vectorSize, modelName FROM {collection} WHERE objectId = %s LIMIT 2',
-    # A read's view of the setup record (review B13): the first one and how many there are, whatever that is
+    # A read's view of the setup record: the first one and how many there are, whatever that is
     'setup_record': (
         'SELECT vectorSize, modelName, COUNT(*) OVER () FROM {collection} WHERE objectId = %s ORDER BY id LIMIT 1'
     ),
@@ -636,7 +636,7 @@ def _int(args: Dict[str, Any], key: str, default: Any, lo: int, hi: Optional[int
     if isinstance(value, bool) or not isinstance(value, int):
         raise ValueError(f'{key} must be an integer')
     if abs(value) > _MAX_INT:
-        # 10**400 is valid JSON; bound to SQLite it raised OverflowError, a transport failure (review A13)
+        # 10**400 is valid JSON; bound to SQLite it raised OverflowError, a transport failure
         raise ValueError(f'{key} is larger than a 64-bit integer')
     if value < lo or (hi is not None and value > hi):
         raise ValueError(f'{key} must be between {lo} and {hi}' if hi is not None else f'{key} must be at least {lo}')
@@ -671,7 +671,7 @@ def _number(args: Dict[str, Any], key: str) -> Optional[float]:
     try:
         number = float(value)
     except OverflowError:
-        # 10**400 is valid JSON; math.isfinite of it raised OverflowError, a transport failure (review A13)
+        # 10**400 is valid JSON; math.isfinite of it raised OverflowError, a transport failure
         raise ValueError(f'{key} must be a number a float can hold') from None
     if not math.isfinite(number):
         raise ValueError(f'{key} must be a number')
@@ -740,7 +740,7 @@ class _RowOut:
 
     A :data:`Convert`, and the columns a Postgres read projects for it
     (:attr:`columns`): the embedding is neither sent nor counted against the
-    cap unless the call asked for it (review A5, B15).
+    cap unless the call asked for it.
     """
 
     def __init__(self, with_embeddings: bool) -> None:
@@ -759,7 +759,7 @@ def _out(args: Dict[str, Any]) -> _RowOut:
     """
     How a read's rows go on the wire (:class:`_RowOut`).
 
-    ``withEmbeddings`` (default false, review B15) is read by ``search``,
+    ``withEmbeddings`` (default false) is read by ``search``,
     ``keyword`` and ``get``, the operations that return chunks.
     """
     return _RowOut(_bool(args, 'withEmbeddings', False))
@@ -783,7 +783,7 @@ def _chunk_row(chunk: Any, index: int, dims: int) -> Dict[str, Any]:
     NULL, except ``isDeleted`` (False: a chunk written is live), ``vectorSize``
     (the embedding's length) and ``modelName`` (``''``), as ``addChunks`` wrote them.
     An ``isDeleted`` sent as null is stored NULL, as the driver stored it
-    before the door (review B20): only a missing key is False. No read's
+    before the door: only a missing key is False. No read's
     ``isDeleted = false`` matches NULL, so such a chunk is never read as
     active, on either dialect.
     """
@@ -866,7 +866,7 @@ def _row_out(record: Dict[str, Any], with_embeddings: bool) -> Dict[str, Any]:
     The keys are ``_convertToDocs``'s (``objectId``, ``chunkId`` ...), the
     embedding is base64 float32, and SQLite's 0/1 booleans are booleans.
     Nothing is defaulted: a NULL column is ``None``. The embedding is left
-    out unless the call asked for it (``withEmbeddings``, review B15): the
+    out unless the call asked for it (``withEmbeddings``): the
     node throws it away, and the 64 MiB cap then counts what is sent.
     """
     out: Dict[str, Any] = {}
@@ -996,7 +996,7 @@ def _raw_size(row: Sequence[Any]) -> int:
 
 class _Budget:
     """
-    The caps of one reply, counted row by row as the rows arrive (review A5).
+    The caps of one reply, counted row by row as the rows arrive.
 
     Each row kept is sized as JSON when it is read, so a result over
     :data:`MAX_RESULT_BYTES` fails at the row that passes it and nothing
@@ -1038,7 +1038,7 @@ class _Budget:
 
     def batch(self) -> int:
         """
-        Rows the next fetch may take, bounded in bytes (review A5).
+        Rows the next fetch may take, bounded in bytes.
 
         One until a row was read, and one for good once a row read passed
         :data:`FETCH_ROW_THRESHOLD`; otherwise as many rows of that size as the
@@ -1144,7 +1144,7 @@ class _BoundedCursor:
     """
 
     def __init__(self, cursor: Any, op: Operation, gate: Optional[Gate] = None) -> None:
-        """Wrap ``cursor``, bounded by ``op``; ``gate``'s flag is checked after each statement (327)."""
+        """Wrap ``cursor``, bounded by ``op``; ``gate``'s flag is checked after each statement."""
         self._cursor = cursor
         self._op = op
         self._gate = gate
@@ -1179,7 +1179,7 @@ class _BoundedCursor:
         Send one statement after the bound of the operation's time left, in the same round trip.
 
         The cursor holds the statement's whole result once it returns, so the
-        PostgreSQL gate's flag is read then, before any row (327). A statement
+        PostgreSQL gate's flag is read then, before any row. A statement
         that opens the transaction has the session's settings reset before
         its bound and its objects cleared between its bound and itself, in the
         same message: before a SAVEPOINT too, so no rollback to it
@@ -1213,7 +1213,7 @@ Convert = Callable[[Dict[str, Any]], Optional[Any]]
 
 class _Shape(NamedTuple):
     """
-    What the server-side byte guard of a Postgres read needs of its statement (review A5, ``byte_guard``).
+    What the server-side byte guard of a Postgres read needs of its statement (``byte_guard``).
 
     The SQLite store reads one row at a time and ignores it.
     """
@@ -1489,7 +1489,7 @@ class _Store:
         """
         Run a statement and yield its rows as they are read, ``{column: value}`` by the names the database reports.
 
-        The one bounded reader every row read goes through (review A5). SQLite
+        The one bounded reader every row read goes through. SQLite
         steps one row per fetch, so no row is read before the one before it
         was used, and no value is longer than :data:`SQLITE_MAX_LENGTH`; it
         ignores ``shape``. The Postgres store bounds the result's bytes on the
@@ -1511,7 +1511,7 @@ class _Store:
         self, cur: Any, statement: str, params: Any, convert: Convert, shape: _Shape, *, count_rows: bool = True
     ) -> List[Any]:
         """
-        Run a statement and read its rows through :meth:`stream`, each counted against the caps as it arrives (A5).
+        Run a statement and read its rows through :meth:`stream`, each counted against the caps as it arrives.
 
         Args:
             cur: The operation's cursor.
@@ -1620,7 +1620,7 @@ class _Store:
 
     def setup(self, cur: Any, collection: str) -> Tuple[int, str, int]:
         """
-        A read's view of the setup record: the first one's vector size and model, and how many there are (B13).
+        A read's view of the setup record: the first one's vector size and model, and how many there are.
 
         Never raises for their number. Before the door only a write checked
         for exactly one (``_checkCollectionExists``); every read of
@@ -1743,7 +1743,7 @@ class _Store:
         """
         ``listDocuments`` and ``countDocuments``: one item per object, and how many there are.
 
-        The items are read through :meth:`rows` (review A5): before it a plain
+        The items are read through :meth:`rows`: before it a plain
         cursor's ``fetchall`` let libpq hold every row of the page, each
         objectId and parent of any size.
         """
@@ -1776,7 +1776,7 @@ class _Store:
         """
         One ``(parent, objectId)`` per distinct parent, the first object under it (``getPaths``).
 
-        Read through :meth:`rows` (review A5), as ``list`` is.
+        Read through :meth:`rows`, as ``list`` is.
         """
         where_sql, params = self.paths_where(parent)
         return self.rows(
@@ -1797,7 +1797,7 @@ class _Store:
         kept whichever the database sent last). Lengths count characters
         (Unicode code points).
 
-        It is never built whole (review A5). ``render_page`` sends only the
+        It is never built whole. ``render_page`` sends only the
         chunks the page covers, each with where its text ends in the whole,
         its length, the whole's length and its content, and the last chunk
         (its content NULL unless the page covers it), so the whole's length is
@@ -1933,9 +1933,9 @@ class _PgStore(_Store):
             url: The target's URL.
             slot_key: What its transaction slots (C13) are counted by.
             op: The backend's operation clock.
-            party: The org the connection's reservations in the doors' byte pool count under (327).
-            person: Who the binding acts for, the pool's second party (``Target.person``; 327 Round 4).
-            owner: The pipeline's owner, the pool's third party (``Target.owner``; 327 Round 4, M2). Each of the
+            party: The org the connection's reservations in the doors' byte pool count under.
+            person: Who the binding acts for, the pool's second party (``Target.person``).
+            owner: The pipeline's owner, the pool's third party (``Target.owner``). Each of the
                 three empty is the gate's own.
         """
         super().__init__(url, slot_key, op)
@@ -1944,9 +1944,9 @@ class _PgStore(_Store):
         self._party = party
         self._person = person
         self._owner = owner
-        # The connection's PostgreSQL gate (327): every byte its libpq reads is bounded there
+        # The connection's PostgreSQL gate: every byte its libpq reads is bounded there
         self._gate: Optional[Gate] = None
-        # The reply bytes the running operation keeps so far, what its gate's reservation is settled to (H2, H3)
+        # The reply bytes the running operation keeps so far, what its gate's reservation is settled to
         self._kept = 0
         # The running operation's waits in the byte pool's line, every gate of it together
         self._wait_budget = WaitBudget()
@@ -1960,7 +1960,7 @@ class _PgStore(_Store):
 
     def _connect(self) -> Any:
         """
-        Connect to the target through the doors' PostgreSQL gate (327).
+        Connect to the target through the doors' PostgreSQL gate.
 
         libpq connects to the gate on loopback with a one-time token; the
         gate logs in to the target itself and bounds every message libpq
@@ -1968,7 +1968,7 @@ class _PgStore(_Store):
 
         Raises:
             DoorConnectFailure: A connect or login failure, in :data:`PG_CONNECT_FAILED`
-                (never the driver's text, review A6); the listener drops the cached DSN.
+                (never the driver's text); the listener drops the cached DSN.
                 A DSN parameter the gate refuses keeps its own words (``GateRefusal``).
         """
         psycopg2 = self._driver()
@@ -2055,10 +2055,10 @@ class _PgStore(_Store):
 
     def _settle(self, kept: int) -> None:
         """
-        The operation keeps ``kept`` reply bytes so far: its gate's reservation is set down to them (327, H2).
+        The operation keeps ``kept`` reply bytes so far: its gate's reservation is set down to them.
 
         Called as each batch of a read's rows is consumed and when the read
-        ends; the vector door holds nothing else between batches (M1).
+        ends; the vector door holds nothing else between batches.
         Nothing without a gate.
 
         Args:
@@ -2204,7 +2204,7 @@ class _PgStore(_Store):
         leaves it aborted, as Postgres does (later operations answer
         ``aborted``, a commit ``aborted_commit``), and a statement over its
         bound, or the deadline passing between two, answers ``aborted``
-        itself (review A9); a broken connection ends it (``lost``).
+        itself; a broken connection ends it (``lost``).
         """
         if self._outer and self._aborted:
             raise DoorQueryFailure(KIND_ABORTED, TRANSACTION_ABORTED)
@@ -2256,7 +2256,7 @@ class _PgStore(_Store):
             self.drop_connection()
             raise DoorQueryFailure(KIND_LOST, LOST) from None
         if isinstance(exc, PoolWaitFailure) and exc.kind == KIND_TIMEOUT:
-            # The byte pool could not take the rest of rows that had begun to arrive (327, Round 4): the transaction
+            # The byte pool could not take the rest of rows that had begun to arrive: the transaction
             # is aborted, in the pool's words and still a memory refusal (class memory), never a statement timeout's.
             # One before any row moved (busy) is the door's own refusal below: the savepoint undoes this operation
             # alone and the transaction goes on
@@ -2284,7 +2284,7 @@ class _PgStore(_Store):
 
     def stream(self, cur: Any, statement: str, params: Any, budget: _Budget, shape: _Shape) -> Iterator[Dict[str, Any]]:
         """
-        Run a statement, bounded in bytes on the server, and yield its rows as they are fetched (review A5).
+        Run a statement, bounded in bytes on the server, and yield its rows as they are fetched.
 
         The statement is wrapped in ``byte_guard`` over ``shape``'s columns
         (the only ones sent): the server sends at most
@@ -2326,12 +2326,12 @@ class _PgStore(_Store):
             names: Optional[List[str]] = None
             while True:
                 wanted = budget.batch()
-                # The last batch's rows are consumed: the reservation down to what the operation keeps (H2, H3)
+                # The last batch's rows are consumed: the reservation down to what the operation keeps
                 self._settle(base + budget.size - 2)
                 cur.bound()
                 batch = named.fetchmany(wanted)
-                # The gate's flag before a row of the batch is read (327): NULLed rows are never kept; a pool wait
-                # after rows of the operation were kept is a timeout, before any a busy (Round 4)
+                # The gate's flag before a row of the batch is read: NULLed rows are never kept; a pool wait
+                # after rows of the operation were kept is a timeout, before any a busy
                 gate_check(self._gate, _over_cap, door='vector', moved=self._kept > 0)
                 if names is None:
                     # The guard's flag is the last column: not one of the statement's
@@ -2483,7 +2483,7 @@ class _SqliteStore(_Store):
             url: The target's URL.
             slot_key: What its transaction slots (C13) are counted by (Target.slot_key: the binding).
             op: The backend's running operation (its deadline and its cancel).
-            probe: The on-demand probe's target (review E15/P5): the file is opened only if it is there, and
+            probe: The on-demand probe's target: the file is opened only if it is there, and
                 its journal mode is left as it is.
         """
         super().__init__(url, slot_key, op)
@@ -2516,11 +2516,11 @@ class _SqliteStore(_Store):
         Open the file with the OSS pragmas, then confine it to that file; any worker thread may use it, one at a time.
 
         After the door's own pragmas, :func:`sqlite_guard.guard` denies
-        ``ATTACH``, ``DETACH`` and every pragma off its list (review A1), and a
+        ``ATTACH``, ``DETACH`` and every pragma off its list, and a
         progress handler bounds each operation by
-        :data:`MAX_VECTOR_TIMEOUT` (review A14).
+        :data:`MAX_VECTOR_TIMEOUT`.
 
-        ``SQLITE_LIMIT_LENGTH`` is :data:`SQLITE_MAX_LENGTH` (review A5): no
+        ``SQLITE_LIMIT_LENGTH`` is :data:`SQLITE_MAX_LENGTH`: no
         string or BLOB SQLite builds or is bound (``zeroblob``, ``replace``,
         a concatenation, a chunk written) passes what a reply can carry; it
         fails ``string or blob too big``. The driver sets it from Python 3.11
@@ -2530,10 +2530,10 @@ class _SqliteStore(_Store):
 
         A probe's file is opened by :func:`~.backend.sqlite_probe_uri`
         (``mode=rw``), which never creates it, and keeps its journal mode:
-        the probe creates and changes nothing (review E15/P5).
+        the probe creates and changes nothing.
 
         Raises:
-            DoorConnectFailure: The file cannot be opened (review A6).
+            DoorConnectFailure: The file cannot be opened.
             DoorTargetMissing: A probe's file is not there.
         """
         from sqlalchemy.engine import make_url  # noqa: PLC0415 - the URL grammar targets.py writes
@@ -2599,7 +2599,7 @@ class _SqliteStore(_Store):
         Yield a cursor inside ``BEGIN IMMEDIATE`` (a write) or ``BEGIN``; commit, or roll back on any failure.
 
         The operation runs under its deadline, :data:`MAX_VECTOR_TIMEOUT`
-        from its start (review A14): past it the progress handler interrupts
+        from its start: past it the progress handler interrupts
         the statement and the operation fails as ``timeout``, as a Postgres
         statement over its ``statement_timeout`` does.
 
@@ -2608,7 +2608,7 @@ class _SqliteStore(_Store):
         or a cap of the door's own undoes the operation alone; a database
         failure or the deadline aborts the transaction (rolled back at once,
         so it holds no lock; later operations answer ``aborted``, a commit
-        ``aborted_commit``, review A9); a closed connection ends it (``lost``).
+        ``aborted_commit``); a closed connection ends it (``lost``).
         """
         if self._outer and self._aborted:
             raise DoorQueryFailure(KIND_ABORTED, TRANSACTION_ABORTED)
@@ -2762,7 +2762,7 @@ class _SqliteStore(_Store):
                 f'{SQLITE_MAX_CHUNKS}. Set RR_DB_BROKER_URL and RR_DB_BROKER_TOKEN to use Postgres with pgvector'
             )
         dims = len(query)
-        # A read: any number of setup records (B13), the first one's size checked when there is one
+        # A read: any number of setup records, the first one's size checked when there is one
         have_dims, _, _ = self.setup(cur, collection)
         if have_dims and have_dims != dims:
             raise DoorQueryFailure(KIND_QUERY, f'different vector dimensions {have_dims} and {dims}')
@@ -2770,7 +2770,7 @@ class _SqliteStore(_Store):
         where_sql, params = self.where(doc_filter)
         width = dims * 4
         # Only a blob of the collection's width comes back (any other is NULL, its bytes never read), so a batch
-        # of rows holds at most its rows times that width: bounded in bytes by SQLITE_MAX_LENGTH (review A5)
+        # of rows holds at most its rows times that width: bounded in bytes by SQLITE_MAX_LENGTH
         cur.execute(self.format('search_embeddings', collection, where_clause=where_sql), [width] + params)
         batch_rows = max(1, min(_SQLITE_BATCH, SQLITE_MAX_LENGTH // (width + 16)))
         ids: List[np.ndarray] = []
@@ -3028,7 +3028,7 @@ class VectorBackend:
             self._store.start_rows()
             outer = self._store.in_transaction
             # Whether the connection is dropped at this operation's end: it received a row past
-            # DROP_CONNECTION_AFTER_ROW_BYTES that the pool could not keep counted inside the transaction (H2)
+            # DROP_CONNECTION_AFTER_ROW_BYTES that the pool could not keep counted inside the transaction
             drop_now = False
             failure: Optional[BaseException] = None
             body: Dict[str, Any] = {}
@@ -3051,7 +3051,7 @@ class VectorBackend:
                     drop_now = True
                     if failure is None:
                         failure = exc
-            # The operation's rows are in its reply or refused: its reservation in the byte pool goes back (327); the
+            # The operation's rows are in its reply or refused: its reservation in the byte pool goes back; the
             # limit that held a wait of it is read before a cancel drops its connection (memory rule 3)
             self._store.end_op()
             waited = self._store.pool_wait_limit()
@@ -3248,9 +3248,9 @@ class VectorBackend:
         record (``setup_record``: the first one's dims and model, and how many
         there are) and the recorded metric (the HNSW index's operator class,
         SQLite: the metadata table) are read once; the reply has no ``count``.
-        ``count: true`` adds ``COUNT(*)`` of the table (review B14). A read
-        never refuses a collection for having no setup record or several
-        (review B13). A change by another server process shows within
+        ``count: true`` adds ``COUNT(*)`` of the table. A read
+        never refuses a collection for having no setup record or several.
+        A change by another server process shows within
         :data:`SETUP_TTL` seconds; this process's own ensure, drop or write of
         the setup record shows at once.
         """
@@ -3433,7 +3433,7 @@ class VectorBackend:
 
         The text is ``render``'s (its chunks joined in chunkId order), and only
         the page of it is built, from the chunks the page covers, read as they
-        arrive (:meth:`_Store.render`, review A5). ``offset`` and ``length`` count characters
+        arrive (:meth:`_Store.render`). ``offset`` and ``length`` count characters
         (Unicode code points), not bytes, and so does ``total``: both ends hold
         the text as a str and JSON carries code points, so a page can never
         split a character, where a byte offset could land inside a multi-byte

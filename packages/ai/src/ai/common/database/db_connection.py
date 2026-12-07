@@ -679,7 +679,7 @@ def sanitize_value(val: Any) -> Any:
 
     The tool layer's rule (``DatabaseInstanceBase._sanitize_value`` calls it), for what a tool hands a model. The
     egress proxy's database door never applies it: ``self.database`` rows carry their types (bytes, Decimal, dates,
-    json, arrays) to the node, which sanitizes them here when a tool answers (review MEDIUM 7).
+    json, arrays) to the node, which sanitizes them here when a tool answers.
 
     Args:
         val: One value of a result row.
@@ -700,7 +700,7 @@ def sanitize_value(val: Any) -> Any:
         return val.isoformat()
     if isinstance(val, (bytes, bytearray, memoryview)):
         # psycopg2 returns a bytea as a memoryview, whose str() is '<memory at 0x...>': the data lost and a heap
-        # address shown (review MEDIUM 7); its bytes are decoded as any binary value is
+        # address shown; its bytes are decoded as any binary value is
         return bytes(val).decode('utf-8', errors='replace')
     return str(val)
 

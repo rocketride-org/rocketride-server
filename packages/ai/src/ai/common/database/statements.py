@@ -22,7 +22,7 @@
 # =============================================================================
 
 r"""
-One statement per call: the database door's statement scanner, its rules, and the text it sends (R7, review A3).
+One statement per call: the database door's statement scanner, its rules, and the text it sends (R7).
 
 The door sends a node's SQL over psycopg2, which has only PostgreSQL's simple
 query protocol: one ``Query`` message may carry any number of statements, and
@@ -132,7 +132,7 @@ a comment or a quoted identifier) for a bind of its own. Then
 (psycopg2's ``mogrify``; SQLite's text): it must be one statement with the
 same first keyword, else nothing is sent.
 
-How a PostgreSQL statement's rows are read (review A5)
+How a PostgreSQL statement's rows are read
 ======================================================
 
 :func:`row_route` says, from the statement's grammar, how the door bounds what
@@ -327,7 +327,7 @@ DIALECTS = ('postgresql', 'sqlite')
 # ==== Limits =================================================================
 
 #: The longest statement the door reads, in characters; a longer one is refused, naming this limit, before it is
-#: scanned. Measured 2026-12-04, the longest statement any node sends is an insert lane's batch: SQLAlchemy's
+#: scanned. As measured, the longest statement any node sends is an insert lane's batch: SQLAlchemy's
 #: insertmanyvalues puts at most 32,700 bound values in one INSERT (insertmanyvalues_max_parameters; SQLite's
 #: dialect 999), each a placeholder of at most 8 characters with its separator (``$32700, ``), about 270,000
 #: characters with the column list. DDL, the execute tool's and sql-ui's one statement per call, and the vector
@@ -340,8 +340,8 @@ MAX_STATEMENT_CHARS = 1_000_000
 #: PostgreSQL 18.3), in order, as ``(name, value as SQL)``: each one changes what the door parses,
 #: sizes or promises, and a tenant can set ANY of them as a role default (``ALTER ROLE CURRENT_USER SET ...``),
 #: which every door session of that tenant inherits, other callers' included. ``SET LOCAL`` survives transaction
-#: pooling. standard_conforming_strings and client_encoding: how the scanner and psycopg2 read the text (review
-#: A3). IntervalStyle: psycopg2's interval caster reads only ``postgres`` (under sql_standard or postgres_verbose
+#: pooling. standard_conforming_strings and client_encoding: how the scanner and psycopg2 read the text.
+#: IntervalStyle: psycopg2's interval caster reads only ``postgres`` (under sql_standard or postgres_verbose
 #: '-1 day 02:03:04' came back as +1 day). DateStyle: its date and timestamp casters read ISO. bytea_output: the
 #: door's bytea shaper reads hex. extra_float_digits: 1, the shortest text that reads back as the same float.
 #: Deliberately the node's own, never pinned: TimeZone (a timestamptz is shaped with the offset its text carries,
@@ -349,8 +349,8 @@ MAX_STATEMENT_CHARS = 1_000_000
 #: SQL is schema-qualified); row_security (a semantic of the node's own data); lock_timeout (the
 #: node's own wait: its SQL may set it, ``SET LOCAL lock_timeout`` inside its transaction as develop allowed, and no
 #: wait outlasts the operation's time left, since every statement the door sends goes after ``SET LOCAL
-#: statement_timeout`` of that time, which ends the wait first, as a timeout, when it is the shorter; area J item
-#: 1). The transaction's isolation, READ ONLY and DEFERRABLE are begin's (:class:`TransactionModes`). statement_timeout,
+#: statement_timeout`` of that time, which ends the wait first, as a timeout, when it is the shorter).
+#: The transaction's isolation, READ ONLY and DEFERRABLE are begin's (:class:`TransactionModes`). statement_timeout,
 #: idle_in_transaction_session_timeout and client_connection_check_interval are the door's own bounds, set with
 #: the same batch; transaction_read_only is set by the door per path (on for its reads, off where it writes).
 PINNED_SETTINGS: Tuple[Tuple[str, str], ...] = (
@@ -437,7 +437,7 @@ SESSION_ADVISORY_LOCKS: FrozenSet[str] = frozenset(
 #: sit on the server connection until the pooler retires it. Every function is pg_catalog's (the node owns the
 #: search_path). The advisory locks are released by a SELECT that returns NO row: pg_advisory_unlock_all()
 #: in FROM (volatile, so it runs), its void value never NULL, so ``IS NULL`` keeps no row and the planner cannot fold
-#: the test away. A row would pass through the PostgreSQL gate, which takes byte-pool memory for every DataRow (327):
+#: the test away. A row would pass through the PostgreSQL gate, which takes byte-pool memory for every DataRow:
 #: under memory pressure the opening message would wait the pool's bound and be flagged, where a message of SETs and
 #: utilities never waits.
 SESSION_CLEAR = (
@@ -572,7 +572,7 @@ _SET_FORMS = {
 #: The first keywords of a statement that ends or opens a transaction (ROLLBACK and PREPARE are read further).
 _TRANSACTION_WORDS: FrozenSet[str] = frozenset({'commit', 'end', 'abort', 'begin', 'start'})
 
-# ==== How a statement's rows are read (review A5) ============================
+# ==== How a statement's rows are read ========================================
 
 #: Through ``DECLARE ... CURSOR FOR`` the statement: a query, or refused.
 ROWS_CURSOR = 'cursor'
@@ -592,12 +592,12 @@ RETURNING_NAME = 'rr_returning'
 #: A node's ``DECLARE name CURSOR FOR <query>``: its query is given the chunk guard (:func:`declare_statement`).
 ROWS_DECLARE = 'declare'
 
-# ---- The byte guards (review A5, H1, H2) -------------------------------------
+# ---- The byte guards ---------------------------------------------------------
 #
 # A query whose rows the door reads is wrapped so the SERVER bounds the bytes it sends. Its rows are a FROM item
 # aliased GUARD_ALIAS, and each row's size is octet_length((rr_q.*)::text): ``rr_q.*`` names the whole row of the
 # FROM item whatever the query's own columns are called (PostgreSQL resolves ``name.*`` to the range variable
-# first; a column of that name cannot shadow it, H1). The guard's two columns come LAST, named with a per-call
+# first; a column of that name cannot shadow it). The guard's two columns come LAST, named with a per-call
 # random suffix (guard_suffix), and the reader strips them by position, so a query's own column of any name
 # neither collides with them nor is read in their place. A window with no ORDER BY over a subquery keeps the
 # subquery's order: PostgreSQL's executor runs it as a SubqueryScan under a WindowAgg, which sorts nothing.
@@ -633,7 +633,7 @@ _DML_WORDS: FrozenSet[str] = frozenset({'insert', 'update', 'delete', 'merge'})
 
 #: Whether EXECUTE of a prepared statement is refused on every path. Under PgBouncer's transaction pooling a
 #: prepared statement does not survive from one call to the next, and its rows could not be bounded before they are
-#: read. Rod's decisions item 53 may reverse it: then False, and EXECUTE is sent as it is (ROWS_NONE).
+#: read. Set to False, EXECUTE is sent as it is (ROWS_NONE).
 EXECUTE_REFUSED = True
 
 #: The first keywords of a statement that returns no rows by PostgreSQL's grammar (DDL, utilities), or one row of
@@ -1723,7 +1723,7 @@ def one_wire_statement(
     )
 
 
-# ==== How a statement's rows are read (review A5) ============================
+# ==== How a statement's rows are read ========================================
 
 
 def _close_paren(statement: Statement, index: int) -> Optional[int]:
@@ -1814,7 +1814,7 @@ def _select_into(statement: Statement, main: int) -> bool:
 
 def row_route(statement: Statement) -> str:
     """
-    How the door reads what a PostgreSQL statement sent to ``execute`` returns (review A5).
+    How the door reads what a PostgreSQL statement sent to ``execute`` returns.
 
     Args:
         statement: The statement.
@@ -1865,11 +1865,11 @@ def returning_statement(
     WITH must sit at the top level). Its placeholders are kept for
     :func:`driver_sql`.
 
-    With ``max_bytes`` the rows are bounded in bytes on the server as well
-    (review A5): the CTE's rows read through :func:`cumulative_guard`
+    With ``max_bytes`` the rows are bounded in bytes on the server as well:
+    the CTE's rows read through :func:`cumulative_guard`
     (``FROM rr_returning AS rr_q``, each row measured as ``(rr_q.*)::text``,
     so a RETURNING column named ``rr_returning`` measures nothing in the
-    row's place, H1), then ``LIMIT``. Nothing past the row whose running
+    row's place), then ``LIMIT``. Nothing past the row whose running
     size passes the cap is sent; that row is sent whole and refused as it is
     read. The data-modifying statement still runs to its end on the server.
 
@@ -1976,7 +1976,7 @@ def cumulative_guard(source: str, max_bytes: int, suffix: str) -> str:
 
 def describe_statement(statement: Statement) -> Statement:
     """
-    ``SELECT * FROM (<query>) AS rr_q LIMIT 0``: the query's columns (names, count, types) and no row (H-c).
+    ``SELECT * FROM (<query>) AS rr_q LIMIT 0``: the query's columns (names, count, types) and no row.
 
     ``LIMIT 0`` asks the query's plan for no row, so nothing of it runs
     (no function in it is called, no row is read or locked).
@@ -2000,7 +2000,7 @@ def null_guard(
     source: str, count: int, *, cap: int, suffix: str, ahead: Optional[int] = None, near: Optional[int] = None
 ) -> str:
     """
-    A SELECT of ``source``'s rows whose over-cap values never go on the wire: sent NULL, the flag last (H-c).
+    A SELECT of ``source``'s rows whose over-cap values never go on the wire: sent NULL, the flag last.
 
     The query's ``count`` columns are renamed by position (``AS
     rr_q(rr_1_<s>, ...)``, so duplicate and unnamed columns are read as
@@ -2538,7 +2538,7 @@ def _fetch_count(statement: Statement, index: int) -> int:
 
 def fetch_statement(statement: Statement, limit: int) -> Statement:
     """
-    A :data:`ROWS_FETCH` statement held to ``limit`` rows (review A5): a FETCH from a cursor the node declared.
+    A :data:`ROWS_FETCH` statement held to ``limit`` rows: a FETCH from a cursor the node declared.
 
     - NEXT, PRIOR, FIRST, LAST, ABSOLUTE n, RELATIVE n, a bare FORWARD or
       BACKWARD, and no direction move one row each: the statement as it is.
@@ -2642,7 +2642,7 @@ def transaction_verb(statement: Statement) -> Optional[str]:
     return _TRANSACTION_VERBS.get(statement.words(2))
 
 
-# ==== A transaction's modes (area J item 1) ====================================
+# ==== A transaction's modes ====================================================
 
 #: The isolation levels PostgreSQL takes, by their words (READ UNCOMMITTED runs as READ COMMITTED there).
 ISOLATION_LEVELS: Dict[Tuple[str, ...], str] = {

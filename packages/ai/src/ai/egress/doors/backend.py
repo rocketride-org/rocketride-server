@@ -37,12 +37,12 @@ process and is never logged.
 
 A refusal or a database failure is raised as :class:`DoorRefusal` or
 :class:`DoorQueryFailure`; the listener answers it as the error reply of the
-interface (``C:\\tmp\\r7-doors-interface.md`` §2), whose ``class`` and ``kind``
+interface (§2), whose ``class`` and ``kind``
 the node's rocketlib maps to its own exceptions. Neither ever carries a
 statement, a DSN, a password, or the server's address, port, role or database
 name (a connect failure is a fixed sentence). The database's own message can
 quote a value the node itself bound (Postgres words a type error that way):
-that value is the node's own, and the door promises no more (review A16).
+that value is the node's own, and the door promises no more.
 """
 
 from __future__ import annotations
@@ -92,7 +92,7 @@ KIND_CURSOR_GONE = 'cursor_gone'
 #: A request that waited its whole timeout for one of the doors' workers and never ran (its engine at
 #: MAX_ENGINE_OPERATIONS; a commit, at MAX_ENGINE_COMMITS of the commit pool): nothing it asked for happened, and
 #: NOTHING about the handle's transaction changed, so a commit answered busy did not commit. The node's door must
-#: not read it as ending a transaction (review N1, N4). Rollbacks and closes never wait.
+#: not read it as ending a transaction. Rollbacks and closes never wait.
 KIND_BUSY = 'busy'
 
 KINDS = (
@@ -250,7 +250,7 @@ MAX_CURSOR_SECONDS = 600.0
 MAX_OPEN_CURSORS_PER_HANDLE = 1
 
 #: Seconds :meth:`Backend.cancel` waits, after the driver's own cancel, for the running operation to return before it
-#: closes the operation's socket under it (the gateway's watchdog and closes, review HIGH 1).
+#: closes the operation's socket under it (the gateway's watchdog and closes).
 CANCEL_GRACE_SECONDS = 2.0
 
 
@@ -267,7 +267,7 @@ class DoorRefusal(Exception):
 
 class DoorConnectFailure(DoorRefusal):
     """
-    The target could not be reached or logged in to (a connect or login failure, review A6).
+    The target could not be reached or logged in to (a connect or login failure).
 
     Its message is a fixed sentence: never the driver's text, which names the
     host, its address, the port, the role and the database. The listener
@@ -277,8 +277,8 @@ class DoorConnectFailure(DoorRefusal):
     Attributes:
         handle_intact: True when the failed connect was not the handle's own
             (a database cursor's connection of its own): the listener then
-            drops the DSN but keeps the handle and any transaction on it
-            (review A6's follow-up). False: the handle's connection failed.
+            drops the DSN but keeps the handle and any transaction on it.
+            False: the handle's connection failed.
     """
 
     def __init__(self, message: str, *, handle_intact: bool = False) -> None:
@@ -295,7 +295,7 @@ class DoorConnectFailure(DoorRefusal):
 
 class DoorTargetMissing(DoorConnectFailure):
     """
-    A probe's SQLite file is not there (review E15/P5): never created, or removed after the probe looked.
+    A probe's SQLite file is not there: never created, or removed after the probe looked.
 
     A probe opens a SQLite file only if it is there (:func:`sqlite_probe_uri`),
     so this is what its open answers instead of creating the file. Never
@@ -345,7 +345,7 @@ class DoorQueryFailure(Exception):
 
 class DoorMemoryFailure(DoorQueryFailure):
     """
-    A refusal the doors' byte pool caused (327, :mod:`.memory`): temporary, so the node may ask again.
+    A refusal the doors' byte pool caused (:mod:`.memory`): temporary, so the node may ask again.
 
     Answered with ``class`` ``memory`` (rocketlib ``DoorMemoryError``, a
     ``DoorQueryError``), its kind exactly what it says of where the node
@@ -381,22 +381,22 @@ class Target:
             file's path): what the caches and the DSN cache key on.
         kind: ``user``, ``team`` or ``org``.
         owner_id: The user, team or org id.
-        org_id: The org the target is in; the byte pool's org party (327,
-            Round 4). The listener sets ``control/<control id>`` in its place
+        org_id: The org the target is in; the byte pool's org party. The
+            listener sets ``control/<control id>`` in its place
             when the scope names no org, so the party is never empty.
         person: Who the binding acts for, beside :attr:`org_id`, as a kinded
             id: ``user/<id>`` (the caller, a scoped key or delegated token
             being its own user; or a person's callerless run's owner),
             ``team/<tid>`` or ``org/<oid>`` (a team's or an org's
             deployment, which has no person), else ``control/<id>``
-            (``service.door_person``). The byte pool caps each person (327,
-            Round 4), so one person acting in many orgs gets one cap. ''
+            (``service.door_person``). The byte pool caps each person, so one
+            person acting in many orgs gets one cap. ''
             only for a target built with none (a probe, a test); the gate
             then names its own.
         owner: The pipeline's owner, as a kinded id: the control's owner,
             ``user/<id>``, ``team/<tid>`` or ``org/<oid>`` by its owner type,
             else ``control/<id>`` (``service.door_owner``). The byte pool caps
-            each owner too (327, Round 4, M2), so one pipeline called from
+            each owner too, so one pipeline called from
             many orgs is bounded as one. '' only for a target built with
             none; the gate then names its own.
         dialect: ``postgresql`` or ``sqlite``.
@@ -404,8 +404,8 @@ class Target:
             never sent, hidden from ``repr``.
         holder: The binding a handle's backend is built for, ``<engine>:<correlationId>``
             (the listener sets it on the target it builds a backend with), '' for none:
-            what the open-transaction slots count by (:attr:`slot_key`, reviews HIGH 2, 14).
-        probe: True for the on-demand probe's target (review E15/P5), which
+            what the open-transaction slots count by (:attr:`slot_key`).
+        probe: True for the on-demand probe's target, which
             creates and changes nothing: a SQLite file is opened only if it
             is there (:func:`sqlite_probe_uri`) and its journal mode is
             left as it is. A PostgreSQL target is opened as for a run: its
@@ -429,7 +429,7 @@ class Target:
         What the open-transaction slots (C13, ``database.MAX_OPEN_TRANSACTIONS``) are counted by.
 
         The binding (:attr:`holder`), so one pipe's transactions are bounded
-        and no other pipe of the org shares that bound (reviews HIGH 2, 14);
+        and no other pipe of the org shares that bound;
         the target's key only for a backend built with no binding (a probe).
         """
         return f'binding:{self.holder}' if self.holder else self.key
@@ -437,7 +437,7 @@ class Target:
 
 def sqlite_probe_uri(path: str) -> str:
     """
-    The URI a probe opens a SQLite file by: ``mode=rw``, which never creates the file (review E15/P5).
+    The URI a probe opens a SQLite file by: ``mode=rw``, which never creates the file.
 
     Not ``mode=ro``: a read-only connection to a WAL database cannot remove
     the ``-wal`` and ``-shm`` files it opens, so it would leave two files
@@ -502,7 +502,7 @@ class Backend(Protocol):
 
     def cancel(self) -> None:
         """
-        Interrupt the operation running on the handle, from any thread (review HIGH 1).
+        Interrupt the operation running on the handle, from any thread.
 
         Thread-safe, callable while :meth:`call` runs on a worker, idempotent,
         never raises; a backend with nothing running does nothing. The

@@ -37,7 +37,7 @@ collected syntax messages — the same text the LLM repair loop feeds back.
 
 The text the facts describe, ``CypherFacts.query``, is the text the emitter
 sends to AGE, and it is rebuilt from the analysed tokens with every comment
-dropped (:func:`canonical_cypher`, review A11): this grammar keeps a
+dropped (:func:`canonical_cypher`): this grammar keeps a
 ``/* ... **/`` comment open where AGE closes it, so a comment could hide from
 the firewall what AGE then ran. No comment ever reaches AGE.
 """
@@ -123,7 +123,7 @@ class _CollectingErrorListener(ErrorListener):
 
 
 # ---------------------------------------------------------------------------
-# The text AGE receives: the analysed tokens, comments dropped (review A11)
+# The text AGE receives: the analysed tokens, comments dropped
 # ---------------------------------------------------------------------------
 
 #: A whitespace run kept as written in the text sent to AGE: only the characters AGE's own scanner reads as
@@ -154,7 +154,7 @@ def _lex(text: str) -> List[Tuple[int, str]]:
 
 def canonical_cypher(query: str) -> str:
     """
-    The text AGE is sent for ``query``: its tokens as analysed, every comment dropped (review A11).
+    The text AGE is sent for ``query``: its tokens as analysed, every comment dropped.
 
     This grammar's ``Comment`` rule keeps ``/* ... **/`` open where AGE
     closes it, so ``RETURN 1 /* x **/ + pg_catalog.pg_backend_pid() /* */``
@@ -665,7 +665,7 @@ def analyze(query: str) -> CypherFacts:
 
     The text parsed, and kept as ``facts.query`` for the emitter, is
     :func:`canonical_cypher`'s: the caller's tokens with every comment
-    dropped (review A11).
+    dropped.
 
     Raises:
         AgeTranslationError: when the text is not syntactically valid Cypher.
