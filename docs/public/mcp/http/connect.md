@@ -1,7 +1,6 @@
 ---
 title: Connect a Client
 sidebar_position: 1
-description: Add the RocketRide MCP server to Claude, Cursor, VS Code and other clients, hosted at https://api.rocketride.ai/mcp or self-hosted on port 5565.
 ---
 
 # Connect a Client
