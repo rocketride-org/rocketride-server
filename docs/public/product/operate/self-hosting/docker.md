@@ -78,7 +78,8 @@ The engine reads configuration from its environment — pass variables with
   [Self-hosting](/operate/self-hosting#provider-credentials). Only names that
   start with `ROCKETRIDE_` are filled. For Anthropic, pass
   `-e ROCKETRIDE_ANTHROPIC_KEY=sk-ant-...` and set the node's `apikey` to
-  `${ROCKETRIDE_ANTHROPIC_KEY}`; `ANTHROPIC_API_KEY` is not read. See
+  `${ROCKETRIDE_ANTHROPIC_KEY}`; `ANTHROPIC_API_KEY` is not read. A value the
+  SDK sends from the client's environment overrides the engine's. See
   [the `llm_anthropic` node](/nodes/llm_anthropic#authentication).
 - **MCP OAuth settings** if AI assistants will connect to `/mcp` on this
   engine: `MCP_EXPECTED_AUDIENCE` and friends — see

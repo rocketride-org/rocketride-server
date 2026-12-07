@@ -131,8 +131,9 @@ The node does not read `ANTHROPIC_API_KEY` or any other environment variable
 itself. To keep the key out of the pipeline file, write a placeholder in
 `apikey`. The engine fills `${ROCKETRIDE_<name>}` placeholders when the run
 starts, from variables whose names start with `ROCKETRIDE_`: the engine's
-environment, and the `ROCKETRIDE_*` variables the SDK sends from the client's
-environment. Any other name is replaced with `<REDACTED>`. The examples use
+environment, the saved org, team and user variables on RocketRide Cloud, and
+the `ROCKETRIDE_*` variables the SDK sends from the client's environment (these
+win). Any other name is replaced with `<REDACTED>`. The examples use
 `ROCKETRIDE_ANTHROPIC_KEY`; it is a naming convention, not a variable the
 engine looks for. The config is keyed by profile, as in this node's
 `example.pipe`:
