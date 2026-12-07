@@ -191,8 +191,22 @@ class ConnectionMixin(DAPClient):
         await super().on_connected(connection_info)
         return auth_body
 
+    def _end_monitor_retries(self) -> None:
+        """
+        End the monitor restore retries before the session or the transport goes (R403).
+
+        A retry must not ask after a deauth (the server ends an
+        unauthenticated socket that does) nor on a transport that replaced
+        this one; the next login restores every monitor. The retries belong
+        to the event mixin, which a client without it does not have.
+        """
+        cancel = getattr(self, '_cancel_monitor_retries', None)
+        if cancel is not None:
+            cancel()
+
     async def _internal_logout(self) -> None:
         """Send ``deauth`` DAP command to revert to unauthenticated."""
+        self._end_monitor_retries()
         if not self._authenticated or not self._transport or not self._transport.is_connected():
             return
         try:
@@ -284,6 +298,7 @@ class ConnectionMixin(DAPClient):
         """Detach from the server (close WebSocket, cancel reconnection)."""
         self._desired_state = 'detached'
         self._clear_reconnect_timer()
+        self._end_monitor_retries()
         self._authenticated = False
         self._connect_result = None
         if self._transport and self._transport.is_connected():

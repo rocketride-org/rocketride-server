@@ -52,7 +52,7 @@ Usage:
 import asyncio
 import json
 import sys
-from typing import Callable, Dict, Any, Optional, List
+from typing import Awaitable, Callable, Dict, Any, Optional, List
 from ..core import DAPClient
 from ..types import EventCallback, ConnectCallback, ConnectErrorCallback, DisconnectCallback
 
@@ -155,6 +155,11 @@ class EventMixin(DAPClient):
         # Moved on by every monitor restore and every disconnect; a retry
         # from an older one stops (R403)
         self._monitor_restore_generation = 0
+        # Each monitor key's last queued rrext_monitor request (R403): every
+        # request for a key, restore, retry or explicit, waits for the one
+        # before it, because the server replaces the key's type set with each
+        # request it finishes and finishes them in any order
+        self._monitor_sync_tails: Dict[str, 'asyncio.Future[None]'] = {}
 
     def debug_message(self, msg: str) -> None:
         """Forward debug messages to the user callback (if set) after internal logging."""
@@ -553,9 +558,10 @@ class EventMixin(DAPClient):
         for t in types:
             ref_counts[t] = ref_counts.get(t, 0) + 1
 
-        # Send merged types to server — rollback on failure
+        # Send merged types to server — rollback on failure. In the key's
+        # turn, with the types the key holds when the request goes out
         try:
-            await self._sync_monitor(key, ref_counts)
+            await self._sync_monitor_in_turn(key_str, lambda: self._sync_monitor(key, ref_counts))
             # The server holds this key's subscription now, so a pending
             # restore retry has nothing left to do
             if self.is_connected():
@@ -594,8 +600,8 @@ class EventMixin(DAPClient):
             else:
                 ref_counts[t] = current - 1
 
-        # Send merged types (or unsubscribe if empty)
-        await self._sync_monitor(key, ref_counts)
+        # Send merged types (or unsubscribe if empty), in the key's turn
+        await self._sync_monitor_in_turn(key_str, lambda: self._sync_monitor(key, ref_counts))
         # The sync landed, or nothing is left to restore: a pending restore
         # retry has nothing left to do
         if self.is_connected() or not ref_counts:
@@ -617,7 +623,7 @@ class EventMixin(DAPClient):
             key = self._monitor_string_to_key(key_str)
             if key is not None:
                 try:
-                    await self._sync_monitor(key, empty)
+                    await self._sync_monitor_in_turn(key_str, lambda key=key: self._sync_monitor(key, empty))
                 except Exception:
                     pass  # Best-effort — server may have already cleared
         self._monitor_keys.clear()
@@ -673,23 +679,73 @@ class EventMixin(DAPClient):
         does not stay without live events until the next connection: at most
         ``_MONITOR_RESTORE_RETRY_ATTEMPTS`` times, and not at all when the
         refusal says asking again cannot help (``_MONITOR_RESTORE_FINAL_CODES``).
-        This restore replaces every retry an earlier connection left.
+        This restore replaces every retry an earlier connection left, and
+        stops before its next key once it is superseded (clear_all_monitors,
+        logout, detach, a disconnect or a newer restore), so it never
+        subscribes a key again after the registry was cleared.
         """
         self._cancel_monitor_retries()
         generation = self._monitor_restore_generation
-        for key_str, ref_counts in list(self._monitor_keys.items()):
-            if not ref_counts:
-                continue
+
+        async def restore(key_str: str, key: Dict[str, Any]) -> None:
+            # In the key's turn, with the types the key holds then; nothing when superseded meanwhile
+            current = self._monitor_keys.get(key_str)
+            if generation != self._monitor_restore_generation or not current:
+                return
+            await self._sync_monitor(key, current)
+
+        for key_str in list(self._monitor_keys.keys()):
+            if generation != self._monitor_restore_generation:
+                return
             key = self._monitor_string_to_key(key_str)
-            if key is not None:
-                try:
-                    await self._sync_monitor(key, ref_counts)
-                except Exception as e:
-                    # A newer restore or a disconnect since this one began owns the key now
-                    if generation != self._monitor_restore_generation:
-                        continue
-                    if self._monitor_restore_refused(key_str, e, 0):
-                        self._schedule_monitor_retry(key_str, generation)
+            if key is None:
+                continue
+            try:
+                await self._sync_monitor_in_turn(key_str, lambda key_str=key_str, key=key: restore(key_str, key))
+            except Exception as e:
+                # A newer restore or a disconnect since this one began owns the key now
+                if generation != self._monitor_restore_generation:
+                    return
+                if self._monitor_restore_refused(key_str, e, 0):
+                    self._schedule_monitor_retry(key_str, generation)
+
+    async def _sync_monitor_in_turn(self, key_str: str, send: Callable[[], Awaitable[Any]]) -> Any:
+        """
+        Send one rrext_monitor request for a key in that key's turn (R403).
+
+        The request goes out after every request queued for the key before
+        it has been answered, so the server, which replaces the key's type
+        set with each request it finishes and finishes them in any order,
+        ends with the last one sent. ``send`` runs when the turn comes and
+        reads the key's types then.
+
+        Args:
+            key_str: The key's registry string.
+            send: Sends the request; its result is the turn's result.
+
+        Returns:
+            What ``send`` returned; its failure is raised.
+        """
+        previous = self._monitor_sync_tails.get(key_str)
+        turn: 'asyncio.Future[None]' = asyncio.get_running_loop().create_future()
+        self._monitor_sync_tails[key_str] = turn
+
+        def done(_: Any = None) -> None:
+            if not turn.done():
+                turn.set_result(None)
+            if self._monitor_sync_tails.get(key_str) is turn:
+                self._monitor_sync_tails.pop(key_str, None)
+
+        try:
+            if previous is not None:
+                await asyncio.shield(previous)
+            return await send()
+        finally:
+            # Cancelled while still waiting: the turn ends when the one before it does, so the order holds
+            if previous is not None and not previous.done():
+                previous.add_done_callback(done)
+            else:
+                done()
 
     def _monitor_restore_refused(self, key_str: str, error: Exception, attempt: int) -> bool:
         """
@@ -812,23 +868,35 @@ class EventMixin(DAPClient):
                 and not retry.stop.is_set()
             )
 
+        def sendable() -> Optional[Dict[str, int]]:
+            # Whether the retry may still send, read when its turn comes
+            current = self._monitor_keys.get(key_str)
+            authenticated = getattr(self, '_authenticated', True)
+            return current if live() and current and self.is_connected() and authenticated else None
+
+        async def send(key: Dict[str, Any]) -> bool:
+            current = sendable()
+            if current is None:
+                return False
+            await self._sync_monitor(key, current)
+            return True
+
         attempt = 1
         try:
             while True:
                 if await self._monitor_retry_wait(self._monitor_retry_delay(attempt), retry.stop) or not live():
                     return
-                ref_counts = self._monitor_keys.get(key_str)
                 key = self._monitor_string_to_key(key_str)
-                if not ref_counts or key is None or not self.is_connected():
+                if key is None or sendable() is None:
                     return
                 try:
-                    await self._sync_monitor(key, ref_counts)
+                    sent = await self._sync_monitor_in_turn(key_str, lambda key=key: send(key))
                 except Exception as e:
                     if not live() or not self._monitor_restore_refused(key_str, e, attempt):
                         return
                     attempt += 1
                     continue
-                if live():
+                if live() and sent:
                     self._report_monitor_restore(f'Monitor {key_str} restored on a retry')
                 return
         finally:

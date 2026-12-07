@@ -655,6 +655,14 @@ export class RocketRideClient extends DAPClient {
 	/** Moved on by every monitor restore and every disconnect; a retry from an older one stops (R403). */
 	private _monitorRestoreGeneration = 0;
 
+	/**
+	 * Each monitor key's last queued rrext_monitor request (R403): every
+	 * request for a key, restore, retry or explicit, waits for the one
+	 * before it, because the server replaces the key's type set with each
+	 * request it finishes and finishes them in any order.
+	 */
+	private _monitorSyncChains = new Map<string, Promise<void>>();
+
 	/** Lazily-created account API namespace. */
 	private _account?: AccountApi;
 
@@ -1026,6 +1034,21 @@ export class RocketRideClient extends DAPClient {
 		}
 	}
 
+	/**
+	 * A bound transport was replaced or discarded (attach to another endpoint,
+	 * a login's new endpoint, a discarded login, a disconnect): its monitor
+	 * restore retries go with it, so none asks on the transport that follows
+	 * (R403); the next login restores every monitor. Then the pending
+	 * requests on the old transport are failed, as before.
+	 *
+	 * @param epoch - The invalidated transport epoch.
+	 * @param reason - Why it was invalidated.
+	 */
+	protected _onTransportEpochInvalidated(epoch: number, reason: Error): void {
+		this._cancelMonitorRetries();
+		super._onTransportEpochInvalidated(epoch, reason);
+	}
+
 	private async _discardTransport(transport?: TransportWebSocket, reason = 'Transport discarded'): Promise<void> {
 		if (!transport) return;
 		if (this._transport === transport) {
@@ -1065,8 +1088,8 @@ export class RocketRideClient extends DAPClient {
 		operation.onConnectedPublished = true;
 		const connectionInfo = operation.endpoint;
 		// The SDK's own sessions first (the monitors have been asked for
-		// again by now; one the server refused is reported and stays
-		// unsubscribed until the next login): a DVR session reads the disk
+		// again by now; one the server refused is reported and asked for
+		// again in the background, R403): a DVR session reads the disk
 		// for what was recorded while the connection was down. A listener's
 		// failure never reaches the login or the next listener, and neither
 		// does a failure to report it (the debug channel ends in the
@@ -1430,6 +1453,8 @@ export class RocketRideClient extends DAPClient {
 	 */
 	async logout(): Promise<void> {
 		this._clearReconnectTimer();
+		// A restore retry must not ask after the deauth (the server ends an unauthenticated socket that does) (R403)
+		this._cancelMonitorRetries();
 		const operation = this._lifecycleOperation;
 		const endpoint = operation?.endpoint ?? this._uri;
 		const wasAuthenticated = this._authenticated;
@@ -2876,9 +2901,11 @@ export class RocketRideClient extends DAPClient {
 			refCounts.set(t, (refCounts.get(t) ?? 0) + 1);
 		}
 
-		// Send merged types to server — rollback on failure
+		// Send merged types to server — rollback on failure. In the key's turn,
+		// with the types the key holds when the request goes out
+		const held = refCounts;
 		try {
-			await this._syncMonitor(key, refCounts);
+			await this._syncMonitorInTurn(keyStr, () => this._syncMonitor(key, held));
 			// The server holds this key's subscription now, so a pending restore retry has nothing left to do
 			if (this.isConnected()) this._cancelMonitorRetry(keyStr);
 		} catch (error) {
@@ -2919,8 +2946,8 @@ export class RocketRideClient extends DAPClient {
 			}
 		}
 
-		// Send merged types (or unsubscribe if empty)
-		await this._syncMonitor(key, refCounts);
+		// Send merged types (or unsubscribe if empty), in the key's turn
+		await this._syncMonitorInTurn(keyStr, () => this._syncMonitor(key, refCounts));
 		// The sync landed, or nothing is left to restore: a pending restore retry has nothing left to do
 		if (this.isConnected() || refCounts.size === 0) this._cancelMonitorRetry(keyStr);
 
@@ -2944,7 +2971,7 @@ export class RocketRideClient extends DAPClient {
 			const key = this._monitorStringToKey(keyStr);
 			if (key) {
 				try {
-					await this._syncMonitor(key, emptyMap);
+					await this._syncMonitorInTurn(keyStr, () => this._syncMonitor(key, emptyMap));
 				} catch {
 					// Best-effort — server may have already cleared
 				}
@@ -2964,6 +2991,31 @@ export class RocketRideClient extends DAPClient {
 	 */
 	async identify(clientName: string): Promise<void> {
 		await this.call('rrext_identify', { clientName });
+	}
+
+	/**
+	 * Sends one rrext_monitor request for a key in that key's turn (R403):
+	 * after every request queued for the key before it has been answered,
+	 * so the server, which replaces the key's type set with each request it
+	 * finishes and finishes them in any order, ends with the last one sent.
+	 * `send` runs when the turn comes and reads the key's types then.
+	 *
+	 * @param keyStr - The key's registry string.
+	 * @param send - Sends the request; its result is the turn's result.
+	 * @returns What `send` returned, or its failure.
+	 */
+	private _syncMonitorInTurn<T>(keyStr: string, send: () => Promise<T>): Promise<T> {
+		const previous = this._monitorSyncChains.get(keyStr) ?? Promise.resolve();
+		const run = previous.then(send);
+		const turn = run.then(
+			() => undefined,
+			() => undefined
+		);
+		this._monitorSyncChains.set(keyStr, turn);
+		void turn.then(() => {
+			if (this._monitorSyncChains.get(keyStr) === turn) this._monitorSyncChains.delete(keyStr);
+		});
+		return run;
 	}
 
 	/**
@@ -3010,24 +3062,33 @@ export class RocketRideClient extends DAPClient {
 	 * not stay without live events until the next login: at most
 	 * MONITOR_RESTORE_RETRY_ATTEMPTS times, and not at all when the refusal
 	 * says asking again cannot help (MONITOR_RESTORE_FINAL_CODES). This
-	 * restore replaces every retry an earlier connection left.
+	 * restore replaces every retry an earlier connection left, and stops
+	 * before its next key once it is superseded (clearAllMonitors, logout, a
+	 * disconnect, a replaced transport or a newer restore), so it never
+	 * subscribes a key again after the registry was cleared.
 	 */
 	private async _resubscribeAllMonitors(operation: LoginLifecycleOperation): Promise<void> {
 		this._cancelMonitorRetries();
 		const generation = this._monitorRestoreGeneration;
-		for (const [keyStr, refCounts] of this._monitorKeys) {
+		for (const keyStr of Array.from(this._monitorKeys.keys())) {
 			this._assertCurrentOperation(operation);
-			if (refCounts.size === 0) continue;
+			if (generation !== this._monitorRestoreGeneration) return;
 			const key = this._monitorStringToKey(keyStr);
-			if (key) {
-				try {
-					await this._syncMonitor(key, refCounts);
-				} catch (error) {
-					this._assertCurrentOperation(operation);
-					if (this._monitorRestoreRefused(keyStr, error, 0)) this._scheduleMonitorRetry(keyStr, MONITOR_RESTORE_RETRY_FIRST_MS, 1, generation);
-				}
+			if (!key) continue;
+			try {
+				// In the key's turn, with the types the key holds then; nothing when superseded meanwhile
+				await this._syncMonitorInTurn(keyStr, async () => {
+					const current = this._monitorKeys.get(keyStr);
+					if (generation !== this._monitorRestoreGeneration || !current || current.size === 0) return;
+					await this._syncMonitor(key, current);
+				});
+			} catch (error) {
 				this._assertCurrentOperation(operation);
+				if (generation === this._monitorRestoreGeneration && this._monitorRestoreRefused(keyStr, error, 0)) {
+					this._scheduleMonitorRetry(keyStr, MONITOR_RESTORE_RETRY_FIRST_MS, 1, generation);
+				}
 			}
+			this._assertCurrentOperation(operation);
 		}
 	}
 
@@ -3104,26 +3165,40 @@ export class RocketRideClient extends DAPClient {
 	}
 
 	/**
-	 * One retry of a refused monitor restore. It stops when its entry was
-	 * cancelled or replaced, when a newer restore or a disconnect moved the
-	 * generation on, when the key was dropped, or when the connection is
-	 * gone. A refusal again is reported and, unless _monitorRestoreRefused
-	 * gives up, asked for again after the next wait. It never rejects.
+	 * One retry of a refused monitor restore, sent in the key's turn. It
+	 * stops when its entry was cancelled or replaced, when a newer restore,
+	 * a logout, a disconnect or a replaced transport moved the generation on,
+	 * when the key was dropped, or when the session is gone. A refusal again
+	 * is reported and, unless _monitorRestoreRefused gives up, asked for
+	 * again after the next wait. It never rejects.
 	 *
 	 * @param keyStr - The key's registry string.
 	 * @param retry - The retry's entry, as `_monitorRetries` held it when it was scheduled.
 	 */
 	private async _retryMonitorRestore(keyStr: string, retry: MonitorRetry): Promise<void> {
 		const live = (): boolean => this._monitorRetries.get(keyStr) === retry && retry.generation === this._monitorRestoreGeneration;
-		const refCounts = this._monitorKeys.get(keyStr);
 		const key = this._monitorStringToKey(keyStr);
-		if (!live() || !refCounts || refCounts.size === 0 || !key || !this.isConnected()) {
+		// Whether the retry may still send, read when its turn comes
+		const sendable = (): Map<string, number> | undefined => {
+			const current = this._monitorKeys.get(keyStr);
+			return live() && current && current.size > 0 && key && this.isConnected() && this._authenticated ? current : undefined;
+		};
+		if (!sendable() || !key) {
 			if (this._monitorRetries.get(keyStr) === retry) this._monitorRetries.delete(keyStr);
 			return;
 		}
 		try {
-			await this._syncMonitor(key, refCounts);
+			const sent = await this._syncMonitorInTurn(keyStr, async () => {
+				const current = sendable();
+				if (!current) return false;
+				await this._syncMonitor(key, current);
+				return true;
+			});
 			if (!live()) return;
+			if (!sent) {
+				this._monitorRetries.delete(keyStr);
+				return;
+			}
 			this._monitorRetries.delete(keyStr);
 			this._reportMonitorRestore(`Monitor ${keyStr} restored on a retry`);
 		} catch (error) {

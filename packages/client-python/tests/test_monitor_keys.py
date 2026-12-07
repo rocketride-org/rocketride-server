@@ -55,6 +55,7 @@ class _ClientShell(EventMixin):
         # The restore-retry registry __init__ would make (R403)
         self._monitor_retries = {}
         self._monitor_restore_generation = 0
+        self._monitor_sync_tails = {}
         self.calls = []
 
     def is_connected(self) -> bool:
@@ -464,19 +465,98 @@ async def test_a_later_subscribe_that_lands_ends_the_retry_so_the_key_is_not_ask
 
 @pytest.mark.asyncio
 async def test_the_answer_of_a_retry_cancelled_in_flight_is_discarded_and_nothing_more_is_asked():
-    # The retry's request is held in flight; the subscribe after it is accepted
+    # The retry's request is held in flight; clear_all_monitors ends every retry at once
     shell, retry = await _refused_restore(['hold', True])
     while shell.release is None:
         await asyncio.sleep(0)
     lines = len(shell.debug)
-    await shell.add_monitor(_KEY, ['summary'])
-    # The cancelled retry's refusal comes back afterwards: neither reported nor retried
+    clear = asyncio.ensure_future(shell.clear_all_monitors())
+    await asyncio.sleep(0)
+    # The cancelled retry's refusal comes back: neither reported nor retried
     shell.release.set_result(False)
     await retry.task
+    await clear
     assert shell.debug[lines:] == []
     assert shell.waits == [1.0]
-    assert len(shell.calls) == 4
+    # The subscribe, the refused restore, the retry, then (in the key's turn) the unsubscribe
+    assert [call['types'] for call in shell.calls] == [['output'], ['output'], ['output'], []]
     assert shell._monitor_retries == {}
+
+
+async def _held_restore(keys):
+    """A shell holding monitors for ``keys`` whose restore is under way, the first key's request held in flight."""
+    shell = _RetryShell([True] * len(keys) + ['hold'])
+    for key in keys:
+        await shell.add_monitor(key, ['output'])
+    restore = asyncio.ensure_future(shell._resubscribe_all_monitors())
+    while shell.release is None:
+        await asyncio.sleep(0)
+    return shell, restore
+
+
+@pytest.mark.asyncio
+async def test_a_keys_requests_go_one_at_a_time_each_with_the_types_the_key_holds_when_it_goes_out():
+    """T6: the server finishes requests in any order and keeps the type set it finished last."""
+    shell, retry = await _refused_restore(['hold', True])
+    while shell.release is None:
+        await asyncio.sleep(0)
+    add = asyncio.ensure_future(shell.add_monitor(_KEY, ['summary']))
+    for _ in range(5):
+        await asyncio.sleep(0)
+    # The subscribe waits for the retry's answer
+    assert len(shell.calls) == 3
+    shell.release.set_result(True)
+    await add
+    await retry.task
+    assert [call['types'] for call in shell.calls] == [['output'], ['output'], ['output'], ['output', 'summary']]
+    assert shell._monitor_retries == {}
+
+
+@pytest.mark.asyncio
+async def test_a_subscribe_behind_an_unanswered_restore_leaves_no_retry_when_the_restore_is_refused():
+    """T2/T3: the subscribe goes out after the refusal, with every type, and ends the retry the refusal began."""
+    shell, restore = await _held_restore([_KEY])
+    shell.hold = True
+    add = asyncio.ensure_future(shell.add_monitor(_KEY, ['summary']))
+    for _ in range(5):
+        await asyncio.sleep(0)
+    assert len(shell.calls) == 2
+    shell.release.set_result(False)
+    await restore
+    await add
+    assert [call['types'] for call in shell.calls] == [['output'], ['output'], ['output', 'summary']]
+    assert shell._monitor_retries == {}
+
+
+@pytest.mark.asyncio
+async def test_a_restore_superseded_by_clear_all_monitors_subscribes_no_further_key():
+    """T1: once the registry is cleared, the restore that was under way sends nothing more."""
+    key_b = {'token': 'tk-b'}
+    shell, restore = await _held_restore([_KEY, key_b])
+    clear = asyncio.ensure_future(shell.clear_all_monitors())
+    await asyncio.sleep(0)
+    shell.release.set_result(True)
+    await restore
+    await clear
+    for_b = [call['types'] for call in shell.calls if call.get('token') == 'tk-b']
+    # The subscribe from before the restore, then only the unsubscribe
+    assert for_b == [['output'], []]
+    assert shell._monitor_keys == {}
+
+
+@pytest.mark.asyncio
+async def test_logout_and_detach_end_the_pending_retries():
+    """T5 and T4: no retry asks after a deauth, nor on the transport an attach to another server opens."""
+    from rocketride import RocketRideClient
+
+    for end in ('logout', 'detach'):
+        client = RocketRideClient(uri='http://127.0.0.1:9', auth='unused')
+        client._monitor_keys['t:tk-refused'] = {'output': 1}
+        client._schedule_monitor_retry('t:tk-refused', client._monitor_restore_generation)
+        retry = client._monitor_retries['t:tk-refused']
+        await getattr(client, end)()
+        assert client._monitor_retries == {}, end
+        await asyncio.wait_for(retry.task, timeout=5)
 
 
 @pytest.mark.asyncio
