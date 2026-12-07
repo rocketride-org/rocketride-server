@@ -49,7 +49,7 @@ class IInstance(IInstanceBase):
 
     def _client(self) -> httpx.Client:
         """
-        The control's HTTP client on its Cognee connection at the egress proxy.
+        The control's HTTP client on its Cognee connection.
 
         Returns:
             The client ``IGlobal.beginGlobal`` built.
