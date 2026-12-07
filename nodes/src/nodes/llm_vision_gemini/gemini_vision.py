@@ -98,7 +98,7 @@ class Chat(ChatBase):
         Returns:
             The client.
         """
-        return genai.Client(api_key=self._api_key, http_options={'timeout': _REQUEST_TIMEOUT_MS})
+        return genai.Client(api_key=self._api_key, vertexai=False, http_options={'timeout': _REQUEST_TIMEOUT_MS})
 
     def close(self) -> None:
         """Close the google-genai client the chat opened."""
@@ -216,13 +216,13 @@ class Chat(ChatBase):
                 def _invoke():
                     try:
                         # Fresh SDK client per call, so concurrent calls from multiple
-                        # threads share no SDK state
-                        client = self._genai_client()
-                        result[0] = client.models.generate_content(
-                            model=model,
-                            contents=contents,
-                            config=generate_config if generate_config else None,
-                        )
+                        # threads share no SDK state; closed here when the request ends
+                        with self._genai_client() as client:
+                            result[0] = client.models.generate_content(
+                                model=model,
+                                contents=contents,
+                                config=generate_config if generate_config else None,
+                            )
                     except Exception as e:
                         exc[0] = e
 
