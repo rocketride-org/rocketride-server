@@ -1,0 +1,1 @@
+- **agent_llamaindex (#3856)**: a broken tool call returned as the answer, and prompts that grew by every full tool result on each step, no longer happen: a reply the ReAct parser rejects is sent back to the model as a format error and the loop goes on, and each observation sent to the model is cut to 6,000 characters with a note.
