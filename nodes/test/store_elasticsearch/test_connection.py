@@ -427,6 +427,9 @@ def test_an_elastic_cloud_type_opens_its_store_on_the_nodes_connection(monkeypat
 
 def test_the_cloud_client_is_built_from_the_connections_url_and_key():
     """The URL is the host it sends to, and the key rides as Elastic Cloud takes it: Authorization ApiKey."""
+    # The driver's own requirement, which the engine installs for a run and a test environment may lack
+    pytest.importorskip('elasticsearch')
+
     from rocketlib.testing.credentials import Credential
 
     from nodes.store_elasticsearch.elasticsearch_store import connection_client
@@ -554,13 +557,17 @@ def test_a_self_managed_index_may_still_start_with_a_dot(warnings):
     assert warnings == []
 
 
-def test_the_node_source_reads_no_elastic_cloud_key_and_no_environment():
+def test_the_node_reads_its_elastic_cloud_key_from_the_connection_alone():
+    """The cloud key comes from the fetched connection: never from the node's config or the environment."""
     source = '\n'.join(path.read_text(encoding='utf-8') for path in sorted(NODE.glob('*.py')))
 
     for read in (
-        r"""\[\s*['"]apikey['"]\s*\]""",
-        r"""\.get\(\s*['"]apikey['"]""",
+        # the node's own config, which an Elastic Cloud deployment's key never lived in
+        r"""config\s*\[\s*['"]apikey['"]""",
+        r"""config\.get\(\s*['"]apikey['"]""",
         r'api_key\s*=',
         r'os\.environ|getenv|ROCKETRIDE_ELASTICSEARCH',
     ):
         assert not re.search(read, source), read
+    # What it does read it from
+    assert re.search(r"creds\.fields\[['\"]apikey['\"]\]", source)
