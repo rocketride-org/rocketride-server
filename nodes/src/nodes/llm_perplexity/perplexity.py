@@ -45,6 +45,7 @@ from ai.common.chat import ChatBase, UNBOUND_MODEL
 from ai.common.llm_adapter import report_usage_metadata
 from ai.common.validation import validate_prompt
 from langchain_openai import ChatOpenAI
+from openai import DefaultHttpxClient
 
 #: The Perplexity API (OpenAI-compatible).
 PERPLEXITY_URL = 'https://api.perplexity.ai'
@@ -72,6 +73,10 @@ class Chat(ChatBase):
         # Init the base
         super().__init__(provider, connConfig, bag)
 
+        # The chat's own HTTP client, closed by close(): without one LangChain hands every
+        # chat on the same URL one shared client.
+        self._http_client = DefaultHttpxClient()
+
         # Initialize the language model with Perplexity API settings: one for
         # every call, each request binds its model, max_tokens and the timeout
         # its model needs; a stream asks for its usage, so its tokens are counted
@@ -82,13 +87,13 @@ class Chat(ChatBase):
             temperature=0,
             max_retries=0,  # We handle retries ourselves
             stream_usage=True,
+            http_client=self._http_client,
+            openai_proxy=None,
         )
 
     def close(self) -> None:
-        """Close the OpenAI client the chat opened."""
-        client = getattr(self._llm, 'root_client', None)
-        if client is not None:
-            client.close()
+        """Close the chat's own HTTP client, and nothing another chat shares."""
+        self._http_client.close()
 
     def call_kwargs(self) -> Dict[str, Any]:
         """Return this call's request values, its model's timeout included (sent per request)."""
