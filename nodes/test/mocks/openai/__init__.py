@@ -49,3 +49,14 @@ class OpenAI:
     @property
     def chat(self):
         return _MockChat()
+
+
+class DefaultHttpxClient:
+    """Mock of the SDK's default HTTP client: a chat builds its own and closes it when it ends."""
+
+    def __init__(self, **kwargs):
+        self.kwargs = kwargs
+        self.is_closed = False
+
+    def close(self):
+        self.is_closed = True
