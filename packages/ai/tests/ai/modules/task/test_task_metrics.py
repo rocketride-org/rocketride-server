@@ -3661,6 +3661,33 @@ def test_a_tree_whose_pricing_fails_still_shows_its_llm_counts(fake_psutil, no_g
     assert tm.control_advisory('a') == {_LLM_INPUT: 700}
 
 
+@pytest.mark.parametrize('report_between', [False, True], ids=['re-held-before-a-report', 'pruned-by-a-report'])
+def test_a_released_control_held_again_continues_or_restarts_by_whether_a_report_pruned_it(
+    fake_psutil, no_gpu, monkeypatch, report_between
+):
+    """CodeRabbit (#3781, AXx4v / AaL6C), as the control's tokens behave (R107, ``_prune_controls``).
+
+    A control releases the engine and holds it again. Held again before the
+    next billing report, its entry is kept and its counts continue. If a
+    report ran in between, the report pruned the released entry (everything
+    it used is posted), so the counts start again from nothing: across the
+    release and the re-hold the control's figure goes down, as its "so far"
+    tokens do.
+    """
+    tm, _, _posts = _engine_metrics(fake_psutil, {1: 'a', 2: 'a'})
+    tm.merge_subprocess_metrics(_ended(tm, _tree_copy(1, {_LLM_INPUT: 700})))
+    assert tm.control_advisory('a') == {_LLM_INPUT: 700}
+
+    tm.release_control('a')
+    if report_between:
+        _report(tm, monkeypatch)
+        assert tm.control_advisory('a') is None  # pruned: nothing kept for it on this engine
+    tm.hold_control('a')
+    tm.merge_subprocess_metrics(_ended(tm, _tree_copy(2, {_LLM_INPUT: 50})))
+
+    assert tm.control_advisory('a') == ({_LLM_INPUT: 50} if report_between else {_LLM_INPUT: 750})
+
+
 def test_a_private_owner_is_never_debited_the_rounding_of_its_callers_usage(fake_psutil, no_gpu, monkeypatch):
     """CodeRabbit (#3750, APKhc): 0.05 tokens of GPU posted to a caller leave the owner's GPU line at zero.
 
