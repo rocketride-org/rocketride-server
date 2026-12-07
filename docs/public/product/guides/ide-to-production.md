@@ -14,7 +14,7 @@ The commands below were run against an engine in Docker (image `ghcr.io/rocketri
 
 ## 1. Build it in the IDE on a local engine
 
-Install the [VS Code extension](/clients/vscode). It downloads and manages a local engine, and its editor draws and edits the same `.pipe` JSON file you commit. [Build in your IDE](/quickstart/ide-walkthrough) walks through it. If you prefer to run the engine yourself, use the Docker command in [Use RocketRide from a coding agent](/quickstart/coding-agents#run-the-engine-locally), then point the tools below at it:
+Install the [VS Code extension](/clients/vscode). It downloads and manages a local engine, and its editor draws and edits the same `.pipe` JSON file you commit. [Build in your IDE](/quickstart/ide-walkthrough) walks through it. If you prefer to run the engine yourself, use the Docker command in [RocketRide for coding agents](/quickstart/coding-agents#run-the-engine-locally), then point the tools below at it:
 
 ```bash
 export ROCKETRIDE_URI=ws://localhost:5565
@@ -138,7 +138,12 @@ Put a schedule on a source with `rocketride deploy schedule set <project_id> <so
 
 ### Keys for deployed runs
 
-A deployed run does not read your shell. It resolves `${ROCKETRIDE_*}` variables from the environment stored on the server for the org, team or user. Running the deployed agent without one stops with `execute failed: llm_anthropic: apikey is set to ${ROCKETRIDE_ANTHROPIC_KEY}, but no variable named ROCKETRIDE_ANTHROPIC_KEY was found. Add ROCKETRIDE_ANTHROPIC_KEY to the org, team or user environment variables, or enter the key in the node settings.` Store the key at that scope before the first scheduled or manual run. Do not paste it into the `.pipe` file. On a self-hosted engine there are no separate org, team or user stores: the engine reads its own environment. Start it with the key (for Docker, `-e ROCKETRIDE_ANTHROPIC_KEY=...`; see [Run the Engine in Docker](/operate/self-hosting/docker)). On RocketRide Cloud, save it as an org, team or user variable.
+A deployed run does not read your shell, so the model key has to be where the engine looks for it:
+
+- **Self-hosted engine** (what this guide used): the engine reads its own environment. Start it with the key, for example `-e ROCKETRIDE_ANTHROPIC_KEY=...` for Docker (see [Run the Engine in Docker](/operate/self-hosting/docker)).
+- **RocketRide Cloud**: save `ROCKETRIDE_ANTHROPIC_KEY` as an org, team or user variable before the first scheduled or manual run.
+
+Do not paste the key into the `.pipe` file. If the key is missing, the run stops with `execute failed: llm_anthropic: apikey is set to ${ROCKETRIDE_ANTHROPIC_KEY}, but no variable named ROCKETRIDE_ANTHROPIC_KEY was found.` (the rest of that message names the Cloud stores).
 
 For where to run the engine itself, see [Self-hosting](/operate/self-hosting), [Production](/operate/self-hosting/production) and [RocketRide Cloud](/operate/cloud). The same deploy commands apply; the connection pair points at the engine you chose.
 

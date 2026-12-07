@@ -12,7 +12,7 @@ This guide shows the loop end to end, then compares the approach with Claude Man
 
 ## 1. Start an engine
 
-Run the engine in Docker. The full explanation of each flag is in [Use RocketRide from a coding agent](/quickstart/coding-agents#run-the-engine-locally); the command is:
+Run the engine in Docker. The full explanation of each flag is in [RocketRide for coding agents](/quickstart/coding-agents#run-the-engine-locally); the command is:
 
 ```bash
 docker run -d --name rocketride-engine --platform linux/amd64 \
@@ -128,7 +128,7 @@ When Managed Agents fits better: you want Claude only, you want Anthropic to run
 
 ## Related
 
-- [Use RocketRide from a coding agent](/quickstart/coding-agents): the shortest path, with the CLI and SDK checks.
+- [RocketRide for coding agents](/quickstart/coding-agents): the shortest path, with the CLI and SDK checks.
 - [HTTP MCP Server](/connect/mcp/http): every MCP tool.
 - [Advanced Agents](/guides/advanced-agents): multi-agent patterns.
 - [Observability](/guides/observability): reading runs.
