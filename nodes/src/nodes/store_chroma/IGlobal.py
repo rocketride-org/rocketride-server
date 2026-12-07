@@ -30,52 +30,24 @@ from ai.common.store import StoreGlobalBase
 
 
 class IGlobal(StoreGlobalBase):
-    """
-    The control's Chroma client and its stores.
-
-    The node holds no address and no key: its service declares a ``chroma``
-    credential, so the server resolves the connection its caller's levels
-    chose, and the node reaches Chroma through the egress proxy, which sends
-    each request to the connection's URL with its token written in. One
-    client per control, opened by the first store the control opens (opening
-    asks the server for its identity, the tenant and the database, so a
-    failure is that call's, as before) and shared by every store after it;
-    ``endGlobal`` closes it.
-    """
+    """The Chroma client of one caller, built from the node's ``chroma`` connection, and the stores on it."""
 
     serverName: str = 'chroma'
 
-    # The control's client, aimed at the egress proxy; None until a store opens it and after endGlobal
-    client: Any = None
+    CREDENTIAL_TYPE = 'chroma'
 
-    def _open_store(self, logical_type: str, config: Mapping, bag: Dict[str, Any]):
+    def _build_client(self, creds: Any) -> Any:
+        """Open the Chroma client on the connection's URL and token, for the node's tenant and database.
+
+        Opening asks Chroma for its identity, the tenant and the database, so
+        a Chroma that cannot be reached fails the pipeline's start.
         """
-        Return the driver's Store on the control's client, opening the client on first use.
+        from .client import connect
 
-        Imported lazily, so the validator path never loads the driver. The
-        store cache's lock is held here (``store_for``), so two calls never
-        open two clients. The tenant and the database are configuration,
-        never a call's parameter: every call names the ones the client opened.
+        return connect(creds, self.config['tenant'], self.config['database'])
 
-        Raises:
-            GatewayError: This engine has no egress proxy, or the control has no connection.
-            Exception: The client did not open, naming why (``client.connect``).
-        """
+    def _open_store(self, logical_type: str, config: Mapping, bag: Dict[str, Any], client: Any = None):
+        """Return the driver's Store on the caller's client."""
         from .chroma import Store
 
-        if self.client is None:
-            from .client import connect
-
-            self.client = connect(self.server.credential(), config['tenant'], config['database'])
-        return Store(logical_type, config, bag, self.client)
-
-    def endGlobal(self) -> None:
-        """Drop every cached store, then close the control's client."""
-        super().endGlobal()
-        client, self.client = self.client, None
-        if client is not None:
-            try:
-                client.close()
-            except Exception:
-                # A client that will not close cleanly is still let go
-                pass
+        return Store(logical_type, config, bag, client)
