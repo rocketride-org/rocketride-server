@@ -49,7 +49,7 @@ from rocketlib import warning
 from ai.common.schema import Doc, DocFilter, DocMetadata, QuestionText
 from ai.common.store import CONTROL_OBJECT_ID
 from ai.common.store.pgvector_store import MIN_SIMILARITY_SCORE, PgVectorStoreBase
-from ai.common.rocketride_db import db_target, parse_dsn_fields, resolve_rocketride_dsn
+from ai.common.rocketride_db import parse_dsn_fields
 from .IValidator import VALID_TABLE
 
 # Default PostgreSQL port
@@ -128,13 +128,15 @@ class Store(PgVectorStoreBase):
     # not use the index.
     opclassDict: dict = {'<=>': 'vector_cosine_ops', '<->': 'vector_l2_ops', '<#>': 'vector_ip_ops'}
 
-    def __init__(self, provider: str, config: Mapping, bag: Dict[str, Any]):
+    def __init__(self, provider: str, config: Mapping, bag: Dict[str, Any], dsn: str):
         """
         Initialize the RocketRide cloud vector store.
 
         @param provider: The name of the provider.
         @param config: The resolved node config (defaults applied, keys by short name).
         @param bag: A dictionary of additional parameters.
+        @param dsn: The DSN the IGlobal resolved once for this node's scope / target,
+            which opens this store's own session.
         """
         # Init the base
         super().__init__(provider, config, bag)
@@ -157,11 +159,11 @@ class Store(PgVectorStoreBase):
         self.hnsw_m = int(config['hnsw_m'])
         self.hnsw_ef_construction = max(int(config['hnsw_ef_construction']), 2 * self.hnsw_m)
 
-        # RocketRide cloud: no host/user/password fields. Read the DSN the
-        # task engine delivered for this node's scope / target and connect
-        # directly. host/port/database are parsed only for bookkeeping (the
-        # connection subKey keys on database); the DSN is the source of truth.
-        dsn = resolve_rocketride_dsn(*db_target(config))
+        # RocketRide cloud: no host/user/password fields. The IGlobal read the
+        # DSN the task engine delivered for this node's scope / target once;
+        # connect with it directly. host/port/database are parsed only for
+        # bookkeeping (the connection subKey keys on database); the DSN is the
+        # source of truth.
         fields = parse_dsn_fields(dsn)
         self.host = fields['host']
         self.port = fields['port'] or DEFAULT_POSTGRES_PORT
@@ -183,21 +185,13 @@ class Store(PgVectorStoreBase):
 
         return
 
-    def __del__(self):
+    def close(self) -> None:
         """
-        Deinitializes the postgres client.
+        Close this store's session; the IGlobal closes every store it holds when the control ends.
         """
-        # Deinit everything we did
-        self.collection = ''
-        self.renderChunkSize = 0
-        self.similarity = 'cosine'
-
-        # Close the client to omit memory leaks
-        if self.client is not None:
-            self.client.close()
-        self.client = None
-
-        self.vectorSize = 0
+        connection, self.client = self.client, None
+        if connection is not None:
+            connection.close()
 
     def _doesCollectionExist(self) -> bool:
         """

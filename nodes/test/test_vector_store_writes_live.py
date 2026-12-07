@@ -111,7 +111,8 @@ def store_env(monkeypatch, request):
             monkeypatch.setitem(sys.modules, spec.name, module)
             spec.loader.exec_module(module)
         config = {'collection': table, 'similarity': 'cosine'}
-        connection = ()
+        # rocketride_vector's session opens with the DSN its IGlobal resolved once
+        connection = (dsn,)
         if node == 'store_postgres':
             # The session is the store's, opened with the caller's login: a stand-in opens the test database
             config.update(database=psycopg2.extensions.parse_dsn(dsn)['dbname'])

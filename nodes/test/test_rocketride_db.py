@@ -500,7 +500,12 @@ def _vector_store_cls(monkeypatch):
 
 
 def _make_store(cls, config):
-    return cls('rocketride_vector', _resolved('rocketride_vector', config), {})
+    """The store on the DSN its IGlobal reads once for the config's scope / target."""
+    from nodes.rocketride_vector.IGlobal import IGlobal
+
+    resolved = _resolved('rocketride_vector', config)
+    dsn = IGlobal._build_client(SimpleNamespace(config=resolved), None)
+    return cls('rocketride_vector', resolved, {}, dsn)
 
 
 class TestRocketrideVectorStore:

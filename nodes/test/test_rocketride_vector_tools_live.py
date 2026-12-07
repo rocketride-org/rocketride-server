@@ -184,7 +184,9 @@ def tools_env(monkeypatch):
     class _Tools(VectorStoreToolMixin):
         def __init__(self, allow_write: bool, expose_tools: bool = True):
             # The store reads its resolved config by key, with the schema's defaults applied
-            store = store_cls('rocketride_vector', _resolved_vector({'collection': TABLE, 'similarity': 'cosine'}), {})
+            store = store_cls(
+                'rocketride_vector', _resolved_vector({'collection': TABLE, 'similarity': 'cosine'}), {}, TEST_DSN
+            )
             stores.append(store)
             self.IGlobal = SimpleNamespace(store=store, embed_query=None, embed_model_name=None)
             self._settings = {'serverName': 'rrvector', 'expose_tools': expose_tools, 'allow_write': allow_write}

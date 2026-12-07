@@ -37,6 +37,7 @@
 # ------------------------------------------------------------------------------
 from typing import Any, Dict, Mapping
 
+from ai.common.rocketride_db import db_target, resolve_rocketride_dsn
 from ai.common.store import StoreGlobalBase
 
 
@@ -55,8 +56,12 @@ class IGlobal(StoreGlobalBase):
     # when nothing is configured.
     allow_write: bool = False
 
+    def _build_client(self, creds: Any) -> Any:
+        """Read once the DSN the task engine delivered for this node's scope / target; each store opens its session with it."""
+        return resolve_rocketride_dsn(*db_target(self.config))
+
     def _open_store(self, logical_type: str, config: Mapping, bag: Dict[str, Any], client: Any = None):
-        """Return the driver's Store, imported lazily so the validator path never loads the driver."""
+        """Return the driver's Store on a session of its own, opened with the DSN; imported lazily so the validator path never loads the driver."""
         from .rocketride_vector import Store
 
-        return Store(logical_type, config, bag)
+        return Store(logical_type, config, bag, client)

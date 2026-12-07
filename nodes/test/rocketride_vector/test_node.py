@@ -79,18 +79,54 @@ def test_open_store_builds_the_driver_store_from_the_resolved_config(monkeypatch
     glb = IGlobal.__new__(IGlobal)
     config = _resolve({'collection': 'docs'})
 
-    store = glb._open_store('rocketride_vector', config, {'bag': 1})
+    store = glb._open_store('rocketride_vector', config, {'bag': 1}, TEST_DSN)
 
-    store_cls.assert_called_once_with('rocketride_vector', config, {'bag': 1})
+    store_cls.assert_called_once_with('rocketride_vector', config, {'bag': 1}, TEST_DSN)
     assert store is store_cls.return_value
 
 
-def test_iglobal_overrides_only_the_store_hook_and_the_switch_defaults():
+def test_iglobal_overrides_only_the_store_hooks_and_the_switch_defaults():
     # Lifecycle (beginGlobal, endGlobal) and the switch resolution belong to
-    # StoreGlobalBase; the node supplies the hook and its defaults.
+    # StoreGlobalBase; the node supplies the hooks and its defaults.
     own = {name for name in vars(IGlobal) if not name.startswith('__') and name != '_abc_impl'}
 
-    assert own == {'serverName', 'expose_tools', 'allow_write', '_open_store'}
+    assert own == {'serverName', 'expose_tools', 'allow_write', '_build_client', '_open_store'}
+
+
+def test_the_dsn_is_read_once_and_every_store_session_closes_at_the_end(monkeypatch):
+    """BeginGlobal reads the DSN once; every store opens its session with it, and endGlobal closes them."""
+    import nodes.rocketride_vector.IGlobal as iglobal_module
+
+    resolve = MagicMock(return_value=TEST_DSN)
+    monkeypatch.setattr(iglobal_module, 'resolve_rocketride_dsn', resolve)
+    sessions = []
+
+    class _Store:
+        def __init__(self, provider, config, bag, dsn):
+            self.dsn = dsn
+            self.client = MagicMock(name='session')
+            sessions.append(self.client)
+
+        def close(self):
+            self.client.close()
+
+    driver = types.ModuleType('nodes.rocketride_vector.rocketride_vector')
+    driver.Store = _Store
+    monkeypatch.setitem(sys.modules, 'nodes.rocketride_vector.rocketride_vector', driver)
+    glb = IGlobal.__new__(IGlobal)
+    glb.glb = SimpleNamespace(logicalType='rocketride_vector', connConfig={'scope': 'team'})
+    glb.IEndpoint = SimpleNamespace(endpoint=SimpleNamespace(bag={}))
+
+    glb.beginGlobal()
+    first = glb.store_for(_resolve({'collection': 'one'}))
+    second = glb.store_for(_resolve({'collection': 'two'}))
+    glb.endGlobal()
+
+    resolve.assert_called_once_with('team', '')
+    assert first.dsn == second.dsn == TEST_DSN
+    for session in sessions:
+        session.close.assert_called_once()
+    assert glb.client is None
 
 
 def test_instance_inherits_lanes_and_tools_from_the_store_base():
