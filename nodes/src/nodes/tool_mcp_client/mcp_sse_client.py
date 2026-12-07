@@ -72,6 +72,10 @@ class McpProtocolError(RuntimeError):
     pass
 
 
+class McpSseStreamClosed(ConnectionError):
+    """The SSE stream ended before the awaited event; the next request opens a new session."""
+
+
 @dataclass(frozen=True)
 class McpToolDef:
     name: str
@@ -119,6 +123,10 @@ class McpSseClient:
         self._incoming: 'queue.Queue[dict]' = queue.Queue()
         self._endpoint_url: str | None = None
         self._resp = None
+        # Set by the reader when its stream ends, with the reason in _stream_error
+        self._stream_closed = threading.Event()
+        self._stream_error: str | None = None
+        self._connect_lock = threading.Lock()
 
         self._next_id = 1
         self._pending: Dict[int, dict] = {}
@@ -129,8 +137,14 @@ class McpSseClient:
     def start(self) -> None:
         if self._reader_thread is not None:
             raise RuntimeError('MCP SSE client already started')
+        self._connect()
 
+    def _connect(self) -> None:
+        """Open an SSE stream (a new server session) and run the MCP initialize on it."""
         self._stop.clear()
+        self._endpoint_url = None
+        self._stream_error = None
+        self._stream_closed.clear()
         self._reader_thread = self._process.thread(self._reader_loop, name='McpSseReader', daemon=True)
 
         endpoint_url = self._wait_for_endpoint()
@@ -149,6 +163,12 @@ class McpSseClient:
             raise McpProtocolError(f'initialize result expected object, got {type(init_result)}')
 
         self._notify('notifications/initialized', None)
+
+    def _ensure_stream(self) -> None:
+        """Before a request: a stream the server closed or that idled out is replaced by a new session."""
+        with self._connect_lock:
+            if self._reader_thread is not None and self._stream_closed.is_set() and not self._stop.is_set():
+                self._connect()
 
     def stop(self) -> None:
         self._stop.set()
@@ -170,6 +190,7 @@ class McpSseClient:
     # MCP operations
     # ------------------------------------------------------------------
     def list_tools(self) -> List[McpToolDef]:
+        self._ensure_stream()
         tools = fetch_all_tool_entries(self._request, error_cls=McpProtocolError)
 
         out: List[McpToolDef] = []
@@ -194,6 +215,7 @@ class McpSseClient:
         return out
 
     def call_tool(self, *, name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        self._ensure_stream()
         result = self._request('tools/call', {'name': name, 'arguments': arguments or {}})
         if not isinstance(result, dict):
             raise McpProtocolError(f'tools/call result expected object, got {type(result)}')
@@ -245,6 +267,11 @@ class McpSseClient:
             try:
                 msg = self._incoming.get(timeout=0.1)
             except queue.Empty:
+                # The response can only come on the stream: a closed one fails the call now, not at the deadline
+                if self._stream_closed.is_set():
+                    raise McpSseStreamClosed(
+                        f'MCP request {req_id} failed: the SSE stream closed before its response ({self._stream_error})'
+                    ) from None
                 continue
 
             if not isinstance(msg, dict):
@@ -278,6 +305,8 @@ class McpSseClient:
             endpoint = self._endpoint_url
             if endpoint:
                 return endpoint
+            if self._stream_closed.is_set():
+                raise McpSseStreamClosed(f'The SSE stream closed before its endpoint event ({self._stream_error})')
             time.sleep(0.01)
 
     def _reader_loop(self) -> None:
@@ -298,6 +327,7 @@ class McpSseClient:
             while not self._stop.is_set():
                 raw = lines.readline()
                 if not raw:
+                    self._stream_error = 'the server closed the stream'
                     break
 
                 try:
@@ -329,15 +359,16 @@ class McpSseClient:
 
                 # Ignore other SSE fields (id:, retry:, etc.)
 
-        except Exception:
-            # Best-effort: reader errors will surface as timeouts on requests.
-            return
+        except Exception as e:
+            # An idle read past the timeout ends here too; the reason goes to the waiting request
+            self._stream_error = f'{type(e).__name__}: {e}'
         finally:
             try:
                 if self._resp is not None:
                     self._resp.close()
             except Exception:
                 pass
+            self._stream_closed.set()
 
     def _handle_sse_event(self, *, event: str, data: str) -> None:
         if event == 'endpoint':
