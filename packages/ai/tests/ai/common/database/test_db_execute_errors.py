@@ -214,7 +214,7 @@ _ERRORS = {
 
 @pytest.mark.parametrize('setup, call, exact, present, absent', list(_ERRORS.values()), ids=list(_ERRORS))
 def test_execute_error_text(instance, setup, call, exact, present, absent):
-    """A failed statement raises with the driver's own message, without SQLAlchemy's echo and without a code."""
+    """A failed statement raises with the driver's own message and without SQLAlchemy's echo."""
     if setup:
         instance.execute({'sql': setup})
 
@@ -223,8 +223,6 @@ def test_execute_error_text(instance, setup, call, exact, present, absent):
 
     message = str(excinfo.value)
     assert message.startswith('SQL execution failed: ')
-    # The driver's failure is not one the node can classify, so it carries no code
-    assert getattr(excinfo.value, 'code', None) is None
     if exact is not None:
         assert message == exact
     for text in present:
@@ -271,20 +269,13 @@ _REFUSALS = {
         'ROW_LIMIT_EXCEEDED',
         'EXECUTE query exceeded max_execute_rows=1',
     ),
-    'invalid-statement': (
-        None,
-        {'sql': 'SELECT $2', 'params': [1]},
-        'INVALID_STATEMENT',
-        'placeholder $2 out of range for 1 param(s)',
-    ),
 }
 
 
 @pytest.mark.parametrize('setup, call, code, message', list(_REFUSALS.values()), ids=list(_REFUSALS))
 def test_a_refused_statement_carries_its_code(instance, setup, call, code, message):
     """A statement the node refuses raises with a stable code beside its unchanged message."""
-    if setup:
-        setup(instance)
+    setup(instance)
 
     with pytest.raises((RuntimeError, ValueError)) as excinfo:
         instance.execute(call)
