@@ -3,7 +3,7 @@ sidebar_position: 2
 sidebar_label: Overview
 title: Quickstart
 hide_table_of_contents: true
-description: "Pick how you want to build: the VS Code IDE, an SDK, the CLI, or a coding agent over MCP. Each path takes you from zero to a running pipeline."
+description: "Pick how you want to build: a coding agent over MCP, a short Python program, the CLI, an SDK, or the VS Code IDE. Each path ends with something running."
 ---
 
 import { LuLayoutDashboard, LuCode, LuTerminal, LuBot } from 'react-icons/lu';
@@ -11,46 +11,41 @@ import { LuLayoutDashboard, LuCode, LuTerminal, LuBot } from 'react-icons/lu';
 # Quickstart
 
 Pick the path that matches how you want to build. Each one takes you from zero
-to a running pipeline.
+to something running.
 
 <div className="rr-card-grid">
-
-<a className="rr-side-card" href="/quickstart/ide-walkthrough/">
-  <span className="rr-side-card__head"><LuLayoutDashboard className="rr-card-icon" /><span className="rr-side-card__title">Build in your IDE</span></span>
-  <span className="rr-side-card__body">Install the extension, deploy a local runtime, and wire up your first pipeline on the visual canvas.</span>
-</a>
-
-<a className="rr-side-card" href="/quickstart/sdk-integration/">
-  <span className="rr-side-card__head"><LuCode className="rr-card-icon" /><span className="rr-side-card__title">Integrate with an SDK</span></span>
-  <span className="rr-side-card__body">Run the <code>.pipe</code> file you built from your own Python or TypeScript application.</span>
-</a>
-
-<a className="rr-side-card" href="/quickstart/cli/">
-  <span className="rr-side-card__head"><LuTerminal className="rr-card-icon" /><span className="rr-side-card__title">Run from the CLI</span></span>
-  <span className="rr-side-card__body">Start, feed, and monitor pipelines from a terminal — no code required.</span>
-</a>
 
 <a className="rr-side-card" href="/quickstart/coding-agents">
   <span className="rr-side-card__head"><LuBot className="rr-card-icon" /><span className="rr-side-card__title">Start with a coding agent</span></span>
   <span className="rr-side-card__body">Point your coding agent at one page: connect to the hosted MCP server with an API key, or run the engine locally.</span>
 </a>
-
 <a className="rr-side-card" href="/quickstart/first-agent/">
   <span className="rr-side-card__head"><LuBot className="rr-card-icon" /><span className="rr-side-card__title">Build your first agent</span></span>
   <span className="rr-side-card__body">A short Python program with Anthropic or OpenAI: venv, requirements, pipeline and both ways to pass the model key.</span>
 </a>
-
+<a className="rr-side-card" href="/quickstart/cli/">
+  <span className="rr-side-card__head"><LuTerminal className="rr-card-icon" /><span className="rr-side-card__title">Run from the CLI</span></span>
+  <span className="rr-side-card__body">Start, feed, and monitor pipelines from a terminal — no code required.</span>
+</a>
+<a className="rr-side-card" href="/quickstart/sdk-integration/">
+  <span className="rr-side-card__head"><LuCode className="rr-card-icon" /><span className="rr-side-card__title">Integrate with an SDK</span></span>
+  <span className="rr-side-card__body">Run an agent's <code>.pipe</code> file from your own Python or TypeScript application.</span>
+</a>
+<a className="rr-side-card" href="/quickstart/ide-walkthrough/">
+  <span className="rr-side-card__head"><LuLayoutDashboard className="rr-card-icon" /><span className="rr-side-card__title">Build in your IDE</span></span>
+  <span className="rr-side-card__body">Install the extension, deploy a local runtime, and run a Chat → LLM flow on the canvas in VS Code.</span>
+</a>
 </div>
 
 ## New to RocketRide?
 
-Start with **[Build in your IDE](/quickstart/ide-walkthrough)**, it installs the extension,
-spins up a local runtime, and walks you through a `Chat → LLM` pipeline you can run in
-minutes. Once you have a pipeline, the
-**[SDK walkthrough](/quickstart/sdk-integration)** shows how to run it from your own
-[Python](/clients/python) or [TypeScript](/clients/typescript) application. Not sure
-where it should run long-term? See
-[Choose How to Run RocketRide](/operate).
+If you work with a coding agent (Claude Code, Codex, Cursor, Copilot), start with
+**[Start with a coding agent](/quickstart/coding-agents)**: connect it to RocketRide over
+MCP and let it build and run agents for you. If you'd rather write the code yourself,
+**[Build your first agent](/quickstart/first-agent)** is a short Python program with
+Anthropic or OpenAI. Prefer a visual editor? **[Build in your IDE](/quickstart/ide-walkthrough)**
+installs the VS Code extension and walks you through the canvas. Not sure where it should
+run long-term? See [Choose How to Run RocketRide](/operate).
 
 ## More examples
 
