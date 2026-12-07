@@ -2354,7 +2354,7 @@ class GraphBackend:
         except Exception as e:
             forget_frames(e)
             self._raise_when_over(e)
-            _log.warning('graph door: cannot sample edge %r of graph %r: %s', etype, graph, e)
+            _log.warning('graph door: cannot sample edge %r of graph %r: %s', etype, graph, _failure(e))
             return '', ''
         if not rows:
             return '', ''

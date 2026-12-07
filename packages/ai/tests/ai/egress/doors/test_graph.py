@@ -2324,6 +2324,19 @@ def test_a_failed_sample_leaves_its_entry_empty(connect):
     assert body['edges'] == SCHEMA['edges']
 
 
+def test_a_failed_sample_is_logged_in_its_primary_sentence_alone(connect, caplog):
+    # Every sample failure goes through _failure: the log carries the database's first sentence, never the driver's
+    # detail lines (the edge sample logged the raw exception)
+    error = FakePgError('permission denied for table Person\nDETAIL:  the row holds rr-secret-detail')
+    connect(*_schema_rules(('SELECT properties FROM', error), ('label(a)', error)))
+    with caplog.at_level('WARNING', logger='ai.egress.doors.graph'):
+        GraphBackend(TARGET).call('schema', {}, None)
+    sampled = [record.getMessage() for record in caplog.records if 'cannot sample' in record.getMessage()]
+    assert any('cannot sample label' in message for message in sampled)
+    assert any('cannot sample edge' in message for message in sampled)
+    assert all('rr-secret-detail' not in message for message in sampled)
+
+
 def test_a_non_identifier_edge_label_is_never_spliced(connect):
     made = connect(*_schema_rules((LABELS, [('weird label', 'e')])))
     body, _ = GraphBackend(TARGET).call('schema', {}, None)
