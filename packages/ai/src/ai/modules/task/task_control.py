@@ -940,11 +940,17 @@ class TaskControl:
         config_hash: sha256 of the sort-keyed JSON of the RESOLVED config by
             stack index (defaults applied): the configuration half of the
             identity, so a spelled-out default is not another control.
-        global_key: The key the engine shares IGlobals by (``global_key_of``
-            over ``resolved_caller_config()``): every control whose nodes
-            resolve to the same values, its env filled in, shares one
-            IGlobal per node, however its spec spells them. It rides every
-            frame's ``_caller.globalKey``; ``refresh_global_key`` recomputes it.
+        global_key: A fingerprint of this control's resolved configuration,
+            stamped on every frame. The engine keys an IGlobal by control,
+            org, user AND this, so a request always runs on one built from
+            its own frame's configuration, and a changed configuration also
+            releases every caller's IGlobal of the control (``global_key_of``
+            over ``resolved_caller_config()``): two controls whose nodes
+            resolve to the same values, env filled in, carry the same key
+            however their specs spell them - and still never share an
+            IGlobal, since the control is part of its key too. It rides
+            every frame's ``_caller.globalKey``; ``refresh_global_key``
+            recomputes it.
         credentials: Each node with a credential, by node id (egress proxy
             plan §4), resolved with the spec as one ``NodeCredential``: the
             keyring row it runs on, the choice the ladder gives its caller
@@ -1619,31 +1625,6 @@ class TaskControl:
             True when ``engine`` is one of the control's drains.
         """
         return engine is not None and any(drain.engine is engine for drain in self.draining)
-
-    def global_key_on(self, engine: Optional['TaskEngine']) -> str:
-        """
-        The global key this control's requests use on ``engine``.
-
-        The key its requests opened under on an engine it drains; its own
-        key on the engine of its spec; none on any other engine (an engine
-        it moved off and holds no more).
-
-        Args:
-            engine: An engine.
-
-        Returns:
-            The key, or '' when the control runs nothing there.
-        """
-        # Step 1: requests still finishing there opened under the old key
-        for drain in self.draining:
-            if drain.engine is engine:
-                return drain.global_key
-
-        # Step 2: the engine of its spec runs on its own key; an engine it
-        # moved off runs nothing of it
-        if engine is not None and engine is self.task and not self.moved:
-            return self.global_key
-        return ''
 
     def held_engines(self) -> List['TaskEngine']:
         """

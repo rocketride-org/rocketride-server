@@ -31,11 +31,12 @@ IFilterInstance::IFilterInstance(const FactoryArgs &args) noexcept
       global(std::dynamic_pointer_cast<IFilterGlobal>(Parent::global)) {}
 
 IFilterInstance::~IFilterInstance() noexcept {
-    // The caller handle is a Python object: drop it under the GIL
+    // The caller handle is a Python object: drop it under the GIL, through
+    // the one door that drops the key with it
     _block() {
         engine::python::LockPython lock;
 
-        caller = {};
+        clearCaller();
     }
 }
 

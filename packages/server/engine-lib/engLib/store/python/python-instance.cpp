@@ -175,10 +175,10 @@ py::object &IPythonInstanceBase::boundInstance() {
 ///
 ///			IEndpoint		contains an object of the users IEndpoint class
 ///			IGlobal			the users IGlobal object of the binding's
-///							GLOBAL KEY (pipe->caller['globalKey'],
-///							shared by the controls of one resolved
-///							configuration), built by the global on the
-///							first touch
+///							CALLER (its control, org and user, and the
+///							fingerprint of the configuration its frame
+///							carried), built by the global on that
+///							caller's first touch
 ///			instance		this IPythonInstanceBase class which allows
 ///							access to instance functions, through a
 ///							handle held to this binding (R325)
@@ -196,13 +196,23 @@ Error IPythonInstanceBase::beginBinding() noexcept {
     if (m_boundError) return m_boundError;
 
     const auto python = localfcn()->Error {
-        // The IGlobal of this binding's global key (plan 4.1 rule 1): built
-        // by the global on the key's first touch of the node, from the
-        // config the open carried, and held until endBinding
+        // This binding's CALLER's IGlobal (plan 4.1 rule 1): built by the
+        // global on that caller's first touch of the node, from the
+        // configuration this frame carried, and held until endBinding
         // While it is built (a model load, perhaps minutes) another builder
         // waiting on this node is never timed out (third round, item 1)
         m_buildingGlobal.store(true);
-        auto slot = m_global.acquireSlot(pipe ? pipe->caller : py::object{});
+        // The key the engine captured when it set this binding's caller,
+        // never the dict node code can reach
+        SlotKey key;
+        py::object carried;
+        if (pipe) {
+            const auto &captured = pipe->callerKey();
+            key = SlotKey{captured.controlId, captured.orgId, captured.userId,
+                          captured.fingerprint};
+            carried = captured.config;
+        }
+        auto slot = m_global.acquireSlot(key, carried);
         m_buildingGlobal.store(false);
         if (!slot) return slot.ccode();
         m_slot = _mv(*slot);
@@ -230,7 +240,8 @@ Error IPythonInstanceBase::beginBinding() noexcept {
         // <deprecated>
 
         // The binding's caller context, when the opener stamped one
-        if (pipe && pipe->caller) m_pyInstance.attr("_caller") = pipe->caller;
+        if (pipe && pipe->caller())
+            m_pyInstance.attr("_caller") = pipe->caller();
 
         // If it has a begin instance, call it
         if (m_pyMethods & PythonMethod::BeginInstance)

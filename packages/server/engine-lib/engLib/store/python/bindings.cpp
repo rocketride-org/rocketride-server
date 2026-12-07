@@ -457,6 +457,12 @@ static py::object makeBoundPipe(const ServicePipe &pipe,
 struct ParentBinding {
     uint64_t traceId = 0;   ///< The request tree to join, 0 for none
     py::object caller;      ///< The caller to carry, a null handle for none
+
+    /// The parent's CAPTURED key, carried as it is rather than re-read from
+    /// the caller dict: that dict is the object node code holds, so a node
+    /// that changed a field in it would otherwise send its sub-pipes to
+    /// another caller's IGlobal
+    filter::pipe::CallerKey callerKey;
 };
 
 //-----------------------------------------------------------------------------
@@ -475,11 +481,12 @@ static ParentBinding parentBinding(const py::object &parent) {
     if (py::isinstance<BoundInstance>(parent)) {
         const auto &bound = parent.cast<const BoundInstance &>();
         BoundCall call(*bound.state);
-        return {uint64_t(call.pipe().traceId), call.pipe().caller};
+        return {uint64_t(call.pipe().traceId), call.pipe().caller(),
+                call.pipe().callerKey()};
     }
     if (py::isinstance<IServiceFilterInstance>(parent)) {
         const auto &pipe = parent.cast<IServiceFilterInstance *>()->pipe;
-        return {uint64_t(pipe->traceId), pipe->caller};
+        return {uint64_t(pipe->traceId), pipe->caller(), pipe->callerKey()};
     }
     throw py::type_error(
         "getPipe: parent must be a node's instance (self.instance) or a pipe "
@@ -598,7 +605,7 @@ void defineInstanceApi(PyClass &cls) {
         // for
         .def_property_readonly(
             "caller", f(+[](I &self) -> py::object {
-                return self.pipe->caller ? self.pipe->caller : py::none();
+                return self.pipe->caller() ? self.pipe->caller() : py::none();
             }))
 
         // The node's IInstance for the current binding, constructed on
@@ -928,17 +935,21 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
 
     //-------------------------------------------------------------
     /// @details
-    ///		Releases the IGlobals of one global key on every node of
-    ///		this engine: a slot no binding holds ends now, a held one
-    ///		at its last binding's release. The data channel calls this
-    ///		when the server sends `release`, after the last control
-    ///		using the key on this engine ended. An unknown key does
-    ///		nothing; the empty key (the default slot) is never
+    ///		Releases a CONTROL's IGlobals on every node of this engine -
+    ///		EVERY caller's slot of it, since an IGlobal belongs to one
+    ///		caller: a slot no binding holds ends now, a held one at its
+    ///		last binding's release, and the configuration the control
+    ///		last sent goes with them. The data channel calls this when
+    ///		the server sends `release`: when the control ends, and on
+    ///		every path that changes its resolved configuration or env,
+    ///		because a caller must not keep a client - or a credential -
+    ///		built from a configuration that is gone. An unknown control
+    ///		does nothing; the empty control (the default slot) is never
     ///		released.
     ///------------------------------------------------------------
-    engLib.PYBIND_FUNCTION(releaseGlobals, [](py::str &globalKey) {
-        // The key as the slots are keyed, read while the GIL is held
-        const Text key = globalKey.cast<std::string>();
+    engLib.PYBIND_FUNCTION(releaseGlobals, [](py::str &controlId) {
+        // The control as the slots are keyed, read while the GIL is held
+        const Text key = controlId.cast<std::string>();
 
         // The slot locks are taken with the GIL released, as the sweep
         // thread takes them: a node's endGlobal and a binding waiting on
@@ -1773,11 +1784,16 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
         // The two are exclusive: a sub-pipe's caller is not the opener's to
         // choose. caller= is also refused on a pipe that already carries one.
         //
-        // caller= is reachable from any holder of an endpoint handle, node
-        // code included, so a new tree's caller is not by itself evidence of
-        // who opened it. Nothing is served on the strength of it: the server
-        // answers a binding from its own record of what it issued (R524), and
-        // every node of a pipeline shares this process anyway
+        // caller= now CHOOSES AN IGLOBAL, because a slot is keyed by the
+        // caller: naming another user of the control would bind that user's
+        // IGlobal and whatever it holds. So node code may not name one at
+        // all - a thread inside a pipe's chain is running node code, and the
+        // engine's own openers never are - and it has no need to, since a
+        // sub-pipe inherits its parent's caller through parent=.
+        //
+        // What that does NOT close, stated rather than implied: a thread the
+        // node started itself carries no chain mark, and every node of a
+        // pipeline shares this process. The engine process is the boundary
         .PYBIND_FUNCTION(
             getPipe,
             [](IServiceEndpoint &self, std::optional<std::string> traceLevel,
@@ -1800,6 +1816,14 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                     throw APERR(Ec::InvalidParam,
                                 "getPipe: caller is for a new request tree - "
                                 "a sub-pipe carries its parent's caller");
+
+                // Node code may not name a caller: it would be choosing
+                // which caller's IGlobal the new tree's nodes run on
+                if (!callerObject.is_none() && InChain::innermost())
+                    throw APERR(Ec::InvalidParam,
+                                "getPipe: caller is the server's to set - "
+                                "open a sub-pipe with parent= to run for "
+                                "this request's caller");
 
                 // The binding's level: the wire name given, or the endpoint
                 // default when none (a joined tree keeps its own level)
@@ -1857,10 +1881,17 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                 if (const py::object &caller =
                         parent.caller ? parent.caller : callerObject;
                     caller && !caller.is_none()) {
-                    if (pipe->caller)
+                    if (pipe->caller())
                         throw APERR(Ec::InvalidCommand,
                                     "getPipe: the pipe already has a caller");
-                    pipe->setCaller(caller);
+
+                    // A SUB-PIPE adopts its parent's caller AND the key the
+                    // engine captured for it; a new tree reads the key from
+                    // the caller the opener named, which is the server's
+                    if (parent.caller)
+                        pipe->adoptCaller(caller, parent.callerKey);
+                    else
+                        pipe->setCaller(caller);
                 }
                 handedOver = true;
                 return makeBoundPipe(pipe, self.endpoint, generation);
