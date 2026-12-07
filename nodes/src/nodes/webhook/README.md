@@ -39,6 +39,10 @@ These services expose no node-specific settings beyond the standard source prope
 
 Use **Webhook** when another system can send an HTTP request, **Chat** when people should enter questions in a web UI, and **Dropper** when people should upload files in a web UI. Use **Tools** only to host invoke-connected tool nodes for direct client calls: it intentionally has neither a user-facing URL nor a data lane.
 
+### Calling it from code
+
+To send data to a running pipeline from Python or TypeScript instead of over HTTP, use the SDK's `send()`; see [What send() returns](/quickstart/sdk-integration#what-send-returns) for the result shape and how a node failure is reported. To call the endpoint over HTTP, see the [Webhook Pipeline](/examples/webhook-pipeline) example.
+
 ## Authentication
 
 On startup, Webhook, Chat, and Dropper publish an interface URL plus a public authorization key and private token in the monitor information. The Chat and Dropper button URLs include the public authorization key as the `auth` query parameter; Tools does not publish a user-facing URL. Treat the private token as a secret and restrict access to monitor information that contains it.
