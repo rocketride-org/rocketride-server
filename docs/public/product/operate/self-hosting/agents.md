@@ -69,7 +69,7 @@ export ROCKETRIDE_ANTHROPIC_KEY=<your Anthropic key>
 rocketride start --pipeline ./agent.pipe
 ```
 
-The SDKs and the MCP server at `http://localhost:5565/mcp` talk to the same engine. A run executes in its own process. A run that crashes is re-run, not resumed.
+The SDKs and the MCP server at `http://localhost:5565/mcp` talk to the same engine. A run executes in its own process. A run that crashes stops; it is not resumed or retried for you, so start it again.
 
 ## 6. Upgrades
 

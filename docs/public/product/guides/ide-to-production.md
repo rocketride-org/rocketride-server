@@ -175,7 +175,7 @@ The run shows as `cancelled` here because the script ended it with `terminate()`
 
 ## What to plan for
 
-- Each run executes in its own process. A run that crashes is re-run; it is not resumed from where it stopped, and there are no checkpoints. Design agents so a re-run is safe.
+- Each run executes in its own process. A run that crashes stops: it is not resumed from where it stopped, it is not retried for you, and there are no checkpoints. Start it again yourself, and design agents so a second run is safe.
 - Deploy history and rollback are by version: rolling back means publishing an earlier version.
 - Events and logs are for reading runs. A watcher you write must store anything it needs beyond the retention window.
 
