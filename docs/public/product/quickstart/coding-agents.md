@@ -68,6 +68,10 @@ RocketRide is an open source AI meta-harness with an enterprise-grade runtime bu
 
 Open source, MIT licensed. Nodes cover LLM providers, vector stores, OCR, NER, PII anonymization and more.
 
+You build agents with it: an agent is a pipeline with an agent node (`agent_rocketride`, or a CrewAI,
+LangChain, LlamaIndex or Deep Agents node) wired to a model and tools, and one agent can call another
+agent as a tool.
+
 ## Run the engine locally
 
 There are four ways to run the engine. Pick one:
@@ -270,4 +274,5 @@ Take a pipeline's `provider` values from the MCP `list_components` tool or from 
 - [Quickstart](/quickstart): pick the IDE, SDK or CLI path.
 - [Pipelines](/concepts/pipelines) and [Nodes](/concepts/nodes): the core concepts.
 - [Agents & Tools](/concepts/agents-tools-skills): how agents are wired.
+- [Build your first agent](/quickstart/first-agent) and [Agent Templates](/examples/agent-templates): an agent built as a pipeline, from a short Python program or a tested template.
 - [Pipeline JSON Reference](/reference/pipeline-reference): the `.pipe` format.

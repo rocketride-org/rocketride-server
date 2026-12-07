@@ -72,6 +72,12 @@ call `list_components`. OAuth sign-in and other clients are on
 [coding-agents start page](/quickstart/coding-agents) also covers a local
 engine, the CLI and the SDKs.
 
+Then ask it to build an agent, for example: "Build a RocketRide pipeline with an agent
+that answers support tickets with Claude, then validate it and run it." The agent
+writes the `.pipe` file, checks it with `validate_pipeline` and runs it with
+`run_pipeline`. To start from a tested agent instead, see
+[Agent Templates](/examples/agent-templates).
+
 ## Authentication
 
 Claude, ChatGPT, Cursor and VS Code sign in with OAuth. The first connection
