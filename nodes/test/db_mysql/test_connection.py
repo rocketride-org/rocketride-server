@@ -3,7 +3,13 @@
 # Copyright (c) 2026 Aparavi Software AG
 # =============================================================================
 
-"""db_mysql (and its MariaDB entry) fetches its connection when the pipeline starts and opens its engine on that login."""
+"""
+db_mysql (and its MariaDB entry) fetches its connection when the pipeline starts and opens its engine on that login.
+
+The engine is a stand-in that records what it was given, so no MySQL driver
+is needed. The stand-in server and the node are imported inside the tests,
+so the module collects without the engine's library.
+"""
 
 import importlib
 import os
@@ -13,7 +19,6 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
-from rocketlib.testing.credentials import CredentialRefused, StandInServer
 
 NODE = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'db_mysql'
 PACKAGE = '_db_mysql_connection'
@@ -33,13 +38,24 @@ def module(monkeypatch):
     return loaded
 
 
+class _Engine:
+    """Stand-in for the SQLAlchemy engine: its URL and its dispose."""
+
+    def __init__(self, url):
+        self.url = url
+        self.disposed = False
+
+    def dispose(self):
+        self.disposed = True
+
+
 def _node(module, server, logical_type='db_mysql'):
-    """The node's IGlobal for one entry, with the stand-in as its server."""
+    """The node's IGlobal for one entry, with the stand-in as its server and a stand-in engine."""
 
     class _Global(module.IGlobal):
         def _create_engine(self, url, **kwargs):
             self.recorded = kwargs
-            return super()._create_engine(url, **kwargs)
+            return _Engine(url)
 
         @property
         def server(self):
@@ -64,6 +80,8 @@ FIELDS = {
 
 @pytest.mark.parametrize(('logical_type', 'kind'), [('db_mysql', 'mysql'), ('db_mariadb', 'mariadb')])
 def test_the_engine_opens_on_the_fetched_login_and_end_global_removes_its_files(module, logical_type, kind):
+    from rocketlib.testing.credentials import StandInServer
+
     server = StandInServer({kind: FIELDS})
     node = _node(module, server, logical_type)
 
@@ -89,6 +107,8 @@ def test_the_engine_opens_on_the_fetched_login_and_end_global_removes_its_files(
 
 
 def test_a_connection_with_no_tls_mode_connects_without_tls(module):
+    from rocketlib.testing.credentials import StandInServer
+
     server = StandInServer({'mysql': {**FIELDS, 'sslmode': '', 'sslrootcert': ''}})
     node = _node(module, server)
 
@@ -100,6 +120,8 @@ def test_a_connection_with_no_tls_mode_connects_without_tls(module):
 
 
 def test_a_refused_fetch_fails_the_start_with_its_code(module):
+    from rocketlib.testing.credentials import CredentialRefused, StandInServer
+
     server = StandInServer({'mysql': FIELDS})
     server.refuse('mysql', 'not_chosen', 'No connection is chosen for this node')
 
