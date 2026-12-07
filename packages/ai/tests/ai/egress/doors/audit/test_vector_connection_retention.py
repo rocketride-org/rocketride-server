@@ -53,6 +53,10 @@ import pytest
 from tests.ai.egress.doors.audit.test_memory_error_in_listener import _Client, _OneDatabase
 from tests.ai.egress.doors.audit.test_refusal_pins_nothing import _rig
 
+#: Each case reads the whole process's private bytes, so it runs in a process of its own (the gate's slow-pin step,
+#: or ``-k`` one case at a time), never inside a suite run where other tests' memory would move it.
+pytestmark = pytest.mark.slow
+
 _MIB = 1024 * 1024
 
 #: One chunk's content: ~24 MB, a single row of that size on the wire (libpq's buffer then 32 MiB).
