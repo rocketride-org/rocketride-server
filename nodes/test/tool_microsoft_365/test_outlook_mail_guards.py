@@ -340,6 +340,13 @@ class TestListMessagesSearchEscaping:
             assert f'$filter={query}' in url
             assert '$search' not in url
 
+    def test_comparison_shaped_search_is_sent_as_filter_as_the_readme_says(self):
+        # Documented limit: word + operator + number reads as a filter.
+        inst = _instance(tier='readonly')
+        with mock.patch.object(gc, '_urlopen', return_value=_resp({'value': []})) as u:
+            inst.outlook_mail_list_messages({'query': 'rapport le 12'})
+            assert '$filter=rapport le 12' in urllib.parse.unquote_plus(u.call_args[0][0].full_url)
+
 
 class TestAddAttachmentSizeGuard:
     def test_attachment_at_or_above_3mb_is_rejected_before_request(self):
