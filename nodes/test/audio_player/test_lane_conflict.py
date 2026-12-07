@@ -12,10 +12,30 @@ from __future__ import annotations
 import sys
 import threading
 import types
+
+import pytest
 from pathlib import Path
 
 _NODE_DIR = Path(__file__).resolve().parent.parent.parent / 'src' / 'nodes' / 'audio_player'
 _AI_SRC = Path(__file__).resolve().parent.parent.parent.parent / 'packages' / 'ai' / 'src'
+
+
+@pytest.fixture(autouse=True)
+def _modules_as_found():
+    """
+    Each test leaves sys.modules as it found it.
+
+    The sounddevice stand-in, the audio_player package alias and the node
+    modules imported under it are this test's own, never the next test's (or
+    another file's).
+    """
+    saved = dict(sys.modules)
+    yield
+    for name in [name for name in sys.modules if name not in saved]:
+        del sys.modules[name]
+    for name, module in saved.items():
+        if sys.modules.get(name) is not module:
+            sys.modules[name] = module
 
 
 def _install_stubs():
@@ -157,9 +177,10 @@ def test_failed_begin_does_not_wedge_the_other_lane():
     """
     import pytest
     from rocketlib import AVI_ACTION
-    from audio_player.IInstance import LaneConflictError
 
+    # The package alias is installed by _fresh_instance(): import from it after
     inst = _fresh_instance()
+    from audio_player.IInstance import LaneConflictError
 
     def _boom(action, mimeType, buffer):
         raise RuntimeError('simulated start failure')

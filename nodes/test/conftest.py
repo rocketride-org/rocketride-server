@@ -68,6 +68,11 @@ from ._sys_modules_guard import (  # noqa: E402,F401
     pytest_terminal_summary,
 )
 
+# The sys.modules guard for the watched names: each test, and each test module's import, leaves the node
+# packages and the vendor SDKs it touches as it found them (F82). A plugin of its own, registered in
+# pytest_configure below, so its hooks do not collide with the ones above.
+from . import _sys_modules_watch  # noqa: E402
+
 
 # =============================================================================
 # Test Configuration
@@ -192,6 +197,8 @@ def _reset_egress_gateway():
 
 def pytest_configure(config):
     """Register custom markers, resolve the hardware snapshot, enable collect-only modes."""
+    # The sys.modules guard for the watched names (F82): registered here, after the options it reads exist
+    config.pluginmanager.register(_sys_modules_watch, 'rocketride-sys-modules-watch')
     config.addinivalue_line('markers', 'requires_server: mark test as requiring a running server')
     config.addinivalue_line('markers', 'node(name): mark test as testing a specific node')
     config.addinivalue_line(
@@ -312,6 +319,7 @@ _PLAN = pytest.StashKey[gate.Plan]()
 
 def pytest_addoption(parser):
     """Register the collect-only modes."""
+    _sys_modules_watch.add_options(parser)
     group = parser.getgroup('rocketride', 'RocketRide node tests')
     group.addoption(
         '--warmup-models',
