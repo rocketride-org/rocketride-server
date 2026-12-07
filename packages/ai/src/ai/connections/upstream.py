@@ -26,7 +26,10 @@ The server's HTTP client to upstream services: public addresses only, through th
 :func:`create_upstream_client` builds the ``httpx.AsyncClient`` the server sends to an upstream service
 with. Built ``public_only``, every host is resolved once, checked as the CONNECT listener checks a
 destination (:func:`ai.egress.destination.resolve_destination`), and connected to at an address that
-passed, so a name cannot be re-pointed between the check and the connection. A public address is reached
+passed, so a name cannot be re-pointed between the check and the connection. The one exception: with
+``RR_EGRESS_PROXY_RESOLVES`` on, a TLS request through the operator's proxy names the host to the proxy,
+which resolves it (and may when local DNS gives no address), so that connection is not pinned to a locally
+checked address. A public address is reached
 over TLS only; where private addresses are allowed, loopback and the private ranges pass as well (plain
 http to those only), and link-local and metadata addresses never do. Each checked address is reached
 through the operator's outbound proxy where one is set (:mod:`ai.egress.upstream_proxy`), and an
@@ -92,7 +95,10 @@ class _PublicBackend(httpcore.AsyncNetworkBackend):
     checks a destination (:func:`resolve_destination`); the connection opens
     to an address that passed, so a name cannot be re-pointed between the
     check and the connection. TLS still names and verifies the URL's host:
-    httpcore starts it on the returned stream with that name.
+    httpcore starts it on the returned stream with that name. The exception:
+    with ``RR_EGRESS_PROXY_RESOLVES`` on, a TLS connection through the
+    operator's proxy names the host to the proxy, which resolves it, so that
+    connection is not pinned to a locally checked address.
 
     Where private addresses are allowed, loopback and the private ranges pass
     as well, and a request in plain http (which the transport then lets
@@ -381,7 +387,10 @@ def create_upstream_client(
             resolved once, checked as the CONNECT listener checks one, and
             connected to at an address that passed; a refusal reaches the
             engine as ``403 destination_refused``. Public addresses only,
-            over TLS, unless ``allow_private``.
+            over TLS, unless ``allow_private``. With ``RR_EGRESS_PROXY_RESOLVES``
+            on, a TLS request through the operator's proxy names the host to
+            the proxy, which resolves it: that connection is not pinned to a
+            locally checked address.
         extra_refused: With ``public_only``, the cluster's pod and service
             ranges, refused as well.
         allow_private: With ``public_only``, let loopback and the private
