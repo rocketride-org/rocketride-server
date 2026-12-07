@@ -755,3 +755,40 @@ async def test_any_plain_field_with_any_secret_is_masked_as_a_basic_header(serve
     basic = base64.b64encode(f'client-1234:{API_KEY}'.encode()).decode()
     assert credential_scrub.mask(f'Authorization: Basic {basic}', [control.key]) == 'Authorization: Basic ***'
     credential_scrub.release_control(control.key)
+
+
+def _keyring_control(provider='qdrant', names=()):
+    """A control whose node's row is the keyring backend's one row."""
+    control = _control(provider='store_qdrant', names=names, targets=('docs',))
+    control.credentials['store_1'].account = SimpleNamespace(row_id='row-1', provider=provider)
+    return control
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('code', 'how'),
+    [
+        ('scope_not_granted', 'an undeclared scope'),
+        ('unavailable', 'a row of another type'),
+        ('no_binding', 'an ended binding'),
+        ('not_declared', 'a type the node does not declare'),
+    ],
+    ids=['scope_not_granted', 'unavailable', 'no_binding', 'not_declared'],
+)
+async def test_each_refusal_reads_nothing_from_the_real_keyring(keyring, code, how):
+    """Security review M3: counted on the real backend's own reads, each refusal matching its code."""
+    if how == 'an undeclared scope':
+        fetching = _fetch(_Engine({'cid-1': _keyring_control()}), 'cid-1', scopes=['secret-collection'])
+    elif how == 'a row of another type':
+        fetching = _fetch(_Engine({'cid-1': _keyring_control(provider='pinecone')}), 'cid-1')
+    elif how == 'an ended binding':
+        engine = _real_engine({'c-1': _keyring_control()})
+        engine.admit_binding('cid-1', 'c-1', None)
+        engine.end_binding('cid-1')
+        fetching = _fetch(engine, 'cid-1')
+    else:
+        fetching = _fetch(_Engine({'cid-1': _keyring_control()}), 'cid-1', type_name='pinecone')
+
+    with pytest.raises(RuntimeError, match=rf'^credential\.get: {code}: '):
+        await fetching
+    assert keyring.reads == 0

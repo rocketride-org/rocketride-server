@@ -94,7 +94,7 @@ import json
 import asyncio
 from typing import Callable, Dict, Any, Optional
 from ai.constants import CONST_EXIT_FRAME_WAIT_SECONDS, CONST_TRANSPORT_PROCESS_WAIT_TIMEOUT
-from rocketride.core.redaction import loggable
+from rocketride.core.redaction import traced
 
 from . import TransportBase
 
@@ -487,7 +487,8 @@ class TransportStdio(TransportBase):
 
         try:
             # Log outgoing message for protocol debugging
-            self._debug_protocol(f'SEND: {loggable(message)}')
+            if self._on_caller_debug_protocol:
+                self._debug_protocol(traced('SEND', message))
 
             # Serialize message to JSON with newline delimiter
             json_content = json.dumps(message, separators=(',', ':'))

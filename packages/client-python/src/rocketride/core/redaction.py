@@ -30,7 +30,10 @@ wherever they appear in a frame:
 - the body of a ``credential.get`` response, which holds a connection's fields, secret ones included.
 
 :func:`loggable` returns a copy of a frame with those withheld; the frame itself is never changed. A frame
-that is text (not yet parsed) has every ``fetchToken`` value withheld by pattern.
+that is text (not yet parsed), and any text inside a frame, has every ``fetchToken`` value withheld by
+pattern, in JSON's quoting and in Python's; a ``credential.get`` response as text is withheld whole. A frame
+nested deeper than :data:`MAX_DEPTH` has the rest withheld, so a deep frame never fails the trace (or the
+receive that traces it).
 """
 
 import re
@@ -45,25 +48,48 @@ _TOKEN_KEY = 'fetchToken'
 #: The command whose response body is a connection's fields
 _CREDENTIAL_COMMAND = 'credential.get'
 
-#: A fetchToken's value in JSON text
-_TOKEN_TEXT = re.compile(r'("fetchToken"\s*:\s*)"[^"]*"')
+#: How deep a frame is walked; anything deeper is withheld
+MAX_DEPTH = 64
+
+#: A fetchToken's value in text: JSON's double quotes or a Python repr's single quotes
+_TOKEN_TEXT = re.compile(r"""(["']fetchToken["']\s*:\s*)(["'])(?:\\.|(?!\2).)*\2""")
+
+#: A credential.get response as text: its command and its type
+_CREDENTIAL_COMMAND_TEXT = re.compile(r"""["']command["']\s*:\s*["']credential\.get["']""")
+_RESPONSE_TEXT = re.compile(r"""["']type["']\s*:\s*["']response["']""")
 
 
-def _without_tokens(value: Any) -> Any:
+def _text_without_tokens(text: str) -> str:
+    """``text`` with every fetchToken value withheld, and a credential.get response's text withheld whole."""
+    if _CREDENTIAL_COMMAND_TEXT.search(text) and _RESPONSE_TEXT.search(text):
+        return f'{WITHHELD} (a credential.get response, {len(text)} characters)'
+    if _TOKEN_KEY not in text:
+        return text
+    return _TOKEN_TEXT.sub(rf'\1"{WITHHELD}"', text)
+
+
+def _without_tokens(value: Any, depth: int = 0) -> Any:
     """
-    A copy of ``value`` with every ``fetchToken`` member's value withheld, at any depth.
+    A copy of ``value`` with every ``fetchToken`` member's value withheld, to :data:`MAX_DEPTH`.
 
     Args:
         value: Part of a frame.
+        depth: How deep ``value`` is.
 
     Returns:
-        The copy; scalars as they are.
+        The copy: text with tokens withheld, anything past :data:`MAX_DEPTH` withheld, other scalars as they are.
     """
+    if isinstance(value, str):
+        return _text_without_tokens(value)
+    if not isinstance(value, (dict, list, tuple)):
+        return value
+    if depth >= MAX_DEPTH:
+        return WITHHELD
     if isinstance(value, dict):
-        return {key: (WITHHELD if key == _TOKEN_KEY else _without_tokens(item)) for key, item in value.items()}
-    if isinstance(value, list):
-        return [_without_tokens(item) for item in value]
-    return value
+        return {
+            key: (WITHHELD if key == _TOKEN_KEY else _without_tokens(item, depth + 1)) for key, item in value.items()
+        }
+    return [_without_tokens(item, depth + 1) for item in value]
 
 
 def loggable(message: Any) -> Any:
@@ -78,10 +104,31 @@ def loggable(message: Any) -> Any:
     """
     if isinstance(message, (str, bytes)):
         text = message.decode('utf-8', 'replace') if isinstance(message, bytes) else message
-        return _TOKEN_TEXT.sub(rf'\1"{WITHHELD}"', text)
-    if not isinstance(message, dict):
+        return _text_without_tokens(text)
+    if not isinstance(message, (dict, list, tuple)):
         return message
     copy = _without_tokens(message)
-    if copy.get('command') == _CREDENTIAL_COMMAND and copy.get('type') == 'response' and 'body' in copy:
-        copy['body'] = WITHHELD
+    if isinstance(copy, dict) and copy.get('command') == _CREDENTIAL_COMMAND and copy.get('type') == 'response':
+        if 'body' in copy:
+            copy['body'] = WITHHELD
     return copy
+
+
+def traced(prefix: str, message: Any) -> str:
+    """
+    The protocol trace line of one frame: ``prefix`` and :func:`loggable`'s copy, or the frame withheld whole.
+
+    A failure to redact never fails the caller (a receive must not drop a client's message because its trace
+    could not be written), and never prints the frame unredacted.
+
+    Args:
+        prefix: ``SEND``, ``RECV`` ...
+        message: The frame.
+
+    Returns:
+        The line.
+    """
+    try:
+        return f'{prefix}: {loggable(message)}'
+    except Exception:
+        return f'{prefix}: {WITHHELD} (the frame could not be redacted)'

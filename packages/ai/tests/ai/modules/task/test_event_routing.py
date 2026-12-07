@@ -783,3 +783,86 @@ async def test_a_running_engine_keeps_an_ended_controls_values_until_its_iglobal
     for _ in range(3):
         await asyncio.sleep(0)
     assert credential_scrub.held_count(control.key) == 0
+
+
+@pytest.mark.asyncio
+async def test_what_a_fetch_hands_out_comes_back_masked_in_that_controls_engine_events(catalog, engines, monkeypatch):
+    """Security review M3, end to end: fetch on a real engine, then the password, its Basic form and a minted token
+    appear in that engine's events through on_event, and come out masked for that control.
+    """
+    import base64
+    from types import SimpleNamespace
+
+    from ai.modules.task import credential_mint, credential_scrub, task_credentials
+    from ai.modules.task.fetch_token import binding_token
+    from ai.modules.task.task_channel import ChannelStreams, handle
+
+    from .test_node_credentials import (
+        ACCESS_TOKEN,
+        PRIVATE_KEY,
+        WRITE_PASSWORD,
+        _Client,
+        _Flow,
+        _grant,
+        _login_grant,
+        _login_type,
+    )
+
+    ts = _server()
+    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'local_tool', 'config': {}}))
+    engine = control.task
+    task_events, ops = _capture(ts)
+    _unlogged(engine)
+    engine.admit_binding('cid-1', control.key, None)
+    engine.streams = ChannelStreams()
+
+    state = SimpleNamespace(ctype=_login_type('postgres'), grant=_login_grant(('write',)))
+    monkeypatch.setattr(
+        task_credentials, 'node_credential', lambda provider, stored: SimpleNamespace(type=state.ctype.name)
+    )
+    monkeypatch.setattr('ai.egress.credential_types.credential_types', lambda: {state.ctype.name: state.ctype})
+
+    async def grant_for_row(ctype, row_id, **kwargs):
+        return state.grant
+
+    monkeypatch.setattr('ai.egress.task_identity.grant_for_row', grant_for_row)
+    monkeypatch.setattr(credential_mint, 'mint_client', lambda: object())
+    monkeypatch.setattr(credential_mint, 'handler_flow', lambda flow: flow)
+
+    async def fetch(type_name):
+        control.credentials = {
+            'local_1': SimpleNamespace(
+                account=SimpleNamespace(row_id='row-1', provider=type_name),
+                scopes=SimpleNamespace(names=(), targets=(), per_call=False),
+            )
+        }
+        arguments = {'node': 'local_1', 'type': type_name, 'scopes': [], 'correlationId': 'cid-1'}
+        arguments['fetchToken'] = binding_token('cid-1')
+        response = await handle(
+            engine,
+            _Client(),
+            engine.streams,
+            {'command': 'credential.get', 'arguments': arguments},
+            startup_open=False,
+        )
+        assert response['success'], response
+        return response['body']
+
+    try:
+        login = await fetch('postgres')
+        state.ctype = SimpleNamespace(name='google', protocol=None, token_flow=_Flow())
+        state.grant = _grant(fields={'projectId': 'p-1'}, secrets={'privateKey': PRIVATE_KEY})
+        minted = await fetch('google')
+        assert login['fields']['password'] == WRITE_PASSWORD and minted['fields']['accessToken'] == ACCESS_TOKEN
+
+        basic = base64.b64encode(f'writer:{WRITE_PASSWORD}'.encode()).decode()
+        printed = f'login {WRITE_PASSWORD}; Authorization: Basic {basic}; Bearer {ACCESS_TOKEN}'
+        await engine.on_event({'event': 'output', 'body': {'category': 'console', 'output': printed}})
+        await engine.on_event({'event': 'apaevt_status_error', 'body': {'message': printed}})
+    finally:
+        credential_scrub.release_control(control.key)
+
+    seen = _everything_sent(task_events, ops) + repr(engine._status.errors)
+    for value in (WRITE_PASSWORD, basic, ACCESS_TOKEN):
+        assert value not in seen
+    assert seen.count('***') >= 6

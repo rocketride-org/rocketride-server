@@ -49,7 +49,7 @@ import asyncio
 from abc import ABC, abstractmethod
 from typing import Dict, Any, Callable, Awaitable, Optional
 
-from .redaction import loggable
+from .redaction import traced
 
 
 class TransportBase(ABC):
@@ -113,7 +113,9 @@ class TransportBase(ABC):
         Args:
             message: Message received from transport
         """
-        self._debug_protocol(f'RECV: {loggable(message)}')
+        # The frame is copied for the trace only while the trace is on
+        if self._on_caller_debug_protocol:
+            self._debug_protocol(traced('RECV', message))
         if self._on_caller_receive:
             await self._on_caller_receive(message)
 

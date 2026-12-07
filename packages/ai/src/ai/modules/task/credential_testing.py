@@ -85,8 +85,9 @@ class FakeCredentials:
         Install the stand-in as the process's data channel, in a test run only.
 
         Raises:
-            RuntimeError: Outside a pytest run. A production engine also ignores a channel installed after its
-                own (the engine keeps the reference it took at install), so the stand-in answers nothing there.
+            RuntimeError: Outside a pytest run. On this tree ``rocketlib.doors.setNodeChannel`` replaces the channel
+                whoever calls it; the engine half of the credential call (§4.0) makes a production engine keep the
+                reference it took at install and ignore a later one, so this guard is not the only one there.
         """
         import sys
 

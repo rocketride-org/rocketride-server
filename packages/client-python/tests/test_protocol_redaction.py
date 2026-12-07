@@ -103,3 +103,73 @@ def test_receiving_with_tracing_on_prints_no_token_and_no_credential_fields():
     trace = '\n'.join(printed)
     assert printed, 'tracing printed nothing'
     assert TOKEN not in trace and SECRET not in trace
+
+
+# ---- Security review B1 residue -----------------------------------------------------------------------------
+
+
+def test_a_token_in_a_list_frame_in_nested_text_and_in_a_python_repr_is_withheld():
+    import json
+
+    assert TOKEN not in str(loggable([OPEN, FETCH]))
+    nested = {'type': 'event', 'body': {'output': json.dumps(OPEN)}}
+    assert TOKEN not in str(loggable(nested))
+    assert TOKEN not in loggable(repr(OPEN)), "Python's quoting"
+
+
+def test_a_credential_reply_as_text_is_withheld_whole():
+    import json
+
+    assert SECRET not in loggable(json.dumps(REPLY))
+    assert SECRET not in loggable(repr(REPLY))
+
+
+def test_a_frame_deeper_than_the_walk_is_withheld_past_it_and_never_fails():
+    from rocketride.core.redaction import MAX_DEPTH, traced
+
+    deep = {'fetchToken': TOKEN}
+    for _ in range(5000):
+        deep = {'next': deep}
+
+    line = traced('RECV', deep)
+
+    assert TOKEN not in line and WITHHELD in line
+    shallow = {'a': {'fetchToken': TOKEN}}
+    assert loggable(shallow) == {'a': {'fetchToken': WITHHELD}} and MAX_DEPTH > 2
+
+
+def test_a_frame_that_cannot_be_redacted_is_withheld_whole_never_raised(monkeypatch):
+    from rocketride.core import redaction
+
+    def broken(message):
+        raise RuntimeError('redaction failed')
+
+    monkeypatch.setattr(redaction, 'loggable', broken)
+
+    assert redaction.traced('SEND', OPEN) == f'SEND: {WITHHELD} (the frame could not be redacted)'
+
+
+def test_with_tracing_off_no_copy_of_a_frame_is_made(monkeypatch):
+    """A receive and a send build their trace line only while the trace is on."""
+    from rocketride.core import transport as base
+    from rocketride.core import transport_websocket
+
+    def must_not_run(prefix, message):
+        raise AssertionError('a trace line was built with tracing off')
+
+    monkeypatch.setattr(base, 'traced', must_not_run)
+    monkeypatch.setattr(transport_websocket, 'traced', must_not_run)
+    transport = TransportWebSocket('ws://localhost:1')
+    received = []
+
+    async def on_receive(message):
+        received.append(message)
+
+    transport.bind(on_receive=on_receive)
+    transport._websocket = _Socket()
+    transport._connected = True
+
+    asyncio.run(transport._transport_receive(OPEN))
+    asyncio.run(transport.send(FETCH))
+
+    assert received == [OPEN] and transport._websocket.sent
