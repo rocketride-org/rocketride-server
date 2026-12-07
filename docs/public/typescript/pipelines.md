@@ -195,10 +195,12 @@ For push-style progress instead of polling, add a monitor subscription; events
 arrive at your [`onEvent` callback](/clients/typescript/configuration#callbacks):
 
 ```typescript
-await client.addMonitor({ token }, ['apaevt_status_upload', 'apaevt_status_processing']);
+await client.addMonitor({ token }, ['summary']);
 // ... later:
-await client.removeMonitor({ token }, ['apaevt_status_upload', 'apaevt_status_processing']);
+await client.removeMonitor({ token }, ['summary']);
 ```
+
+`types` are event categories, matched case-insensitively: `'summary'`, `'flow'`, `'task'`, `'output'`, `'sse'`, `'detail'` and `'all'`. They are not raw event names. The category `'summary'` delivers the `apaevt_status_*` status events to your callback.
 
 `addMonitor(key, types)` / `removeMonitor(key, types)` are reference-counted —
 adding the same key merges types, removing unsubscribes a type only when its count

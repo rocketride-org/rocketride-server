@@ -329,7 +329,7 @@ A spec call addresses your own `@spec` rung: the server reuses your live control
 - `useExisting?: boolean` — attach to the control already live for this `project_id` whatever its configuration (the result's `reused` flag says it happened)
 - `args?: string[]` — extra command-line flags appended to the run's engine process (see the note below); not a data channel
 - `ttl?: number` — idle time-to-live in seconds (server default when omitted; `0` = no timeout)
-- `pipelineTraceLevel?: 'none' | 'metadata' | 'summary' | 'full'` — when set, captures every lane write and invoke call in the response under `_trace`
+- `pipelineTraceLevel?: 'none' | 'metadata' | 'summary' | 'full'` — when set, the run emits flow events (`apaevt_flow`) and records per-object traces, from lane writes to invoke calls; read them with a `'flow'` monitor subscription or the run-log trace calls (the `use()` result has no `_trace` field)
 - `name?: string` — display name for the task (shown in dashboards); derived from the filename when `filepath` is used
 - `env?: Record<string, string>` — per-call substitution values merged over the client's filtered `ROCKETRIDE_*` environment (per-call values are not filtered)
 - `appId?: string` — the app this pipeline is run for: its registry name `developerId.slug` (see "Running a pipeline for an app" below; in an app on the shell, the app's client adds it). Omit it outside an app

@@ -167,10 +167,12 @@ For push-style progress instead of polling, add a monitor subscription; events
 arrive at your [`on_event` callback](/clients/python/configuration#callbacks):
 
 ```python
-await client.add_monitor({'token': token}, ['apaevt_status_upload', 'apaevt_status_processing'])
+await client.add_monitor({'token': token}, ['summary'])
 # ... later:
-await client.remove_monitor({'token': token}, ['apaevt_status_upload', 'apaevt_status_processing'])
+await client.remove_monitor({'token': token}, ['summary'])
 ```
+
+`types` are event categories, matched case-insensitively: `'summary'`, `'flow'`, `'task'`, `'output'`, `'sse'`, `'detail'` and `'all'`. They are not raw event names. The category `'summary'` delivers the `apaevt_status_*` status events to your callback.
 
 `add_monitor(key, types)` / `remove_monitor(key, types)` are reference-counted —
 adding the same key merges types, removing unsubscribes a type only when its count
