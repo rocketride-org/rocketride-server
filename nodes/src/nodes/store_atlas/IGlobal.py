@@ -34,8 +34,14 @@ class IGlobal(StoreGlobalBase):
     # The connection string carries the user name and password.
     credential_fields = ('host',)
 
+    def _build_client(self, creds: Any) -> Any:
+        """Build the caller's one MongoClient from the node's connection string; the base closes it at the end."""
+        from .atlas import MongoClient
+
+        return MongoClient((self.config['host'] or '').strip())
+
     def _open_store(self, logical_type: str, config: Mapping, bag: Dict[str, Any], client: Any = None):
-        """Return the driver's Store, imported lazily so the validator path never loads the driver."""
+        """Return the driver's Store on the caller's client, imported lazily so the validator path never loads the driver."""
         from .atlas import Store
 
-        return Store(logical_type, config, bag)
+        return Store(logical_type, config, bag, client)
