@@ -243,7 +243,7 @@ class _RecordingSession(SqlSession):
         self.calls.append(('execute', sql, params, row_mode, max_rows))
         return {'rows': [{'v': Decimal('2.5')}], 'affected_rows': 0}
 
-    def read(self, sql):
+    def read(self, sql, max_rows=None):
         self.calls.append(('read', sql))
         return [{'n': 1}]
 

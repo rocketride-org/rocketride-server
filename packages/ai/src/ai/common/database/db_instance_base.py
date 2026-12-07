@@ -448,6 +448,7 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
                 },
                 'sql': {'type': 'string', 'description': 'The generated SQL SELECT statement that was executed.'},
                 'row_limit': {'type': 'integer', 'description': 'The row cap applied to this query.'},
+                'truncated': {'type': 'boolean', 'description': 'True if rows were cut at the row limit.'},
                 'valid': {'type': 'boolean', 'description': 'Whether a valid SQL query was generated.'},
                 'error': {'type': 'string', 'description': 'Error message if query generation or execution failed.'},
                 'answer': {
@@ -486,15 +487,16 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
 
         sql_query = sql_result['sql']
         try:
-            result = self._executeSQLQuery(sql_query)
+            # One row past the limit, and no more, tells a cut result; the query's own LIMIT may be larger
+            result = self._executeSQLQuery(sql_query, max_rows=limit + 1)
         except ResultOverflowError as e:
             # A result the door could not page (one row over its cap) is a failed query, in the gateway's words
             return {'valid': False, 'error': str(e), 'sql': sql_query, 'rows': []}
         if result is None:
             return {'valid': False, 'error': _QUERY_EXECUTION_FAILED, 'sql': sql_query, 'rows': []}
 
-        rows = [self._sanitize_row(row) for row in result]
-        return {'valid': True, 'rows': rows, 'sql': sql_query, 'row_limit': limit}
+        rows = [self._sanitize_row(row) for row in result[:limit]]
+        return {'valid': True, 'rows': rows, 'sql': sql_query, 'row_limit': limit, 'truncated': len(result) > limit}
 
     @tool_function(
         input_schema={
@@ -1101,7 +1103,7 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
 
         return result.answer
 
-    def _executeSQLQuery(self, query: str) -> list[dict] | None:
+    def _executeSQLQuery(self, query: str, max_rows: int | None = None) -> list[dict] | None:
         """Execute a generated SELECT on this pipe's session, read-only and time-limited, and return its rows.
 
         It never runs inside the caller's transaction: with one open on the pipe it is refused before anything is
@@ -1109,6 +1111,7 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
 
         Args:
             query: The generated SQL.
+            max_rows: Read no more than this many rows; None reads the whole result.
 
         Returns:
             One dict per row, or None when the database refused or failed the query.
@@ -1123,7 +1126,7 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
         try:
             # The pipe's session, refused under its lock while a transaction is open on it, read-only and
             # time-limited for this one statement
-            return self._sqlSession().read(query)
+            return self._sqlSession().read(query, max_rows=max_rows)
 
         except Exception as e:
             # Not only SQLAlchemyError: the clickhouse+native:// connector raises its own DatabaseException,

@@ -383,14 +383,16 @@ class SqlSession(ABC):
         """
 
     @abstractmethod
-    def read(self, sql: str) -> List[dict]:
+    def read(self, sql: str, max_rows: Optional[int] = None) -> List[dict]:
         """Run a generated SELECT read-only and time-limited, outside any transaction.
 
         Args:
             sql: The generated statement.
+            max_rows: Read no more than this many rows (the caller asks for one past its limit to tell a cut
+                result); None reads the whole result.
 
         Returns:
-            One dict per row.
+            One dict per row, at most ``max_rows``.
 
         Raises:
             GeneratedQueryInTransactionError: A transaction is open on this pipe; nothing is sent.
@@ -575,10 +577,11 @@ class EngineSqlSession(SqlSession):
         """Run one raw statement on the pipe's connection (``PipeConnection.execute``)."""
         return self.pipe_connection.execute(sql, params, row_mode, max_rows)
 
-    def read(self, sql: str) -> List[dict]:
+    def read(self, sql: str, max_rows: Optional[int] = None) -> List[dict]:
         """Run a generated SELECT on the pipe's connection, read-only and time-limited (``read_only_connection``).
 
-        Refused under the connection's lock while a transaction is open on it (``PipeConnection.generated``).
+        Refused under the connection's lock while a transaction is open on it (``PipeConnection.generated``). With
+        ``max_rows`` no more rows than that are taken from the result (``fetchmany``) before it is closed.
         """
         # Step 1: the pipe's connection, refused under its lock while a transaction is open on it, made
         # read-only and time-limited for this one statement
@@ -587,8 +590,9 @@ class EngineSqlSession(SqlSession):
             # Sent as written, never through text(), which reads a :name inside a literal as a bind; on
             # ClickHouse through the path that carries the block's readonly and time-limit settings
             result = exec_as_written(read_only, sql)
-            rows = result.fetchall()
+            rows = result.fetchall() if max_rows is None else result.fetchmany(max_rows)
             column_names = result.keys()
+            result.close()
             return [dict(zip(column_names, row)) for row in rows]
 
     def explain(self, sql: str) -> Tuple[bool, str]:

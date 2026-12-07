@@ -392,8 +392,11 @@ class DoorSqlSession(SqlSession):
             result = self._door.execute(sql, params, row_mode=row_mode, max_rows=max_rows, timeout=EXECUTE_TIMEOUT)
         return {'rows': list(result.get('rows') or []), 'affected_rows': int(result.get('affected_rows') or 0)}
 
-    def read(self, sql: str) -> List[dict]:
-        """Run a generated SELECT read-only and time-limited, and return its WHOLE result; refused in a transaction.
+    def read(self, sql: str, max_rows: Optional[int] = None) -> List[dict]:
+        """Run a generated SELECT read-only and time-limited, and return its result; refused in a transaction.
+
+        With ``max_rows`` the cursor is read no further than that many rows (its pages no larger), then closed;
+        with None the result is read whole.
 
         Read through the door's cursor: one statement and one snapshot, in a read-only transaction, fetched in
         pages of at most 25,000 rows and 64 MiB each with no cap on their sum, so the result is whole, as the
@@ -418,12 +421,19 @@ class DoorSqlSession(SqlSession):
             if self._door.in_transaction:
                 raise GeneratedQueryInTransactionError(GENERATED_QUERY_IN_TRANSACTION)
             rows: List[dict] = []
+            page_rows = (
+                DEFAULT_MAX_EXECUTE_ROWS if max_rows is None else max(1, min(max_rows, DEFAULT_MAX_EXECUTE_ROWS))
+            )
             with door_errors(overflow_failure=True):
                 with self._door.cursor(
-                    sql, None, generated=True, timeout=READ_QUERY_TIMEOUT, page_rows=DEFAULT_MAX_EXECUTE_ROWS
+                    sql, None, generated=True, timeout=READ_QUERY_TIMEOUT, page_rows=page_rows
                 ) as pages:
                     for page in pages:
                         rows.extend(page)
+                        if max_rows is not None and len(rows) >= max_rows:
+                            # Enough to answer (and to tell a cut result): the cursor closes with the block
+                            del rows[max_rows:]
+                            break
         return rows
 
     def explain(self, sql: str) -> Tuple[bool, str]:

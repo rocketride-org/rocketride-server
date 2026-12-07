@@ -493,6 +493,26 @@ def test_execute_sends_the_statement_its_values_and_the_caps():
     ]
 
 
+def test_a_capped_read_stops_paging_at_its_rows_and_closes_the_cursor():
+    # get_data asks for one row past its limit (D60): the door's cursor is read no further, in pages no larger
+    taken = []
+
+    class Counted(Pages):
+        def __iter__(self):
+            for page in self._pages:
+                taken.append(len(page))
+                yield page
+
+    pages = Counted([[{'n': n} for n in range(3)] for _ in range(5)])
+    recording = RecordingDoor(cursor=pages)
+    session = DoorSqlSession(recording, name='@org')
+
+    rows = session.read('SELECT n FROM t', max_rows=7)
+
+    assert len(rows) == 7 and taken == [3, 3, 3] and pages.closed
+    assert recording.calls[0][2]['page_rows'] == 7
+
+
 def test_a_generated_query_is_marked_generated_and_refused_while_a_transaction_is_open():
     """The read and the explain carry generated=True; with the door's begin recorded nothing is sent at all."""
     recording = RecordingDoor(cursor=[[{'n': 1}]], explain={'valid': False, 'error': 'no such column: x'})
