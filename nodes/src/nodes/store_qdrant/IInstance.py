@@ -24,7 +24,6 @@
 # ------------------------------------------------------------------------------
 # This class controls the data for each thread of the task
 # ------------------------------------------------------------------------------
-import threading
 
 from rocketlib import Entry
 
@@ -102,54 +101,37 @@ class IInstance(StoreInstanceBase):
             Exception: The control is not begun; the fetch was refused (its ``.code`` says why);
                 the request's collection is not one the connection lists.
         """
-        store = self.binding.get(STORE)
-        if store is not None:
-            return store
-
-        # One build per request, even when two tool calls of it arrive together. The lock holds no
-        # credential and lives with the instance, which is per binding
-        with self.__dict__.setdefault('_build_lock', threading.Lock()):
-            store = self.binding.get(STORE)
-            if store is None:
-                store = self._open_request_store()
-        return store
-
-    def _open_request_store(self) -> DocumentStoreBase:
-        """
-        Fetch the credential, refuse an unlisted collection, and keep the request's client and store.
-
-        Returns:
-            The request's store.
-        """
         # Step 1: the control must be begun: its facts cache is the one thing it keeps
         facts_cache = self.IGlobal.facts
         if facts_cache is None:
             raise Exception(NO_CONTROL)
 
-        # Step 2: the credential, inside the request (the engine's memo makes a repeat in this binding free)
+        # Step 2: the credential, inside the request. The engine's memo makes every call after the first in
+        # this binding free, so a store that is already kept costs nothing here. It runs outside keep_once,
+        # whose build holds the binding's lock and must do no I/O on the binding
         creds = self.server.credentials(CREDENTIAL_TYPE, scopes=CREDENTIAL_SCOPES)
 
-        # Step 3: the request's collection must be one the connection lists, before anything is sent
+        # Step 3: the request's collection must be one the connection lists, before anything is built or sent
         settings = self.settings
         collection = settings['collection']
         refuse_unlisted(collection, creds.targets)
 
-        # Step 4: the vendor client, as before the proxy, kept only in the binding's store (the engine
-        # closes it after endInstance). The driver is imported here so the validator never loads it
+        # Step 4: the vendor client, as before the proxy, kept only in the binding's store (the engine closes
+        # it after endInstance). keep_once builds it once even when two tool calls of the request race. The
+        # driver is imported here so the validator never loads it
         from .qdrant import QdrantClient, Store
 
-        client = QdrantClient(**client_options(creds.fields))
-        self.binding.keep(CLIENT, client)
+        client = self.binding.keep_once(CLIENT, lambda: QdrantClient(**client_options(creds.fields)))
 
-        # Step 5: the collection's facts, keyed by the connection's opaque id and the collection. With no
-        # id the cache is skipped: anything else to key it on (the URL, the host) is coarser, so two
-        # connection rows could share an entry. Served only after step 3 passed for this request's targets
+        # Step 5: the collection's facts, keyed by the connection's opaque id and the collection. With no id
+        # the cache is skipped: anything else to key it on (the URL, the host) is coarser, so two connection
+        # rows could share an entry. Served only after step 3 passed for this request's targets. The version
+        # check (I/O) runs here, outside any build
         key = facts_key(getattr(creds, 'connection', None), collection)
         facts = facts_cache.view(key) if key is not None else None
         if key is not None and facts_cache.claim_version_check(key[0]):
             warn_if_incompatible(client)
 
-        # Step 6: the store on the request's client, kept beside it
-        store = Store(self.IGlobal.config.node.provider, settings, self.IEndpoint.endpoint.bag, client, facts)
-        self.binding.keep(STORE, store)
-        return store
+        # Step 6: the store on the request's client, kept beside it (construction only, under the lock)
+        provider, bag = self.IGlobal.config.node.provider, self.IEndpoint.endpoint.bag
+        return self.binding.keep_once(STORE, lambda: Store(provider, settings, bag, client, facts))

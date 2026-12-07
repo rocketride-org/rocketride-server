@@ -493,7 +493,7 @@ def _bound_instance():
     from ai.modules.task.credential_testing import FakeCredentials
 
     inst = inst_mod.IInstance.__new__(inst_mod.IInstance)
-    binding = FakeBinding(inst)
+    binding = FakeBinding.attach(inst)
     fake = FakeCredentials({'oura': {'token': 'tok-1'}})
     return inst, binding, fake
 
@@ -533,7 +533,7 @@ def test_a_refused_fetch_fails_the_tool_call_with_its_code():
     from ai.modules.task.credential_testing import FakeCredentials
 
     inst = inst_mod.IInstance.__new__(inst_mod.IInstance)
-    FakeBinding(inst)
+    FakeBinding.attach(inst)
     with FakeCredentials(refusals={'oura': 'keyring_unavailable'}):
         with pytest.raises(Exception) as refused:
             inst.personal_info({})

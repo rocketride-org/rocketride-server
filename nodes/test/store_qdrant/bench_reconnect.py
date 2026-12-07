@@ -159,7 +159,7 @@ def _node_request_factory(connection: str):
         instance.IGlobal = iglobal
         instance.IEndpoint = types.SimpleNamespace(endpoint=types.SimpleNamespace(bag={}))
         instance._settings = dict(settings)
-        binding = FakeBinding(instance)
+        binding = FakeBinding.attach(instance)
         with fake:
             _work(instance._store())
         binding.end()

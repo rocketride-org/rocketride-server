@@ -351,10 +351,15 @@ UNSUPPORTED_STATEMENTS = {'Match': 'match statements; use if/elif', 'TryStar': '
 #: The credential fetch's names on a node's server object (credential call design §7.2).
 CREDENTIAL_CALLS = frozenset({'credentials', 'credentials_async'})
 
-#: The nodes whose IEndpoint may fetch a credential and hold it for the listener's life: the owner
-#: exception (credential call design §4.4, Q2 with Rod), named here and nowhere else. The C++ nodes
-#: (objstore, azure, msservices) are held to their instances and beginEndpoint by CPP_* below.
-ENDPOINT_CREDENTIAL_NODES = frozenset({'telegram', 'discord'})
+#: The nodes whose IEndpoint may fetch a credential and hold it for the listener's life, each with why.
+#: This rests on a question Rod has not answered yet (design §4.4, Q2: may a listener hold its owner's
+#: credential in the endpoint for the listener's life?). His answer changes this one dict and nothing else:
+#: an entry removed is a listener that must re-fetch per update instead. The C++ nodes (objstore, azure,
+#: msservices) are held to their instances and beginEndpoint by CPP_* below.
+ENDPOINT_CREDENTIAL_NODES = {
+    'telegram': "a long poll or a registered webhook runs in the endpoint for the listener's life, with no request per update",
+    'discord': "the gateway connection is one websocket held open by the endpoint for the listener's life",
+}
 
 #: A node's C++ sources, which the credential-scope rule reads line by line.
 CPP_SUFFIXES = ('.cpp', '.cc', '.cxx', '.hpp', '.hxx', '.h')

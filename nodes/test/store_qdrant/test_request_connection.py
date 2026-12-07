@@ -341,7 +341,7 @@ def _bound_instance(collection='docs', connection='conn-1', targets=('docs',)):
     instance.IGlobal = iglobal
     instance.IEndpoint = types.SimpleNamespace(endpoint=types.SimpleNamespace(bag={}))
     instance._settings = {'collection': collection, 'score': 0.5}
-    binding = FakeBinding(instance)
+    binding = FakeBinding.attach(instance)
     fake = FakeCredentials(
         {'qdrant': {'url': 'http://127.0.0.1:9', 'apikey': 'key-1'}},
         targets={'qdrant': list(targets)},
@@ -411,7 +411,7 @@ def test_a_refused_fetch_fails_the_request_with_its_code_and_builds_nothing():
     from ai.modules.task.credential_testing import FakeCredentials
 
     instance, _, _, driver = _bound_instance()
-    FakeBinding(instance)
+    FakeBinding.attach(instance)
     with FakeCredentials(refusals={'qdrant': 'keyring_unavailable'}), patch.object(driver, 'QdrantClient') as cls:
         with pytest.raises(Exception) as refused:
             instance._store()

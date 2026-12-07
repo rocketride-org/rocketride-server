@@ -42,7 +42,6 @@ closes it when the request ends.
 
 from __future__ import annotations
 
-import threading
 from datetime import datetime, timezone
 from urllib.parse import quote
 
@@ -166,19 +165,11 @@ class IInstance(IInstanceBase):
         Raises:
             Exception: The fetch was refused (its ``.code`` says why), or the connection holds no token.
         """
-        client = self.binding.get(CLIENT)
-        if client is not None:
-            return client
-
-        # One build per request, even when two tool calls of it arrive together. The lock holds no
-        # credential and lives with the instance, which is per binding
-        with self.__dict__.setdefault('_build_lock', threading.Lock()):
-            client = self.binding.get(CLIENT)
-            if client is None:
-                creds = self.server.credentials(CREDENTIAL_TYPE)
-                client = build_client(creds.fields)
-                self.binding.keep(CLIENT, client)
-        return client
+        # The fetch runs outside keep_once (whose build holds the binding's lock and must do no I/O on the
+        # binding); the engine's memo makes every fetch after the first in this binding free
+        creds = self.server.credentials(CREDENTIAL_TYPE)
+        # keep_once builds the client once even when two tool calls of the request race
+        return self.binding.keep_once(CLIENT, lambda: build_client(creds.fields))
 
     def _fetch_range(self, collection: str, args: dict, *, default_days: int = 7) -> dict:
         """Fetch a date-filtered collection and return a compact result envelope."""
