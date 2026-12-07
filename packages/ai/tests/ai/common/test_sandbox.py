@@ -23,7 +23,6 @@ import pytest
 
 from ai.common.sandbox import (
     _DEFAULT_ALLOWED_MODULES,
-    _WITHHELD_MEMBERS,
     _ModuleViews,
     _script_getattr,
     execute_sandboxed,
@@ -251,7 +250,7 @@ def test_hosted_alone_keeps_extra_modules(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# A default module comes as a view: no path through it leaves the allowlist
+# A default module comes as a view: no module outside the allowlist, no withheld member
 # ---------------------------------------------------------------------------
 
 _UNSAFE_BUILTINS = tuple(
@@ -272,62 +271,120 @@ _UNSAFE_BUILTINS = tuple(
         'input',
     )
 )
-_WITHHELD = sorted((module, member) for module, members in _WITHHELD_MEMBERS.items() for member in members)
+
+# Written out rather than read from sandbox.py, so that dropping one there fails here.
+_WITHHELD = [
+    ('base64', 'main'),
+    ('calendar', 'LocaleHTMLCalendar'),
+    ('calendar', 'LocaleTextCalendar'),
+    ('calendar', 'c'),
+    ('calendar', 'different_locale'),
+    ('calendar', 'main'),
+    ('calendar', 'mdays'),
+    ('calendar', 'setfirstweekday'),
+    ('collections', 'UserDict'),
+    ('csv', 'field_size_limit'),
+    ('csv', 'register_dialect'),
+    ('csv', 'unregister_dialect'),
+    ('decimal', 'DefaultContext'),
+    ('enum', 'global_enum'),
+    ('functools', 'singledispatch'),
+    ('functools', 'singledispatchmethod'),
+    ('functools', 'update_wrapper'),
+    ('functools', 'wraps'),
+    ('operator', 'attrgetter'),
+    ('operator', 'methodcaller'),
+    ('string', 'Formatter'),
+    ('time', 'clock_settime'),
+    ('time', 'clock_settime_ns'),
+    ('time', 'tzset'),
+    ('typing', 'get_type_hints'),
+]
 
 
-def _foreign_modules(module_name):
-    """Public members of the real module that are modules outside the default list."""
+def _real_member(module_name, member):
     module = importlib.import_module(module_name)
-    return sorted(
-        name
-        for name, value in vars(module).items()
+    if not hasattr(module, member):
+        pytest.skip(f'{module_name}.{member} does not exist on this platform')
+    return getattr(module, member)
+
+
+def _foreign_modules():
+    """(module, name) for each public member of a real default module that is a module outside the list."""
+    return [
+        (module_name, name)
+        for module_name in sorted(_DEFAULT_ALLOWED_MODULES)
+        for name, value in sorted(vars(importlib.import_module(module_name)).items())
         if not name.startswith('_')
         and isinstance(value, types.ModuleType)
         and value.__name__.split('.')[0] not in _DEFAULT_ALLOWED_MODULES
-    )
+    ]
 
 
 def test_some_default_module_holds_a_foreign_module():
-    # Keeps the next test from passing on an empty list.
-    assert any(_foreign_modules(name) for name in _DEFAULT_ALLOWED_MODULES)
+    # pytest skips an empty parameter list instead of failing; this keeps the next test from going empty.
+    assert _foreign_modules()
 
 
-@pytest.mark.parametrize('module_name', sorted(_DEFAULT_ALLOWED_MODULES))
-def test_a_default_module_hands_out_no_foreign_module(module_name):
-    for name in _foreign_modules(module_name):
-        imported = execute_sandboxed(f'from {module_name} import {name}')
-        assert imported['exit_code'] == 1 and 'ImportError' in imported['stderr'], name
-        read = execute_sandboxed(f'import {module_name}\nresult = hasattr({module_name}, {name!r})')
-        assert read['result'] is False, name
+@pytest.mark.parametrize('module_name, name', _foreign_modules())
+def test_a_default_module_hands_out_no_foreign_module(module_name, name):
+    imported = execute_sandboxed(f'from {module_name} import {name}')
+    assert imported['exit_code'] == 1 and 'not available in the sandbox' in imported['stderr']
+    read = execute_sandboxed(f'import {module_name}\nresult = hasattr({module_name}, {name!r})')
+    assert read['result'] is False
 
 
 @pytest.mark.parametrize('module_name, member', _WITHHELD)
 def test_a_withheld_member_is_not_offered(module_name, member):
+    _real_member(module_name, member)
     imported = execute_sandboxed(f'from {module_name} import {member}')
-    assert imported['exit_code'] == 1 and 'ImportError' in imported['stderr']
-    read = execute_sandboxed(f'import {module_name}\nresult = hasattr({module_name}, {member!r})')
-    assert read['result'] is False
+    assert imported['exit_code'] == 1 and 'not available in the sandbox' in imported['stderr']
+    read = execute_sandboxed(f'import {module_name}\nvalue = {module_name}.{member}')
+    assert read['exit_code'] == 1 and 'not available in the sandbox' in read['stderr']
+
+
+@pytest.mark.parametrize('module_name, member', _WITHHELD)
+def test_the_guard_refuses_a_withheld_member_on_any_object(module_name, member):
+    holder = types.SimpleNamespace(member=_real_member(module_name, member))
+    getattr_ = _script_getattr(_ModuleViews(set(_DEFAULT_ALLOWED_MODULES)))
+    with pytest.raises(AttributeError, match='not available in the sandbox'):
+        getattr_(holder, 'member')
 
 
 @pytest.mark.parametrize('code', ['import json.tool', 'from json import tool'])
-def test_a_withheld_submodule_is_not_importable(code):
+def test_a_withheld_submodule_is_not_importable_even_when_loaded(code):
+    importlib.import_module('json.tool')
     out = execute_sandboxed(code)
-    assert out['exit_code'] == 1
-    assert "'json.tool' is not allowed" in out['stderr']
+    assert out['exit_code'] == 1 and "'json.tool' is not allowed" in out['stderr']
+    assert execute_sandboxed("import json\nresult = hasattr(json, 'tool')")['result'] is False
+
+
+@pytest.mark.parametrize('module_name', ['copy', 'dataclasses'])
+def test_a_module_off_the_default_list_needs_the_pipeline(module_name):
+    refused = execute_sandboxed(f'import {module_name}')
+    assert refused['exit_code'] == 1 and 'is not allowed' in refused['stderr']
+    allowed = execute_sandboxed(f'import {module_name}', allowed_modules={module_name})
+    assert allowed['exit_code'] == 0, allowed['stderr']
+
+
+def test_a_relative_import_is_refused():
+    out = execute_sandboxed('from . import json')
+    assert out['exit_code'] == 1 and 'Relative imports are not allowed' in out['stderr']
 
 
 @pytest.mark.filterwarnings('ignore::DeprecationWarning')
 def test_two_steps_through_the_guard_reach_nothing_outside_the_list():
     views = _ModuleViews(set(_DEFAULT_ALLOWED_MODULES))
     getattr_ = _script_getattr(views)
-    withheld = [getattr(importlib.import_module(module), member) for module, member in _WITHHELD]
+    modules = [importlib.import_module(module_name) for module_name, _ in _WITHHELD]
+    withheld = [getattr(module, member) for module, (_, member) in zip(modules, _WITHHELD) if hasattr(module, member)]
     todo = [(views.give(importlib.import_module(name), refresh=True), 0) for name in sorted(_DEFAULT_ALLOWED_MODULES)]
-    seen = set()
+    seen = {}  # id -> object, kept alive so an id is not reused while the walk runs
     while todo:
         obj, depth = todo.pop()
         if id(obj) in seen:
             continue
-        seen.add(id(obj))
+        seen[id(obj)] = obj
         if isinstance(obj, types.ModuleType):
             assert views.is_view(obj), obj.__name__
             assert obj.__name__.split('.')[0] in _DEFAULT_ALLOWED_MODULES
@@ -352,10 +409,10 @@ def test_an_extra_module_keeps_its_own_modules():
 
 def test_everyday_code_keeps_working():
     code = """
-import collections, dataclasses, datetime, enum, functools, json, math, operator, re, statistics
+import collections, datetime, enum, functools, json, math, operator, re, statistics
 from typing import List
 
-Point = dataclasses.make_dataclass('Point', ['x', 'y'])
+Point = collections.namedtuple('Point', ['x', 'y'])
 
 
 class Color(enum.Enum):
@@ -368,7 +425,7 @@ def total(values: List[int]) -> int:
 
 result = {
     'json': json.dumps({'a': 1}),
-    'point': dataclasses.asdict(Point(1, 2)),
+    'point': {'x': Point(1, 2).x, 'y': Point(1, 2).y},
     'color': Color.RED.name,
     'total': total([1, 2, 3]),
     'top': collections.Counter('abca').most_common(1)[0][0],

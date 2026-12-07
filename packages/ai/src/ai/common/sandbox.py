@@ -34,9 +34,9 @@ Runs agent-supplied code via RestrictedPython inside a controlled namespace with
 
 3. **Allowlist-only ``__import__``** — a gated ``__import__`` is injected that
    only permits modules explicitly listed in ``allowed_modules``.  Everything
-   else raises ``ImportError``.  A default module comes as a view of its public
-   members (``_ModuleViews``), so no path through it leads to a module outside
-   the allowlist.
+   else raises ``ImportError``.  A default module comes as a view
+   (``_ModuleViews``): its public members, without withheld members and
+   without modules outside the allowlist.
 
 4. **stdout capture** via a ``StringIO``-backed ``print()`` override.
 
@@ -53,7 +53,7 @@ import threading
 import traceback
 import types
 import warnings
-from typing import Any, Dict, Set
+from typing import Any, Callable, Dict, Set
 
 from RestrictedPython import compile_restricted, safe_builtins, PrintCollector
 from RestrictedPython.Eval import default_guarded_getiter
@@ -70,6 +70,8 @@ _MAX_OUTPUT = 51200  # 50 KB
 
 # ── Default allowed modules ─────────────────────────────────────────────────
 # Safe, pure-computation modules with no filesystem, network, or OS access.
+# Not copy or dataclasses: both act on a script's own classes in ways the
+# guards do not see.
 _DEFAULT_ALLOWED_MODULES = frozenset(
     {
         'math',
@@ -87,8 +89,6 @@ _DEFAULT_ALLOWED_MODULES = frozenset(
         'itertools',
         'functools',
         'operator',
-        'copy',
-        'dataclasses',
         'enum',
         'typing',
         'datetime',
@@ -164,27 +164,32 @@ def _guarded_getitem(obj: Any, key: Any) -> Any:
     return obj[key]
 
 
-# Members of default modules a script does not get, under any name. Each one
-# gets past the attribute guard: it reads or writes attributes by a name the
-# caller passes, evaluates a string as code, writes into another module, or is
-# a command-line entry point that reads sys.argv and files.
-_WITHHELD_MEMBERS: Dict[str, frozenset] = {
+# Members of default modules a script does not get, under any name: each one
+# gets past the guards, changes state the whole process shares, or reads
+# sys.argv and files.
+_WITHHELD_MEMBERS: Dict[str, frozenset[str]] = {
     'base64': frozenset({'main'}),
-    'calendar': frozenset({'main'}),
+    'calendar': frozenset(
+        {'main', 'c', 'mdays', 'setfirstweekday', 'different_locale', 'LocaleTextCalendar', 'LocaleHTMLCalendar'}
+    ),
+    'collections': frozenset({'UserDict'}),
+    'csv': frozenset({'register_dialect', 'unregister_dialect', 'field_size_limit'}),
+    'decimal': frozenset({'DefaultContext'}),
     'enum': frozenset({'global_enum'}),
     'functools': frozenset({'singledispatch', 'singledispatchmethod', 'update_wrapper', 'wraps'}),
     'operator': frozenset({'attrgetter', 'methodcaller'}),
     'string': frozenset({'Formatter'}),
+    'time': frozenset({'tzset', 'clock_settime', 'clock_settime_ns'}),
     'typing': frozenset({'get_type_hints'}),
 }
 _WITHHELD_SUBMODULES = frozenset({'json.tool'})
 
 
-def _withheld_objects() -> tuple:
+def _withheld_objects() -> tuple[Any, ...]:
     found = []
     for module_name, members in _WITHHELD_MEMBERS.items():
         module = importlib.import_module(module_name)
-        found.extend(getattr(module, member) for member in sorted(members) if hasattr(module, member))
+        found.extend(getattr(module, member) for member in members if hasattr(module, member))
     return tuple(found)
 
 
@@ -203,10 +208,10 @@ class _ModuleViews:
     What one run's imports hand the script.
 
     A default module comes as a view: a new module holding its public members,
-    minus the withheld ones and minus every module outside the allowlist, so
-    neither ``<module>.<name>`` nor ``from <module> import <name>`` reaches
-    one. An extra module the pipeline allowed comes as it is: its owner chose
-    to give the script that module's full reach.
+    minus the withheld ones and minus every module outside the allowlist; both
+    ``<module>.<name>`` and ``from <module> import <name>`` read the view. An
+    extra module the pipeline allowed comes as it is: its owner chose to give
+    the script that module's full reach.
     """
 
     def __init__(self, allowlist: Set[str]) -> None:
@@ -216,6 +221,9 @@ class _ModuleViews:
 
     def allows(self, name: Any) -> bool:
         return isinstance(name, str) and name.split('.')[0] in self._allowlist and not _is_withheld_submodule(name)
+
+    def is_extra(self, name: Any) -> bool:
+        return self.allows(name) and name.split('.')[0] not in _DEFAULT_ALLOWED_MODULES
 
     def is_view(self, obj: Any) -> bool:
         return id(obj) in self._view_ids
@@ -244,20 +252,25 @@ class _ModuleViews:
         return view
 
 
-def _script_getattr(views: _ModuleViews) -> Any:
+def _script_getattr(views: _ModuleViews) -> Callable[..., Any]:
     """
     RestrictedPython's ``safer_getattr`` that never returns a withheld member.
 
-    A module it returns goes through *views*, unless it was read off an extra
-    module the pipeline allowed (``os.path`` is ``ntpath``, not ``os``).
+    A name a view lacks is an error, not ``None``. A module it returns goes
+    through *views*, unless it was read off an extra module the pipeline
+    allowed (``os.path`` is ``posixpath`` or ``ntpath``, not part of ``os``).
+    The identity check is a second line behind the views: it catches a
+    withheld member held by any other object.
     """
 
     def getattr_(obj: Any, name: str, default: Any = None) -> Any:
+        if views.is_view(obj) and isinstance(name, str) and not name.startswith('_') and name not in vars(obj):
+            raise AttributeError(f"'{obj.__name__}.{name}' is not available in the sandbox")
         value = safer_getattr(obj, name, default)
         if id(value) in _WITHHELD_IDS:
             raise AttributeError(f"'{name}' is not available in the sandbox")
-        extra_module = isinstance(obj, types.ModuleType) and not views.is_view(obj)
-        if isinstance(value, types.ModuleType) and not extra_module:
+        from_extra = isinstance(obj, types.ModuleType) and views.is_extra(getattr(obj, '__name__', None))
+        if isinstance(value, types.ModuleType) and not from_extra:
             return views.give(value)
         return value
 
@@ -346,9 +359,11 @@ def execute_sandboxed(
         name: str, globals_: Any = None, locals_: Any = None, fromlist: Any = (), level: int = 0
     ) -> Any:
         top_level = name.split('.')[0]
+        if level:
+            raise ImportError('Relative imports are not allowed in the sandbox')
         # `from json import tool` loads json.tool through the fromlist, so check those names too.
         wanted = [name] + [f'{name}.{item}' for item in (fromlist or ())]
-        blocked = name if top_level not in allowlist else next((w for w in wanted if _is_withheld_submodule(w)), None)
+        blocked = next((w for w in wanted if not views.allows(w)), None)
         if blocked:
             where = ' on RocketRide Cloud' if shared_host else ''
             raise ImportError(
@@ -365,12 +380,13 @@ def execute_sandboxed(
                 raise
         if top_level not in _DEFAULT_ALLOWED_MODULES:
             return module
-        parts = name.split('.')
-        for depth in range(1, len(parts) + 1):
-            loaded = sys.modules.get('.'.join(parts[:depth]))
-            if loaded is not None:
-                views.give(loaded, refresh=True)
-        return views.give(module, refresh=True)
+        view = views.give(module, refresh=True)
+        # A name the view lacks fails here: CPython's own fallback for a
+        # missing name would read the real submodule from sys.modules.
+        for item in fromlist or ():
+            if item != '*' and item not in vars(view):
+                raise ImportError(f"'{name}.{item}' is not available in the sandbox")
+        return view
 
     sandbox_builtins['__import__'] = restricted_import
 
