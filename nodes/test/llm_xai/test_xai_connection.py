@@ -33,16 +33,6 @@ _CONFIG = {'model': 'grok-4-1-fast-reasoning'}
 _KEY = 'xai-test-connection-key'  # gitleaks:allow
 
 
-class _Client:
-    """The SDK client a recorded ``ChatXAI`` holds: records its close."""
-
-    def __init__(self):
-        self.closed = False
-
-    def close(self):
-        self.closed = True
-
-
 class _ChatXAI:
     """Stand-in for LangChain's ``ChatXAI``: records what it was built with."""
 
@@ -50,7 +40,6 @@ class _ChatXAI:
 
     def __init__(self, **kwargs):
         self.kwargs = kwargs
-        self.root_client = _Client()
         _ChatXAI.built.append(self)
 
 
@@ -76,7 +65,7 @@ def test_the_key_is_fetched_once_reaches_the_client_and_the_client_is_closed_at_
 
     assert server.fetches == [(_TYPE, ())], 'one fetch, in beginGlobal'
     assert llm.kwargs['api_key'] == _KEY
-    assert llm.root_client.closed, 'endGlobal closed the client'
+    assert llm.kwargs['http_client'].is_closed, 'endGlobal closed the client'
 
 
 def test_a_refused_fetch_fails_begin_global(monkeypatch):
