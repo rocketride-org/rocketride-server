@@ -648,3 +648,117 @@ async def test_a_data_event_holding_a_handed_out_credential_is_delivered_unalter
         credential_scrub.release_control(control.key)
 
     assert HANDED_OUT in _everything_sent(task_events, ops)
+
+
+#: Another holder's credential on the same shared engine
+OTHER_HOLDERS = 'pw-OTHER-holders-secret-987654'
+
+
+@pytest.mark.asyncio
+async def test_a_trees_event_is_masked_with_its_owners_values_only_never_another_holders(catalog, engines):
+    """Security review N1: A's candidate string echoed in its own tree's event must not read *** when it is B's secret.
+
+    A pipe-tagged event goes to its tree's owner alone, so only the owner's values mask it; masked with every
+    holder's, it would be a lockout-free test of guesses against B's passwords.
+    """
+    from ai.modules.task import credential_scrub
+
+    ts = _server()
+    a, b = await _two_holders(ts, shared=True)
+    task_events, ops = _capture(ts)
+    _unlogged(a.task)
+    ts.trace_owners.claim(a.task.trace_ref(7), a.key, 11)
+    credential_scrub.register_values(a.key, 'cid-a', [HANDED_OUT])
+    credential_scrub.register_values(b.key, 'cid-b', [OTHER_HOLDERS])
+    try:
+        await a.task.on_event(
+            {'event': 'apaevt_status_error', 'body': {'traceId': 7, 'message': f'{OTHER_HOLDERS} / {HANDED_OUT}'}}
+        )
+        to_a = '\n'.join(repr(call) for call in task_events.await_args_list if call.kwargs.get('key') == a.key)
+        assert to_a, 'the tree event reached its owner'
+        assert OTHER_HOLDERS in to_a, "B's value is never tried against A's text"
+        assert HANDED_OUT not in to_a and '***' in to_a
+
+        # An engine-level line of the shared engine goes to the operations stream, masked with every holder's values
+        task_events.reset_mock()
+        ops.reset_mock()
+        await a.task.on_event({'event': 'apaevt_status_error', 'body': {'message': f'{OTHER_HOLDERS} / {HANDED_OUT}'}})
+        sent = _everything_sent(task_events, ops)
+        assert ops.await_count >= 1 and OTHER_HOLDERS not in sent and HANDED_OUT not in sent
+    finally:
+        credential_scrub.release_control(a.key)
+        credential_scrub.release_control(b.key)
+
+
+@pytest.mark.asyncio
+async def test_a_released_controls_values_mask_its_engines_last_lines_until_the_engine_ends(catalog, engines):
+    """Security review N2: the exit message of an engine the control let go of still masks its values, until the end."""
+    from ai.modules.task import credential_scrub
+    from ai.modules.task.types import EngineState
+
+    ts = _server()
+    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'local_tool', 'config': {}}))
+    engine = control.task
+    _capture(ts)
+    _unlogged(engine)
+    engine._update_completion_status = MagicMock()
+    engine._close_run_log = MagicMock()
+    engine._stop_reason = None
+    credential_scrub.register_values(control.key, 'cid-1', [HANDED_OUT])
+
+    # The control ends while its engine stops: its values stay, and still mask that engine's lines
+    engine.state = EngineState.STOPPING
+    ts._unregister_control(control)
+    assert credential_scrub.held_count(control.key) > 0
+    await engine.on_event({'event': 'apaevt_exit', 'body': {'exitCode': 1, 'message': f'auth {HANDED_OUT}'}})
+    assert engine._status.exitMessage == 'auth ***'
+
+    # The engine's end is the last of its output: the ended control's values go
+    engine.finish_lingering(control.key)
+    assert credential_scrub.held_count(control.key) == 0
+
+
+@pytest.mark.asyncio
+async def test_a_released_hold_on_a_stopped_engine_drops_the_ended_controls_values_at_once(catalog, engines):
+    from ai.modules.task import credential_scrub
+    from ai.modules.task.types import EngineState
+
+    ts = _server()
+    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'local_tool', 'config': {}}))
+    credential_scrub.register_values(control.key, 'cid-1', [HANDED_OUT])
+    control.task.state = EngineState.STOPPED
+
+    ts._unregister_control(control)
+
+    assert credential_scrub.held_count(control.key) == 0
+
+
+@pytest.mark.asyncio
+async def test_a_running_engine_keeps_an_ended_controls_values_until_its_iglobals_release_is_answered(
+    catalog, engines, monkeypatch
+):
+    """The IGlobals' teardown may print the control's credentials: they mask until the release is answered."""
+    from ai.modules.task import credential_scrub
+    from ai.modules.task.types import EngineState
+
+    ts = _server()
+    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'local_tool', 'config': {}}))
+    engine = control.task
+    engine.state = EngineState.RUNNING
+    answered = asyncio.Event()
+
+    async def release_globals(global_key):
+        await answered.wait()
+        return True
+
+    monkeypatch.setattr(engine, 'release_globals', release_globals)
+    credential_scrub.register_values(control.key, 'cid-1', [HANDED_OUT])
+
+    ts._unregister_control(control)
+    await asyncio.sleep(0)
+    assert credential_scrub.held_count(control.key) > 0, 'kept while the release is out'
+
+    answered.set()
+    for _ in range(3):
+        await asyncio.sleep(0)
+    assert credential_scrub.held_count(control.key) == 0

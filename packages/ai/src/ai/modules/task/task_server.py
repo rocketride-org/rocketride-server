@@ -3097,20 +3097,30 @@ class TaskServer(DAPBase):
             global_key: The key it drops.
         """
         # Step 1: nothing to release without a key, or on an engine that is
-        # not running (it ends every IGlobal as it stops)
-        if engine is None or not global_key or engine.state is not EngineState.RUNNING:
+        # not running (it ends every IGlobal as it stops). A running engine
+        # prints nothing more of a control that let go of it (its credentials
+        # stop masking there); a stopping one keeps them until its end
+        if engine is None:
+            return
+        if not global_key or engine.state is not EngineState.RUNNING:
+            if engine.state is EngineState.RUNNING:
+                engine.finish_lingering(control.key)
             return
 
         # Step 2: another holder of the engine still runs on the key: its
         # IGlobals stay
         if self._global_key_in_use(engine, global_key, control):
+            engine.finish_lingering(control.key)
             return
 
         # Step 3: the last reference went: tell the engine, in the background,
-        # keeping the task until it is done so it is never collected mid-send
+        # keeping the task until it is done so it is never collected mid-send;
+        # the IGlobals' teardown may print the control's credentials, which
+        # keep masking that engine's lines until the release is answered
         task = asyncio.ensure_future(engine.release_globals(global_key))
         self._release_tasks.add(task)
         task.add_done_callback(self._release_tasks.discard)
+        task.add_done_callback(lambda _done, key=control.key: engine.finish_lingering(key))
 
     def global_key_changed(self, control: TaskControl, old_key: str) -> None:
         """

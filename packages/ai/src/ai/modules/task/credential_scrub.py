@@ -29,8 +29,10 @@ logs, traces and errors, and never alters a node's output or data frames, where 
 legitimate data that happens to equal a secret.
 
 The registry is the server's one deliberate plaintext copy of what it handed out: held in memory only, per
-server process and per control, never logged, and dropped when the control ends. A binding's values stay
-until then, because its log lines can arrive after it closes. Each value is held in the forms it is likely
+server process and per control, never logged. A binding's values stay until the control ends, because its
+log lines can arrive after it closes; and a control's values stay after it ends while an engine it held may
+still print them (its IGlobals' teardown, the engine's exit message): each engine pins the controls it holds
+(:func:`pin`) and lets go when that output is over (:func:`unpin`). Each value is held in the forms it is likely
 to appear in: as given, URL-encoded, base64 and JSON-escaped. A value shorter than
 :data:`MIN_LENGTH` is not held: masking it would mask common text.
 """
@@ -52,6 +54,10 @@ MASK = '***'
 _values: Dict[str, Set[str]] = {}
 _ordered: Dict[str, Tuple[str, ...]] = {}
 _lock = threading.Lock()
+
+#: The engines each control held whose output may still quote its values, and the controls that ended meanwhile
+_pins: Dict[str, Set[str]] = {}
+_retired: Set[str] = set()
 
 #: The engine events whose text is a log, a trace or an error, and the members of each that hold it. Output data
 #: (the pipeline's data frames, node-to-UI messages) is never masked; engine output text (stdout, stderr,
@@ -203,16 +209,55 @@ def mask_event(event_type: str, body: Any, control_keys: Iterable[str]) -> None:
             body[member] = mask_strings(body[member], keys)
 
 
+def _drop(control_key: str) -> None:
+    """Forget a control's values; the caller holds the lock."""
+    _values.pop(control_key, None)
+    _ordered.pop(control_key, None)
+    _retired.discard(control_key)
+
+
+def pin(control_key: str, engine: str) -> None:
+    """
+    Keep a control's values while ``engine`` may print them, even after the control ends.
+
+    Args:
+        control_key: The control's registry key.
+        engine: The engine holding it (its task id).
+    """
+    with _lock:
+        _pins.setdefault(control_key, set()).add(engine)
+
+
+def unpin(control_key: str, engine: str) -> None:
+    """
+    ``engine`` prints nothing more of the control's: its values go if the control has ended and no engine pins it.
+
+    Args:
+        control_key: The control's registry key.
+        engine: The engine letting go (its task id).
+    """
+    with _lock:
+        engines = _pins.get(control_key)
+        if engines is not None:
+            engines.discard(engine)
+            if not engines:
+                del _pins[control_key]
+        if control_key in _retired and control_key not in _pins:
+            _drop(control_key)
+
+
 def release_control(control_key: str) -> None:
     """
-    Drop a control's held values when the control ends.
+    The control ended: drop its values now, or once the last engine that pins it lets go (:func:`unpin`).
 
     Args:
         control_key: The control's registry key.
     """
     with _lock:
-        _values.pop(control_key, None)
-        _ordered.pop(control_key, None)
+        if _pins.get(control_key):
+            _retired.add(control_key)
+        else:
+            _drop(control_key)
 
 
 def held_count(control_key: str) -> int:

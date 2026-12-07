@@ -5349,3 +5349,35 @@ async def test_an_engine_error_quoting_a_handed_out_credential_reaches_the_calle
 
     assert secret not in str(failed.value)
     assert 'auth failed for ***' in str(failed.value)
+
+
+async def test_an_engine_error_is_masked_with_the_frames_own_controls_values_only():
+    """Security review N1: a node echoing A's input in an error must not read *** where the text is B's secret."""
+    from ai.modules.task import credential_scrub
+
+    mine, theirs = 'pk-MINE-handed-out-0123456789', 'pw-THEIRS-handed-out-987654'
+    credential_scrub.register_values('=control/a', 'cid-a', [mine])
+    credential_scrub.register_values('=control/b', 'cid-b', [theirs])
+    t = _task()
+    t._is_terminating = False
+    t._data_lock = asyncio.Lock()
+    t._provider = None
+    t._holds = {'=control/a': 0, '=control/b': 0}
+    client = MagicMock(name='data-client')
+    client.dap_request = AsyncMock(return_value={'success': False, 'message': f'no such user {theirs} / {mine}'})
+    client.did_fail = MagicMock(return_value=True)
+    t._data_client = client
+    try:
+        with pytest.raises(RuntimeError) as to_a:
+            await TaskEngine._send_data(
+                t, {'command': 'apaext_process', 'arguments': {'_caller': {'controlId': '=control/a'}}}
+            )
+        # The server's own frame (no control stamped) is logged, never answered to a caller: every holder's values
+        with pytest.raises(RuntimeError) as logged:
+            await TaskEngine._send_data(t, {'command': 'rrext_process', 'arguments': {'subcommand': 'release'}})
+    finally:
+        credential_scrub.release_control('=control/a')
+        credential_scrub.release_control('=control/b')
+
+    assert theirs in str(to_a.value) and mine not in str(to_a.value)
+    assert theirs not in str(logged.value) and mine not in str(logged.value)

@@ -445,6 +445,8 @@ class _DevEngine(_ReportingEngine):
     """A dev engine's event dispatch: on_event and the activity it reads and writes."""
 
     on_event = TaskEngine.on_event
+    _event_masking_keys = TaskEngine._event_masking_keys
+    masking_keys = TaskEngine.masking_keys
     _cancel_refusal_reports = TaskEngine._cancel_refusal_reports
 
     def __init__(self):
