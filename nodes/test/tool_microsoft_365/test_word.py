@@ -305,6 +305,57 @@ class TestReplaceText:
             uploaded = docx.Document(io.BytesIO(put_req.data))
             assert uploaded.paragraphs[0].text == 'bar and bar again'
 
+    @staticmethod
+    def _add_hyperlink(paragraph, text: str, url: str = 'https://example.com') -> None:
+        # python-docx reads hyperlinks but has no API to add one
+        from docx.opc.constants import RELATIONSHIP_TYPE
+        from docx.oxml import OxmlElement
+        from docx.oxml.ns import qn
+
+        r_id = paragraph.part.relate_to(url, RELATIONSHIP_TYPE.HYPERLINK, is_external=True)
+        link = OxmlElement('w:hyperlink')
+        link.set(qn('r:id'), r_id)
+        run = OxmlElement('w:r')
+        t = OxmlElement('w:t')
+        t.text = text
+        run.append(t)
+        link.append(run)
+        paragraph._p.append(link)
+
+    def _replace(self, original: bytes, find: str, replace: str):
+        inst = _instance(tier='write')
+        meta_resp = _json_resp({'eTag': '"abc"'})
+        content_resp = _binary_resp(original)
+        put_resp = _json_resp({'id': 'f1', 'name': 'doc.docx'})
+        with mock.patch.object(gc, '_urlopen', side_effect=[meta_resp, content_resp, put_resp]) as u:
+            out = inst.word_replace_text({'file': 'Docs/doc.docx', 'find': find, 'replace': replace})
+            return out, docx.Document(io.BytesIO(u.call_args_list[2][0][0].data))
+
+    def test_replace_keeps_hyperlink_text_in_place_once(self):
+        # Regression #3874: paragraph.text includes link text but paragraph.runs does
+        # not, so the link text was copied into the first run and appeared twice.
+        def _build(doc):
+            paragraph = doc.add_paragraph('See the ')
+            self._add_hyperlink(paragraph, 'foo page')
+            paragraph.add_run(' for foo.')
+            self._add_hyperlink(doc.add_paragraph(), 'foo')
+
+        out, uploaded = self._replace(_docx_bytes_from(_build), 'foo', 'bar')
+        assert out == {'replacements': 3}
+        assert uploaded.paragraphs[0].text == 'See the bar page for bar.'
+        assert [h.text for h in uploaded.paragraphs[0].hyperlinks] == ['bar page']
+        assert uploaded.paragraphs[1].text == 'bar'
+
+    def test_replace_visits_a_merged_cell_once(self):
+        # Regression #3874: row.cells yields a merged cell once per grid column.
+        def _build(doc):
+            row = doc.add_table(rows=1, cols=2).rows[0]
+            row.cells[0].merge(row.cells[1]).text = 'foo cell'
+
+        out, uploaded = self._replace(_docx_bytes_from(_build), 'foo', 'foobar')
+        assert out == {'replacements': 1}
+        assert uploaded.tables[0].rows[0].cells[0].text == 'foobar cell'
+
 
 @requires_docx
 class TestReadText:
