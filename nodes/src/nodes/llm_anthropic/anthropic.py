@@ -27,17 +27,14 @@ Anthropic binding for the ChatLLM.
 Extended-thinking streaming is handled globally via
 ``ai.common.llm_native_stream`` (``native_stream_key()`` names 'anthropic' for a thinking call).
 
-The node reaches Anthropic through the egress proxy, on the connection its
-caller's levels chose (its service declares an ``anthropic`` credential): the
-client is aimed at the connection's proxy URL with a placeholder key, and the
-proxy writes the connection's own key into each request.
+The node's IGlobal fetches its ``anthropic`` connection when the pipeline
+starts and hands the key to this chat.
 """
 
 from typing import Any, Dict
 
+from anthropic import DefaultHttpxClient
 from ai.common.chat import ChatBase, UNBOUND_MODEL
-from ai.common.egress_chat import EgressChat
-from ai.egress.client import PLACEHOLDER_KEY, Credential
 from ai.common.llm_native_stream import (
     PROMPT_CACHE_PREFIX_VAR,
     apply_prompt_cache_breakpoint,
@@ -65,7 +62,7 @@ class _ChatAnthropic(ChatAnthropic):
         return apply_prompt_cache_breakpoint(payload, PROMPT_CACHE_PREFIX_VAR.get())
 
 
-class Chat(EgressChat, ChatBase):
+class Chat(ChatBase):
     """
     Create an Anthropic chat bot.
     """
@@ -77,7 +74,7 @@ class Chat(EgressChat, ChatBase):
     SUPPORTS_PROMPT_CACHE_PREFIX = True
     SUPPORTS_NATIVE_TOOLS = True
 
-    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any], credential: Credential):
+    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any], apikey: str):
         """
         Initialize the Anthropic chat bot.
 
@@ -85,31 +82,28 @@ class Chat(EgressChat, ChatBase):
             provider: The node's logical type.
             connConfig: The control's resolved configuration.
             bag: The endpoint bag.
-            credential: The node's connection at the egress proxy
-                (``self.server.credential()`` in the IGlobal).
+            apikey: The key of the node's Anthropic connection, fetched by the IGlobal.
         """
         # Init the chat base. The model, its output window and extended
         # thinking are the call's.
         super().__init__(provider, connConfig, bag)
 
-        # The client sends to the proxy's URL for the connection; the SDK
-        # requires a key, so it gets a placeholder, which the proxy replaces
-        # with the connection's own. The native thinking stream uses the
-        # same SDK client (ChatAnthropic's _client), so it goes there too.
-        # The anthropic SDK is built on httpx2 and refuses an httpx client.
-        # No timeout is set on the clients: ChatAnthropic gives the SDK its
-        # own (default_request_timeout), sent with each request
-        self._egress_begin(credential, http2=True)
+        # The chat's own HTTP client, closed by close(): without one LangChain hands every
+        # chat on the same URL one shared client.
+        self._http_client = DefaultHttpxClient()
 
         # One client for every call: each request binds its model and max_tokens
         self._llm = _ChatAnthropic(
             model=UNBOUND_MODEL,
-            base_url=credential.url,
-            api_key=PLACEHOLDER_KEY,
-            http_client=self._http_client,
-            http_async_client=self._http_async_client,
+            api_key=apikey,
             custom_get_token_ids=_estimate_token_ids,
+            http_client=self._http_client,
+            anthropic_proxy=None,
         )
+
+    def close(self) -> None:
+        """Close the chat's own HTTP client, and nothing another chat shares."""
+        self._http_client.close()
 
     def thinking_kwargs(self) -> Dict[str, Any]:
         """

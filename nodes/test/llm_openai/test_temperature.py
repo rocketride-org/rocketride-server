@@ -26,9 +26,6 @@ import pytest
 import rocketlib
 from rocketlib.config import resolveConfig
 
-from ai.egress.client import PLACEHOLDER_KEY
-
-from test._egress import egress_credential
 
 NODES_SRC = Path(__file__).resolve().parents[2] / 'src' / 'nodes'
 while str(NODES_SRC) in sys.path:
@@ -41,8 +38,8 @@ _LOGICAL_TYPE = 'llm_openai'
 _MODEL = 'gpt-4o'  # no reasoning constant on its branch
 _REASONING_MODEL = 'gpt-5.2'  # reasoning pinned on its branch
 
-#: The node's connection URL at the egress proxy.
-_URL = 'http://127.0.0.1:7480/h/openai/v1'
+#: The key of the node's OpenAI connection.
+_KEY = 'sk-test-connection-key'  # gitleaks:allow
 
 
 class _RecordingChatOpenAI:
@@ -68,8 +65,8 @@ def _view(config):
 
 
 def _new_chat(view):
-    """The chat as the IGlobal builds it: the control's view and the node's connection at the proxy."""
-    return openai_client.Chat(_LOGICAL_TYPE, view.restricted(refuse_params=True), {}, egress_credential(_URL))
+    """The chat as the IGlobal builds it: the control's view and the connection's key."""
+    return openai_client.Chat(_LOGICAL_TYPE, view.restricted(refuse_params=True), {}, _KEY)
 
 
 def _call_kwargs(*, temperature=None, reasoning=False):
@@ -85,17 +82,13 @@ def _call_kwargs(*, temperature=None, reasoning=False):
 
 
 def test_the_client_is_built_on_the_connection_alone():
-    """No call value and no key: the proxy's URL, a placeholder key and the proxy's clients."""
+    """No call value: the connection's key, the chat's own HTTP client, and the model left for each call."""
     chat, _ = _call_kwargs(temperature=1.4)
 
     assert chat._llm.kwargs == {
         'model': openai_client.UNBOUND_MODEL,
-        'base_url': _URL,
-        'api_key': PLACEHOLDER_KEY,
+        'api_key': _KEY,
         'http_client': chat._http_client,
-        'http_async_client': chat._http_async_client,
-        'stream_usage': True,
-        # Explicitly none: an OPENAI_PROXY in the environment must not reach a model built on the clients
         'openai_proxy': None,
     }
 

@@ -273,11 +273,19 @@ class TestAccountStub:
         account_pkg = types.ModuleType('ai.account')
         account_pkg.__path__ = [str(_ACCOUNT_BASE.parent)]
         monkeypatch.setitem(sys.modules, 'ai.account', account_pkg)
+        # Record every name before loading it, so monkeypatch restores the real module (or its absence) at
+        # teardown; loading first would make it record the stub as the original and leave it in place.
+        # Whatever else loading adds to sys.modules (ai.account.oss's own submodules) is removed after the test
+        before = set(sys.modules)
+        monkeypatch.setitem(sys.modules, 'ai.account.base', None)
         base_mod = _load_from_path('ai.account.base', _ACCOUNT_BASE)
-        monkeypatch.setitem(sys.modules, 'ai.account.base', base_mod)
+        monkeypatch.setitem(sys.modules, 'ai.account.oss', None)
         oss_mod = _load_from_path('ai.account.oss', _ACCOUNT_OSS, is_package=True)
-        monkeypatch.setitem(sys.modules, 'ai.account.oss', oss_mod)
-        return base_mod.AccountBase, oss_mod.Account
+        added = set(sys.modules) - before - {'ai.account.base', 'ai.account.oss'}
+        yield base_mod.AccountBase, oss_mod.Account
+        # A name that was absent before the load is absent again (the two recorded above monkeypatch restores)
+        for name in added:
+            sys.modules.pop(name, None)
 
     def test_oss_stub_raises_no_cloud_db_message(self, account_cls):
         _, account = account_cls

@@ -24,19 +24,15 @@
 """
 OpenAI binding for the ChatLLM.
 
-The node reaches OpenAI through the egress proxy, on the connection its
-caller's levels chose (its service declares an ``openai`` credential): every
-client is aimed at the connection's proxy URL with a placeholder key, and the
-proxy writes the connection's own key into each request.
+The node's IGlobal fetches its ``openai`` connection when the pipeline starts
+and hands the key to this chat, which talks to OpenAI with the OpenAI SDK.
 """
 
 from typing import Any, Dict
 
 from ai.common.chat import ChatBase, UNBOUND_MODEL
-from ai.common.egress_chat import EgressChat
-from ai.egress.client import PLACEHOLDER_KEY, Credential
 from langchain_openai import ChatOpenAI
-from openai import OpenAI, APIError, AuthenticationError, RateLimitError, APIConnectionError
+from openai import OpenAI, APIError, AuthenticationError, DefaultHttpxClient, RateLimitError, APIConnectionError
 
 
 class _ResponsesChatOpenAI(ChatOpenAI):
@@ -51,14 +47,14 @@ class _ResponsesChatOpenAI(ChatOpenAI):
         return super()._stream(*args, **kwargs)
 
 
-class Chat(EgressChat, ChatBase):
+class Chat(ChatBase):
     """
     Create an OpenAI chat bot.
 
-    One ``ChatOpenAI`` and one raw ``OpenAI`` client, both aimed at the egress
-    proxy for the node's connection; the model, its output window and the
-    temperature are the call's (``call_kwargs``), so one control serves every
-    model. The chat holds no key: the proxy writes the connection's own in.
+    One ``ChatOpenAI`` and one raw ``OpenAI`` client, both built from the
+    connection's key on the chat's own HTTP client; the model, its output
+    window and the temperature are the call's (``call_kwargs``), so one chat
+    serves every model.
     """
 
     # Reasoning-capable models route through the OpenAI Responses API so we can
@@ -68,7 +64,7 @@ class Chat(EgressChat, ChatBase):
 
     _llm: ChatOpenAI
 
-    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any], credential: Credential):
+    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any], apikey: str):
         """
         Initialize the OpenAI chat bot.
 
@@ -76,33 +72,23 @@ class Chat(EgressChat, ChatBase):
             provider: The node's logical type.
             connConfig: The control's resolved configuration.
             bag: The endpoint bag.
-            credential: The node's connection at the egress proxy
-                (``self.server.credential()`` in the IGlobal); its ``url``
-                already ends in the type's ``/v1``.
+            apikey: The key of the node's OpenAI connection, fetched by the IGlobal.
         """
         # Init the base
         super().__init__(provider, connConfig, bag)
 
-        # Every client sends to the proxy's URL for the connection, through
-        # the same two httpx clients (EgressChat); the SDK requires a key, so
-        # each gets a placeholder, which the proxy replaces with the
-        # connection's own
-        self._egress_begin(credential)
+        # The chat's own HTTP client, closed by close(): without one LangChain hands every
+        # chat on the same URL one shared client.
+        self._http_client = DefaultHttpxClient()
 
         # Raw client for the Responses API path (reasoning models), and the
         # LangChain object every other request binds its values onto
-        self._raw_client = OpenAI(base_url=credential.url, api_key=PLACEHOLDER_KEY, http_client=self._http_client)
-        self._llm = ChatOpenAI(model=UNBOUND_MODEL, **self._chat_openai_kwargs())
+        self._raw_client = OpenAI(api_key=apikey, http_client=self._http_client)
+        self._llm = ChatOpenAI(model=UNBOUND_MODEL, api_key=apikey, http_client=self._http_client, openai_proxy=None)
 
-    def raw_openai_client(self) -> Any:
-        """
-        Return None: a reasoning model streams through the Responses API (``_raw_client``).
-
-        The base would build a client of its own from the LangChain object's
-        base URL, now the proxy's, without the proxy's hooks. OpenAI never
-        took that path (its LangChain object had no base URL) and still does not.
-        """
-        return None
+    def close(self) -> None:
+        """Close the chat's own HTTP client, which every client of the chat sends through."""
+        self._http_client.close()
 
     def call_kwargs(self) -> Dict[str, Any]:
         """
@@ -124,10 +110,10 @@ class Chat(EgressChat, ChatBase):
         Reasoning models take turns on the Responses API, stateless
         (store=False), so their encrypted reasoning rides back in the
         conversation between tool calls. One client serves every reasoning
-        model: it is aimed at the proxy like the others and kept in the keyed
-        cache, and the turn binds the call's model and output window
-        (``call_kwargs``; the Responses payload takes ``max_completion_tokens``
-        as its ``max_output_tokens``).
+        model: it is built from the same key on the chat's own HTTP client
+        (closed by ``close``) and kept in the keyed cache, and the turn binds
+        the call's model and output window (``call_kwargs``; the Responses
+        payload takes ``max_completion_tokens`` as its ``max_output_tokens``).
         """
         if not self.call.reasoning:
             return self._llm
@@ -135,11 +121,13 @@ class Chat(EgressChat, ChatBase):
         def build() -> ChatOpenAI:
             return _ResponsesChatOpenAI(
                 model=UNBOUND_MODEL,
-                **self._chat_openai_kwargs(),
+                api_key=self._llm.openai_api_key,
                 use_responses_api=True,
                 reasoning={'summary': 'auto'},
                 include=['reasoning.encrypted_content'],
                 store=False,
+                http_client=self._http_client,
+                openai_proxy=None,
             )
 
         return self._keyed_handle('responses_turn', build)

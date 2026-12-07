@@ -127,8 +127,8 @@
 	//		OpenAI API base, such as https://api.featherless.ai/v1 or a server of
 	//		your own) and its API key. The node's config names none and holds no
 	//		key: each level (a person, a team, the workspace) chooses a
-	//		connection for the node, and the egress proxy sends each request to
-	//		the connection's URL with its key written in.
+	//		connection for the node, and the node fetches its key when the
+	//		pipeline starts.
 	//
 	"credentials": { "type": "openai_compatible" },
 	//

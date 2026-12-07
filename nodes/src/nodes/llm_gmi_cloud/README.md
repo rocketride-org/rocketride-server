@@ -16,10 +16,9 @@ as an `llm` invoke connection for agents and other nodes that need an LLM, or wi
 it directly through the question and answer lanes.
 
 Built on **langchain-openai's `ChatOpenAI`** client pointed at GMI Cloud's `/v1` API
-through the egress proxy, on the node's GMI Cloud connection; the connection names the
+with the key of the node's GMI Cloud connection; the connection names the
 endpoint host (see Authentication). `temperature` is fixed at `0`. Rate-limit and
-connection errors are treated as retryable; every error is mapped to one fixed sentence
-(see Error handling).
+connection errors are treated as retryable (see Error handling).
 
 When the node configuration is validated, the node checks it against its schema (and
 warns about a model id that looks like a vision model); it no longer test-calls GMI Cloud:
@@ -102,8 +101,7 @@ serverless models and a dedicated deployment uses one node (and one connection) 
 the two connections hold the same GMI Cloud key, each with its own endpoint host. (Before
 connections, one node picked the host per call from the call's model; a connection pins one.)
 
-The node reaches GMI Cloud through the egress proxy, which writes the connection's key into
-each request; the node's client carries only a placeholder key. A pipeline started with no
+The node fetches its key when the pipeline starts. A pipeline started with no
 connection chosen for the node is refused with `TASK_AUTH_REQUIRED` naming the node ("no
 connection chosen"). A pipe saved before connections existed still opens: the `apikey` and
 `serverbase` it stored are dropped when it is converted, with a warning naming them and
@@ -124,32 +122,11 @@ OpenAI-compatible connection to that server.
 
 ### Error handling
 
-A call that fails for a known reason is shown as one sentence that names the cause and
-where to fix it, never a host or a key. Every answer but a 401 carries GMI Cloud's own
-message on one line of at most 300 characters, with any URL or host replaced by `<url>` /
-`<host>` and anything shaped like a key, whole or masked (such as `sk-...abcd`), by
-`<redacted>`; the whole error stays in the log:
+A refused key is shown as `Invalid API key.`, an unreachable API as `Failed to connect to
+the GMI Cloud API.`, a rate limit as `GMI Cloud rate limit: <error>`, and any other API
+error as `GMI Cloud API error: <error>`.
 
-- A refused key (HTTP 401): "GMI Cloud: GMI Cloud refused the key: check the connection
-  chosen for this node in Agent Connections". GMI Cloud's message is never shown here: a
-  401 only says the key is wrong, and its body can echo the key.
-- A refusal of the key's access (HTTP 403): the same sentence, then GMI Cloud's message in
-  parentheses, which says whether the key, its plan, its region or the account was refused.
-- A model the endpoint does not serve (HTTP 404): "GMI Cloud: the model does not exist at
-  GMI Cloud: check the node's Model, and that the endpoint host of the connection chosen
-  for this node in Agent Connections serves it (<GMI Cloud's message>)".
-- A timeout, a refused TLS handshake or an unreachable host: "GMI Cloud: could not reach
-  GMI Cloud (timed out)", "(TLS refused)" or "(unreachable)", then "check the connection
-  chosen for this node in Agent Connections".
-- A request the egress proxy itself refused (no connection chosen, a rule): "GMI Cloud: "
-  and the proxy's own sentence, which names the connection's type and what was refused.
-- A rate limit: "GMI Cloud: GMI Cloud is limiting requests (rate limit): <GMI Cloud's
-  message>", or "try again later" when it gave none.
-- Any other API error, a 400 or a 5xx, names its HTTP status and GMI Cloud's message: "GMI
-  Cloud: GMI Cloud answered with an error (HTTP 400): <GMI Cloud's message>", or "the run
-  log holds its message" when it gave none.
-
-Rate-limit and connection errors (timeouts included) are retried first, and the sentence
+Rate-limit and connection errors (timeouts included) are retried first, and the error
 is shown once the retries are spent; the others fail at once.
 
 ### Save-time validation

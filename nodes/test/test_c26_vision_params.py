@@ -420,6 +420,12 @@ def _gemini_sdk(sent):
         def __init__(self, api_key, vertexai=None, http_options=None):
             self.models = self
 
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
         def generate_content(self, model, contents, config=None):
             config = config or {}
             sent.append(
@@ -518,14 +524,17 @@ THREADED_DRIVERS = {'llm_vision_openai', 'llm_vision_gemini', 'llm_vision_ollama
 #: each with the proxy's URL for its connection type
 EGRESS_DRIVERS = {
     'llm_vision_openai': 'http://127.0.0.1:7480/h/openai/v1',
-    'llm_vision_gemini': 'http://127.0.0.1:7480/h/gemini',
-    'llm_vision_mistral': 'http://127.0.0.1:7480/h/mistral',
 }
+
+#: The drivers whose IGlobal passes the key of the node's connection
+KEY_DRIVERS = {'llm_vision_gemini', 'llm_vision_mistral'}
 
 
 def _driver_chat(driver: types.ModuleType, node: str, config):
     """The driver's chat over the control's config, as its IGlobal builds it."""
     connection = {'credential': egress_credential(EGRESS_DRIVERS[node])} if node in EGRESS_DRIVERS else {}
+    if node in KEY_DRIVERS:
+        connection = {'apikey': 'k1'}
     if node in THREADED_DRIVERS:
         return driver.Chat('test', config, {}, process=ProcessApi(), **connection)
     return driver.Chat('test', config, {}, **connection)
