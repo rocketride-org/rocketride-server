@@ -61,8 +61,9 @@ export const SCOPE_LOSS_STYLES: Record<'notice' | 'row' | 'message' | 'action', 
 		flex: 1,
 		minWidth: 0,
 		overflowWrap: 'anywhere',
-		// A tall list scrolls inside the message; the Dismiss button beside it stays on screen
-		maxHeight: 'calc(100vh - 120px)',
+		// A tall list scrolls inside the message; the Dismiss button beside it stays on screen. At a very
+		// short window the message still shows about three lines rather than none
+		maxHeight: 'max(calc(100vh - 120px), 4.5em)',
 		overflowY: 'auto',
 	},
 	action: {
@@ -90,7 +91,10 @@ export function ScopeLossNotice({ loss, onDismiss }: IScopeLossNoticeProps): Rea
 		<div style={SCOPE_LOSS_STYLES.notice} role="alert">
 			<Banner variant="warning">
 				<div style={SCOPE_LOSS_STYLES.row}>
-					<span style={SCOPE_LOSS_STYLES.message}>{scopeSwitchLossMessage(loss)}</span>
+					{/* A scroll region the keyboard can reach, so a long list can be read without a pointer */}
+					<span style={SCOPE_LOSS_STYLES.message} role="region" aria-label="Unsaved files that could not be kept" tabIndex={0}>
+						{scopeSwitchLossMessage(loss)}
+					</span>
 					{/* Raw wrapper: the shell's Button takes no layout props; it only keeps the button from shrinking */}
 					<div style={SCOPE_LOSS_STYLES.action}>
 						<Button variant="secondary" small onClick={() => onDismiss(loss)}>

@@ -50,6 +50,11 @@ test('a tall notice never pushes Dismiss off screen: the notice is capped to the
 	const many = Array.from({ length: 40 }, (_, i) => `apps/demo/${'y'.repeat(60)}-${i}.ts`);
 	const html = renderToStaticMarkup(<ScopeLossNotice loss={{ paths: many, parkFailed: true }} onDismiss={() => undefined} />);
 	assert.match(html, /max-height:calc\(100vh - 56px\)/, 'the notice is capped to the window height');
-	assert.match(html, /max-height:calc\(100vh - 120px\);overflow-y:auto/, 'the message scrolls inside it');
+	assert.match(html, /max-height:max\(calc\(100vh - 120px\), 4\.5em\);overflow-y:auto/, 'the message scrolls inside it, never shorter than about three lines');
 	assert.match(html, />Dismiss</, 'Dismiss is outside the scrolling message, beside it');
+});
+
+test('the scrolling message is a labelled region the keyboard can reach (F62)', () => {
+	const html = renderToStaticMarkup(<ScopeLossNotice loss={{ paths: ['a.ts'], parkFailed: false }} onDismiss={() => undefined} />);
+	assert.match(html, /role="region" aria-label="Unsaved files that could not be kept" tabindex="0"/);
 });
