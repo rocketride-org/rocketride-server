@@ -1720,11 +1720,12 @@ async def test_review_transitions_push_both_signals(registry, quiet_push, monkey
 
 @pytest.mark.asyncio
 async def test_publish_blocked_outside_developer_namespace(registry, quiet_push):
-    """THE cross-org guarantee: an org can only publish app ids inside its own
-    developer namespace — to ANY audience. An app id of another org's
-    namespace on an org's own rail cannot be bound, because acme.brandy is
-    not in the 'evil' namespace: an app id is only ever published by the org
-    whose namespace it is in.
+    """On its own developer rail, an org can only publish app ids inside its
+    own developer namespace — to ANY audience. An app id of another org's
+    namespace on an org's own developer rail cannot be bound, because
+    acme.brandy is not in the 'evil' namespace. (A user or team
+    version-selector pin of a visible app is a different path and is not what
+    this test covers.)
     """
     registry.add_version(1, '9.9.9', publisher_id='u1', state='ready')
     attacker = _FakeConn(teams=_TEAMS, developer_id='evil')

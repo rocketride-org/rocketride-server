@@ -1219,8 +1219,9 @@ class WebServer:
         # Clean it up
         moduleName = moduleName.lower().strip()
 
-        # Validate against the allowlist: importlib.import_module() only ever
-        # loads a module named on it, never one a request names.
+        # Validate against the allowlist: a request may select a module named on
+        # it (imported here if it is not loaded yet); any other name is refused
+        # before importlib.import_module() is reached.
         if moduleName not in ALLOWED_MODULES:
             raise ValueError(
                 f'Module {moduleName!r} is not allowed. Permitted modules: {", ".join(sorted(ALLOWED_MODULES))}'
