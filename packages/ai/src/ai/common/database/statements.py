@@ -3111,6 +3111,14 @@ def _call_refusal(sql: str, tokens: Iterable[Tuple[int, int, int]], nested: bool
             if ddl:
                 named = _token_name(sql, token, nested)
                 referenced = named if named in _CALLED_FUNCTIONS else ''
+        elif kind == _S and assigned == 1 and ddl:
+            # A support function named by a string literal (SFUNC = 'set_config', FUNCTION = 'pg_catalog.dblink'):
+            # PostgreSQL reads it as the function's name, so it is judged as one
+            assigned = 0
+            literal = _plain_literal(sql, start, end)
+            named = (literal or '').rsplit('.', 1)[-1].strip().strip('"').translate(_ASCII_LOWER)
+            if named in _CALLED_FUNCTIONS:
+                return _support_words(named)
         elif mark == '.' and assigned == 2:
             assigned = 1
         else:
@@ -3284,8 +3292,8 @@ UNREAD_BODY_REFUSAL = (
 
 #: The refusal of an UPDATE of pg_settings, which PostgreSQL turns into set_config of whatever setting it names.
 SETTINGS_UPDATE_REFUSAL = (
-    'This door refuses UPDATE of pg_settings: it changes settings the door cannot read. Change a setting of your '
-    'own with SET name = value.'
+    'This door refuses an UPDATE of pg_settings, and anything made over it (a view, a rule): it changes settings the '
+    'door cannot read. Read pg_settings as you like; change a setting of your own with SET name = value.'
 )
 
 
@@ -3336,12 +3344,33 @@ def _updates_settings(statement: Statement) -> bool:
         at = index + 1
         if statement.word(at) == 'only':
             at += 1
-        # A schema-qualified name: the relation's own name follows the dot
-        if statement.name(at) and statement.punct(at + 1) == '.':
+        # ONLY may take its relation in parentheses
+        while statement.punct(at) == '(':
+            at += 1
+        # A qualified name (schema., or database.schema.): the relation's own name follows the last dot
+        while statement.name(at) and statement.punct(at + 1) == '.':
             at += 2
         if statement.name(at) == 'pg_settings':
             return True
     return False
+
+
+def _defines_over_settings(statement: Statement) -> bool:
+    """
+    Whether a CREATE or ALTER names pg_settings anywhere: a view, a rule or a table made over it.
+
+    A view over pg_settings takes PostgreSQL's update rule with it, so an UPDATE of the view sets what it names
+    under another name; nothing a node makes may stand on pg_settings (reading it stays the node's).
+
+    Args:
+        statement: The call's one statement.
+
+    Returns:
+        True when the statement creates or alters something and names pg_settings.
+    """
+    if statement.first_keyword not in ('create', 'alter'):
+        return False
+    return any(statement.name(index) == 'pg_settings' for index in range(len(statement)))
 
 
 def refuse_statement(statement: Statement, *, read_path: bool, in_transaction: bool) -> None:
@@ -3361,7 +3390,7 @@ def refuse_statement(statement: Statement, *, read_path: bool, in_transaction: b
     if statement.dialect == 'postgresql':
         if _carries_unread_body(statement):
             raise StatementError(UNREAD_BODY_REFUSAL)
-        if _updates_settings(statement):
+        if _updates_settings(statement) or _defines_over_settings(statement):
             raise StatementError(SETTINGS_UPDATE_REFUSAL)
     # Step 1: a transaction is ended or opened only by the door's own begin, commit and rollback
     if _ends_transaction(statement):

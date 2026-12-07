@@ -603,8 +603,24 @@ def _rules_refused_wrapper(exc: BaseException) -> bool:
 #: only, which survives transaction pooling), from the one list (``statements.PINNED_SETTINGS``, where each is
 #: explained, and which settings are deliberately the node's own): the scanner reads ``'...'`` with backslash
 #: literal and the text as UTF-8, and the shapers read intervals, dates, bytea and floats in the one
-#: format each expects, whatever a tenant set as its role's default.
-_PG_PINNED = '; '.join(f'SET LOCAL {name} = {value}' for name, value in PINNED_SETTINGS)
+#: format each expects, whatever a tenant set as its role's default. Then the memory settings put back
+#: (:data:`_PG_MEMORY_PINNED`).
+
+#: The memory settings put back to their reset value (the server's, the database's or the role's; what the session
+#: would have had with no SET at all) before every statement and FETCH the door sends, ``SET LOCAL`` (set_config's
+#: third argument): a value changed by any route in an earlier statement of the node's transaction, or by a FETCH's
+#: earlier one, never reaches the next. One statement over pg_settings, which lists only the settings the server
+#: has, so it runs on every version (hash_mem_multiplier and logical_decoding_work_mem came with 13). temp_buffers
+#: is not among them: PostgreSQL refuses to change it once the session used a temporary table.
+PG_MEMORY_SETTINGS = ('work_mem', 'hash_mem_multiplier', 'maintenance_work_mem', 'logical_decoding_work_mem')
+_PG_MEMORY_PINNED = (
+    'SELECT pg_catalog.set_config(name, reset_val, true) FROM pg_catalog.pg_settings '
+    'WHERE name OPERATOR(pg_catalog.=) ANY (ARRAY['
+    + ', '.join(f"'{name}'" for name in PG_MEMORY_SETTINGS)
+    + ']::pg_catalog.text[])'
+)
+
+_PG_PINNED = '; '.join(f'SET LOCAL {name} = {value}' for name, value in PINNED_SETTINGS) + '; ' + _PG_MEMORY_PINNED
 
 #: A transaction the door means to write in (a unit of execute, the node's own begun transaction) is read-write
 #: whatever the role's default_transaction_read_only: the first statement of the transaction, as PostgreSQL
@@ -1400,7 +1416,7 @@ def _pg_bounds(timeout: float, check: bool = False) -> str:
     """
     The door's bounds for what follows in the current PostgreSQL transaction, as one ``SET LOCAL`` chain.
 
-    How the text is read (:data:`_PG_PINNED`), then the time limit, and,
+    How the text is read and the memory settings put back (:data:`_PG_PINNED`), then the time limit, and,
     with ``check``, the client check (:func:`_pg_client_check_statement`).
     The door's own statements, never the node's, so one round trip carries
     them all.
@@ -7042,7 +7058,8 @@ class DatabaseBackend:
         if deadline is None or self.dialect != 'postgresql':
             return
         left = 0.0 if self._cancelled else max(0.0, deadline - _op_clock())
-        conn.exec_driver_sql(_pg_timeout_statement(left))
+        # The memory settings put back too: a sort or a hash a FETCH starts reads them as it starts
+        conn.exec_driver_sql(f'{_PG_MEMORY_PINNED}; {_pg_timeout_statement(left)}')
 
     def _init_operation_state(self) -> None:
         """

@@ -1165,7 +1165,7 @@ def test_the_postgres_time_limit_is_set_local_in_milliseconds():
 def test_the_postgres_bounds_pin_how_the_text_is_read_then_the_limit():
     # The scanner reads '...' with backslash literal and the text as UTF-8; the server must read it the same
     assert database._pg_bounds(5) == BOUNDS_5
-    assert all(part.startswith('SET LOCAL ') for part in BOUNDS_5.split('; '))
+    assert all(part.startswith('SET LOCAL ') or part == database._PG_MEMORY_PINNED for part in BOUNDS_5.split('; '))
 
 
 def test_a_postgres_read_in_the_transaction_is_made_read_only_by_set_local_only():
@@ -1174,7 +1174,7 @@ def test_a_postgres_read_in_the_transaction_is_made_read_only_by_set_local_only(
     with backend._read_only_joined(conn, 5):
         pass
     assert conn.sent == [f'SET LOCAL transaction_read_only = on; {BOUNDS_5}']
-    assert all(part.startswith('SET LOCAL ') for part in conn.sent[0].split('; '))
+    assert all(part.startswith('SET LOCAL ') or part == database._PG_MEMORY_PINNED for part in conn.sent[0].split('; '))
 
 
 def test_a_postgres_read_outside_a_transaction_opens_a_read_only_one_with_its_exact_timeout():
@@ -1639,7 +1639,8 @@ def _whole(sql, count=1):
 
 
 #: The bound the door sends before every FETCH: what is left of the operation's deadline.
-_TIME_LEFT = re.compile(r'SET LOCAL statement_timeout = (\d+)$')
+# What the door sends before a FETCH: the memory settings put back, then the time left
+_TIME_LEFT = re.compile(re.escape(database._PG_MEMORY_PINNED) + r'; SET LOCAL statement_timeout = (\d+)$')
 
 
 def _queries(conn):

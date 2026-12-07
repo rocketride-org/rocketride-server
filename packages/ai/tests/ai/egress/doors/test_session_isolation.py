@@ -395,6 +395,41 @@ def test_a_node_cannot_set_the_servers_memory_settings(name):
 
 
 @pytest.mark.parametrize('pooled', [False, True])
+def test_live_inside_the_nodes_transaction_the_memory_settings_are_put_back_before_every_statement(pooled):
+    """
+    A function made on a direct connection raises work_mem for the session; inside the node's transaction the next
+    statement, and a cursor's next FETCH, run at the reset value again: the door puts the memory settings back
+    before every statement and FETCH it sends.
+    """
+    dsn = _dsn(pooled)
+    name = f'public.rr_pin_{uuid4().hex[:6]}'
+    _direct(
+        dsn,
+        f'CREATE FUNCTION {name}() RETURNS text LANGUAGE sql AS '
+        "$$ SELECT pg_catalog.set_config('work_mem', '64MB', false) $$",
+    )
+    door = _door(dsn, 'memory:pin')
+    show = "SELECT pg_catalog.current_setting('work_mem') AS w"
+    try:
+        door.call('begin', {}, None)
+        default = _rows(door.call('execute', {'sql': show}, None)[0])
+        assert _rows(door.call('execute', {'sql': f'SELECT {name}() AS w'}, None)[0]) == [{'w': '64MB'}]
+        after = _rows(door.call('execute', {'sql': show}, None)[0])
+        opened = door.call('cursor_open', {'sql': show}, None)[0]
+        door.call('execute', {'sql': f'SELECT {name}() AS w'}, None)
+        fetched = _rows(door.call('cursor_fetch', {'cursorId': opened['cursorId'], 'maxRows': 10}, None)[0])
+        door.call('rollback', {}, None)
+    finally:
+        try:
+            door.call('execute', {'sql': f'DROP FUNCTION IF EXISTS {name}()'}, None)
+        finally:
+            door.close()
+    assert default != [{'w': '64MB'}]
+    assert after == default
+    assert fetched == default
+
+
+@pytest.mark.parametrize('pooled', [False, True])
 def test_live_a_function_bodys_work_mem_never_reaches_the_next_unit(pooled):
     """
     The door refuses a DO block on PostgreSQL; a function's body, made on a direct connection, may set work_mem for

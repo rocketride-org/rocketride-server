@@ -1704,6 +1704,14 @@ def test_on_sqlite_the_body_rule_does_not_apply():
         "update /* x */ PG_SETTINGS set setting = 'on' where name = 'search_path'",
         "WITH u AS (UPDATE pg_settings SET setting = '1GB' WHERE name = 'work_mem' RETURNING 1) SELECT * FROM u",
         "CREATE RULE r AS ON INSERT TO t DO ALSO UPDATE pg_settings SET setting = '1GB' WHERE name = 'work_mem'",
+        # Past a database name, and ONLY's parenthesis
+        "UPDATE tenant_db.pg_catalog.pg_settings SET setting = '1GB' WHERE name = 'work_mem'",
+        "UPDATE ONLY (pg_settings) SET setting = '1GB' WHERE name = 'work_mem'",
+        "UPDATE ONLY ((pg_catalog.pg_settings)) SET setting = '1GB' WHERE name = 'work_mem'",
+        # Anything made over it: an update of the view sets what it names under another name
+        'CREATE TEMP VIEW s AS SELECT * FROM pg_settings',
+        'CREATE OR REPLACE VIEW s AS SELECT name, setting FROM pg_catalog.pg_settings',
+        'CREATE TABLE t AS SELECT * FROM pg_settings',
     ],
 )
 @pytest.mark.parametrize('read_path', [False, True], ids=['execute', 'read'])
@@ -1736,6 +1744,11 @@ def test_an_update_of_pg_settings_is_refused_on_every_path(sql, read_path):
         'CREATE AGGREGATE a(text) (SFUNC = set_config, STYPE = text)',
         'CREATE OPERATOR === (FUNCTION = set_config, LEFTARG = text, RIGHTARG = text)',
         'CREATE CAST (text AS bool) WITH FUNCTION set_config(text, text, bool)',
+        # A support function named by a string literal: PostgreSQL reads it as the function's name
+        "CREATE AGGREGATE pg_temp.cfg(text, boolean) (SFUNC = 'set_config', STYPE = text, INITCOND = 'work_mem')",
+        "CREATE AGGREGATE cfg(text, boolean) (SFUNC = 'pg_catalog.set_config', STYPE = text)",
+        "CREATE OPERATOR === (FUNCTION = 'set_config', LEFTARG = text, RIGHTARG = text)",
+        "CREATE AGGREGATE a(text) (SFUNC = 'dblink', STYPE = text)",
         'SET "WORK_MEM" = \'1GB\'',
         "ALTER ROUTINE f() SET temp_buffers = '1GB'",
     ],
