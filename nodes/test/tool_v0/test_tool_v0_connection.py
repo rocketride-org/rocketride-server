@@ -75,7 +75,11 @@ def test_the_key_is_fetched_once_and_the_client_closed_at_the_end(node, monkeypa
     iglobal.beginGlobal()
     assert server.fetches == [('v0', ())], 'one fetch, in beginGlobal'
     [client] = _Client.built
-    assert client.kwargs == {'base_url': 'https://api.v0.dev/v1', 'headers': {'Authorization': f'Bearer {KEY}'}}
+    assert client.kwargs == {
+        'trust_env': False,
+        'base_url': 'https://api.v0.dev/v1',
+        'headers': {'Authorization': f'Bearer {KEY}'},
+    }
 
     iglobal.endGlobal()
     assert client.closed and iglobal.client is None

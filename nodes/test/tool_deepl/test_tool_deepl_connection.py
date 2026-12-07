@@ -48,6 +48,7 @@ def test_the_key_is_fetched_once_reaches_the_client_and_the_client_is_closed_at_
 
     assert server.fetches == [('deepl', ())]
     assert client.kwargs == {
+        'trust_env': False,
         'base_url': 'https://api-free.deepl.com',
         'headers': {'Authorization': f'DeepL-Auth-Key {KEY}'},
     }
