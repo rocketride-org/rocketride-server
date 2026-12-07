@@ -186,6 +186,23 @@ void holdFirstWrite() {
     g_held.changed.notify_all();
     g_held.changed.wait(guard, [] { return g_held.released; });
 }
+
+/// On every way out of the test (a failed REQUIRE included): the held write
+/// is released, the hook is cleared and the node's writer is closed, so the
+/// detached reader never waits for ever on a hook nobody will release
+struct ReleaseHeldWrite {
+    int &node;
+    ~ReleaseHeldWrite() {
+        {
+            std::lock_guard guard{g_held.lock};
+            g_held.released = true;
+        }
+        g_held.changed.notify_all();
+        engine::monitor::sink::testing::setForwardHook(nullptr);
+        if (node >= 0) closeFd(node);
+        node = -1;
+    }
+};
 }  // namespace
 
 // R572: a reader held in its write (a real stream read slowly: back-pressure)
@@ -197,8 +214,10 @@ TEST_CASE("monitor::sink::reader") {
     SECTION("a line held while output is blocked is delivered whole") {
         RealStream real{"held-line"};
         REQUIRE(real.fd >= 0);
+        int node = -1;
+        ReleaseHeldWrite release{node};
         testing::setForwardHook(&holdFirstWrite);
-        const int node = testing::startReader(real.fd);
+        node = testing::startReader(real.fd);
         REQUIRE(node >= 0);
 
         // A whole line and the start of the next, in one write: the reader
@@ -221,6 +240,7 @@ TEST_CASE("monitor::sink::reader") {
 
         // The node's writer ends, so the reader ends once all is written on
         closeFd(node);
+        node = -1;
         std::string got;
         for (int i = 0; i < 200; ++i) {
             got = real.read();
@@ -228,7 +248,6 @@ TEST_CASE("monitor::sink::reader") {
                 break;
             std::this_thread::sleep_for(std::chrono::milliseconds(50));
         }
-        testing::setForwardHook(nullptr);
         REQUIRE(got == "first\nsecond half\n");
     }
 }
