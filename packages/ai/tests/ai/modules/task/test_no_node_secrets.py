@@ -199,6 +199,24 @@ def _merge(target, overrides):
     return merged
 
 
+def _with_bases(names: set, local: dict, shared: dict) -> set:
+    """
+    ``names`` and every definition their ``base`` chains name, as the engine's lookup follows them.
+
+    A definition the credential type reaches only as another one's base (``held.alias`` with
+    ``"base": "held.apiToken"``) is used by that type, not an unreached setting. A cycle stops.
+    """
+    seen = set(names)
+    pending = list(names)
+    while pending:
+        definition, _ = _lookup(pending.pop(), local, shared)
+        base = definition.get('base') if isinstance(definition, dict) else None
+        if isinstance(base, str) and base not in seen:
+            seen.add(base)
+            pending.append(base)
+    return seen
+
+
 def _lookup(name: str, local: dict, shared: dict):
     """
     One definition by name as the engine's ``lookupField`` finds it: ``(definition, label)``.
@@ -343,8 +361,10 @@ def secrets_in_context(service: dict, shared: dict) -> list:
     credentials = service.get('credentials')
     connection_found, connection_used = [], set()
     if isinstance(credentials, dict):
-        # A credential type the node declares: its fields are the connection's, not settings
+        # A credential type the node declares: its fields are the connection's, not settings (and so are the
+        # definitions they name as their base)
         _walk(credentials.get('properties'), local, shared, connection_found, connection_used)
+        connection_used = _with_bases(connection_used, local, shared)
     for name in local:
         if name in used or name in connection_used:
             continue
@@ -545,13 +565,17 @@ def named_entries(services: dict, shared: dict) -> dict:
         credentials = service.get('credentials')
         if isinstance(credentials, dict):
             _walk(credentials.get('properties'), local, shared, [], connection_used, keep=_named_not_secret)
+            connection_used = _with_bases(connection_used, local, shared)
         for path, label, _branches in found:
             entries[f'{folder}/{Path(where).name}: {path}'] = label
         for name in local:
             if name in used or name in connection_used:
                 continue
             field, label = _resolve(name, local, shared)
-            if isinstance(field, dict) and _named_not_secret(field, name.split('.')[-1]):
+            # The setting's short name is its resolved name (an explicit "name" wins over the key), as the
+            # walker reads it for a reached setting
+            short = field.get('name') if isinstance(field, dict) else None
+            if isinstance(short, str) and _named_not_secret(field, short.split('.')[-1]):
                 entries[f'{folder}/{Path(where).name}: {UNREACHED}{name}'] = label
     return entries
 
@@ -986,3 +1010,38 @@ def test_rule_three_counts_a_local_definition_no_property_reaches_unless_only_th
         ),
     }
     assert named_entries(services, SHARED) == {'stray/services.json: (unreached) stray.apiToken': 'stray.apiToken'}
+
+
+def test_a_definition_the_connection_reaches_only_as_a_base_is_the_connections():
+    """credentials.properties names held.alias, whose base is held.apiToken: neither is an unreached setting."""
+    services = {
+        'nodes/src/nodes/held/services.json': (
+            'held',
+            _service(
+                propertyDefinitions={
+                    'held.alias': {'base': 'held.apiToken', 'title': 'Key'},
+                    'held.apiToken': {'type': 'string'},
+                    'held.unrelatedToken': {'type': 'string'},
+                },
+                properties=['demo.host'],
+                credentials={'type': 'held', 'properties': ['held.alias']},
+            ),
+        ),
+    }
+    # The unrelated definition is still reported; the base the connection reaches is not
+    assert named_entries(services, SHARED) == {
+        'held/services.json: (unreached) held.unrelatedToken': 'held.unrelatedToken'
+    }
+
+
+def test_an_unreached_definition_is_judged_by_its_explicit_name():
+    """The engine takes an explicit "name" as the short name: demo.value named apiToken reads as a key."""
+    services = {
+        'nodes/src/nodes/odd/services.json': (
+            'odd',
+            _service(
+                propertyDefinitions={'odd.value': {'name': 'apiToken', 'type': 'string'}}, properties=['demo.host']
+            ),
+        ),
+    }
+    assert named_entries(services, SHARED) == {'odd/services.json: (unreached) odd.value': 'odd.value'}
