@@ -336,9 +336,15 @@ export class StagingStore implements IStagingStore {
 
 	/**
 	 * Before an unverified store writes (R450): re-reads the stored manifest's
-	 * rev. A manifest proven absent, or one still at the rev this store last
-	 * saw, may be written over, and the store is verified again. Otherwise
-	 * nothing is written.
+	 * rev, and agrees with checkCurrent about what changed:
+	 * - present at the rev this store last saw: writable;
+	 * - present at another rev (or without one): changed in another tab, refused;
+	 * - proven absent, and this store also last saw none (seenRev null), or
+	 *   never read one (seenRev undefined, its load failed): writable, there is
+	 *   nothing to write over;
+	 * - proven absent while this store last saw a rev: another tab committed or
+	 *   discarded those changes, so writing would bring stale layers back: refused.
+	 * When writable, the store is verified again. Otherwise nothing is written.
 	 *
 	 * @param client - The connected client.
 	 * @throws StagingConflictError when the stored changes moved on, or could not be checked.
@@ -353,7 +359,8 @@ export class StagingStore implements IStagingStore {
 			}
 			stored = null;
 		}
-		if (stored !== null && (stored === undefined || stored !== this.seenRev)) {
+		const writable = stored === null ? typeof this.seenRev !== 'string' : stored !== undefined && stored === this.seenRev;
+		if (!writable) {
 			throw new StagingConflictError('Your pending workspace changes were changed in another tab or window since this one last read them, so this change was not saved over them. Reload to take those changes; your edits here stay open until you reload.');
 		}
 		this.verified = true;

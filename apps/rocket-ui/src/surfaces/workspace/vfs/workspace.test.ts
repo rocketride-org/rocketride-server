@@ -233,6 +233,39 @@ test('an unverified store writes only over the manifest it last saw: a changed r
 	assert.equal(store.manifestReads(), reads, 'verified again: the next persist does not re-read the stored rev');
 });
 
+test('an unverified store and a manifest now absent: writable when it also saw none or never read one, refused when another tab committed or discarded what it saw (R450)', async (t) => {
+	const store = flakyStore();
+	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => store.client);
+
+	// step: it last saw none (seenRev null): nothing to write over
+	const saw = new StagingStore('test.app', 'r450-absent-none');
+	await saw.load();
+	saw.markUnverified();
+	await saw.persist([layer('mine', 'a.ts', 'one')]);
+	assert.deepEqual((await new StagingStore('test.app', 'r450-absent-none').load())?.map((l) => l.id), ['mine']);
+
+	// step: it never read one (its load failed), and the manifest is proven absent now: nothing to write over
+	const failed = new StagingStore('test.app', 'r450-absent-failed');
+	store.set('fail');
+	await assert.rejects(failed.load());
+	store.set('ok');
+	await failed.persist([layer('mine', 'a.ts', 'two')]);
+	assert.deepEqual((await new StagingStore('test.app', 'r450-absent-failed').load())?.map((l) => l.id), ['mine']);
+
+	// step: it last saw a rev, and another tab has since discarded those changes (the manifest is gone)
+	const stale = new StagingStore('test.app', 'r450-absent-stale');
+	await stale.load();
+	await stale.persist([layer('stale', 'a.ts', 'three')]);
+	stale.markUnverified();
+	const discarder = new StagingStore('test.app', 'r450-absent-stale');
+	await discarder.load();
+	await discarder.sweep();
+	const written = store.manifestWrites();
+	await assert.rejects(stale.persist([layer('stale', 'a.ts', 'four')]), (err: Error) => err instanceof StagingConflictError && /another tab or window/.test(err.message));
+	assert.equal(store.manifestWrites(), written, 'the stale layers are not brought back');
+	assert.equal(await new StagingStore('test.app', 'r450-absent-stale').load(), null);
+});
+
 test('a scope switch whose currency check gets no answer in time reopens the kept workspace with its layers, and its store writes only over what it last saw (R450)', async (t) => {
 	const store = flakyStore();
 	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => store.client);
