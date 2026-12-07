@@ -176,6 +176,54 @@ describe('a refused monitor restore (R403)', () => {
 		expect(lifecycleRequests('rrext_monitor', socket)).toHaveLength(1);
 	});
 
+	it('F67: does not ask again when the restore is refused for want of permission, and says so once', async () => {
+		const { client, socket, debug } = await loginWithRefusedRestore({}, { code: 'TASK_PERMISSION_DENIED' });
+		expect(debug.filter((line) => line.includes('asking again cannot help (TASK_PERMISSION_DENIED)'))).toHaveLength(1);
+		expect(debug.some((line) => line.includes('asking again in'))).toBe(false);
+		expect((client as unknown as RetryInternals)._monitorRetries.size).toBe(0);
+
+		await advance(120_000);
+		expect(lifecycleRequests('rrext_monitor', socket)).toHaveLength(1);
+	});
+
+	it('F77: a refused add takes back only its own reference, so a later add of the same type keeps it', async () => {
+		const { client, socket } = await loginWithRefusedRestore();
+		const inFlight = await expectRetryAfter(socket, 1_000);
+		const key = { token: 'other-monitor' };
+		const forKey = (): ReturnType<typeof lifecycleRequests> => lifecycleRequests('rrext_monitor', socket).filter((request) => request.message.arguments?.token === 'other-monitor');
+		const registry = (client as unknown as { _monitorKeys: Map<string, Map<string, number>> })._monitorKeys;
+
+		// add A (unanswered), add A again (lands), then the first is refused: A stays, once
+		const first = client.addMonitor(key, ['output']);
+		const second = client.addMonitor(key, ['output']);
+		await flushLifecycleMicrotasks(20);
+		socket.respond(forKey()[1].message, {});
+		await second;
+		socket.respond(forKey()[0].message, {}, false);
+		await expect(first).rejects.toBeDefined();
+		expect(registry.get('t:other-monitor')?.get('output')).toBe(1);
+
+		// add A (unanswered), remove A (lands), add A (lands), then the first is refused: the later add keeps A
+		const third = client.addMonitor(key, ['flow']);
+		await flushLifecycleMicrotasks(20);
+		const remove = client.removeMonitor(key, ['flow']);
+		await flushLifecycleMicrotasks(20);
+		socket.respond(forKey()[3].message, {});
+		await remove;
+		const fourth = client.addMonitor(key, ['flow']);
+		await flushLifecycleMicrotasks(20);
+		socket.respond(forKey()[4].message, {});
+		await fourth;
+		socket.respond(forKey()[2].message, {}, false);
+		await expect(third).rejects.toBeDefined();
+		expect(Object.fromEntries(registry.get('t:other-monitor') ?? [])).toEqual({ output: 1, flow: 1 });
+		// The server holds what the last request it processed carried, the later add's
+		expect(forKey()[4].message.arguments?.types).toEqual(['output', 'flow']);
+
+		socket.respond(inFlight.message, {});
+		await flushLifecycleMicrotasks(20);
+	});
+
 	it('stops when a retry is refused as not registered', async () => {
 		const { client, socket, debug } = await loginWithRefusedRestore();
 		const first = await expectRetryAfter(socket, 1_000);

@@ -44,8 +44,10 @@
  *   clear's [] for it) is unanswered, and a clear's request is answered only
  *   while no add or remove is in flight, so a clear never reaches a key whose
  *   add is unanswered. An add or a remove may still come between a clear's
- *   per-key sends (N1). This also excludes F77 (an add's rollback taking back
- *   a later add's count).
+ *   per-key sends (N1). The one overlap generated is F77's: an add in flight,
+ *   optionally a remove of its type (answered at once), another add of the
+ *   same type, and the first add refused in the same step. A refused add
+ *   changes nothing on the server, so the order of the two cannot matter.
  * - OPTIMISTIC_RECONCILE ("5"): a reconcile sent while an add is unanswered
  *   carries its types; refusing the add then leaves them on the server. An add
  *   is refused only when no restore, retry or reconcile for its key followed it.
@@ -155,7 +157,18 @@ describe('monitor restore under random interleavings (R403)', () => {
 		let deauthWindow = false;
 		let authAnswered = false;
 		const violations: string[] = [];
-		const explicitInFlight = new Set<string>();
+		// Explicit add/remove calls in flight, per key (two at once only in the F77 step)
+		const explicitInFlight = new Map<string, number>();
+		const enter = (key: string): void => {
+			explicitInFlight.set(key, (explicitInFlight.get(key) ?? 0) + 1);
+		};
+		const leave = (key: string): void => {
+			const left = (explicitInFlight.get(key) ?? 0) - 1;
+			if (left > 0) explicitInFlight.set(key, left);
+			else explicitInFlight.delete(key);
+		};
+		// The types of the add in flight for a key, as the call named them (for the F77 step)
+		const addTypes = new Map<string, string[]>();
 		let clearInFlight = false;
 		const calls: Promise<unknown>[] = [];
 		let session: Promise<unknown> = Promise.resolve();
@@ -262,22 +275,26 @@ describe('monitor restore under random interleavings (R403)', () => {
 			const key = pick(KEYS);
 			if (roll < 0.15 && live && !explicitInFlight.has(key) && !clearPendingFor(key)) {
 				const types = [pick(TYPES)];
-				explicitInFlight.add(key);
+				enter(key);
+				addTypes.set(key, types);
 				trace.push(`add ${key} ${JSON.stringify(types)}`);
 				explicitKind = 'add';
 				track(
 					client.addMonitor({ token: key }, types),
-					() => explicitInFlight.delete(key)
+					() => {
+						leave(key);
+						if (!explicitInFlight.has(key)) addTypes.delete(key);
+					}
 				);
 			} else if (roll < 0.22 && live && !explicitInFlight.has(key) && !clearPendingFor(key)) {
 				const held = Array.from(internals._monitorKeys.get(`t:${key}`)?.keys() ?? []);
 				if (held.length > 0) {
 					const types = [pick(held)];
-					explicitInFlight.add(key);
+					enter(key);
 					trace.push(`remove ${key} ${JSON.stringify(types)}`);
 					explicitKind = 'remove';
 					track(client.removeMonitor({ token: key }, types), () => {
-						explicitInFlight.delete(key);
+						leave(key);
 					});
 				}
 			} else if (roll < 0.25 && live && explicitInFlight.size === 0 && !clearInFlight) {
@@ -286,7 +303,32 @@ describe('monitor restore under random interleavings (R403)', () => {
 				track(client.clearAllMonitors(), () => {
 					clearInFlight = false;
 				});
-			} else if (roll < 0.29 && sessionDone && live && explicitInFlight.size === 0) {
+			} else if (roll < 0.29 && live && explicitInFlight.get(key) === 1 && addTypes.has(key) && !clearPendingFor(key)) {
+				// F77: the add in flight is refused while a later add of its type is in flight, perhaps after a remove of it
+				const first = sent.find((item) => item.add && !item.answered && item.token === key);
+				if (first && mayRefuse(first)) {
+					const type = (addTypes.get(key) ?? [])[0];
+					trace.push(`F77 ${key} ${type}`);
+					// The remove only when the first add is the type's sole holder: it then gives up that add's own reference, and its request
+					// carries no type an unanswered add holds (OPTIMISTIC_RECONCILE's class, for an explicit request)
+					if (rng() < 0.5 && internals._monitorKeys.get(`t:${key}`)?.get(type) === 1) {
+						enter(key);
+						explicitKind = 'remove';
+						track(client.removeMonitor({ token: key }, [type]), () => leave(key));
+						scan();
+						const removal = sent.find((item) => item.kind === 'remove' && !item.answered && item.token === key);
+						if (removal) release(removal);
+					}
+					enter(key);
+					explicitKind = 'add';
+					track(
+						client.addMonitor({ token: key }, [type]),
+						() => leave(key)
+					);
+					scan();
+					release(first, true);
+				}
+			} else if (roll < 0.32 && sessionDone && live && explicitInFlight.size === 0) {
 				// A logout may come while a clear is in flight: the clear must send nothing after the deauth
 				trace.push('logout');
 				authAnswered = false;
@@ -294,9 +336,9 @@ describe('monitor restore under random interleavings (R403)', () => {
 				session = client.logout().then(() => {
 					sessionDone = true;
 				});
-			} else if (roll < 0.33 && sessionDone && !authAnswered) {
+			} else if (roll < 0.35 && sessionDone && !authAnswered) {
 				login();
-			} else if (roll < 0.43 && !sent.some((item) => item.command === 'deauth' && !item.answered)) {
+			} else if (roll < 0.45 && !sent.some((item) => item.command === 'deauth' && !item.answered)) {
 				const ms = pick([500, 1_000, 4_000, 30_000]);
 				trace.push(`tick ${ms}`);
 				jest.advanceTimersByTime(ms);

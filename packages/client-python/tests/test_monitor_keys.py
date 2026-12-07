@@ -52,6 +52,8 @@ class _ClientShell(EventMixin):
         # Deliberately skip DAPClient.__init__ — these tests exercise only
         # the monitor bookkeeping, never the transport.
         self._monitor_keys = {}
+        self._monitor_adds = {}
+        self._monitor_add_id = 0
         # The restore-retry registry __init__ would make (R403)
         self._monitor_retries = {}
         self._monitor_restore_generation = 0
@@ -921,3 +923,43 @@ async def test_a_clear_stops_at_a_logout_and_sends_nothing_after_it():
     await asyncio.wait_for(clear, timeout=2)
     await _settle()
     assert len(shell.calls) == calls
+
+
+@pytest.mark.asyncio
+async def test_f67_a_restore_refused_for_want_of_permission_is_not_asked_for_again():
+    shell, retry = await _refused_restore([], restore='TASK_PERMISSION_DENIED')
+    assert retry is None
+    assert shell.debug == [
+        'Monitor t:tk-refused was not restored: refused; asking again cannot help (TASK_PERMISSION_DENIED), so it waits for the next login'
+    ]
+    assert len(shell.calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_f77_a_refused_add_takes_back_only_its_own_reference():
+    key = {'token': 'tk-other'}
+    # add A (unanswered), add A again (lands), then the first is refused: A stays, once
+    shell = _RetryShell(['hold', True])
+    first = asyncio.ensure_future(shell.add_monitor(key, ['output']))
+    while shell.release is None:
+        await asyncio.sleep(0)
+    await asyncio.wait_for(shell.add_monitor(key, ['output']), timeout=2)
+    shell.release.set_result(False)
+    with pytest.raises(_Refusal):
+        await first
+    assert shell._monitor_keys == {'t:tk-other': {'output': 1}}
+
+    # add A (unanswered), remove A (lands), add A (lands), then the first is refused: the later add keeps A
+    shell.answers = ['hold', True, True]
+    shell.release = None
+    third = asyncio.ensure_future(shell.add_monitor(key, ['flow']))
+    while shell.release is None:
+        await asyncio.sleep(0)
+    await asyncio.wait_for(shell.remove_monitor(key, ['flow']), timeout=2)
+    await asyncio.wait_for(shell.add_monitor(key, ['flow']), timeout=2)
+    shell.release.set_result(False)
+    with pytest.raises(_Refusal):
+        await third
+    assert shell._monitor_keys == {'t:tk-other': {'output': 1, 'flow': 1}}
+    # The server holds what the last request it processed carried, the later add's
+    assert shell.calls[-1]['types'] == ['output', 'flow']
