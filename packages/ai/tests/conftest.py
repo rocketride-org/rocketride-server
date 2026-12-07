@@ -11,6 +11,15 @@ if len(sys.path) >= 2 and Path(sys.path[0]) == Path(__file__).parent.parent and 
     del sys.path[0:2]
 
 
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item, call):
+    """Mask every credential in a test's report before it is shown or sent on (a live test's DSN, its password)."""
+    outcome = yield
+    from tests.credential_mask import mask_report
+
+    mask_report(outcome.get_result())
+
+
 @pytest.fixture(autouse=True)
 def _reset_store_singleton():
     """Drop the Store process singleton around every test.
