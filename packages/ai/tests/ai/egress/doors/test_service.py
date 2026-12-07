@@ -1010,8 +1010,9 @@ def test_a_request_frame_is_charged_to_the_pool_until_answered_and_one_it_cannot
     tmp_path, monkeypatch
 ):
     # A frame's bytes are the listener's to hold from its length to its answer: reserved under the engine before its
-    # payload is read (twice its length: the frame and what it decodes to) and given back once it is answered; one the
-    # pool refuses is answered as memory and the connection closes, its bytes never read
+    # payload is read (twice its length: the frame and what it decodes to) and given back once it is answered; a small
+    # one the pool refuses takes the request reserve; one neither holds is answered as memory and the connection
+    # closes, its bytes never read
     from ai.egress.doors.service import FRAME_CHARGE, FRAME_TOO_LARGE, decoded_charge
 
     async def run():
@@ -1051,8 +1052,21 @@ def test_a_request_frame_is_charged_to_the_pool_until_answered_and_one_it_cannot
             assert calls == [('reserve', party, size), ('reserve', party, decoded), ('release', party, size + decoded)]
             assert calls[0][1].startswith('engine:')
 
-            # The pool refuses the next frame: answered as memory, the connection closed
+            # The pool refuses the next frame: a small one takes the request reserve beside it (memory rule 9), is
+            # answered, and gives the reserve back
             monkeypatch.setattr(memory, 'reserve_parked', lambda party, size, **kw: False)
+            replies = await _exchange(
+                port, [{'seq': 0, 'command': 'gw.hello', 'arguments': {'token': 'token-1'}}, opening]
+            )
+            assert replies[1]['success'] is True
+            for _ in range(50):
+                if memory.request_reserve_used == 0:
+                    break
+                await asyncio.sleep(0.01)
+            assert memory.request_reserve_used == 0
+
+            # The mutation pair: the reserve refuses it too: answered as memory, the connection closed
+            monkeypatch.setattr(memory, 'reserve_request', lambda party, size: False)
             replies = await _exchange(
                 port, [{'seq': 0, 'command': 'gw.hello', 'arguments': {'token': 'token-1'}}, opening]
             )

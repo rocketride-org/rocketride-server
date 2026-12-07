@@ -865,6 +865,44 @@ def test_parked_pages_keep_to_each_partys_cap(dimension):
     assert pool.reserve_parked('c', 10, person='pc', owner='oc')
 
 
+# ==== Rule 9: a small request always gets in =====================================
+
+
+def test_the_request_reserve_takes_small_frames_beside_a_full_pool_and_keeps_each_org_to_its_part():
+    from ai.egress.doors.memory import REQUEST_RESERVE_BYTES, REQUEST_RESERVE_FRAME_BYTES, REQUEST_RESERVE_SHARE
+
+    pool = _pool(100)
+    assert pool.try_reserve(Holder('hog'), 100) and not pool.reserve_parked('a', 1)
+    # The pool full, a small frame still gets in, beside the pool: the pool's count is untouched
+    assert pool.reserve_request('a', 5000)
+    assert (pool.used, pool.request_reserve_used) == (100, 5000)
+    # A frame larger than one may take is refused whatever is free
+    assert not pool.reserve_request('b', REQUEST_RESERVE_FRAME_BYTES + 1)
+    # One org holds at most its part of the reserve; the mutation pair: another org still gets in
+    part = int(REQUEST_RESERVE_BYTES * REQUEST_RESERVE_SHARE)
+    taken = 5000
+    while taken + REQUEST_RESERVE_FRAME_BYTES <= part:
+        assert pool.reserve_request('a', REQUEST_RESERVE_FRAME_BYTES)
+        taken += REQUEST_RESERVE_FRAME_BYTES
+    assert not pool.reserve_request('a', part - taken + 1)
+    assert pool.reserve_request('b', REQUEST_RESERVE_FRAME_BYTES)
+    # Given back, the reserve is empty again
+    pool.release_request('a', taken)
+    pool.release_request('b', REQUEST_RESERVE_FRAME_BYTES)
+    assert pool.request_reserve_used == 0 and pool._reserve_orgs == {}
+
+
+def test_the_request_reserve_is_bounded_in_all_whatever_the_count_of_orgs():
+    from ai.egress.doors.memory import REQUEST_RESERVE_BYTES, REQUEST_RESERVE_FRAME_BYTES
+
+    pool = _pool(100)
+    granted = 0
+    for org in range(REQUEST_RESERVE_BYTES // REQUEST_RESERVE_FRAME_BYTES + 8):
+        granted += pool.reserve_request(f'org-{org}', REQUEST_RESERVE_FRAME_BYTES)
+    assert granted == REQUEST_RESERVE_BYTES // REQUEST_RESERVE_FRAME_BYTES
+    assert pool.request_reserve_used == REQUEST_RESERVE_BYTES
+
+
 # ==== Rule 5: a short pool sweeps expired pages first ============================
 
 

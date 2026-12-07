@@ -129,6 +129,16 @@ The rules (all of them):
    :meth:`DoorMemory.limit_of`.
    The refusal's words name that limit (:func:`short_of`), never a number,
    another org or another person.
+9. **A small request always gets in.** The listener charges each request
+   frame to the pool while it holds it (``service``). A frame the pool, or
+   its org's cap, cannot take is charged instead to a fixed reserve beside
+   the pool, :data:`REQUEST_RESERVE_BYTES`, when its charge is at most
+   :data:`REQUEST_RESERVE_FRAME_BYTES` (a cursor's fetch or close charges a
+   few KiB), each org holding at most :data:`REQUEST_RESERVE_SHARE` of it
+   (:meth:`DoorMemory.reserve_request`). So a node can still close a
+   cursor, read its parked pages, or be told in words why its next rows
+   cannot come while the pool is full. A frame neither takes closes its
+   connection.
 
 The bound: one identity (org, person or owner) holds at most its cap, so
 the rest of the pool (three quarters by default) stays for everyone else,
@@ -202,6 +212,16 @@ OPERATION_CEILING = int(2 * CHARGE_JSON * MAX_RESULT_BYTES)
 #: The smallest pool ``RR_DOORS_MEMORY_BYTES`` may set: four operations at their largest (1536 MiB). A smaller
 #: value is raised to it, with a warning.
 MIN_MEMORY_BYTES = 4 * OPERATION_CEILING
+
+#: Bytes kept beside the pool for small request frames the pool cannot take (rule 9): what the doors hold is the
+#: pool and this.
+REQUEST_RESERVE_BYTES = 16 * 1024 * 1024
+
+#: The largest charge one frame may take from that reserve.
+REQUEST_RESERVE_FRAME_BYTES = 64 * 1024
+
+#: The part of that reserve one org holds at most, so one org's frames never shut another's out of it.
+REQUEST_RESERVE_SHARE = 0.25
 
 #: Each party's cap, as a fraction of the pool, when ``RR_DOORS_ORG_SHARE`` names none (rule 1): 512 MiB of 2 GiB.
 DEFAULT_ORG_SHARE = 0.25
@@ -717,6 +737,9 @@ class DoorMemory:
         # The [doors][ops] messages' rate (rule 7): when each org's last went out, and every one of the last minute
         self._ops_org: Dict[str, float] = {}
         self._ops_times: Deque[float] = deque()
+        # The request reserve beside the pool (rule 9): what it holds in all and per org
+        self._reserve_used = 0
+        self._reserve_orgs: Dict[str, int] = {}
 
     @classmethod
     def from_environ(cls, environ: Any = os.environ) -> 'DoorMemory':
@@ -1113,6 +1136,58 @@ class DoorMemory:
             return False
         _run_short(short)
         return self._take_parked(party, person, owner, size)
+
+    def reserve_request(self, party: str, size: int) -> bool:
+        """
+        Reserve a small request frame's charge from the reserve beside the pool (rule 9), at once or not at all.
+
+        For a frame :meth:`reserve_parked` refused. Refused when the charge is
+        over :data:`REQUEST_RESERVE_FRAME_BYTES`, or would take the reserve,
+        or the org's part of it, past its size.
+
+        Args:
+            party: The org the frame is charged under.
+            size: Its charge.
+
+        Returns:
+            True when reserved; give it back with :meth:`release_request`.
+        """
+        size = max(0, int(size))
+        if size > REQUEST_RESERVE_FRAME_BYTES:
+            return False
+        with self._lock:
+            held = self._reserve_orgs.get(party, 0)
+            if self._reserve_used + size > REQUEST_RESERVE_BYTES:
+                return False
+            if held + size > REQUEST_RESERVE_BYTES * REQUEST_RESERVE_SHARE:
+                return False
+            if size:
+                self._reserve_used += size
+                self._reserve_orgs[party] = held + size
+            return True
+
+    def release_request(self, party: str, size: int) -> None:
+        """
+        Give back a frame's charge taken by :meth:`reserve_request`.
+
+        Args:
+            party: The org it was charged under.
+            size: Its charge.
+        """
+        size = max(0, int(size))
+        with self._lock:
+            self._reserve_used = max(0, self._reserve_used - size)
+            left = self._reserve_orgs.get(party, 0) - size
+            if left > 0:
+                self._reserve_orgs[party] = left
+            else:
+                self._reserve_orgs.pop(party, None)
+
+    @property
+    def request_reserve_used(self) -> int:
+        """Bytes the request reserve beside the pool holds now (rule 9)."""
+        with self._lock:
+            return self._reserve_used
 
     def limit_of(self, party: str, size: int, *, person: str = '', owner: str = '') -> str:
         """

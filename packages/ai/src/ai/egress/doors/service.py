@@ -1123,8 +1123,9 @@ class DoorsService:
 
             # Step 3: each request runs as its own task, at most MAX_IN_FLIGHT at once. A frame is charged to the byte
             # pool, under its engine, from its length (read first) until its request is answered, so what the frames
-            # of every connection hold is held within the pool; one the pool cannot hold closes the connection with
-            # its bytes unread
+            # of every connection hold is held within the pool; a small one the pool cannot hold takes the request
+            # reserve beside it (memory rule 9: a fetch or a close still reaches its door and is answered in words);
+            # one neither can hold closes the connection with its bytes unread
             gate = asyncio.Semaphore(MAX_IN_FLIGHT)
             slots = self._engine_slots.setdefault(engine.engine_id, asyncio.Semaphore(MAX_IN_FLIGHT_PER_ENGINE))
             # Charged under the engine's org (the party its door work counts under) and the engine itself as owner, so
@@ -1135,7 +1136,8 @@ class DoorsService:
             while True:
                 await gate.acquire()
                 await slots.acquire()
-                charged = 0
+                # The frame's charge: what the pool holds of it, and what the request reserve beside it holds
+                charged = [0, 0]
                 handed = False
                 try:
                     # Every exit before the request is handed on (a refusal, a timeout, a dropped connection, a
@@ -1144,21 +1146,18 @@ class DoorsService:
                         length = frame_length(await reader.readexactly(4), MAX_FRAME)
                     except (asyncio.IncompleteReadError, FrameError, ConnectionError, OSError):
                         return
-                    if not self._memory.reserve_parked(party, FRAME_CHARGE * length, owner=owner):
+                    if not self._charge_frame(party, owner, FRAME_CHARGE * length, charged):
                         await self._write(writer, written, _error(None, 'memory', FRAME_TOO_LARGE))
                         return
-                    charged = FRAME_CHARGE * length
                     try:
                         raw = await asyncio.wait_for(reader.readexactly(length), FRAME_READ_TIMEOUT)
                     except (asyncio.TimeoutError, asyncio.IncompleteReadError, ConnectionError, OSError):
                         return
                     # What the header decodes to, reserved before json.loads builds it (its objects can outweigh its
                     # text several times over); one the pool cannot hold closes the connection, nothing decoded
-                    decoded = decoded_charge(raw)
-                    if not self._memory.reserve_parked(party, decoded, owner=owner):
+                    if not self._charge_frame(party, owner, decoded_charge(raw), charged):
                         await self._write(writer, written, _error(None, 'memory', FRAME_TOO_LARGE))
                         return
-                    charged += decoded
                     try:
                         header, data = decode_message(raw)
                     except FrameError:
@@ -1169,17 +1168,16 @@ class DoorsService:
                     del header, data
                     self._tasks.add(task)
 
-                    def done(finished: asyncio.Task, charged: int = charged) -> None:
+                    def done(finished: asyncio.Task, charged: List[int] = charged) -> None:
                         self._tasks.discard(finished)
-                        self._memory.release_parked(party, charged, owner=owner)
+                        self._release_frame(party, owner, charged)
                         slots.release()
                         gate.release()
 
                     task.add_done_callback(done)
                 finally:
                     if not handed:
-                        if charged:
-                            self._memory.release_parked(party, charged, owner=owner)
+                        self._release_frame(party, owner, charged)
                         slots.release()
                         gate.release()
         finally:
@@ -1191,6 +1189,35 @@ class DoorsService:
                     if not mine:
                         del self._connections[engine.engine_id]
             writer.close()
+
+    def _charge_frame(self, party: str, owner: str, size: int, charged: List[int]) -> bool:
+        """
+        Charge part of a request frame: to the byte pool, else to the request reserve beside it (memory rule 9).
+
+        Args:
+            party: The org the frame is charged under.
+            owner: Its engine, as the pool's owner.
+            size: The bytes to charge.
+            charged: The frame's charge so far, ``[pool, reserve]``, added to in place.
+
+        Returns:
+            False when neither could take it (the frame is refused).
+        """
+        if self._memory.reserve_parked(party, size, owner=owner):
+            charged[0] += size
+            return True
+        if self._memory.reserve_request(party, size):
+            charged[1] += size
+            return True
+        return False
+
+    def _release_frame(self, party: str, owner: str, charged: List[int]) -> None:
+        """Give back a request frame's charge (``[pool, reserve]``, as :meth:`_charge_frame` took it)."""
+        if charged[0]:
+            self._memory.release_parked(party, charged[0], owner=owner)
+        if charged[1]:
+            self._memory.release_request(party, charged[1])
+        charged[0] = charged[1] = 0
 
     async def _serve_one(
         self,
