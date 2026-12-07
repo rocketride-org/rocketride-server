@@ -49,6 +49,23 @@ Save this as `chat.pipe`:
 Three nodes, one connection each. The `webhook` source receives the request, the
 `llm_openai` node answers it, and the `response_answers` target returns the result.
 
+To answer with Claude, use this `llm_1` instead and export
+`ROCKETRIDE_ANTHROPIC_KEY` in place of the OpenAI key:
+
+```json
+{
+  "id": "llm_1",
+  "provider": "llm_anthropic",
+  "config": {
+    "profile": "claude-sonnet-4-6",
+    "apikey": "${ROCKETRIDE_ANTHROPIC_KEY}"
+  },
+  "input": [
+    { "lane": "questions", "from": "source_1" }
+  ]
+}
+```
+
 ## Start the pipeline
 
 The OpenAI key is a connection, not part of the pipeline: add an OpenAI

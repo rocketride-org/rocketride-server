@@ -121,6 +121,23 @@ collection the connection does not list is refused.
 The OpenAI key is a connection too: add an OpenAI connection in Settings > Agent
 Connections and choose it for `embed_1` and `llm_1`. The pipeline names no key.
 
+To answer with Claude, replace `llm_1` with an `llm_anthropic` node and choose
+an Anthropic connection for it. The embedding node stays `embedding_openai`, so
+the OpenAI connection is still needed for the vectors:
+
+```json
+{
+  "id": "llm_1",
+  "provider": "llm_anthropic",
+  "config": {
+    "profile": "claude-sonnet-4-6"
+  },
+  "input": [
+    { "lane": "questions", "from": "store_1" }
+  ]
+}
+```
+
 ## Start the pipeline
 
 ```bash
