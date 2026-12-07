@@ -10,17 +10,18 @@ import pytest
 if len(sys.path) >= 2 and Path(sys.path[0]) == Path(__file__).parent.parent and sys.path[1] == '':
     del sys.path[0:2]
 
-# The sys.modules guard (F82): a test, or a test module's import, that leaves a watched module changed fails
-from ._sys_modules_guard import (  # noqa: E402,F401
-    pytest_addoption,
-    pytest_collectreport,
-    pytest_collectstart,
-    pytest_configure,
-    pytest_fixture_post_finalizer,
-    pytest_fixture_setup,
-    pytest_runtest_setup,
-    pytest_runtest_teardown,
-    pytest_sessionfinish,
+# The sys.modules guard: a test, or a test module's import, that leaves a watched module changed fails
+from ._sys_modules_guard import WATCHED, SysModulesGuard  # noqa: E402
+
+#: Leaks left for their owners: (test node id prefix, exact module name) -> why it is still expected
+SYS_MODULES_EXPECTED = {}
+
+_SYS_MODULES_GUARD = SysModulesGuard(
+    watched=WATCHED,
+    expected=SYS_MODULES_EXPECTED,
+    option='sys-modules-guard',
+    source='packages/ai/tests/_sys_modules_guard.py',
+    root=Path(__file__).parent,
 )
 
 
@@ -31,6 +32,16 @@ def pytest_runtest_makereport(item, call):
     from tests.credential_mask import mask_report
 
     mask_report(outcome.get_result())
+
+
+def pytest_addoption(parser):
+    """The sys.modules guard's options."""
+    _SYS_MODULES_GUARD.add_options(parser)
+
+
+def pytest_configure(config):
+    """Register the sys.modules guard, once its options exist."""
+    _SYS_MODULES_GUARD.register(config)
 
 
 @pytest.fixture(autouse=True)

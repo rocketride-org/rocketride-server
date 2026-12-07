@@ -21,7 +21,13 @@
 # SOFTWARE.
 
 """
-The sys.modules guard for packages/ai/tests (F82): a test leaves the modules it found.
+The sys.modules guard: a test leaves the modules it found.
+
+One file holds the rules; each test tree runs its own ``SysModulesGuard``
+(packages/ai/tests from its conftest, nodes/test by loading this file by
+path), with its own watched names, expected leaks, option names and state.
+An instance judges only the tests and test modules under its own root, so a
+session spanning both trees runs one guard over each test.
 
 A test (or a test module, while it is imported) that replaces a watched
 module in ``sys.modules`` with a stand-in, drops one, or leaves a stand-in
@@ -29,11 +35,12 @@ under a watched name it added, hands that stand-in to every later test in the
 same process: under xdist, which tests a worker runs before which is not
 fixed, so the result is a failure that comes and goes with the scheduling.
 
-What is watched: every module under ``WATCHED`` (the engine's own packages and
-the vendor SDKs these tests stand in for). A change is a leak when, after a
-scope ends, a watched name that was there before is gone or holds a different
-object, or a watched name added since holds a stand-in (not a module loaded
-from disk). A real module imported for the first time is not a change.
+What is watched: every module under the guard's watched top-level names (for
+packages/ai, ``WATCHED``: the engine's own packages and the vendor SDKs these
+tests stand in for). A change is a leak when, after a scope ends, a watched
+name that was there before is gone or holds a different object, or a watched
+name added since holds a stand-in (not a module loaded from disk). A real
+module imported for the first time is not a change.
 
 When it is checked:
 
@@ -49,34 +56,43 @@ When it is checked:
   import of its own included): a test that replaces or drops it is still
   blamed, whether or not the name was there before that test. A fixture may
   also be finalized during a test's setup (pytest ends a parametrised
-  instance when the next test needs another). When such a fixture is finalized, each
-  name it changed must hold again what it found there, or, for a name it
-  added with its own first real import, what it put there; one that does
-  neither is a leak, blamed on the test during which the fixture ended (its
-  setup or its teardown). A name the fixture added that the test which ended
-  it dropped cannot be told from the fixture's own removal, and passes. A
-  leak is put back (to what the test, or the fixture, found), and that test
-  fails.
+  instance when the next test needs another). When such a fixture is
+  finalized, each name it changed must hold again what it found there, or,
+  for a name it added with its own first real import, what it put there; one
+  that does neither is a leak, blamed on the test during which the fixture
+  ended (its setup or its teardown). A name the fixture added that the test
+  which ended it dropped cannot be told from the fixture's own removal, and
+  passes. A leak is put back (to what the test, or the fixture, found), and
+  that test fails.
 
-``EXPECTED`` lists the leaks still left for their owners, each with its
-reason: they are reported, never failed, until removed from the list.
+Expected leaks (the guard's ``expected``: (test node id prefix, exact module
+name) -> why it is still left for its owner) are put back like any other;
+only the failure is suppressed. Each is listed in the terminal summary, and an
+entry whose tests ran without the leak it names fails the session: the leak is
+fixed, so the entry goes. Under xdist the workers hand each match to the
+controller on the test reports, and the controller judges.
 
 Cost: one pass over ``sys.modules`` before each setup and one after each
-teardown, plus a pass over the names the live wider fixtures own: about
-0.5 ms per test at 1,552 modules with 100 owned names, linear in both.
+teardown, plus a pass over the names the live wider fixtures own; linear in
+both. Measured on the engine's interpreter with 100 owned names: about 0.5 ms
+per test at 1,552 modules with the packages/ai watched set; with the nodes
+watched set, 0.8 ms at 1,559 modules (930 watched), 3.5 ms at 5,000 (1,791
+watched) and 4.9 ms at 8,000 (2,541 watched).
 
-``--sys-modules-guard=report`` records every leak (to ``--sys-modules-guard-log``,
-one JSON line each) and fails nothing: the survey mode.
+``--<option>=report`` records every leak (to ``--<option>-log``, one JSON line
+each) and fails nothing: the survey mode. ``--<option>=off`` checks nothing.
 """
 
 import json
 import sys
 import types
-from typing import Any, Dict, List, Optional, Tuple
+from pathlib import Path
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Set, Tuple
 
 import pytest
 
-#: The top-level names whose modules are watched
+#: The top-level names the packages/ai guard watches: the engine's own packages and the vendor SDKs its tests
+#: stand in for
 WATCHED = frozenset(
     {
         'ai',
@@ -109,33 +125,10 @@ WATCHED = frozenset(
     }
 )
 
-#: Leaks left for their owners: (test node id prefix, module name) -> why it is still expected
-EXPECTED: Dict[Tuple[str, str], str] = {}
-
 _MISSING = object()
 
-#: test node id -> the watched modules before its setup
-_test_snapshots: Dict[str, Dict[str, Any]] = {}
-#: test module node id -> the leak its import left (failed on its first test)
-_import_leaks: Dict[str, str] = {}
-#: test module node id -> the watched modules just before its import
-_import_snapshots: Dict[str, Dict[str, Any]] = {}
-#: id(fixturedef) of a live fixture of a wider scope than a test -> each watched name it changed when it was
-#: set up: (what it found there, what it put there), _MISSING for none
-_owned: Dict[int, Dict[str, Tuple[Any, Any]]] = {}
-#: Each name a fixture finalized during the current test (its setup or its teardown) had changed: (what it found
-#: there, what it put there), _MISSING for none
-_finalized: Dict[str, Tuple[Any, Any]] = {}
-
-
-def watched_modules() -> Dict[str, Any]:
-    """
-    The watched entries of ``sys.modules``: name -> object.
-
-    Returns:
-        The watched names and the objects they hold now.
-    """
-    return {name: mod for name, mod in list(sys.modules.items()) if name.partition('.')[0] in WATCHED}
+#: (test node id prefix, exact module name): an expected leak
+ExpectedKey = Tuple[str, str]
 
 
 def is_stand_in(mod: Any) -> bool:
@@ -236,8 +229,9 @@ def _built_by_its_package(name: str, mod: Any, modules: Dict[str, Any]) -> bool:
     like what a package builds.
 
     A cffi extension registers its ``lib`` object (a ``_cffi_backend.Lib``,
-    not a module) the same way (``pygit2._libgit2.lib``): it is one when it
-    carries its own name and is its parent's attribute.
+    not a module) the same way (``pygit2._libgit2.lib``): it is one only when
+    it carries its own name and is its parent's attribute (a Lib holds builtin
+    functions, so that alone says nothing).
 
     Args:
         name: The module's name in ``sys.modules``.
@@ -273,194 +267,7 @@ def put_back(before: Dict[str, Any], leaks: List[Tuple[str, str]]) -> None:
         leaks: The leaks to undo.
     """
     for name, _what in leaks:
-        if name in before:
-            sys.modules[name] = before[name]
-        else:
-            sys.modules.pop(name, None)
-
-
-def expected_reason(nodeid: str, name: str) -> Optional[str]:
-    """
-    The reason a leak is still expected, if ``EXPECTED`` lists it.
-
-    Args:
-        nodeid: The test (or test module) the leak is blamed on.
-        name: The module name.
-
-    Returns:
-        The reason, or None when the leak is not expected.
-    """
-    for (prefix, module), reason in EXPECTED.items():
-        if nodeid.startswith(prefix) and (name == module or name.startswith(module + '.')):
-            return reason
-    return None
-
-
-def _mode(config) -> str:
-    return config.getoption('sys_modules_guard', 'fail') or 'fail'
-
-
-def _log(config, record: Dict[str, Any]) -> None:
-    path = config.getoption('sys_modules_guard_log', None)
-    if path:
-        with open(path, 'a', encoding='utf-8') as f:
-            f.write(json.dumps(record) + '\n')
-
-
-def _report(config, phase: str, nodeid: str, scope: str, leaks: List[Tuple[str, str]]) -> List[Tuple[str, str]]:
-    """Log every leak; return the ones that are not expected."""
-    unexpected = []
-    for name, what in leaks:
-        reason = expected_reason(nodeid, name)
-        _log(
-            config, {'phase': phase, 'nodeid': nodeid, 'scope': scope, 'module': name, 'what': what, 'expected': reason}
-        )
-        if reason is None:
-            unexpected.append((name, what))
-    return unexpected
-
-
-def _message(nodeid: str, leaks: List[Tuple[str, str]]) -> str:
-    listed = '; '.join(f'{name}: {what}' for name, what in leaks)
-    return (
-        f'sys.modules leak left by {nodeid}: {listed}. Each was put back. Stand a module in with '
-        'monkeypatch.setitem(sys.modules, ...) or patch.dict(sys.modules, ...), or save and restore it around the import '
-        '(packages/ai/tests/_sys_modules_guard.py).'
-    )
-
-
-# ---------------------------------------------------------------------------
-# pytest hooks (registered by conftest.py)
-# ---------------------------------------------------------------------------
-
-
-def pytest_addoption(parser):
-    """The guard's mode, and where the report mode writes its log."""
-    group = parser.getgroup('sys-modules-guard')
-    group.addoption(
-        '--sys-modules-guard',
-        dest='sys_modules_guard',
-        choices=('fail', 'report', 'off'),
-        default='fail',
-        help='fail (default): a test that leaves a watched module changed fails; report: log every leak, fail nothing; off',
-    )
-    group.addoption(
-        '--sys-modules-guard-log',
-        dest='sys_modules_guard_log',
-        default=None,
-        help='report mode: one JSON line per leak',
-    )
-
-
-def pytest_collectstart(collector):
-    """Snapshot the watched modules just before a test module is imported."""
-    if type(collector).__name__ == 'Module' and _mode(collector.config) != 'off':
-        _import_snapshots[collector.nodeid] = watched_modules()
-
-
-def pytest_collectreport(report):
-    """Right after a test module is imported: put back what it left, and hold the leak for its first test."""
-    before = _import_snapshots.pop(report.nodeid, None)
-    if before is None:
-        return
-    leaks = changes(before, watched_modules())
-    if not leaks:
-        return
-    config = _CONFIG[0]
-    unexpected = _report(config, 'import', report.nodeid, report.nodeid, leaks) if config is not None else leaks
-    put_back(before, [leak for leak in leaks if expected_reason(report.nodeid, leak[0]) is None])
-    if unexpected and (config is None or _mode(config) == 'fail'):
-        _import_leaks[report.nodeid] = (
-            _message(report.nodeid, unexpected) + ' (left while the test module was imported)'
-        )
-
-
-#: The session's config (the collect-report hook is not handed one)
-_CONFIG: List[Any] = [None]
-
-
-def pytest_configure(config):
-    """Keep the config for the collection hooks."""
-    _CONFIG[0] = config
-
-
-@pytest.hookimpl(wrapper=True)
-def pytest_runtest_setup(item):
-    """Snapshot the watched modules before a test's setup; fail a module's first test for its import's leak."""
-    if _mode(item.config) != 'off':
-        _test_snapshots[item.nodeid] = watched_modules()
-        message = _import_leaks.pop(item.nodeid.split('::')[0], None)
-        if message is not None:
-            pytest.fail(message, pytrace=False)
-    return (yield)
-
-
-@pytest.hookimpl(wrapper=True)
-def pytest_runtest_teardown(item, nextitem):  # noqa: ARG001
-    """After a test's teardown: what it left changed, and what a wider fixture finalized with it did not put back.
-
-    A wider fixture can also be finalized during this test's SETUP (pytest
-    ends a parametrised instance when the next test needs another one): that
-    record is kept for this comparison, so it is cleared only after it.
-    """
-    try:
-        result = yield
-    finally:
-        before = _test_snapshots.pop(item.nodeid, None)
-        try:
-            if before is not None and _mode(item.config) != 'off':
-                leaks, restore = _after_teardown(before)
-                if leaks:
-                    unexpected = _report(item.config, 'test', item.nodeid, item.nodeid, leaks)
-                    for name, _what in leaks:
-                        if expected_reason(item.nodeid, name) is None:
-                            _put(name, restore[name])
-                    if unexpected and _mode(item.config) == 'fail':
-                        pytest.fail(_message(item.nodeid, unexpected), pytrace=False)
-        finally:
-            # Also when this test failed: a record left over would judge the next test's names
-            _finalized.clear()
-    return result
-
-
-@pytest.hookimpl(wrapper=True)
-def pytest_fixture_setup(fixturedef, request):  # noqa: ARG001
-    """A fixture of a wider scope than a test owns each watched name it changes, while the name holds what it put there.
-
-    Such a fixture is set up during the first test that asks for it and torn
-    down with a later one, so what it stands in is not that test's leak;
-    whether it puts each name back is checked when it is finalized.
-    """
-    if fixturedef.scope == 'function' or _CONFIG[0] is None or _mode(_CONFIG[0]) == 'off':
-        return (yield)
-    before = watched_modules()
-    try:
-        return (yield)
-    finally:
-        after = watched_modules()
-        # Every name whose object it changed, a first real import included: whether that is a leak is decided
-        # when it is finalized, not here
-        changed = {
-            name: (before.get(name, _MISSING), after.get(name, _MISSING))
-            for name in {*before, *after}
-            if before.get(name, _MISSING) is not after.get(name, _MISSING)
-        }
-        if changed:
-            # A new live owner of a name finalized earlier in this setup takes over that record. When the ended
-            # fixture had not put the name right (as this one found it), what that fixture found is what must be
-            # there once this one ends too, so the stand-in it left is still caught; when it had (put back, or its
-            # own first real import left in place), this one's own find stands
-            for name in changed:
-                record = _finalized.pop(name, None)
-                if record is not None and not _record_satisfied(name, record, before):
-                    changed[name] = (record[0], changed[name][1])
-            _owned[id(fixturedef)] = changed
-
-
-def pytest_fixture_post_finalizer(fixturedef, request):  # noqa: ARG001
-    """A finalized fixture owns nothing any more: what it found, and what it put there, judge the name now."""
-    for name, record in _owned.pop(id(fixturedef), {}).items():
-        _finalized[name] = record
+        _put(name, before.get(name, _MISSING))
 
 
 def _put(name: str, value: Any) -> None:
@@ -471,105 +278,433 @@ def _put(name: str, value: Any) -> None:
         sys.modules[name] = value
 
 
-def _after_teardown(before: Dict[str, Any]) -> Tuple[List[Tuple[str, str]], Dict[str, Any]]:
+def _is_worker(config) -> bool:
+    """Whether this process is an xdist worker (the controller judges the expected leaks)."""
+    return hasattr(config, 'workerinput')
+
+
+class SysModulesGuard:
     """
-    The leaks a test's teardown leaves, and what to put back under each name.
+    One test tree's sys.modules guard: its watched names, expected leaks, options and state.
 
-    Compared with the test's own snapshot, except for two kinds of name. Every
-    name a live wider fixture owns must still hold that fixture's object,
-    whether or not the test's snapshot had it: a different object, or none, is
-    the test's leak, put back to the fixture's object. A name a fixture
-    finalized during this test (its setup or its teardown) had changed must
-    hold again what that fixture found, whatever the test's snapshot holds.
-
-    Args:
-        before: The watched modules before the test's setup.
-
-    Returns:
-        (leaks, name -> the value to put back, ``_MISSING`` for none).
+    Registered as a pytest plugin (``register``); its hooks act only on test
+    modules and tests under ``root``.
     """
-    now = watched_modules()
-    live: Dict[str, Any] = {}
-    for owned in _owned.values():
-        for name, (_found, put_there) in owned.items():
-            live[name] = put_there
-    leaks: List[Tuple[str, str]] = []
-    restore: Dict[str, Any] = {}
-    for name, put_there in live.items():
-        held = now.get(name, _MISSING)
-        if held is put_there:
-            continue
-        state = 'dropped' if held is _MISSING else f'replaced by {type(held).__name__}'
-        leaks.append((name, f"the wider fixture's module {state}"))
-        restore[name] = put_there
-    for name, what in changes(before, now):
-        if name in _finalized or name in live:
-            continue
-        restore[name] = before.get(name, _MISSING)
-        leaks.append((name, what))
-    for name, (found, put_there) in _finalized.items():
-        # A name a live wider fixture owns as well was judged with the live owners above
-        if name in live:
-            continue
-        if _record_satisfied(name, (found, put_there), now):
-            continue
-        held = now.get(name, _MISSING)
-        state = 'dropped' if held is _MISSING else f'holds {type(held).__name__}'
-        leaks.append((name, f'not put back by the wider fixture that stood it in ({state})'))
-        restore[name] = found
-    return sorted(leaks), restore
 
+    def __init__(
+        self,
+        *,
+        watched: Iterable[str],
+        expected: Mapping[ExpectedKey, str],
+        option: str,
+        source: str,
+        root: Path,
+    ) -> None:
+        """
+        A guard for one test tree.
 
-def _record_satisfied(name: str, record: Tuple[Any, Any], modules: Dict[str, Any]) -> bool:
-    """
-    Whether a finalized fixture left a name as it must: what it found there, or its own first real import.
+        Args:
+            watched: The top-level names whose modules are watched.
+            expected: (test node id prefix, exact module name) -> why the leak is still left for its owner. Read
+                when a leak is judged, so entries added later count.
+            option: The command-line option's name, without dashes (``sys-modules-guard`` gives
+                ``--sys-modules-guard`` and ``--sys-modules-guard-log``).
+            source: The path a failure names, for the reader to find the rules.
+            root: The directory whose tests this guard judges.
+        """
+        self.watched = frozenset(watched)
+        self.expected = expected
+        self.option = option
+        self.source = source
+        self.root = Path(root).resolve()
+        self._dest = option.replace('-', '_')
+        self._property = f'{option}:expected'
+        self._config = None
+        #: test node id -> the watched modules before its setup
+        self._test_snapshots: Dict[str, Dict[str, Any]] = {}
+        #: test module node id -> the leak its import left (failed on its first test)
+        self._import_leaks: Dict[str, str] = {}
+        #: test module node id -> the watched modules just before its import
+        self._import_snapshots: Dict[str, Dict[str, Any]] = {}
+        #: id(fixturedef) of a live fixture of a wider scope than a test -> each watched name it changed when it
+        #: was set up: (what it found there, what it put there), _MISSING for none
+        self._owned: Dict[int, Dict[str, Tuple[Any, Any]]] = {}
+        #: Each name a fixture finalized during the current test (its setup or its teardown) had changed: (what
+        #: it found there, what it put there), _MISSING for none
+        self._finalized: Dict[str, Tuple[Any, Any]] = {}
+        #: The test of this tree between its setup and the end of its teardown
+        self._current: Optional[Any] = None
+        #: Expected leaks matched at import time, not yet handed to a test report
+        self._pending: List[ExpectedKey] = []
+        #: The expected leaks matched in this session, and the prefixes whose tests ran (the controller's view)
+        self._matched: Set[ExpectedKey] = set()
+        self._ran: Set[str] = set()
+        #: Expected entries whose tests ran without their leak (set at session finish)
+        self._stale: List[ExpectedKey] = []
 
-    Args:
-        name: The name.
-        record: (what the fixture found there, what it put there), ``_MISSING`` for none.
-        modules: The modules to judge by.
+    # -----------------------------------------------------------------------
+    # Wiring
+    # -----------------------------------------------------------------------
 
-    Returns:
-        True when the name holds what the fixture found (put back; a name it
-        added that the test which ended it dropped reads the same, and cannot
-        be told from the fixture's own removal), or holds what it put there
-        when that was its own first real import (or a submodule its package
-        built with it), left in place.
-    """
-    found, put_there = record
-    held = modules.get(name, _MISSING)
-    if held is found:
+    def add_options(self, parser) -> None:
+        """The guard's mode, and where the report mode writes its log (called from a conftest's pytest_addoption)."""
+        group = parser.getgroup(self.option)
+        group.addoption(
+            f'--{self.option}',
+            dest=self._dest,
+            choices=('fail', 'report', 'off'),
+            default='fail',
+            help='fail (default): a test that leaves a watched module changed fails; report: log every leak, fail nothing; off',
+        )
+        group.addoption(
+            f'--{self.option}-log',
+            dest=f'{self._dest}_log',
+            default=None,
+            help='report mode: one JSON line per leak',
+        )
+
+    def register(self, config) -> None:
+        """Register this guard's hooks (called from a conftest's pytest_configure, once its options exist)."""
+        self._config = config
+        config.pluginmanager.register(self, f'rocketride-{self.option}')
+
+    # -----------------------------------------------------------------------
+    # Rules
+    # -----------------------------------------------------------------------
+
+    def watched_modules(self) -> Dict[str, Any]:
+        """
+        The watched entries of ``sys.modules``: name -> object.
+
+        Returns:
+            The watched names and the objects they hold now.
+        """
+        watched = self.watched
+        return {name: mod for name, mod in list(sys.modules.items()) if name.partition('.')[0] in watched}
+
+    def expected_key(self, nodeid: str, name: str) -> Optional[ExpectedKey]:
+        """
+        The expected entry a leak matches: its node id starts with the entry's prefix, its module is the entry's.
+
+        Args:
+            nodeid: The test (or test module) the leak is blamed on.
+            name: The module name.
+
+        Returns:
+            The entry's key, or None when the leak is not expected.
+        """
+        for key in self.expected:
+            prefix, module = key
+            if name == module and nodeid.startswith(prefix):
+                return key
+        return None
+
+    def in_tree(self, path: Any) -> bool:
+        """Whether a test module or test at ``path`` belongs to this guard's tree."""
+        if path is None:
+            return False
+        try:
+            Path(path).resolve().relative_to(self.root)
+        except ValueError:
+            return False
         return True
-    return held is put_there and found is _MISSING and _first_import_of_its_own(name, held, modules)
 
+    def mode(self) -> str:
+        """fail, report or off (fail before the options are read)."""
+        if self._config is None:
+            return 'fail'
+        return self._config.getoption(self._dest, 'fail') or 'fail'
 
-def _first_import_of_its_own(name: str, mod: Any, now: Dict[str, Any]) -> bool:
-    """
-    Whether what a finalized fixture left under a name it added is its own first real import.
+    def _log(self, record: Dict[str, Any]) -> None:
+        path = self._config.getoption(f'{self._dest}_log', None) if self._config is not None else None
+        if path:
+            with open(path, 'a', encoding='utf-8') as f:
+                f.write(json.dumps(record) + '\n')
 
-    A module loaded from disk is; so is a submodule its package built (in C),
-    when the fixture added that package too.
+    def _judge(self, phase: str, nodeid: str, leaks: List[Tuple[str, str]]) -> Tuple[List[Tuple[str, str]], List]:
+        """
+        Log every leak; split them into the unexpected ones and the expected entries they match.
 
-    Args:
-        name: The name.
-        mod: What the fixture put there and the name still holds.
-        now: The modules now.
+        Returns:
+            (unexpected leaks, keys of the expected entries matched).
+        """
+        unexpected, matched = [], []
+        for name, what in leaks:
+            key = self.expected_key(nodeid, name)
+            self._log(
+                {
+                    'phase': phase,
+                    'nodeid': nodeid,
+                    'module': name,
+                    'what': what,
+                    'expected': self.expected[key] if key is not None else None,
+                }
+            )
+            if key is None:
+                unexpected.append((name, what))
+            else:
+                matched.append(key)
+        return unexpected, matched
 
-    Returns:
-        True for the fixture's own first real import.
-    """
-    if not is_stand_in(mod):
-        return True
-    top = name.partition('.')[0]
-    if top == name or top not in _finalized or _finalized[top][0] is not _MISSING:
-        return False
-    package = now.get(top, _MISSING)
-    return package is not _MISSING and not is_stand_in(package) and _built_by_its_package(name, mod, now)
+    def _message(self, nodeid: str, leaks: List[Tuple[str, str]]) -> str:
+        listed = '; '.join(f'{name}: {what}' for name, what in leaks)
+        return (
+            f'sys.modules leak left by {nodeid}: {listed}. Each was put back. Stand a module in with '
+            'monkeypatch.setitem(sys.modules, ...) or patch.dict(sys.modules, ...), or save and restore it around the '
+            f'import ({self.source}).'
+        )
 
+    # -----------------------------------------------------------------------
+    # Hooks: a test module's import
+    # -----------------------------------------------------------------------
 
-def pytest_sessionfinish(session, exitstatus):  # noqa: ARG001
-    """A test module whose import leaked but none of whose tests ran here still fails the run."""
-    if _import_leaks and _mode(session.config) == 'fail':
-        for message in _import_leaks.values():
-            sys.stderr.write(message + '\n')
-        session.exitstatus = pytest.ExitCode.TESTS_FAILED
+    def pytest_collectstart(self, collector):
+        """Snapshot the watched modules just before a test module of this tree is imported."""
+        if (
+            type(collector).__name__ == 'Module'
+            and self.mode() != 'off'
+            and self.in_tree(getattr(collector, 'path', None))
+        ):
+            self._import_snapshots[collector.nodeid] = self.watched_modules()
+
+    def pytest_collectreport(self, report):
+        """Right after a test module is imported: put back what it left, and hold the leak for its first test."""
+        before = self._import_snapshots.pop(report.nodeid, None)
+        if before is None:
+            return
+        leaks = changes(before, self.watched_modules())
+        if not leaks:
+            return
+        put_back(before, leaks)
+        unexpected, matched = self._judge('import', report.nodeid, leaks)
+        self._pending.extend(matched)
+        if unexpected and self.mode() == 'fail':
+            self._import_leaks[report.nodeid] = (
+                self._message(report.nodeid, unexpected) + ' (left while the test module was imported)'
+            )
+
+    # -----------------------------------------------------------------------
+    # Hooks: a test, and the wider fixtures set up and finalized during it
+    # -----------------------------------------------------------------------
+
+    @pytest.hookimpl(wrapper=True)
+    def pytest_runtest_setup(self, item):
+        """Snapshot the watched modules before a test's setup; fail a module's first test for its import's leak."""
+        if self.mode() != 'off' and self.in_tree(getattr(item, 'path', None)):
+            self._current = item
+            self._test_snapshots[item.nodeid] = self.watched_modules()
+            message = self._import_leaks.pop(item.nodeid.split('::')[0], None)
+            if message is not None:
+                pytest.fail(message, pytrace=False)
+        return (yield)
+
+    @pytest.hookimpl(wrapper=True)
+    def pytest_runtest_teardown(self, item, nextitem):  # noqa: ARG002
+        """After a test's teardown: what it left changed, and what a wider fixture finalized with it did not put back.
+
+        A wider fixture can also be finalized during this test's SETUP (pytest
+        ends a parametrised instance when the next test needs another one): that
+        record is kept for this comparison, so it is cleared only after it.
+        """
+        try:
+            result = yield
+        finally:
+            before = self._test_snapshots.pop(item.nodeid, None)
+            try:
+                if before is not None:
+                    leaks, restore = self._after_teardown(before)
+                    for name, _what in leaks:
+                        _put(name, restore[name])
+                    unexpected, matched = self._judge('test', item.nodeid, leaks) if leaks else ([], [])
+                    # The expected leaks matched here and at import time ride this test's report to the controller
+                    for key in [*self._pending, *matched]:
+                        item.user_properties.append((self._property, key))
+                    self._pending.clear()
+                    if unexpected and self.mode() == 'fail':
+                        pytest.fail(self._message(item.nodeid, unexpected), pytrace=False)
+            finally:
+                if before is not None:
+                    # Also when this test failed: a record left over would judge the next test's names
+                    self._finalized.clear()
+                    self._current = None
+        return result
+
+    @pytest.hookimpl(wrapper=True)
+    def pytest_fixture_setup(self, fixturedef, request):  # noqa: ARG002
+        """A fixture of a wider scope than a test owns each watched name it changes, while the name holds what it put there.
+
+        Such a fixture is set up during the first test that asks for it and torn
+        down with a later one, so what it stands in is not that test's leak;
+        whether it puts each name back is checked when it is finalized.
+        """
+        if fixturedef.scope == 'function' or self._current is None:
+            return (yield)
+        before = self.watched_modules()
+        try:
+            return (yield)
+        finally:
+            after = self.watched_modules()
+            # Every name whose object it changed, a first real import included: whether that is a leak is decided
+            # when it is finalized, not here
+            changed = {
+                name: (before.get(name, _MISSING), after.get(name, _MISSING))
+                for name in {*before, *after}
+                if before.get(name, _MISSING) is not after.get(name, _MISSING)
+            }
+            if changed:
+                # A new live owner of a name finalized earlier in this setup takes over that record. When the ended
+                # fixture had not put the name right (as this one found it), what that fixture found is what must
+                # be there once this one ends too, so the stand-in it left is still caught; when it had (put back,
+                # or its own first real import left in place), this one's own find stands
+                for name in changed:
+                    record = self._finalized.pop(name, None)
+                    if record is not None and not self._record_satisfied(name, record, before):
+                        changed[name] = (record[0], changed[name][1])
+                self._owned[id(fixturedef)] = changed
+
+    def pytest_fixture_post_finalizer(self, fixturedef, request):  # noqa: ARG002
+        """A finalized fixture owns nothing any more: what it found, and what it put there, judge the name now."""
+        owned = self._owned.pop(id(fixturedef), {})
+        if self._current is None:
+            # Ended outside this tree's tests (a session spanning another tree): no test of this tree to blame
+            return
+        for name, record in owned.items():
+            self._finalized[name] = record
+
+    def _after_teardown(self, before: Dict[str, Any]) -> Tuple[List[Tuple[str, str]], Dict[str, Any]]:
+        """
+        The leaks a test's teardown leaves, and what to put back under each name.
+
+        Compared with the test's own snapshot, except for two kinds of name. Every
+        name a live wider fixture owns must still hold that fixture's object,
+        whether or not the test's snapshot had it: a different object, or none, is
+        the test's leak, put back to the fixture's object. A name a fixture
+        finalized during this test (its setup or its teardown) had changed must
+        hold again what that fixture found, whatever the test's snapshot holds.
+
+        Args:
+            before: The watched modules before the test's setup.
+
+        Returns:
+            (leaks, name -> the value to put back, ``_MISSING`` for none).
+        """
+        now = self.watched_modules()
+        live: Dict[str, Any] = {}
+        for owned in self._owned.values():
+            for name, (_found, put_there) in owned.items():
+                live[name] = put_there
+        leaks: List[Tuple[str, str]] = []
+        restore: Dict[str, Any] = {}
+        for name, put_there in live.items():
+            held = now.get(name, _MISSING)
+            if held is put_there:
+                continue
+            state = 'dropped' if held is _MISSING else f'replaced by {type(held).__name__}'
+            leaks.append((name, f"the wider fixture's module {state}"))
+            restore[name] = put_there
+        for name, what in changes(before, now):
+            if name in self._finalized or name in live:
+                continue
+            restore[name] = before.get(name, _MISSING)
+            leaks.append((name, what))
+        for name, (found, put_there) in self._finalized.items():
+            # A name a live wider fixture owns as well was judged with the live owners above
+            if name in live:
+                continue
+            if self._record_satisfied(name, (found, put_there), now):
+                continue
+            held = now.get(name, _MISSING)
+            state = 'dropped' if held is _MISSING else f'holds {type(held).__name__}'
+            leaks.append((name, f'not put back by the wider fixture that stood it in ({state})'))
+            restore[name] = found
+        return sorted(leaks), restore
+
+    def _record_satisfied(self, name: str, record: Tuple[Any, Any], modules: Dict[str, Any]) -> bool:
+        """
+        Whether a finalized fixture left a name as it must: what it found there, or its own first real import.
+
+        Args:
+            name: The name.
+            record: (what the fixture found there, what it put there), ``_MISSING`` for none.
+            modules: The modules to judge by.
+
+        Returns:
+            True when the name holds what the fixture found (put back; a name it
+            added that the test which ended it dropped reads the same, and cannot
+            be told from the fixture's own removal), or holds what it put there
+            when that was its own first real import (or a submodule its package
+            built with it), left in place.
+        """
+        found, put_there = record
+        held = modules.get(name, _MISSING)
+        if held is found:
+            return True
+        return held is put_there and found is _MISSING and self._first_import_of_its_own(name, held, modules)
+
+    def _first_import_of_its_own(self, name: str, mod: Any, now: Dict[str, Any]) -> bool:
+        """
+        Whether what a finalized fixture left under a name it added is its own first real import.
+
+        A module loaded from disk is; so is a submodule its package built (in C),
+        when the fixture added that package too.
+
+        Args:
+            name: The name.
+            mod: What the fixture put there and the name still holds.
+            now: The modules now.
+
+        Returns:
+            True for the fixture's own first real import.
+        """
+        if not is_stand_in(mod):
+            return True
+        top = name.partition('.')[0]
+        if top == name or top not in self._finalized or self._finalized[top][0] is not _MISSING:
+            return False
+        package = now.get(top, _MISSING)
+        return package is not _MISSING and not is_stand_in(package) and _built_by_its_package(name, mod, now)
+
+    # -----------------------------------------------------------------------
+    # Hooks: the expected leaks, judged where the reports gather
+    # -----------------------------------------------------------------------
+
+    def pytest_runtest_logreport(self, report):
+        """Gather each expected leak a test's report carries, and whether an expected entry's tests ran."""
+        for key, value in getattr(report, 'user_properties', ()):
+            if key == self._property:
+                self._matched.add(tuple(value))
+        for prefix, _module in self.expected:
+            if report.nodeid.startswith(prefix):
+                self._ran.add(prefix)
+
+    def pytest_sessionfinish(self, session, exitstatus):  # noqa: ARG002
+        """Fail the run for a test module whose import leaked but none of whose tests ran, and for a stale entry."""
+        if self.mode() != 'fail':
+            return
+        if self._import_leaks:
+            for message in self._import_leaks.values():
+                sys.stderr.write(message + '\n')
+            session.exitstatus = pytest.ExitCode.TESTS_FAILED
+        if _is_worker(session.config):
+            return
+        self._stale = sorted(key for key in self.expected if key[0] in self._ran and tuple(key) not in self._matched)
+        if self._stale:
+            session.exitstatus = pytest.ExitCode.TESTS_FAILED
+
+    def pytest_terminal_summary(self, terminalreporter):
+        """List the expected leaks met in this run, and each entry whose tests ran without its leak."""
+        if self.mode() == 'off' or _is_worker(terminalreporter.config):
+            return
+        met = sorted(key for key in self.expected if tuple(key) in self._matched)
+        if met:
+            terminalreporter.section(f'{self.option}: expected leaks (put back, not failed)')
+            for prefix, module in met:
+                terminalreporter.write_line(f'{prefix} {module}: {self.expected[(prefix, module)]}')
+        if self._stale:
+            terminalreporter.section(f'{self.option}: expected leaks no longer left', red=True)
+            for prefix, module in self._stale:
+                terminalreporter.write_line(
+                    f'{prefix} {module}: its tests ran without this leak, so it is fixed. Remove the entry '
+                    f'({self.source}); if only some of its tests were selected, run them all.',
+                    red=True,
+                )

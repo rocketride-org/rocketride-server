@@ -20,18 +20,27 @@ _NODE_DIR = Path(__file__).resolve().parent.parent.parent / 'src' / 'nodes' / 'a
 _AI_SRC = Path(__file__).resolve().parent.parent.parent.parent / 'packages' / 'ai' / 'src'
 
 
+def _stood_in_here(name: str) -> bool:
+    """A name this file stands in: sounddevice, and the audio_player package alias with the node modules under it."""
+    return name in ('sounddevice', 'audio_player') or name.startswith('audio_player.')
+
+
 @pytest.fixture(autouse=True)
 def _modules_as_found():
     """
-    Each test leaves sys.modules as it found it.
+    Each test leaves the names it stands in as it found them.
 
     The sounddevice stand-in, the audio_player package alias and the node
     modules imported under it are this test's own, never the next test's (or
-    another file's).
+    another file's). A real module the node imported for the first time
+    (rocketlib, the ai modules) stays cached, as any import leaves it.
     """
-    saved = dict(sys.modules)
+    saved = {name: module for name, module in sys.modules.items() if _stood_in_here(name)}
     yield
-    for name in [name for name in sys.modules if name not in saved]:
+    for name in [name for name in sys.modules if _stood_in_here(name) and name not in saved]:
+        # A real sounddevice imported for the first time is not this file's stand-in
+        if name == 'sounddevice' and getattr(sys.modules[name], '__file__', None):
+            continue
         del sys.modules[name]
     for name, module in saved.items():
         if sys.modules.get(name) is not module:

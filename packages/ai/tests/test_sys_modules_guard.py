@@ -21,7 +21,8 @@
 # SOFTWARE.
 
 """
-The sys.modules guard of packages/ai/tests (F82): its rules, and a small pytest session run through it.
+The sys.modules guard (_sys_modules_guard.py, run by packages/ai/tests and nodes/test): its rules, and small pytest
+sessions run through it.
 """
 
 import json
@@ -95,10 +96,20 @@ class TestRules:
         ext.lib = lib
         modules = {'pygit2': package, 'pygit2._libgit2': ext}
         assert guard.changes({}, {**modules, 'pygit2._libgit2.lib': lib}) == []
+        # Not its parent's attribute, though it holds builtin functions (as a real Lib does): the cffi rule, not the
+        # builtin-function one, decides, and it is a stand-in
         other = Lib()
         other.__name__ = 'pygit2._libgit2.other'
+        other.__dict__['fn'] = len
         assert [n for n, _w in guard.changes({}, {**modules, 'pygit2._libgit2.other': other})] == [
             'pygit2._libgit2.other'
+        ]
+        # Its parent's attribute, but named otherwise
+        renamed = Lib()
+        renamed.__name__ = 'pygit2._libgit2.something_else'
+        ext.renamed = renamed
+        assert [n for n, _w in guard.changes({}, {**modules, 'pygit2._libgit2.renamed': renamed})] == [
+            'pygit2._libgit2.renamed'
         ]
 
     def test_a_hand_built_stand_in_under_a_first_imported_package_is_still_a_leak(self):
@@ -132,30 +143,49 @@ class TestRules:
         assert sys.modules['ai._guard_probe_a'] is os
         assert 'ai._guard_probe_b' not in sys.modules
 
-    def test_an_expected_leak_matches_its_test_prefix_and_its_module_tree(self, monkeypatch):
-        monkeypatch.setattr(guard, 'EXPECTED', {('tests/x/test_a.py', 'azure'): 'left for its owner'})
-        assert guard.expected_reason('tests/x/test_a.py::test_one', 'azure.storage.blob') == 'left for its owner'
-        assert guard.expected_reason('tests/x/test_a.py::test_one', 'azurex') is None
-        assert guard.expected_reason('tests/x/test_b.py::test_one', 'azure') is None
+    def test_an_expected_leak_matches_its_test_prefix_and_exactly_its_module(self, tmp_path):
+        key = ('tests/x/test_a.py', 'azure.storage')
+        instance = guard.SysModulesGuard(
+            watched={'azure'}, expected={key: 'left for its owner'}, option='probe', source='-', root=tmp_path
+        )
+        assert instance.expected_key('tests/x/test_a.py::test_one', 'azure.storage') == key
+        # Exactly the module: neither its submodules nor its parent
+        assert instance.expected_key('tests/x/test_a.py::test_one', 'azure.storage.blob') is None
+        assert instance.expected_key('tests/x/test_a.py::test_one', 'azure') is None
+        assert instance.expected_key('tests/x/test_b.py::test_one', 'azure.storage') is None
 
 
-def _run(tmp_path, files, *args):
-    """A pytest session over `files` with the guard registered, in a child process; returns (exit code, output)."""
-    (tmp_path / 'conftest.py').write_text(
-        textwrap.dedent(
-            f"""
-            import sys
-            sys.path.insert(0, {str(GUARD_DIR)!r})
-            from _sys_modules_guard import (  # noqa: F401
-                pytest_addoption, pytest_collectreport, pytest_collectstart, pytest_configure,
-                pytest_fixture_post_finalizer, pytest_fixture_setup,
-                pytest_runtest_setup, pytest_runtest_teardown, pytest_sessionfinish,
-            )
-            """
-        ),
-        encoding='utf-8',
-    )
+#: The child session's conftest: one guard over the whole session directory, its expected leaks in EXPECTED
+_CONFTEST = f"""
+import sys
+from pathlib import Path
+sys.path.insert(0, {str(GUARD_DIR)!r})
+import _sys_modules_guard as rules
+
+EXPECTED = {{}}
+GUARD = rules.SysModulesGuard(
+    watched=rules.WATCHED, expected=EXPECTED, option='sys-modules-guard', source='the guard', root=Path(__file__).parent
+)
+
+
+def pytest_addoption(parser):
+    GUARD.add_options(parser)
+
+
+def pytest_configure(config):
+    GUARD.register(config)
+"""
+
+
+def _run(tmp_path, files, *args, conftest=_CONFTEST, workers=0):
+    """
+    A pytest session over `files` with the guard registered, in a child process; returns (exit code, output).
+
+    `conftest`: the session's conftest.py; `workers`: xdist workers (0: none).
+    """
+    (tmp_path / 'conftest.py').write_text(conftest, encoding='utf-8')
     for name, text in files.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / name).write_text(textwrap.dedent(text), encoding='utf-8')
     done = subprocess.run(
         [
@@ -164,8 +194,7 @@ def _run(tmp_path, files, *args):
             'pytest',
             str(tmp_path),
             '-q',
-            '-p',
-            'no:xdist',
+            *(['-n', str(workers)] if workers else ['-p', 'no:xdist']),
             '-p',
             'no:cacheprovider',
             '--rootdir',
@@ -756,21 +785,80 @@ def test_report_mode_logs_every_leak_and_fails_nothing(tmp_path):
     assert [(r['nodeid'], r['module']) for r in records] == [('test_leak.py::test_leaks', 'ai.left_by_a_test')]
 
 
-def test_an_expected_leak_is_reported_and_not_failed(tmp_path):
-    code, out = _run(
-        tmp_path,
-        {
-            'test_owned.py': """
-                import sys, types
-                import _sys_modules_guard as guard
-                guard.EXPECTED[('test_owned.py', 'boto3')] = 'left for its owner'
+_OWNED = {
+    'test_owned.py': """
+        import sys, types
+        import requests  # loaded before the test runs
 
-                def test_leaks():
-                    sys.modules['boto3'] = types.ModuleType('boto3')
-            """,
-        },
-    )
+        def test_leaks():
+            sys.modules['requests'] = types.ModuleType('requests')
+
+        def test_sees_the_real_one():
+            import requests
+            assert getattr(requests, '__file__', None)
+    """,
+}
+
+
+_CLEAN = 'def test_clean():\n    pass\n'
+
+
+@pytest.mark.parametrize('workers', [0, 2])
+def test_an_expected_leak_is_put_back_listed_and_not_failed(tmp_path, workers):
+    conftest = _CONFTEST + "EXPECTED[('test_owned.py::test_leaks', 'requests')] = 'left for its owner'\n"
+    code, out = _run(tmp_path, _OWNED, conftest=conftest, workers=workers)
     assert code == 0, out
+    assert 'expected leaks (put back, not failed)' in out
+    assert 'test_owned.py::test_leaks requests: left for its owner' in out
+
+
+@pytest.mark.parametrize('workers', [0, 2])
+def test_an_expected_entry_whose_tests_ran_without_its_leak_fails_the_session(tmp_path, workers):
+    conftest = _CONFTEST + "EXPECTED[('test_clean.py', 'requests')] = 'fixed since'\n"
+    code, out = _run(tmp_path, {'test_clean.py': _CLEAN}, conftest=conftest, workers=workers)
+    assert code == 1, out
+    assert 'expected leaks no longer left' in out
+
+
+def test_an_expected_entry_whose_tests_did_not_run_is_not_judged(tmp_path):
+    conftest = _CONFTEST + "EXPECTED[('test_elsewhere.py', 'requests')] = 'left for its owner'\n"
+    code, out = _run(tmp_path, {'test_clean.py': _CLEAN}, conftest=conftest)
+    assert code == 0, out
+
+
+def test_each_guard_judges_only_the_tests_under_its_own_root(tmp_path):
+    # Two trees in one session, as when packages/ai/tests and nodes/test run together: each test is judged once
+    conftest = f"""
+import sys
+from pathlib import Path
+sys.path.insert(0, {str(GUARD_DIR)!r})
+import _sys_modules_guard as rules
+
+HERE = Path(__file__).parent
+A = rules.SysModulesGuard(watched=rules.WATCHED, expected={{}}, option='guard-a', source='-', root=HERE / 'a')
+B = rules.SysModulesGuard(watched=rules.WATCHED, expected={{}}, option='guard-b', source='-', root=HERE / 'b')
+
+
+def pytest_addoption(parser):
+    A.add_options(parser)
+    B.add_options(parser)
+
+
+def pytest_configure(config):
+    A.register(config)
+    B.register(config)
+"""
+    leak = (
+        "import sys, types\n\ndef test_leaks():\n    sys.modules['ai.left_here'] = types.ModuleType('ai.left_here')\n"
+    )
+    files = {'a/test_a.py': leak, 'b/test_b.py': leak, 'c/test_c.py': leak}
+    log_a, log_b = tmp_path / 'a.jsonl', tmp_path / 'b.jsonl'
+    args = ('--guard-a=report', f'--guard-a-log={log_a}', '--guard-b=report', f'--guard-b-log={log_b}')
+    code, out = _run(tmp_path, files, *args, conftest=conftest)
+    assert code == 0, out
+    for log, nodeid in ((log_a, 'a/test_a.py::test_leaks'), (log_b, 'b/test_b.py::test_leaks')):
+        records = [json.loads(line) for line in log.read_text(encoding='utf-8').splitlines()]
+        assert [r['nodeid'] for r in records] == [nodeid], out
 
 
 @pytest.mark.parametrize('mode', ['off'])

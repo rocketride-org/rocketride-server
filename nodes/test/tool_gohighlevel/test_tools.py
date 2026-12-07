@@ -81,6 +81,13 @@ _TOOL_ARGS = (
     Path(__file__).resolve().parents[3] / 'packages' / 'ai' / 'src' / 'ai' / 'common' / 'utils' / 'tool_args.py'
 )
 _MISSING = object()
+#: The engine modules _install_scaffolding stands in
+_SCAFFOLD = ('rocketlib', 'ai', 'ai.common', 'ai.common.config', 'ai.common.utils')
+
+
+def _scaffolded(name: str) -> bool:
+    """A name this file stands in: the engine stubs, and the node package alias with every module built under it."""
+    return name in _SCAFFOLD or name == 'tool_gohighlevel' or name.startswith('tool_gohighlevel.')
 
 
 def _tool_function(**meta):
@@ -122,7 +129,7 @@ def _install_scaffolding() -> None:
     sys.modules['tool_gohighlevel'] = package
 
 
-_ORIGINAL = dict(sys.modules)
+_ORIGINAL = {name: module for name, module in sys.modules.items() if _scaffolded(name)}
 try:
     _install_scaffolding()
     from tool_gohighlevel import gohighlevel_client as ghl  # noqa: E402
@@ -130,13 +137,14 @@ try:
     from tool_gohighlevel.IInstance import IInstance  # noqa: E402
     from tool_gohighlevel.tool_groups import ALL_GROUPS  # noqa: E402
 finally:
-    # sys.modules is put back exactly as this file found it: the node submodules these
-    # imports created (tool_gohighlevel.gohighlevel_client, .IGlobal, .IInstance,
-    # .tool_groups, .tools.*) were built against the stubs installed above, so they go
-    # with the scaffold, while a tool_gohighlevel module another test file had already
-    # loaded is left alone (removing it would hand that file's later importers a new
-    # copy). The references this module holds keep its own objects alive.
-    for _name in [key for key in sys.modules if key not in _ORIGINAL]:
+    # The names this file stood in hold again what they held before: the stubs go, and so
+    # do the node submodules these imports created (tool_gohighlevel.gohighlevel_client,
+    # .IGlobal, .IInstance, .tool_groups, .tools.*), built against the stubs; a
+    # tool_gohighlevel module another test file had already loaded is left alone (removing
+    # it would hand that file's later importers a new copy). A real module the imports
+    # loaded for the first time stays cached, as any import leaves it. The references this
+    # module holds keep its own objects alive.
+    for _name in [key for key in sys.modules if _scaffolded(key) and key not in _ORIGINAL]:
         sys.modules.pop(_name, None)
     for _name, _module in _ORIGINAL.items():
         if sys.modules.get(_name, _MISSING) is not _module:
