@@ -10,6 +10,19 @@ import pytest
 if len(sys.path) >= 2 and Path(sys.path[0]) == Path(__file__).parent.parent and sys.path[1] == '':
     del sys.path[0:2]
 
+# The sys.modules guard (F82): a test, or a test module's import, that leaves a watched module changed fails
+from ._sys_modules_guard import (  # noqa: E402,F401
+    pytest_addoption,
+    pytest_collectreport,
+    pytest_collectstart,
+    pytest_configure,
+    pytest_fixture_post_finalizer,
+    pytest_fixture_setup,
+    pytest_runtest_setup,
+    pytest_runtest_teardown,
+    pytest_sessionfinish,
+)
+
 
 @pytest.fixture(autouse=True)
 def _reset_store_singleton():
